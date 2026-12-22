@@ -469,10 +469,16 @@ agent with the same kickoff as `up`, register `starting`, re-layout; refused
 at `max_agents` unless `--force`), `agent stop` (close the pane, mark the
 agent `gone` with no pane, requeue its task by the board's reclaim rule,
 re-layout; the lead needs `--force`) and `agent rename`. `--save` writes the
-team file `up` used (`Team::active_path`). The lead's MCP tools
-`agent_add`, `agent_stop`, `agent_rename` call the same code. The lead starts
-alone and is told to add workers sized to the parallel work, up to
-`max_agents`, and to stop idle ones when the queue is empty.
+team file `up` used (`Team::active_path`). The lead's tools `agent_add`
+`{role, harness, name?, tab?}`, `agent_stop {agent}` and `agent_rename`
+(MCP, and `jg_agent_*` in the pi extension) are refused for any other role.
+`jg-mcp` must not depend on `jg-cli`, so they run the jonggrang binary itself
+(`std::env::current_exe()`: `jonggrang agent add|stop … --json`) and return
+its result; they never pass `--force`, so `max_agents` is a hard cap for the
+lead (refusal: `team is at max_agents (N); stop an idle agent or raise
+max_agents`). The lead starts alone and its kickoff tells it to add workers
+sized to the parallel work, up to `max_agents`, and to stop idle ones when the
+queue is empty.
 
 ## Files
 

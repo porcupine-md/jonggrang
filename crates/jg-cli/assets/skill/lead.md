@@ -54,16 +54,24 @@ Or one at a time: `jonggrang task add --title … --paths a,b --deps t1 --accept
 
 ## Sizing the team
 
-You start alone. After planning, add workers sized to the work that can run in
-parallel right now (ready tasks with disjoint paths), up to `max_agents` from
-`jonggrang.yaml` (default 6, you included):
+You start alone. Plan first, then size the team to the work:
 
-- `agent_add {harness, role, name?}` (Claude) / `jg_agent_add` (Pi), or
-  `jonggrang agent add --harness claude|pi [--role reviewer] [--name N]`.
-  Default name: the next free `worker-N`. It is refused at `max_agents`.
-- `agent_stop {agent}` / `jonggrang agent stop <name>` when the queue is empty
-  and a worker is idle. Its pane closes; a task it still held goes back to the
-  queue.
+- **How many**: count the tasks that are ready now (queued, deps done) and
+  whose `paths` do not overlap. That is how many workers can work at once.
+  Add that many minus the idle workers you already have, never past
+  `max_agents` from `jonggrang.yaml` (default 6, you included). More workers
+  than disjoint ready tasks only sit idle or wait on leases.
+- **When to add**: after planning, and again when a board update shows newly
+  ready tasks (deps finished) and every worker is busy.
+- **When to stop**: a worker is idle, the queue has no ready task, and none
+  will become ready soon (no task about to finish unblocks one). Keep one
+  worker while tasks remain in flight. Stop everyone but yourself when all
+  tasks are done.
+- `agent_add {harness, role?, name?, tab?}` (Claude) / `jg_agent_add` (Pi).
+  `role` is `worker` (default) or `reviewer`; the name defaults to the next
+  free `worker-N`. At `max_agents` it is refused: stop an idle agent first.
+- `agent_stop {agent}` / `jg_agent_stop`. Its pane closes; a task it still
+  held goes back to the queue.
 - `agent_rename {agent, name}` / `jonggrang agent rename <agent> <new>` to give
   an agent a clearer name. Old names keep working as aliases.
 

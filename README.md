@@ -193,8 +193,9 @@ jonggrang layout team                     # print its preset
 
 `agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
 the lead without `--force`. `--save` writes the change to the team file `up`
-used. The lead can do the same with its `agent_add`, `agent_stop` and
-`agent_rename` tools. Every change is broadcast to all agents (a message to
+used. The lead does the same with its `agent_add`, `agent_stop` and
+`agent_rename` tools (refused for other roles; the lead cannot pass
+`--force`, so `max_agents` is its hard cap). Every change is broadcast to all agents (a message to
 `*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its task t4 is
 back in the queue`, `worker-1 is now alice (id a2); messages to the old name
 still arrive`.
