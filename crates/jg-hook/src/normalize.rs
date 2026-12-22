@@ -21,6 +21,7 @@ pub fn normalize(kind: &str, event: HookEvent, raw: &str) -> Result<HookInput> {
         kind: kind.to_string(),
         tool: None,
         file_path: None,
+        file_paths: Vec::new(),
         pattern: None,
         command: None,
         output: None,

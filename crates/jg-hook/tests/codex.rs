@@ -70,6 +70,7 @@ fn codex_normalize_apply_patch_single_file_is_an_edit() {
     let i = norm(HookEvent::PreTool, "codex_pre_apply_patch_one.json", &root);
     assert_eq!(i.tool, Some(Tool::Edit));
     assert_eq!(i.file_path.as_deref(), Some("src/b/x.rs"));
+    assert_eq!(i.file_paths, ["src/b/x.rs"]);
     assert_eq!(i.command, None);
 
     // A one-file Add is a Write.
@@ -83,12 +84,14 @@ fn codex_normalize_apply_patch_single_file_is_an_edit() {
 fn codex_normalize_apply_patch_many_files_names_every_path() {
     let (_d, root) = tmp();
     let i = norm(HookEvent::PreTool, "codex_pre_apply_patch_many.json", &root);
-    assert_eq!(i.tool, Some(Tool::Bash));
+    // An edit, not a shell command: the guards run before it does.
+    assert_eq!(i.tool, Some(Tool::Edit));
     assert_eq!(
-        i.command.as_deref(),
-        Some("apply_patch -- 'src/a/new file.rs' src/a/lib.rs src/a/core.rs src/a/gone.rs")
+        i.file_paths,
+        ["src/a/new file.rs", "src/a/lib.rs", "src/a/core.rs", "src/a/gone.rs"]
     );
-    assert_eq!(i.file_path, None);
+    assert_eq!(i.file_path.as_deref(), Some("src/a/new file.rs"));
+    assert_eq!(i.command, None);
 }
 
 #[test]
@@ -96,7 +99,10 @@ fn codex_normalize_shell_heredoc_patch_and_other_tools() {
     let raw = json!({"tool_name": "Bash", "tool_input": {"command":
         "apply_patch <<'EOF'\n*** Begin Patch\n*** Delete File: old.rs\n*** End Patch\nEOF"}});
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Edit), Some("old.rs")));
+    // Still a shell command (Bash guards), with the patched files listed.
+    assert_eq!(i.tool, Some(Tool::Bash));
+    assert!(i.command.as_deref().unwrap().starts_with("apply_patch <<'EOF'"));
+    assert_eq!((i.file_path, i.file_paths), (None, vec!["old.rs".to_string()]));
 
     let raw = json!({"tool_name": "mcp__jonggrang__task_next", "tool_input": {}});
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
@@ -277,6 +283,46 @@ fn codex_patch_into_another_tasks_lease_is_denied() {
     assert_eq!(h["permissionDecision"], "deny");
     let r = h["permissionDecisionReason"].as_str().unwrap();
     assert!(r.contains("src/b/x.rs") && r.contains("t2"), "{r}");
+}
+
+#[test]
+fn codex_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() {
+    let (_d, root) = tmp();
+    // The fixture patches src/a/{new file,lib,core,gone}.rs; w1 owns none of
+    // them, src/a/core.rs (the move target) is t2's.
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/a/core.rs"]));
+    let out = run(
+        "codex",
+        HookEvent::PreTool,
+        &fixture("codex_pre_apply_patch_many.json", &root),
+        &ident("w1", &root),
+        &l,
+        &FakeInbox::default(),
+    );
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    let h = &v["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "deny", "{v}");
+    let r = h["permissionDecisionReason"].as_str().unwrap();
+    assert!(r.contains("'src/a/core.rs'") && r.contains("t2"), "{r}");
+    // Nothing was leased or captured for the free files.
+    assert_eq!(l.count("extend_lease"), 0);
+    assert_eq!(l.count("record_base"), 0);
+
+    // Without the foreign lease the same patch is allowed and every free
+    // file joins t1's lease.
+    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
+    let out = run(
+        "codex",
+        HookEvent::PreTool,
+        &fixture("codex_pre_apply_patch_many.json", &root),
+        &ident("w1", &root),
+        &l,
+        &FakeInbox::default(),
+    );
+    assert_eq!(out.stdout, "", "{}", out.stdout);
+    assert_eq!(l.count("extend_lease"), 4);
 }
 
 #[test]

@@ -815,6 +815,11 @@ pub struct HookInput {
     pub tool: Option<Tool>,
     /// Absolute or root-relative path the tool targets.
     pub file_path: Option<String>,
+    /// Every file an edit touches when it may touch several in one call
+    /// (Codex `apply_patch`). Empty for single-path tools: then `file_path`
+    /// is the target. When set, policies check each path before the tool runs.
+    #[serde(default)]
+    pub file_paths: Vec<String>,
     /// Glob/pattern argument (Grep/Glob).
     pub pattern: Option<String>,
     /// Bash command.

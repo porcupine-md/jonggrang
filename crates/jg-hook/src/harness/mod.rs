@@ -275,6 +275,7 @@ mod tests {
             kind: String::new(),
             tool: None,
             file_path: None,
+            file_paths: Vec::new(),
             pattern: None,
             command: None,
             output: None,

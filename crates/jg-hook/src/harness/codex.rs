@@ -97,7 +97,8 @@ pub const SPEC: Spec = Spec {
 // ───────────────────────────── normalize ─────────────────────────────
 
 /// Codex tool name → universal tool. `apply_patch` is handled by
-/// [`normalize`] (its paths decide between Edit, Write and Bash).
+/// [`normalize`]: an Edit (a Write for a one-file Add) carrying every
+/// patched path in `HookInput::file_paths`.
 pub fn codex_tool(name: &str) -> Tool {
     match name {
         "Bash" | "exec_command" | "shell" | "local_shell" | "container.exec" => Tool::Bash,
@@ -187,15 +188,6 @@ fn patch_text(tool: &str, ti: &Value) -> Option<String> {
     (matches!(first, "apply_patch" | "applypatch") && cmd.contains("*** Begin Patch")).then_some(cmd)
 }
 
-/// A shell word in single quotes (for the synthetic multi-file command).
-fn quote(p: &str) -> String {
-    if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@:,=".contains(c)) {
-        p.to_string()
-    } else {
-        format!("'{}'", p.replace('\'', r"'\''"))
-    }
-}
-
 fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
     let empty = Value::Null;
     let ti = v.get("tool_input").unwrap_or(&empty);
@@ -203,23 +195,23 @@ fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
         match patch_text(&name, ti) {
             Some(patch) => {
                 let files = patch_paths(&patch);
-                match files.as_slice() {
-                    // One file: an Edit/Write, guarded before it runs.
-                    [(op, path)] => {
-                        inp.tool = Some(if *op == PatchOp::Add { Tool::Write } else { Tool::Edit });
-                        inp.file_path = Some(path.clone());
-                    }
-                    // No header (malformed patch): an edit with no target.
-                    [] => inp.tool = Some(Tool::Edit),
-                    // Several files: HookInput holds one path, so present the
-                    // patch as a shell command naming every file. The bash
-                    // guard then snapshots git status around it, captures the
-                    // files into the task and blocks on another task's file.
-                    many => {
-                        inp.tool = Some(Tool::Bash);
-                        let words: Vec<String> = many.iter().map(|(_, p)| quote(p)).collect();
-                        inp.command = Some(format!("apply_patch -- {}", words.join(" ")));
-                    }
+                // Every file the patch touches: the policies check them all
+                // before it runs (lease, memory, lead guards).
+                inp.file_paths = files.iter().map(|(_, p)| p.clone()).collect();
+                if name == "apply_patch" {
+                    // An edit tool, even for several files. A one-file Add is
+                    // a Write. No header (malformed patch): no target.
+                    inp.tool = Some(match files.as_slice() {
+                        [(PatchOp::Add, _)] => Tool::Write,
+                        _ => Tool::Edit,
+                    });
+                    inp.file_path = inp.file_paths.first().cloned();
+                } else {
+                    // A shell call piping a patch to `apply_patch`: still a
+                    // shell command (its other words get the Bash guards),
+                    // with the patch's files checked up front too.
+                    inp.tool = Some(Tool::Bash);
+                    inp.command = shell_command(ti);
                 }
             }
             None => {
@@ -471,8 +463,6 @@ mod tests {
         );
         assert_eq!(shell_command(&json!({"command": ["git", "status"]})).as_deref(), Some("git status"));
         assert_eq!(shell_command(&json!({"cmd": "pwd"})).as_deref(), Some("pwd"));
-        assert_eq!(quote("src/a b.rs"), "'src/a b.rs'");
-        assert_eq!(quote("src/it's"), r"'src/it'\''s'");
     }
 
     #[test]

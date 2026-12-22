@@ -61,6 +61,17 @@ impl St<'_> {
     fn is_edit(&self) -> bool {
         matches!(self.tool(), Some(Tool::Edit | Tool::Write))
     }
+    /// Files this call writes, checked before it runs: every path of a
+    /// multi-file edit (`file_paths`, any tool), else an edit's `file_path`.
+    fn targets(&self) -> Vec<String> {
+        if !self.input.file_paths.is_empty() {
+            self.input.file_paths.clone()
+        } else if self.is_edit() {
+            self.input.file_path.iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
     /// The agent's tools, from its harness spec.
     fn tools(&self) -> crate::harness::Tools {
         crate::harness::tools_of(&self.input.kind)
@@ -148,6 +159,7 @@ fn emit_blocked(st: &mut St, policy: &str, reason: &str) {
         "kind": st.input.kind,
         "tool": st.input.tool,
         "path": st.input.file_path,
+        "paths": st.input.file_paths,
     });
     if let Err(e) = st.ledger.emit(
         "hook.blocked",
@@ -176,6 +188,11 @@ fn pre_tool(st: &mut St) -> Block {
             &base,
             managed,
         ) {
+            return Some(("block-sensitive-files", r));
+        }
+    }
+    for path in &st.input.file_paths {
+        if let Some(r) = security::check_sensitive_file_for(Some(path), None, &base, managed) {
             return Some(("block-sensitive-files", r));
         }
     }
@@ -228,16 +245,12 @@ fn pre_tool(st: &mut St) -> Block {
     }
 
     let role = st.id.role.unwrap_or(Role::Worker);
-    let target = if st.is_edit() {
-        st.input.file_path.clone()
-    } else {
-        None
-    };
+    let targets = st.targets();
 
     // 4b. memory-guard: project memory changes only through the tools
     // (task_done learnings / mem_add), which validate, never overwrite and
     // commit the nodes with the task.
-    if let Some(path) = &target {
+    for path in &targets {
         let in_mem = |r: Option<String>| {
             r.is_some_and(|r| r == MEMORY_DIR || r.starts_with(&format!("{MEMORY_DIR}/")))
         };
@@ -255,7 +268,7 @@ fn pre_tool(st: &mut St) -> Block {
 
     // 5. agent-first: the lead plans and delegates; it edits only .jonggrang/.
     if role == Role::Lead {
-        if let Some(path) = &target {
+        for path in &targets {
             // Both the given path and where a write really lands (symlinks).
             let in_jg = |r: Option<String>| {
                 r.is_some_and(|r| r == ".jonggrang" || r.starts_with(".jonggrang/"))
@@ -273,10 +286,12 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
 
-    // 7 + 8. lease-guard and change-capture (workers and reviewers).
-    if role != Role::Lead {
-        if let Some(path) = &target {
-            return lease_guard(st, &agent, path, &base);
+    // 7 + 8. lease-guard and change-capture (workers and reviewers). A
+    // shell command that applies a patch (Codex) also gets the bash guard.
+    if role != Role::Lead && !targets.is_empty() {
+        let b = lease_guard(st, &agent, &targets, &base);
+        if b.is_some() || command.is_none() {
+            return b;
         }
     }
 
@@ -401,21 +416,46 @@ static WORKTREE_ADD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
     regex::Regex::new(r"^git\b.*\bworktree\s+add\b").expect("static regex")
 });
 
-fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
-    let root = st.ledger.root().to_path_buf();
-    // The path as given, and the file a write really lands in (a symlink in
-    // one lease may point into another): both must be allowed.
-    let given = rel_to_root(path, base, &root).filter(|r| !r.is_empty());
-    let real = real_rel(path, base, &root).filter(|r| !r.is_empty());
-    let mut cands: Vec<String> = given.iter().cloned().collect();
-    if let Some(r) = &real {
-        if Some(r) != given.as_ref() {
-            cands.push(r.clone());
+/// One edit target: the path as given, and the file a write really lands in
+/// (a symlink in one lease may point into another): both must be allowed.
+struct Target<'a> {
+    path: &'a str,
+    given: Option<String>,
+    real: Option<String>,
+}
+
+impl Target<'_> {
+    fn cands(&self) -> Vec<&String> {
+        let mut c: Vec<&String> = self.given.iter().collect();
+        if let Some(r) = &self.real {
+            if Some(r) != self.given.as_ref() {
+                c.push(r);
+            }
         }
+        c
     }
-    let Some(shown) = cands.first().cloned() else {
-        return None; // outside the project: no leases there
-    };
+    /// Where the write lands: the resolved target when inside the project.
+    fn lands(&self) -> Option<&String> {
+        self.real.as_ref().or(self.given.as_ref())
+    }
+}
+
+/// Every path is checked before anything changes: one path in another
+/// task's lease denies the whole call, and no lease is extended for it.
+fn lease_guard(st: &mut St, agent: &str, paths: &[String], base: &Path) -> Block {
+    let root = st.ledger.root().to_path_buf();
+    // Paths outside the project have no leases.
+    let targets: Vec<Target> = paths
+        .iter()
+        .map(|p| Target {
+            path: p,
+            given: rel_to_root(p, base, &root).filter(|r| !r.is_empty()),
+            real: real_rel(p, base, &root).filter(|r| !r.is_empty()),
+        })
+        .filter(|t| !t.cands().is_empty())
+        .collect();
+    let first = targets.first()?;
+    let shown = first.cands()[0].clone();
     let task = match st.ledger.current_task(agent) {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -431,63 +471,71 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
             return None;
         }
     };
-    let mut free = Vec::new();
-    for rel in &cands {
-        let via = if Some(rel) != given.as_ref() {
-            format!(" (the target of symlink '{path}')")
-        } else {
-            String::new()
-        };
-        match st.ledger.check_path(Some(&task.id), rel) {
-            Ok(LeaseCheck::Own) => {}
-            Ok(LeaseCheck::Other(l)) => {
-                let hint = st.wait_hint(&l.task_id, rel);
-                return Some((
-                    "lease-guard",
-                    format!(
-                        "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.{hint}",
-                        l.task_id, st.name(&l.holder), st.name(&l.holder), task.id
-                    ),
-                ));
-            }
-            Ok(LeaseCheck::Free) => free.push(rel.clone()),
-            Err(e) => st.note("lease-guard", e),
-        }
-    }
-    // Where the write lands: the resolved target when inside the project.
-    let rel = real.or(given)?;
-    if free.contains(&rel) {
-        match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
-            Ok(_) => {}
-            Err(Error::Conflict(m)) => {
-                let hint = overlap_task(&m)
-                    .map(|id| st.wait_hint(id, &rel))
-                    .unwrap_or_default();
-                return Some((
-                    "lease-guard",
-                    format!(
-                        "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.{hint}",
-                        task.id
-                    ),
-                ));
-            }
-            Err(e) => st.note("lease-guard extend", e),
-        }
-    }
-
-    // 8. change-capture: remember the pre-edit content once per task+path.
-    let abs = root.join(&rel);
-    let base_content = match std::fs::read(&abs) {
-        Ok(b) => Some(Some(String::from_utf8_lossy(&b).into_owned())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
-        Err(e) => {
-            st.note("change-capture", e);
-            None
-        }
+    let several = if targets.len() > 1 {
+        " This call edits several files and none of them is changed."
+    } else {
+        ""
     };
-    if let Some(content) = base_content {
-        if let Err(e) = st.ledger.record_base(&task.id, &rel, content) {
-            st.note("change-capture", e);
+    let mut free: Vec<String> = Vec::new();
+    for t in &targets {
+        for rel in t.cands() {
+            let via = if Some(rel) != t.given.as_ref() {
+                format!(" (the target of symlink '{}')", t.path)
+            } else {
+                String::new()
+            };
+            match st.ledger.check_path(Some(&task.id), rel) {
+                Ok(LeaseCheck::Own) => {}
+                Ok(LeaseCheck::Other(l)) => {
+                    let hint = st.wait_hint(&l.task_id, rel);
+                    return Some((
+                        "lease-guard",
+                        format!(
+                            "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it.{several} Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.{hint}",
+                            l.task_id, st.name(&l.holder), st.name(&l.holder), task.id
+                        ),
+                    ));
+                }
+                Ok(LeaseCheck::Free) => free.push(rel.clone()),
+                Err(e) => st.note("lease-guard", e),
+            }
+        }
+    }
+    for t in &targets {
+        let Some(rel) = t.lands().cloned() else { continue };
+        if free.contains(&rel) {
+            match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
+                Ok(_) => {}
+                Err(Error::Conflict(m)) => {
+                    let hint = overlap_task(&m)
+                        .map(|id| st.wait_hint(id, &rel))
+                        .unwrap_or_default();
+                    return Some((
+                        "lease-guard",
+                        format!(
+                            "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.{hint}",
+                            task.id
+                        ),
+                    ));
+                }
+                Err(e) => st.note("lease-guard extend", e),
+            }
+        }
+
+        // 8. change-capture: remember the pre-edit content once per task+path.
+        let abs = root.join(&rel);
+        let base_content = match std::fs::read(&abs) {
+            Ok(b) => Some(Some(String::from_utf8_lossy(&b).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+            Err(e) => {
+                st.note("change-capture", e);
+                None
+            }
+        };
+        if let Some(content) = base_content {
+            if let Err(e) = st.ledger.record_base(&task.id, &rel, content) {
+                st.note("change-capture", e);
+            }
         }
     }
     if task.status != TaskStatus::Running {

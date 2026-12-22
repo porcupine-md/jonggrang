@@ -622,6 +622,81 @@ fn lease_guard_free_extends_then_records() {
     assert_eq!(l.bases.borrow()[0].1, "src/lib/util[1].rs");
 }
 
+/// An edit carrying several paths (`HookInput::file_paths`, e.g. Codex's
+/// `apply_patch`), as any harness would hand it to the policies.
+fn multi_edit(paths: &[&str], root: &Path) -> HookInput {
+    let mut inp = normalize(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": paths[0]}), root),
+    )
+    .unwrap();
+    inp.file_paths = paths.iter().map(|p| p.to_string()).collect();
+    inp
+}
+
+#[test]
+fn multi_path_edit_with_a_foreign_path_is_denied_before_any_change() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/a/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    // Free first, foreign second: the free one must not be leased either.
+    let inp = multi_edit(&["docs/free.md", "src/a/own.rs", "src/b/x.rs"], &root);
+    let o = decide_with_notes(&inp, &id, &l, &FakeInbox::default());
+    assert_eq!(o.policy, Some("lease-guard"));
+    let r = reason(&o);
+    assert!(r.contains("'src/b/x.rs'") && r.contains("t2") && r.contains("w2"), "{r}");
+    assert!(!r.contains("docs/free.md"), "{r}");
+    assert!(r.contains("several files"), "{r}");
+    assert_eq!(l.count("extend_lease"), 0);
+    assert_eq!(l.count("record_base"), 0);
+    let ev = l.events.borrow();
+    assert_eq!(ev[0].3["paths"], json!(["docs/free.md", "src/a/own.rs", "src/b/x.rs"]));
+}
+
+#[test]
+fn multi_path_edit_extends_free_paths_and_records_every_base() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Claimed, &["src/a/**"]));
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let inp = multi_edit(&["src/a/own.rs", "docs/free.md", "docs/new.md"], &root);
+    let o = decide_with_notes(&inp, &id, &l, &FakeInbox::default());
+    assert!(!is_block(&o), "{o:?}");
+    assert_eq!(l.count("extend_lease"), 2);
+    let bases: Vec<String> = l.bases.borrow().iter().map(|b| b.1.clone()).collect();
+    assert_eq!(bases, ["src/a/own.rs", "docs/free.md", "docs/new.md"]);
+    assert_eq!(l.count("mark_running"), 1);
+}
+
+#[test]
+fn multi_path_edit_memory_and_lead_guards_check_every_path() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    l.tasks
+        .borrow_mut()
+        .push(task("t1", Some("w1"), TaskStatus::Running, &["**"]));
+    let i = FakeInbox::default();
+    let w = ident(Some("w1"), Some(Role::Worker), &root);
+    let inp = multi_edit(&["src/x.rs", ".jonggrang/memory/nodes/01X.md"], &root);
+    let o = decide_with_notes(&inp, &w, &l, &i);
+    assert_eq!(o.policy, Some("memory-guard"), "{o:?}");
+
+    let lead = ident(Some("lead"), Some(Role::Lead), &root);
+    let inp = multi_edit(&[".jonggrang/plan.yaml", "src/x.rs"], &root);
+    let o = decide_with_notes(&inp, &lead, &l, &i);
+    assert_eq!(o.policy, Some("agent-first"), "{o:?}");
+    assert!(reason(&o).contains("src/x.rs"));
+    let inp = multi_edit(&[".jonggrang/plan.yaml", ".jonggrang/notes.txt"], &root);
+    assert!(!is_block(&decide_with_notes(&inp, &lead, &l, &i)));
+
+    // A sensitive file among them is denied too.
+    let inp = multi_edit(&["src/x.rs", "certs/server.key"], &root);
+    let o = decide_with_notes(&inp, &w, &l, &i);
+    assert_eq!(o.policy, Some("block-sensitive-files"), "{o:?}");
+}
+
 #[test]
 fn lease_guard_free_conflict_blocks() {
     let (_d, root) = tmp();
