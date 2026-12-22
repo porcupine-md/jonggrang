@@ -249,7 +249,7 @@ fn agent_exited(text: &str) -> bool {
 /// candi only starts an agent in a pane whose shell is the sole foreground
 /// process. A freshly created pane is still running the shell's startup
 /// files, so `agent_pane_busy` is expected for a few seconds: retry for 30s.
-fn start_when_shell_ready(
+pub fn start_when_shell_ready(
     h: &Candi,
     pane: &str,
     name: &str,
@@ -358,7 +358,7 @@ pub fn assign_ids(p: &Project, team: &mut [Member]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn pane_spec(
+pub fn pane_spec(
     p: &Project,
     m: &Member,
     session: Option<&str>,
@@ -383,7 +383,7 @@ fn pane_spec(
 
 /// candi agent names are unique per session: use ours, or prefix with the
 /// project when it is taken.
-fn candi_name(h: &Candi, project: &str, name: &str) -> String {
+pub fn candi_name(h: &Candi, project: &str, name: &str) -> String {
     let taken = |n: &str| h.call("agent.get", json!({"target": n})).is_ok();
     if !taken(name) {
         return name.to_string();
@@ -484,7 +484,6 @@ fn tab_with_env(
 /// to the right with the member's env. Returns the new pane. The caller
 /// registers and starts the agent (see `up`), and may re-run
 /// [`apply_tab_layout`] to restore the tab's preset.
-#[allow(dead_code)] // used by `agent add` (task agent-add)
 pub fn spawn_member(
     p: &Project,
     h: &Candi,
@@ -501,7 +500,6 @@ pub fn spawn_member(
 /// order; the first stays put) and the `board` pane. Every other pane is
 /// parked in a tab of its own, then moved back next to its planned target,
 /// so each split sees the space the plan expects.
-#[allow(dead_code)] // used by `jonggrang layout` (task relayout)
 pub fn apply_tab_layout(
     h: &Candi,
     ws: &str,

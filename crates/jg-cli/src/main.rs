@@ -106,11 +106,14 @@ enum Cmd {
     /// Start the team in a candi workspace (tabs and agents from
     /// jonggrang.yaml, else the default team).
     Up(orchestrate::UpArgs),
-    /// Re-arrange a tab's panes into a layout preset (not implemented yet).
+    /// Show a tab's layout preset, or re-arrange its panes into one.
     Layout {
         tab: String,
-        /// rows | columns | grid | main-top | main-left.
-        preset: String,
+        /// rows | columns | grid | main-top | main-left. Omit to print the current preset.
+        preset: Option<String>,
+        /// right | bottom | none. Default: the tab's board in jonggrang.yaml.
+        #[arg(long, value_name = "PLACE")]
+        board: Option<String>,
         /// Also write it to jonggrang.yaml.
         #[arg(long)]
         save: bool,
@@ -272,18 +275,11 @@ pub enum AgentCmd {
         #[arg(long)]
         pane: Option<String>,
     },
-    /// Add an agent to the team (not implemented yet).
-    Add {
-        name: String,
-        /// claude | pi.
-        #[arg(long, default_value = "claude")]
-        harness: String,
-        /// Agents tab (default: the board's tab).
-        #[arg(long)]
-        tab: Option<String>,
-    },
-    /// Stop a running agent (not implemented yet).
-    Stop { agent: String },
+    /// Add an agent to the running team (spawned with the same kickoff as
+    /// `up`); the tab's layout is re-applied.
+    Add(agentcmd::AddArgs),
+    /// Stop a running agent: close its pane, put its task back in the queue.
+    Stop(agentcmd::StopArgs),
     /// Rename an agent; the old name stays as an alias (not implemented yet).
     Rename { agent: String, new_name: String },
 }
@@ -390,22 +386,24 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             kind,
             pane,
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
-        Cmd::Agent(AgentCmd::Add { name, harness, tab }) => agentcmd::add(
-            &project::open(&root)?,
-            &name,
-            &harness,
-            tab.as_deref(),
-            json,
-        ),
-        Cmd::Agent(AgentCmd::Stop { agent }) => {
-            agentcmd::stop(&project::open(&root)?, &agent, json)
-        }
+        Cmd::Agent(AgentCmd::Add(a)) => agentcmd::add(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Stop(a)) => agentcmd::stop(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::Rename { agent, new_name }) => {
             rename::run(&project::open(&root)?, &agent, &new_name, json)
         }
-        Cmd::Layout { tab, preset, save } => {
-            relayout::run(&project::open(&root)?, &tab, &preset, save, json)
-        }
+        Cmd::Layout {
+            tab,
+            preset,
+            board,
+            save,
+        } => relayout::run_with(
+            &project::open(&root)?,
+            &tab,
+            preset.as_deref().unwrap_or(""),
+            board.as_deref(),
+            save,
+            json,
+        ),
         Cmd::Attach { session } => runtime::attach(&root, session),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
