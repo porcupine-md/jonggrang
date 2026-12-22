@@ -304,26 +304,38 @@ impl Server<'_> {
             }
         };
         let lead = if self.id.role == Some(Role::Lead) {
-            " As lead you plan with task_add and do not edit files yourself."
+            " As lead you plan with task_add, size the team with agent_add / agent_stop (or an \
+             autoscale: block in jonggrang.yaml), restart or forget dead agents with \
+             agent_restart / agent_forget, and do not edit files yourself."
+        } else {
+            ""
+        };
+        let reviewer = if self.id.role == Some(Role::Reviewer) {
+            " As reviewer you get prompts when a task awaits approval: review_next, then \
+             review_approve or review_reject."
         } else {
             ""
         };
         format!(
-            "Jonggrang coordinates several coding agents sharing one checkout. {who}{lead} {} \
+            "Jonggrang coordinates several coding agents sharing one checkout. {who}{lead}{reviewer} {} \
              Workflow: call task_next to claim a task; edit only files inside its leased paths \
-             (lease_extend to add more, lease_list to see who holds what); use link_send to \
-             coordinate with other agents (link_list shows them) and read replies with link_inbox; \
-             call task_done when finished, which runs the task's gate command (run the gate yourself \
-             first: a failed gate moves the task to review and releases its leases). If you are stuck, \
-             call task_block with a reason. If you need another task's work first (its files are \
-             leased), call task_wait {{on: \"tN\"}} (or {{path: \"...\"}}) with a reason and end your \
-             turn: you keep your task and leases and are woken with a `▶ resume` prompt when it is \
-             done. Project memory: task_next shows what earlier tasks \
-             learned about your paths; mem_search / mem_get find more. When you finish, pass \
-             learnings to task_done: decisions, gotchas, conventions others must know — not a diary \
-             (mem_add records one mid-task). Memory is committed with your task's code. Also pass \
-             task_done a `commit` object {{context, what, why, tradeoff, caveats}}: it becomes \
-             the Context:/What:/Why:/Tradeoff:/Caveats: lines of the task commit.",
+             (lease_extend to add more, lease_list to see who holds what); when a file you need is \
+             leased by another task, lease_request asks its holder to release it (keep working or \
+             task_wait {{path}} meanwhile); if you get a lease_request, answer it with lease_release \
+             or link_send why not. A task too big: task_split; one you cannot finish: task_handoff. \
+             Use link_send to coordinate with other agents (link_list shows them) and read replies \
+             with link_inbox; call task_done when finished, which runs the task's gate command (run \
+             the gate yourself first: a failed gate moves the task to review and releases its \
+             leases; a passed one is done, or waits in approval while the team has a reviewer). If \
+             you are stuck, call task_block with a reason. If you need another task's work first, \
+             call task_wait {{on: \"tN\"}} (or {{path: \"...\"}}) with a reason and end your turn: you keep \
+             your task and leases and are woken with a `▶ resume` prompt when it is done. Project \
+             memory: task_next shows what earlier tasks learned about your paths; mem_search / \
+             mem_get find more. When you finish, pass learnings to task_done: decisions, gotchas, \
+             conventions others must know — not a diary (mem_add records one mid-task). Memory is \
+             committed with your task's code. Also pass task_done a `commit` object {{context, what, \
+             why, tradeoff, caveats}}: it becomes the Context:/What:/Why:/Tradeoff:/Caveats: lines of \
+             the task commit.",
             jg_hook::skill_pointer()
         )
     }
@@ -1092,7 +1104,7 @@ fn core_tool_defs() -> Vec<Value> {
             "List tasks on the board (id, title, status, assignee).",
             json!({"status": {
                 "type": "string",
-                "enum": ["queued", "claimed", "running", "waiting", "review", "blocked", "done"],
+                "enum": ["queued", "claimed", "running", "waiting", "approval", "review", "blocked", "done"],
                 "description": "Only list tasks in this status. Omit for all tasks.",
             }}),
             &[],

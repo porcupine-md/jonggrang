@@ -54,7 +54,8 @@ Or one at a time: `jonggrang task add --title … --paths a,b --deps t1 --accept
 
 ## Sizing the team
 
-You start alone. Plan first, then size the team to the work:
+You start alone. Plan first, then size the team to the work — by hand, or let
+the board do it (autoscale, below).
 
 - **How many**: count the tasks that are ready now (queued, deps done) and
   whose `paths` do not overlap. That is how many workers can work at once.
@@ -67,27 +68,62 @@ You start alone. Plan first, then size the team to the work:
   will become ready soon (no task about to finish unblocks one). Keep one
   worker while tasks remain in flight. Stop everyone but yourself when all
   tasks are done.
-- `agent_add {harness, role?, name?, tab?}` (Claude) / `jg_agent_add` (Pi).
-  `role` is `worker` (default) or `reviewer`; the name defaults to the next
-  free `worker-N`. At `max_agents` it is refused: stop an idle agent first.
+- `agent_add {harness, role?, name?, tab?, save?}` (Claude) / `jg_agent_add`
+  (Pi). `role` is `worker` (default) or `reviewer`; the name defaults to the
+  next free `worker-N`; `save` also writes it to `jonggrang.yaml`. At
+  `max_agents` it is refused: stop an idle agent first.
 - `agent_stop {agent}` / `jg_agent_stop`. Its pane closes; a task it still
   held goes back to the queue.
+- `agent_restart {agent}`: a worker whose pane died or was stopped comes back
+  with the same id, name, harness, role and tab; a task it still holds stays
+  its own. Refused while its pane is alive.
+- `agent_forget {agent}` or `agent_forget {all: true}`: drop gone agents (and
+  their names) from the team; ones still holding a task are kept. The CLI is
+  `jonggrang agent forget <agent>` / `jonggrang agent prune`.
 - `agent_rename {agent, name}` / `jonggrang agent rename <agent> <new>` to give
   an agent a clearer name. Old names keep working as aliases.
-- `jonggrang agent hide <agent>` / `jonggrang agent show <agent>|--all` to
-  declutter a tab. Hiding only parks the pane on a background `hidden` tab:
-  the agent keeps running, keeps its task and leases, gets messages and still
-  counts toward `max_agents`. Stop it instead when it has nothing to do.
+- `agent_hide {agent}` / `agent_show {agent}` (or `{all: true}` for every
+  visible worker, never the lead) / `jonggrang agent hide|show`: park a pane on
+  the background `hidden` tab without stopping the agent — it keeps its task,
+  leases and messages, and still counts toward `max_agents`. Stop it instead
+  when it has nothing to do.
 
 Every change is broadcast to all agents. Agents are identified by a stable id
 (`a1`, `a2`, …) and a current name; tools accept either (or a former name).
 `jonggrang layout <tab> <preset>` rearranges a tab (rows, columns, grid,
 main-top, main-left) if the panes get crowded.
 
+### Autoscale
+
+An `autoscale:` block in `jonggrang.yaml` lets the board size the team for you,
+every round:
+
+```yaml
+autoscale:
+  enabled: true       # off by default
+  min_workers: 1      # never stop below this many workers
+  harnesses: [claude, pi]   # added workers take these in turn (balanced)
+  idle_secs: 300      # an idle worker is stopped after this long without work
+```
+
+- It adds one worker per round while ready tasks (paths disjoint from each
+  other and from the leases held) outnumber the workers idle or still
+  starting, never past `max_agents`. A task's `agent` picks its harness; the
+  rest alternate over `harnesses`.
+- It stops workers that have been idle longer than `idle_secs` once no ready
+  task remains — never below `min_workers`, never one holding a task, never a
+  hidden or still-starting one.
+- You get one `[jonggrang] autoscale:` message per change (`added worker-2
+  (pi): 3 ready task(s), 2 can run now, 0 idle`, `stopped worker-3 (idle 12m,
+  no ready task)`), and one line when work waits at `max_agents`.
+- With autoscale on, still add a `reviewer` yourself (see Review): autoscale
+  adds workers only.
+
 ## Running the team
 
-- You get `[jonggrang] board update:` messages (done with commit, blocked with
-  reason, review, waiting, resumed, reclaimed, deadlock). Act on them.
+- You get `[jonggrang] board update:` messages: done with commit, blocked with
+  reason, review, waiting, resumed, reclaimed, deadlock — and the lines below
+  for reviews, splits, handoffs and lease negotiation. Act on them.
 - **review** (gate failed): read the output with `jonggrang task get tN`
   (note). Then either `jonggrang task retry tN` (back to the queue, possibly
   with a fix task in front of it), or add a follow-up task.
@@ -99,3 +135,32 @@ main-top, main-left) if the panes get crowded.
 - Watch with `jonggrang status --json`, `jonggrang lease list` and
   `jonggrang link list`.
 - When every task is done, summarise for the human and stop.
+
+## Review
+
+Add a reviewer (`agent_add {role: "reviewer"}`, or a `reviewer` agent in
+`jonggrang.yaml`). While one is live, a task whose gate passed is `approval`
+(committed, not final) instead of `done`, and the board prompts each idle
+reviewer with `review_next` → `review_approve` / `review_reject`. Without a
+live reviewer a passed gate is `done` at once. The board shows `◇` for tasks
+awaiting review. Lines you get:
+
+- `◇ t3 awaits review (worker-1, commit 4f2a9c1)`; later `✔ t3 done` when
+  approved.
+- `✖ t3 rejected by reviewer-1: back to worker-1 (<reason>)`: it is queued for
+  its previous assignee first. Retry it yourself if that agent is gone.
+
+## Reshaping the plan
+
+Workers can split or hand off their own task; you hear about it:
+
+- `⑂ t3 split by worker-1: 2 new task(s)`: new queued tasks (ids in
+  `jonggrang task list`); the original keeps part of its paths.
+- `⇄ t3 handed off by worker-1 to worker-2` (or `back in the queue`): the
+  next assignee gets the note. Offer it with `task_add`'s follow-ups if it
+  needs a different shape.
+- `⇄ lease request #7: worker-1 (t3) asks task t4 for \`src/api.rs\``: the
+  holder was told how to release (`lease_release`) or refuse. Step in with
+  `link_send` only when they cannot agree; `✂ worker-2 (t4) released …` says it
+  was settled.
+- `− worker-3 forgotten`: a gone agent removed (`agent_forget`).

@@ -41,6 +41,8 @@ pub struct Data {
     pub now: i64,
     /// Files the selected task touched.
     pub touched: Vec<String>,
+    /// Reviewers' claims on tasks awaiting approval (`review_next`).
+    pub claims: Vec<ReviewClaim>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +377,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
         (TaskStatus::Running, n(TaskStatus::Running), "running"),
         (TaskStatus::Claimed, n(TaskStatus::Claimed), "claimed"),
         (TaskStatus::Waiting, n(TaskStatus::Waiting), "waiting"),
+        (TaskStatus::Approval, n(TaskStatus::Approval), "approval"),
         (
             TaskStatus::Review,
             n(TaskStatus::Review) + n(TaskStatus::Blocked),
@@ -616,6 +619,10 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     let second = match t.status {
         TaskStatus::Review | TaskStatus::Blocked => last_line(t.note.as_deref())
             .map(|n| Span::styled(trunc(&format!("   ↳ {n}"), w), Style::new().fg(Color::Red))),
+        TaskStatus::Approval => Some(Span::styled(
+            trunc(&format!("   ◇ awaiting review{}", review_by(d, t)), w),
+            Style::new().fg(Color::Magenta),
+        )),
         TaskStatus::Done => t
             .note
             .as_deref()
@@ -666,6 +673,24 @@ fn last_line(s: Option<&str>) -> Option<String> {
         .map(|l| l.trim().to_string())
 }
 
+/// The agent `id`'s current name, else the id itself (claims store ids).
+fn shown(d: &Data, id: &str) -> String {
+    d.snap
+        .agents
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// Who reviews task `t`: ` (checker, 2m)`, or ` (unclaimed)`.
+fn review_by(d: &Data, t: &Task) -> String {
+    match d.claims.iter().find(|c| c.task_id == t.id) {
+        Some(c) => format!(" ({}, {})", shown(d, &c.reviewer), ago(d.now, c.since)),
+        None => " (unclaimed)".to_string(),
+    }
+}
+
 fn current_tasks(d: &Data) -> HashMap<&str, &str> {
     d.snap
         .tasks
@@ -707,7 +732,11 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 .cloned()
                 .unwrap_or_else(|| a.status.clone())
         };
-        let col = if hidden { Color::DarkGray } else { agent_color(&st) };
+        let col = if hidden {
+            Color::DarkGray
+        } else {
+            agent_color(&st)
+        };
         let mark = if i == sel {
             " \u{25b8} "
         } else if hidden {
@@ -1004,6 +1033,29 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                 ]));
             }
         }
+        TaskStatus::Approval => {
+            // Committed, not final: who reviews it.
+            if let Some(c) = &t.note {
+                lines.push(Line::from(vec![
+                    label("commit"),
+                    Span::styled(c.clone(), Style::new().fg(Color::Magenta)),
+                ]));
+            }
+            lines.push(Line::from(vec![
+                label("review"),
+                Span::styled(
+                    match d.claims.iter().find(|c| c.task_id == t.id) {
+                        Some(c) => format!(
+                            "{}, reviewing since {}",
+                            shown(d, &c.reviewer),
+                            ago(d.now, c.since)
+                        ),
+                        None => "unclaimed: idle reviewers are prompted".to_string(),
+                    },
+                    Style::new().fg(Color::Magenta),
+                ),
+            ]));
+        }
         _ => {
             if let Some(note) = t.note.as_deref().filter(|n| !n.trim().is_empty()) {
                 let red = matches!(t.status, TaskStatus::Review | TaskStatus::Blocked);
@@ -1113,16 +1165,18 @@ fn draw_help(f: &mut Frame, area: Rect) {
         TaskStatus::Queued,
         TaskStatus::Running,
         TaskStatus::Claimed,
+        TaskStatus::Waiting,
+        TaskStatus::Approval,
         TaskStatus::Done,
         TaskStatus::Review,
     ]
     .iter()
     .map(|s| {
         let (g, c) = task_glyph(*s);
-        let name = if *s == TaskStatus::Review {
-            "review/blocked"
-        } else {
-            s.as_str()
+        let name = match s {
+            TaskStatus::Review => "review/blocked",
+            TaskStatus::Approval => "awaiting review",
+            _ => s.as_str(),
         };
         Span::styled(format!(" {g} {name}"), Style::new().fg(c))
     })
@@ -1543,6 +1597,7 @@ fn gather(
         candi: round.candi,
         now: now(),
         touched,
+        claims: p.ledger.review_claims()?,
     })
 }
 
@@ -1754,7 +1809,11 @@ fn prompt_key(p: &Project, _d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         _ => {}
     }
     match prompt {
-        Prompt::Menu { who, mut sel, hidden } => match k.code {
+        Prompt::Menu {
+            who,
+            mut sel,
+            hidden,
+        } => match k.code {
             KeyCode::Char('j') | KeyCode::Down => {
                 sel = (sel + 1) % MENU_LEN;
                 ui.prompt = Some(Prompt::Menu { who, sel, hidden });
@@ -2170,9 +2229,7 @@ fn event_loop(
                 {
                     let size = term.size()?;
                     let area = Rect::new(0, 0, size.width, size.height);
-                    if let Some(i) =
-                        agent_at(area, &data, selected(&data, &ui), m.column, m.row)
-                    {
+                    if let Some(i) = agent_at(area, &data, selected(&data, &ui), m.column, m.row) {
                         ui.agent_sel = i;
                         open_agent_menu(&data, &mut ui);
                         dirty = true;
@@ -2269,6 +2326,15 @@ mod tests {
         );
         let mut done = task("t1", "Todo store", TaskStatus::Done, Some("worker-1"), &[]);
         done.note = Some("4f2a9c1".into());
+        // Passed its gate while a reviewer is live: committed, awaiting review.
+        let mut approval = task(
+            "t7",
+            "OpenAPI schema of the API",
+            TaskStatus::Approval,
+            Some("worker-2"),
+            &["t2"],
+        );
+        approval.note = Some("9c1d2e3f".into());
         let tasks = vec![
             task(
                 "t2",
@@ -2285,6 +2351,7 @@ mod tests {
                 &["t1"],
             ),
             review,
+            approval,
             task(
                 "t5",
                 "Pagination and filtering of the list",
@@ -2364,6 +2431,14 @@ mod tests {
                 Some("worker-2"),
                 serde_json::json!({"to": "worker-1", "message_id": 1}),
             ),
+            ev(
+                6,
+                30,
+                "task.approval",
+                Some("t7"),
+                Some("worker-2"),
+                serde_json::json!({"commit": "9c1d2e3f"}),
+            ),
         ];
         let msg = |id: i64, from: &str, to: &str, body: &str, read: bool| Message {
             id,
@@ -2383,6 +2458,11 @@ mod tests {
                     agent("lead", "claude", "idle", Some(0.21), "w1-p1"),
                     agent("worker-1", "claude", "working", Some(0.47), "w1-p3"),
                     agent("worker-2", "pi", "working", Some(0.88), "w1-p4"),
+                    {
+                        let mut checker = agent("checker", "pi", "idle", Some(0.12), "w1-p5");
+                        checker.role = Role::Reviewer;
+                        checker
+                    },
                 ],
                 leases,
                 events,
@@ -2410,6 +2490,11 @@ mod tests {
             candi: true,
             now: NOW,
             touched: vec!["src/t2/list.rs".into(), "test/t2/list.rs".into()],
+            claims: vec![ReviewClaim {
+                task_id: "t7".into(),
+                reviewer: "checker".into(),
+                since: NOW - 120,
+            }],
         }
     }
 
@@ -2469,6 +2554,7 @@ mod tests {
             "◐ t2",
             "● t3",
             "✖ t4",
+            "◇ t7",
             "○ t5",
             "✔ t1",
             "worker-1",
@@ -2510,8 +2596,53 @@ mod tests {
             "y lay",
             "1 running",
             "1 attention",
+            "◇ 1 approval",
+            "◇ t7  OpenAPI schema",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+    }
+
+    /// A task that passed its gate while a reviewer is live waits in
+    /// `approval`: counted in the header, and its panel shows the commit and
+    /// who reviews it (or that nobody has claimed it yet). The help explains
+    /// the glyph.
+    #[test]
+    fn approval_task_shows_the_review_state() {
+        let mut d = data();
+        let ui = |sel: &str, view: View| Ui {
+            sel: Some(sel.into()),
+            view,
+            ..Ui::default()
+        };
+        let wide = render(&d, &ui("t7", View::Board), 140, 34);
+        for want in [
+            "◇ 1 approval",
+            "◇ t7  OpenAPI schema",
+            "commit",
+            "9c1d2e3f",
+            "review",
+            "checker, reviewing since 2m",
+        ] {
+            assert!(wide.contains(want), "missing {want:?}:\n{wide}");
+        }
+        let narrow = render(&d, &ui("t7", View::Board), 60, 34);
+        assert!(
+            narrow.contains("◇ awaiting review (checker, 2m)"),
+            "{narrow}"
+        );
+        // Not claimed yet: the board says reviewers are being prompted.
+        d.claims.clear();
+        let narrow = render(&d, &ui("t7", View::Board), 60, 34);
+        assert!(narrow.contains("◇ awaiting review (unclaimed)"), "{narrow}");
+        let wide = render(&d, &ui("t7", View::Board), 140, 34);
+        assert!(
+            wide.contains("unclaimed: idle reviewers are prompted"),
+            "{wide}"
+        );
+        let help = render(&d, &ui("t7", View::Help), 100, 40);
+        for want in ["◔ waiting", "◇ awaiting review", "✖ review/blocked"] {
+            assert!(help.contains(want), "missing {want:?}:\n{help}");
         }
     }
 
@@ -2725,7 +2856,7 @@ mod tests {
             t.status = TaskStatus::Done;
         }
         let out = render(&d, &Ui::default(), 60, 30);
-        assert!(out.contains("✔ all done · 6 task(s)"), "{out}");
+        assert!(out.contains("✔ all done · 7 task(s)"), "{out}");
         let ui = Ui {
             view: View::Help,
             ..Ui::default()

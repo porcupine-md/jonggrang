@@ -1,19 +1,21 @@
   JONGGRANG  todo-api  /work/todo-api
- ██░░░░░░░░░░ 1/6  ✔ 1  ◐ 1  ● 1  ✖ 1  ○ 2
-── TASKS ────────────────────────────────────────────── 6 ──
+ ██░░░░░░░░░░ 1/7  ✔ 1  ◐ 1  ● 1  ◇ 1  ✖ 1  ○ 2
+── TASKS ────────────────────────────────────────────── 7 ──
  ◐ memory-bash-gu…  GET /todos endpoint     worker-1 ⤷t1
  ● task-list-colu…  POST /todos with vali…  worker-2 ⤷t1
 ▍✖ t4               Validation errors as …  —        ⤷t1
+ ◇ t7               OpenAPI schema of the…  worker-2 ⤷t2
  ○ t5               Pagination and filter…  —        ⤷t2,t3
  ○ an-id-that-is-…  README usage section    —
  ✔ t1               Todo store              worker-1
  › t4 Implement Validation errors as JSON with tests.
    ↳ expected 422, got 200
 
-── AGENTS ───────────────────────────────────────────── 3 ──
+── AGENTS ───────────────────────────────────────────── 4 ──
  ▸ lead     claude idle    —    ▰▱▱▱▱▱  21%
  ● worker-1 claude working memo…▰▰▰▱▱▱  47%
  ● worker-2 pi     working task…▰▰▰▰▰▱  88%
+ ● checker  pi     idle    —    ▰▱▱▱▱▱  12%
 ── LINK ──────────────────────────────────────── 1 unread ──
   4m lead → worker-1  Use the shared Todo type from t1.
   3m worker-2 → worker-1  I need src/t2/types.rs too: can y…
@@ -23,9 +25,7 @@
   6m task.review    t4 worker-2  from=running
   5m task.claimed   t3 worker-2
   1m link.sent      worker-2  message_id=1  → worker-1
-
-
-
+ 30s task.approval  t7 worker-2  commit=9c1d2e3f
 
 
  07:59:30 nudged worker-2 toward t3

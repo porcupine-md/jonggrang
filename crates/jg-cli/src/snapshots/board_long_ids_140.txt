@@ -1,28 +1,28 @@
   JONGGRANG  todo-api  /work/todo-api
- ████░░░░░░░░░░░░░░░░░░░░ 1/6  ✔ 1 done  ◐ 1 running  ● 1 claimed  ✖ 1 attention  ○ 2 queued
-── TASKS ────────────────────────────────────────────────────────────────── 6 ── ╭ t4 · Validation errors as JSON ─────────────────────────╮
+ ███░░░░░░░░░░░░░░░░░░░░░ 1/7  ✔ 1 done  ◐ 1 running  ● 1 claimed  ◇ 1 approval  ✖ 1 attention  ○ 2 queued
+── TASKS ────────────────────────────────────────────────────────────────── 7 ── ╭ t4 · Validation errors as JSON ─────────────────────────╮
  ◐ memory-bash-guard     GET /todos endpoint                    worker-1 ⤷t1     │✖ review  · 2m ago                                       │
  ● task-list-columns     POST /todos with validation            worker-2 ⤷t1     │role    worker                                           │
 ▍✖ t4                    Validation errors as JSON              —        ⤷t1     │deps    ✔ t1                                             │
- ○ t5                    Pagination and filtering of the list   —        ⤷t2,t3  │                                                         │
- ○ an-id-that-is-far-t…  README usage section                   —                │goal                                                     │
- ✔ t1                    Todo store                             worker-1         │  Implement Validation errors as JSON with tests.        │
-── AGENTS ───────────────────────────────────────────────────────────────── 3 ── │                                                         │
- ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t4/**  test/t4/**                            │
- ● worker-1 claude working memo…▰▰▰▰▰▱▱▱▱▱  47%  15s                             │leases  none held                                        │
- ● worker-2 pi     working task…▰▰▰▰▰▰▰▰▰▱  88%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
-── LINK ──────────────────────────────────────────────────────────── 1 unread ── │gate    cargo test t4                                    │
-  4m lead → worker-1  Use the shared Todo type from t1.                          │                                                         │
-  3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │output                                                   │
-── RECENT ────────────────────────────────────────────────────────────────────── │  running 3 tests                                        │
- 15m task.done        t1 worker-1  commit=4f2a9c1                                │  test todos::rejects_empty ... FAILED                   │
- 10m task.claimed     t2 worker-1                                                │  expected 422, got 200                                  │
-  6m task.review      t4 worker-2  from=running                                  │                                                         │
-  5m task.claimed     t3 worker-2                                                │history                                                  │
-  1m link.sent        worker-2  message_id=1  → worker-1                         │   6m task.review worker-2                               │
-                                                                                 │                                                         │
-                                                                                 │                                                         │
-                                                                                 │                                                         │
+ ◇ t7                    OpenAPI schema of the API              worker-2 ⤷t2     │                                                         │
+ ○ t5                    Pagination and filtering of the list   —        ⤷t2,t3  │goal                                                     │
+ ○ an-id-that-is-far-t…  README usage section                   —                │  Implement Validation errors as JSON with tests.        │
+ ✔ t1                    Todo store                             worker-1         │                                                         │
+── AGENTS ───────────────────────────────────────────────────────────────── 4 ── │paths   src/t4/**  test/t4/**                            │
+ ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │leases  none held                                        │
+ ● worker-1 claude working memo…▰▰▰▰▰▱▱▱▱▱  47%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
+ ● worker-2 pi     working task…▰▰▰▰▰▰▰▰▰▱  88%  15s                             │gate    cargo test t4                                    │
+ ● checker  pi     idle    —    ▰▱▱▱▱▱▱▱▱▱  12%  15s                             │                                                         │
+── LINK ──────────────────────────────────────────────────────────── 1 unread ── │output                                                   │
+  4m lead → worker-1  Use the shared Todo type from t1.                          │  running 3 tests                                        │
+  3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │  test todos::rejects_empty ... FAILED                   │
+── RECENT ────────────────────────────────────────────────────────────────────── │  expected 422, got 200                                  │
+ 15m task.done        t1 worker-1  commit=4f2a9c1                                │                                                         │
+ 10m task.claimed     t2 worker-1                                                │history                                                  │
+  6m task.review      t4 worker-2  from=running                                  │   6m task.review worker-2                               │
+  5m task.claimed     t3 worker-2                                                │                                                         │
+  1m link.sent        worker-2  message_id=1  → worker-1                         │                                                         │
+ 30s task.approval    t7 worker-2  commit=9c1d2e3f                               │                                                         │
                                                                                  │                                                         │
                                                                                  │                                                         │
                                                                                  │                                                         │

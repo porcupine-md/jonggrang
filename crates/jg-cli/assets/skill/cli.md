@@ -9,8 +9,8 @@ Add the global `--json` flag for machine output.
 | Command | Shows |
 |---|---|
 | `jonggrang status --json` | The board: tasks (status, assignee, waits), agents, leases, deadlocks, recent events |
-| `jonggrang task list` / `jonggrang task list --status queued` | Tasks; statuses: queued, claimed, running, waiting, review, blocked, done |
-| `jonggrang task get tN` | One task: goal, paths, deps, gate, note (gate output after a failure, commit after done) |
+| `jonggrang task list` / `jonggrang task list --status queued` | Tasks; statuses: queued, claimed, running, waiting, approval (gate passed, awaiting a reviewer), review, blocked, done |
+| `jonggrang task get tN` | One task: goal, paths, deps, gate, note (gate output after a failure, the commit once the gate passed) |
 | `jonggrang task current` | My current task |
 | `jonggrang diff tN` | Everything task tN changed (base → current file) |
 | `jonggrang lease list` | Which task/agent holds which glob |
@@ -42,6 +42,8 @@ Add the global `--json` flag for machine output.
 | `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
 | `jonggrang agent hide <agent>` / `agent show <agent>` or `--all` | Park or restore a pane. The agent stays live: same task, leases and messages |
+| `jonggrang agent restart <agent>` | Re-spawn a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab; a task it still holds stays its own |
+| `jonggrang agent forget <agent>` / `jonggrang agent prune` | Remove gone agents from the team, freeing their names (`prune`: every gone agent not holding a task) |
 | `jonggrang agent list` | Agents, with `hidden` on a parked pane |
 
 Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or

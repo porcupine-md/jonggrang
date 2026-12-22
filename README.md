@@ -74,7 +74,8 @@ The same flags exist on `task add`: `--title` (required), `--goal`, `--paths`
 
 A task is ready when it is queued and every dependency is done. `task list
 --status queued` filters the board. Statuses: `queued`, `claimed`, `running`,
-`waiting`, `review`, `blocked`, `done`.
+`waiting`, `approval` (gate passed, awaiting a reviewer), `review` (gate
+failed), `blocked`, `done`.
 
 ### Start the team
 
@@ -109,7 +110,9 @@ jonggrang events -f      # NDJSON log; --since N skips older events
 `watch` and `board` share an orchestrator round (default every 2 seconds,
 `--interval`). Dead panes and agents silent for 10 minutes have their
 claimed work put back on the queue. A waiting agent is never reclaimed for
-silence. Idle workers are nudged toward a ready task.
+silence. Idle workers are nudged toward a ready task; idle reviewers are
+prompted toward tasks awaiting approval; with an `autoscale:` block the
+round also adds and stops workers (see [Teams](#teams)).
 
 ### Keybindings
 
@@ -189,6 +192,11 @@ agents:                # the agents `up` starts, one pane each
     role: reviewer
     harness: pi
     tab: review
+autoscale:             # optional: let the board size the team (off by default)
+  enabled: true
+  min_workers: 1       # never stop below this many workers
+  harnesses: [claude, pi]   # added workers take these in turn, balanced
+  idle_secs: 300       # an idle worker is stopped after this long without work
 ```
 
 Errors name the field and its line. Layout presets:
@@ -213,6 +221,11 @@ Change a running team:
 jonggrang agent add --harness pi --save   # next free worker-N, in the board's tab
 jonggrang agent add --role reviewer --name checker --tab review
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
+jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
+jonggrang agent forget worker-2           # drop a gone agent (no task): its name is free again
+jonggrang agent prune                     # forget every gone agent not holding a task
+jonggrang agent hide worker-2             # park its pane on a `hidden` tab; it keeps running
+jonggrang agent show worker-2             # ... and bring it back (`agent show --all`)
 jonggrang agent rename worker-1 alice --save
 jonggrang layout team grid --save         # rearrange a tab without restarting anyone
 jonggrang layout team                     # print its preset
@@ -220,17 +233,35 @@ jonggrang layout team                     # print its preset
 
 `agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
 the lead without `--force`. `--save` writes the change to the team file `up`
-used. The lead does the same with its `agent_add`, `agent_stop` and
-`agent_rename` tools (refused for other roles; the lead cannot pass
-`--force`, so `max_agents` is its hard cap). Every change is broadcast to all agents (a message to
-`*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its task t4 is
-back in the queue`, `worker-1 is now alice (id a2); messages to the old name
-still arrive`.
+used. The lead does the same with its `agent_add`, `agent_stop`,
+`agent_restart`, `agent_forget`, `agent_hide`, `agent_show` and `agent_rename`
+tools (refused for other roles; the lead cannot pass `--force`, so
+`max_agents` is its hard cap). Every change is broadcast to all agents (a
+message to `*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its
+task t4 is back in the queue`, `worker-1 is now alice (id a2); messages to the
+old name still arrive`.
 
 Agents have a stable **id** (`a1`, `a2`, … in the ledger and in `JG_AGENT`)
 and an editable, unique **name**. Old names stay as aliases, so any command
 or tool takes a name, a former name or an id. Output shows the current name.
 `jonggrang link send '*' …` messages everyone.
+
+#### Autoscale
+
+With an `autoscale:` block enabled, every orchestrator round sizes the team:
+
+- **Add**: while ready tasks whose `paths` are disjoint from each other and
+  from the leases held outnumber the workers that are idle or still starting,
+  one worker is added per round (never past `max_agents`). A task's `agent`
+  picks the harness; otherwise `harnesses` are balanced over the live ones.
+- **Stop**: once no worker task is ready at all, workers idle for `idle_secs`
+  are stopped, longest first — never below `min_workers`, never one holding a
+  task, never a hidden or still-starting one.
+- The lead gets one `[jonggrang] autoscale:` message per change (`added
+  worker-2 (pi): 3 ready task(s), 2 can run now, 0 idle`) and one line when
+  work waits at `max_agents`. The board log shows the same.
+
+Autoscale adds workers only; add a reviewer yourself.
 
 ### Global team config
 
@@ -295,16 +326,46 @@ does not revert it (the holder may have uncommitted work there). Do not
 **Gate.** `accept` is a shell command run from the project root when the task
 is finished. Pass: the task is done and jonggrang commits **only the paths
 that task touched**, as `tN: <title>`, with `Jonggrang-Task` and
-`Jonggrang-Agent` trailers. Fail: the task goes to `review` and its leases
-are released. Done is also refused while link messages are unread. Context
-use is shown on the board but never blocks anything: each agent's harness
-compacts on its own. Humans retry with `jonggrang task retry tN`.
+`Jonggrang-Agent` trailers — or, while the team has a live reviewer, the task
+waits in `approval` until a reviewer approves it (see Review). Fail: the task
+goes to `review` and its leases are released. Done is also refused while link
+messages are unread. Context use is shown on the board but never blocks
+anything: each agent's harness compacts on its own. Humans retry with
+`jonggrang task retry tN`.
 
 **task_wait.** If a worker needs another task's output first, it waits
 (`jonggrang task wait --on tN` and/or `--path P`, plus `--reason`) and stops.
 The task stays claimed, keeps its leases, and the board wakes the agent when
 the dependency is done or the path is free (or if the dependency is blocked,
 in review, or reclaimed). A wait that would cycle is refused.
+
+**Lease requests.** A worker that needs a file another task leases asks the
+holder with `lease_request {path, reason}` instead of just waiting: the holder
+gets a link message saying how to answer, and the asker is told when the file
+is free (meanwhile it keeps working or `task_wait {path}`). The holder gives
+the glob up with `lease_release {glob}` (refused, releasing nothing, once its
+town task touched a file under it) or replies why not; `lease_requests` lists
+the open ones. The lead sees `⇄ lease request #7: …` in its board update and
+steps in only if they cannot agree.
+
+**Split and handoff.** A task that turns out too big can be split
+(`task_split {keep_paths, parts}`): the task keeps `keep_paths` (every file
+it already touched must match) and the parts are queued as new tasks, with
+their own paths, gate and deps. One the assignee cannot finish goes back with
+`task_handoff {note, to?}`: the next assignee (or `to`) sees the note in
+`task_next`. Both are for the task's own assignee; the lead hears about them
+(`⑂ t3 split …`, `⇄ t3 handed off …`).
+
+**Review.** With a `reviewer` agent on the team (`role: reviewer` in
+`jonggrang.yaml`, or `agent add --role reviewer`), a passed gate makes the
+task `approval` instead of `done`: the commit is made, but it is not final.
+The board prompts each idle reviewer; `review_next` claims a task and says
+how to see the change (`jonggrang diff tN`), then `review_approve {task}`
+makes it `done` (dependents may start) or `review_reject {task, reason}`
+sends it back to the queue for its previous assignee, who gets the reason as
+the task note and a link message. Without a live reviewer a passed gate is
+`done` at once. The board shows `◇` for tasks awaiting review and who is
+reviewing them.
 
 **Other policies.** Managed agents cannot read `.env` or `.env.*`. The lead
 role may not edit project files (only `.jonggrang/`). Nobody edits
@@ -347,7 +408,7 @@ its paths.
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
 | `jonggrang up` / `attach` | start the team / join the session |
-| `jonggrang agent …` | `add`, `stop`, `rename`, `register` |
+| `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |
 | `jonggrang layout <tab> [preset]` | show or change a tab's layout |
 | `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
 | `jonggrang files` / `git` | viewer and git UI |

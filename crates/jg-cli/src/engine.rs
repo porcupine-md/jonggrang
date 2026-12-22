@@ -868,6 +868,40 @@ pub fn lead_line(e: &Event) -> Option<String> {
                 jg_core::wait::cycle_text(&c)
             )
         }
+        // Review flow: a passed gate waits for a reviewer; a rejection goes back.
+        "task.approval" => match s("commit") {
+            Some(c) => format!("◇ {t} awaits review ({who}, commit {c})"),
+            None => format!("◇ {t} awaits review ({who})"),
+        },
+        "task.rejected" => format!(
+            "✖ {t} rejected by {}: back to {who} ({})",
+            s("rejected_by").unwrap_or_else(|| "reviewer".into()),
+            s("reason").unwrap_or_else(|| "no reason".into())
+        ),
+        // Split and handoff reshape the plan the lead made.
+        "task.split" => {
+            let n = e.data["added"].as_array().map(|a| a.len()).unwrap_or(0);
+            format!("⑂ {t} split by {who}: {n} new task(s)")
+        }
+        "task.handed" => match s("to") {
+            Some(to) => format!("⇄ {t} handed off by {who} to {to}"),
+            None => format!("⇄ {t} handed off by {who}: back in the queue"),
+        },
+        // Lease negotiation: the lead arbitrates when a holder says no.
+        "lease.requested" => format!(
+            "⇄ lease request #{}: {who} ({t}) asks task {} for `{}`",
+            e.data["request"],
+            s("to_task").unwrap_or_else(|| "?".into()),
+            s("path").unwrap_or_else(|| "?".into())
+        ),
+        "lease.released" => {
+            let g: Vec<&str> = e.data["globs"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            format!("✂ {who} ({t}) released {}", g.join(", "))
+        }
+        "agent.forgotten" => format!("− {who} forgotten"),
         _ => return None,
     })
 }
@@ -995,6 +1029,89 @@ mod tests {
             pane_title(&a, Some(&t)),
             "worker-1 · claude · t1 Todo store"
         );
+    }
+
+    /// The lead hears about the review flow, splits, handoffs and lease
+    /// negotiation, one line each, in the board-update style.
+    #[test]
+    fn lead_lines_for_review_split_handoff_and_leases() {
+        let ev = |kind: &str, task: Option<&str>, agent: Option<&str>, data: Value| Event {
+            seq: 0,
+            at: 0,
+            kind: kind.into(),
+            task_id: task.map(str::to_string),
+            agent: agent.map(str::to_string),
+            data,
+        };
+        let line = |e: &Event| lead_line(e).unwrap();
+        assert_eq!(
+            line(&ev(
+                "task.approval",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"commit": "4f2a9c1"})
+            )),
+            "◇ t3 awaits review (worker-1, commit 4f2a9c1)"
+        );
+        assert_eq!(
+            line(&ev(
+                "task.rejected",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"rejected_by": "reviewer-1", "reason": "tests missing\nmore"})
+            )),
+            "✖ t3 rejected by reviewer-1: back to worker-1 (tests missing)"
+        );
+        assert_eq!(
+            line(&ev(
+                "task.split",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"added": [{"id": "t9"}, {"id": "t10"}]})
+            )),
+            "⑂ t3 split by worker-1: 2 new task(s)"
+        );
+        assert_eq!(
+            line(&ev(
+                "task.handed",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"to": null, "note": "…"})
+            )),
+            "⇄ t3 handed off by worker-1: back in the queue"
+        );
+        assert_eq!(
+            line(&ev(
+                "task.handed",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"to": "worker-2"})
+            )),
+            "⇄ t3 handed off by worker-1 to worker-2"
+        );
+        assert_eq!(
+            line(&ev(
+                "lease.requested",
+                Some("t3"),
+                Some("worker-1"),
+                json!({"request": 7, "path": "src/api.rs", "to_task": "t4", "glob": "src/**"})
+            )),
+            "⇄ lease request #7: worker-1 (t3) asks task t4 for `src/api.rs`"
+        );
+        assert_eq!(
+            line(&ev(
+                "lease.released",
+                Some("t4"),
+                Some("worker-2"),
+                json!({"globs": ["src/api.rs", "src/b.rs"]})
+            )),
+            "✂ worker-2 (t4) released src/api.rs, src/b.rs"
+        );
+        assert_eq!(
+            line(&ev("agent.forgotten", None, Some("worker-3"), json!({}))),
+            "− worker-3 forgotten"
+        );
+        assert!(lead_line(&ev("review.claimed", Some("t3"), Some("r1"), json!({}))).is_none());
     }
 
     #[test]
