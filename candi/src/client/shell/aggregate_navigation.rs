@@ -265,9 +265,31 @@ pub(super) fn online_agent_targets(
     active_endpoint_id: &ClientEndpointId,
     sort: crate::config::AgentPanelSortConfig,
 ) -> Vec<AggregateAgentTarget> {
+    online_agent_targets_filtered(endpoints, active_endpoint_id, sort, false)
+}
+
+/// Online agents whose status is blocked, in the same order as the agent panel.
+pub(super) fn online_blocked_agent_targets(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+) -> Vec<AggregateAgentTarget> {
+    online_agent_targets_filtered(endpoints, active_endpoint_id, sort, true)
+}
+
+fn online_agent_targets_filtered(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+    blocked_only: bool,
+) -> Vec<AggregateAgentTarget> {
     aggregate_agent_rows(endpoints, active_endpoint_id, sort)
         .into_iter()
-        .filter(|row| !row.endpoint.stale())
+        .filter(|row| {
+            !row.endpoint.stale()
+                && (!blocked_only
+                    || row.agent.agent_status == crate::api::schema::AgentStatus::Blocked)
+        })
         .map(|row| AggregateAgentTarget {
             endpoint_id: row.endpoint.endpoint_id.clone(),
             pane_id: row.agent.pane_id.clone(),

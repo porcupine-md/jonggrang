@@ -70,6 +70,48 @@ fn hint_bar_reserves_the_last_row_with_mode_agents_and_version() {
 }
 
 #[test]
+fn hint_bar_shows_next_blocked_keybind_and_cycles() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut snap = agents_snapshot();
+    snap.agents.push(agent("pane_4", AgentStatus::Blocked, 4));
+    state.set_snapshot(Box::new(snap.clone()));
+    state.set_pane_surface(surface());
+
+    state.handle_input_bytes(&[0x02]);
+    let prefix = &frame_rows(&state.compose(220, 30).expect("prefix"))[29];
+    assert!(
+        prefix.contains("B blocked"),
+        "prefix hint bar should offer B blocked: {prefix}"
+    );
+    // Leave prefix mode before the key sequence under test.
+    state.handle_input_bytes(b"\x1b");
+
+    let focus = |state: &mut ClientShellState| {
+        state.handle_input_bytes(&[0x02]);
+        let outcome = state.handle_input_bytes(b"B");
+        outcome
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                ClientShellAction::Endpoint { request, .. } => match &request.method {
+                    crate::api::schema::Method::PaneFocus(target) => Some(target.pane_id.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected pane focus, got {:?}", outcome.actions))
+    };
+    // Not on a blocked agent: jump to the first blocked pane in panel order.
+    assert_eq!(focus(&mut state), "pane_3");
+    snap.focused_pane_id = Some("pane_3".into());
+    state.set_snapshot(Box::new(snap.clone()));
+    assert_eq!(focus(&mut state), "pane_4");
+    snap.focused_pane_id = Some("pane_4".into());
+    state.set_snapshot(Box::new(snap));
+    assert_eq!(focus(&mut state), "pane_3");
+}
+
+#[test]
 fn hint_bar_never_wraps_and_can_be_disabled() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(agents_snapshot()));

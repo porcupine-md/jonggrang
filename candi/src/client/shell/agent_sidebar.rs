@@ -58,6 +58,37 @@ pub(super) fn ordered_agent_pane_ids(
         .collect()
 }
 
+/// Next blocked agent in panel order, wrapping. `None` when none are blocked.
+/// A focused blocked agent advances; otherwise the first blocked agent.
+pub(super) fn next_blocked_pane_id(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+) -> Option<String> {
+    let order = ordered_agent_pane_ids(snapshot, sort);
+    let blocked = order
+        .iter()
+        .filter(|pane_id| {
+            snapshot.agents.iter().any(|agent| {
+                agent.pane_id == pane_id.as_str()
+                    && agent.agent_status == crate::api::schema::AgentStatus::Blocked
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if blocked.is_empty() {
+        return None;
+    }
+    let next = match snapshot
+        .focused_pane_id
+        .as_deref()
+        .and_then(|focused| blocked.iter().position(|pane_id| pane_id == focused))
+    {
+        Some(index) => (index + 1) % blocked.len(),
+        None => 0,
+    };
+    Some(blocked[next].clone())
+}
+
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,

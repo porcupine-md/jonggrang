@@ -185,6 +185,7 @@ pub(super) fn prefix_hints(keybinds: &LiveKeybindConfig) -> Vec<KeyHint> {
         single(&k.rename_pane, "rename", 16),
         single(&k.help, "keys", 3),
         single(&k.detach, "detach", 6),
+        single(&k.next_blocked_agent, "blocked", 4),
     ];
     hints.extend(entries.into_iter().flatten());
     hints.push(KeyHint {
@@ -803,6 +804,7 @@ mod tests {
                 "P rename",
                 "? keys",
                 "q detach",
+                "B blocked",
                 "esc cancel",
             ]
         );

@@ -161,6 +161,7 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # next_workspace = ""     # optional, unset by default
 # previous_agent = ""     # optional, unset by default
 # next_agent = ""         # optional, unset by default
+# next_blocked_agent = "prefix+shift+b"  # next blocked agent, cycling (`B`)
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
 # remote_image_paste = "ctrl+v" # only active in jonggrang runtime --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"

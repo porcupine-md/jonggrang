@@ -929,6 +929,29 @@ impl ClientShellState {
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
+            KeybindAction::NextBlockedAgent => {
+                let pane_id = super::agent_sidebar::next_blocked_pane_id(
+                    snapshot,
+                    self.config.agent_panel_sort,
+                )?;
+                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                    snapshot,
+                    self.config.agent_panel_sort,
+                );
+                if !self
+                    .hits
+                    .agents
+                    .iter()
+                    .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
+                {
+                    let index = agents
+                        .iter()
+                        .position(|id| id == &pane_id)
+                        .unwrap_or(0);
+                    self.agent_scroll = index.min(self.hits.agent_max_scroll);
+                }
+                Some(Method::PaneFocus(PaneTarget { pane_id }))
+            }
             KeybindAction::SwitchWorkspace(index) => {
                 let entries = self.navigation_workspace_entries(snapshot);
                 let workspace_id = snapshot

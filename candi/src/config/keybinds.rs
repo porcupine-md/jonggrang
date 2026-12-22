@@ -368,6 +368,7 @@ pub struct Keybinds {
     pub next_workspace: ActionKeybinds,
     pub previous_agent: ActionKeybinds,
     pub next_agent: ActionKeybinds,
+    pub next_blocked_agent: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -551,6 +552,7 @@ impl Config {
             next_workspace: empty_action!(),
             previous_agent: empty_action!(),
             next_agent: empty_action!(),
+            next_blocked_agent: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -684,6 +686,7 @@ impl Config {
             apply_action!(keybinds.next_workspace, next_workspace, source);
             apply_action!(keybinds.previous_agent, previous_agent, source);
             apply_action!(keybinds.next_agent, next_agent, source);
+            apply_action!(keybinds.next_blocked_agent, next_blocked_agent, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,
@@ -2360,6 +2363,37 @@ switch_tab = "prefix+?"
         assert!(!diagnostics.iter().any(|diag| {
             diag.contains("kept keys.switch_tab") && diag.contains("disabled keys.help")
         }));
+    }
+
+    #[test]
+    fn default_keybind_next_blocked_agent_does_not_conflict_with_sidebar() {
+        let config = Config::default();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            !diagnostics.iter().any(|diag| diag.contains("next_blocked_agent")),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.next_blocked_agent),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('b'),
+                KeyModifiers::SHIFT
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.toggle_sidebar),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('b'),
+                KeyModifiers::empty()
+            ))]
+        );
+        assert!(kb
+            .next_blocked_agent
+            .matches_prefix(&KeyEvent::new(KeyCode::Char('B'), KeyModifiers::empty())));
+        assert!(!kb
+            .toggle_sidebar
+            .matches_prefix(&KeyEvent::new(KeyCode::Char('B'), KeyModifiers::empty())));
     }
 
     #[test]
