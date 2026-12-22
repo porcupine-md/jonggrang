@@ -43,6 +43,11 @@ pub struct UpArgs {
     /// Do not open the `files` tab (the file viewer at the project root).
     #[arg(long)]
     pub no_files: bool,
+    /// Team config: project | global | <path>. Default: the project's
+    /// jonggrang.yaml or the global one (asked when both exist and there is
+    /// a terminal; otherwise the project file); with neither, the lead alone.
+    #[arg(long, value_name = "WHICH")]
+    pub config: Option<String>,
     /// Print the team `up` would start (jonggrang.yaml plus flags) and exit.
     #[arg(long)]
     pub dry_run: bool,
@@ -171,13 +176,25 @@ const TOOLS: &[&str] = &[
     "mem_add",
 ];
 
+/// [`kickoff_text_for`] with the default `max_agents`.
 pub fn kickoff_text(m: &Member) -> String {
+    kickoff_text_for(m, crate::team::DEFAULT_MAX_AGENTS)
+}
+
+/// The first prompt an agent gets. The lead's says it starts alone and
+/// sizes the team (at most `max_agents`, itself included).
+pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
     let pointer = jg_hook::skill_pointer();
     let base = if m.role == Role::Lead {
-        "You are the lead. Plan with task_add; never edit code; watch with `jonggrang status`. \
-         You get `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
-         wait on each other, resume, are reclaimed or deadlock."
-            .to_string()
+        format!(
+            "You are the lead. You start alone. Plan with task_add; never edit code; watch with \
+             `jonggrang status`. After planning, add workers sized to the work that can run in \
+             parallel (agent_add, or `jonggrang agent add --harness claude|pi`), up to \
+             max_agents = {max_agents} agents including you; when the queue is empty, stop idle \
+             workers (agent_stop, or `jonggrang agent stop <name>`). You get \
+             `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
+             wait on each other, resume, are reclaimed or deadlock."
+        )
     } else {
         format!(
             "You are {}, a {} worker in a jonggrang team. Loop: call task_next; work only inside \
@@ -601,10 +618,21 @@ fn sh_quote(s: &str) -> String {
 }
 
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
-    let mut spec = crate::team::Team::load_or_default(&p.root)?
+    use std::io::IsTerminal;
+    let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let source = crate::team::choose(
+        &p.root,
+        a.config.as_deref(),
+        tty,
+        crate::team::ask_on_terminal,
+    )?;
+    let mut spec = crate::team::Team::load_source(&source)?
         .with_agents_from_flags(a.lead.as_deref(), a.workers.as_deref())?;
     if a.no_files {
         spec = spec.without_files();
+    }
+    if !json {
+        eprintln!("{} team config: {}", dim("·"), source.describe());
     }
     if a.dry_run {
         if json {
@@ -654,6 +682,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             "session": session,
             "workspace": ws,
             "board_pane": board,
+            // `agent add`, `layout --save` read and write this config.
+            "team_config": source.path(),
         }))?,
     )?;
     let _ = h.set_title(&board, crate::engine::BOARD_TITLE);
@@ -682,7 +712,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         if a.no_kickoff {
             p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
         } else {
-            crate::engine::set_kickoff(p, &m.id, &kickoff_text(m), hname)?;
+            crate::engine::set_kickoff(p, &m.id, &kickoff_text_for(m, spec.max_agents), hname)?;
         }
     }
     // The board runs while the team starts.

@@ -178,7 +178,7 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
         } else if w.ends_with(".mcp.json") {
             "claude MCP server"
         } else if w.ends_with(crate::team::TEAM_FILE) {
-            "team for `up` (edit and commit it)"
+            "team for `up`: the lead alone, max_agents 6 (a personal default can live in ~/.config/jonggrang/jonggrang.yaml)"
         } else if w.ends_with("jonggrang.ts") {
             "pi extension (hooks + tools)"
         } else {

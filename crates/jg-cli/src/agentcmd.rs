@@ -219,6 +219,18 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     if p.ledger.resolve_agent(&name)?.is_some() || team.agents.iter().any(|x| x.name == name) {
         bail!("agent name {name} is taken");
     }
+    let live = p
+        .ledger
+        .list_agents()?
+        .into_iter()
+        .filter(|x| x.status != "gone" && x.pane_id.is_some())
+        .count();
+    if live >= team.max_agents {
+        bail!(
+            "the team already has {live} agents (max_agents: {}): stop one first, or raise max_agents in jonggrang.yaml",
+            team.max_agents
+        );
+    }
     let r = running(p)?;
     let mut m = Member {
         id: String::new(),

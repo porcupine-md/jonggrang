@@ -85,31 +85,50 @@ impl AgentSpec {
     }
 }
 
+/// Default `max_agents` (the lead counts).
+pub const DEFAULT_MAX_AGENTS: usize = 6;
+
+fn default_max_agents() -> usize {
+    DEFAULT_MAX_AGENTS
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Team {
+    /// The most agents the team may have, the lead included (`agent add`
+    /// and the lead's agent tools stop there).
+    #[serde(default = "default_max_agents")]
+    pub max_agents: usize,
     #[serde(default)]
     pub tabs: Vec<TabSpec>,
     #[serde(default)]
     pub agents: Vec<AgentSpec>,
 }
 
-/// Commented example `jonggrang init` writes when there is no team file.
+/// Commented example `jonggrang init` writes when there is no team file:
+/// the lead alone (it adds workers as the plan needs them).
 pub const EXAMPLE: &str = "\
 # jonggrang team: what `jonggrang up` starts. Commit this file.
+# A personal default for every project can live in
+# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with
+# both, `up` asks which to use (or pass --config project|global|<path>).
 #
+# max_agents: the most agents the team may have, the lead included. The lead
+#   starts alone and adds workers sized to the parallel work (agent_add, or
+#   `jonggrang agent add`), up to this many.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
 #   kind:   agents (default) | files (file viewer) | git (git view)
 #   layout: rows | columns | grid | main-top | main-left (agents tabs)
 #   board:  right | bottom | none; exactly one tab has the board
-# agents: one per agent pane.
+# agents: the agents `up` starts, one pane each.
 #   name:    display name, unique (lowercase letters, digits, '-')
 #   role:    lead | worker | reviewer; at most one lead
 #   harness: claude | pi
 #   tab:     an agents tab above
 #
 # `jonggrang up --lead K --workers K1,K2` overrides the agents.
+max_agents: 6
 tabs:
   - name: team
     layout: main-top
@@ -123,28 +142,163 @@ agents:
     role: lead
     harness: claude
     tab: team
-  - name: worker-1
-    role: worker
-    harness: claude
-    tab: team
-  - name: worker-2
-    role: worker
-    harness: pi
-    tab: team
 ";
+
+/// The personal team file: `$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml`,
+/// else `~/.config/jonggrang/jonggrang.yaml`.
+pub fn global_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("jonggrang").join(TEAM_FILE))
+}
+
+/// Where `up`'s team came from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Project(PathBuf),
+    Global(PathBuf),
+    /// `--config <path>`.
+    File(PathBuf),
+    /// No config: the lead alone.
+    Default,
+}
+
+impl Source {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Source::Project(p) | Source::Global(p) | Source::File(p) => Some(p),
+            Source::Default => None,
+        }
+    }
+    pub fn describe(&self) -> String {
+        match self {
+            Source::Project(p) => format!("project {}", p.display()),
+            Source::Global(p) => format!("global {}", p.display()),
+            Source::File(p) => p.display().to_string(),
+            Source::Default => "built-in (lead only)".into(),
+        }
+    }
+}
+
+/// Which config `up` uses. `flag` is `--config project|global|<path>` (it
+/// always wins, and a missing file is an error). Otherwise: both the
+/// project and the global file → `ask` (only when `tty`; without a
+/// terminal the project file wins); one of them → it; none → the lead alone.
+pub fn choose(
+    root: &Path,
+    flag: Option<&str>,
+    tty: bool,
+    ask: impl FnOnce(&Path, &Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<Source> {
+    choose_in(root, global_path(), flag, tty, ask)
+}
+
+/// [`choose`] with the global file's path given.
+fn choose_in(
+    root: &Path,
+    global: Option<PathBuf>,
+    flag: Option<&str>,
+    tty: bool,
+    ask: impl FnOnce(&Path, &Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<Source> {
+    let project = path(root);
+    match flag.map(str::trim).filter(|f| !f.is_empty()) {
+        Some("project") => {
+            if !project.is_file() {
+                bail!("--config project: no {}", project.display());
+            }
+            return Ok(Source::Project(project));
+        }
+        Some("global") => {
+            let g = global.context("--config global: neither $XDG_CONFIG_HOME nor $HOME is set")?;
+            if !g.is_file() {
+                bail!("--config global: no {}", g.display());
+            }
+            return Ok(Source::Global(g));
+        }
+        Some(p) => {
+            let f = root.join(p);
+            if !f.is_file() {
+                bail!("--config {p}: no such file");
+            }
+            return Ok(Source::File(f));
+        }
+        None => {}
+    }
+    let global = global.filter(|g| g.is_file());
+    Ok(match (project.is_file(), global) {
+        (true, Some(g)) => {
+            if tty && !ask(&project, &g)? {
+                Source::Global(g)
+            } else {
+                Source::Project(project)
+            }
+        }
+        (true, None) => Source::Project(project),
+        (false, Some(g)) => Source::Global(g),
+        (false, None) => Source::Default,
+    })
+}
+
+/// Ask on the terminal: project (default) or global. `true` = project.
+pub fn ask_on_terminal(project: &Path, global: &Path) -> anyhow::Result<bool> {
+    use std::io::Write;
+    eprint!(
+        "Two team configs:\n  1) project  {}\n  2) global   {}\nUse which? [1/2, default 1] ",
+        project.display(),
+        global.display()
+    );
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let a = line.trim().to_lowercase();
+    Ok(!(a == "2" || a == "g" || a == "global"))
+}
 
 pub fn path(root: &Path) -> PathBuf {
     root.join(TEAM_FILE)
 }
 
 impl Team {
-    /// Today's team: lead claude and workers claude, pi in tab `team`
+    /// The team without any config: the lead (claude) alone in tab `team`
     /// (main-top, board right), then the `files` and `git` tabs.
     pub fn default_team() -> Team {
         Team::parse(EXAMPLE).expect("built-in team parses")
     }
 
+    /// The team at `source` (validated).
+    pub fn load_source(source: &Source) -> anyhow::Result<Team> {
+        match source.path() {
+            None => Ok(Team::default_team()),
+            Some(p) => {
+                let src =
+                    std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+                Team::parse(&src).with_context(|| format!("in {}", p.display()))
+            }
+        }
+    }
+
+    /// The config file the running team uses: what `up` recorded in
+    /// runtime.json, else the project file, else the global one.
+    pub fn active_path(root: &Path) -> Option<PathBuf> {
+        let recorded = std::fs::read_to_string(crate::link::runtime_file(root))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["team_config"].as_str().map(PathBuf::from))
+            .filter(|p| p.is_file());
+        recorded
+            .or_else(|| Some(path(root)).filter(|p| p.is_file()))
+            .or_else(|| global_path().filter(|p| p.is_file()))
+    }
+
     /// `jonggrang.yaml` under `root`, validated; `None` when absent.
+    #[allow(dead_code)] // project file only; `up` uses choose + load_source
     pub fn load(root: &Path) -> anyhow::Result<Option<Team>> {
         let p = path(root);
         match std::fs::read_to_string(&p) {
@@ -154,17 +308,22 @@ impl Team {
         }
     }
 
-    /// The file under `root`, else the default team.
+    /// The running team's config ([`Team::active_path`]), else the default
+    /// team (the lead alone). Never prompts.
     pub fn load_or_default(root: &Path) -> anyhow::Result<Team> {
-        Ok(Team::load(root)?.unwrap_or_else(Team::default_team))
+        match Team::active_path(root) {
+            Some(p) => Team::load_source(&Source::File(p)),
+            None => Ok(Team::default_team()),
+        }
     }
 
-    /// Validate and write `jonggrang.yaml` (comments are not kept).
-    #[allow(dead_code)] // used by `agent add --save` / `layout --save` (later tasks)
+    /// Validate and write the team to the file it came from
+    /// ([`Team::active_path`]), else the project's `jonggrang.yaml`.
+    /// Comments are not kept.
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {
         let src = serde_yaml::to_string(self)?;
         Team::parse(&src)?;
-        let p = path(root);
+        let p = Team::active_path(root).unwrap_or_else(|| path(root));
         std::fs::write(&p, src).with_context(|| format!("write {}", p.display()))
     }
 
@@ -190,6 +349,18 @@ impl Team {
         }
         if self.agents.is_empty() {
             bail!("{TEAM_FILE}: agents: at least one agent is needed");
+        }
+        if self.max_agents < self.agents.len().max(1) {
+            let at = src
+                .lines()
+                .position(|l| l.starts_with("max_agents:"))
+                .map(|n| format!(" line {}", n + 1))
+                .unwrap_or_default();
+            bail!(
+                "{TEAM_FILE}{at}: max_agents: {} is less than the {} agent(s) listed",
+                self.max_agents,
+                self.agents.len()
+            );
         }
         for (i, t) in self.tabs.iter().enumerate() {
             if !valid_name(&t.name) {
@@ -299,6 +470,8 @@ impl Team {
                 tab: tab.clone(),
             })
             .collect();
+        // Flags asking for more agents than max_agents raise it.
+        self.max_agents = self.max_agents.max(self.agents.len());
         Ok(self)
     }
 
@@ -355,4 +528,45 @@ fn line_of(src: &str, section: &str, i: usize, field: &str) -> Option<usize> {
         }
     }
     item_line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both files and a terminal: the answer picks; no terminal: the
+    /// project file, without asking.
+    #[test]
+    fn both_configs_ask_only_on_a_terminal() {
+        let d = tempfile::tempdir().unwrap();
+        let g = d.path().join("global.yaml");
+        std::fs::write(path(d.path()), EXAMPLE).unwrap();
+        std::fs::write(&g, EXAMPLE).unwrap();
+        let pick = |tty, answer: bool| {
+            let mut asked = false;
+            let s = choose_in(d.path(), Some(g.clone()), None, tty, |p, gl| {
+                assert_eq!((p, gl), (path(d.path()).as_path(), g.as_path()));
+                asked = true;
+                Ok(answer)
+            })
+            .unwrap();
+            (s, asked)
+        };
+        assert_eq!(pick(true, true), (Source::Project(path(d.path())), true));
+        assert_eq!(pick(true, false), (Source::Global(g.clone()), true));
+        assert_eq!(pick(false, false), (Source::Project(path(d.path())), false));
+        // A flag never asks.
+        let s = choose_in(d.path(), Some(g.clone()), Some("global"), true, |_, _| {
+            panic!("asked despite --config")
+        });
+        assert_eq!(s.unwrap(), Source::Global(g));
+    }
+
+    #[test]
+    fn default_team_is_the_lead_alone() {
+        let t = Team::default_team();
+        assert_eq!(t.max_agents, DEFAULT_MAX_AGENTS);
+        assert_eq!(t.agents.len(), 1);
+        assert_eq!(t.agents[0].role(), Role::Lead);
+    }
 }

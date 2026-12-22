@@ -107,6 +107,7 @@ impl Proj {
             .env("JG_ROOT", self.root())
             .env("NO_COLOR", "1")
             .env("CANDI_SOCKET_PATH", self.root().join("candi.sock"))
+            .env("XDG_CONFIG_HOME", self.root().join(".xdg"))
             .env_remove("JG_AGENT")
             .env_remove("CANDI_SESSION");
         if let Some(a) = agent {
@@ -183,8 +184,8 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         None,
         &["--json", "agent", "add", "--harness", "pi", "--save"],
     );
-    // worker-1 and worker-2 are taken (ledger / jonggrang.yaml): worker-3.
-    assert_eq!(v["name"], "worker-3", "{v}");
+    // worker-1 is taken (ledger): worker-2.
+    assert_eq!(v["name"], "worker-2", "{v}");
     assert_eq!(v["id"], "a3");
     assert_eq!(v["tab"], "team");
     let pane = v["pane_id"].as_str().unwrap().to_string();
@@ -204,7 +205,7 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["name"] == "worker-3")
+        .find(|r| r["name"] == "worker-2")
         .unwrap();
     assert_eq!(
         (row["status"].as_str(), row["pane_id"].as_str()),
@@ -221,13 +222,13 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
     assert_eq!(moves.len(), 6, "3 parked + 3 placed");
     // --save: in jonggrang.yaml, which still validates.
     let yaml = std::fs::read_to_string(p.root().join("jonggrang.yaml")).unwrap();
-    assert!(yaml.contains("worker-3"), "{yaml}");
+    assert!(yaml.contains("worker-2"), "{yaml}");
     p.ok(None, &["up", "--dry-run"]);
     // Everyone hears about it.
     for who in ["lead", "worker-1"] {
         let b = p.inbox(who);
         assert!(
-            b.contains("From \"jonggrang\":\nworker-3 joined as worker (pi)"),
+            b.contains("From \"jonggrang\":\nworker-2 joined as worker (pi)"),
             "{who}: {b}"
         );
     }
@@ -244,6 +245,17 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         .run(None, &["agent", "add", "--harness", "codex"])
         .status
         .success());
+    // max_agents caps the team (3 live agents now).
+    std::fs::write(
+        p.root().join("jonggrang.yaml"),
+        yaml.replacen("max_agents: 6", "max_agents: 3", 1),
+    )
+    .unwrap();
+    let o = p.run(None, &["agent", "add"]);
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("max_agents: 3"),
+        "{o:?}"
+    );
 }
 
 #[test]

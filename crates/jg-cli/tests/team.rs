@@ -13,6 +13,9 @@ fn run(root: &Path, args: &[&str]) -> Output {
         .env("JG_ROOT", root)
         .env("NO_COLOR", "1")
         .env("CANDI_SOCKET_PATH", root.join("no-candi.sock"))
+        // The global team file lives here, never in the real ~/.config.
+        .env("XDG_CONFIG_HOME", root.join(".xdg"))
+        .env("HOME", root)
         .env_remove("JG_AGENT")
         .env_remove("CANDI_SESSION")
         .output()
@@ -65,24 +68,46 @@ fn names(v: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The global team file under the test's XDG_CONFIG_HOME.
+fn global(root: &Path) -> std::path::PathBuf {
+    root.join(".xdg/jonggrang/jonggrang.yaml")
+}
+
+fn write_global(root: &Path, yaml: &str) {
+    std::fs::create_dir_all(global(root).parent().unwrap()).unwrap();
+    std::fs::write(global(root), yaml).unwrap();
+}
+
+/// A one-tab team with these agent names (all claude workers but the first).
+fn team_of(agents: &[&str]) -> String {
+    let mut s = String::from("tabs:\n  - name: team\n    board: right\nagents:\n");
+    for (i, a) in agents.iter().enumerate() {
+        let role = if i == 0 { "lead" } else { "worker" };
+        s += &format!("  - name: {a}\n    role: {role}\n    harness: claude\n    tab: team\n");
+    }
+    s
+}
+
 #[test]
 fn init_writes_an_example_that_is_the_default_team() {
     let d = project();
     let src = std::fs::read_to_string(d.path().join("jonggrang.yaml")).unwrap();
     assert!(src.starts_with("# jonggrang team"), "{src}");
+    assert!(src.contains("max_agents: 6"), "{src}");
+    assert!(src.contains("~/.config/jonggrang/jonggrang.yaml"), "{src}");
     let from_file = dry(d.path(), &[]);
-    // Without the file: the same team (today's default).
+    // Without any config: the same team, the lead alone.
     std::fs::remove_file(d.path().join("jonggrang.yaml")).unwrap();
     let default = dry(d.path(), &[]);
     assert_eq!(from_file, default);
     assert_eq!(names(&default, "tabs"), ["team", "files", "git"]);
-    assert_eq!(names(&default, "agents"), ["lead", "worker-1", "worker-2"]);
+    assert_eq!(names(&default, "agents"), ["lead"]);
+    assert_eq!(default["max_agents"], 6);
     let a = &default["agents"];
     assert_eq!(
         (a[0]["role"].as_str(), a[0]["harness"].as_str()),
         (Some("lead"), Some("claude"))
     );
-    assert_eq!(a[2]["harness"], "pi");
     assert_eq!(default["tabs"][0]["layout"], "main-top");
     assert_eq!(default["tabs"][0]["board"], "right");
     assert_eq!(default["tabs"][2]["kind"], "git");
@@ -209,4 +234,63 @@ fn validation_errors_name_the_field_and_line() {
         &format!("tabs:\n  - name: team\n    board: right\n  - name: team\n{agents}"),
     );
     assert!(e.contains("duplicate tab") && e.contains("line 4"), "{e}");
+}
+
+#[test]
+fn config_selection_project_global_none_and_flag() {
+    let d = project();
+    let root = d.path();
+    let agents = |extra: &[&str]| names(&dry(root, extra), "agents");
+    std::fs::write(root.join("jonggrang.yaml"), team_of(&["boss", "p1"])).unwrap();
+    write_global(root, &team_of(&["chief", "g1", "g2"]));
+    // Both, no terminal (tests have none): the project file, no prompt.
+    assert_eq!(agents(&[]), ["boss", "p1"]);
+    let o = run(root, &["up", "--dry-run"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("team config: project") && !err.contains("Use which"),
+        "{err}"
+    );
+    // --config wins.
+    assert_eq!(agents(&["--config", "global"]), ["chief", "g1", "g2"]);
+    assert_eq!(agents(&["--config", "project"]), ["boss", "p1"]);
+    std::fs::write(root.join("other.yaml"), team_of(&["solo"])).unwrap();
+    assert_eq!(agents(&["--config", "other.yaml"]), ["solo"]);
+    assert!(!run(root, &["up", "--dry-run", "--config", "nope.yaml"])
+        .status
+        .success());
+    // Only the global file: it, without asking.
+    std::fs::remove_file(root.join("jonggrang.yaml")).unwrap();
+    assert_eq!(agents(&[]), ["chief", "g1", "g2"]);
+    assert!(!run(root, &["up", "--dry-run", "--config", "project"])
+        .status
+        .success());
+    // Neither: the lead alone.
+    std::fs::remove_file(global(root)).unwrap();
+    assert_eq!(agents(&[]), ["lead"]);
+    assert!(!run(root, &["up", "--dry-run", "--config", "global"])
+        .status
+        .success());
+}
+
+#[test]
+fn max_agents_defaults_to_6_and_must_fit_the_agents() {
+    let d = project();
+    let three = team_of(&["l", "w1", "w2"]);
+    std::fs::write(d.path().join("jonggrang.yaml"), &three).unwrap();
+    assert_eq!(dry(d.path(), &[])["max_agents"], 6);
+    let e = refused(d.path(), &format!("max_agents: 2\n{three}"));
+    assert!(
+        e.contains("max_agents") && e.contains("line 1") && e.contains("3 agent"),
+        "{e}"
+    );
+    std::fs::write(
+        d.path().join("jonggrang.yaml"),
+        format!("max_agents: 3\n{three}"),
+    )
+    .unwrap();
+    assert_eq!(dry(d.path(), &[])["max_agents"], 3);
+    // Flags asking for more agents raise it.
+    let v = dry(d.path(), &["--workers", "pi,pi,pi"]);
+    assert_eq!(v["max_agents"], 4);
 }
