@@ -286,19 +286,21 @@ export default function (pi: ExtensionAPI) {
   cliTool(
     "agent_add",
     "Agent: add",
-    "Add an agent to the running team (lead only). role worker|reviewer, harness claude|pi. Never exceeds max_agents.",
+    "Add an agent to the running team (lead only). Never exceeds max_agents. First reuses a gone agent of that role (and harness, if given) that holds no task, restarting it with the same id, name, harness and tab (the result has reused: true); only when none matches, or with fresh: true, or with reuse_gone: false in jonggrang.yaml, is a new one added. A name of a gone agent restarts that one.",
     Type.Object({
       role: Type.Optional(Type.String({ description: "worker or reviewer (default worker)" })),
-      harness: Type.Optional(Type.String({ description: "claude or pi (default claude)" })),
-      name: Type.Optional(Type.String({ description: "Display name; omit for the next worker-N" })),
+      harness: Type.Optional(Type.String({ description: "claude or pi. A new agent defaults to claude; given, only a gone agent of this harness is reused." })),
+      name: Type.Optional(Type.String({ description: "Display name; omit for the next free worker-N" })),
       tab: Type.Optional(Type.String({ description: "Agents tab; omit for the board's tab" })),
+      fresh: Type.Optional(Type.Boolean({ description: "Always add a new agent, never restart a gone one (default false)" })),
     }),
     (p) => [
       "agent", "add", "--json",
       `--role=${String(p.role ?? "worker")}`,
-      `--harness=${String(p.harness ?? "claude")}`,
+      ...(p.harness ? [`--harness=${String(p.harness)}`] : []),
       ...(p.name ? [`--name=${String(p.name)}`] : []),
       ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
+      ...(p.fresh === true ? ["--fresh"] : []),
     ],
   );
   cliTool(
