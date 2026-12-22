@@ -19,6 +19,7 @@ pub const SPEC: Spec = Spec {
     skill_note: " You are a Pi agent: use the `jg_` tool names.",
     launch_args,
     skill_prompt_flag: Some("--append-system-prompt"),
+    trust_args: None,
     normalize,
     render: render_pi,
     install,

@@ -534,7 +534,7 @@ fn launch(
     let _ =
         r.h.set_title(&pane, &crate::engine::pane_title(&info, task.as_ref()));
     crate::engine::set_kickoff(p, &m.id, kickoff, &hname)?;
-    let args = orchestrate::agent_args(&m.kind, true);
+    let args = orchestrate::agent_args(&m.kind, true, &p.root);
     orchestrate::start_when_shell_ready(&r.h, &pane, &hname, &m.kind, &args)
         .with_context(|| format!("start {} in {pane}", m.name))?;
     Ok((pane, hname))

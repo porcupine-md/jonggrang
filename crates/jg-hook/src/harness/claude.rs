@@ -24,6 +24,7 @@ pub const SPEC: Spec = Spec {
     skill_note: " You are a Claude Code agent: use the MCP tool names (`mcp__jonggrang__…`).",
     launch_args,
     skill_prompt_flag: Some("--append-system-prompt"),
+    trust_args: None,
     normalize,
     render,
     install,

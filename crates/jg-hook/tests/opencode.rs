@@ -157,9 +157,12 @@ fn opencode_normalize_tools() {
     let i = norm(HookEvent::PreTool, "opencode_pre_write_v1.json", &root);
     assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Write), Some("src/a/new.rs")));
 
+    // A multi-file patch is an Edit carrying every path (checked before it runs).
     let i = norm(HookEvent::PreTool, "opencode_pre_patch_many.json", &root);
-    assert_eq!(i.tool, Some(Tool::Bash));
-    assert_eq!(i.command.as_deref(), Some(r"apply_patch -- src/a/lib.rs 'src/a/it'\''s new.rs'"));
+    assert_eq!(i.tool, Some(Tool::Edit));
+    assert_eq!(i.file_paths, ["src/a/lib.rs", "src/a/it's new.rs"]);
+    assert_eq!(i.file_path.as_deref(), Some("src/a/lib.rs"));
+    assert_eq!(i.command, None);
 
     let i = norm(HookEvent::PreTool, "opencode_pre_grep.json", &root);
     assert_eq!(
@@ -253,6 +256,36 @@ fn opencode_edit_into_another_tasks_lease_is_blocked() {
     assert_eq!(v["decision"], "block", "{v}");
     let r = v["reason"].as_str().unwrap();
     assert!(r.contains("src/b/x.rs") && r.contains("t2"), "{r}");
+}
+
+#[test]
+fn opencode_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() {
+    let (_d, root) = tmp();
+    // The fixture patches src/a/lib.rs (t2's) and adds src/a/it's new.rs (free).
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/a/lib.rs"]));
+    let v = run_fixture(HookEvent::PreTool, "opencode_pre_patch_many.json", &root, &l);
+    assert_eq!(v["decision"], "block", "{v}");
+    let r = v["reason"].as_str().unwrap();
+    assert!(r.contains("src/a/lib.rs") && r.contains("t2"), "{r}");
+    // Nothing was leased or captured for the free file.
+    assert_eq!(l.count("extend_lease"), 0);
+    assert_eq!(l.count("record_base"), 0);
+
+    // Without the foreign lease the patch is allowed and both files join t1.
+    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
+    let out = run(
+        "opencode",
+        HookEvent::PreTool,
+        &fixture("opencode_pre_patch_many.json", &root),
+        &ident("w1", &root),
+        &l,
+        &FakeInbox::default(),
+    );
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["decision"], "allow", "{v}");
+    assert_eq!(l.count("extend_lease"), 2);
 }
 
 #[test]

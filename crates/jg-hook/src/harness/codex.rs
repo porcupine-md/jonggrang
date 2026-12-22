@@ -57,9 +57,7 @@ fn launch_args(yolo: bool) -> &'static [&'static str] {
 /// Trusting a folder lets its hooks and MCP servers run. Pass these only
 /// when the human allowed that (`up` without `--ask`, i.e. `trust`).
 ///
-/// Not wired in yet: `Spec::launch_args` has no root, so the launcher in
-/// `jg-cli` (orchestrate) must append these args itself.
-#[allow(dead_code)]
+/// [`Spec::trust_args`]: the launcher appends these (`launch_args` has no root).
 pub fn trust_args(root: &Path) -> Vec<String> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut keys = vec![root.display().to_string()];
@@ -89,6 +87,7 @@ pub const SPEC: Spec = Spec {
     // config key, which needs a `key=` prefix on the value): the skill pointer
     // reaches it through the SessionStart hook's additional context.
     skill_prompt_flag: None,
+    trust_args: Some(trust_args),
     normalize,
     render,
     install,

@@ -34,6 +34,7 @@ pub const SPEC: Spec = Spec {
     skill_note: " You are an opencode agent: use the MCP tool names (`jonggrang_…`).",
     launch_args,
     skill_prompt_flag: None,
+    trust_args: None,
     normalize,
     render,
     install,
@@ -67,15 +68,6 @@ pub fn opencode_tool(name: &str) -> Tool {
     }
 }
 
-/// A shell word in single quotes (for the synthetic multi-file command).
-fn quote(p: &str) -> String {
-    if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@:,=".contains(c)) {
-        p.to_string()
-    } else {
-        format!("'{}'", p.replace('\'', r"'\''"))
-    }
-}
-
 /// The path argument: V2 `path`, V1 `filePath`.
 fn path_arg(ti: &Value) -> Option<String> {
     field(ti, "path")
@@ -93,24 +85,15 @@ fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
                 .or_else(|| field(ti, "command"))
                 .unwrap_or_default();
             let files = super::codex::patch_paths(&text);
-            match files.as_slice() {
-                [(op, path)] => {
-                    inp.tool = Some(if *op == super::codex::PatchOp::Add {
-                        Tool::Write
-                    } else {
-                        Tool::Edit
-                    });
-                    inp.file_path = Some(path.clone());
-                }
-                [] => inp.tool = Some(Tool::Edit),
-                // HookInput holds one path: a multi-file patch goes through
-                // the bash guard as a command naming every file (see codex).
-                many => {
-                    inp.tool = Some(Tool::Bash);
-                    let words: Vec<String> = many.iter().map(|(_, p)| quote(p)).collect();
-                    inp.command = Some(format!("apply_patch -- {}", words.join(" ")));
-                }
-            }
+            // An edit tool, even for several files: the policies check every
+            // path in file_paths before it runs (as for codex). A one-file
+            // Add is a Write; no header (malformed patch): no target.
+            inp.file_paths = files.iter().map(|(_, p)| p.clone()).collect();
+            inp.tool = Some(match files.as_slice() {
+                [(super::codex::PatchOp::Add, _)] => Tool::Write,
+                _ => Tool::Edit,
+            });
+            inp.file_path = inp.file_paths.first().cloned();
         } else {
             let tool = opencode_tool(&name);
             match tool {

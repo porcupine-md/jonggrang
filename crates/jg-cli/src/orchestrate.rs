@@ -119,9 +119,11 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
     Ok(team)
 }
 
-/// CLI args for each agent kind: permissions/trust, plus the appended
-/// system prompt pointing at the skill (see [`skill_system_prompt`]).
-pub fn agent_args(kind: &str, yolo: bool) -> Vec<String> {
+/// CLI args for each agent kind: permissions, project trust for `root`
+/// when `yolo` (the human allowed it: `up` without `--ask`, `agent add`),
+/// plus the appended system prompt pointing at the skill (see
+/// [`skill_system_prompt`]).
+pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String> {
     let Some(spec) = jg_hook::harness::get(kind).filter(|s| s.available) else {
         return vec![];
     };
@@ -129,6 +131,9 @@ pub fn agent_args(kind: &str, yolo: bool) -> Vec<String> {
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    if let Some(trust) = spec.trust_args.filter(|_| yolo) {
+        args.extend(trust(root));
+    }
     // How the skill system prompt is passed (Claude and Pi: `--append-system-prompt`).
     // candi shell-quotes each argument; the text must stay one line (no control chars).
     if let Some(flag) = spec.skill_prompt_flag {
@@ -858,7 +863,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
-        let args = agent_args(&m.kind, !a.ask);
+        let args = agent_args(&m.kind, !a.ask, &p.root);
         if !json {
             println!(
                 "{} {} {} in pane {}  {}",
@@ -1134,8 +1139,9 @@ mod tests {
         assert!(plan_team("none", &[]).is_err());
         assert!(plan_team("nosuch", &[]).is_err());
         let sp = skill_system_prompt(&jg_hook::skill_command());
+        let root = std::path::Path::new("/nonexistent/jg-proj");
         assert_eq!(
-            agent_args("claude", false),
+            agent_args("claude", false, root),
             [
                 "--permission-mode",
                 "acceptEdits",
@@ -1144,7 +1150,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            agent_args("claude", true),
+            agent_args("claude", true, root),
             [
                 "--dangerously-skip-permissions",
                 "--append-system-prompt",
@@ -1152,9 +1158,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            agent_args("pi", false),
+            agent_args("pi", false, root),
             ["--approve", "--append-system-prompt", &sp]
         );
+        // Codex: the per-run trust override for the root only when trust
+        // is granted; --ask leaves the dialog to the human.
+        let trusted = format!("projects={{\"{}\"={{trust_level=\"trusted\"}}}}", root.display());
+        let yolo = agent_args("codex", true, root);
+        assert!(yolo.windows(2).any(|w| w == ["-c", trusted.as_str()]), "{yolo:?}");
+        let ask = agent_args("codex", false, root);
+        assert!(!ask.iter().any(|a| a == "-c" || a.starts_with("projects=")), "{ask:?}");
+        // Claude and Pi pass no trust args.
+        assert!(!agent_args("claude", true, root).contains(&"-c".to_string()));
+        assert!(!agent_args("pi", true, root).contains(&"-c".to_string()));
         // One line, nothing candi refuses, no quote characters.
         assert!(!sp.chars().any(char::is_control) && !sp.contains(['\'', '"']));
         assert!(skill_system_prompt("jonggrang skill").contains("run `jonggrang skill`"));

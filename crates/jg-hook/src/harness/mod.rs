@@ -97,6 +97,10 @@ pub struct Spec {
     /// Flag that precedes the skill system-prompt text (`--append-system-prompt`).
     /// `None` = the prompt is not passed on the CLI.
     pub skill_prompt_flag: Option<&'static str>,
+    /// Args that make the agent trust the project at `root` for this run
+    /// (no first-run trust dialog). Appended only when the human allowed
+    /// trust (`up` without `--ask`, `agent add`). `None` = nothing to pass.
+    pub trust_args: Option<fn(root: &Path) -> Vec<String>>,
     /// Fill the tool-specific fields of a [`HookInput`] (kind, event, cwd already set).
     pub normalize: fn(&Value, &mut HookInput) -> Result<()>,
     pub render: fn(HookEvent, &HookDecision) -> crate::HookOutput,
