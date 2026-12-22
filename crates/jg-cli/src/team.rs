@@ -165,6 +165,10 @@ pub struct Team {
     /// of `up --json`, so teams without the block are unchanged).
     #[serde(default, skip_serializing_if = "Autoscale::is_default")]
     pub autoscale: Autoscale,
+    /// The `automations:` block (see `crate::automate`); left out of the
+    /// file and of `up --json` while it is the default.
+    #[serde(default, skip_serializing_if = "crate::automate::Config::is_default")]
+    pub automations: crate::automate::Config,
     /// `agent add` (CLI, the lead's agent_add, the board, autoscale) first
     /// restarts a gone agent of the same role and harness that holds no
     /// task instead of adding a new one. On by default (then left out of
@@ -548,6 +552,7 @@ impl Team {
             }
         }
         self.validate_autoscale(src)?;
+        crate::automate::validate(&self.automations, src)?;
         Ok(())
     }
 
@@ -698,7 +703,7 @@ fn line_of(src: &str, section: &str, i: usize, field: &str) -> Option<usize> {
 
 /// 1-based line of `field:` under the top-level mapping `section` (best
 /// effort, as [`line_of`]).
-fn key_line(src: &str, section: &str, field: &str) -> Option<usize> {
+pub(crate) fn key_line(src: &str, section: &str, field: &str) -> Option<usize> {
     let lines: Vec<&str> = src.lines().collect();
     let start = lines
         .iter()
