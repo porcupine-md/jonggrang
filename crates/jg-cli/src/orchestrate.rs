@@ -21,7 +21,7 @@ pub struct UpArgs {
     #[arg(long)]
     pub lead: Option<String>,
     /// Worker kinds, comma separated (worker-1, worker-2, ...). Replaces the
-    /// agents of jonggrang.yaml (default team: claude,pi).
+    /// agents of jonggrang.yaml (default team: no workers; the lead adds them).
     #[arg(long, value_delimiter = ',')]
     pub workers: Option<Vec<String>>,
     /// candi session name (default: $CANDI_SESSION, else `jonggrang`). Its

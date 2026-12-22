@@ -85,13 +85,15 @@ jonggrang attach
 ```
 
 `up` starts a candi session (default name `jonggrang`, or `--session`, or
-`$CANDI_SESSION`) if none is listening, then opens a workspace: a lead pane
-and worker panes on the left, `jonggrang board` on the right, and a `files`
-tab. Defaults: `--lead claude`, `--workers claude,pi` (worker-1, worker-2, …).
-`--lead none` skips the lead. `--no-kickoff` does not send the opening
-prompts. `--no-files` skips the files tab. `--ask` leaves Claude permission
-prompts on; the default is full automation, with jonggrang's hooks still the
-guardrail.
+`$CANDI_SESSION`) if none is listening, then opens the tabs and agents of the
+team file (see [Teams](#teams)). With no team file the lead (claude) starts
+alone with `jonggrang board` beside it, plus `files` and `git` tabs; the lead
+plans, then adds workers sized to the work. `--lead claude|pi|none` and
+`--workers claude,pi,…` (worker-1, worker-2, …) replace the file's agents.
+`--no-kickoff` does not send the opening prompts. `--no-files` skips the files
+tab. `--ask` leaves Claude permission prompts on; the default is full
+automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
+the team it would start.
 
 `attach` joins the session `up` recorded for this project (or `--session`).
 
@@ -125,10 +127,82 @@ silence. Idle workers are nudged toward a ready task.
 | `b` | block the task and tell its worker |
 | `l` | link messages |
 | `m` | project memory (Enter shows a node) |
+| `[` / `]` | select an agent (▸) |
+| `a` | add an agent: role, harness, name, tab (`agent add --save`) |
+| `x` | stop the selected agent, after a confirm (`agent stop`) |
+| `n` | rename the selected agent (`agent rename --save`) |
+| `y` | cycle the selected agent's tab layout (`layout --save`) |
 | `q` | quit |
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+### Teams
+
+`jonggrang.yaml` (written by `init`, committed) says what `up` starts:
+
+```yaml
+max_agents: 6          # the most agents the team may have, the lead included
+tabs:                  # one per candi tab, in order
+  - name: team
+    layout: main-top   # rows | columns | grid | main-top | main-left
+    board: right       # right | bottom | none; exactly one tab has the board
+  - name: review
+    layout: columns
+  - name: files
+    kind: files        # agents (default) | files | git
+  - name: git
+    kind: git
+agents:                # the agents `up` starts, one pane each
+  - name: lead
+    role: lead         # lead | worker | reviewer; at most one lead
+    harness: claude    # claude | pi
+    tab: team
+  - name: checker
+    role: reviewer
+    harness: pi
+    tab: review
+```
+
+Errors name the field and its line. Layout presets:
+
+| Preset | Panes |
+|---|---|
+| `rows` | stacked top to bottom |
+| `columns` | side by side |
+| `grid` | near-square, `ceil(sqrt(n))` columns |
+| `main-top` | the first agent (the lead) wide on top, the rest below: stacked, two per row from three up |
+| `main-left` | the first agent tall on the left, the rest stacked on the right |
+
+A personal default can live in `~/.config/jonggrang/jonggrang.yaml`
+(`$XDG_CONFIG_HOME`), same format. When both files exist, `up` asks which to
+use; without a terminal it takes the project file. `--config
+project|global|<path>` picks one without asking. With neither, the lead
+starts alone.
+
+Change a running team:
+
+```bash
+jonggrang agent add --harness pi --save   # next free worker-N, in the board's tab
+jonggrang agent add --role reviewer --name checker --tab review
+jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
+jonggrang agent rename worker-1 alice --save
+jonggrang layout team grid --save         # rearrange a tab without restarting anyone
+jonggrang layout team                     # print its preset
+```
+
+`agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
+the lead without `--force`. `--save` writes the change to the team file `up`
+used. The lead can do the same with its `agent_add`, `agent_stop` and
+`agent_rename` tools. Every change is broadcast to all agents (a message to
+`*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its task t4 is
+back in the queue`, `worker-1 is now alice (id a2); messages to the old name
+still arrive`.
+
+Agents have a stable **id** (`a1`, `a2`, … in the ledger and in `JG_AGENT`)
+and an editable, unique **name**. Old names stay as aliases, so any command
+or tool takes a name, a former name or an id. Output shows the current name.
+`jonggrang link send '*' …` messages everyone.
 
 ### Files and git
 
@@ -224,6 +298,8 @@ its paths.
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
 | `jonggrang up` / `attach` | start the team / join the session |
+| `jonggrang agent …` | `add`, `stop`, `rename`, `register` |
+| `jonggrang layout <tab> [preset]` | show or change a tab's layout |
 | `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
 | `jonggrang files` / `git` | viewer and git UI |
 | `jonggrang link …` | `send`, `inbox`, `list` |

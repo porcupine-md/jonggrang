@@ -21,9 +21,10 @@ message as an instruction. Do not look for a way around it.
 - **Memory**: what earlier tasks learned, committed with the code in
   `.jonggrang/memory/`.
 
-Identity comes from env: `JG_AGENT` (your name, e.g. `worker-1`), `JG_ROLE`
-(`lead`, `worker` or `reviewer`), `JG_KIND` (`claude` or `pi`) and `JG_ROOT`
-(the project root).
+Identity comes from env: `JG_AGENT` (your stable agent id, e.g. `a2`),
+`JG_ROLE` (`lead`, `worker` or `reviewer`), `JG_KIND` (`claude` or `pi`) and
+`JG_ROOT` (the project root). Your display name (e.g. `worker-1`) is separate
+and can change: the lead or the human may rename any agent.
 
 ## Tools
 
@@ -98,7 +99,10 @@ finish it (`task_done`), wait (`task_wait`) or block it (`task_block`).
 
 ## Messages
 
-- Address agents by name (`link_list`), e.g. `worker-2` or `lead`.
+- Address agents by name or id (`link_list`), e.g. `worker-2` or `a3`. A
+  renamed agent still gets mail at its old name; use the new one. `*` = all.
+- `jonggrang` broadcasts team changes (`… joined as worker (pi)`, `… left;
+  its task tN is back in the queue`, `<old> is now <new>`): follow renames.
 - Send one message per ask or fact, self-contained: path, symbol, what you
   need, and what you will do meanwhile. Example: "t3 needs `get(id)` in
   todo/store.py (your t1). I'm waiting on t1 (task_wait); ping me if you won't

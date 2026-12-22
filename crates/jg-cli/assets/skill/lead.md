@@ -52,6 +52,26 @@ tasks:
 
 Or one at a time: `jonggrang task add --title … --paths a,b --deps t1 --accept "…"`.
 
+## Sizing the team
+
+You start alone. After planning, add workers sized to the work that can run in
+parallel right now (ready tasks with disjoint paths), up to `max_agents` from
+`jonggrang.yaml` (default 6, you included):
+
+- `agent_add {harness, role, name?}` (Claude) / `jg_agent_add` (Pi), or
+  `jonggrang agent add --harness claude|pi [--role reviewer] [--name N]`.
+  Default name: the next free `worker-N`. It is refused at `max_agents`.
+- `agent_stop {agent}` / `jonggrang agent stop <name>` when the queue is empty
+  and a worker is idle. Its pane closes; a task it still held goes back to the
+  queue.
+- `agent_rename {agent, name}` / `jonggrang agent rename <agent> <new>` to give
+  an agent a clearer name. Old names keep working as aliases.
+
+Every change is broadcast to all agents. Agents are identified by a stable id
+(`a1`, `a2`, …) and a current name; tools accept either (or a former name).
+`jonggrang layout <tab> <preset>` rearranges a tab (rows, columns, grid,
+main-top, main-left) if the panes get crowded.
+
 ## Running the team
 
 - You get `[jonggrang] board update:` messages (done with commit, blocked with

@@ -83,6 +83,22 @@ is git-ignored in the target project, except `.jonggrang/memory/` (see
 "Project memory"): `init` writes `/.jonggrang/*` + `!/.jonggrang/memory/`
 and migrates an old `.jonggrang/` line.
 
+Tables: `tasks`, `leases`, `bases`, `agents`, `events`, `meta`, `waits`,
+`mem_nodes`. `agents` is keyed by the stable id:
+
+| Column | Meaning |
+|---|---|
+| `id` | `a1`, `a2`, … allocated on first registration; never changes |
+| `name` | current display name, unique (index); editable |
+| `aliases` | JSON list of former names (and a pre-id name) |
+| `role`, `kind` | `lead`/`worker`/`reviewer`, `claude`/`pi` |
+| `pane_id` | candi pane, `NULL` once stopped |
+| `status`, `context_used`, `last_seen` | liveness as last reported |
+
+Opening an old database migrates it (`agents.name` becomes `id`, `name` and
+`aliases` are added). Assignees, lease holders, waits and link messages store
+the **id**, so a rename touches one row.
+
 ## Identity
 
 `jonggrang up` starts each agent in a candi pane with:
@@ -90,13 +106,23 @@ and migrates an old `.jonggrang/` line.
 | Env | Meaning |
 |---|---|
 | `JG_ROOT` | Project root (where `.jonggrang/` lives). |
-| `JG_AGENT` | Agent name, unique per project, e.g. `worker-1`. Group form `name@group` is allowed. |
+| `JG_AGENT` | Agent id, e.g. `a2` (an older name is resolved too; an unknown one registers with id = name). |
 | `JG_ROLE` | `lead`, `worker` or `reviewer`. |
 | `JG_KIND` | `claude` or `pi`. |
 | `CANDI_PANE_ID` | Set by candi. |
 
 Hooks and the MCP server read these. An agent's **current task** is the task in
 state `claimed`/`running`/`waiting` whose assignee is `JG_AGENT`.
+
+Every place that takes an agent (CLI, MCP tools, `link send`) accepts an id,
+the current name or a former name: `Ledger::resolve_agent` returns the id
+(`canon_agent` compares). Output shows the current name (`AgentNames`), and
+the commit trailer `Jonggrang-Agent` carries the name at commit time. Names
+are lowercase letters, digits and `-`, not shaped like an id (`a<digits>`).
+`rename_agent` keeps the old name as an alias, emits `agent.renamed`, and
+`jonggrang agent rename` (and the lead's `agent_rename`) broadcasts
+`<old> is now <new> (id aN); messages to the old name still arrive`.
+
 
 ## Task
 
@@ -276,6 +302,9 @@ Full test suites run at a **barrier**: when no lease is held.
   come anywhere, put `--` before a message that starts with `-`. Sending to an
   agent that is not registered still stores the message (it may join later)
   but warns "no such agent yet".
+- Broadcast: `to` = `*` stores one copy per registered agent except the
+  sender; each reads it as sent to `*`. Team changes (`agent add/stop/rename`)
+  are broadcast from `jonggrang`.
 - Durable: messages stay unread until acknowledged.
 - Delivery:
   - target agent idle in candi → `agent.prompt` with the batch;
@@ -364,10 +393,11 @@ carries its own memory and later tasks start from it.
 
 - **CLI** first. Every TUI action calls the same functions as the CLI.
 - **`jonggrang up`** (starting the session's candi server if needed, see "One
-  binary") builds one candi workspace `jonggrang:<project>`: agent
-  panes on the left (lead on top; workers stacked, or two per row from three
-  workers up), a board pane on the right (36% wide) running `jonggrang board`
-  with the same `JG_ROOT` and candi socket. Pane titles come from
+  binary") builds one candi workspace `jonggrang:<project>` from the team
+  (see "Team"): one candi tab per team tab, agent panes arranged by the tab's
+  layout preset, and the board pane (36% of the tab) running `jonggrang
+  board` with the same `JG_ROOT` and candi socket. `runtime.json` records the
+  socket, session, workspace, board pane and the team config used. Pane titles come from
   `pane.report_metadata` (source `jonggrang`): `worker-1 · claude · t1 Todo
   store`, `board`. Each agent's kickoff (role, loop, tool names) is stored
   as pending in the ledger (`meta` key `kickoff:<agent>`) before the agent
@@ -403,13 +433,46 @@ carries its own memory and later tasks start from it.
   `status --json` a `wait` object per waiting task and `deadlock`). Pane
   titles mark a waiting task with `◔`. Board keys: `j/k` select, `⏎` focus
   the worker's pane, `d` diff, `f` the task's file in the viewer, `D` diffs,
-  `r` retry, `b` block (tells the worker), `l` links, `m` project memory, `?` help, `q` quit;
-  detail panel at ≥ 100 columns.
+  `r` retry, `b` block (tells the worker), `l` links, `m` project memory,
+  `[`/`]` select an agent, `a` add one, `x` stop it (confirm), `n` rename it,
+  `y` cycle its tab's preset, `?` help, `q` quit; detail panel at ≥ 100
+  columns. The agent keys call `agentcmd`, `rename` and `relayout`, the same
+  functions as the CLI, and the board repaints afterwards (they print).
 - **Files**: the built-in read-only viewer in its own candi tab, see "Files".
 - **TUI** later, inside candi (plugin pane): board, per-task diff, review notes
   that become link messages.
 - **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
   `.pen` files) are attached per task through `preview`.
+
+## Team
+
+`jonggrang.yaml` (`jg-cli/src/team.rs`): `max_agents` (default 6, the lead
+included; at least the agents listed), `tabs` (`name`, `kind`
+agents|files|git, `layout` preset, `board` right|bottom|none on exactly one
+agents tab) and `agents` (`name`, `role`, `harness`, `tab`). Unknown fields
+and bad values are errors with the line. `up` picks the config with
+`team::choose`: `--config project|global|<path>` wins; else the project file
+and `$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml` (default `~/.config/…`) →
+asked on a terminal, project without one; one of them → it; none → the lead
+alone (the built-in example). `--lead`/`--workers` replace the agents and
+raise `max_agents` to fit.
+
+Layout is a pure planner (`jg-runtime/src/layout.rs`): `plan(preset, n,
+board)` returns splits of member 0's pane (board first). `up` splits new
+panes; `jonggrang layout <tab> [preset] [--board] [--save]` and the team
+changes below rearrange a running tab with `orchestrate::apply_tab_layout`:
+park every pane but the first in a new tab, then `pane.move` them back in
+plan order. Pane ids and processes survive, so the ledger is untouched.
+
+A running team changes with `jonggrang agent add` (spawn beside the tab's last
+agent with the same kickoff as `up`, register `starting`, re-layout; refused
+at `max_agents` unless `--force`), `agent stop` (close the pane, mark the
+agent `gone` with no pane, requeue its task by the board's reclaim rule,
+re-layout; the lead needs `--force`) and `agent rename`. `--save` writes the
+team file `up` used (`Team::active_path`). The lead's MCP tools
+`agent_add`, `agent_stop`, `agent_rename` call the same code. The lead starts
+alone and is told to add workers sized to the parallel work, up to
+`max_agents`, and to stop idle ones when the queue is empty.
 
 ## Files
 
