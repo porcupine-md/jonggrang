@@ -1,0 +1,1 @@
+{"cwd": "__CWD__", "event": "execute.before", "tool": "patch", "input": {"patchText": "*** Begin Patch\n*** Update File: src/a/lib.rs\n@@\n-a\n+b\n*** Add File: src/a/it's new.rs\n+x\n*** End Patch\n"}, "session_id": "ses_01", "call_id": "call_4"}

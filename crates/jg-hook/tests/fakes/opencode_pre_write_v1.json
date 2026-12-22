@@ -1,0 +1,1 @@
+{"cwd": "__CWD__", "event": "execute.before", "tool": "write", "input": {"filePath": "src/a/new.rs", "content": "pub fn f() {}\n"}, "session_id": "ses_01", "call_id": "call_3"}
