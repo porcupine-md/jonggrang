@@ -127,8 +127,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             } else if tasks.is_empty() {
                 println!("{}", dim("no tasks"));
             } else {
+                let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
                 for t in &tasks {
-                    println!("{}", task_line(t, ready.contains(&t.id)));
+                    println!("{}", task_line(t, ready.contains(&t.id), id_w));
                 }
             }
             Ok(0)
@@ -416,7 +417,7 @@ fn with_ready(t: &Task, ready: bool) -> Value {
     v
 }
 
-fn task_line(t: &Task, ready: bool) -> String {
+fn task_line(t: &Task, ready: bool, id_w: usize) -> String {
     let icon = status_color(t.status, status_icon(t.status));
     let st = status_color(t.status, &format!("{:<8}", t.status.as_str()));
     let who = t
@@ -435,14 +436,14 @@ fn task_line(t: &Task, ready: bool) -> String {
     };
     format!(
         "{icon} {} {st} {}  {}  {extra}",
-        bold(&pad(&t.id, 4)),
+        bold(&id_cell(&t.id, id_w)),
         pad(&trunc(&t.title, 34), 34),
         pad(&who, 10)
     )
 }
 
 fn print_task(t: &Task, ready: bool, touched: &[Touched]) {
-    println!("{}", task_line(t, ready));
+    println!("{}", task_line(t, ready, id_width([t.id.as_str()])));
     let kv = |k: &str, v: String| println!("    {} {v}", dim(&format!("{k:<8}")));
     if !t.goal.trim().is_empty() {
         kv("goal", t.goal.trim().to_string());
@@ -489,11 +490,12 @@ pub fn lease_list(p: &Project, json: bool) -> anyhow::Result<i32> {
             .map(|l| l.glob.chars().count())
             .max()
             .unwrap_or(0);
+        let id_w = id_width(leases.iter().map(|l| l.task_id.as_str()));
         for l in &leases {
             println!(
                 "{}  {}  {}  {}",
                 pad(&l.glob, w),
-                bold(&pad(&l.task_id, 4)),
+                bold(&id_cell(&l.task_id, id_w)),
                 magenta(&pad(&l.holder, 10)),
                 dim(&ago(l.acquired_at))
             );
@@ -568,4 +570,47 @@ pub fn register(
         );
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(id: &str, title: &str) -> Task {
+        Task {
+            id: id.into(),
+            title: title.into(),
+            goal: String::new(),
+            role: Role::Worker,
+            paths: vec![],
+            deps: vec![],
+            agent: None,
+            graph: None,
+            accept: None,
+            preview: None,
+            status: TaskStatus::Running,
+            assignee: Some("worker-1".into()),
+            note: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn task_lines_align_for_long_ids() {
+        let tasks = [
+            t("t1", "Short id"),
+            t("memory-bash-guard", "Long id"),
+            t("an-id-that-is-far-too-long-to-show", "Cut id"),
+        ];
+        let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
+        assert_eq!(id_w, ID_MAX);
+        let lines: Vec<String> = tasks.iter().map(|t| task_line(t, false, id_w)).collect();
+        let col = |l: &str, s: &str| l.find(s).map(|b| l[..b].chars().count());
+        for (l, t) in lines.iter().zip(&tasks) {
+            assert_eq!(col(l, "running"), col(&lines[0], "running"), "{lines:#?}");
+            assert_eq!(col(l, &t.title), col(&lines[0], "Short id"), "{lines:#?}");
+        }
+        assert!(lines[2].contains("an-id-that-is-far-t…"), "{}", lines[2]);
+    }
 }

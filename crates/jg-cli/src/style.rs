@@ -84,6 +84,23 @@ pub fn pad(s: &str, w: usize) -> String {
     }
 }
 
+/// Widest task id column: longer ids are cut with an ellipsis.
+pub const ID_MAX: usize = 20;
+
+/// Id column width for a table of ids: the longest id, at least 2, at most `ID_MAX`.
+pub fn id_width<'a>(ids: impl IntoIterator<Item = &'a str>) -> usize {
+    ids.into_iter()
+        .map(|i| i.chars().count())
+        .max()
+        .unwrap_or(2)
+        .clamp(2, ID_MAX)
+}
+
+/// A task id fitted to `w` columns: cut with an ellipsis, then padded.
+pub fn id_cell(id: &str, w: usize) -> String {
+    pad(&trunc(id, w), w)
+}
+
 /// Plain text cut to `w` chars with an ellipsis.
 pub fn trunc(s: &str, w: usize) -> String {
     let n = s.chars().count();

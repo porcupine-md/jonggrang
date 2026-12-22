@@ -403,7 +403,8 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         .map(|t| t.id.chars().count())
         .max()
         .unwrap_or(2)
-        .clamp(2, 8);
+        // Long ids get room up to ID_MAX, but never more than a quarter of the pane.
+        .clamp(2, (w / 4).clamp(8, crate::style::ID_MAX));
     let who_w = if w >= 44 {
         tasks
             .iter()
@@ -1904,6 +1905,48 @@ mod tests {
             "1 running", "1 attention",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+    }
+
+    /// Long ids (named tasks) widen the id column up to a cap; titles stay
+    /// aligned and the board still fits 60 columns.
+    fn long_id_data() -> Data {
+        let mut d = data();
+        for (old, new) in [
+            ("t2", "memory-bash-guard"),
+            ("t3", "task-list-columns"),
+            ("t6", "an-id-that-is-far-too-long-to-show"),
+        ] {
+            let t = d.snap.tasks.iter_mut().find(|t| t.id == old).unwrap();
+            t.id = new.into();
+        }
+        d
+    }
+
+    #[test]
+    fn board_with_long_ids() {
+        let d = long_id_data();
+        let ui = Ui {
+            sel: Some("t4".into()),
+            ..Ui::default()
+        };
+        for (w, name) in [(60u16, "board_long_ids_60"), (140, "board_long_ids_140")] {
+            let out = render(&d, &ui, w, 34);
+            snapshot(name, &out);
+            assert!(widest(&out) <= w as usize, "{out}");
+            // Titles start in one column whatever the id length.
+            // The task row: its glyph is in column 1 (after the marker).
+            let col = |glyph: &str, s: &str| {
+                let l = out
+                    .lines()
+                    .find(|l| l.chars().nth(1) == glyph.chars().next() && l.contains(s))
+                    .unwrap_or_else(|| panic!("{s}:\n{out}"));
+                l[..l.find(s).unwrap()].chars().count()
+            };
+            let c = col("✔", "Todo store");
+            assert_eq!(col("✖", "Validation errors"), c, "{out}");
+            assert_eq!(col("○", "Pagination"), c, "{out}");
+            assert_eq!(col("○", "README"), c, "{out}");
         }
     }
 

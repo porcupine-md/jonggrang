@@ -239,7 +239,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     }
     let status_of: HashMap<&str, TaskStatus> =
         s.tasks.iter().map(|t| (t.id.as_str(), t.status)).collect();
-    let id_w = s.tasks.iter().map(|t| t.id.len()).max().unwrap_or(2).max(2);
+    let id_w = id_width(s.tasks.iter().map(|t| t.id.as_str()));
     let title_w = s
         .tasks
         .iter()
@@ -299,7 +299,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         o.push_str(&format!(
             "  {} {}  {}  {}  {}  {}  {}\n",
             icon,
-            bold(&pad(&t.id, id_w)),
+            bold(&id_cell(&t.id, id_w)),
             pad(&trunc(&t.title, title_w), title_w),
             pad(&state, 8),
             pad(&who, 10),
@@ -427,7 +427,11 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             }
             for (i, line) in lines.iter().enumerate() {
                 let head = if i == 0 {
-                    format!("{}  {}", bold(&pad(task, id_w)), magenta(&pad(holder, hw)))
+                    format!(
+                        "{}  {}",
+                        bold(&id_cell(task, id_w)),
+                        magenta(&pad(holder, hw))
+                    )
                 } else {
                     " ".repeat(id_w + 2 + hw)
                 };
