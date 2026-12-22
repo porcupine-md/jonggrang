@@ -16,6 +16,7 @@ mod link;
 mod memory;
 mod orchestrate;
 mod project;
+mod runtime;
 mod setup;
 mod style;
 mod task;
@@ -113,11 +114,31 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
-    /// Open relief (file manager / editor): in a `files` tab of the jonggrang
-    /// candi session when run inside it, else in this terminal.
+    /// Read-only file viewer (tree, code, markdown preview, diffs): in a
+    /// `files` tab of the jonggrang candi session when run inside it, else
+    /// in this terminal.
     Files(files::FilesArgs),
+    /// Git view (lazygit-style: stage files/hunks/lines, commit, branches,
+    /// stash, push/pull): a `git` tab in the jonggrang candi session when
+    /// run inside it, else in this terminal.
+    Git(files::GitArgs),
     /// Check candi, agent CLIs, hooks and the database.
     Doctor,
+    /// Attach this terminal to the team's candi session (`--session`, else
+    /// the one `up` recorded for this project, else `jonggrang`).
+    Attach {
+        /// candi session name.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// The embedded candi runtime (terminal workspaces, sessions, socket
+    /// API): `jonggrang runtime <candi args…>`, e.g. `runtime session list`.
+    #[command(alias = "candi")]
+    Runtime {
+        /// Arguments for candi, e.g. `--session S server`, `session list`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Agent registry (for scripts and tests).
     #[command(subcommand, hide = true)]
     Agent(AgentCmd),
@@ -161,6 +182,22 @@ pub enum TaskCmd {
     /// Block the agent's current task with a reason (releases its leases).
     Block {
         #[arg(allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Wait for another task (`--on tN`) and/or a path leased by another
+    /// task (`--path P`): the current task becomes `waiting`, keeps its
+    /// leases, and the board wakes the agent when the wait ends.
+    Wait {
+        /// Task id to wait for.
+        #[arg(long, value_name = "TASK")]
+        on: Option<String>,
+        /// Path or glob another task leases.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        /// What you need from it.
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
         reason: String,
         #[command(flatten)]
         who: AgentArg,
@@ -211,6 +248,16 @@ pub enum AgentCmd {
 }
 
 fn main() {
+    // `runtime …` (candi) and --version are routed before clap; the hook
+    // path pays nothing for the embedded runtime.
+    match runtime::route(&std::env::args_os().collect::<Vec<_>>()) {
+        runtime::Route::Candi(args) => std::process::exit(runtime::run_candi(args)),
+        runtime::Route::Version => {
+            println!("{}", runtime::version_line());
+            return;
+        }
+        runtime::Route::Jonggrang => {}
+    }
     let cli = Cli::parse();
     // `hook` handles its own errors: it must never fail closed by accident.
     if let Cmd::Hook { event, kind } = &cli.cmd {
@@ -253,6 +300,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             orchestrate::up(&project::open(&root)?, a, json)
         }
         Cmd::Files(a) => files::run(&root, a, json),
+        Cmd::Git(a) => files::run_git(&root, a, json),
         Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
         Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
         Cmd::Agent(AgentCmd::Register {
@@ -261,6 +309,14 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             kind,
             pane,
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
+        Cmd::Attach { session } => runtime::attach(&root, session),
         Cmd::Hook { .. } => unreachable!("handled in main"),
+        // Normally routed before clap; reached with global flags in front
+        // (`jonggrang --json runtime …`).
+        Cmd::Runtime { args } => Ok(runtime::run_candi(
+            std::iter::once(std::env::args_os().next().unwrap_or_default())
+                .chain(args.into_iter().map(Into::into))
+                .collect(),
+        )),
     }
 }

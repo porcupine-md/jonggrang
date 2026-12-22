@@ -4,7 +4,7 @@ use super::*;
 pub fn run_server() -> io::Result<()> {
     let launcher_warning = crate::platform::leave_launcher_job();
     crate::platform::ignore_server_hangup();
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::process_args();
     let handoff_import = args.get(2).map(String::as_str) == Some("--handoff-import");
     let process_context = crate::platform::prepare_server_process(handoff_import);
     init_logging();
@@ -227,7 +227,7 @@ fn print_ready_message(api_socket: &Path, client_socket: &Path) {
          api socket: {}\n\
          client socket: {}\n\
          logs: {}\n\
-         did you mean to open the Candi TUI? run `candi`; you do not need `candi server`.\n",
+         did you mean to open the Candi TUI? run `jonggrang runtime`; you do not need `jonggrang runtime server`.\n",
         api_socket.display(),
         client_socket.display(),
         crate::session::data_dir()

@@ -46,12 +46,7 @@ impl App {
             ("CANDI_PLUGIN_ID".to_string(), plugin.plugin_id.clone()),
             ("CANDI_PLUGIN_CONTEXT_JSON".to_string(), context_json),
         ]);
-        if let Ok(current_exe) = crate::platform::launch_executable() {
-            env.push((
-                "CANDI_BIN_PATH".to_string(),
-                current_exe.display().to_string(),
-            ));
-        }
+        env.extend(crate::bin_env());
         if let Some(action_id) = action_id.as_ref() {
             env.push(("CANDI_PLUGIN_ACTION_ID".to_string(), action_id.clone()));
         }

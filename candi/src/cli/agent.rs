@@ -37,7 +37,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         _ => args,
     };
     let operation = match super::projection::parse(
-        command().bin_name("candi agent"),
+        command().bin_name("jonggrang runtime agent"),
         args,
         bindings::from_matches,
     ) {
@@ -75,11 +75,11 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
 
     let explain = if let Some(path) = file {
         if target.is_some() {
-            eprintln!("usage: candi agent explain --file PATH --agent LABEL [--json]");
+            eprintln!("usage: jonggrang runtime agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         }
         let Some(agent_label) = agent else {
-            eprintln!("candi agent explain --file requires --agent LABEL");
+            eprintln!("jonggrang runtime agent explain --file requires --agent LABEL");
             return Ok(2);
         };
         let content = match std::fs::read_to_string(&path) {
@@ -103,8 +103,8 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
         ))
     } else {
         let Some(target) = target else {
-            eprintln!("usage: candi agent explain <target> [--json]");
-            eprintln!("usage: candi agent explain --file PATH --agent LABEL [--json]");
+            eprintln!("usage: jonggrang runtime agent explain <target> [--json]");
+            eprintln!("usage: jonggrang runtime agent explain --file PATH --agent LABEL [--json]");
             return Ok(2);
         };
         if agent.is_some() {

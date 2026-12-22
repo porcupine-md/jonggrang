@@ -34,12 +34,16 @@ fn parse_status_args(args: &[String]) -> Option<(StatusScope, bool)> {
     match args.first().map(|arg| arg.as_str()) {
         None => Some((StatusScope::Full, false)),
         Some("--json") if args.len() == 1 => Some((StatusScope::Full, true)),
-        Some("server") => {
-            parse_status_scope_args(args, StatusScope::Server, "candi status server [--json]")
-        }
-        Some("client") => {
-            parse_status_scope_args(args, StatusScope::Client, "candi status client [--json]")
-        }
+        Some("server") => parse_status_scope_args(
+            args,
+            StatusScope::Server,
+            "jonggrang runtime status server [--json]",
+        ),
+        Some("client") => parse_status_scope_args(
+            args,
+            StatusScope::Client,
+            "jonggrang runtime status client [--json]",
+        ),
         Some("help" | "--help" | "-h") => {
             if args.len() > 1 {
                 print_status_help();
@@ -401,10 +405,12 @@ fn current_exe_label() -> String {
 }
 
 fn print_status_help() {
-    eprintln!("candi status commands:");
-    eprintln!("  candi status [--json]         show local client and running server status");
-    eprintln!("  candi status server [--json]  show running server status");
-    eprintln!("  candi status client [--json]  show local client binary status");
+    eprintln!("jonggrang runtime status commands:");
+    eprintln!(
+        "  jonggrang runtime status [--json]         show local client and running server status"
+    );
+    eprintln!("  jonggrang runtime status server [--json]  show running server status");
+    eprintln!("  jonggrang runtime status client [--json]  show local client binary status");
 }
 
 #[cfg(test)]

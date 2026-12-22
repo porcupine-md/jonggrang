@@ -183,7 +183,10 @@ impl Server<'_> {
              (lease_extend to add more, lease_list to see who holds what); use link_send to \
              coordinate with other agents (link_list shows them) and read replies with link_inbox; \
              call task_done when finished, which runs the task's gate command. If you are stuck, \
-             call task_block with a reason. Project memory: task_next shows what earlier tasks \
+             call task_block with a reason. If you need another task's work first (its files are \
+             leased), call task_wait {{on: \"tN\"}} (or {{path: \"...\"}}) with a reason and end your \
+             turn: you keep your task and leases and are woken with a `▶ resume` prompt when it is \
+             done. Project memory: task_next shows what earlier tasks \
              learned about your paths; mem_search / mem_get find more. When you finish, pass \
              learnings to task_done: decisions, gotchas, conventions others must know — not a diary \
              (mem_add records one mid-task). Memory is committed with your task's code."
@@ -213,6 +216,7 @@ impl Server<'_> {
             "task_list" => self.task_list(args),
             "task_done" => self.task_done(args),
             "task_block" => self.task_block(args),
+            "task_wait" => self.task_wait(args),
             "task_add" => self.task_add(args),
             "lease_list" => self.lease_list(),
             "lease_extend" => self.lease_extend(args),
@@ -232,6 +236,13 @@ impl Server<'_> {
     fn task_next(&self) -> ToolOut {
         let me = self.me()?;
         if let Some(t) = self.ledger.current_task(me).map_err(fmt_err)? {
+            if t.status == TaskStatus::Waiting {
+                return Ok(format!(
+                    "Your task {} is waiting (task_wait). End your turn; you will be woken when \
+                     the wait ends. Editing one of its files resumes it now.",
+                    t.id
+                ));
+            }
             return Ok(format!(
                 "You already have task {}. Finish it (task_done) or block it (task_block) first.\n{}\n{}",
                 t.id,
@@ -289,7 +300,7 @@ impl Server<'_> {
         let status = match opt_str(args, "status")? {
             Some(s) => Some(TaskStatus::parse(&s).ok_or_else(|| {
                 format!(
-                    "invalid status `{s}`; use queued, claimed, running, review, blocked or done"
+                    "invalid status `{s}`; use queued, claimed, running, waiting, review, blocked or done"
                 )
             })?),
             None => None,
@@ -400,6 +411,46 @@ impl Server<'_> {
             t.id,
             t.status.as_str()
         ))
+    }
+
+    fn task_wait(&self, args: &Map<String, Value>) -> ToolOut {
+        let me = self.me()?;
+        let on = opt_str(args, "on")?;
+        let path = opt_str(args, "path")?;
+        let reason = opt_str(args, "reason")?.unwrap_or_default();
+        if on.as_deref().is_none_or(|s| s.trim().is_empty())
+            && path.as_deref().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(
+                "task_wait needs `on` (a task id, e.g. \"t2\") and/or `path` (a file or glob)"
+                    .into(),
+            );
+        }
+        let cur = self.current(me)?;
+        match self
+            .ledger
+            .wait_task(me, on.as_deref(), path.as_deref(), &reason)
+            .map_err(fmt_err)?
+        {
+            WaitResult::Ready { message } => Ok(format!(
+                "not waiting: {message} Your task {} goes on.",
+                cur.id
+            )),
+            WaitResult::Waiting { wait } => {
+                let what = match (&wait.on_task, &wait.on_path) {
+                    (Some(t), Some(p)) => format!("{t} and `{p}`"),
+                    (Some(t), None) => t.clone(),
+                    (None, Some(p)) => format!("`{p}`"),
+                    (None, None) => "?".into(),
+                };
+                Ok(format!(
+                    "task {} is now waiting on {what}. Your leases are kept. End your turn now \
+                     (stop): you will be woken with a `▶ resume` prompt when the wait ends \
+                     (or if {what} gets blocked or reclaimed). Do not start other work.",
+                    wait.task_id
+                ))
+            }
+        }
     }
 
     fn task_add(&self, args: &Map<String, Value>) -> ToolOut {
@@ -799,7 +850,7 @@ pub fn tool_defs() -> Vec<Value> {
         ),
         tool(
             "task_current",
-            "Show the task you are working on now (claimed or running), with its leased paths and gate.",
+            "Show the task you are working on now (claimed, running or waiting), with its leased paths and gate.",
             json!({}),
             &[],
         ),
@@ -814,7 +865,7 @@ pub fn tool_defs() -> Vec<Value> {
             "List tasks on the board (id, title, status, assignee).",
             json!({"status": {
                 "type": "string",
-                "enum": ["queued", "claimed", "running", "review", "blocked", "done"],
+                "enum": ["queued", "claimed", "running", "waiting", "review", "blocked", "done"],
                 "description": "Only list tasks in this status. Omit for all tasks.",
             }}),
             &[],
@@ -837,6 +888,16 @@ pub fn tool_defs() -> Vec<Value> {
             "task_block",
             "Mark your current task as blocked (releases its leases). Use when you cannot continue without help.",
             json!({"reason": {"type": "string", "description": "What blocks you and what you need to continue."}}),
+            &["reason"],
+        ),
+        tool(
+            "task_wait",
+            "Wait for another task's work: your task becomes `waiting` (you keep it and its leases) until task `on` is done and/or no other task leases `path`. Then end your turn; you are woken with a resume prompt (also if the task gets blocked or reclaimed). Returns at once when there is nothing to wait for. Refused if it would deadlock.",
+            json!({
+                "on": {"type": "string", "description": "Id of the task whose work you need, e.g. \"t2\"."},
+                "path": {"type": "string", "description": "File or glob another task leases that you need to edit, e.g. \"src/api/routes.rs\"."},
+                "reason": {"type": "string", "description": "What you need from it (shown to the lead and on the board)."},
+            }),
             &["reason"],
         ),
         tool(

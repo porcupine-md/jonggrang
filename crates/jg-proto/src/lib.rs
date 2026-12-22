@@ -64,6 +64,9 @@ pub enum TaskStatus {
     Queued,
     Claimed,
     Running,
+    /// The assignee called `task_wait`: it keeps its task and leases and
+    /// sleeps until the wait condition is met (see [`Wait`]).
+    Waiting,
     Review,
     Blocked,
     Done,
@@ -75,6 +78,7 @@ impl TaskStatus {
             TaskStatus::Queued => "queued",
             TaskStatus::Claimed => "claimed",
             TaskStatus::Running => "running",
+            TaskStatus::Waiting => "waiting",
             TaskStatus::Review => "review",
             TaskStatus::Blocked => "blocked",
             TaskStatus::Done => "done",
@@ -85,16 +89,31 @@ impl TaskStatus {
             "queued" => TaskStatus::Queued,
             "claimed" => TaskStatus::Claimed,
             "running" => TaskStatus::Running,
+            "waiting" => TaskStatus::Waiting,
             "review" => TaskStatus::Review,
             "blocked" => TaskStatus::Blocked,
             "done" => TaskStatus::Done,
             _ => return None,
         })
     }
-    /// Claimed or running: the task holds leases and an assignee.
+    /// Claimed, running or waiting: the task holds leases and an assignee
+    /// (it is the assignee's current task).
     pub fn is_active(&self) -> bool {
-        matches!(self, TaskStatus::Claimed | TaskStatus::Running)
+        matches!(
+            self,
+            TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting
+        )
     }
+    /// Every status, in lifecycle order.
+    pub const ALL: [TaskStatus; 7] = [
+        TaskStatus::Queued,
+        TaskStatus::Claimed,
+        TaskStatus::Running,
+        TaskStatus::Waiting,
+        TaskStatus::Review,
+        TaskStatus::Blocked,
+        TaskStatus::Done,
+    ];
 }
 
 /// Optional call graph from OPT_GRAPH_PROTOCOL: what the task must implement.
@@ -172,6 +191,34 @@ pub struct Task {
     /// Unix seconds.
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Why a task is `waiting` (`task_wait`): on another task and/or a path
+/// leased by another task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wait {
+    pub task_id: TaskId,
+    pub agent: AgentName,
+    /// Wake when this task is done (or blocked / in review / reclaimed).
+    pub on_task: Option<TaskId>,
+    /// Wake when no other task's lease covers this path or glob.
+    pub on_path: Option<String>,
+    pub reason: String,
+    /// Unix seconds.
+    pub since: i64,
+    /// Status of `on_task` when the wait began (to tell a reclaim from a
+    /// task that simply has not started yet).
+    pub on_status: Option<TaskStatus>,
+}
+
+/// Result of `Ledger::wait_task`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum WaitResult {
+    /// The task is now `waiting`.
+    Waiting { wait: Wait },
+    /// Nothing to wait for (target already done, path already free): carry on.
+    Ready { message: String },
 }
 
 // ───────────────────────────── leases ─────────────────────────────
@@ -367,6 +414,34 @@ pub trait Ledger {
     fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)>;
     /// review/blocked -> queued, clears assignee.
     fn retry(&self, id: &str) -> Result<Task>;
+
+    // waiting (`task_wait`). The defaults are for fakes: not supported.
+    /// Put `agent`'s current task to sleep until `on` (a task id) is done
+    /// and/or `path` is no longer leased by another task. Refused when the
+    /// caller has no active task, the target is its own task, or the wait
+    /// would close a cycle of waits (the cycle is named). Returns
+    /// [`WaitResult::Ready`] when there is nothing to wait for. Leases are
+    /// kept; emits `task.waiting`.
+    fn wait_task(
+        &self,
+        agent: &str,
+        on: Option<&str>,
+        path: Option<&str>,
+        reason: &str,
+    ) -> Result<WaitResult> {
+        let _ = (agent, on, path, reason);
+        Err(Error::Other("task_wait is not available".into()))
+    }
+    /// Every current wait, oldest first.
+    fn waits(&self) -> Result<Vec<Wait>> {
+        Ok(vec![])
+    }
+    /// waiting -> running (clears the wait); emits `task.resumed` with `why`.
+    /// Refused when the task is not waiting (e.g. someone else woke it).
+    fn resume(&self, id: &str, why: &str) -> Result<Task> {
+        let _ = why;
+        Err(Error::Refused(format!("task {id} is not waiting")))
+    }
 
     // leases
     fn leases(&self) -> Result<Vec<Lease>>;

@@ -29,7 +29,7 @@ try:
         raise ValueError
     command = os.environ.get("CANDI_BIN_PATH") or "candi"
     args = [
-        command, "pane", "report-agent-session", os.environ["CANDI_PANE_ID"],
+        command, *os.environ.get("CANDI_BIN_ARGS", "").split(), "pane", "report-agent-session", os.environ["CANDI_PANE_ID"],
         "--source", "candi:qwen", "--agent", "qwen",
         "--agent-session-id", session_id, "--seq", str(time.time_ns()),
     ]

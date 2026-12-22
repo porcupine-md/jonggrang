@@ -24,6 +24,7 @@ try:
     subprocess.run(
         [
             os.environ.get("CANDI_BIN_PATH") or "candi",
+            *os.environ.get("CANDI_BIN_ARGS", "").split(),
             "pane", "report-agent-session", os.environ["CANDI_PANE_ID"],
             "--source", "candi:qodercli", "--agent", "qodercli",
             "--agent-session-id", session_id, "--seq", str(time.time_ns()),

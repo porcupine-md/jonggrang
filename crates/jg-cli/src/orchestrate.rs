@@ -22,7 +22,8 @@ pub struct UpArgs {
     /// Worker kinds, comma separated (worker-1, worker-2, ...).
     #[arg(long, value_delimiter = ',', default_value = "claude,pi")]
     pub workers: Vec<String>,
-    /// candi session name (default: $CANDI_SESSION, else the default session).
+    /// candi session name (default: $CANDI_SESSION, else `jonggrang`). Its
+    /// server is started when none is running.
     #[arg(long)]
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
@@ -37,7 +38,7 @@ pub struct UpArgs {
     /// Do not send the kickoff prompts.
     #[arg(long)]
     pub no_kickoff: bool,
-    /// Do not open the second tab `files` (relief at the project root).
+    /// Do not open the second tab `files` (the file viewer at the project root).
     #[arg(long)]
     pub no_files: bool,
     /// Seconds to wait for each agent to become idle.
@@ -103,6 +104,7 @@ const TOOLS: &[&str] = &[
     "task_current",
     "task_done",
     "task_block",
+    "task_wait",
     "link_send",
     "link_inbox",
     "link_list",
@@ -113,13 +115,18 @@ const TOOLS: &[&str] = &[
 
 pub fn kickoff_text(m: &Member) -> String {
     let base = if m.role == Role::Lead {
-        "You are the lead. Plan with task_add; never edit code; watch with `jonggrang status`."
+        "You are the lead. Plan with task_add; never edit code; watch with `jonggrang status`. \
+         You get `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
+         wait on each other, resume, are reclaimed or deadlock."
             .to_string()
     } else {
         format!(
             "You are {}, a {} worker in a jonggrang team. Loop: call task_next; work only inside \
              your leased paths; coordinate with link_send / link_inbox; when the gate should pass \
              call task_done; if it fails fix and call again; when task_next returns nothing, stop. \
+             If you need another task's work first (its files are leased), call task_wait \
+             {{on: \"tN\"}} (or {{path: ...}}) with a reason and end your turn: you keep your task \
+             and are woken with a `▶ resume` prompt when it is done. \
              task_next shows the project memory for your paths (mem_search / mem_get for more). \
              When you finish, pass learnings to task_done: decisions, gotchas, conventions others \
              must know — not a diary.",
@@ -397,18 +404,28 @@ fn sh_quote(s: &str) -> String {
 
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let team = plan_team(&a.lead, &a.workers)?;
-    let session = a.session.clone().or_else(|| {
-        std::env::var("CANDI_SESSION")
-            .ok()
-            .filter(|s| !s.is_empty())
-    });
-    // An explicit session wins over an inherited CANDI_SOCKET_PATH: when
+    let name = a
+        .session
+        .clone()
+        .or_else(|| {
+            std::env::var("CANDI_SESSION")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| crate::runtime::DEFAULT_SESSION.to_string());
+    // A session always wins over an inherited CANDI_SOCKET_PATH: when
     // jonggrang itself runs inside a candi pane, that variable points at the
     // user's own session, and the team must not land there.
-    let h = match &session {
-        Some(s) => Candi::for_session(s).with_context(|| format!("candi session `{s}`"))?,
-        None => Candi::connect().context("candi")?,
-    };
+    let (h, started) = crate::runtime::ensure_server(&name, &p.root)
+        .with_context(|| format!("candi session `{name}`"))?;
+    if started && !json {
+        eprintln!(
+            "{} started candi server for session {}",
+            dim("·"),
+            bold(&name)
+        );
+    }
+    let session = Some(name);
     let project = p.name();
     let label = format!("jonggrang:{project}");
 
@@ -480,7 +497,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
         eprintln!("  {} board pane: {e}", yellow("!"));
     }
-    // Second tab: relief at the project root, left in the background.
+    // Second tab: the file viewer at the project root, left in the background.
     let files_pane = if a.no_files {
         None
     } else {
@@ -587,9 +604,10 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         );
     }
 
-    let attach = match &session {
-        Some(s) => format!("candi session attach {s}"),
-        None => "candi".to_string(),
+    let attach = match session.as_deref() {
+        Some(crate::runtime::DEFAULT_SESSION) => "jonggrang attach".to_string(),
+        Some(s) => format!("jonggrang attach --session {s}"),
+        None => "jonggrang attach".to_string(),
     };
     if json {
         print_json(&json!({"workspace": ws, "label": label, "session": session,
@@ -608,32 +626,26 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 "  files:   tab {} pane {} ({})",
                 bold(crate::files::FILES_TAB),
                 bold(fp),
-                dim("relief")
+                dim("jonggrang files")
             );
         }
     }
     Ok(0)
 }
 
-/// Open the `files` tab (relief at the project root) without focusing it.
-/// A missing relief is a warning, not a failure: the team still starts.
+/// Open the `files` tab (the file viewer at the project root) without
+/// focusing it. A failure is a warning: the team still starts.
 fn files_tab(h: &Candi, ws: &str, p: &Project, json: bool) -> Option<String> {
-    let relief = match crate::files::locate_relief() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("  {} files tab skipped: {e:#}", yellow("!"));
-            return None;
-        }
-    };
-    match crate::files::open_tab(h, ws, &p.root, &relief, None, false, &p.root, false) {
+    let exe = crate::files::self_exe();
+    match crate::files::open_tab(h, ws, &p.root, &exe, None, false, &p.root, false) {
         Ok(crate::files::Opened::Created { pane, .. }) => {
             if !json {
                 println!(
-                    "{} {} relief in tab {}  {}",
+                    "{} {} viewer in tab {}  {}",
                     cyan("▶"),
                     bold(&pad("files", 9)),
                     crate::files::FILES_TAB,
-                    dim(&relief.display().to_string())
+                    dim("jonggrang files")
                 );
             }
             Some(pane)
@@ -880,5 +892,7 @@ mod tests {
         assert!(!kickoff_text(&p).contains("mcp__"));
         assert!(k.contains("mcp__jonggrang__mem_search") && k.contains("learnings to task_done"));
         assert!(kickoff_text(&p).contains("jg_mem_add"));
+        assert!(k.contains("mcp__jonggrang__task_wait") && k.contains("task_wait {on: \"tN\"}"));
+        assert!(kickoff_text(&p).contains("jg_task_wait"));
     }
 }

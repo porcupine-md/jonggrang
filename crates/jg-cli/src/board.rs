@@ -13,10 +13,11 @@ fn rank(s: TaskStatus) -> u8 {
     match s {
         TaskStatus::Running => 0,
         TaskStatus::Claimed => 1,
-        TaskStatus::Review => 2,
-        TaskStatus::Blocked => 3,
-        TaskStatus::Queued => 4,
-        TaskStatus::Done => 5,
+        TaskStatus::Waiting => 2,
+        TaskStatus::Review => 3,
+        TaskStatus::Blocked => 4,
+        TaskStatus::Queued => 5,
+        TaskStatus::Done => 6,
     }
 }
 
@@ -26,7 +27,55 @@ pub struct Snapshot {
     pub agents: Vec<AgentInfo>,
     pub leases: Vec<Lease>,
     pub events: Vec<Event>,
+    /// Current waits (`task_wait`), oldest first.
+    pub waits: Vec<Wait>,
 }
+
+impl Snapshot {
+    pub fn wait_of(&self, task: &str) -> Option<&Wait> {
+        self.waits.iter().find(|w| w.task_id == task)
+    }
+    /// What a waiting task waits on: `t2`, `` `src/x.rs` `` or both.
+    pub fn wait_target(w: &Wait) -> String {
+        [
+            w.on_task.clone(),
+            w.on_path.as_ref().map(|p| format!("`{p}`")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" + ")
+    }
+    /// A deadlock to show: the wait cycle that exists now, else the last
+    /// `task.deadlock` among the events if it is recent (the engine breaks a
+    /// cycle as soon as it sees it, so it is gone by the next frame).
+    /// Returns (cycle text, task that was woken).
+    pub fn deadlock(&self, now: i64) -> Option<(String, Option<String>)> {
+        if let Some(c) = jg_core::wait::find_cycle(&self.waits, &self.leases) {
+            return Some((jg_core::wait::cycle_text(&c), None));
+        }
+        let e = self
+            .events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task.deadlock")?;
+        if now - e.at > DEADLOCK_SHOW_SECS {
+            return None;
+        }
+        let c: Vec<String> = e.data["cycle"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((jg_core::wait::cycle_text(&c), e.task_id.clone()))
+    }
+}
+
+/// How long a broken deadlock stays on the board.
+pub const DEADLOCK_SHOW_SECS: i64 = 300;
 
 pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let l = &p.ledger;
@@ -40,6 +89,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         agents: l.list_agents()?,
         leases: l.leases()?,
         events,
+        waits: l.waits()?,
     })
 }
 
@@ -102,28 +152,24 @@ pub fn counts(tasks: &[Task]) -> HashMap<TaskStatus, usize> {
 
 pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
     let c = counts(&s.tasks);
-    let counts: serde_json::Map<String, Value> = [
-        TaskStatus::Queued,
-        TaskStatus::Claimed,
-        TaskStatus::Running,
-        TaskStatus::Review,
-        TaskStatus::Blocked,
-        TaskStatus::Done,
-    ]
-    .iter()
-    .map(|st| {
-        (
-            st.as_str().to_string(),
-            json!(c.get(st).copied().unwrap_or(0)),
-        )
-    })
-    .collect();
+    let counts: serde_json::Map<String, Value> = TaskStatus::ALL
+        .iter()
+        .map(|st| {
+            (
+                st.as_str().to_string(),
+                json!(c.get(st).copied().unwrap_or(0)),
+            )
+        })
+        .collect();
     let tasks: Vec<Value> = s
         .tasks
         .iter()
         .map(|t| {
             let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
             v["ready"] = json!(s.ready.contains(&t.id));
+            if let Some(w) = s.wait_of(&t.id) {
+                v["wait"] = json!(w);
+            }
             v
         })
         .collect();
@@ -135,6 +181,7 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
         "agents": s.agents,
         "leases": s.leases,
         "events": s.events,
+        "deadlock": s.deadlock(now()).map(|(c, woke)| json!({"cycle": c, "woke": woke})),
     })
 }
 
@@ -155,6 +202,9 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     if active > 0 {
         parts.push(yellow(&format!("● {active} active")));
     }
+    if n(TaskStatus::Waiting) > 0 {
+        parts.push(blue(&format!("◔ {} waiting", n(TaskStatus::Waiting))));
+    }
     if trouble > 0 {
         parts.push(red(&format!("◆ {trouble} need attention")));
     }
@@ -171,6 +221,13 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         dim(&p.root.display().to_string())
     ));
     o.push_str(&format!(" {}  {}\n", progress, parts.join(&dim("  ·  "))));
+    if let Some((c, woke)) = s.deadlock(now()) {
+        let woke = woke.map(|t| format!(" · woke {t}")).unwrap_or_default();
+        o.push_str(&format!(
+            " {}\n",
+            red(&bold(&format!("⚠ deadlock {c}{woke}")))
+        ));
+    }
 
     // ── tasks
     section(&mut o, "TASKS", w);
@@ -249,6 +306,25 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             pad(&deps, deps_w),
             globs
         ));
+        if let Some(wt) = s.wait_of(&t.id).filter(|_| t.status == TaskStatus::Waiting) {
+            let reason = if wt.reason.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", wt.reason)
+            };
+            o.push_str(&format!(
+                "  {}  {}\n",
+                " ".repeat(id_w + 2),
+                blue(&trunc(
+                    &format!(
+                        "⏳ waiting on {}{reason} · {}",
+                        Snapshot::wait_target(wt),
+                        ago(wt.since)
+                    ),
+                    w.saturating_sub(id_w + 6)
+                ))
+            ));
+        }
         if matches!(t.status, TaskStatus::Review | TaskStatus::Blocked) {
             if let Some(note) = &t.note {
                 let line = note.trim().lines().rev().find(|l| !l.trim().is_empty());
@@ -413,6 +489,10 @@ fn progress_bar(done: usize, total: usize, cells: usize) -> String {
 fn event_line(e: &Event, w: usize) -> String {
     let kind = if e.kind.ends_with(".done") || e.kind.ends_with(".delivered") {
         green(&e.kind)
+    } else if e.kind.contains("deadlock") {
+        red(&e.kind)
+    } else if e.kind.contains("waiting") || e.kind.contains("resumed") || e.kind.contains("woken") {
+        blue(&e.kind)
     } else if e.kind.contains("blocked") || e.kind.contains("review") || e.kind.contains("fail") {
         red(&e.kind)
     } else if e.kind.starts_with("link.") {

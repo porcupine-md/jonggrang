@@ -89,10 +89,10 @@ fn write_requested_help(
         return Ok(false);
     }
 
-    let mut root = command();
+    let mut root = command().bin_name("jonggrang runtime");
     root.build();
     let mut selected = &mut root;
-    let mut path = vec!["candi".to_string()];
+    let mut path = vec!["jonggrang runtime".to_string()];
     for segment in &args[1..help_index] {
         if selected.find_subcommand(segment).is_none() {
             break;
@@ -447,7 +447,7 @@ mod tests {
                 );
                 let output = String::from_utf8(output).unwrap();
                 assert!(
-                    output.contains(&format!("Usage: candi {}", path.join(" "))),
+                    output.contains(&format!("Usage: jonggrang runtime {}", path.join(" "))),
                     "unexpected help for candi {}: {output}",
                     path.join(" ")
                 );
@@ -567,7 +567,7 @@ mod tests {
         .unwrap();
         assert!(String::from_utf8(help)
             .unwrap()
-            .contains("Usage: candi agent rename <TARGET> <NAME>|--clear"));
+            .contains("Usage: jonggrang runtime agent rename <TARGET> <NAME>|--clear"));
     }
 
     #[test]
@@ -582,7 +582,7 @@ mod tests {
                     .render_long_help()
                     .to_string()
                     .contains("--json"),
-                "candi worktree {subcommand} should not advertise --json"
+                "jonggrang runtime worktree {subcommand} should not advertise --json"
             );
         }
     }
@@ -707,14 +707,14 @@ mod tests {
             "agent start dropped its existing after_help: {agent_start}"
         );
         assert!(
-            agent_start.contains("next: candi agent prompt <TARGET> <TEXT> --wait"),
+            agent_start.contains("next: jonggrang runtime agent prompt <TARGET> <TEXT> --wait"),
             "agent start is missing its next-step hint: {agent_start}"
         );
 
         let pane_send_text = long_help(&["pane", "send-text"]);
         assert!(
             pane_send_text.contains(
-                "next: candi pane run <PANE_ID> <COMMAND> sends text and Enter in one call"
+                "next: jonggrang runtime pane run <PANE_ID> <COMMAND> sends text and Enter in one call"
             ),
             "pane send-text is missing its next-step hint: {pane_send_text}"
         );

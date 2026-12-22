@@ -26,7 +26,7 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
         [] => false,
         [flag] if flag == "--outdated-only" => true,
         _ => {
-            eprintln!("usage: candi integration status [--outdated-only]");
+            eprintln!("usage: jonggrang runtime integration status [--outdated-only]");
             return Ok(2);
         }
     };
@@ -147,13 +147,13 @@ fn parse_integration_target(
 ) -> std::io::Result<Option<IntegrationCommandTarget>> {
     let Some(target) = args.first().map(|arg| arg.as_str()) else {
         eprintln!(
-            "usage: candi integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: jonggrang runtime integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
         );
         return Ok(None);
     };
     if args.len() != 1 {
         eprintln!(
-            "usage: candi integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: jonggrang runtime integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
         );
         return Ok(None);
     }
@@ -192,42 +192,42 @@ fn parse_integration_target(
 }
 
 fn print_integration_help() {
-    eprintln!("candi integration commands:");
-    eprintln!("  candi integration install pi");
-    eprintln!("  candi integration install omp");
-    eprintln!("  candi integration install claude");
-    eprintln!("  candi integration install codex");
-    eprintln!("  candi integration install copilot");
-    eprintln!("  candi integration install devin");
-    eprintln!("  candi integration install droid");
-    eprintln!("  candi integration install kimi");
-    eprintln!("  candi integration install opencode");
-    eprintln!("  candi integration install kilo");
-    eprintln!("  candi integration install hermes");
-    eprintln!("  candi integration install qodercli");
-    eprintln!("  candi integration install qwen");
-    eprintln!("  candi integration install letta");
-    eprintln!("  candi integration install cursor");
-    eprintln!("  candi integration install mastracode");
-    eprintln!("  candi integration install antigravity-cli");
-    eprintln!("  candi integration install grok");
-    eprintln!("  candi integration uninstall pi");
-    eprintln!("  candi integration uninstall omp");
-    eprintln!("  candi integration uninstall claude");
-    eprintln!("  candi integration uninstall codex");
-    eprintln!("  candi integration uninstall copilot");
-    eprintln!("  candi integration uninstall devin");
-    eprintln!("  candi integration uninstall droid");
-    eprintln!("  candi integration uninstall kimi");
-    eprintln!("  candi integration uninstall opencode");
-    eprintln!("  candi integration uninstall kilo");
-    eprintln!("  candi integration uninstall hermes");
-    eprintln!("  candi integration uninstall qodercli");
-    eprintln!("  candi integration uninstall qwen");
-    eprintln!("  candi integration uninstall letta");
-    eprintln!("  candi integration uninstall cursor");
-    eprintln!("  candi integration uninstall mastracode");
-    eprintln!("  candi integration uninstall antigravity-cli");
-    eprintln!("  candi integration uninstall grok");
-    eprintln!("  candi integration status [--outdated-only]");
+    eprintln!("jonggrang runtime integration commands:");
+    eprintln!("  jonggrang runtime integration install pi");
+    eprintln!("  jonggrang runtime integration install omp");
+    eprintln!("  jonggrang runtime integration install claude");
+    eprintln!("  jonggrang runtime integration install codex");
+    eprintln!("  jonggrang runtime integration install copilot");
+    eprintln!("  jonggrang runtime integration install devin");
+    eprintln!("  jonggrang runtime integration install droid");
+    eprintln!("  jonggrang runtime integration install kimi");
+    eprintln!("  jonggrang runtime integration install opencode");
+    eprintln!("  jonggrang runtime integration install kilo");
+    eprintln!("  jonggrang runtime integration install hermes");
+    eprintln!("  jonggrang runtime integration install qodercli");
+    eprintln!("  jonggrang runtime integration install qwen");
+    eprintln!("  jonggrang runtime integration install letta");
+    eprintln!("  jonggrang runtime integration install cursor");
+    eprintln!("  jonggrang runtime integration install mastracode");
+    eprintln!("  jonggrang runtime integration install antigravity-cli");
+    eprintln!("  jonggrang runtime integration install grok");
+    eprintln!("  jonggrang runtime integration uninstall pi");
+    eprintln!("  jonggrang runtime integration uninstall omp");
+    eprintln!("  jonggrang runtime integration uninstall claude");
+    eprintln!("  jonggrang runtime integration uninstall codex");
+    eprintln!("  jonggrang runtime integration uninstall copilot");
+    eprintln!("  jonggrang runtime integration uninstall devin");
+    eprintln!("  jonggrang runtime integration uninstall droid");
+    eprintln!("  jonggrang runtime integration uninstall kimi");
+    eprintln!("  jonggrang runtime integration uninstall opencode");
+    eprintln!("  jonggrang runtime integration uninstall kilo");
+    eprintln!("  jonggrang runtime integration uninstall hermes");
+    eprintln!("  jonggrang runtime integration uninstall qodercli");
+    eprintln!("  jonggrang runtime integration uninstall qwen");
+    eprintln!("  jonggrang runtime integration uninstall letta");
+    eprintln!("  jonggrang runtime integration uninstall cursor");
+    eprintln!("  jonggrang runtime integration uninstall mastracode");
+    eprintln!("  jonggrang runtime integration uninstall antigravity-cli");
+    eprintln!("  jonggrang runtime integration uninstall grok");
+    eprintln!("  jonggrang runtime integration status [--outdated-only]");
 }

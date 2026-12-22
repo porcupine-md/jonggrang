@@ -177,6 +177,46 @@ impl Ledger for FakeLedger {
     fn retry(&self, id: &str) -> Result<Task> {
         self.set_status(id, TaskStatus::Queued, None)
     }
+    /// Minimal: done target -> Ready, own task -> Refused, else waiting.
+    fn wait_task(
+        &self,
+        agent: &str,
+        on: Option<&str>,
+        path: Option<&str>,
+        reason: &str,
+    ) -> Result<WaitResult> {
+        let cur = self
+            .current_task(agent)?
+            .ok_or_else(|| Error::Refused("no current task".into()))?;
+        if let Some(on) = on {
+            if on == cur.id {
+                return Err(Error::Refused(format!("{on} is your own task")));
+            }
+            if self.get_task(on)?.status == TaskStatus::Done {
+                return Ok(WaitResult::Ready {
+                    message: format!("{on} is already done: continue."),
+                });
+            }
+        }
+        let i = self.find(&cur.id)?;
+        self.tasks.borrow_mut()[i].status = TaskStatus::Waiting;
+        self.events.borrow_mut().push((
+            "task.waiting".into(),
+            Some(cur.id.clone()),
+            json!({"on": on, "path": path, "reason": reason}),
+        ));
+        Ok(WaitResult::Waiting {
+            wait: Wait {
+                task_id: cur.id,
+                agent: agent.into(),
+                on_task: on.map(str::to_string),
+                on_path: path.map(str::to_string),
+                reason: reason.into(),
+                since: 0,
+                on_status: None,
+            },
+        })
+    }
     fn leases(&self) -> Result<Vec<Lease>> {
         Ok(self.leases.borrow().clone())
     }
@@ -556,6 +596,7 @@ const ALL_TOOLS: &[&str] = &[
     "task_list",
     "task_done",
     "task_block",
+    "task_wait",
     "task_add",
     "lease_list",
     "lease_extend",
@@ -1170,6 +1211,77 @@ fn mem_tools() {
         "mem_add",
         json!({"kind": "fact", "title": "x", "body": "y"}),
         &other,
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("no current task"), "{t}");
+}
+
+#[test]
+fn task_wait_tool() {
+    let l = running_for("worker-1");
+    l.tasks.borrow_mut().push(task("t2", TaskStatus::Running));
+    let mut done = task("t3", TaskStatus::Done);
+    done.note = Some("abc123".into());
+    l.tasks.borrow_mut().push(done);
+    let i = FakeInbox::default();
+    // Needs a target.
+    let (t, err) = call("task_wait", json!({"reason": "x"}), &worker(), &l, &i);
+    assert!(err && t.contains("`on`") && t.contains("`path`"), "{t}");
+    // Nothing to wait for: carry on, still running.
+    let (t, err) = call(
+        "task_wait",
+        json!({"on": "t3", "reason": "x"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(
+        !err && t.contains("not waiting") && t.contains("t3 is already done"),
+        "{t}"
+    );
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
+    // Own task: refused, as an error result.
+    let (t, err) = call(
+        "task_wait",
+        json!({"on": "t1", "reason": "x"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("your own task"), "{t}");
+    // Waits; leases kept; told to stop.
+    let (t, err) = call(
+        "task_wait",
+        json!({"on": "t2", "reason": "needs the store"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("task t1 is now waiting on t2") && t.contains("End your turn"),
+        "{t}"
+    );
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Waiting);
+    assert_eq!(l.leases.borrow().len(), 1);
+    assert!(l
+        .events
+        .borrow()
+        .iter()
+        .any(|e| e.0 == "task.waiting" && e.2["reason"] == "needs the store"));
+    // task_next while waiting: no new task, told to stop.
+    let (t, err) = call("task_next", json!({}), &worker(), &l, &i);
+    assert!(
+        !err && t.contains("is waiting") && t.contains("End your turn"),
+        "{t}"
+    );
+    // Without a current task.
+    let l = FakeLedger::new();
+    let (t, err) = call(
+        "task_wait",
+        json!({"on": "t2", "reason": "x"}),
+        &worker(),
         &l,
         &i,
     );

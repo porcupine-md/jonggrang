@@ -55,7 +55,7 @@ fn api_schema(args: &[String]) -> std::io::Result<i32> {
 
 fn api_snapshot(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: candi api snapshot");
+        eprintln!("usage: jonggrang runtime api snapshot");
         return Ok(2);
     }
 
@@ -89,7 +89,7 @@ fn schema_summary_text() -> std::io::Result<String> {
     schemas.sort();
 
     Ok(format!(
-        "Candi API schema\nprotocol: {}\nschema_version: {}\nschemas: {}\n\nUse `candi api schema --json` to print the full schema.\nUse `candi api schema --output PATH` to write it to a file.\n",
+        "Candi API schema\nprotocol: {}\nschema_version: {}\nschemas: {}\n\nUse `jonggrang runtime api schema --json` to print the full schema.\nUse `jonggrang runtime api schema --output PATH` to write it to a file.\n",
         protocol,
         schema_version,
         schemas.join(", ")
@@ -97,13 +97,13 @@ fn schema_summary_text() -> std::io::Result<String> {
 }
 
 fn print_api_help() {
-    eprintln!("candi api commands:");
-    eprintln!("  candi api snapshot");
-    eprintln!("  candi api schema [--json | --output PATH]");
+    eprintln!("jonggrang runtime api commands:");
+    eprintln!("  jonggrang runtime api snapshot");
+    eprintln!("  jonggrang runtime api schema [--json | --output PATH]");
 }
 
 fn print_api_schema_help() {
-    eprintln!("usage: candi api schema [--json | --output PATH]");
+    eprintln!("usage: jonggrang runtime api schema [--json | --output PATH]");
 }
 
 #[cfg(test)]
@@ -112,7 +112,7 @@ mod tests {
     fn schema_summary_text_stays_human_sized() {
         let text = super::schema_summary_text().unwrap();
         assert!(text.contains("Candi API schema"));
-        assert!(text.contains("Use `candi api schema --json`"));
+        assert!(text.contains("Use `jonggrang runtime api schema --json`"));
         assert!(text.len() < 400);
     }
 }

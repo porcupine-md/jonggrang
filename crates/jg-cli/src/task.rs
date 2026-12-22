@@ -215,6 +215,44 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        TaskCmd::Wait {
+            on,
+            path,
+            reason,
+            who,
+        } => {
+            let me = agent_required(who.agent)?;
+            if on.is_none() && path.is_none() {
+                bail!("give --on <task> and/or --path <path>");
+            }
+            let r = l.wait_task(&me, on.as_deref(), path.as_deref(), &reason)?;
+            if json {
+                print_json(&r);
+                return Ok(0);
+            }
+            match r {
+                WaitResult::Ready { message } => {
+                    println!("{} not waiting: {message}", green("▶"))
+                }
+                WaitResult::Waiting { wait } => {
+                    let what = [
+                        wait.on_task.clone(),
+                        wait.on_path.as_ref().map(|p| format!("`{p}`")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                    println!(
+                        "{} {} waiting on {what}  {}",
+                        blue("◔"),
+                        bold(&wait.task_id),
+                        dim("(leases kept; end your turn, you will be woken)")
+                    );
+                }
+            }
+            Ok(0)
+        }
         TaskCmd::Retry { id } => {
             let t = l.retry(&id)?;
             if json {

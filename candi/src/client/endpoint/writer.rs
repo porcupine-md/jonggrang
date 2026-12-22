@@ -122,6 +122,7 @@ impl NativeEndpointTransport {
 }
 
 impl EndpointTransport for NativeEndpointTransport {
+    #[allow(deprecated)] // fetch_update: see protocol::wire::CellData
     fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(io::Error::new(

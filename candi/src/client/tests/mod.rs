@@ -665,7 +665,7 @@ fn client_error_display_detached_default_session_reattach_hint() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("Run `candi` to reattach"),
+        msg.contains("Run `jonggrang runtime` to reattach"),
         "should suggest default reattach command: {msg}"
     );
 }
@@ -680,7 +680,7 @@ fn client_error_display_detached_named_session_reattach_hint() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("Run `candi session attach work` to reattach"),
+        msg.contains("Run `jonggrang runtime session attach work` to reattach"),
         "should suggest named session reattach command: {msg}"
     );
 }

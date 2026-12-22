@@ -967,3 +967,156 @@ fn memory_index_rebuilds_and_searches() {
         .unwrap()
         .is_empty());
 }
+
+// ───────────────────────── task_wait ─────────────────────────
+
+/// Two workers, t1 (src/a/**) for w1 and t2 (src/b/**) for w2, both claimed.
+fn two_claimed() -> (tempfile::TempDir, SqliteLedger) {
+    let (d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    agent(&l, "w2", Role::Worker, "claude");
+    l.add_task(nt("a", &["src/a/**"])).unwrap();
+    l.add_task(nt("b", &["src/b/**"])).unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t1");
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t2");
+    (d, l)
+}
+
+#[test]
+fn wait_keeps_task_and_leases_and_resumes() {
+    let (_d, l) = two_claimed();
+    let r = l
+        .wait_task("w2", Some("t1"), None, "needs the store")
+        .unwrap();
+    let WaitResult::Waiting { wait } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(wait.task_id, "t2");
+    assert_eq!(wait.on_task.as_deref(), Some("t1"));
+    assert_eq!(wait.on_status, Some(TaskStatus::Claimed));
+    let t2 = l.get_task("t2").unwrap();
+    assert_eq!(t2.status, TaskStatus::Waiting);
+    assert_eq!(t2.assignee.as_deref(), Some("w2"));
+    // Still w2's current task: no other task for w2, leases kept.
+    assert_eq!(l.current_task("w2").unwrap().unwrap().id, "t2");
+    assert!(matches!(l.next_task("w2"), Err(Error::Refused(_))));
+    assert!(l.leases().unwrap().iter().any(|x| x.task_id == "t2"));
+    assert_eq!(l.waits().unwrap().len(), 1);
+    // set_status cannot make a task wait.
+    assert!(matches!(
+        l.set_status("t1", TaskStatus::Waiting, None),
+        Err(Error::Refused(_))
+    ));
+    let t = l.resume("t2", "t1 is done").unwrap();
+    assert_eq!(t.status, TaskStatus::Running);
+    assert!(l.waits().unwrap().is_empty());
+    assert!(matches!(l.resume("t2", "again"), Err(Error::Refused(_))));
+    let kinds: Vec<String> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&"task.waiting".to_string()));
+    assert!(kinds.contains(&"task.resumed".to_string()));
+}
+
+#[test]
+fn wait_validation_and_ready_answers() {
+    let (_d, l) = two_claimed();
+    agent(&l, "w3", Role::Worker, "claude");
+    // No current task / nothing to wait on / own task / unknown task.
+    assert!(matches!(
+        l.wait_task("w3", Some("t1"), None, ""),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        l.wait_task("w2", None, None, ""),
+        Err(Error::Invalid(_))
+    ));
+    let e = l.wait_task("w2", Some("t2"), None, "").unwrap_err();
+    assert!(e.to_string().contains("your own task"), "{e}");
+    assert!(matches!(
+        l.wait_task("w2", Some("t9"), None, ""),
+        Err(Error::Invalid(_))
+    ));
+    // Path not leased by another task: free now.
+    match l.wait_task("w2", None, Some("src/c/x.rs"), "").unwrap() {
+        WaitResult::Ready { message } => assert!(message.contains("free now"), "{message}"),
+        r => panic!("{r:?}"),
+    }
+    // Own lease does not count as "held".
+    assert!(matches!(
+        l.wait_task("w2", None, Some("src/b/x.rs"), "").unwrap(),
+        WaitResult::Ready { .. }
+    ));
+    // Done target: continue at once.
+    l.finish("t1", "w1").unwrap();
+    match l.wait_task("w2", Some("t1"), None, "").unwrap() {
+        WaitResult::Ready { message } => {
+            assert!(message.contains("t1 is already done"), "{message}")
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(l.get_task("t2").unwrap().status, TaskStatus::Claimed);
+    // Blocked target: refused (it would never end).
+    l.add_task(nt("c", &["src/c/**"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.set_status("t3", TaskStatus::Blocked, Some("stuck"))
+        .unwrap();
+    let e = l.wait_task("w2", Some("t3"), None, "").unwrap_err();
+    assert!(e.to_string().contains("blocked (stuck)"), "{e}");
+}
+
+#[test]
+fn path_wait_and_cycle_refusal() {
+    let (_d, l) = two_claimed();
+    // w2 waits on a path t1 holds.
+    match l
+        .wait_task("w2", None, Some("src/a/store.rs"), "needs store")
+        .unwrap()
+    {
+        WaitResult::Waiting { wait } => {
+            assert_eq!(wait.on_path.as_deref(), Some("src/a/store.rs"))
+        }
+        r => panic!("{r:?}"),
+    }
+    // w1 waiting on t2 would close t1 → t2 → t1 (t2 waits on t1's path).
+    let e = l
+        .wait_task("w1", Some("t2"), None, "needs b")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("deadlock: t1 → t2 → t1"), "{e}");
+    assert!(e.contains("t2 (w2) waits on t1"), "{e}");
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Claimed);
+    // Editing on its own (mark_running) resumes a waiting task.
+    let t = l.mark_running("t2").unwrap();
+    assert_eq!(t.status, TaskStatus::Running);
+    assert!(l.waits().unwrap().is_empty());
+    // Now the wait is fine; blocking/finishing clears it.
+    assert!(matches!(
+        l.wait_task("w1", Some("t2"), None, "").unwrap(),
+        WaitResult::Waiting { .. }
+    ));
+    l.set_status("t1", TaskStatus::Blocked, Some("x")).unwrap();
+    assert!(l.waits().unwrap().is_empty());
+    assert!(l.leases().unwrap().iter().all(|x| x.task_id != "t1"));
+}
+
+#[test]
+fn cas_meta_and_resume_with() {
+    let (_d, l) = two_claimed();
+    assert!(l.cas_meta("k", None, "1").unwrap());
+    assert!(!l.cas_meta("k", None, "2").unwrap());
+    assert!(l.cas_meta("k", Some("1"), "2").unwrap());
+    assert_eq!(l.get_meta("k").unwrap().as_deref(), Some("2"));
+    l.wait_task("w2", Some("t1"), None, "").unwrap();
+    l.resume_with("t2", "t1 done", Some(("wake:w2", "hello")))
+        .unwrap();
+    assert_eq!(l.meta_keys("wake:").unwrap(), vec!["wake:w2".to_string()]);
+    // A second resumer gets nothing and stores nothing.
+    assert!(l
+        .resume_with("t2", "again", Some(("wake:x", "no")))
+        .is_err());
+    assert!(l.get_meta("wake:x").unwrap().is_none());
+}

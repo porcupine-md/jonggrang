@@ -147,7 +147,7 @@ fn push_synopses(path: &str, command: &Command, lines: &mut Vec<String>) {
 
 /// The command list a bare group prints, derived from the group's declarations.
 pub(crate) fn group_commands(group: &Command) -> String {
-    let path = format!("candi {}", group.get_name());
+    let path = format!("jonggrang runtime {}", group.get_name());
     let mut lines = vec![format!("{path} commands:")];
     let mut synopses = Vec::new();
     push_synopses(&path, group, &mut synopses);
@@ -163,7 +163,7 @@ pub(crate) fn group_request(
 ) -> Result<Request, ParseError> {
     let group_name = group.get_name().to_owned();
     parse(
-        group.bin_name(format!("candi {group_name}")),
+        group.bin_name(format!("jonggrang runtime {group_name}")),
         args,
         |matches| {
             let (name, matches) = matches
@@ -841,7 +841,7 @@ mod tests {
             );
         assert_eq!(
             group_commands(&group),
-            "candi group commands:\n  candi group label <id> [<LABEL>...] [--clear]\n  candi group nested numbers [--seq N] [--pattern TEXT]\n  candi group pick (--seq N | --pattern TEXT)"
+            "jonggrang runtime group commands:\n  jonggrang runtime group label <id> [<LABEL>...] [--clear]\n  jonggrang runtime group nested numbers [--seq N] [--pattern TEXT]\n  jonggrang runtime group pick (--seq N | --pattern TEXT)"
         );
     }
 

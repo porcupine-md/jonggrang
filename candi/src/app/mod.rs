@@ -2026,7 +2026,7 @@ mod tests {
         );
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml; candi config check")
+            Some("config.toml; jonggrang runtime config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2088,7 +2088,7 @@ mod tests {
         assert_eq!(app.state.pane_borders, target_pane_borders);
         assert_eq!(
             app.state.config_diagnostic.as_deref(),
-            Some("config.toml has unknown keys; candi config check")
+            Some("config.toml has unknown keys; jonggrang runtime config check")
         );
 
         std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
@@ -2217,7 +2217,8 @@ mod tests {
             .config_diagnostic
             .as_deref()
             .is_some_and(|message| {
-                message == "config.toml invalid; keeping current config; candi config check"
+                message
+                    == "config.toml invalid; keeping current config; jonggrang runtime config check"
             }));
         assert!(app.state.toast.is_none());
 

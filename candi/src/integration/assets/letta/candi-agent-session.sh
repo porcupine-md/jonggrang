@@ -38,7 +38,7 @@ try:
 
     command = os.environ.get("CANDI_BIN_PATH") or "candi"
     args = [
-        command, "pane", "report-agent-session", os.environ["CANDI_PANE_ID"],
+        command, *os.environ.get("CANDI_BIN_ARGS", "").split(), "pane", "report-agent-session", os.environ["CANDI_PANE_ID"],
         "--source", "candi:letta", "--agent", "letta",
         "--agent-session-id", session_id, "--seq", str(time.time_ns()),
         "--session-start-source", "new" if payload.get("is_new_session") else "resume",

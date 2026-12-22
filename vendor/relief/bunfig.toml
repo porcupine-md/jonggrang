@@ -1,5 +1,0 @@
-preload = ["@opentui/solid/preload"]
-
-[test]
-# setup.ts must follow the Solid transform and precede any import of src/core/config.ts.
-preload = ["@opentui/solid/preload", "./test/setup.ts"]

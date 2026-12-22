@@ -26,7 +26,7 @@ impl std::fmt::Display for ClientError {
                 let path = client_socket_path();
                 write!(
                     f,
-                    "\nIs candi server running? Start it with `candi server`."
+                    "\nIs candi server running? Start it with `jonggrang runtime server`."
                 )?;
                 write!(f, "\nSocket path: {}", path.display())
             }

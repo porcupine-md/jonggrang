@@ -1213,6 +1213,8 @@ fn install_pi_writes_extension() {
         "\"task_current\"",
         "\"task_done\"",
         "\"task_block\"",
+        "\"task_wait\"",
+        "\"task\", \"wait\"",
         "\"link_send\"",
         "\"link_inbox\"",
         "\"link_list\"",
@@ -1679,4 +1681,127 @@ fn bash_write_own_and_free_paths_captured() {
     std::fs::write(root.join("src/a/x.rs"), "AA\n").unwrap();
     decide_raw("claude", HookEvent::PostTool, &raw, &id, &l, &i);
     assert_eq!(l.count("record_base"), n);
+}
+
+// ───────────────────────── task_wait ─────────────────────────
+
+/// A blocked edit into another task's lease tells the agent it may wait for
+/// that task instead (Pi: the `jg_`-prefixed tool name).
+#[test]
+fn lease_guard_block_suggests_task_wait() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/a/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": "src/b/x.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(
+        r.contains("If you need t2's work first, call task_wait {on: \"t2\"}")
+            && r.contains("{path: \"src/b/x.rs\"}")
+            && r.contains("you'll be woken when it's done"),
+        "{r}"
+    );
+    let o = decide_raw(
+        "pi",
+        HookEvent::PreTool,
+        &json!({"event":"tool_call","tool":"edit","cwd":root,"input":{"path":"src/b/x.rs"}})
+            .to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(r.contains("call jg_task_wait {on: \"t2\"}"), "{r}");
+}
+
+/// The Bash guard's violation message carries the same hint.
+#[test]
+fn bash_violation_suggests_task_wait() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join("src/b")).unwrap();
+    std::fs::write(root.join("src/b/y.rs"), "b\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root)
+        .with_task(task("ta", Some("w1"), TaskStatus::Claimed, &["src/a/**"]))
+        .with_task(task("tb", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(&root, &id, &l, &i, "sed -i s/b/B/ src/b/y.rs", || {
+        std::fs::write(root.join("src/b/y.rs"), "B\n").unwrap()
+    });
+    let r = reason(&o);
+    assert!(r.contains("call task_wait {on: \"tb\"}"), "{r}");
+}
+
+/// A waiting task does not hold its agent in the stop gate: it stops and is
+/// woken by the board. Unread messages still block.
+#[test]
+fn stop_gate_allows_a_waiting_task() {
+    let (_d, root) = tmp();
+    let l =
+        FakeLedger::new(&root).with_task(task("t3", Some("w1"), TaskStatus::Waiting, &["src/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    for kind in ["claude", "pi"] {
+        let o = decide_raw(
+            kind,
+            HookEvent::Stop,
+            &json!({"cwd": root}).to_string(),
+            &id,
+            &l,
+            &i,
+        );
+        assert!(!is_block(&o), "{kind}: {o:?}");
+    }
+    assert_eq!(
+        l.heartbeats.borrow().last().unwrap().1.as_deref(),
+        Some("idle")
+    );
+    i.send("lead", "w1", "hi").unwrap();
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        &json!({"cwd": root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(reason(&o).contains("unread messages"));
+}
+
+/// session_start records the pane from candi's `CANDI_PANE_ID` (never an
+/// inherited herdr `HERDR_PANE_ID`).
+#[test]
+fn session_start_reads_candi_pane_id() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w9"), Some(Role::Worker), &root);
+    std::env::set_var("CANDI_PANE_ID", "w1:p7");
+    std::env::set_var("HERDR_PANE_ID", "herdr-pane");
+    let o = decide_raw(
+        "claude",
+        HookEvent::SessionStart,
+        &json!({"cwd": root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    std::env::remove_var("CANDI_PANE_ID");
+    std::env::remove_var("HERDR_PANE_ID");
+    let c = context(&o).unwrap();
+    assert!(c.contains("task_wait"), "{c}");
+    let a = &l.agents.borrow()[0];
+    assert_eq!(a.pane_id.as_deref(), Some("w1:p7"));
 }

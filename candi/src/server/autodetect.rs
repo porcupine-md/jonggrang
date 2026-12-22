@@ -202,7 +202,7 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
 ///
 /// Returns the PID of the spawned server process.
 pub fn spawn_server_daemon() -> io::Result<u32> {
-    let exe = std::env::current_exe().map_err(|err| {
+    let exe = crate::platform::launch_executable().map_err(|err| {
         io::Error::new(
             err.kind(),
             format!("failed to determine candi executable path: {err}"),
@@ -225,6 +225,7 @@ pub fn spawn_server_daemon() -> io::Result<u32> {
 fn build_server_daemon_command(exe: PathBuf) -> Command {
     let mut command = Command::new(&exe);
     command
+        .args(crate::launch_prefix())
         .arg("server")
         // Redirect stdio to /dev/null
         .stdin(std::process::Stdio::null())
@@ -280,7 +281,7 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         format!(
-            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `candi` again, or check {}",
+            "server did not become ready within {}s (socket: {}). The background server may still be starting; try `jonggrang runtime` again, or check {}",
             timeout.as_secs(),
             socket_path.display(),
             crate::session::data_dir().join("candi-server.log").display()
@@ -668,11 +669,11 @@ test "$sid" = "$$"
             "unexpected error: {message}"
         );
         assert!(
-            message.contains("Run `candi session stop work`"),
+            message.contains("Run `jonggrang runtime session stop work`"),
             "unexpected error: {message}"
         );
         assert!(
-            message.contains("then run `candi session attach work` again"),
+            message.contains("then run `jonggrang runtime session attach work` again"),
             "unexpected error: {message}"
         );
         std::env::remove_var("XDG_CONFIG_HOME");

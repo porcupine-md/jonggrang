@@ -28,8 +28,8 @@ pub(crate) const OPENCODE_CONFIG_DIR_ENV_VAR: &str = "OPENCODE_CONFIG_DIR";
 
 pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
     cmd.env(crate::api::SOCKET_PATH_ENV_VAR, crate::api::socket_path());
-    if let Ok(executable) = crate::platform::launch_executable() {
-        cmd.env("CANDI_BIN_PATH", executable);
+    for (key, value) in crate::bin_env() {
+        cmd.env(key, value);
     }
 }
 

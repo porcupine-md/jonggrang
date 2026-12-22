@@ -1,4 +1,4 @@
-//! candi socket client. See ARCHITECTURE.md and `candi api schema --json`.
+//! candi socket client. See ARCHITECTURE.md and `jonggrang runtime api schema --json`.
 //!
 //! candi is Jonggrang's fork of herdr (`herdr/` in this repository). The wire
 //! protocol is herdr's, unchanged; only names and paths differ. This client
@@ -12,10 +12,10 @@
 //!
 //! Live test (needs a running named session; never the default one):
 //! ```text
-//! setsid nohup candi --session jgtest-rt server >/dev/null 2>&1 &   # headless server
+//! setsid nohup jonggrang runtime --session jgtest-rt server >/dev/null 2>&1 &   # headless server
 //! CANDI_SOCKET_PATH=~/.config/candi/sessions/jgtest-rt/candi.sock \
 //!   cargo test -p jg-runtime -- --ignored --nocapture live_candi
-//! candi --session jgtest-rt server stop && candi session delete jgtest-rt
+//! jonggrang runtime --session jgtest-rt server stop && jonggrang runtime session delete jgtest-rt
 //! ```
 use jg_proto::*;
 use serde_json::{json, Value};
@@ -177,7 +177,7 @@ impl Candi {
     fn check_running(&self) -> Result<()> {
         UnixStream::connect(&self.socket).map(|_| ()).map_err(|e| {
             Error::Other(format!(
-                "candi is not running: start it with `candi` (socket {}: {e})",
+                "candi is not running: start it with `jonggrang up` or `jonggrang runtime --session <name> server` (socket {}: {e})",
                 self.socket.display()
             ))
         })
@@ -202,7 +202,7 @@ impl Candi {
         let read_timeout = read_timeout_for(&params);
         let mut stream = UnixStream::connect(&self.socket).map_err(|e| {
             CallError::Transport(format!(
-                "candi is not running: start it with `candi` (socket {}: {e})",
+                "candi is not running: start it with `jonggrang up` or `jonggrang runtime --session <name> server` (socket {}: {e})",
                 self.socket.display()
             ))
         })?;

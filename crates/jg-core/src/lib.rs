@@ -9,6 +9,7 @@ use std::time::Duration;
 pub mod gate;
 pub mod glob;
 pub mod memory;
+pub mod wait;
 
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
@@ -78,6 +79,15 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waits (
+    task_id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    on_task TEXT,
+    on_path TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    since INTEGER NOT NULL,
+    on_status TEXT
 );
 CREATE TABLE IF NOT EXISTS mem_nodes (
     id TEXT PRIMARY KEY,
@@ -227,7 +237,7 @@ fn tx_ready(tx: &Transaction) -> Result<Vec<Task>> {
 fn tx_current(tx: &Transaction, agent: &str) -> Result<Option<Task>> {
     Ok(tx_tasks(
         tx,
-        "WHERE status IN ('claimed','running') AND assignee = ?1",
+        "WHERE status IN ('claimed','running','waiting') AND assignee = ?1",
         &[&agent],
     )?
     .into_iter()
@@ -289,7 +299,61 @@ fn tx_set(
         params![id, status.as_str(), assignee, note, now()],
     )
     .ctx("update task")?;
+    if status != TaskStatus::Waiting {
+        tx.execute("DELETE FROM waits WHERE task_id = ?1", [id])
+            .ctx("clear wait")?;
+    }
     Ok(())
+}
+
+fn row_wait(r: &Row) -> rusqlite::Result<Wait> {
+    let st: Option<String> = r.get(6)?;
+    Ok(Wait {
+        task_id: r.get(0)?,
+        agent: r.get(1)?,
+        on_task: r.get(2)?,
+        on_path: r.get(3)?,
+        reason: r.get(4)?,
+        since: r.get(5)?,
+        on_status: st.as_deref().and_then(TaskStatus::parse),
+    })
+}
+
+fn tx_waits(tx: &Transaction) -> Result<Vec<Wait>> {
+    let mut st = tx
+        .prepare(
+            "SELECT task_id, agent, on_task, on_path, reason, since, on_status \
+             FROM waits ORDER BY since, rowid",
+        )
+        .ctx("waits")?;
+    let rows = st.query_map([], row_wait).ctx("waits")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().ctx("waits")
+}
+
+/// Waiting -> running, clearing the wait; emits `task.resumed`.
+fn tx_resume(tx: &Transaction, id: &str, why: &str) -> Result<Task> {
+    let t = tx_get_task(tx, id)?;
+    if t.status != TaskStatus::Waiting {
+        return Err(Error::Refused(format!(
+            "task {id} is {}, not waiting",
+            t.status.as_str()
+        )));
+    }
+    tx_set(
+        tx,
+        id,
+        TaskStatus::Running,
+        t.assignee.as_deref(),
+        t.note.as_deref(),
+    )?;
+    tx_emit(
+        tx,
+        "task.resumed",
+        Some(id),
+        t.assignee.as_deref(),
+        &json!({ "why": why }),
+    )?;
+    tx_get_task(tx, id)
 }
 
 /// First lease of another task that overlaps any of `globs`.
@@ -532,6 +596,57 @@ impl SqliteLedger {
                     .ctx("take meta")?;
             }
             Ok(v)
+        })
+    }
+
+    /// Compare-and-set `key`: store `new` only if the current value is `old`
+    /// (None = absent). True when it was stored. Lets several boards share
+    /// one cursor without doing the same work twice.
+    pub fn cas_meta(&self, key: &str, old: Option<&str>, new: &str) -> Result<bool> {
+        self.write(|tx| {
+            let cur: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+                .ctx("cas meta")?;
+            if cur.as_deref() != old {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, new],
+            )
+            .ctx("cas meta")?;
+            Ok(true)
+        })
+    }
+
+    /// [`Ledger::resume`], storing `meta` (key, value) in the same
+    /// transaction (the wake-up prompt still to deliver), so exactly the
+    /// process that resumed the task owns its wake-up.
+    pub fn resume_with(&self, id: &str, why: &str, meta: Option<(&str, &str)>) -> Result<Task> {
+        self.write(|tx| {
+            let t = tx_resume(tx, id, why)?;
+            if let Some((k, v)) = meta {
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![k, v],
+                )
+                .ctx("resume")?;
+            }
+            Ok(t)
+        })
+    }
+
+    /// Keys in `meta` starting with `prefix`.
+    pub fn meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")
+                .ctx("meta keys")?;
+            let rows = st
+                .query_map([prefix], |r| r.get::<_, String>(0))
+                .ctx("meta keys")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().ctx("meta keys")
         })
     }
 
@@ -944,6 +1059,8 @@ impl Ledger for SqliteLedger {
             let t = tx_get_task(tx, id)?;
             match t.status {
                 TaskStatus::Running => Ok(t),
+                // The agent carried on by itself (edited a file).
+                TaskStatus::Waiting => tx_resume(tx, id, "the agent continued on its own"),
                 TaskStatus::Claimed => {
                     tx_set(
                         tx,
@@ -962,7 +1079,7 @@ impl Ledger for SqliteLedger {
                     tx_get_task(tx, id)
                 }
                 s => Err(Error::Refused(format!(
-                    "task {id} is {}, not claimed",
+                    "task {id} is {}, not claimed/waiting",
                     s.as_str()
                 ))),
             }
@@ -970,6 +1087,11 @@ impl Ledger for SqliteLedger {
     }
 
     fn set_status(&self, id: &str, status: TaskStatus, note: Option<&str>) -> Result<Task> {
+        if status == TaskStatus::Waiting {
+            return Err(Error::Refused(format!(
+                "task {id}: use task_wait to make a task wait"
+            )));
+        }
         self.write(|tx| {
             let t = tx_get_task(tx, id)?;
             if status.is_active() && !t.status.is_active() {
@@ -1117,6 +1239,163 @@ impl Ledger for SqliteLedger {
             )?;
             tx_get_task(tx, id)
         })
+    }
+
+    fn wait_task(
+        &self,
+        agent: &str,
+        on: Option<&str>,
+        path: Option<&str>,
+        reason: &str,
+    ) -> Result<WaitResult> {
+        let on = on.map(str::trim).filter(|s| !s.is_empty());
+        let path = path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| self.rel(p));
+        if on.is_none() && path.is_none() {
+            return Err(Error::Invalid(
+                "task_wait needs `on` (a task id) and/or `path` (a path or glob)".into(),
+            ));
+        }
+        if let Some(p) = &path {
+            if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+                return Err(Error::Invalid(format!(
+                    "path `{p}` must be inside the project (relative to its root)"
+                )));
+            }
+            glob::validate(p)?;
+        }
+        self.write(|tx| {
+            let Some(cur) = tx_current(tx, agent)? else {
+                return Err(Error::Refused(format!(
+                    "{agent} has no current task: only the assignee of an active task may wait"
+                )));
+            };
+            let mut ready: Vec<String> = Vec::new();
+            let mut on_task: Option<Task> = None;
+            if let Some(on) = on {
+                if on == cur.id {
+                    return Err(Error::Refused(format!(
+                        "{on} is your own task: you cannot wait on it"
+                    )));
+                }
+                let t = tx_get_task(tx, on)
+                    .map_err(|_| Error::Invalid(format!("there is no task {on}")))?;
+                match t.status {
+                    TaskStatus::Done => ready.push(match t.note.as_deref() {
+                        Some(c) if !c.trim().is_empty() => {
+                            format!("{on} is already done (commit {c})")
+                        }
+                        _ => format!("{on} is already done"),
+                    }),
+                    TaskStatus::Blocked | TaskStatus::Review => {
+                        return Err(Error::Refused(format!(
+                            "{on} is {}{}: waiting on it would not end. Ask the lead (link_send), \
+                             work around it, or task_block with a reason",
+                            t.status.as_str(),
+                            t.note
+                                .as_deref()
+                                .and_then(|n| n.trim().lines().last())
+                                .map(|n| format!(" ({n})"))
+                                .unwrap_or_default()
+                        )))
+                    }
+                    _ => on_task = Some(t),
+                }
+            }
+            let leases = tx_leases(tx, "", &[])?;
+            let mut on_path: Option<String> = None;
+            if let Some(p) = &path {
+                let holders = wait::path_holders(&cur.id, p, &leases);
+                if holders.is_empty() {
+                    ready.push(format!("`{p}` is free now (no other task leases it)"));
+                } else {
+                    on_path = Some(p.clone());
+                }
+            }
+            if on_task.is_none() && on_path.is_none() {
+                return Ok(WaitResult::Ready {
+                    message: format!("{}: continue.", ready.join("; ")),
+                });
+            }
+            let w = Wait {
+                task_id: cur.id.clone(),
+                agent: agent.to_string(),
+                on_task: on_task.as_ref().map(|t| t.id.clone()),
+                on_path,
+                reason: reason.trim().to_string(),
+                since: now(),
+                on_status: on_task.as_ref().map(|t| t.status),
+            };
+            // The new wait first, so the search starts at the caller.
+            let mut waits: Vec<Wait> = vec![w.clone()];
+            waits.extend(tx_waits(tx)?.into_iter().filter(|x| x.task_id != cur.id));
+            if let Some(mut c) = wait::find_cycle(&waits, &leases) {
+                if let Some(k) = c.iter().position(|x| x == &cur.id) {
+                    // Start the cycle at the caller: t3 → t4 → t3.
+                    c.pop();
+                    c.rotate_left(k);
+                    c.push(cur.id.clone());
+                    let why: Vec<String> = c
+                        .windows(2)
+                        .filter(|p| p[0] != cur.id)
+                        .filter_map(|p| {
+                            waits
+                                .iter()
+                                .find(|x| x.task_id == p[0])
+                                .map(|x| format!("{} ({}) waits on {}", p[0], x.agent, p[1]))
+                        })
+                        .collect();
+                    return Err(Error::Refused(format!(
+                        "waiting would deadlock: {}{}. Do not wait; proceed another way, \
+                         coordinate with link_send, or task_block with a reason",
+                        wait::cycle_text(&c),
+                        if why.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", why.join("; "))
+                        }
+                    )));
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO waits \
+                 (task_id, agent, on_task, on_path, reason, since, on_status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    w.task_id,
+                    w.agent,
+                    w.on_task,
+                    w.on_path,
+                    w.reason,
+                    w.since,
+                    w.on_status.map(|s| s.as_str())
+                ],
+            )
+            .ctx("wait")?;
+            tx.execute(
+                "UPDATE tasks SET status = 'waiting', updated_at = ?2 WHERE id = ?1",
+                params![cur.id, now()],
+            )
+            .ctx("wait")?;
+            tx_emit(
+                tx,
+                "task.waiting",
+                Some(&cur.id),
+                Some(agent),
+                &json!({ "on": w.on_task, "path": w.on_path, "reason": w.reason }),
+            )?;
+            Ok(WaitResult::Waiting { wait: w })
+        })
+    }
+
+    fn waits(&self) -> Result<Vec<Wait>> {
+        self.read(tx_waits)
+    }
+
+    fn resume(&self, id: &str, why: &str) -> Result<Task> {
+        self.write(|tx| tx_resume(tx, id, why))
     }
 
     fn leases(&self) -> Result<Vec<Lease>> {

@@ -31,8 +31,7 @@ fn env_nonempty(k: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// --root, else $JG_ROOT, else the nearest ancestor containing `.jonggrang/`,
-/// else the git toplevel, else the cwd.
+/// --root, else $JG_ROOT, else [`pick_root`] for the cwd.
 pub fn resolve_root(flag: Option<&Path>) -> PathBuf {
     if let Some(r) = flag {
         return absolute(r);
@@ -41,10 +40,23 @@ pub fn resolve_root(flag: Option<&Path>) -> PathBuf {
         return absolute(Path::new(&r));
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(found) = find_marker(&cwd) {
-        return found;
-    }
-    git_toplevel(&cwd).unwrap_or(cwd)
+    pick_root(&cwd, git_toplevel(&cwd).as_deref())
+}
+
+/// The project root for `cwd`: the nearest ancestor containing
+/// `.jonggrang/` that is not above the git toplevel of `cwd` (a parent
+/// folder's project must not swallow a repository nested in it), else the
+/// git toplevel, else `cwd`.
+pub fn pick_root(cwd: &Path, toplevel: Option<&Path>) -> PathBuf {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let top = toplevel.map(canon);
+    let marker = find_marker(cwd).filter(|m| match &top {
+        Some(t) => canon(m).starts_with(t),
+        None => true,
+    });
+    marker
+        .or_else(|| toplevel.map(Path::to_path_buf))
+        .unwrap_or_else(|| cwd.to_path_buf())
 }
 
 /// Nearest ancestor (including `dir`) containing `.jonggrang/`.
@@ -111,4 +123,51 @@ pub fn agent_opt(flag: Option<String>) -> Option<String> {
 
 pub fn agent_required(flag: Option<String>) -> anyhow::Result<String> {
     agent_opt(flag).context("no agent: pass --agent <name> or set JG_AGENT")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_is_never_above_the_git_toplevel() {
+        let t = tempfile::tempdir().unwrap();
+        let outer = t.path().canonicalize().unwrap();
+        // outer/.jonggrang (an unrelated project) / repo (git, no marker).
+        std::fs::create_dir_all(outer.join(".jonggrang")).unwrap();
+        let repo = outer.join("repo");
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        let sub = repo.join("src/deep");
+        assert_eq!(pick_root(&sub, Some(&repo)), repo);
+        assert_eq!(pick_root(&repo, Some(&repo)), repo);
+        // A marker inside the repository wins (nearest first).
+        std::fs::create_dir_all(repo.join(".jonggrang")).unwrap();
+        assert_eq!(pick_root(&sub, Some(&repo)), repo);
+        std::fs::create_dir_all(repo.join("src/.jonggrang")).unwrap();
+        assert_eq!(pick_root(&sub, Some(&repo)), repo.join("src"));
+        // No git: the nearest marker anywhere, else the cwd.
+        let plain = outer.join("plain/x");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(pick_root(&plain, None), outer);
+        let lone = tempfile::tempdir().unwrap();
+        assert_eq!(pick_root(lone.path(), None), lone.path());
+    }
+
+    #[test]
+    fn real_git_toplevel() {
+        let t = tempfile::tempdir().unwrap();
+        let outer = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(outer.join(".jonggrang")).unwrap();
+        let repo = outer.join("repo");
+        std::fs::create_dir_all(repo.join("a")).unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let cwd = repo.join("a");
+        assert_eq!(pick_root(&cwd, git_toplevel(&cwd).as_deref()), repo);
+    }
 }

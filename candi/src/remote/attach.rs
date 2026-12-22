@@ -58,7 +58,8 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let session_name = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
     let local_socket = local_forward_socket_path(&remote.target, &session_name);
-    let program = std::env::args()
+    let program = crate::process_args()
+        .into_iter()
         .next()
         .unwrap_or_else(|| "candi".to_string());
     let reattach_command = reattach_command(
@@ -2128,8 +2129,10 @@ fn resolve_install_source(
     }
 
     if *platform == RemotePlatform::local() {
-        let path = std::env::current_exe()?;
-        if !crate::update::is_package_manager_managed_exe_path(&path) {
+        let path = crate::platform::launch_executable()?;
+        if crate::launch_prefix().is_empty()
+            && !crate::update::is_package_manager_managed_exe_path(&path)
+        {
             return Ok(InstallSource::persistent(path));
         }
     }
@@ -2142,9 +2145,10 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
         return false;
     }
 
-    std::env::current_exe()
-        .map(|path| !crate::update::is_package_manager_managed_exe_path(&path))
-        .unwrap_or(false)
+    crate::launch_prefix().is_empty()
+        && crate::platform::launch_executable()
+            .map(|path| !crate::update::is_package_manager_managed_exe_path(&path))
+            .unwrap_or(false)
 }
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
@@ -2980,7 +2984,11 @@ fn reattach_command(
     keybindings: RemoteKeybindings,
     live_handoff: bool,
 ) -> String {
-    let program = crate::platform::remote_reattach_program(program);
+    let mut program = crate::platform::remote_reattach_program(program);
+    for word in crate::launch_prefix() {
+        program.push(' ');
+        program.push_str(word);
+    }
     let target = crate::platform::remote_reattach_argument(target);
     let mut command = format!("{program} --remote {target}");
     if keybindings != RemoteKeybindings::Local {
@@ -3595,9 +3603,9 @@ fn run_client_process(
     target: &str,
     session: &str,
 ) -> io::Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = crate::platform::launch_executable()?;
     let mut command = Command::new(exe);
-    command.arg("client");
+    command.args(crate::launch_prefix()).arg("client");
     configure_remote_client_environment(
         &mut command,
         local_socket,

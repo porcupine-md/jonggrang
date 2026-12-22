@@ -15,6 +15,7 @@ jg-link.workspace = true
 jg-hook.workspace = true
 jg-runtime.workspace = true
 jg-mcp.workspace = true
+candi.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
@@ -22,6 +23,7 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 libc = "0.2"
 ratatui = "0.30"
+jg-view = { path = "../jg-view" }
 
 [dev-dependencies]
 tempfile.workspace = true

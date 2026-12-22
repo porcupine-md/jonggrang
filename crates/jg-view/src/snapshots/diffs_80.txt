@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                               3 changed
+── changes ───────────────────────────────────────────────────────────────── 3 ─
+ D old.txt
+ M main.py  todo/
+ U store.py  todo/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ old.txt
+ j/k select · Tab viewer · / find file · D files · r refresh · ? help · q quit

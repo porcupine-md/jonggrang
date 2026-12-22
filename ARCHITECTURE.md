@@ -44,7 +44,36 @@ Jonggrang owns four things:
 | `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
 | `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*`, `mem_*` tools for agents. |
 | `jg-cli` | The `jonggrang` binary. Wires everything. |
-| `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: binary `candi`, config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. |
+| `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. Built as a library into `jonggrang` (see "One binary"); `candi/` stays its own cargo workspace and still builds a standalone `candi` for development. |
+
+
+## One binary
+
+There is no separate `candi` binary. `jg-cli` links candi as a library
+(`candi::run(args)`, the old `main`; the root workspace mirrors candi's
+`[patch.crates-io]` for its vendored portable-pty):
+
+- `jonggrang runtime <candi args…>` is the candi CLI (`runtime --session S
+  server`, `runtime session list`, `runtime api …`, …); hidden alias
+  `jonggrang candi …`. It and `--version` (`jonggrang X (candi Y)`) are
+  routed on argv before clap, so no candi code (logging, terminal setup,
+  tokio) runs on any other path, e.g. `jonggrang hook`.
+- candi re-executes itself (server daemon, live handoff, client) as
+  `<jonggrang> runtime …` (`candi::set_launch_prefix(["runtime"])`), and
+  exports `CANDI_BIN_PATH=<jonggrang>` + `CANDI_BIN_ARGS=runtime` to panes,
+  hooks, plugins and custom commands; its bundled integration scripts put
+  `CANDI_BIN_ARGS` between the two. User-facing candi hints and help say
+  `jonggrang runtime …`.
+- `jonggrang attach [--session S]` attaches this terminal: `--session`, else
+  the session `.jonggrang/runtime.json` records for the project, else
+  `jonggrang`.
+- `jonggrang up` uses `--session`, else `$CANDI_SESSION`, else `jonggrang`
+  (never herdr, never an inherited `CANDI_SOCKET_PATH`), and starts that
+  session's server when none is listening (`jonggrang runtime --session S
+  server`, detached with `setsid`, waits up to 15 s for the socket). So the
+  flow is `jonggrang up`, then `jonggrang attach`.
+- `scripts/install.sh` installs `$PREFIX/bin/jonggrang` only, and removes an
+  old standalone `$PREFIX/bin/candi` (only if it reports `candi X`).
 
 ## State
 
@@ -67,7 +96,7 @@ and migrates an old `.jonggrang/` line.
 | `CANDI_PANE_ID` | Set by candi. |
 
 Hooks and the MCP server read these. An agent's **current task** is the task in
-state `claimed`/`running` whose assignee is `JG_AGENT`.
+state `claimed`/`running`/`waiting` whose assignee is `JG_AGENT`.
 
 ## Task
 
@@ -90,9 +119,62 @@ Lifecycle (from luvus, minus merging):
 
 ```
 queued ──next──▶ claimed ──first edit──▶ running ──done──▶ gate ✅ ──▶ done
-   ▲                                           │             gate ❌ ──▶ review
+   ▲                                      ▲   │             gate ❌ ──▶ review
+   │                        wake / edit ──┘   ▼ task_wait
+   │                                       waiting
    └────────────── retry ◀── blocked ◀─────────┘ (lease conflict / human)
 ```
+
+### Waiting (`task_wait`)
+
+A worker that needs another task's work first (typically: lease-guard blocked
+an edit because the file is leased by `tN`) calls `task_wait` (MCP; Pi
+`jg_task_wait`; CLI `jonggrang task wait --on tN | --path P --reason R`)
+with `on` (a task id) and/or `path` (a path or glob), plus a `reason`, and
+ends its turn.
+
+- Only the assignee of an active task may wait. The task becomes `waiting`:
+  it stays the agent's current task (`task_next` gives it nothing else, nudges
+  skip it), **keeps its leases**, and the stop gate lets the agent stop.
+  `Ledger::wait_task` is one transaction; the condition is stored in the
+  `waits` table (`task_id`, `agent`, `on_task`, `on_path`, `reason`, `since`,
+  `on_status` = the target's status at wait time); `task.waiting` is emitted.
+- Nothing to wait for → no wait, the answer says to continue: the target is
+  already `done` ("already done (commit …)"), or no other task leases the
+  path ("free now"). Refused: no active task, `on` is the caller's own task,
+  an unknown task, a `blocked`/`review` target (it would not end), or a wait
+  that would close a **cycle** in the wait graph (edges: a waiting task → its
+  `on_task`, and → every other task holding a lease that overlaps its
+  `on_path`); the refusal names the cycle (`t1 → t2 → t1 (t2 (w2) waits on
+  t1)`).
+- Any status change away from `waiting` clears the wait. Editing a file
+  while waiting (`mark_running`) resumes the task (`task.resumed`, "the agent
+  continued on its own"); so does `task_done`.
+- **Auto-wake** (engine round, see "Surfaces"): the wait ends when every
+  given condition holds (`on_task` done, `on_path` no longer leased by another
+  task), or at once on bad news about `on_task` (blocked, review, back in the
+  queue after being active = reclaimed, or gone). The round resumes the task
+  (`task.resumed` with the reason) and, in the same transaction, stores a
+  wake-up prompt (`meta` `wake:<agent>`), then prompts the agent's pane once it
+  is idle: `▶ resume t3: t2 is done (commit abc123). t2: <goal>` + the memory
+  nodes t2 recorded + the files t2 touched + `Continue your task t3.`; or
+  `` `src/x` is free now ``; or the bad news with "Decide: work around it, ask
+  the lead, wait again later, or task_block". A refused prompt stays stored
+  and is retried next round; an accepted one emits `agent.woken`. If the
+  waiting agent's pane is gone, the normal reclaim applies (a waiting agent
+  is never reclaimed for being silent).
+- **Deadlock**: if a cycle appears anyway (e.g. a path lease moves to a task
+  that is itself waiting), the round emits `task.deadlock` (`cycle`), wakes
+  the most recent waiter in it with the cycle explained ("proceed
+  differently … or task_block"), shows a red `⚠ deadlock t3 → t4 → t3`
+  banner on the board (while the cycle exists, and 5 min after it was
+  broken) and in `status`, and tells the lead.
+- **Lead updates**: each round sends the lead (role `lead`, if registered)
+  at most one link message from `jonggrang`, `[jonggrang] board update:`
+  with one line per task event since the last round: done (commit), blocked
+  (reason), review, waiting (on, reason), resumed (why), reclaimed, deadlock.
+  The cursor (`meta` `lead_notify_seq`) advances by compare-and-set, so
+  several boards never send a batch twice; the first round sends no backlog.
 
 A task is **ready** when it is `queued` and every dependency is `done`.
 `next` picks the oldest ready task the agent may take (role and `agent` match)
@@ -122,7 +204,9 @@ must have an id matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, `agent` in
 1. A task's `paths` are leased when it is claimed.
 2. The `lease-guard` policy runs before every Edit/Write. Editing a path leased
    by another task is blocked with a message that names the owner and tells the
-   agent to `link_send` them or request the lease.
+   agent to `link_send` them or request the lease, or, if it needs that task's
+   work first, to `task_wait {on: "tN"}` (Pi: `jg_task_wait`) and stop. The
+   Bash guard's violation message carries the same hint.
 3. Editing a path that no task leases is allowed only if the agent's own task
    can extend its lease to it without conflict (auto-extend), so unplanned
    files are still tracked.
@@ -218,7 +302,8 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `change-capture` | pre_tool (Edit/Write) | new |
 | `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
-| `stop-gate` | stop: unread messages, running task not finished, scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
+| `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
+| `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory | new |
 | `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
 
 ## Project memory
@@ -275,7 +360,8 @@ carries its own memory and later tasks start from it.
 ## Surfaces
 
 - **CLI** first. Every TUI action calls the same functions as the CLI.
-- **`jonggrang up`** builds one candi workspace `jonggrang:<project>`: agent
+- **`jonggrang up`** (starting the session's candi server if needed, see "One
+  binary") builds one candi workspace `jonggrang:<project>`: agent
   panes on the left (lead on top; workers stacked, or two per row from three
   workers up), a board pane on the right (36% wide) running `jonggrang board`
   with the same `JG_ROOT` and candi socket. Pane titles come from
@@ -296,60 +382,94 @@ carries its own memory and later tasks start from it.
 - **`jonggrang board`** (ratatui) and **`jonggrang watch`** (plain text) run
   the same orchestrator round (`jg-cli/src/engine.rs`): live statuses from
   candi; reclaim (a claimed/running task whose assignee's pane is gone, or
-  whose assignee has been silent for 10 min and is not seen working, goes back
-  to `queued` with note `assignee <name> gone` and a `task.reclaimed` event);
-  send pending kickoffs; deliver link messages to idle agents; nudge idle
+  whose assignee has been silent for 10 min and is not seen working (never
+  for a `waiting` task), goes back to `queued` with note `assignee <name>
+  gone` and a `task.reclaimed` event); wake waiting tasks whose wait ended
+  and break wait deadlocks (see "Waiting"); send the lead one batched board
+  update; send pending kickoffs; deliver stored wake-up prompts; deliver link
+  messages to idle agents; nudge idle
   workers toward a ready task once per task revision (`agent.nudged` events,
   written only after candi accepted the prompt, so a refused nudge is retried
   next round and several boards do not repeat it); keep pane titles current.
   "Idle" means candi status `idle` or `done`; prompts go by pane id.
   `link list` shows the same live statuses as the board (`gone` for a closed
   pane). `watch` exits when all tasks are done;
-  `board` shows a "✔ all done" banner. Board keys: `j/k` select, `⏎` focus
-  the worker's pane, `d` diff, `f` the task's file in relief, `D` relief diffs,
+  `board` shows a "✔ all done" banner. A waiting task shows `◔` (light
+  blue) and `⏳t2` before its title; the detail panel / narrow strip show
+  `waiting on t2 (reason) since 3m`; `status` shows the same (and
+  `status --json` a `wait` object per waiting task and `deadlock`). Pane
+  titles mark a waiting task with `◔`. Board keys: `j/k` select, `⏎` focus
+  the worker's pane, `d` diff, `f` the task's file in the viewer, `D` diffs,
   `r` retry, `b` block (tells the worker), `l` links, `m` project memory, `?` help, `q` quit;
   detail panel at ≥ 100 columns.
-- **Files**: relief in its own candi tab, see "Files (relief)".
+- **Files**: the built-in read-only viewer in its own candi tab, see "Files".
 - **TUI** later, inside candi (plugin pane): board, per-task diff, review notes
   that become link messages.
 - **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
   `.pen` files) are attached per task through `preview`.
 
-## Files (relief)
+## Files
 
-The session's file manager is **relief**, a terminal code editor (file tree,
-tabs, search, git marks, `relief diffs`, review notes): our fork of
-letstri/druk 1.40.1 (MIT, upstream archived), kept in `vendor/relief/` (see
-`vendor/relief/FORK.md`) and renamed so it never collides with an installed
-upstream druk, as candi is for herdr: binary `relief`, config
-`$XDG_CONFIG_HOME/relief`, state/log `$XDG_STATE_HOME/relief`, data
-`$XDG_DATA_HOME/relief`, cache `$XDG_CACHE_HOME/relief`, project folder
-`.relief/`, environment `RELIEF_*` (`DRUK_*` is never read and is dropped at
-startup). Fork changes are marked `jonggrang fork:`: no update checks or
-background extension-market calls by default, `relief update` only says it is
-updated with jonggrang, nothing can be published, and `RELIEF_ROOT` keeps the
-tree at the project root when a file inside it is opened.
+`jonggrang files` is a file viewer built into the `jonggrang` binary
+(crate `jg-view`, ratatui + crossterm; read-only except the Git view):
 
-- **Build**: `scripts/install.sh` (bun: `bun install` + `bun run build` in
-  `vendor/relief`, a self-contained binary copied to `target/relief/relief`,
-  then `$PREFIX/bin/relief`; the same script installs `jonggrang` and `candi`).
-- **Located** as `$JG_RELIEF`, else `relief` next to the `jonggrang` binary,
-  else on `PATH`; otherwise an error with the install hint.
-- **Appearance**: relief follows the OS light/dark setting; candi is always
-  dark, so jonggrang passes `RELIEF_OS_APPEARANCE=dark` unless the caller's
-  environment sets `RELIEF_OS_APPEARANCE`.
+- **Tree** (left): the project root, folders listed lazily on expand,
+  `.gitignore`/hidden files skipped (via the `ignore` crate; `.` shows them,
+  `.git` never), git status marks per file (`M`/`A`/`U`/`D` from
+  `git status --porcelain=v1 -z`; folders get a `•` in the merged color),
+  fuzzy file finder (`Ctrl+P`, or `/` in the tree).
+- **Viewer** (right): syntax highlighting (syntect's bundled syntaxes,
+  `base16-ocean.dark` foreground colors, pure-Rust `fancy-regex`; highlighted
+  incrementally, plain above 50 000 lines or 2 000-column lines), line
+  numbers, change markers vs HEAD in the gutter (`git diff -U0`), `j/k`,
+  PgUp/PgDn, `g/G`, mouse wheel, `w` soft wrap, `←/→` sideways, `/` search
+  with `n/N` (smart case). Folders, binaries (NUL in the first 8 KiB), files
+  over 2 MiB and images (format, pixel size, bytes) show a notice instead.
+- **Markdown** (`.md`, `.markdown`, `.mdx`) opens rendered (pulldown-cmark →
+  ratatui lines at the pane width: headings, emphasis, strikethrough, lists,
+  task lists, quotes, highlighted fenced code, tables, links as text + url,
+  rules); `m` toggles the source. The project README opens at start.
+- **Changes**: header tabs `1 Files` / `2 Changes` / `3 Git` (number keys;
+  `D` toggles 1-2; `--diffs` starts there): the changed files and the diff of
+  the selected one (working tree vs HEAD, the empty tree before the first
+  commit; untracked files show as all added). `d` shows one file's diff in
+  the files view. A new top-level view is a `Mode` variant plus an entry in
+  `jg_view::app::VIEWS`.
+- **Git** (`3 Git`, `jonggrang git [--here]`, a `git` tab in the session):
+  the one part of the viewer that writes. Lazygit-style panels (status with
+  upstream ↑/↓ and merge/rebase state; files as Staged / Changes / Untracked
+  / Conflicts, tree or flat; branches; stash; a `--graph --topo-order` log
+  with box-drawing lanes, ref chips and the jonggrang task + agent of `tN:`
+  commits, from the ledger's assignee or `Co-authored-by`) and a preview of
+  the focused item. Hunk and line staging builds a one-hunk patch (context
+  kept, CRLF and `\ No newline` byte-exact) for `git apply --cached
+  [--reverse]` / `git apply --reverse` (discard); new, deleted, renamed,
+  binary and untracked files stage whole. Commits are plain `git commit -F -`
+  with the user's identity (the commit-convention policy is an agent hook,
+  not a git hook). Every destructive action asks first; commands run with
+  `GIT_EDITOR=true`; push/pull/fetch run on a thread with
+  `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode`, failures in a dismissable
+  panel (auth failures suggest `gh auth login` / ssh setup); a rejected push
+  offers pull or `--force-with-lease`, a non-fast-forward pull rebase or
+  merge. Auto-refresh polls the mtimes of the index, HEAD and refs.
+- Git status, the tree and the open file refresh every 2 s; git runs with
+  `--no-optional-locks`, so the viewer never contends with agents.
+- **Layout**: always-visible hint bar (the board's greedy-wrap helper, now
+  `jg_view::hints`), `?` help, `Tab` switches focus; below 90 columns only
+  the focused pane shows. `file:LINE[:COL]` opens the file scrolled to that
+  line with the tree still rooted at the project root (a target outside the
+  root roots the tree at its folder).
 - **`jonggrang files [path] [--diffs] [--here]`**: inside the jonggrang candi
   session (`CANDI_PANE_ID` set, `.jonggrang/runtime.json` names a live
   workspace on the same socket) it works with tabs of the team's workspace
-  (`tab.list` / `tab.focus` / `tab.create`, then `exec env RELIEF_ROOT=<root>
-  RELIEF_OS_APPEARANCE=<a> relief …` in the new tab's pane, so quitting relief
-  closes the tab): no path → focus the `files` tab (or create it); a path →
-  always a new tab `files:<name>`; `--diffs` → focus or create `diffs` running
-  `relief diffs`. Anywhere else (or with `--here`) it execs relief in the
-  current terminal. It needs no initialised project.
-- **`jonggrang up`** opens a second tab `files` with relief at the project root,
-  unfocused, so the agents tab stays in front (`--no-files` skips it; a
-  missing relief is a warning).
+  (`tab.list` / `tab.focus` / `tab.create`, then `exec <jonggrang> --root
+  <root> files --here …` in the new tab's pane, so quitting the viewer closes
+  the tab): no path → focus the `files` tab (or create it); a path →
+  always a new tab `files:<name>`; `--diffs` → focus or create `diffs`.
+  Anywhere else (or with `--here`) the viewer runs in the current terminal. It needs no initialised project.
+- **`jonggrang up`** opens a second tab `files` with the viewer at the project
+  root, unfocused, so the agents tab stays in front (`--no-files` skips it; a
+  failure is a warning).
 - **Board**: `f` opens the selected task's first touched file that still
   exists, else the literal prefix of its first lease glob (`src/todos/**` →
   `src/todos`), else the `files` tab; `D` opens `diffs`. Both only work inside

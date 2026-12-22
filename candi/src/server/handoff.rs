@@ -75,7 +75,7 @@ pub(crate) fn spawn_handoff_import(
     let exe = if let Some(import_exe) = import_exe {
         import_exe
     } else {
-        fallback_exe = std::env::current_exe().map_err(|err| {
+        fallback_exe = crate::platform::launch_executable().map_err(|err| {
             io::Error::new(
                 err.kind(),
                 format!("failed to determine candi executable path: {err}"),
@@ -85,6 +85,7 @@ pub(crate) fn spawn_handoff_import(
     };
     let mut command = Command::new(exe);
     command
+        .args(crate::launch_prefix())
         .arg("server")
         .arg("--handoff-import")
         .arg(socket_path)

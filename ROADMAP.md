@@ -10,10 +10,10 @@ Status legend: ⬜ not started · 🟨 in progress · ✅ done
 | M3 | Link | `jg-link` + `jg-mcp`: `link_send`, `link_inbox`, inbox-inject, stop-gate | Worker A asks worker B across panes |
 | M4 | Done means done | Gate runner, context gate, commit per task, barrier test | `jonggrang work` end to end |
 | M5 | Preview | `jonggrang diff <task>`, anoa + pen.dev attached to tasks | Review a task's change and its page |
-| M6 | TUI | Board, diff; files via relief (our renamed druk fork in `vendor/relief`): `jonggrang files`, `files` tab in `up`, board `f`/`D` | TUI |
+| M6 | TUI | Board, diff; built-in read-only file viewer (`jg-view`: tree, code, markdown preview, diffs): `jonggrang files`, `files` tab in `up`, board `f`/`D` | TUI |
 | later | | Codex/opencode adapters, task split/handoff, lease request negotiation, automations, bot reviewer, tunnels | |
 
-Install everything (jonggrang, candi, relief) with `scripts/install.sh` (`PREFIX` defaults to `~/.local`).
+Install everything (one `jonggrang` binary: runtime and file viewer included) with `scripts/install.sh` (`PREFIX` defaults to `~/.local`).
 
 ## Build order used for v2.0 (parallel)
 

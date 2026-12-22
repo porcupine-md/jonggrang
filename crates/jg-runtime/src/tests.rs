@@ -127,7 +127,7 @@ fn not_running_is_clear() {
     let h = Candi::with_socket(dir.path().join("nope.sock"));
     let e = h.ping().unwrap_err().to_string();
     assert!(
-        e.contains("candi is not running: start it with `candi`"),
+        e.contains("candi is not running: start it with `jonggrang up`"),
         "{e}"
     );
     let e = h.check_running().unwrap_err().to_string();

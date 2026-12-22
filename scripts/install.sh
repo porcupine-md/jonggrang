@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Build and install jonggrang, candi and relief into $PREFIX/bin (default ~/.local).
+# Build and install jonggrang (with candi, the runtime, built in: `jonggrang
+# runtime …`, and the file viewer: `jonggrang files`) into $PREFIX/bin
+# (default ~/.local).
 #
 #   scripts/install.sh                 # everything
 #   PREFIX=/tmp/jg scripts/install.sh  # somewhere else
-#   scripts/install.sh jonggrang relief  # only some of them
+#   scripts/install.sh jonggrang       # the same, named
 #
 # Idempotent: rebuilds incrementally and replaces the installed binaries
 # atomically (copy to a temp name, then rename), so a running copy keeps going.
-# Build outputs: target/release (jonggrang), target/candi (candi),
-# target/relief/relief (relief, built with bun from vendor/relief).
+# Build output: target/release (jonggrang).
+# Separate `candi` and `relief` binaries from older installs ($BIN/candi,
+# $BIN/relief) are removed when they are ours.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +21,11 @@ BIN="$PREFIX/bin"
 unset HERDR_SOCKET_PATH
 
 want=("$@")
-[ ${#want[@]} -eq 0 ] && want=(jonggrang candi relief)
+[ ${#want[@]} -eq 0 ] && want=(jonggrang)
+# `candi` and the file viewer (once `relief`) are part of jonggrang now.
+for i in "${!want[@]}"; do
+  case "${want[$i]}" in candi|relief|files) want[$i]=jonggrang ;; esac
+done
 has() { local x; for x in "${want[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
 
 say() { printf '\033[36m▶\033[0m %s\n' "$*"; }
@@ -38,7 +45,7 @@ install_bin() { # <built file> <name>
   say "installed $BIN/$2"
 }
 
-if has jonggrang || has candi; then
+if has jonggrang; then
   CARGO="$(find_tool cargo "$HOME/.cargo/bin/cargo")" || die "cargo not found (install Rust: https://rustup.rs)"
 fi
 
@@ -48,26 +55,31 @@ if has jonggrang; then
   install_bin "$ROOT/target/release/jonggrang" jonggrang
 fi
 
-if has candi; then
-  say "building candi (cargo --release, target/candi)"
-  ( cd "$ROOT/candi" && CARGO_TARGET_DIR="$ROOT/target/candi" "$CARGO" build --release )
-  install_bin "$ROOT/target/candi/release/candi" candi
+# The old standalone candi binary (ours: `candi --version` says `candi X`).
+# Never anything else, and never herdr.
+if has jonggrang && [ -e "$BIN/candi" ] && [ ! -d "$BIN/candi" ]; then
+  if "$BIN/candi" --version 2>/dev/null | head -n1 | grep -Eq '^candi [0-9]'; then
+    rm -f "$BIN/candi"
+    say "removed old $BIN/candi (now \`jonggrang runtime\`)"
+  else
+    say "left $BIN/candi alone: not jonggrang's candi"
+  fi
 fi
 
-if has relief; then
-  BUN="$(find_tool bun "$HOME/.local/bin/bun" "$HOME/.bun/bin/bun")" || die "bun not found (https://bun.sh)"
-  say "building relief (bun, vendor/relief)"
-  ( cd "$ROOT/vendor/relief" && "$BUN" install --frozen-lockfile >/dev/null && "$BUN" run build >/dev/null )
-  built="$(ls -t "$ROOT"/vendor/relief/dist/*/relief 2>/dev/null | head -n1)"
-  [ -n "$built" ] || die "relief build produced no binary under vendor/relief/dist"
-  mkdir -p "$ROOT/target/relief"
-  cp "$built" "$ROOT/target/relief/relief.tmp.$$" && mv -f "$ROOT/target/relief/relief.tmp.$$" "$ROOT/target/relief/relief"
-  install_bin "$ROOT/target/relief/relief" relief
+# The old relief file manager (our druk fork: `relief --version` says
+# `relief X+jg`). Never anything else, and never an installed druk.
+if has jonggrang && [ -e "$BIN/relief" ] && [ ! -d "$BIN/relief" ]; then
+  if "$BIN/relief" --version 2>/dev/null | head -n1 | grep -Eq '^relief [0-9.]+\+jg'; then
+    rm -f "$BIN/relief"
+    say "removed old $BIN/relief (now \`jonggrang files\`)"
+  else
+    say "left $BIN/relief alone: not jonggrang's relief"
+  fi
 fi
 
 echo
 say "versions"
-for b in jonggrang candi relief; do
+for b in jonggrang; do
   has "$b" || continue
   printf '  %-10s %s\n' "$b" "$("$BIN/$b" --version 2>/dev/null | head -n1 || echo '?')"
 done

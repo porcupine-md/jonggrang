@@ -513,7 +513,7 @@ fn secret_command_blocked() {
 // 8 ─────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn mcp_lists_sixteen_tools() {
+fn mcp_lists_all_tools() {
     let p = Proj::demo();
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
@@ -532,7 +532,7 @@ fn mcp_lists_sixteen_tools() {
         .collect();
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "jonggrang");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 17);
     let text = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("Claimed task t1"), "{text}");
 }
@@ -919,4 +919,51 @@ fn task_done_rejects_bad_learnings_and_keeps_the_task() {
                 .count()
                 == 0
     );
+}
+
+/// `task wait` (what Pi's jg_task_wait runs): t2 waits on t1, keeps its
+/// task; `status --json` shows the wait; the stop hook lets it stop.
+#[test]
+fn task_wait_from_the_cli() {
+    let p = Proj::demo();
+    p.json(Some("worker-1"), &["task", "next", "--json"]);
+    p.json(Some("worker-2"), &["task", "next", "--json"]);
+    let o = p.run(
+        Some("worker-2"),
+        &["task", "wait", "--on", "t1", "--reason", "needs the store"],
+        None,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = stdout(&o);
+    assert!(out.contains("t2 waiting on t1"), "{out}");
+    let s = p.json(None, &["status", "--json"]);
+    let t2 = s["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t2")
+        .unwrap();
+    assert_eq!(t2["status"], "waiting");
+    assert_eq!(t2["wait"]["on_task"], "t1");
+    assert_eq!(t2["wait"]["reason"], "needs the store");
+    assert_eq!(s["counts"]["waiting"], 1);
+    let o = p.hook(
+        Some("worker-2"),
+        "stop",
+        "pi",
+        &json!({"event": "agent_before_settle", "cwd": p.root()}).to_string(),
+    );
+    let d: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    assert_eq!(d["decision"], "allow", "{d}");
+    // Own task: refused, non-zero exit.
+    let o = p.run(Some("worker-2"), &["task", "wait", "--on", "t2"], None);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("your own task"));
+    // Nothing to wait on: a free path.
+    let o = p.run(
+        Some("worker-1"),
+        &["task", "wait", "--path", "nowhere/x"],
+        None,
+    );
+    assert!(stdout(&o).contains("not waiting"), "{}", stdout(&o));
 }

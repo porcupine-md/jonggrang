@@ -243,6 +243,22 @@ export default function (pi: ExtensionAPI) {
     (p) => ["task", "block", String(p.reason ?? ""), "--json"],
   );
   cliTool(
+    "task_wait",
+    "Task: wait",
+    "Wait for another task's work: your task becomes waiting (you keep it and its leases) until task `on` is done and/or no other task leases `path`. Then end your turn; you are woken with a resume prompt (also if that task gets blocked or reclaimed). Returns at once when there is nothing to wait for; refused if it would deadlock.",
+    Type.Object({
+      on: Type.Optional(Type.String({ description: "Id of the task whose work you need, e.g. t2" })),
+      path: Type.Optional(Type.String({ description: "File or glob another task leases that you need to edit" })),
+      reason: Type.String({ description: "What you need from it (shown to the lead and on the board)" }),
+    }),
+    (p) => [
+      "task", "wait",
+      ...(p.on ? [`--on=${String(p.on)}`] : []),
+      ...(p.path ? [`--path=${String(p.path)}`] : []),
+      `--reason=${String(p.reason ?? "")}`,
+    ],
+  );
+  cliTool(
     "link_send",
     "Link: send",
     "Send a message to another jonggrang agent by name.",

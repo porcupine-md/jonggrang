@@ -54,6 +54,22 @@ impl St<'_> {
     fn is_edit(&self) -> bool {
         matches!(self.tool(), Some(Tool::Edit | Tool::Write))
     }
+    /// The `task_wait` tool as this agent kind calls it (Pi tools are
+    /// `jg_`-prefixed).
+    fn wait_tool(&self) -> &'static str {
+        if self.input.kind == "pi" {
+            "jg_task_wait"
+        } else {
+            "task_wait"
+        }
+    }
+    /// Appended when an edit is blocked by another task's lease.
+    fn wait_hint(&self, task: &str, path: &str) -> String {
+        let t = self.wait_tool();
+        format!(
+            " If you need {task}'s work first, call {t} {{on: \"{task}\"}} (or {t} {{path: \"{path}\"}}) and stop; you'll be woken when it's done."
+        )
+    }
 }
 
 /// Run every policy for the event. See [`Outcome`].
@@ -333,13 +349,14 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
         match st.ledger.check_path(Some(&task.id), rel) {
             Ok(LeaseCheck::Own) => {}
             Ok(LeaseCheck::Other(l)) => {
+                let hint = st.wait_hint(&l.task_id, rel);
                 return Some((
                     "lease-guard",
                     format!(
-                        "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.",
+                        "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.{hint}",
                         l.task_id, l.holder, l.holder, task.id
                     ),
-                ))
+                ));
             }
             Ok(LeaseCheck::Free) => free.push(rel.clone()),
             Err(e) => st.note("lease-guard", e),
@@ -672,10 +689,12 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
             .iter()
             .map(|(p, l)| format!("  ✗ {p}  (task {}, held by {})\n", l.task_id, l.holder))
             .collect();
+        let (p0, l0) = &violations[0];
+        let hint = st.wait_hint(&l0.task_id, p0);
         return Some((
             "bash-guard",
             format!(
-                "LEASE VIOLATION: your Bash command modified file(s) leased by other tasks:\n{list}\nRestore them now: undo exactly what your command changed (do NOT `git checkout`/`git restore` them — the holder may have uncommitted work there). Then coordinate with the holder via `link_send` instead of editing their files."
+                "LEASE VIOLATION: your Bash command modified file(s) leased by other tasks:\n{list}\nRestore them now: undo exactly what your command changed (do NOT `git checkout`/`git restore` them — the holder may have uncommitted work there). Then coordinate with the holder via `link_send` instead of editing their files.{hint}"
             ),
         ));
     }
@@ -724,7 +743,8 @@ fn stop(st: &mut St) -> Block {
             }
         };
         if let Some(t) = &task {
-            if t.status.is_active() {
+            // A waiting task may stop: the board wakes it when its wait ends.
+            if t.status.is_active() && t.status != TaskStatus::Waiting {
                 heartbeat(st, &agent, "working");
                 return Some((
                     "stop-gate",
@@ -833,7 +853,7 @@ fn session_start(st: &mut St) -> Block {
                 name: agent.clone(),
                 role,
                 kind: st.input.kind.clone(),
-                pane_id: std::env::var("HERDR_PANE_ID")
+                pane_id: std::env::var("CANDI_PANE_ID")
                     .ok()
                     .filter(|s| !s.is_empty()),
                 status: "idle".into(),
@@ -870,6 +890,11 @@ fn session_start(st: &mut St) -> Block {
             if let Some(a) = &t.accept {
                 o.push_str(&format!(" Gate: `{a}`."));
             }
+            if t.status == TaskStatus::Waiting {
+                o.push_str(
+                    " It is waiting (task_wait): you will be woken with a `▶ resume` prompt when the wait ends; editing a file resumes it now.",
+                );
+            }
             o.push('\n');
             match st.ledger.mem_context(&t.paths, MEMORY_CONTEXT_CHARS) {
                 Ok(Some(m)) => {
@@ -886,9 +911,10 @@ fn session_start(st: &mut St) -> Block {
         Ok(None) => o.push_str("You have no task yet: call `task_next` to claim one.\n"),
         Err(e) => st.note("session-start", e),
     }
-    o.push_str(
-        "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate; pass `learnings` — decisions, gotchas, conventions others must know, not a diary — to record them in project memory), or `task_block` with a reason if you are stuck. `mem_search` / `mem_get` read project memory.",
-    );
+    let wait = st.wait_tool();
+    o.push_str(&format!(
+        "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. If you need another task's work first, call `{wait}` {{on: \"tN\"}} (or {{path: \"...\"}}) and stop: you keep your task and leases and are woken when it is done. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate; pass `learnings` — decisions, gotchas, conventions others must know, not a diary — to record them in project memory), or `task_block` with a reason if you are stuck. `mem_search` / `mem_get` read project memory.",
+    ));
     st.contexts.push(o);
     if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
         st.contexts.push(b);

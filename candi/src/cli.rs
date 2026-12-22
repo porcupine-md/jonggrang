@@ -47,7 +47,7 @@ const TERMINAL_SESSION_CONTROL_USAGE: &str =
 pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "Are you an AI? Use these resources ONLY IF your task specifically asks you to:\n",
     "  Control Candi panes, agents, or workspaces:\n",
-    "    SKIP if a Candi skill is already in your context. Otherwise run: candi --skill\n",
+    "    SKIP if a Candi skill is already in your context. Otherwise run: jonggrang runtime --skill\n",
     "  Help a human understand or set up Candi, or debug a problem with it:\n",
     "    candi is the Jonggrang v2 runtime, a local fork of herdr; read its README and NOTICE\n",
     "    in the Jonggrang repository (candi/ directory)",
@@ -176,7 +176,7 @@ fn run_channel_command(args: &[String]) -> std::io::Result<i32> {
 
 fn channel_set(args: &[String]) -> std::io::Result<i32> {
     let Some(channel) = parse_channel_set_arg(args) else {
-        eprintln!("usage: candi channel set <stable|preview>");
+        eprintln!("usage: jonggrang runtime channel set <stable|preview>");
         return Ok(2);
     };
 
@@ -237,7 +237,7 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
     crate::platform::end_cli_output();
     if let Err(err) = crate::update::self_update(crate::update::SelfUpdateOptions::default()) {
         eprintln!("update failed: {err}");
-        eprintln!("Run `candi update` to retry.");
+        eprintln!("Run `jonggrang runtime update` to retry.");
         return Ok(1);
     }
 
@@ -280,9 +280,11 @@ fn channel_set_install_action(
 }
 
 fn print_channel_help() {
-    eprintln!("candi channel commands:");
-    eprintln!("  candi channel show                  print the configured update channel");
-    eprintln!("  candi channel set <stable|preview>  choose the update channel");
+    eprintln!("jonggrang runtime channel commands:");
+    eprintln!(
+        "  jonggrang runtime channel show                  print the configured update channel"
+    );
+    eprintln!("  jonggrang runtime channel set <stable|preview>  choose the update channel");
 }
 
 fn run_config_command(args: &[String]) -> std::io::Result<i32> {
@@ -309,11 +311,11 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
     match args {
         [] => {}
         [flag] if matches!(flag.as_str(), "help" | "--help" | "-h") => {
-            eprintln!("usage: candi config check");
+            eprintln!("usage: jonggrang runtime config check");
             return Ok(0);
         }
         _ => {
-            eprintln!("usage: candi config check");
+            eprintln!("usage: jonggrang runtime config check");
             return Ok(2);
         }
     }
@@ -333,7 +335,7 @@ fn config_check(args: &[String]) -> std::io::Result<i32> {
 
 fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
     if !args.is_empty() {
-        eprintln!("usage: candi config reset-keys");
+        eprintln!("usage: jonggrang runtime config reset-keys");
         return Ok(2);
     }
 
@@ -399,7 +401,7 @@ fn config_reset_keys(args: &[String]) -> std::io::Result<i32> {
         path.display()
     );
     println!("Built-in v2 keybindings will apply after Candi restarts or reloads config.");
-    println!("If a Candi server is running, run `candi server reload-config` to apply this now.");
+    println!("If a Candi server is running, run `jonggrang runtime server reload-config` to apply this now.");
     println!(
         "To restore: cp {} {}",
         backup_path.display(),
@@ -468,15 +470,16 @@ fn session_attach_help(args: &[String]) -> std::io::Result<i32> {
         args.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        eprintln!("usage: candi session attach <name>");
+        eprintln!("usage: jonggrang runtime session attach <name>");
         return Ok(0);
     }
-    eprintln!("usage: candi session attach <name>");
+    eprintln!("usage: jonggrang runtime session attach <name>");
     Ok(2)
 }
 
 fn session_list(args: &[String]) -> std::io::Result<i32> {
-    let json = match parse_session_json_only(args, "usage: candi session list [--json]") {
+    let json = match parse_session_json_only(args, "usage: jonggrang runtime session list [--json]")
+    {
         Ok(json) => json,
         Err(code) => return Ok(code),
     };
@@ -493,11 +496,13 @@ fn session_list(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn session_stop(args: &[String]) -> std::io::Result<i32> {
-    let (name, json) =
-        match parse_session_name_and_json(args, "usage: candi session stop <name> [--json]") {
-            Ok(parsed) => parsed,
-            Err(code) => return Ok(code),
-        };
+    let (name, json) = match parse_session_name_and_json(
+        args,
+        "usage: jonggrang runtime session stop <name> [--json]",
+    ) {
+        Ok(parsed) => parsed,
+        Err(code) => return Ok(code),
+    };
 
     let target = match crate::session::parse_target_name(&name) {
         Ok(target) => target,
@@ -526,11 +531,13 @@ fn session_stop(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn session_delete(args: &[String]) -> std::io::Result<i32> {
-    let (name, json) =
-        match parse_session_name_and_json(args, "usage: candi session delete <name> [--json]") {
-            Ok(parsed) => parsed,
-            Err(code) => return Ok(code),
-        };
+    let (name, json) = match parse_session_name_and_json(
+        args,
+        "usage: jonggrang runtime session delete <name> [--json]",
+    ) {
+        Ok(parsed) => parsed,
+        Err(code) => return Ok(code),
+    };
 
     match crate::session::delete_session(&name) {
         Ok(session) => {
@@ -978,9 +985,11 @@ fn print_session_error(code: &str, message: &str) {
 }
 
 fn print_config_help() {
-    eprintln!("candi config commands:");
-    eprintln!("  candi config check  validate config.toml and print diagnostics");
-    eprintln!("  candi config reset-keys  back up config.toml and remove custom keybindings");
+    eprintln!("jonggrang runtime config commands:");
+    eprintln!("  jonggrang runtime config check  validate config.toml and print diagnostics");
+    eprintln!(
+        "  jonggrang runtime config reset-keys  back up config.toml and remove custom keybindings"
+    );
 }
 
 fn print_terminal_help() {
@@ -994,11 +1003,11 @@ fn print_terminal_help() {
 }
 
 fn print_session_help() {
-    eprintln!("candi session commands:");
-    eprintln!("  candi session list [--json]");
-    eprintln!("  candi session attach <name>");
-    eprintln!("  candi session stop <name> [--json]");
-    eprintln!("  candi session delete <name> [--json]");
+    eprintln!("jonggrang runtime session commands:");
+    eprintln!("  jonggrang runtime session list [--json]");
+    eprintln!("  jonggrang runtime session attach <name>");
+    eprintln!("  jonggrang runtime session stop <name> [--json]");
+    eprintln!("  jonggrang runtime session delete <name> [--json]");
     eprintln!("  use 'default' as <name> to target the default session for stop");
 }
 

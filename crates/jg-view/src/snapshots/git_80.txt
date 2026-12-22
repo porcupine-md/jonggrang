@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                               3 changed
+── 1 Status ───────────────────────────────────────────────────────────── demo ─
+ main (no upstream)
+ 1 staged · 1 changed · 1 untracked
+── 2 Files ────────────────────────────────────────────────────────── tree · 3 ─
+ Staged 1
+   ▾ todo/
+     M fmt.py
+ Changes 1
+   ▾ todo/
+     M store.py
+ Untracked 1
+   ? notes.md
+── 3 Branches ────────────────────────────────────────────────────────────── 3 ─
+ * main  Merge branch 'feat'
+   feat  t2: Todo formatter
+── 4 Stash ───────────────────────────────────────────────────────────────── 1 ─
+ 0 On main: readme tweak
+── 5 Log ─────────────────────────────────────────────────────────────────── 4 ─
+ ● 9f01243  HEAD→main  Merge branch 'feat'  Ada
+ │╲
+ 1-8/8 lines
+ Space stage  ⏎ hunks  a all  d discard  c commit  t tree  i ignore  s stash
+ Tab panel  ? help  q quit

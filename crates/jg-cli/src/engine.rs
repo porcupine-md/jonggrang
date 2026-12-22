@@ -1,7 +1,9 @@
 //! One orchestrator round, shared by `watch` (plain text) and `board` (TUI):
 //! read live agent states from candi, reclaim tasks whose worker is gone,
-//! deliver pending link messages to idle agents, nudge idle workers toward a
-//! ready task and keep pane titles in step with the board.
+//! wake waiting tasks whose wait ended (and break wait deadlocks), tell the
+//! lead what changed, deliver pending link messages to idle agents, nudge
+//! idle workers toward a ready task and keep pane titles in step with the
+//! board.
 use crate::link::deliver_pending;
 use crate::project::Project;
 use crate::style::now;
@@ -30,7 +32,8 @@ pub enum PaneLive {
 
 /// Why `t` should go back to the queue, if it should: its assignee is not
 /// registered, its pane is gone, or it has been silent for [`STALE_SECS`]
-/// without candi seeing it work. `live` is candi's status for the agent.
+/// without candi seeing it work (not while `waiting`: a waiting agent is
+/// silent by design). `live` is candi's status for the agent.
 pub fn reclaim_reason(
     t: &Task,
     agent: Option<&AgentInfo>,
@@ -52,7 +55,7 @@ pub fn reclaim_reason(
         ));
     }
     let silent = now - a.last_seen;
-    if silent > STALE_SECS && live != Some("working") {
+    if silent > STALE_SECS && live != Some("working") && t.status != TaskStatus::Waiting {
         return Some(format!("silent for {}m", silent / 60));
     }
     None
@@ -93,7 +96,12 @@ pub fn live_view(
 pub fn pane_title(a: &AgentInfo, task: Option<&Task>) -> String {
     let mut s = format!("{} · {}", a.name, a.kind);
     if let Some(t) = task {
-        s.push_str(&format!(" · {} {}", t.id, t.title));
+        let wait = if t.status == TaskStatus::Waiting {
+            " ◔"
+        } else {
+            ""
+        };
+        s.push_str(&format!(" · {}{wait} {}", t.id, t.title));
     }
     crate::style::trunc(&s, 72)
 }
@@ -253,6 +261,8 @@ impl Engine {
         let (mut live, panes) = live_view(h.as_ref(), &agents);
 
         self.reclaim(p, &agents, &panes, &live)?;
+        self.wake(p, &agents)?;
+        self.notify_lead(p, &agents)?;
 
         if let Some(h) = &h {
             let pending = self.kickoff(p, h, &agents, &mut live);
@@ -260,6 +270,7 @@ impl Engine {
                 .into_iter()
                 .filter(|a| !pending.contains(&a.name))
                 .collect();
+            self.deliver_wakes(p, h, &agents, &mut live);
             self.deliver(p, h, &agents, &mut live);
             self.nudge(p, h, &agents, &mut live)?;
             self.titles(p, h, &agents, &panes);
@@ -435,6 +446,196 @@ impl Engine {
         Ok(())
     }
 
+    /// Waiting tasks: break a wait cycle (wake its most recent waiter with
+    /// the cycle explained, `task.deadlock`), then wake every task whose
+    /// wait ended (`task.resumed`). The wake-up prompt is stored with the
+    /// resume, atomically ([`jg_core::SqliteLedger::resume_with`]), and sent
+    /// by [`Engine::deliver_wakes`]; of several boards only the one that
+    /// resumed the task owns it.
+    fn wake(&mut self, p: &Project, agents: &[AgentInfo]) -> anyhow::Result<()> {
+        let waits = p.ledger.waits()?;
+        if waits.is_empty() {
+            return Ok(());
+        }
+        let tasks = p.ledger.list_tasks(None)?;
+        let leases = p.ledger.leases()?;
+        let kind = |name: &str| {
+            agents
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.kind.clone())
+                .unwrap_or_default()
+        };
+        let mut woken: HashSet<String> = HashSet::new();
+        if let Some(cycle) = jg_core::wait::find_cycle(&waits, &leases) {
+            // The most recent waiter closed the cycle: it proceeds differently.
+            let w = waits
+                .iter()
+                .filter(|w| cycle.contains(&w.task_id))
+                .max_by_key(|w| (w.since, w.task_id.clone()))
+                .cloned();
+            if let Some(w) = w {
+                let ctext = jg_core::wait::cycle_text(&cycle);
+                let text = deadlock_text(&w, &cycle, &waits, &kind(&w.agent));
+                let why = format!("deadlock {ctext}");
+                if self.resume_with_wake(p, &w, &why, &text) {
+                    let _ = p.ledger.emit(
+                        "task.deadlock",
+                        Some(&w.task_id),
+                        Some(&w.agent),
+                        json!({"cycle": cycle, "woke": w.task_id}),
+                    );
+                    self.note(format!("deadlock {ctext}: woke {}", w.task_id));
+                    woken.insert(w.task_id.clone());
+                }
+            }
+        }
+        for w in &waits {
+            if woken.contains(&w.task_id) {
+                continue;
+            }
+            let Some(wake) = jg_core::wait::wake_reason(w, &tasks, &leases) else {
+                continue;
+            };
+            let text = wake_text(p, w, &wake, &tasks, &kind(&w.agent));
+            let why = wake_why(&wake);
+            if self.resume_with_wake(p, w, &why, &text) {
+                self.note(format!("woke {} ({why})", w.task_id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resume `w`'s task and store its wake-up prompt. False when another
+    /// process got there first (or the task changed).
+    fn resume_with_wake(&mut self, p: &Project, w: &Wait, why: &str, text: &str) -> bool {
+        let v = json!({"task": w.task_id, "text": text}).to_string();
+        match p
+            .ledger
+            .resume_with(&w.task_id, why, Some((&wake_key(&w.agent), &v)))
+        {
+            Ok(_) => true,
+            Err(Error::Refused(_)) => false,
+            Err(e) => {
+                self.note_failure(
+                    &format!("wake:{}", w.task_id),
+                    format!("wake {} failed: {e}", w.task_id),
+                );
+                false
+            }
+        }
+    }
+
+    /// Send stored wake-up prompts to idle agents, by pane id. Only a prompt
+    /// candi accepted counts (`agent.woken`); a refused one stays stored and
+    /// is tried next round. A wake for a task that is no longer the agent's
+    /// current task is dropped.
+    fn deliver_wakes(
+        &mut self,
+        p: &Project,
+        h: &Candi,
+        agents: &[AgentInfo],
+        live: &mut HashMap<String, String>,
+    ) {
+        let Ok(keys) = p.ledger.meta_keys(WAKE_PREFIX) else {
+            return;
+        };
+        for key in keys {
+            let name = &key[WAKE_PREFIX.len()..];
+            let Some(a) = agents.iter().find(|a| a.name == name) else {
+                continue;
+            };
+            if a.status == "starting" || !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
+                continue;
+            }
+            let Some(pane) = a.pane_id.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let raw = match p.ledger.take_meta(&key) {
+                Ok(Some(raw)) => raw,
+                _ => continue,
+            };
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            let task = v["task"].as_str().unwrap_or_default().to_string();
+            let text = v["text"].as_str().unwrap_or_default().to_string();
+            let current = p.ledger.current_task(&a.name).ok().flatten();
+            if text.is_empty() || current.as_ref().map(|t| t.id.as_str()) != Some(task.as_str()) {
+                continue; // stale: the task moved on
+            }
+            match h.prompt(pane, &text) {
+                Ok(()) => {
+                    live.insert(a.name.clone(), "working".into());
+                    let _ = p
+                        .ledger
+                        .emit("agent.woken", Some(&task), Some(&a.name), json!({}));
+                    self.note(format!("woke {} for {task}", a.name));
+                }
+                Err(e) => {
+                    let _ = p.ledger.set_meta(&key, &raw);
+                    self.note_failure(
+                        &format!("wakeup:{}", a.name),
+                        format!("wake-up of {} failed (retrying): {e}", a.name),
+                    );
+                }
+            }
+        }
+    }
+
+    /// One link message per round to the lead (role lead) listing what
+    /// happened to tasks since the last round: done, blocked, review,
+    /// waiting, resumed, reclaimed, deadlock. The cursor (`meta`
+    /// [`LEAD_CURSOR`]) is advanced by compare-and-set, so of several
+    /// boards exactly one sends each batch. The first round only sets the
+    /// cursor (no backlog).
+    fn notify_lead(&mut self, p: &Project, agents: &[AgentInfo]) -> anyhow::Result<()> {
+        let cur = p.ledger.get_meta(LEAD_CURSOR)?;
+        let from: i64 = cur.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let events = p.ledger.events_since(from)?;
+        let Some(last) = events.last().map(|e| e.seq) else {
+            if cur.is_none() {
+                p.ledger.cas_meta(LEAD_CURSOR, None, "0")?;
+            }
+            return Ok(());
+        };
+        if !p
+            .ledger
+            .cas_meta(LEAD_CURSOR, cur.as_deref(), &last.to_string())?
+            || cur.is_none()
+        {
+            return Ok(());
+        }
+        let lines: Vec<String> = events.iter().filter_map(lead_line).collect();
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let Some(lead) = agents.iter().find(|a| a.role == Role::Lead) else {
+            return Ok(());
+        };
+        let mut body = String::from("[jonggrang] board update:\n");
+        for l in lines.iter().take(LEAD_MAX_LINES) {
+            body.push_str(&format!("- {l}\n"));
+        }
+        if lines.len() > LEAD_MAX_LINES {
+            body.push_str(&format!(
+                "- … {} more (jonggrang status)\n",
+                lines.len() - LEAD_MAX_LINES
+            ));
+        }
+        let msg = p.inbox.send(JONGGRANG, &lead.name, body.trim_end())?;
+        let _ = p.ledger.emit(
+            "link.sent",
+            None,
+            Some(JONGGRANG),
+            json!({"to": lead.name, "message_id": msg.id}),
+        );
+        self.note(format!(
+            "told {} about {} change(s)",
+            lead.name,
+            lines.len()
+        ));
+        Ok(())
+    }
+
     /// Set each live agent pane's title (and the board's) when it changed.
     fn titles(
         &mut self,
@@ -466,6 +667,216 @@ impl Engine {
             }
         }
     }
+}
+
+/// Sender name of the orchestrator's own link messages.
+pub const JONGGRANG: &str = "jonggrang";
+/// `meta` key: last event seq already reported to the lead.
+pub const LEAD_CURSOR: &str = "lead_notify_seq";
+/// Most lines in one lead update.
+const LEAD_MAX_LINES: usize = 12;
+/// `meta` key prefix of stored wake-up prompts: `wake:<agent>` =
+/// `{"task": ..., "text": ...}`.
+pub const WAKE_PREFIX: &str = "wake:";
+
+pub fn wake_key(agent: &str) -> String {
+    format!("{WAKE_PREFIX}{agent}")
+}
+
+/// A tool name as `kind` calls it (Pi tools are `jg_`-prefixed).
+fn tool(kind: &str, name: &str) -> String {
+    if kind == "pi" {
+        format!("jg_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// `task.resumed` reason.
+fn wake_why(w: &jg_core::wait::Wake) -> String {
+    use jg_core::wait::Wake::*;
+    match w {
+        Done { task, .. } => format!("{task} is done"),
+        PathFree { path } => format!("{path} is free"),
+        Stopped { task, status, .. } => format!("{task} is {}", status.as_str()),
+        Reclaimed { task } => format!("{task} was reclaimed"),
+    }
+}
+
+fn first_line(s: &str, max: usize) -> String {
+    crate::style::trunc(s.trim().lines().next().unwrap_or("").trim(), max)
+}
+
+/// The `▶ resume` prompt for a task whose wait ended.
+pub fn wake_text(
+    p: &Project,
+    w: &Wait,
+    wake: &jg_core::wait::Wake,
+    tasks: &[Task],
+    kind: &str,
+) -> String {
+    use jg_core::wait::Wake::*;
+    let me = &w.task_id;
+    let decide = format!(
+        "Decide: work around it within your leases, ask the lead ({}), wait again later ({}), or {} with a reason.",
+        tool(kind, "link_send"),
+        tool(kind, "task_wait"),
+        tool(kind, "task_block")
+    );
+    match wake {
+        Done { task, commit } => {
+            let mut s = format!("▶ resume {me}: {task} is done");
+            if let Some(c) = commit {
+                s.push_str(&format!(" (commit {})", first_line(c, 40)));
+            }
+            s.push('.');
+            if let Some(t) = tasks.iter().find(|t| &t.id == task) {
+                let what = if t.goal.trim().is_empty() {
+                    &t.title
+                } else {
+                    &t.goal
+                };
+                s.push_str(&format!(" {task}: {}", first_line(what, 160)));
+            }
+            let nodes: Vec<String> = p
+                .ledger
+                .memory_graph()
+                .map(|g| {
+                    g.nodes
+                        .values()
+                        .filter(|n| n.by.task.as_deref() == Some(task.as_str()))
+                        .take(5)
+                        .map(|n| format!("[{}] {}: {}", n.kind, n.title, first_line(&n.body, 100)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !nodes.is_empty() {
+                s.push_str(&format!("\nMemory from {task}:"));
+                for n in nodes {
+                    s.push_str(&format!("\n- {n}"));
+                }
+            }
+            let files: Vec<String> = p
+                .ledger
+                .touched(task)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.path)
+                .filter(|f| !f.starts_with(".jonggrang/"))
+                .collect();
+            if !files.is_empty() {
+                let more = files.len().saturating_sub(10);
+                let mut list = files.into_iter().take(10).collect::<Vec<_>>().join(", ");
+                if more > 0 {
+                    list.push_str(&format!(" +{more}"));
+                }
+                s.push_str(&format!("\nFiles {task} touched: {list}"));
+            }
+            if let Some(path) = &w.on_path {
+                s.push_str(&format!("\n`{path}` is free now as well."));
+            }
+            s.push_str(&format!("\nContinue your task {me}."));
+            s
+        }
+        PathFree { path } => format!(
+            "▶ resume {me}: `{path}` is free now (no other task leases it). Continue your task {me}; editing it adds it to your lease."
+        ),
+        Stopped { task, status, note } => {
+            let note = note
+                .as_deref()
+                .map(|n| {
+                    let l = n.trim().lines().last().unwrap_or("").trim();
+                    format!(" ({})", crate::style::trunc(l, 120))
+                })
+                .unwrap_or_default();
+            format!(
+                "▶ resume {me}: {task} is {}{note}; it will not be done soon. {decide}",
+                status.as_str()
+            )
+        }
+        Reclaimed { task } => format!(
+            "▶ resume {me}: {task} went back to the queue (its worker is gone), so it is not being worked on now. {decide}"
+        ),
+    }
+}
+
+/// The `▶ resume` prompt for the waiter chosen to break a wait cycle.
+pub fn deadlock_text(w: &Wait, cycle: &[TaskId], waits: &[Wait], kind: &str) -> String {
+    let who: Vec<String> = cycle
+        .windows(2)
+        .map(|p| {
+            let how = waits
+                .iter()
+                .find(|x| x.task_id == p[0])
+                .map(|x| match (&x.on_task, &x.on_path) {
+                    (Some(t), _) if *t == p[1] => format!("waits on {t}"),
+                    (_, Some(path)) => format!("waits on `{path}` ({} holds it)", p[1]),
+                    _ => format!("waits on {}", p[1]),
+                })
+                .unwrap_or_else(|| format!("waits on {}", p[1]));
+            format!("{} {how}", p[0])
+        })
+        .collect();
+    format!(
+        "▶ resume {me}: deadlock {}: {}. Nobody in this cycle can finish, so your wait was cancelled. Proceed differently: do what you need within your own leases, agree a split with the others ({}), or {} with a reason. Do not wait on the same thing again.",
+        jg_core::wait::cycle_text(cycle),
+        who.join("; "),
+        tool(kind, "link_send"),
+        tool(kind, "task_block"),
+        me = w.task_id,
+    )
+}
+
+/// One lead-update line for an event, if the lead should hear about it.
+pub fn lead_line(e: &Event) -> Option<String> {
+    let t = e.task_id.as_deref().unwrap_or("?");
+    let who = e.agent.as_deref().unwrap_or("?");
+    let s = |k: &str| e.data[k].as_str().map(|v| first_line(v, 100));
+    Some(match e.kind.as_str() {
+        "task.done" => match s("commit") {
+            Some(c) => format!("✔ {t} done ({who}, commit {c})"),
+            None => format!("✔ {t} done ({who})"),
+        },
+        "task.blocked" => format!(
+            "■ {t} blocked ({who}): {}",
+            s("note").unwrap_or_else(|| "no reason".into())
+        ),
+        "task.review" => format!("✖ {t} review ({who}): gate failed"),
+        "task.waiting" => {
+            let on = [s("on"), s("path").map(|p| format!("`{p}`"))]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" + ");
+            match s("reason").filter(|r| !r.is_empty()) {
+                Some(r) => format!("◔ {t} waiting on {on} ({who}: {r})"),
+                None => format!("◔ {t} waiting on {on} ({who})"),
+            }
+        }
+        "task.resumed" => format!(
+            "▶ {t} resumed ({})",
+            s("why").unwrap_or_else(|| who.to_string())
+        ),
+        "task.reclaimed" => format!(
+            "↺ {t} reclaimed from {who} ({})",
+            s("reason").unwrap_or_default()
+        ),
+        "task.deadlock" => {
+            let c: Vec<String> = e.data["cycle"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!(
+                "⚠ deadlock {}: woke {t} to proceed differently",
+                jg_core::wait::cycle_text(&c)
+            )
+        }
+        _ => return None,
+    })
 }
 
 /// The ready task `info` would get from `next_task`, without claiming it.
@@ -824,5 +1235,339 @@ mod tests {
         };
         assert_eq!(st("worker-1"), "gone");
         assert_eq!(st("lead"), "idle");
+    }
+
+    // ───────────── task_wait: wake, lead updates, deadlock ─────────────
+
+    fn add(p: &Project, id: &str, paths: &[&str]) {
+        p.ledger
+            .add_task(NewTask {
+                id: Some(id.into()),
+                title: format!("title {id}"),
+                goal: format!("goal of {id}"),
+                role: Role::Worker,
+                paths: paths.iter().map(|s| s.to_string()).collect(),
+                deps: vec![],
+                agent: None,
+                graph: None,
+                accept: None,
+                preview: None,
+            })
+            .unwrap();
+    }
+
+    fn reg(p: &Project, name: &str, role: Role, pane: &str) {
+        p.ledger
+            .register_agent(AgentInfo {
+                name: name.into(),
+                role,
+                kind: "claude".into(),
+                pane_id: Some(pane.into()),
+                status: "idle".into(),
+                context_used: None,
+                last_seen: now(),
+            })
+            .unwrap();
+    }
+
+    /// Every pane idle; `agent.prompt` answered from the front of `prompts`.
+    fn idle_candi(dir: &std::path::Path, prompts: Arc<Mutex<Vec<Reply>>>) -> FakeCandi {
+        let c = FakeCandi::start(dir, move |method, params| match method {
+            "agent.get" => Ok(agent_info(
+                params["target"].as_str().unwrap_or("?"),
+                "idle",
+                None,
+                true,
+            )),
+            "agent.prompt" => {
+                let mut q = prompts.lock().unwrap();
+                if q.is_empty() {
+                    Ok(json!({"type": "agent_prompted"}))
+                } else {
+                    q.remove(0)
+                }
+            }
+            _ => Ok(json!({"type": "ok"})),
+        });
+        c.record_for(dir);
+        c
+    }
+
+    fn prompts_to(c: &FakeCandi, pane: &str) -> Vec<String> {
+        c.calls("agent.prompt")
+            .iter()
+            .filter(|r| r["params"]["target"] == pane)
+            .map(|r| r["params"]["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn count(p: &Project, kind: &str) -> usize {
+        p.ledger
+            .events_since(0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == kind)
+            .count()
+    }
+
+    /// t3 waits on t2; t2 is finished; the round resumes t3 and prompts its
+    /// pane with t2's result (commit, goal, memory, files). A refused prompt
+    /// stays stored and is sent next round, once.
+    #[test]
+    fn waiting_task_is_woken_with_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        add(&p, "t2", &["src/b/**"]);
+        add(&p, "t3", &["src/c/**"]);
+        reg(&p, "worker-1", Role::Worker, "w1:p1");
+        reg(&p, "worker-2", Role::Worker, "w1:p2");
+        assert_eq!(p.ledger.next_task("worker-1").unwrap().unwrap().id, "t2");
+        assert_eq!(p.ledger.next_task("worker-2").unwrap().unwrap().id, "t3");
+        p.ledger
+            .wait_task("worker-2", Some("t2"), None, "needs the API")
+            .unwrap();
+        let prompts = Arc::new(Mutex::new(vec![]));
+        let c = idle_candi(dir.path(), prompts.clone());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert!(
+            c.calls("agent.prompt").is_empty(),
+            "nobody to wake or nudge"
+        );
+        assert_eq!(p.ledger.get_task("t3").unwrap().status, TaskStatus::Waiting);
+        // t2 records a learning, touches a file and finishes.
+        p.ledger
+            .mem_add(
+                &MemBy {
+                    agent: Some("worker-1".into()),
+                    task: Some("t2".into()),
+                    branch: None,
+                },
+                &[Learning {
+                    kind: "gotcha".into(),
+                    title: "API returns 201".into(),
+                    body: "POST answers 201 with the new id.".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        p.ledger.record_base("t2", "src/b/api.rs", None).unwrap();
+        p.ledger.finish("t2", "worker-1").unwrap();
+        prompts.lock().unwrap().push(Err((
+            "agent_not_ready",
+            "agent w1:p2 is not ready".to_string(),
+        )));
+        e.tick(&p).unwrap();
+        assert_eq!(p.ledger.get_task("t3").unwrap().status, TaskStatus::Running);
+        assert_eq!(count(&p, "task.resumed"), 1);
+        assert_eq!(prompts_to(&c, "w1:p2").len(), 1, "tried once, refused");
+        assert_eq!(count(&p, "agent.woken"), 0);
+        assert!(e
+            .log
+            .iter()
+            .any(|(_, l)| l.contains("wake-up of worker-2 failed")));
+        e.tick(&p).unwrap();
+        let sent = prompts_to(&c, "w1:p2");
+        assert_eq!(sent.len(), 2);
+        let text = &sent[1];
+        for want in [
+            "▶ resume t3: t2 is done.",
+            "t2: goal of t2",
+            "Memory from t2:",
+            "[gotcha] API returns 201: POST answers 201 with the new id.",
+            "Files t2 touched: src/b/api.rs",
+            "Continue your task t3.",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        assert!(!text.contains(".jonggrang/memory"), "{text}");
+        assert_eq!(count(&p, "agent.woken"), 1);
+        // Never again, from this board or another.
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        assert_eq!(prompts_to(&c, "w1:p2").len(), 2);
+    }
+
+    /// A path wait wakes once no other task leases the path; bad news about
+    /// the awaited task (blocked) wakes too, with the note.
+    #[test]
+    fn path_free_and_blocked_target_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        add(&p, "t1", &["src/a/**"]);
+        add(&p, "t2", &["src/b/**"]);
+        add(&p, "t3", &["src/c/**"]);
+        reg(&p, "w1", Role::Worker, "w1:p1");
+        reg(&p, "w2", Role::Worker, "w1:p2");
+        reg(&p, "w3", Role::Worker, "w1:p3");
+        for w in ["w1", "w2", "w3"] {
+            p.ledger.next_task(w).unwrap().unwrap();
+        }
+        p.ledger
+            .wait_task("w2", None, Some("src/a/lib.rs"), "")
+            .unwrap();
+        p.ledger.wait_task("w3", Some("t1"), None, "").unwrap();
+        let c = idle_candi(dir.path(), Arc::new(Mutex::new(vec![])));
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        p.ledger
+            .set_status("t1", TaskStatus::Blocked, Some("needs a key"))
+            .unwrap();
+        e.tick(&p).unwrap();
+        let to2 = prompts_to(&c, "w1:p2");
+        assert_eq!(to2.len(), 1);
+        assert!(
+            to2[0].starts_with("▶ resume t2: `src/a/lib.rs` is free now"),
+            "{}",
+            to2[0]
+        );
+        let to3 = prompts_to(&c, "w1:p3");
+        assert_eq!(to3.len(), 1);
+        assert!(
+            to3[0].contains("▶ resume t3: t1 is blocked (needs a key)")
+                && to3[0].contains("task_block"),
+            "{}",
+            to3[0]
+        );
+        assert!(p.ledger.waits().unwrap().is_empty());
+    }
+
+    /// Changes reach the lead as one `jonggrang` message per round, never
+    /// twice (also not from a second board); the first round sends no
+    /// backlog.
+    #[test]
+    fn lead_gets_one_batched_update_per_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        add(&p, "t1", &["src/a/**"]);
+        add(&p, "t2", &["src/b/**"]);
+        add(&p, "t3", &["src/c/**"]);
+        reg(&p, "lead", Role::Lead, "w1:p9");
+        reg(&p, "w1", Role::Worker, "w1:p1");
+        reg(&p, "w2", Role::Worker, "w1:p2");
+        reg(&p, "w3", Role::Worker, "w1:p3");
+        p.ledger.next_task("w1").unwrap();
+        p.ledger.finish("t1", "w1").unwrap(); // backlog: not reported
+        let c = idle_candi(dir.path(), Arc::new(Mutex::new(vec![])));
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        let from_jg = |p: &Project| {
+            p.inbox
+                .history("lead", 100)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.from == JONGGRANG)
+                .collect::<Vec<_>>()
+        };
+        assert!(from_jg(&p).is_empty());
+        p.ledger.next_task("w2").unwrap();
+        p.ledger.next_task("w3").unwrap();
+        p.ledger
+            .wait_task("w3", Some("t2"), None, "needs b")
+            .unwrap();
+        p.ledger.finish("t2", "w2").unwrap();
+        e.tick(&p).unwrap();
+        let msgs = from_jg(&p);
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        let b = &msgs[0].body;
+        assert!(b.starts_with("[jonggrang] board update:"), "{b}");
+        assert!(b.contains("- ◔ t3 waiting on t2 (w3: needs b)"), "{b}");
+        assert!(b.contains("- ✔ t2 done (w2)"), "{b}");
+        // The resume happened in the same round (wake runs first).
+        assert!(b.contains("- ▶ t3 resumed (t2 is done)"), "{b}");
+        assert!(!b.contains("t1"), "backlog must not be reported: {b}");
+        // The lead is idle: the batch is prompted in the same round.
+        assert!(prompts_to(&c, "w1:p9")
+            .iter()
+            .any(|t| t.contains("board update")));
+        // Quiet rounds send nothing, from this board or another.
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        assert_eq!(from_jg(&p).len(), 1);
+        p.ledger
+            .set_status("t3", TaskStatus::Blocked, Some("no key"))
+            .unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        e.tick(&p).unwrap();
+        let msgs = from_jg(&p);
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert_eq!(
+            msgs[1].body,
+            "[jonggrang] board update:\n- ■ t3 blocked (w3): no key"
+        );
+    }
+
+    /// A cycle that forms anyway (t3 waits on a path; the waiting t4 picks
+    /// that path up) is flagged: `task.deadlock`, the most recent waiter is
+    /// woken with the cycle explained, and the lead hears about it.
+    #[test]
+    fn deadlock_is_flagged_and_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        add(&p, "t3", &["src/c/**"]);
+        add(&p, "t4", &["src/d/**"]);
+        add(&p, "t5", &["src/p/**"]);
+        reg(&p, "lead", Role::Lead, "w1:p9");
+        reg(&p, "w3", Role::Worker, "w1:p3");
+        reg(&p, "w4", Role::Worker, "w1:p4");
+        reg(&p, "w5", Role::Worker, "w1:p5");
+        for w in ["w3", "w4", "w5"] {
+            p.ledger.next_task(w).unwrap().unwrap();
+        }
+        let c = idle_candi(dir.path(), Arc::new(Mutex::new(vec![])));
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap(); // lead cursor
+        p.ledger
+            .wait_task("w3", None, Some("src/p/x.rs"), "")
+            .unwrap();
+        p.ledger.wait_task("w4", Some("t3"), None, "").unwrap();
+        // t5 is blocked (releases src/p/**) and t4 takes the path over.
+        p.ledger
+            .set_status("t5", TaskStatus::Blocked, Some("x"))
+            .unwrap();
+        p.ledger.extend_lease("t4", "src/p/**").unwrap();
+        e.tick(&p).unwrap();
+        let ev: Vec<Event> = p
+            .ledger
+            .events_since(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "task.deadlock")
+            .collect();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].task_id.as_deref(), Some("t4"));
+        assert_eq!(ev[0].data["cycle"], json!(["t3", "t4", "t3"]));
+        assert_eq!(p.ledger.get_task("t4").unwrap().status, TaskStatus::Running);
+        assert_eq!(p.ledger.get_task("t3").unwrap().status, TaskStatus::Waiting);
+        let to4 = prompts_to(&c, "w1:p4");
+        assert_eq!(to4.len(), 1);
+        assert!(
+            to4[0].contains("▶ resume t4: deadlock t3 → t4 → t3")
+                && to4[0].contains("t3 waits on `src/p/x.rs` (t4 holds it)")
+                && to4[0].contains("t4 waits on t3"),
+            "{}",
+            to4[0]
+        );
+        let lead: Vec<Message> = p.inbox.history("lead", 100).unwrap();
+        assert!(lead
+            .iter()
+            .any(|m| m.body.contains("⚠ deadlock t3 → t4 → t3: woke t4")));
+        // Broken: nothing more next round.
+        e.tick(&p).unwrap();
+        assert_eq!(count(&p, "task.deadlock"), 1);
+    }
+
+    /// A waiting agent is silent by design: never reclaimed for silence,
+    /// still reclaimed when its pane is gone.
+    #[test]
+    fn waiting_is_not_stale() {
+        let now = 10_000;
+        let stale = agent(now - STALE_SECS - 60);
+        let w = task(TaskStatus::Waiting, Some("worker-1"));
+        assert_eq!(
+            reclaim_reason(&w, Some(&stale), PaneLive::Alive, Some("idle"), now),
+            None
+        );
+        assert!(reclaim_reason(&w, Some(&stale), PaneLive::Gone, None, now).is_some());
     }
 }

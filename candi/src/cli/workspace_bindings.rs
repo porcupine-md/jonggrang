@@ -110,7 +110,7 @@ impl Leaf {
     pub(crate) fn request(&self, args: &[String]) -> Result<Request, ParseError> {
         let method = super::projection::parse(
             self.command()
-                .bin_name(format!("candi workspace {}", self.name)),
+                .bin_name(format!("jonggrang runtime workspace {}", self.name)),
             args,
             self.method,
         )?;

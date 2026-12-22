@@ -140,7 +140,10 @@ fn parse_shell(shell: &str) -> Option<Shell> {
 }
 
 fn print_completion_help() {
-    eprintln!("usage: candi completion <{}>", supported_shells_usage());
+    eprintln!(
+        "usage: jonggrang runtime completion <{}>",
+        supported_shells_usage()
+    );
 }
 
 #[cfg(test)]

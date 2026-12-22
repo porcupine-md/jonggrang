@@ -1,10 +1,13 @@
-//! `files`: relief, the session's file manager (our fork in `vendor/relief`).
+//! `files` / `git`: the viewer (crate `jg-view`): file tree, code with
+//! syntax highlighting, markdown preview, diffs against HEAD, and the
+//! lazygit-style Git view (`jonggrang git`).
 //!
-//! Inside the jonggrang candi session relief opens in a tab of the team's
-//! workspace (`files`, or `files:<name>` / `diffs`); anywhere else it runs in
-//! the current terminal.
+//! Inside the jonggrang candi session it opens in a tab of the team's
+//! workspace (`files`, or `files:<name>` / `diffs` / `git`) running
+//! `jonggrang files|git --here …`; anywhere else it runs in the current
+//! terminal.
 use crate::style::*;
-use anyhow::{bail, Context};
+use anyhow::Context;
 use clap::Args;
 use jg_runtime::Candi;
 use serde_json::{json, Value};
@@ -12,13 +15,13 @@ use std::path::{Path, PathBuf};
 
 #[derive(Args, Clone, Default)]
 pub struct FilesArgs {
-    /// File or directory to open (default: the project root). `file:LINE`
-    /// works as in relief.
+    /// File or directory to open (default: the project root); `file:LINE`
+    /// scrolls to that line.
     pub path: Option<String>,
-    /// Open on the uncommitted changes (`relief diffs`).
+    /// Open on the uncommitted changes (changed files + diffs vs HEAD).
     #[arg(long)]
     pub diffs: bool,
-    /// Run relief in this terminal even inside the jonggrang session.
+    /// Run the viewer in this terminal even inside the jonggrang session.
     #[arg(long)]
     pub here: bool,
 }
@@ -27,94 +30,72 @@ pub struct FilesArgs {
 pub const FILES_TAB: &str = "files";
 /// Label of the `--diffs` tab.
 pub const DIFFS_TAB: &str = "diffs";
+/// Label of the `jonggrang git` tab.
+pub const GIT_TAB: &str = "git";
 
-const INSTALL_HINT: &str = "relief not found: set $JG_RELIEF, put `relief` next to the jonggrang \
-     binary or on PATH (build it with scripts/install.sh in the jonggrang checkout)";
-
-/// relief: `$JG_RELIEF`, else next to this binary, else on PATH.
-pub fn locate_relief() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe().ok();
-    let exe_dir = exe
-        .as_ref()
-        .and_then(|e| e.canonicalize().ok().or(Some(e.clone())))
-        .and_then(|e| e.parent().map(Path::to_path_buf));
-    let path = std::env::var_os("PATH");
-    locate_in(
-        std::env::var("JG_RELIEF").ok().as_deref(),
-        exe_dir.as_deref(),
-        path.as_deref(),
-    )
+/// `jonggrang git`: the viewer on its Git view.
+#[derive(Args, Clone, Default)]
+pub struct GitArgs {
+    /// Run in this terminal even inside the jonggrang session.
+    #[arg(long)]
+    pub here: bool,
 }
 
-fn is_exe(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    p.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+/// Which view a viewer tab starts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Files,
+    Diffs,
+    Git,
 }
 
-fn locate_in(
-    env: Option<&str>,
-    exe_dir: Option<&Path>,
-    path: Option<&std::ffi::OsStr>,
-) -> anyhow::Result<PathBuf> {
-    if let Some(e) = env.map(str::trim).filter(|e| !e.is_empty()) {
-        let p = PathBuf::from(e);
-        if is_exe(&p) {
-            return Ok(p);
+impl View {
+    fn from_diffs(diffs: bool) -> View {
+        if diffs {
+            View::Diffs
+        } else {
+            View::Files
         }
-        bail!("$JG_RELIEF={e} is not an executable file");
     }
-    if let Some(p) = exe_dir.map(|d| d.join("relief")).filter(|p| is_exe(p)) {
-        return Ok(p);
-    }
-    if let Some(p) = path
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .map(|d| d.join("relief"))
-        .find(|p| is_exe(p))
-    {
-        return Ok(p);
-    }
-    bail!("{INSTALL_HINT}")
 }
 
-/// relief's arguments: `[diffs] <target>`, the target made absolute against
-/// `cwd` (a trailing `:LINE[:COL]` is kept).
-pub fn relief_args(root: &Path, cwd: &Path, path: Option<&str>, diffs: bool) -> Vec<String> {
-    let mut args = Vec::new();
-    if diffs {
-        args.push("diffs".to_string());
-    }
-    let target = match path.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) if Path::new(p).is_absolute() => p.to_string(),
-        Some(p) => cwd.join(p).display().to_string(),
-        None => root.display().to_string(),
-    };
-    args.push(target);
-    args
+/// This binary: the viewer is `jonggrang files --here …`.
+pub fn self_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("jonggrang"))
 }
 
-/// relief follows the OS light/dark setting by default; inside candi (always dark)
-/// that gives a white editor on a light desktop, so pin dark unless the user chose.
-fn relief_appearance() -> String {
-    std::env::var("RELIEF_OS_APPEARANCE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "dark".into())
+/// The target as the viewer gets it: made absolute against `cwd`, a
+/// trailing `:LINE[:COL]` kept. `None` means the project root.
+pub fn target_arg(cwd: &Path, path: Option<&str>) -> Option<String> {
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) if Path::new(p).is_absolute() => Some(p.to_string()),
+        Some(p) => Some(cwd.join(p).display().to_string()),
+        None => None,
+    }
 }
 
 /// The shell line a candi pane runs:
-/// `exec env RELIEF_ROOT=<root> RELIEF_OS_APPEARANCE=<a> <relief> <args>`.
-/// `exec`, so quitting relief closes the pane (and its tab).
-pub fn relief_command(relief: &Path, root: &Path, args: &[String]) -> String {
+/// `exec <jonggrang> --root <root> files --here [--diffs] [<target>]`.
+/// `exec`, so quitting the viewer closes the pane (and its tab).
+/// The Git view is `exec <jonggrang> --root <root> git --here`.
+pub fn view_command(exe: &Path, root: &Path, target: Option<&str>, view: View) -> String {
     let mut words = vec![
         "exec".to_string(),
-        "env".to_string(),
-        sh_quote(&format!("RELIEF_ROOT={}", root.display())),
-        sh_quote(&format!("RELIEF_OS_APPEARANCE={}", relief_appearance())),
-        sh_quote(&relief.display().to_string()),
+        sh_quote(&exe.display().to_string()),
+        "--root".into(),
+        sh_quote(&root.display().to_string()),
+        if view == View::Git { "git" } else { "files" }.into(),
+        "--here".into(),
     ];
-    words.extend(args.iter().map(|a| sh_quote(a)));
+    if view == View::Diffs {
+        words.push("--diffs".into());
+    }
+    if view == View::Git {
+        return words.join(" ");
+    }
+    if let Some(t) = target {
+        words.push(sh_quote(t));
+    }
     words.join(" ")
 }
 
@@ -130,10 +111,17 @@ pub fn sh_quote(s: &str) -> String {
     }
 }
 
-/// Label for a new relief tab.
+/// Label for a new viewer tab.
 pub fn tab_label(path: Option<&str>, diffs: bool) -> String {
-    if diffs {
-        return DIFFS_TAB.into();
+    view_label(path, View::from_diffs(diffs))
+}
+
+/// Label for a new tab of `view`.
+pub fn view_label(path: Option<&str>, view: View) -> String {
+    match view {
+        View::Diffs => return DIFFS_TAB.into(),
+        View::Git => return GIT_TAB.into(),
+        View::Files => {}
     }
     match path.map(str::trim).filter(|p| !p.is_empty()) {
         None => FILES_TAB.into(),
@@ -195,21 +183,38 @@ pub enum Opened {
     Created { tab: String, pane: String },
 }
 
-/// Open relief in a tab of `ws`: focus the existing tab with the same label
-/// unless a path is given (then always a new tab), else create one running
-/// relief. `focus` false leaves the current tab in front (used by `up`).
+/// Open the viewer in a tab of `ws`: focus the existing tab with the same
+/// label unless a path is given (then always a new tab), else create one
+/// running `exe files --here`. `focus` false leaves the current tab in front
+/// (used by `up`).
 #[allow(clippy::too_many_arguments)]
 pub fn open_tab(
     h: &Candi,
     ws: &str,
     root: &Path,
-    relief: &Path,
+    exe: &Path,
     path: Option<&str>,
     diffs: bool,
     cwd: &Path,
     focus: bool,
 ) -> anyhow::Result<Opened> {
-    let label = tab_label(path, diffs);
+    open_view_tab(h, ws, root, exe, path, View::from_diffs(diffs), cwd, focus)
+}
+
+/// [`open_tab`] for any view (`git` → the `git` tab).
+#[allow(clippy::too_many_arguments)]
+pub fn open_view_tab(
+    h: &Candi,
+    ws: &str,
+    root: &Path,
+    exe: &Path,
+    path: Option<&str>,
+    view: View,
+    cwd: &Path,
+    focus: bool,
+) -> anyhow::Result<Opened> {
+    let path = if view == View::Git { None } else { path };
+    let label = view_label(path, view);
     let has_path = path.is_some_and(|p| !p.trim().is_empty());
     if !has_path {
         if let Some((id, _)) = tabs(h, ws)?.into_iter().find(|(_, l)| *l == label) {
@@ -241,19 +246,15 @@ pub fn open_tab(
         .and_then(Value::as_str)
         .context("candi tab.create: no root pane in the response")?
         .to_string();
-    let args = relief_args(root, cwd, path, diffs);
-    h.run_in_pane(&pane, &relief_command(relief, root, &args))?;
+    let target = target_arg(cwd, path);
+    h.run_in_pane(&pane, &view_command(exe, root, target.as_deref(), view))?;
     let _ = h.set_title(&pane, &label);
     Ok(Opened::Created { tab, pane })
 }
 
-/// Open relief from the board: a tab in the session, never this terminal.
-/// Returns a one-line status for the board's flash line.
+/// Open the viewer from the board: a tab in the session, never this
+/// terminal. Returns a one-line status for the board's flash line.
 pub fn open_from_board(root: &Path, path: Option<&str>, diffs: bool) -> String {
-    let relief = match locate_relief() {
-        Ok(d) => d,
-        Err(e) => return format!("{e:#}"),
-    };
     let Some((h, ws)) = session(root) else {
         let what = if diffs {
             "jonggrang files --diffs".to_string()
@@ -266,30 +267,63 @@ pub fn open_from_board(root: &Path, path: Option<&str>, diffs: bool) -> String {
         );
     };
     let cwd = root.to_path_buf();
-    match open_tab(&h, &ws, root, &relief, path, diffs, &cwd, true) {
-        Ok(_) => format!("relief: tab {}", tab_label(path, diffs)),
-        Err(e) => format!("relief: {e:#}"),
+    match open_tab(&h, &ws, root, &self_exe(), path, diffs, &cwd, true) {
+        Ok(_) => format!("files: tab {}", tab_label(path, diffs)),
+        Err(e) => format!("files: {e:#}"),
     }
 }
 
 /// Needs no initialised project: `root` only decides the tree root and the
 /// session lookup.
 pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
-    let relief = locate_relief()?;
+    let view = View::from_diffs(a.diffs);
+    open_viewer(root, a.path, view, a.here, json)
+}
+
+/// `jonggrang git`: the viewer on its Git view (a `git` tab in the session).
+pub fn run_git(root: &Path, a: GitArgs, json: bool) -> anyhow::Result<i32> {
+    open_viewer(root, None, View::Git, a.here, json)
+}
+
+/// jonggrang task id → the agent it is (or was) assigned to, for labelling
+/// agent commits in the Git view. Empty without an initialised project.
+pub fn task_agents(root: &Path) -> std::collections::HashMap<String, String> {
+    use jg_proto::Ledger;
+    if !crate::project::is_initialised(root) {
+        return Default::default();
+    }
+    let Ok(p) = crate::project::open_unchecked(root) else {
+        return Default::default();
+    };
+    p.ledger
+        .list_tasks(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| Some((t.id, t.assignee?)))
+        .collect()
+}
+
+fn open_viewer(
+    root: &Path,
+    path: Option<String>,
+    view: View,
+    here: bool,
+    json: bool,
+) -> anyhow::Result<i32> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
-    if !a.here {
+    if !here {
         if let Some((h, ws)) = session(root) {
-            let o = open_tab(
+            let o = open_view_tab(
                 &h,
                 &ws,
                 root,
-                &relief,
-                a.path.as_deref(),
-                a.diffs,
+                &self_exe(),
+                path.as_deref(),
+                view,
                 &cwd,
                 true,
             )?;
-            let label = tab_label(a.path.as_deref(), a.diffs);
+            let label = view_label(path.as_deref(), view);
             if json {
                 let v = match &o {
                     Opened::Focused(t) => json!({"tab": t, "label": label, "created": false}),
@@ -303,7 +337,7 @@ pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
                     Opened::Focused(t) => println!("{} tab {} ({t})", green("✔"), bold(&label)),
                     Opened::Created { pane, .. } => {
                         println!(
-                            "{} relief in tab {} (pane {pane})",
+                            "{} viewer in tab {} (pane {pane})",
                             green("✔"),
                             bold(&label)
                         )
@@ -313,15 +347,16 @@ pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
             return Ok(0);
         }
     }
-    // This terminal: become relief.
-    use std::os::unix::process::CommandExt;
-    let args = relief_args(root, &cwd, a.path.as_deref(), a.diffs);
-    let err = std::process::Command::new(&relief)
-        .args(&args)
-        .env("RELIEF_ROOT", root)
-        .env("RELIEF_OS_APPEARANCE", relief_appearance())
-        .exec();
-    Err(err).with_context(|| format!("exec {}", relief.display()))
+    // This terminal: run the viewer here.
+    jg_view::run(jg_view::Opts {
+        root: root.to_path_buf(),
+        target: path,
+        diffs: view == View::Diffs,
+        git: view == View::Git,
+        cwd,
+        agents: task_agents(root),
+    })?;
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -330,62 +365,42 @@ mod tests {
     use crate::fakecandi::FakeCandi;
 
     #[test]
-    fn locate_order_and_hint() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let mk = |rel: &str| {
-            let p = d.path().join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
-        let env_relief = mk("env/myrelief");
-        let next = mk("bin/relief");
-        let on_path = mk("path/relief");
-        let path = std::env::join_paths([d.path().join("nothing"), d.path().join("path")]).unwrap();
-        let bin = d.path().join("bin");
-        let empty = d.path().join("empty");
-        assert_eq!(
-            locate_in(env_relief.to_str(), Some(&bin), Some(&path)).unwrap(),
-            env_relief
-        );
-        assert_eq!(locate_in(None, Some(&bin), Some(&path)).unwrap(), next);
-        assert_eq!(
-            locate_in(Some(""), Some(&empty), Some(&path)).unwrap(),
-            on_path
-        );
-        let e = locate_in(None, Some(&empty), None).unwrap_err().to_string();
-        assert!(
-            e.contains("relief not found") && e.contains("install.sh"),
-            "{e}"
-        );
-        assert!(locate_in(Some("/nope/relief"), Some(&bin), None).is_err());
-    }
-
-    #[test]
-    fn args_labels_and_command() {
-        let root = Path::new("/p");
+    fn targets_labels_and_command() {
         let cwd = Path::new("/p/src");
-        assert_eq!(relief_args(root, cwd, None, false), ["/p"]);
-        assert_eq!(relief_args(root, cwd, None, true), ["diffs", "/p"]);
+        assert_eq!(target_arg(cwd, None), None);
+        assert_eq!(target_arg(cwd, Some(" ")), None);
         assert_eq!(
-            relief_args(root, cwd, Some("a.rs:4"), false),
-            ["/p/src/a.rs:4"]
+            target_arg(cwd, Some("a.rs:4")).as_deref(),
+            Some("/p/src/a.rs:4")
         );
-        assert_eq!(relief_args(root, cwd, Some("/x/y"), false), ["/x/y"]);
+        assert_eq!(target_arg(cwd, Some("/x/y")).as_deref(), Some("/x/y"));
         assert_eq!(tab_label(None, false), "files");
         assert_eq!(tab_label(None, true), "diffs");
         assert_eq!(tab_label(Some("src/main.rs:12"), false), "files:main.rs");
         assert_eq!(tab_label(Some("src/"), false), "files:src");
         assert_eq!(
-            relief_command(
-                Path::new("/b/relief"),
+            view_command(
+                Path::new("/b/jonggrang"),
                 Path::new("/my p"),
-                &["/my p/a".into()]
+                Some("/my p/a"),
+                View::Files
             ),
-            "exec env 'RELIEF_ROOT=/my p' RELIEF_OS_APPEARANCE=dark /b/relief '/my p/a'"
+            "exec /b/jonggrang --root '/my p' files --here '/my p/a'"
         );
+        assert_eq!(
+            view_command(
+                Path::new("/b/jonggrang"),
+                Path::new("/p"),
+                None,
+                View::Diffs
+            ),
+            "exec /b/jonggrang --root /p files --here --diffs"
+        );
+        assert_eq!(
+            view_command(Path::new("/b/jonggrang"), Path::new("/p"), None, View::Git),
+            "exec /b/jonggrang --root /p git --here"
+        );
+        assert_eq!(view_label(Some("x.rs"), View::Git), "git");
     }
 
     #[test]
@@ -403,12 +418,12 @@ mod tests {
         });
         let h = Candi::with_socket(&fake.socket);
         let root = Path::new("/p");
-        let relief = Path::new("/b/relief");
+        let exe = Path::new("/b/jonggrang");
         // No path: the existing `files` tab is focused, nothing created.
-        let o = open_tab(&h, "w1", root, relief, None, false, root, true).unwrap();
+        let o = open_tab(&h, "w1", root, exe, None, false, root, true).unwrap();
         assert_eq!(o, Opened::Focused("w1:2".into()));
-        // A path: always a new tab, running relief on it.
-        let o = open_tab(&h, "w1", root, relief, Some("src/a.rs"), false, root, true).unwrap();
+        // A path: always a new tab, running the viewer on it.
+        let o = open_tab(&h, "w1", root, exe, Some("src/a.rs"), false, root, true).unwrap();
         assert_eq!(
             o,
             Opened::Created {
@@ -417,7 +432,9 @@ mod tests {
             }
         );
         // --diffs with no diffs tab yet: created, unfocused when asked.
-        open_tab(&h, "w1", root, relief, None, true, root, false).unwrap();
+        open_tab(&h, "w1", root, exe, None, true, root, false).unwrap();
+        // git: a `git` tab running `git --here`.
+        open_view_tab(&h, "w1", root, exe, None, View::Git, root, true).unwrap();
         let reqs = fake.requests.lock().unwrap().clone();
         let methods: Vec<&str> = reqs.iter().map(|r| r["method"].as_str().unwrap()).collect();
         assert_eq!(
@@ -431,19 +448,28 @@ mod tests {
                 "tab.list",
                 "tab.create",
                 "pane.send_input",
+                "pane.report_metadata",
+                "tab.list",
+                "tab.create",
+                "pane.send_input",
                 "pane.report_metadata"
             ]
         );
         assert_eq!(reqs[2]["params"]["label"], "files:a.rs");
         assert_eq!(
             reqs[3]["params"]["text"],
-            "exec env RELIEF_ROOT=/p RELIEF_OS_APPEARANCE=dark /b/relief /p/src/a.rs"
+            "exec /b/jonggrang --root /p files --here /p/src/a.rs"
         );
         assert_eq!(reqs[6]["params"]["label"], "diffs");
         assert_eq!(reqs[6]["params"]["focus"], false);
         assert_eq!(
             reqs[7]["params"]["text"],
-            "exec env RELIEF_ROOT=/p RELIEF_OS_APPEARANCE=dark /b/relief diffs /p"
+            "exec /b/jonggrang --root /p files --here --diffs"
+        );
+        assert_eq!(reqs[10]["params"]["label"], "git");
+        assert_eq!(
+            reqs[11]["params"]["text"],
+            "exec /b/jonggrang --root /p git --here"
         );
     }
 }

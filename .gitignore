@@ -1,2 +1,5 @@
 /target
-.jonggrang/
+/.jonggrang/*
+!/.jonggrang/memory/
+__pycache__/
+*.pyc

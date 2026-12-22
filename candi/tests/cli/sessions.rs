@@ -228,7 +228,11 @@ fn dead_server_cli_reports_one_session_aware_json_line() {
         &runtime_dir,
         &["--session", "foo", "workspace", "create"],
     );
-    assert_server_not_running(missing, &named_socket, "candi session attach foo");
+    assert_server_not_running(
+        missing,
+        &named_socket,
+        "jonggrang runtime session attach foo",
+    );
 
     let stale_socket = runtime_dir.join("stale.sock");
     drop(UnixListener::bind(&stale_socket).unwrap());
@@ -339,7 +343,7 @@ fn integration_status_outdated_only_prints_action_for_legacy_install() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("installed candi integrations need updating"));
-    assert!(stderr.contains("candi integration install pi"));
+    assert!(stderr.contains("jonggrang runtime integration install pi"));
 
     cleanup_test_base(&base);
 }

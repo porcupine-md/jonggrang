@@ -287,7 +287,7 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         for expected in [
             "Are you an AI? Use these resources ONLY IF your task specifically asks you to:",
-            "candi --skill",
+            "jonggrang runtime --skill",
             "a local fork of herdr",
         ] {
             assert!(
@@ -475,7 +475,7 @@ fn root_help_advertises_api_schema_command_group() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("candi api <subcommand>"),
+        stdout.contains("jonggrang runtime api <subcommand>"),
         "root help should advertise the api command group: {stdout}"
     );
 }
@@ -491,7 +491,7 @@ fn api_schema_default_output_is_a_short_summary() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Candi API schema"), "stdout: {stdout}");
     assert!(
-        stdout.contains("Use `candi api schema --json`"),
+        stdout.contains("Use `jonggrang runtime api schema --json`"),
         "stdout: {stdout}"
     );
     assert!(

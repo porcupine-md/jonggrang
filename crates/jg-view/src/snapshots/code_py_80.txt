@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                               3 changed
+── todo/main.py ──────────────────────────────────────── 14 lines · Python · M ─
+   1   """Tiny todo CLI."""
+   2   import sys
+   3
+   4
+   5   def main(argv):
+   6       if not argv:
+   7           print("usage: todo add|list")
+   8           return 1
+   9 ▎     print("ok")
+  10       return 0
+  11
+  12
+  13   if __name__ == "__main__":
+  14       sys.exit(main(sys.argv[1:]))
+
+
+
+
+
+ 1-14/14 lines
+ j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  w wrap  d diff
+ Tab tree  ? help  q quit

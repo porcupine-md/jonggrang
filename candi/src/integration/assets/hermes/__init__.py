@@ -26,6 +26,7 @@ def _send_session(session_id: str, start_source: str) -> None:
         return
     command = [
         os.environ.get("CANDI_BIN_PATH") or "candi",
+        *os.environ.get("CANDI_BIN_ARGS", "").split(),
         "pane",
         "report-agent-session",
         pane_id,

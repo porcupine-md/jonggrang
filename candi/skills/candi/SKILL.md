@@ -5,7 +5,7 @@ description: "Control Candi, a terminal multiplexer for coding agents. Use only 
 
 # Candi
 
-Candi organizes terminals into workspaces, tabs, and panes, recognizes coding agents running inside panes, and exposes the current session through the `candi` CLI.
+Candi organizes terminals into workspaces, tabs, and panes, recognizes coding agents running inside panes, and exposes the current session through the `jonggrang runtime` CLI.
 
 Before issuing any control command, verify that this agent is running inside a Candi-managed pane:
 
@@ -15,32 +15,32 @@ test "${CANDI_ENV:-}" = 1
 
 If the check fails, say that you are not running inside Candi and stop. Do not inspect or control the focused Candi session from outside Candi.
 
-When the check passes, the `candi` binary in `PATH` talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
+When the check passes, the `jonggrang` binary in `PATH` (its `runtime` subcommand is the candi CLI) talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
 
 ## Learn the current CLI
 
 The installed binary is the authority for command syntax. Start with:
 
 ```bash
-candi --help
+jonggrang runtime --help
 ```
 
 Then print the relevant command group by running the group without a subcommand:
 
 ```bash
-candi agent
-candi pane
-candi workspace
-candi tab
-candi worktree
-candi terminal
-candi notification
-candi integration
-candi session
-candi machine
+jonggrang runtime agent
+jonggrang runtime pane
+jonggrang runtime workspace
+jonggrang runtime tab
+jonggrang runtime worktree
+jonggrang runtime terminal
+jonggrang runtime notification
+jonggrang runtime integration
+jonggrang runtime session
+jonggrang runtime machine
 ```
 
-Do not run bare `candi` for discovery; it launches or attaches the TUI. Do not probe a mutating nested command by omitting arguments. Commands such as `candi workspace create` are valid with defaults and will execute.
+Do not run bare `jonggrang runtime` for discovery; it launches or attaches the TUI. Do not probe a mutating nested command by omitting arguments. Commands such as `jonggrang runtime workspace create` are valid with defaults and will execute.
 
 Most control commands return JSON. Read identifiers and state from those responses instead of predicting them.
 
@@ -79,11 +79,11 @@ Prefer `--current` when a pane command should target the calling pane. An omitte
 Discover live state with:
 
 ```bash
-candi workspace list
-candi tab list --workspace "$CANDI_WORKSPACE_ID"
-candi pane current --current
-candi pane list --workspace "$CANDI_WORKSPACE_ID"
-candi agent list
+jonggrang runtime workspace list
+jonggrang runtime tab list --workspace "$CANDI_WORKSPACE_ID"
+jonggrang runtime pane current --current
+jonggrang runtime pane list --workspace "$CANDI_WORKSPACE_ID"
+jonggrang runtime agent list
 ```
 
 Creation responses expose the IDs to use next. `workspace create` returns `.result.workspace`, `.result.tab`, and `.result.root_pane`. `tab create` returns `.result.tab` and `.result.root_pane`. `pane split` returns the new pane as `.result.pane`.
@@ -93,16 +93,16 @@ IDs and live agent names are scoped to one server. Two saved SSH machines can bo
 To control a saved SSH machine, use the same global prefix for discovery and every later command:
 
 ```bash
-candi --machine <label-or-id> agent list
-candi --machine <label-or-id> pane list
-candi --machine <label-or-id> agent prompt <remote-agent-name> "Reply with your current status." --wait --timeout 120000
+jonggrang runtime --machine <label-or-id> agent list
+jonggrang runtime --machine <label-or-id> pane list
+jonggrang runtime --machine <label-or-id> agent prompt <remote-agent-name> "Reply with your current status." --wait --timeout 120000
 ```
 
 The selector must be an enabled saved profile ID or a unique, case-sensitive label, not an arbitrary SSH hostname. Commands use that profile's remote session without an open TUI. Do not combine `--machine` with `--session` or `--remote`. Discover IDs on that machine; inherited local IDs and `--current` do not identify remote panes.
 
 Both installations must support machine API forwarding, and the remote server must already be running and API-compatible. Forwarding never installs, starts, or restarts a server and never falls back to Local. Local configuration, session management, installation commands, and interactive attachment are not forwarded. Remote worktree paths must be absolute, `~`, or start with `~/`; plugin link paths must be absolute. A connection failure does not prove a mutation was not applied: inspect remote state before retrying.
 
-`candi machine list` lists saved connection profiles, not a cross-machine pane inventory; add `--json` for scripts. Only add, remove, enable, or disable profiles when the user asks. Removing a profile disconnects the client but does not stop remote sessions. Interactive `machine add` discovers running remote sessions and may ask the user to pick one; non-interactive setup uses the remote default session unless `--remote-session` is explicitly supplied. Use `candi machine status [<label-or-id>] --json` to diagnose a failing machine. `candi machine reconnect` needs the user to complete SSH authentication in their terminal; do not run it for them. Setup asks before stopping an incompatible server and defaults to No; do not approve replacement without the user's consent. Experimental handoff is not part of `machine add`.
+`jonggrang runtime machine list` lists saved connection profiles, not a cross-machine pane inventory; add `--json` for scripts. Only add, remove, enable, or disable profiles when the user asks. Removing a profile disconnects the client but does not stop remote sessions. Interactive `machine add` discovers running remote sessions and may ask the user to pick one; non-interactive setup uses the remote default session unless `--remote-session` is explicitly supplied. Use `jonggrang runtime machine status [<label-or-id>] --json` to diagnose a failing machine. `jonggrang runtime machine reconnect` needs the user to complete SSH authentication in their terminal; do not run it for them. Setup asks before stopping an incompatible server and defaults to No; do not approve replacement without the user's consent. Experimental handoff is not part of `machine add`.
 
 ## Start and coordinate an agent
 
@@ -111,13 +111,13 @@ Default to a sibling pane in the current tab and the current working directory. 
 Honor a direction requested by the user. Otherwise inspect the caller pane:
 
 ```bash
-candi pane layout --pane "$CANDI_PANE_ID"
+jonggrang runtime pane layout --pane "$CANDI_PANE_ID"
 ```
 
 Split a wide pane to the right and a narrow or tall pane down. Avoid repeated same-direction splits that create unusably narrow columns or short rows. Keep the user's focus in the calling pane and explicitly preserve the caller's working directory:
 
 ```bash
-candi pane split --current --direction right --cwd "$PWD" --no-focus
+jonggrang runtime pane split --current --direction right --cwd "$PWD" --no-focus
 ```
 
 Replace `right` with `down` when appropriate. Read the new pane ID from `.result.pane.pane_id`.
@@ -125,13 +125,13 @@ Replace `right` with `down` when appropriate. Read the new pane ID from `.result
 An available shell pane must be at its interactive prompt, with the shell itself in the foreground and no foreground command, editor, or agent running. Start a supported agent in that pane with a useful unique name:
 
 ```bash
-candi agent start reviewer --kind codex --pane <returned-pane-id>
+jonggrang runtime agent start reviewer --kind codex --pane <returned-pane-id>
 ```
 
-Use the kind requested by the user. Run `candi agent` to inspect the installed kind list and options. Pass native agent arguments only after `--`:
+Use the kind requested by the user. Run `jonggrang runtime agent` to inspect the installed kind list and options. Pass native agent arguments only after `--`:
 
 ```bash
-candi agent start reviewer --kind codex --pane <returned-pane-id> -- <agent-args...>
+jonggrang runtime agent start reviewer --kind codex --pane <returned-pane-id> -- <agent-args...>
 ```
 
 A successful `agent start` returns only after Candi detects the expected agent in the same pane and considers it ready for interactive input. If the agent is blocked during startup, the command returns `agent_not_ready` immediately but keeps the name available for `agent read` and `agent send-keys`. Wait until the agent becomes idle before prompting it. Startup defaults to a 30-second timeout. If the timeout passes while the started agent is still running (for example behind a first-run dialog nobody has answered yet), the command returns `timeout` but the name stays bound to that agent until it becomes ready or exits; only a launch whose agent never appeared releases the name.
@@ -139,7 +139,7 @@ A successful `agent start` returns only after Candi detects the expected agent i
 Submit work through the agent surface:
 
 ```bash
-candi agent prompt reviewer "Review the current diff and report only actionable findings." --wait --timeout 120000
+jonggrang runtime agent prompt reviewer "Review the current diff and report only actionable findings." --wait --timeout 120000
 ```
 
 `agent prompt` honors the pane's live bracketed-paste mode and sends text followed by encoded Enter as one ordered submission. It reports successful submission only after both have been written; that alone does not prove the agent started a turn. For Codex on Windows, Candi sends a paste boundary before Enter so submission does not depend on prompt size. It rejects an agent already waiting at an approval or question dialog with `agent_blocked` before sending any input. Inspect the blocked UI and ask the user before answering it. For normal agent work, `--wait` is enough: it waits for the first settled `idle`, `done`, or `blocked` state. Do not repeat those defaults with `--until`.
@@ -149,7 +149,7 @@ With `--wait`, a prompt sent from a non-working state must produce observed `wor
 Use `--until` only for a state-specific workflow, such as waiting for an already-running agent to request input:
 
 ```bash
-candi agent wait reviewer --until blocked --timeout 120000
+jonggrang runtime agent wait reviewer --until blocked --timeout 120000
 ```
 
 Without `--until`, standalone `agent wait` uses the same settled-state defaults as `agent prompt --wait`.
@@ -157,15 +157,15 @@ Without `--until`, standalone `agent wait` uses the same settled-state defaults 
 Use logical keys for interactive agent UI controls:
 
 ```bash
-candi agent send-keys reviewer esc
-candi agent send-keys reviewer ctrl+c
+jonggrang runtime agent send-keys reviewer esc
+jonggrang runtime agent send-keys reviewer ctrl+c
 ```
 
 Candi validates all keys before writing any bytes. Read the result through the resolved agent:
 
 ```bash
-candi agent get reviewer
-candi agent read reviewer --source recent-unwrapped --lines 120
+jonggrang runtime agent get reviewer
+jonggrang runtime agent read reviewer --source recent-unwrapped --lines 120
 ```
 
 If a wait fails or returns `blocked`, inspect `agent get` and `agent read` before deciding what input to send. A timeout or stalled response does not prove the prompt was never delivered; do not blindly submit it again. Use the pane surface only when raw terminal control is intentional.
@@ -175,15 +175,15 @@ If a wait fails or returns `blocked`, inspect `agent get` and `agent read` befor
 Create a sibling pane with the same geometry rule, preserve the caller's working directory, and keep user focus unchanged:
 
 ```bash
-candi pane split --current --direction right --cwd "$PWD" --no-focus
+jonggrang runtime pane split --current --direction right --cwd "$PWD" --no-focus
 ```
 
 Read the new pane ID from `.result.pane.pane_id`, then run and inspect the command:
 
 ```bash
-candi pane run <returned-pane-id> "just test"
-candi pane wait-output <returned-pane-id> --match "test result" --timeout 120000
-candi pane read <returned-pane-id> --source recent-unwrapped --lines 120
+jonggrang runtime pane run <returned-pane-id> "just test"
+jonggrang runtime pane wait-output <returned-pane-id> --match "test result" --timeout 120000
+jonggrang runtime pane read <returned-pane-id> --source recent-unwrapped --lines 120
 ```
 
 `pane run` queues command text and Enter together; success acknowledges admission, not command execution. On macOS, `pane run` and `agent start` reject a command that exceeds the terminal's current canonical line-input limit before queuing it. Wait for the interactive shell prompt before retrying. The check covers this submission, not an earlier incomplete line or a later terminal-mode change. `pane wait-output` searches the selected snapshot immediately, so output that already exists can match. Use `--match <text>` for a literal substring or `--regex <pattern>` for a Rust regular expression. Omitting `--timeout` allows an indefinite wait.
@@ -208,7 +208,7 @@ If a larger recent read still does not reveal the completed response, ask the ag
 - Parse IDs from JSON responses. Do not derive them from sidebar order or examples.
 - Do not close workspaces, tabs, panes, or sessions you did not create unless the user explicitly asked. Ordinary CLI/API closes do not inherit the TUI's last-pane confirmation. `workspace close --group` closes the primary workspace and its linked worktree workspaces; never add it merely to bypass `workspace_group_close_required`.
 - Use `--trust-repository` only after the user has verified the repository. It grants per-request Git trust; it is not a routine retry for a failed worktree command.
-- Client and server versions can differ after an update. Check `candi status` before relying on new server features. A missing method is not permission to stop or upgrade a server.
-- Never run `candi server stop` from an active session unless the user explicitly intends to stop the server and its pane processes.
+- Client and server versions can differ after an update. Check `jonggrang runtime status` before relying on new server features. A missing method is not permission to stop or upgrade a server.
+- Never run `jonggrang runtime server stop` from an active session unless the user explicitly intends to stop the server and its pane processes.
 - Never kill the main Candi process. Use named test sessions for experiments that need an isolated server.
 - CLI server errors are JSON on stderr with exit status 1. CLI syntax errors exit with status 2.

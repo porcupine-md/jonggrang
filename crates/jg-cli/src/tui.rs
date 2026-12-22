@@ -123,6 +123,7 @@ pub fn task_glyph(s: TaskStatus) -> (&'static str, Color) {
         TaskStatus::Queued => ("○", Color::Gray),
         TaskStatus::Running => ("◐", Color::Yellow),
         TaskStatus::Claimed => ("●", Color::Yellow),
+        TaskStatus::Waiting => ("◔", Color::LightBlue),
         TaskStatus::Done => ("✔", Color::Green),
         TaskStatus::Review | TaskStatus::Blocked => ("✖", Color::Red),
     }
@@ -184,14 +185,14 @@ fn progress(done: usize, total: usize, cells: usize) -> Vec<Span<'static>> {
 
 // ───────────────────────────── hint bar ─────────────────────────────
 
-type Hint = (&'static str, &'static str, &'static str);
+use jg_view::hints::{hints, Hint};
 
 const BOARD_HINTS: &[Hint] = &[
     ("j/k", "select", "sel"),
     ("⏎", "jump to worker", "jump"),
     ("d", "diff", "diff"),
     ("f", "files", "files"),
-    ("D", "relief diffs", "diffs"),
+    ("D", "diffs", "diffs"),
     ("r", "retry", "retry"),
     ("b", "block", "block"),
     ("l", "links", "links"),
@@ -212,43 +213,6 @@ const PAGER_HINTS: &[Hint] = &[
     ("Esc", "back", "back"),
     ("q", "quit", "quit"),
 ];
-
-fn hint_line(items: &[Hint], short: bool, sep: &'static str) -> Line<'static> {
-    let mut spans = vec![Span::raw(" ")];
-    for (i, (k, long, s)) in items.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(sep, dim()));
-        }
-        spans.push(Span::styled(*k, accent().bold()));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(if short { *s } else { *long }, dim()));
-    }
-    Line::from(spans)
-}
-
-/// The hint bar for `w` columns: one line when it fits (long, then short
-/// labels), else short labels packed greedily onto as many lines as needed,
-/// so no hint is ever cut off at the pane edge.
-pub fn hints(items: &[Hint], w: u16) -> Vec<Line<'static>> {
-    for (short, sep) in [(false, " · "), (true, " · "), (true, "  ")] {
-        let l = hint_line(items, short, sep);
-        if l.width() <= w as usize {
-            return vec![l];
-        }
-    }
-    let mut lines = Vec::new();
-    let mut start = 0;
-    while start < items.len() {
-        let mut end = start + 1;
-        while end < items.len() && hint_line(&items[start..=end], true, "  ").width() <= w as usize
-        {
-            end += 1;
-        }
-        lines.push(hint_line(&items[start..end], true, "  "));
-        start = end;
-    }
-    lines
-}
 
 // ───────────────────────────── drawing ─────────────────────────────
 
@@ -279,16 +243,33 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
 fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
     let hint = hints(BOARD_HINTS, area.width);
     let done = board::all_done(&d.snap.tasks);
+    let deadlock = d.snap.deadlock(d.now);
     let [head, banner, body, status, foot] = Layout::vertical([
         Constraint::Length(2),
-        Constraint::Length(u16::from(done)),
+        Constraint::Length(u16::from(done || deadlock.is_some())),
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(hint.len() as u16),
     ])
     .areas(area);
     draw_header(f, head, d);
-    if done {
+    if let Some((cycle, woke)) = &deadlock {
+        let woke = woke
+            .as_ref()
+            .map(|t| format!(" · woke {t}"))
+            .unwrap_or_default();
+        let text = trunc(
+            &format!(" ⚠ deadlock {cycle}{woke} "),
+            (area.width as usize).saturating_sub(1),
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(text, Style::new().fg(Color::White).bg(Color::Red).bold()),
+            ])),
+            banner,
+        );
+    } else if done {
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
@@ -351,6 +332,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
         (TaskStatus::Done, n(TaskStatus::Done), "done"),
         (TaskStatus::Running, n(TaskStatus::Running), "running"),
         (TaskStatus::Claimed, n(TaskStatus::Claimed), "claimed"),
+        (TaskStatus::Waiting, n(TaskStatus::Waiting), "waiting"),
         (
             TaskStatus::Review,
             n(TaskStatus::Review) + n(TaskStatus::Blocked),
@@ -465,7 +447,26 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         } else {
             Style::new()
         };
-        spans.push(Span::styled(padr(&t.title, title_w), title_style));
+        // A waiting task shows what it waits on before its title: ⏳t2.
+        let mut tw = title_w;
+        if let Some(w) = d
+            .snap
+            .wait_of(&t.id)
+            .filter(|_| t.status == TaskStatus::Waiting)
+        {
+            let on = w
+                .on_task
+                .clone()
+                .or_else(|| w.on_path.as_ref().map(|p| trunc(p, 12)))
+                .unwrap_or_default();
+            let mark = format!("⏳{on} ");
+            let mw = Line::raw(mark.as_str()).width();
+            if mw + 4 <= tw {
+                spans.push(Span::styled(mark, Style::new().fg(Color::LightBlue)));
+                tw -= mw;
+            }
+        }
+        spans.push(Span::styled(padr(&t.title, tw), title_style));
         if who_w > 0 {
             spans.push(Span::raw("  "));
             spans.push(match &t.assignee {
@@ -532,6 +533,15 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             .note
             .as_deref()
             .map(|c| Span::styled(trunc(&format!("   commit {c}"), w), dim())),
+        TaskStatus::Waiting => d.snap.wait_of(&t.id).map(|wt| {
+            Span::styled(
+                trunc(
+                    &format!("   ⏳ {}", wait_text(wt, d.now)),
+                    w.saturating_sub(1),
+                ),
+                Style::new().fg(Color::LightBlue),
+            )
+        }),
         _ => {
             let globs = t.paths.join(" ");
             let gate = t.accept.as_deref().unwrap_or("no gate");
@@ -545,6 +555,20 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         lines.push(Line::from(s));
     }
     f.render_widget(Paragraph::new(lines), r);
+}
+
+/// `waiting on t2 (needs the API) since 3m`
+fn wait_text(w: &Wait, now: i64) -> String {
+    let reason = if w.reason.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", w.reason.trim())
+    };
+    format!(
+        "waiting on {}{reason} since {}",
+        Snapshot::wait_target(w),
+        ago(now, w.since)
+    )
 }
 
 fn last_line(s: Option<&str>) -> Option<String> {
@@ -685,7 +709,10 @@ fn message_line(m: &Message, now: i64, w: usize) -> Line<'static> {
 fn event_color(kind: &str) -> Color {
     if kind.ends_with(".done") || kind.ends_with(".delivered") {
         Color::Green
-    } else if kind.contains("blocked")
+    } else if kind.contains("waiting") || kind.contains("resumed") || kind.contains("woken") {
+        Color::LightBlue
+    } else if kind.contains("deadlock")
+        || kind.contains("blocked")
         || kind.contains("review")
         || kind.contains("fail")
         || kind.contains("reclaimed")
@@ -774,6 +801,16 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         dim(),
     ));
     lines.push(Line::from(head));
+    if let Some(wt) = d
+        .snap
+        .wait_of(&t.id)
+        .filter(|_| t.status == TaskStatus::Waiting)
+    {
+        lines.push(Line::styled(
+            format!("⏳ {}", wait_text(wt, d.now)),
+            Style::new().fg(Color::LightBlue),
+        ));
+    }
     let mut route = t.role.as_str().to_string();
     if let Some(k) = &t.agent {
         route.push_str(&format!(" · {k} only"));
@@ -943,8 +980,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("g / G", "first / last task"),
         ("⏎", "jump to the worker's pane"),
         ("d", "diff of the task"),
-        ("f", "the task's file in relief"),
-        ("D", "uncommitted changes in relief"),
+        ("f", "the task's file in the viewer"),
+        ("D", "uncommitted changes (diffs)"),
         ("r", "retry (review/blocked → queued)"),
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
@@ -1752,6 +1789,7 @@ mod tests {
                 ],
                 leases,
                 events,
+                waits: vec![],
             },
             live: HashMap::from([("lead".to_string(), "idle".to_string())]),
             messages: vec![
@@ -1862,11 +1900,95 @@ mod tests {
         for want in [
             "╭", "t2 · GET /todos endpoint", "goal", "Implement GET /todos endpoint",
             "2 held", "touched", "src/t2/list.rs", "cargo test t2",
-            "j/k select · ⏎ jump to worker · d diff · f files · D relief diffs · r retry · b block · l links · m memory · ? help · q quit",
+            "j/k select · ⏎ jump to worker · d diff · f files · D diffs · r retry · b block · l links · m memory · ? help · q quit",
             "1 running", "1 attention",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
         }
+    }
+
+    /// t3 waits on t2: `⏳t2` in the list, the wait in the detail panel /
+    /// strip, a waiting count in the header. A wait cycle shows a red banner.
+    fn waiting_data() -> Data {
+        let mut d = data();
+        let t3 = d.snap.tasks.iter_mut().find(|t| t.id == "t3").unwrap();
+        t3.status = TaskStatus::Waiting;
+        d.snap.waits = vec![Wait {
+            task_id: "t3".into(),
+            agent: "worker-2".into(),
+            on_task: Some("t2".into()),
+            on_path: None,
+            reason: "needs the Todo type".into(),
+            since: NOW - 180,
+            on_status: Some(TaskStatus::Running),
+        }];
+        d
+    }
+
+    #[test]
+    fn board_with_a_waiting_task() {
+        let d = waiting_data();
+        let ui = Ui {
+            sel: Some("t3".into()),
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 60, 34);
+        snapshot("board_wait_60", &out);
+        assert!(widest(&out) <= 60, "{out}");
+        // `render` shows the second cell of the wide ⏳ as a space.
+        for want in [
+            "◔ t3",
+            "⏳ t2 POST",
+            "⏳  waiting on t2 (needs the Todo type) since 3m",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        let out = render(&d, &ui, 140, 34);
+        snapshot("board_wait_140", &out);
+        assert!(widest(&out) <= 140, "{out}");
+        for want in [
+            "◔ 1 waiting",
+            "◔ waiting",
+            "⏳  waiting on t2 (needs the Todo type) since 3m",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        assert!(!out.contains("deadlock"), "{out}");
+    }
+
+    #[test]
+    fn deadlock_banner() {
+        let mut d = waiting_data();
+        // t2 waits on t3 as well: a cycle.
+        let t2 = d.snap.tasks.iter_mut().find(|t| t.id == "t2").unwrap();
+        t2.status = TaskStatus::Waiting;
+        d.snap.waits.push(Wait {
+            task_id: "t2".into(),
+            agent: "worker-1".into(),
+            on_task: Some("t3".into()),
+            on_path: None,
+            reason: String::new(),
+            since: NOW - 60,
+            on_status: Some(TaskStatus::Waiting),
+        });
+        let out = render(&d, &Ui::default(), 60, 34);
+        assert!(out.contains("⚠ deadlock t3 → t2 → t3"), "{out}");
+        assert!(widest(&out) <= 60, "{out}");
+        // Broken by the engine: the event keeps the banner up for a while.
+        let mut d = waiting_data();
+        d.snap.events.push(Event {
+            seq: 9,
+            at: NOW - 30,
+            kind: "task.deadlock".into(),
+            task_id: Some("t2".into()),
+            agent: Some("worker-1".into()),
+            data: serde_json::json!({"cycle": ["t3", "t2", "t3"], "woke": "t2"}),
+        });
+        let out = render(&d, &Ui::default(), 140, 34);
+        assert!(out.contains("⚠ deadlock t3 → t2 → t3 · woke t2"), "{out}");
+        d.now = NOW + board::DEADLOCK_SHOW_SECS;
+        let out = render(&d, &Ui::default(), 140, 34);
+        assert!(!out.contains("⚠ deadlock"), "{out}");
     }
 
     #[test]
