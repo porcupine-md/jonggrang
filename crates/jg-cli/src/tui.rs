@@ -1982,7 +1982,7 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                 p,
                 crate::agentcmd::AddArgs {
                     role: if role == 1 { "reviewer" } else { "worker" }.into(),
-                    harness: if harness == 1 { "pi" } else { "claude" }.into(),
+                    harness: Some(if harness == 1 { "pi" } else { "claude" }.into()),
                     name: {
                         let n = name.trim();
                         (!n.is_empty()).then(|| n.to_string())
@@ -1991,6 +1991,8 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                     save: true,
                     // The board respects max_agents.
                     force: false,
+                    // Reuses a gone agent of that role and harness first.
+                    fresh: false,
                 },
                 true,
             ) {

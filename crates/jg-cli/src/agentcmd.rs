@@ -18,9 +18,10 @@ pub struct AddArgs {
     /// worker | reviewer.
     #[arg(long, default_value = "worker")]
     pub role: String,
-    /// claude | pi.
-    #[arg(long, default_value = "claude")]
-    pub harness: String,
+    /// claude | pi (default claude). Given, only a gone agent of this
+    /// harness is reused.
+    #[arg(long)]
+    pub harness: Option<String>,
     /// Display name (default: the next free worker-N).
     #[arg(long)]
     pub name: Option<String>,
@@ -33,6 +34,9 @@ pub struct AddArgs {
     /// Add even when the team is already at max_agents. The lead's tools never set this.
     #[arg(long)]
     pub force: bool,
+    /// Always add a new agent: never restart a gone one (see `reuse_gone`).
+    #[arg(long)]
+    pub fresh: bool,
 }
 
 #[derive(Args)]
@@ -265,11 +269,29 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
         Some(r @ (Role::Worker | Role::Reviewer)) => r,
         _ => bail!("--role must be worker or reviewer (a team has one lead, from `up`)"),
     };
-    if !crate::setup::KINDS.contains(&a.harness.as_str()) {
-        bail!("unknown harness {:?}: use claude or pi", a.harness);
+    if let Some(h) = a.harness.as_deref() {
+        if !crate::setup::KINDS.contains(&h) {
+            bail!("unknown harness {h:?}: use claude or pi");
+        }
     }
     let mut team = Team::load_or_default(&p.root)?;
     let tab = team_tab(&team, a.tab.as_deref())?.clone();
+    if !a.fresh {
+        let only_tab = a.tab.is_some().then_some(tab.name.as_str());
+        let gone = reusable(
+            p,
+            &team,
+            role,
+            a.harness.as_deref(),
+            a.name.as_deref(),
+            only_tab,
+        )?;
+        if let Some(info) = gone {
+            check_cap(p, &team, a.force)?;
+            return rejoin(p, &mut team, info, a.save, json);
+        }
+    }
+    let harness = a.harness.unwrap_or_else(|| "claude".into());
     let name = match a.name {
         Some(n) => n,
         None => next_worker_name(p, &team)?,
@@ -280,24 +302,13 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     if p.ledger.resolve_agent(&name)?.is_some() || team.agents.iter().any(|x| x.name == name) {
         bail!("agent name {name} is taken");
     }
-    let live = p
-        .ledger
-        .list_agents()?
-        .into_iter()
-        .filter(|x| x.status != "gone" && x.pane_id.is_some())
-        .count();
-    if live >= team.max_agents && !a.force {
-        bail!(
-            "team is at max_agents ({}); stop an idle agent or raise max_agents",
-            team.max_agents
-        );
-    }
+    check_cap(p, &team, a.force)?;
     let r = running(p)?;
     let mut m = Member {
         id: String::new(),
         name: name.clone(),
         role,
-        kind: a.harness.clone(),
+        kind: harness,
         tab: tab.name.clone(),
     };
     orchestrate::assign_ids(p, std::slice::from_mut(&mut m))?;
@@ -326,7 +337,8 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     );
     if json {
         print_json(&json!({"id": m.id, "name": m.name, "role": role.as_str(),
-            "harness": m.kind, "tab": tab.name, "pane_id": pane, "saved": a.save}));
+            "harness": m.kind, "tab": tab.name, "pane_id": pane, "saved": a.save,
+            "reused": false}));
     } else {
         println!(
             "{} {} joined as {} ({}) in tab {}, pane {}{}",
@@ -341,6 +353,141 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             } else {
                 ""
             }
+        );
+    }
+    Ok(0)
+}
+
+/// `agent add` refuses once the live agents (not gone, with a pane) reach
+/// `max_agents`, unless `force`.
+fn check_cap(p: &Project, team: &Team, force: bool) -> anyhow::Result<()> {
+    let live = p
+        .ledger
+        .list_agents()?
+        .into_iter()
+        .filter(|x| x.status != "gone" && x.pane_id.is_some())
+        .count();
+    if live >= team.max_agents && !force {
+        bail!(
+            "team is at max_agents ({}); stop an idle agent or raise max_agents",
+            team.max_agents
+        );
+    }
+    Ok(())
+}
+
+/// Sort key for "lowest-numbered": the number ending the name
+/// (`worker-3` → 3), names without one last, then the name.
+fn name_number(name: &str) -> (u64, String) {
+    let digits: String = name
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (digits.parse().unwrap_or(u64::MAX), name.to_string())
+}
+
+/// The gone agent `agent add` restarts instead of adding a new one, if any.
+/// An explicit `name` of a gone agent picks that one (it must have `role`,
+/// and `harness` when given; its task, if any, stays its own). Otherwise,
+/// with `reuse_gone` on: the lowest-numbered gone agent of `role` (and
+/// `harness`, and home tab `only_tab`, when given) that holds no task.
+fn reusable(
+    p: &Project,
+    team: &Team,
+    role: Role,
+    harness: Option<&str>,
+    name: Option<&str>,
+    only_tab: Option<&str>,
+) -> anyhow::Result<Option<AgentInfo>> {
+    if let Some(n) = name {
+        if p.ledger.resolve_agent(n)?.is_none() {
+            return Ok(None);
+        }
+        let info = p.ledger.get_agent(n)?;
+        if info.status != "gone" {
+            return Ok(None);
+        }
+        if info.role != role || harness.is_some_and(|h| h != info.kind) {
+            bail!(
+                "{} is a gone {} ({}): `agent restart {}` brings it back as that, \
+                 or pick another name",
+                info.name,
+                info.role.as_str(),
+                info.kind,
+                info.name
+            );
+        }
+        return Ok(Some(info));
+    }
+    if !team.reuse_gone {
+        return Ok(None);
+    }
+    let mut found = Vec::new();
+    for info in p.ledger.list_agents()? {
+        if info.status != "gone"
+            || info.role != role
+            || harness.is_some_and(|h| h != info.kind)
+            || p.ledger.current_task(&info.id)?.is_some()
+        {
+            continue;
+        }
+        if let Some(t) = only_tab {
+            if home_tab(p, team, &info).as_deref() != Some(t) {
+                continue;
+            }
+        }
+        found.push(info);
+    }
+    Ok(found.into_iter().min_by_key(|x| name_number(&x.name)))
+}
+
+/// `agent add` reusing gone `info`: restart it as `agent restart` does,
+/// announce "<name> rejoined", print `reused: true`.
+fn rejoin(
+    p: &Project,
+    team: &mut Team,
+    info: AgentInfo,
+    save: bool,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let r = running(p)?;
+    ensure_gone(&r, &info)?;
+    let back = relaunch(p, &r, team, &info, json)?;
+    if save && !team.agents.iter().any(|x| x.name == info.name) {
+        team.agents.push(AgentSpec {
+            name: info.name.clone(),
+            role: info.role.as_str().into(),
+            harness: info.kind.clone(),
+            tab: back.tab.clone(),
+        });
+        team.save(&p.root)?;
+    }
+    let mut text = format!(
+        "{} rejoined as {} ({})",
+        info.name,
+        info.role.as_str(),
+        info.kind
+    );
+    if let Some(t) = &back.task {
+        text.push_str(&format!(", still on task {t}"));
+    }
+    announce(p, &text);
+    if json {
+        print_json(
+            &json!({"id": info.id, "name": info.name, "role": info.role.as_str(),
+            "harness": info.kind, "tab": back.tab, "pane_id": back.pane, "saved": save,
+            "reused": true, "task": back.task}),
+        );
+    } else {
+        println!(
+            "{} {text} (restarted, not new) in tab {}, pane {}",
+            green("✔"),
+            back.tab,
+            back.pane
         );
     }
     Ok(0)
@@ -408,43 +555,9 @@ pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
         .get_agent(&a.agent)
         .with_context(|| format!("no agent {:?}", a.agent))?;
     let r = running(p)?;
-    let panes = pane_tabs(&r)?;
-    if let Some(pane) = info.pane_id.as_deref().filter(|x| panes.contains_key(*x)) {
-        bail!(
-            "{}'s pane {pane} is alive: stop it first (`jonggrang agent stop {}`)",
-            info.name,
-            info.name
-        );
-    }
+    ensure_gone(&r, &info)?;
     let team = Team::load_or_default(&p.root)?;
-    let tab = match home_tab(p, &team, &info).and_then(|t| team_tab_by_name(&team, &t)) {
-        Some(t) => t,
-        None => team_tab(&team, None)?.clone(),
-    };
-    // A stale hidden mark would keep the new pane out of its tab's layout.
-    let _ = p.ledger.unhide_agent(&info.id);
-    let m = Member {
-        id: info.id.clone(),
-        name: info.name.clone(),
-        role: info.role,
-        kind: info.kind.clone(),
-        tab: tab.name.clone(),
-    };
-    let kickoff = if m.role == Role::Lead {
-        orchestrate::kickoff_text_for(&m, team.max_agents)
-    } else {
-        orchestrate::kickoff_text(&m)
-    };
-    let (pane, hname) = launch(p, &r, &team, &tab, &m, &kickoff)?;
-    let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
-    let _ = p.ledger.emit(
-        "agent.restarted",
-        task.as_deref(),
-        Some(&info.id),
-        json!({"name": info.name, "role": info.role.as_str(), "harness": info.kind,
-               "tab": tab.name, "pane": pane, "candi_name": hname, "task": task}),
-    );
-    relayout(&r, p, &team, &tab, json);
+    let Back { tab, pane, task } = relaunch(p, &r, &team, &info, json)?;
     let text = match &task {
         Some(t) => format!(
             "{} is back as {} ({}), still on task {t}",
@@ -463,12 +576,77 @@ pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
     if json {
         print_json(
             &json!({"id": info.id, "name": info.name, "role": info.role.as_str(),
-            "harness": info.kind, "tab": tab.name, "pane_id": pane, "task": task}),
+            "harness": info.kind, "tab": tab, "pane_id": pane, "task": task}),
         );
     } else {
-        println!("{} {text} in tab {}, pane {pane}", green("✔"), tab.name);
+        println!("{} {text} in tab {tab}, pane {pane}", green("✔"));
     }
     Ok(0)
+}
+
+/// Refuse to restart an agent whose pane is still alive.
+fn ensure_gone(r: &Running, info: &AgentInfo) -> anyhow::Result<()> {
+    let panes = pane_tabs(r)?;
+    if let Some(pane) = info.pane_id.as_deref().filter(|x| panes.contains_key(*x)) {
+        bail!(
+            "{}'s pane {pane} is alive: stop it first (`jonggrang agent stop {}`)",
+            info.name,
+            info.name
+        );
+    }
+    Ok(())
+}
+
+/// Where a restarted agent came back: its home tab, new pane, held task.
+struct Back {
+    tab: String,
+    pane: String,
+    task: Option<String>,
+}
+
+/// Re-spawn gone `info` with its id, name, harness, role and home tab
+/// (else the agents tab), its kickoff, an `agent.restarted` event and a
+/// relayout of that tab. Shared by `agent restart` and `agent add`'s reuse.
+fn relaunch(
+    p: &Project,
+    r: &Running,
+    team: &Team,
+    info: &AgentInfo,
+    json: bool,
+) -> anyhow::Result<Back> {
+    let tab = match home_tab(p, team, info).and_then(|t| team_tab_by_name(team, &t)) {
+        Some(t) => t,
+        None => team_tab(team, None)?.clone(),
+    };
+    // A stale hidden mark would keep the new pane out of its tab's layout.
+    let _ = p.ledger.unhide_agent(&info.id);
+    let m = Member {
+        id: info.id.clone(),
+        name: info.name.clone(),
+        role: info.role,
+        kind: info.kind.clone(),
+        tab: tab.name.clone(),
+    };
+    let kickoff = if m.role == Role::Lead {
+        orchestrate::kickoff_text_for(&m, team.max_agents)
+    } else {
+        orchestrate::kickoff_text(&m)
+    };
+    let (pane, hname) = launch(p, r, team, &tab, &m, &kickoff)?;
+    let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
+    let _ = p.ledger.emit(
+        "agent.restarted",
+        task.as_deref(),
+        Some(&info.id),
+        json!({"name": info.name, "role": info.role.as_str(), "harness": info.kind,
+               "tab": tab.name, "pane": pane, "candi_name": hname, "task": task}),
+    );
+    relayout(r, p, team, &tab, json);
+    Ok(Back {
+        tab: tab.name,
+        pane,
+        task,
+    })
 }
 
 #[derive(Args)]

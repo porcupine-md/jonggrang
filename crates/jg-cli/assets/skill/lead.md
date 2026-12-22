@@ -68,10 +68,16 @@ the board do it (autoscale, below).
   will become ready soon (no task about to finish unblocks one). Keep one
   worker while tasks remain in flight. Stop everyone but yourself when all
   tasks are done.
-- `agent_add {harness, role?, name?, tab?, save?}` (Claude) / `jg_agent_add`
-  (Pi). `role` is `worker` (default) or `reviewer`; the name defaults to the
-  next free `worker-N`; `save` also writes it to `jonggrang.yaml`. At
-  `max_agents` it is refused: stop an idle agent first.
+- `agent_add {harness?, role?, name?, tab?, save?, fresh?}` (Claude) /
+  `jg_agent_add` (Pi). `role` is `worker` (default) or `reviewer`; `save`
+  also writes it to `jonggrang.yaml`. It first **reuses a gone agent** of
+  that role (and harness, if given) holding no task, the lowest-numbered:
+  restarted like `agent_restart` (same id, name, tab; result `reused: true`,
+  broadcast "worker-3 rejoined"). Only when none matches is a new `worker-N`
+  added (harness default claude). `fresh: true` (`agent add --fresh`) always
+  adds a new one; `reuse_gone: false` in `jonggrang.yaml` turns reuse off. A
+  `name` of a gone agent restarts that one. At `max_agents` it is refused:
+  stop an idle agent first.
 - `agent_stop {agent}` / `jg_agent_stop`. Its pane closes; a task it still
   held goes back to the queue.
 - `agent_restart {agent}`: a worker whose pane died or was stopped comes back

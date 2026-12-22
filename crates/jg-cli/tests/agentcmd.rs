@@ -559,6 +559,74 @@ fn layout_and_show_gather_scattered_panes_into_the_home_tab() {
 /// is alive. `forget` frees the name of a gone agent with no task, so `add
 /// --name` works again; `prune` forgets every gone agent it can.
 #[test]
+fn add_reuses_a_gone_worker_unless_fresh_or_off() {
+    let p = team();
+    let add = |args: &[&str]| {
+        let mut argv = vec!["--json", "agent", "add"];
+        argv.extend_from_slice(args);
+        p.json(None, &argv)
+    };
+    let who = |v: &Value| {
+        (
+            v["name"].as_str().unwrap().to_string(),
+            v["reused"].as_bool().unwrap(),
+        )
+    };
+    p.ok(None, &["agent", "stop", "worker-1"]);
+    // Another harness than the gone claude worker-1: a new agent.
+    assert_eq!(who(&add(&["--harness", "pi"])), ("worker-2".into(), false));
+    // Same role (no harness asked): worker-1 restarted, same id.
+    let v = add(&[]);
+    assert_eq!(who(&v), ("worker-1".into(), true), "{v}");
+    assert_eq!(
+        (v["id"].as_str(), v["harness"].as_str()),
+        (Some("a2"), Some("claude"))
+    );
+    let split = p.fake.calls("pane.split").last().unwrap()["params"].clone();
+    assert_eq!(split["env"]["JG_AGENT"], "a2");
+    assert!(p
+        .inbox("lead")
+        .contains("worker-1 rejoined as worker (claude)"));
+    assert!(p.ok(None, &["events"]).contains("agent.restarted"));
+    // --fresh always adds.
+    p.ok(None, &["agent", "stop", "worker-1"]);
+    assert_eq!(who(&add(&["--fresh"])), ("worker-3".into(), false));
+    // A gone worker still holding a task is not picked.
+    p.ok(None, &["task", "add", "--title", "x", "--paths", "src/**"]);
+    p.ok(Some("worker-1"), &["task", "next"]);
+    assert_eq!(who(&add(&[])), ("worker-4".into(), false));
+    // reuse_gone: false always adds, but an explicit name still restarts
+    // that gone agent (keeping its task).
+    let file = p.root().join("jonggrang.yaml");
+    let yaml = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{yaml}reuse_gone: false\n")).unwrap();
+    p.ok(None, &["task", "add", "--title", "y", "--paths", "lib/**"]);
+    p.ok(Some("worker-4"), &["task", "next"]);
+    p.ok(None, &["agent", "stop", "worker-4"]); // requeues t2, holds nothing
+    assert_eq!(who(&add(&[])), ("worker-5".into(), false));
+    let v = add(&["--name", "worker-1"]);
+    assert_eq!(who(&v), ("worker-1".into(), true));
+    assert_eq!(v["task"], "t1");
+    // A gone agent's name with another harness is refused, not reused.
+    let o = p.run(
+        None,
+        &["agent", "add", "--name", "worker-4", "--harness", "pi"],
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("worker-4 is a gone worker (claude)"),
+        "{o:?}"
+    );
+    // On again: the lowest-numbered gone match wins.
+    std::fs::write(&file, &yaml).unwrap();
+    p.ok(None, &["agent", "stop", "worker-5"]);
+    p.ok(None, &["agent", "stop", "worker-3"]);
+    assert_eq!(
+        who(&add(&["--harness", "claude"])),
+        ("worker-3".into(), true)
+    );
+}
+
+#[test]
 fn restart_forget_and_prune_gone_agents() {
     let p = team();
     // Alive: restart refuses, forget refuses.

@@ -79,6 +79,8 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         "agent_add",
         json!({"harness": "pi", "name": "w9", "save": true}),
     );
+    ok("agent_add", json!({}));
+    ok("agent_add", json!({"fresh": true}));
     ok("agent_stop", json!({"agent": "w9"}));
     ok("agent_restart", json!({"agent": "w9"}));
     ok("agent_forget", json!({"agent": "w9"}));
@@ -92,6 +94,9 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         [
             "agent add --role reviewer --harness claude --json --tab team",
             "agent add --role worker --harness pi --json --name w9 --save",
+            // No harness given: the CLI may reuse a gone worker of any harness.
+            "agent add --role worker --json",
+            "agent add --role worker --json --fresh",
             "agent stop w9 --json",
             "agent restart w9 --json",
             "agent forget w9 --json",
@@ -114,6 +119,8 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         ),
         ("agent_forget", json!({"all": "yes"}), "true or false"),
         ("agent_add", json!({"save": 1}), "true or false"),
+        ("agent_add", json!({"fresh": "y"}), "true or false"),
+        ("agent_add", json!({"harness": "codex"}), "claude or pi"),
         ("agent_restart", json!({}), "agent"),
     ] {
         let (t, err) = call(tool, args, &lead, &l, &i);

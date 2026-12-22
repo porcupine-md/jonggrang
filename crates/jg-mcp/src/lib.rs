@@ -305,8 +305,10 @@ impl Server<'_> {
         };
         let lead = if self.id.role == Some(Role::Lead) {
             " As lead you plan with task_add, size the team with agent_add / agent_stop (or an \
-             autoscale: block in jonggrang.yaml), restart or forget dead agents with \
-             agent_restart / agent_forget, and do not edit files yourself."
+             autoscale: block in jonggrang.yaml; agent_add restarts a gone worker of that role \
+             and harness holding no task before adding a new one, fresh: true forces new), \
+             restart or forget dead agents with agent_restart / agent_forget, and do not edit \
+             files yourself."
         } else {
             ""
         };

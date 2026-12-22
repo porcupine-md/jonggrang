@@ -40,6 +40,10 @@ pub struct SetupArgs {
     /// lead adds workers itself.
     #[arg(long = "worker", value_name = "HARNESS")]
     pub workers: Vec<String>,
+    /// `reuse_gone: false`: `agent add` always adds a new agent instead of
+    /// restarting a gone one of the same role and harness.
+    #[arg(long)]
+    pub no_reuse_gone: bool,
     /// Write without asking (no questions, even on a terminal).
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -61,6 +65,9 @@ pub struct Answers {
     pub files: bool,
     pub git: bool,
     pub workers: Vec<String>,
+    /// Top-level `reuse_gone` (default true): kept from an existing team,
+    /// `--no-reuse-gone` turns it off.
+    pub reuse_gone: bool,
 }
 
 impl Default for Answers {
@@ -74,6 +81,7 @@ impl Default for Answers {
             files: true,
             git: true,
             workers: vec![],
+            reuse_gone: true,
         }
     }
 }
@@ -138,6 +146,7 @@ impl Answers {
                 .filter(|a| a.role() != Role::Lead)
                 .map(|a| a.harness.clone())
                 .collect(),
+            reuse_gone: t.reuse_gone,
         }
     }
 
@@ -162,6 +171,9 @@ impl Answers {
         }
         if a.no_git {
             self.git = false;
+        }
+        if a.no_reuse_gone {
+            self.reuse_gone = false;
         }
         if !a.workers.is_empty() {
             self.workers = a
@@ -227,6 +239,7 @@ impl Answers {
             tabs,
             agents,
             autoscale: Default::default(),
+            reuse_gone: self.reuse_gone,
         }
     }
 
@@ -352,6 +365,7 @@ pub fn interview(
         files,
         git,
         workers,
+        reuse_gone: d.reuse_gone,
     };
     Ok(a)
 }
@@ -537,6 +551,7 @@ mod tests {
                 files: false,
                 git: true,
                 workers: vec!["pi".into(), "claude".into()],
+                reuse_gone: true,
             }
         );
         let out = String::from_utf8(out).unwrap();
@@ -545,6 +560,24 @@ mod tests {
         // Round trip through the file.
         let t = Team::parse(&a.yaml().unwrap()).unwrap();
         assert_eq!(Answers::from_team(&t), a);
+    }
+
+    #[test]
+    fn reuse_gone_is_kept_and_only_written_when_off() {
+        let on = Answers::default().yaml().unwrap();
+        assert!(!on.contains("reuse_gone"), "{on}");
+        assert!(Team::parse(&on).unwrap().reuse_gone);
+        let mut a = Answers::default();
+        a.apply(&SetupArgs {
+            no_reuse_gone: true,
+            ..SetupArgs::default()
+        })
+        .unwrap();
+        let off = a.yaml().unwrap();
+        assert!(off.contains("reuse_gone: false"), "{off}");
+        let t = Team::parse(&off).unwrap();
+        assert!(!t.reuse_gone);
+        assert!(!Answers::from_team(&t).reuse_gone, "edit keeps it off");
     }
 
     #[test]

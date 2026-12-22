@@ -189,10 +189,17 @@ pub fn decide(
     d
 }
 
+/// A worker `Actor::add` brought in.
+pub struct Added {
+    pub name: String,
+    /// A gone worker of that harness was restarted (`reuse_gone`), not a new one.
+    pub reused: bool,
+}
+
 /// What applies a [`Decision`]: the `jonggrang agent add|stop` CLI.
 pub trait Actor {
-    /// Add a worker with this harness: its id and name.
-    fn add(&self, harness: &str) -> anyhow::Result<(String, String)>;
+    /// Add a worker with this harness (`agent add` first reuses a gone one).
+    fn add(&self, harness: &str) -> anyhow::Result<Added>;
     /// Stop the agent `id`.
     fn stop(&self, id: &str) -> anyhow::Result<()>;
 }
@@ -234,10 +241,13 @@ impl Cli {
 }
 
 impl Actor for Cli {
-    fn add(&self, harness: &str) -> anyhow::Result<(String, String)> {
+    fn add(&self, harness: &str) -> anyhow::Result<Added> {
         let v = self.run(&["agent", "add", "--harness", harness])?;
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Ok((s("id"), s("name")))
+        Ok(Added {
+            name: s("name"),
+            reused: v["reused"] == true,
+        })
     }
 
     fn stop(&self, id: &str) -> anyhow::Result<()> {
@@ -359,9 +369,12 @@ fn apply(
     let who = |id: &str| ws.iter().find(|w| w.id == id);
     for harness in d.add.iter().take(MAX_ADDS_PER_ROUND) {
         let line = match actor.add(harness) {
-            Ok((_, name)) => format!(
-                "added {name} ({harness}): {} ready task(s), {} can run now, {} idle",
-                d.ready, d.demand, d.idle
+            Ok(Added { name, reused, .. }) => format!(
+                "{} {name} ({harness}): {} ready task(s), {} can run now, {} idle",
+                if reused { "reused gone" } else { "added" },
+                d.ready,
+                d.demand,
+                d.idle
             ),
             Err(e) => format!(
                 "adding a {harness} worker failed: {}",
@@ -748,13 +761,17 @@ mod tests {
     }
 
     /// Records what was asked of the actor.
+    /// `.1`: answer as `agent add` does when it restarted a gone worker.
     #[derive(Default)]
-    struct FakeActor(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct FakeActor(std::sync::Arc<std::sync::Mutex<Vec<String>>>, bool);
 
     impl Actor for FakeActor {
-        fn add(&self, harness: &str) -> anyhow::Result<(String, String)> {
+        fn add(&self, harness: &str) -> anyhow::Result<Added> {
             self.0.lock().unwrap().push(format!("add {harness}"));
-            Ok(("a9".into(), "worker-9".into()))
+            Ok(Added {
+                name: "worker-9".into(),
+                reused: self.1,
+            })
         }
         fn stop(&self, id: &str) -> anyhow::Result<()> {
             self.0.lock().unwrap().push(format!("stop {id}"));
@@ -903,10 +920,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_gone_worker_is_reported_as_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _) = project(dir.path(), ON, "idle");
+        add_task(&p, "t1", &["a/**"]);
+        let h = crate::link::candi_at(&p.root).unwrap();
+        let actor = FakeActor(Default::default(), true);
+        let mut e = Engine::new(false);
+        tick_with(&p, &h, &p.ledger.list_agents().unwrap(), &mut e, &actor).unwrap();
+        assert_eq!(acts(&actor), ["add pi"]);
+        let mail = lead_mail(&p);
+        assert!(
+            mail[0].contains("- reused gone worker-9 (pi): 1 ready task(s)"),
+            "{}",
+            mail[0]
+        );
+    }
+
+    #[test]
     fn actor_failures_are_reported_not_raised() {
         struct Fails;
         impl Actor for Fails {
-            fn add(&self, _: &str) -> anyhow::Result<(String, String)> {
+            fn add(&self, _: &str) -> anyhow::Result<Added> {
                 bail!("team is at max_agents (4); stop an idle agent or raise max_agents\nmore")
             }
             fn stop(&self, _: &str) -> anyhow::Result<()> {

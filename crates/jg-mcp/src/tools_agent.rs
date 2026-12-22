@@ -14,13 +14,14 @@ pub(crate) fn defs() -> Vec<Value> {
     vec![
         tool(
             "agent_add",
-            "Add an agent to the running team. Lead only. Never exceeds max_agents.",
+            "Add an agent to the running team. Lead only. Never exceeds max_agents. First reuses a gone agent of that role (and harness, if given) that holds no task, restarting it with the same id, name, harness and tab (the result has reused: true; the team hears \"<name> rejoined\"); only when none matches, or with fresh: true, or with reuse_gone: false in jonggrang.yaml, is a new one added. A name of a gone agent restarts that one.",
             json!({
                 "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
-                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. Default claude."},
+                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. A new agent defaults to claude; given, only a gone agent of this harness is reused."},
                 "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
                 "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
-                "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."}
+                "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
+                "fresh": {"type": "boolean", "description": "Always add a new agent, never restart a gone one. Default false."}
             }),
             &[],
         ),
@@ -101,23 +102,25 @@ fn opt_bool(args: &Map<String, Value>, key: &str) -> std::result::Result<bool, S
 fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     srv.lead_only("agent_add")?;
     let role = opt_str(args, "role")?.unwrap_or_else(|| "worker".into());
-    let harness = opt_str(args, "harness")?.unwrap_or_else(|| "claude".into());
+    let harness = opt_str(args, "harness")?;
     if role != "worker" && role != "reviewer" {
         return Err("role must be worker or reviewer".into());
     }
-    if harness != "claude" && harness != "pi" {
+    if harness
+        .as_deref()
+        .is_some_and(|h| h != "claude" && h != "pi")
+    {
         return Err("harness must be claude or pi".into());
     }
     let save = opt_bool(args, "save")?;
-    let mut argv: Vec<String> = vec![
-        "agent".into(),
-        "add".into(),
-        "--role".into(),
-        role,
-        "--harness".into(),
-        harness,
-        "--json".into(),
-    ];
+    let fresh = opt_bool(args, "fresh")?;
+    let mut argv: Vec<String> = vec!["agent".into(), "add".into(), "--role".into(), role];
+    // Left out unless asked: then a gone agent of any harness can be reused.
+    if let Some(h) = harness {
+        argv.push("--harness".into());
+        argv.push(h);
+    }
+    argv.push("--json".into());
     if let Some(name) = opt_str(args, "name")? {
         argv.push("--name".into());
         argv.push(name);
@@ -128,6 +131,9 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     }
     if save {
         argv.push("--save".into());
+    }
+    if fresh {
+        argv.push("--fresh".into());
     }
     run_jonggrang(&argv)
 }

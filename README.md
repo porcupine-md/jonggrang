@@ -257,6 +257,14 @@ jonggrang layout team grid --save         # rearrange a tab without restarting a
 jonggrang layout team                     # print its preset
 ```
 
+`agent add` (and the lead's `agent_add`, the board's `a` and autoscale)
+first reuses a gone agent of the same role, and of the same harness when one
+is given, that holds no task. It picks the lowest-numbered one and restarts it
+like `agent restart`: same id, name and tab. The team hears
+`worker-3 rejoined …`. Pass `--fresh` to always add a new agent, or set
+`reuse_gone: false` at the top of `jonggrang.yaml` to turn reuse off. A
+`--name` of a gone agent restarts that agent.
+
 `agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
 the lead without `--force`. `--save` writes the change to the team file `up`
 used. The lead does the same with its `agent_add`, `agent_stop`,

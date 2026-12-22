@@ -20,6 +20,7 @@
 //!   min_workers: 1
 //!   harnesses: [claude, pi]
 //!   idle_secs: 300
+//! reuse_gone: true      # agent add restarts a gone agent first (default)
 //! ```
 //!
 //! Without the file `up` uses [`Team::default_team`]. Agent names become
@@ -164,6 +165,20 @@ pub struct Team {
     /// of `up --json`, so teams without the block are unchanged).
     #[serde(default, skip_serializing_if = "Autoscale::is_default")]
     pub autoscale: Autoscale,
+    /// `agent add` (CLI, the lead's agent_add, the board, autoscale) first
+    /// restarts a gone agent of the same role and harness that holds no
+    /// task instead of adding a new one. On by default (then left out of
+    /// the file); `--fresh` / `fresh: true` skips it for one call.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub reuse_gone: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 /// Commented example `jonggrang init` writes when there is no team file:
@@ -201,6 +216,11 @@ pub const EXAMPLE: &str = "\
 #   min_workers: 1
 #   harnesses: [claude, pi]
 #   idle_secs: 300
+#
+# reuse_gone: true (default) makes `agent add` (and the lead's agent_add,
+#   the board and autoscale) restart a gone agent of the same role and
+#   harness that holds no task (same id, name, tab) before adding a new
+#   worker-N. `false` always adds new ones; `agent add --fresh` does once.
 #
 # `jonggrang up --lead K --workers K1,K2` overrides the agents.
 max_agents: 6
