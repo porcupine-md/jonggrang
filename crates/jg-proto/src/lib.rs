@@ -9,8 +9,11 @@ use std::collections::BTreeMap;
 pub type TaskId = String;
 pub type AgentName = String;
 
-/// Context use above this fraction blocks `done` and agent spawning.
-pub const CONTEXT_LIMIT: f32 = 0.85;
+/// Context use above this fraction is drawn as a warning (red context bar on
+/// the board and in `status`). Display only: it gates nothing. Compaction is
+/// each agent harness's job (Claude Code auto-compact, pi's own), since an
+/// agent cannot compact itself on demand.
+pub const CONTEXT_WARN: f32 = 0.85;
 
 // ───────────────────────────── errors ─────────────────────────────
 
@@ -462,8 +465,7 @@ pub trait Ledger {
     fn mark_running(&self, id: &str) -> Result<Task>;
     /// Set status + note. Leaving an active state releases the task's leases.
     fn set_status(&self, id: &str, status: TaskStatus, note: Option<&str>) -> Result<Task>;
-    /// The `done` path: refuse if the assignee's context_used > CONTEXT_LIMIT;
-    /// otherwise run the gate (if any). Pass -> done (leases released).
+    /// The `done` path: run the gate (if any). Pass -> done (leases released).
     /// Fail -> review with the output tail as note (leases released).
     fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)>;
     /// [`Ledger::finish`] with commit convention fields for the task commit

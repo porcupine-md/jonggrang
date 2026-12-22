@@ -174,8 +174,9 @@ does not revert it (the holder may have uncommitted work there). Do not
 is finished. Pass: the task is done and jonggrang commits **only the paths
 that task touched**, as `tN: <title>`, with `Jonggrang-Task` and
 `Jonggrang-Agent` trailers. Fail: the task goes to `review` and its leases
-are released. Done is also refused above 85% context (compact first) and
-while link messages are unread. Humans retry with `jonggrang task retry tN`.
+are released. Done is also refused while link messages are unread. Context
+use is shown on the board but never blocks anything: each agent's harness
+compacts on its own. Humans retry with `jonggrang task retry tN`.
 
 **task_wait.** If a worker needs another task's output first, it waits
 (`jonggrang task wait --on tN` and/or `--path P`, plus `--reason`) and stops.

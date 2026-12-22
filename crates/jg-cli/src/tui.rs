@@ -640,7 +640,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data) {
             Some(c) => {
                 let c = c.clamp(0.0, 1.0);
                 let full = ((c * cells as f32).round() as usize).min(cells);
-                let cc = if c > CONTEXT_LIMIT {
+                let cc = if c > CONTEXT_WARN {
                     Color::Red
                 } else if c >= 0.6 {
                     Color::Yellow

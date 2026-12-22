@@ -644,17 +644,7 @@ impl Server<'_> {
         self.ledger
             .heartbeat(me, status.as_deref(), ctx)
             .map_err(fmt_err)?;
-        let mut s = String::from("ok");
-        if let Some(c) = ctx {
-            if c > CONTEXT_LIMIT {
-                s.push_str(&format!(
-                    "; context use {:.0}% is above the {:.0}% limit: compact before task_done",
-                    c * 100.0,
-                    CONTEXT_LIMIT * 100.0
-                ));
-            }
-        }
-        Ok(s)
+        Ok("ok".into())
     }
 }
 

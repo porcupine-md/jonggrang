@@ -324,8 +324,7 @@ fn file_operands<'a>(args: &[&'a str]) -> Vec<&'a str> {
             // Flags whose next token is a value, not a file (`-t DIR`).
             // `-i` is not one of them: GNU sed attaches the suffix (`-i.bak`),
             // and consuming the next token would hide `sed -i file`.
-            if matches!(a, "-t" | "--target-directory" | "-S") && args.get(i + 1).is_some()
-            {
+            if matches!(a, "-t" | "--target-directory" | "-S") && args.get(i + 1).is_some() {
                 i += 2;
                 continue;
             }
@@ -373,7 +372,9 @@ fn inplace(cmd: &str, args: &[&str]) -> bool {
             a.starts_with('-')
                 && !a.starts_with("--")
                 && a[1..].contains('i')
-                && a[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+                && a[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.')
         }),
         _ => false,
     }
@@ -400,7 +401,7 @@ fn write_operands<'a>(cmd: &str, args: &[&'a str]) -> Vec<&'a str> {
                 ops.push(d);
             }
             ops
-        },
+        }
         "sed" | "perl" | "ruby" => {
             if inplace(cmd, args) {
                 file_operands(args)

@@ -1145,21 +1145,6 @@ impl Ledger for SqliteLedger {
                     t.assignee.as_deref().unwrap_or("nobody")
                 )));
             }
-            match tx_get_agent(tx, agent) {
-                Ok(a) => {
-                    if let Some(c) = a.context_used {
-                        if c > CONTEXT_LIMIT {
-                            return Err(Error::Refused(format!(
-                                "context {:.0}% > {:.0}%: compact first",
-                                c * 100.0,
-                                CONTEXT_LIMIT * 100.0
-                            )));
-                        }
-                    }
-                }
-                Err(Error::NotFound(_)) => {}
-                Err(e) => return Err(e),
-            }
             Ok(t)
         })?;
 

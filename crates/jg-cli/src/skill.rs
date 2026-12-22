@@ -382,7 +382,6 @@ mod tests {
             "LEASE VIOLATION: your Bash command modified file(s) leased by other tasks:",
             "MEMORY GUARD:",
             "AGENT-FIRST: the lead may not edit",
-            "CONTEXT GATE: context is",
             "COMMIT CONVENTION: agent commit is missing required structured field(s)",
             "BLOCKED: `git worktree add` is not used here",
             "is blocked — env files hold secrets",

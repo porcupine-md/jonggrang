@@ -191,13 +191,17 @@ must have an id matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, `agent` in
 
 `done` is refused when:
 - the gate (`accept`) fails, or
-- the agent's last reported context use is above 0.85 (compact first). For
-  Claude this is estimated from the transcript: the last assistant
-  `message.usage` over the model's window: 1,000,000 when `message.model`
-  contains `[1m]` or usage already exceeds 200k, else 200,000;
-  `JG_CONTEXT_WINDOW` (tokens) overrides; or
 - the agent has unread link messages (checked after the caller is confirmed
   as the assignee, so a refused non-assignee keeps its inbox).
+
+Context use is reported, never enforced (decision 2026-12-22). Heartbeats
+carry `context_used`; for Claude it is estimated from the transcript: the
+last assistant `message.usage` over the model's window: 1,000,000 when
+`message.model` contains `[1m]` or usage already exceeds 200k, else 200,000;
+`JG_CONTEXT_WINDOW` (tokens) overrides. The board colors it red above
+`CONTEXT_WARN` (0.85), and that is all: compaction belongs to each agent's
+harness (Claude Code auto-compact, pi's own). An earlier 85% gate on `done`
+and on spawning deadlocked agents, which cannot compact themselves on demand.
 
 ## Leases instead of worktrees
 
@@ -296,7 +300,6 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `sanitize-output` | post_tool | v1 |
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
 | `agent-first` (lead may not edit) | pre_tool (Edit/Write) | v1 |
-| `context-gate` | pre_tool (Task / spawn) and `done` | v1 compaction-gate |
 | `memory-guard` | pre_tool (Edit/Write): `.jonggrang/memory/` is never edited directly (all roles); memory changes only through `task_done` learnings / `mem_add` | new |
 | `lease-guard` | pre_tool (Edit/Write) | new |
 | `change-capture` | pre_tool (Edit/Write) | new |

@@ -14,7 +14,6 @@ you will see, so you can recognise them.
 | no-worktree | Bash `git worktree add` | ``BLOCKED: `git worktree add` is not used here`` | Edit in this checkout; leases protect your files. |
 | memory-guard | Edit/Write under `.jonggrang/memory/` (all roles) | `MEMORY GUARD: '<path>' is project memory` | Use `task_done` learnings or `mem_add`; to revise a node, `supersedes` it. |
 | agent-first | the lead editing anything outside `.jonggrang/` | `AGENT-FIRST: the lead may not edit '<path>'` | Add a task for a worker. |
-| context-gate | spawning sub-agents above 85% context | `CONTEXT GATE: context is N% full` | Compact first. |
 | lease-guard | Edit/Write by a worker or reviewer | `LEASE GUARD: you have no current task, so you may not edit` | Call `task_next` first. |
 | lease-guard | same | `LEASE GUARD: '<path>' is leased by task tN (held by A). Do not edit it.` | `link_send` A, stay in your paths, or call `task_wait {on: "tN"}` and stop. |
 | lease-guard | same | `LEASE GUARD: could not extend task tN's lease to '<path>'` | Someone else leases an overlapping glob: coordinate via `link_send`. |
@@ -51,7 +50,6 @@ with your current task, its leases, gate and memory, plus any unread messages.
 
 - `task_done refused: you had unread messages (now marked read)`: act on them,
   then call `task_done` again.
-- `context N% > 85%: compact first`: compact, then call `task_done` again.
 - `gate failed: task tN is now review and its leases were released.` The gate
   output tail follows. The task is no longer yours: report it to the lead.
 - `task tN: gate passed but the commit failed; … Run task done again.` The

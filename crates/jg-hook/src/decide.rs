@@ -255,28 +255,6 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
 
-    // 6. context-gate
-    if st.tool() == Some(&Tool::Spawn) {
-        let used = context_used(st.input).or_else(|| {
-            st.ledger
-                .get_agent(&agent)
-                .ok()
-                .and_then(|a| a.context_used)
-        });
-        if let Some(u) = used {
-            if u > CONTEXT_LIMIT {
-                return Some((
-                    "context-gate",
-                    format!(
-                        "CONTEXT GATE: context is {:.0}% full (limit {:.0}%). Compact (/compact) before spawning new agents.",
-                        u * 100.0,
-                        CONTEXT_LIMIT * 100.0
-                    ),
-                ));
-            }
-        }
-    }
-
     // 7 + 8. lease-guard and change-capture (workers and reviewers).
     if role != Role::Lead {
         if let Some(path) = &target {
@@ -399,7 +377,7 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
                         "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.{hint}",
                         task.id
                     ),
-                ))
+                ));
             }
             Err(e) => st.note("lease-guard extend", e),
         }

@@ -18,7 +18,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 | 8 | `next` claim + lease acquired atomically in one transaction | PASS | 20 parallel `task next` processes, 10 rounds: exactly 1 claim and 1 lease each round, no errors; 20 agents × 5 tasks: each task claimed once |
 | 9 | `next` refused when agent already has a task | PASS | CLI prints "already has tb; finish it first" |
 | 10 | `done` refused when gate fails (→ review, output in note) | PASS | p-flow: exit 1, status review, leases released |
-| 11 | `done` refused when context > 0.85 | PASS | Pi `context_used:0.9` → "refused: context 90% > 85%: compact first"; MCP `heartbeat` 0.95 → task_done refused |
+| 11 | `done` refused when context > 0.85 | REMOVED | Removed by decision 2026-12-22 (harness compacts; the gate deadlocked agents). Was: | Pi `context_used:0.9` → "refused: context 90% > 85%: compact first"; MCP `heartbeat` 0.95 → task_done refused |
 | 12 | `done` refused with unread link messages | PASS | CLI and MCP both refuse and show the pi-link batch |
 | 13 | `done` by non-assignee refused | PASS | "task ta is assigned to w1, not w2" (exit 1) |
 | 14 | Leases released on done / review / blocked / retry | PASS | `lease list` after each transition |
@@ -41,7 +41,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 | 31 | sanitize-output (post_tool) | PASS | AKIA key → warning with redacted text (Claude and Pi) |
 | 32 | commit-convention | PARTIAL | agent commit (Co-authored-by) missing fields is denied, including `cd x && git commit`; `git -C . commit` bypasses it (D5) |
 | 33 | agent-first: lead may only edit `.jonggrang/` | PARTIAL | `src/x.rs` and `.jonggrang/../src/x.rs` denied; symlink under `.jonggrang/` bypasses it (D2) |
-| 34 | context-gate on spawn (Task/Agent) and on `done` | PASS | Task tool denied at 90% |
+| 34 | context-gate on spawn (Task/Agent) and on `done` | REMOVED | Removed by decision 2026-12-22 (harness compacts). Was: | Task tool denied at 90% |
 | 35 | stop-gate: unread / running task / stray `.md` | PASS | all three block; `stop_hook_active:true` skips task and `.md` checks |
 | 36 | report-state heartbeat on all events | PARTIAL | heartbeat on post_tool, prompt_submit, stop and session_start; not on pre_tool (D12) |
 | 37 | no-worktree (`git worktree add`, incl. `git -C . worktree add`) | PASS | denied |
@@ -113,7 +113,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 - **Suspected:** `crates/jg-cli/src/task.rs:231-251`.
 
 ### D11 — LOW-MEDIUM: Claude context estimate assumes a 200k window
-- **What:** usage is computed as tokens / 200 000. On a 1M-context model, 170k tokens (17% real use) already counts as over 85%, so `done` and spawning are wrongly blocked.
+- **What:** usage is computed as tokens / 200 000. On a 1M-context model, 170k tokens (17% real use) already counts as over 85%, so `done` and spawning were wrongly blocked. (Since 2026-12-22 context use only colors the board; nothing is blocked.)
 - **Suspected:** `crates/jg-hook/src/identity.rs:195`.
 
 ### D12 — VERY LOW: report-state does not heartbeat on pre_tool

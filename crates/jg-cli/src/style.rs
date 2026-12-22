@@ -156,7 +156,7 @@ pub fn meter(frac: Option<f32>, cells: usize) -> String {
     let full = ((f * cells as f32).round() as usize).min(cells);
     let bar = format!("{}{}", "▰".repeat(full), "▱".repeat(cells - full));
     let pct = format!("{:>3.0}%", f * 100.0);
-    let paint = if f > jg_proto::CONTEXT_LIMIT {
+    let paint = if f > jg_proto::CONTEXT_WARN {
         red
     } else if f >= 0.6 {
         yellow

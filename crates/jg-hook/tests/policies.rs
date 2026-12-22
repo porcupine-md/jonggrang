@@ -456,13 +456,14 @@ fn lead_may_only_edit_jonggrang_dir() {
     assert_eq!(l.count("record_base"), 0);
 }
 
+/// Compaction is the harness's job: a spawn at high context use is not
+/// blocked (the context-gate policy was removed), but usage is still estimated.
 #[test]
-fn context_gate_blocks_spawn() {
+fn high_context_does_not_block_spawn() {
     let (_d, root) = tmp();
     let l = FakeLedger::new(&root);
     let i = FakeInbox::default();
     let id = ident(Some("w1"), Some(Role::Worker), &root);
-    // Claude: estimate from transcript.
     let t = root.join("t.jsonl");
     std::fs::write(
         &t,
@@ -474,30 +475,14 @@ fn context_gate_blocks_spawn() {
         .join("\n"),
     )
     .unwrap();
-    let raw = json!({"cwd": root, "transcript_path": t, "tool_name": "Task", "tool_input": {"prompt": "do"}}).to_string();
-    let o = decide_raw("claude", HookEvent::PreTool, &raw, &id, &l, &i);
-    assert_eq!(o.policy, Some("context-gate"));
-    // Pi: context_used in payload (Pi has no spawn tool; any Spawn-mapped tool would do).
-    let raw = json!({"cwd": root, "transcript_path": t, "tool_name": "Agent", "tool_input": {}})
-        .to_string();
-    assert!(is_block(&decide_raw(
-        "claude",
-        HookEvent::PreTool,
-        &raw,
-        &id,
-        &l,
-        &i
-    )));
-    let raw = json!({"cwd": root, "tool_name": "Task", "tool_input": {}}).to_string();
-    assert!(!is_block(&decide_raw(
-        "claude",
-        HookEvent::PreTool,
-        &raw,
-        &id,
-        &l,
-        &i
-    )));
     assert!((claude_transcript_usage(&t).unwrap() - 0.87505).abs() < 1e-4);
+    for tool in ["Task", "Agent"] {
+        let raw = json!({"cwd": root, "transcript_path": t, "tool_name": tool, "tool_input": {"prompt": "do"}})
+            .to_string();
+        let o = decide_raw("claude", HookEvent::PreTool, &raw, &id, &l, &i);
+        assert!(!is_block(&o), "{tool}: {:?}", o.policy);
+        assert_ne!(o.policy, Some("context-gate"));
+    }
 }
 
 #[test]
@@ -1004,12 +989,7 @@ fn bash_cannot_write_project_memory() {
     let (_d, root) = tmp();
     std::fs::create_dir_all(root.join(".jonggrang/memory/nodes")).unwrap();
     std::fs::write(root.join(".jonggrang/memory/nodes/01X.md"), "old\n").unwrap();
-    let l = FakeLedger::new(&root).with_task(task(
-        "t1",
-        Some("w1"),
-        TaskStatus::Running,
-        &["**"],
-    ));
+    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["**"]));
     let i = FakeInbox::default();
     let blocked = [
         "echo hi > .jonggrang/memory/nodes/01X.md",
@@ -1101,12 +1081,8 @@ fn bash_memory_write_caught_after_the_command() {
     std::fs::create_dir_all(root.join(".jonggrang/memory/nodes")).unwrap();
     std::fs::write(root.join(".jonggrang/memory/nodes/01X.md"), "old\n").unwrap();
     git_commit_all(&root);
-    let l = FakeLedger::new(&root).with_task(task(
-        "t1",
-        Some("w1"),
-        TaskStatus::Running,
-        &["src/**"],
-    ));
+    let l =
+        FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/**"]));
     let i = FakeInbox::default();
     let id = ident(Some("w1"), Some(Role::Worker), &root);
     let cmd = "python3 -c 'open(\".jonggrang/memory/nodes/01X.md\",\"w\").write(\"z\")'";

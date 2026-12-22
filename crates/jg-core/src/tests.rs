@@ -337,20 +337,17 @@ fn events_roundtrip() {
     assert_eq!(ev[0].task_id.as_deref(), Some("t1"));
 }
 
+/// Compaction is the harness's job: high context use never refuses `done`.
 #[test]
-fn finish_refused_when_context_high() {
+fn finish_ignores_context_use() {
     let (_d, l) = setup();
     agent(&l, "w1", Role::Worker, "claude");
     let a = l.add_task(nt("a", &[])).unwrap();
     l.next_task("w1").unwrap();
-    l.heartbeat("w1", None, Some(0.9)).unwrap();
-    match l.finish(&a.id, "w1") {
-        Err(Error::Refused(m)) => assert!(m.contains("90%") && m.contains("compact"), "{m}"),
-        x => panic!("{x:?}"),
-    }
-    assert_eq!(l.get_task(&a.id).unwrap().status, TaskStatus::Claimed);
-    l.heartbeat("w1", None, Some(0.85)).unwrap();
+    l.heartbeat("w1", None, Some(0.95)).unwrap();
     assert_eq!(l.finish(&a.id, "w1").unwrap().0.status, TaskStatus::Done);
+    // Still reported for the board.
+    assert_eq!(l.get_agent("w1").unwrap().context_used, Some(0.95));
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

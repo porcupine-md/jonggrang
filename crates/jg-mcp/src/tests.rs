@@ -1127,7 +1127,9 @@ fn heartbeat_validates_and_records() {
     assert!(!err);
     assert_eq!(t, "ok");
     let (t, err) = call("heartbeat", json!({"context_used":0.9}), &worker(), &l, &i);
-    assert!(!err && t.contains("compact"), "{t}");
+    // High use is recorded but refuses nothing: compaction is the harness's job.
+    assert!(!err, "{t}");
+    assert_eq!(t, "ok");
     let (_, err) = call("heartbeat", json!({}), &worker(), &l, &i);
     assert!(!err);
     let (t, err) = call("heartbeat", json!({"context_used":1.5}), &worker(), &l, &i);

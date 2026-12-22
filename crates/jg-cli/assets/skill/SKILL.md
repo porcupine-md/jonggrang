@@ -86,7 +86,6 @@ finish it (`task_done`), wait (`task_wait`) or block it (`task_block`).
 | `▶ resume` with bad news (blocked, reclaimed, deadlock) | Decide: work around it, ask the lead, wait again later, or `task_block`. |
 | `[Link: N message(s) received]` | Read every `From "name":` block, do what it asks, and reply only if a reply is needed. |
 | `task_done` refused: unread messages | The refusal shows them (now marked read). Act on them, then call `task_done` again. |
-| `task_done` refused: context above 85% | Compact first, then call `task_done` again. |
 | Gate failed inside `task_done` | The task is in `review`, its leases are released and it is not yours. Stop editing its files. `link_send lead` the failing check and the fix it needs (the lead can `jonggrang task retry tN`). Then call `task_next`. |
 | `STOP GATE: task tN … is not finished` | Call `task_done`, `task_wait` or `task_block`. |
 | `OUTPUT GATE: new untracked .md file(s)` | Move your notes under `.jonggrang/` (or `docs/` if they are real documentation), or delete them. |
