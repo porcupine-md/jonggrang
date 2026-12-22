@@ -156,6 +156,7 @@ pub fn task_glyph(s: TaskStatus) -> (&'static str, Color) {
         TaskStatus::Running => ("◐", Color::Yellow),
         TaskStatus::Claimed => ("●", Color::Yellow),
         TaskStatus::Waiting => ("◔", Color::LightBlue),
+        TaskStatus::Approval => ("◇", Color::Magenta),
         TaskStatus::Done => ("✔", Color::Green),
         TaskStatus::Review | TaskStatus::Blocked => ("✖", Color::Red),
     }

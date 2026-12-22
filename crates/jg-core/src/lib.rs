@@ -1193,7 +1193,14 @@ impl Ledger for SqliteLedger {
                 )));
             }
             let leases = tx_leases(tx, "", &[])?;
-            let pick = tx_ready(tx)?.into_iter().find(|t| {
+            // A rejected review stays with its previous assignee.
+            let mut ready = Vec::new();
+            for t in tx_ready(tx)? {
+                if !review::reserved_for_other(tx, &t, agent)? {
+                    ready.push(t);
+                }
+            }
+            let pick = ready.into_iter().find(|t| {
                 t.role == info.role
                     && t.agent.as_deref().is_none_or(|k| k == info.kind)
                     && !t
@@ -1370,10 +1377,12 @@ impl Ledger for SqliteLedger {
             }
             tx_release(tx, id)?;
             if gate.passed {
-                tx_set(tx, id, TaskStatus::Done, Some(agent), note.as_deref())?;
+                // `approval` instead of `done` while the team has a reviewer.
+                let st = review::passed_status(tx)?;
+                tx_set(tx, id, st, Some(agent), note.as_deref())?;
                 tx_emit(
                     tx,
-                    "task.done",
+                    &format!("task.{}", st.as_str()),
                     Some(id),
                     Some(agent),
                     &json!({ "commit": note }),
@@ -1413,6 +1422,22 @@ impl Ledger for SqliteLedger {
             )?;
             tx_get_task(tx, id)
         })
+    }
+
+    fn review_claims(&self) -> Result<Vec<ReviewClaim>> {
+        self.review_claims_tx()
+    }
+
+    fn review_next(&self, reviewer: &str) -> Result<Option<Task>> {
+        self.review_next_tx(reviewer)
+    }
+
+    fn review_approve(&self, id: &str, reviewer: &str, note: Option<&str>) -> Result<Task> {
+        self.review_approve_tx(id, reviewer, note)
+    }
+
+    fn review_reject(&self, id: &str, reviewer: &str, reason: &str) -> Result<Task> {
+        self.review_reject_tx(id, reviewer, reason)
     }
 
     fn wait_task(

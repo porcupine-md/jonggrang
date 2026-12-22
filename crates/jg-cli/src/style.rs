@@ -173,6 +173,7 @@ pub fn status_color(status: jg_proto::TaskStatus, s: &str) -> String {
         Done => green(s),
         Running | Claimed => yellow(s),
         Waiting => blue(s),
+        Approval => magenta(s),
         Review | Blocked => red(s),
         Queued => dim(s),
     }
@@ -185,6 +186,7 @@ pub fn status_icon(status: jg_proto::TaskStatus) -> &'static str {
         Running => "◐",
         Claimed => "●",
         Waiting => "◔",
+        Approval => "◇",
         Review => "✖",
         Blocked => "✖",
         Queued => "○",

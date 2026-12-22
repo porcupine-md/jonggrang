@@ -63,6 +63,16 @@ fn pi_fallback(tool: &str) -> &'static str {
         "lease_list" => "`jonggrang lease list`",
         "lease_extend" => "none: editing a free file extends your lease automatically",
         "heartbeat" => "none: the Pi extension reports context use itself",
+        "agent_restart" => "`jonggrang agent restart <agent>` (lead)",
+        "agent_forget" => "`jonggrang agent forget <agent>` / `jonggrang agent prune` (lead)",
+        "agent_hide" => "`jonggrang agent hide <agent>` (lead)",
+        "agent_show" => "`jonggrang agent show <agent>` (lead)",
+        "lease_request" | "lease_release" | "lease_requests" => {
+            "none yet: ask the holder with `jg_link_send`"
+        }
+        "review_next" | "review_approve" | "review_reject" => {
+            "none yet: reviewers run as Claude agents"
+        }
         _ => "`jonggrang --help`",
     }
 }

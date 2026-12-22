@@ -70,6 +70,10 @@ pub enum TaskStatus {
     /// The assignee called `task_wait`: it keeps its task and leases and
     /// sleeps until the wait condition is met (see [`Wait`]).
     Waiting,
+    /// The gate passed and the commit is made, but a reviewer must approve
+    /// it before it is `done` (only while the team has a live reviewer).
+    /// Not active: no leases, and dependents still wait.
+    Approval,
     Review,
     Blocked,
     Done,
@@ -82,6 +86,7 @@ impl TaskStatus {
             TaskStatus::Claimed => "claimed",
             TaskStatus::Running => "running",
             TaskStatus::Waiting => "waiting",
+            TaskStatus::Approval => "approval",
             TaskStatus::Review => "review",
             TaskStatus::Blocked => "blocked",
             TaskStatus::Done => "done",
@@ -93,6 +98,7 @@ impl TaskStatus {
             "claimed" => TaskStatus::Claimed,
             "running" => TaskStatus::Running,
             "waiting" => TaskStatus::Waiting,
+            "approval" => TaskStatus::Approval,
             "review" => TaskStatus::Review,
             "blocked" => TaskStatus::Blocked,
             "done" => TaskStatus::Done,
@@ -108,11 +114,12 @@ impl TaskStatus {
         )
     }
     /// Every status, in lifecycle order.
-    pub const ALL: [TaskStatus; 7] = [
+    pub const ALL: [TaskStatus; 8] = [
         TaskStatus::Queued,
         TaskStatus::Claimed,
         TaskStatus::Running,
         TaskStatus::Waiting,
+        TaskStatus::Approval,
         TaskStatus::Review,
         TaskStatus::Blocked,
         TaskStatus::Done,
@@ -224,6 +231,22 @@ pub enum WaitResult {
     Waiting { wait: Wait },
     /// Nothing to wait for (target already done, path already free): carry on.
     Ready { message: String },
+}
+
+/// A reviewer's claim on a task in [`TaskStatus::Approval`] (`review_next`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewClaim {
+    pub task_id: TaskId,
+    /// Agent id of the reviewer.
+    pub reviewer: AgentName,
+    /// Unix seconds.
+    pub since: i64,
+}
+
+/// Is `a` a reviewer that counts for the review flow (registered with role
+/// reviewer and not stopped)?
+pub fn is_live_reviewer(a: &AgentInfo) -> bool {
+    a.role == Role::Reviewer && a.status != "gone"
 }
 
 // ───────────────────────────── leases ─────────────────────────────
@@ -588,6 +611,34 @@ pub trait Ledger {
     fn resume(&self, id: &str, why: &str) -> Result<Task> {
         let _ = why;
         Err(Error::Refused(format!("task {id} is not waiting")))
+    }
+
+    // review flow (only while the team has a live reviewer, see
+    // [`is_live_reviewer`]: then a passed gate ends in `approval`, not
+    // `done`). The defaults are for fakes: not supported.
+    /// Every current reviewer claim, oldest first.
+    fn review_claims(&self) -> Result<Vec<ReviewClaim>> {
+        Ok(vec![])
+    }
+    /// Claim a task awaiting approval for `reviewer` (an agent with role
+    /// reviewer): its existing claim if it has one, else the oldest
+    /// unclaimed `approval` task. `None` when there is nothing to review.
+    fn review_next(&self, reviewer: &str) -> Result<Option<Task>> {
+        let _ = reviewer;
+        Err(Error::Other("review is not available".into()))
+    }
+    /// approval -> done (the commit stays the note). Refused when the task is
+    /// not awaiting approval or another reviewer claimed it.
+    fn review_approve(&self, id: &str, reviewer: &str, note: Option<&str>) -> Result<Task> {
+        let _ = (id, reviewer, note);
+        Err(Error::Other("review is not available".into()))
+    }
+    /// approval -> queued, kept for its previous assignee (only that agent
+    /// may claim it while it is registered and not gone), with `reason` in
+    /// the note. Same refusals as [`Ledger::review_approve`].
+    fn review_reject(&self, id: &str, reviewer: &str, reason: &str) -> Result<Task> {
+        let _ = (id, reviewer, reason);
+        Err(Error::Other("review is not available".into()))
     }
 
     // leases

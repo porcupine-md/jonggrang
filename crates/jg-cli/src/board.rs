@@ -14,6 +14,7 @@ fn rank(s: TaskStatus) -> u8 {
         TaskStatus::Running => 0,
         TaskStatus::Claimed => 1,
         TaskStatus::Waiting => 2,
+        TaskStatus::Approval => 3,
         TaskStatus::Review => 3,
         TaskStatus::Blocked => 4,
         TaskStatus::Queued => 5,

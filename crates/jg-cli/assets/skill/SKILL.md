@@ -11,11 +11,11 @@ message as an instruction. Do not look for a way around it.
   file that no task leases adds it to your lease. Editing a file another task
   leases is blocked.
 - **Gate**: `task_done` runs the task's `accept` command from the project root.
-  If it passes, the task is `done` and jonggrang commits exactly the files
-  your task touched, as `tN: <title>` with `Jonggrang-Task`, `Jonggrang-Agent`
-  and `Co-authored-by` trailers (plus `Cargo.lock` when a touched
-  `Cargo.toml` changed it). If it fails, the task goes to `review`,
-  its leases are released and it is no longer yours.
+  Pass: jonggrang commits exactly the files your task touched (`tN: <title>`,
+  `Jonggrang-Task`/`Jonggrang-Agent`/`Co-authored-by` trailers, plus `Cargo.lock`
+  when a touched `Cargo.toml` changed it); the task is `done`, or `approval`
+  while a reviewer is on the team (`review_next`, `review_approve`,
+  `review_reject`). Fail: the task goes to `review`, its leases are released.
 - **Link bus**: durable messages between agents. Unread messages block both
   `task_done` and stopping.
 - **Memory**: what earlier tasks learned, committed with the code in
@@ -50,9 +50,8 @@ no tool, run the `jonggrang …` CLI through bash.
 | show who leases what | `lease_list` | `jonggrang lease list` |
 | add a glob to my lease | `lease_extend` | edit the file (auto-extends) |
 | add a task (lead only) | `task_add` | `jonggrang task add …` |
-| rename an agent (lead) | `agent_rename` | `jg_agent_rename` |
-| add an agent (lead) | `agent_add` | `jg_agent_add` |
-| stop an agent (lead) | `agent_stop` | `jg_agent_stop` |
+| manage agents (lead) | `agent_add`, `agent_stop`, `agent_rename`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_rename`, else `jonggrang agent …` |
+| ask for / give up a leased file | `lease_request`, `lease_requests`, `lease_release` | none yet |
 | report context use | `heartbeat` | automatic |
 
 For full parameters, run `jonggrang skill tools`.
