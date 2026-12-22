@@ -17,7 +17,7 @@ pub(crate) fn defs() -> Vec<Value> {
             "Add an agent to the running team. Lead only. Never exceeds max_agents. First reuses a gone agent of that role (and harness, if given) that holds no task, restarting it with the same id, name, harness and tab (the result has reused: true; the team hears \"<name> rejoined\"); only when none matches, or with fresh: true, or with reuse_gone: false in jonggrang.yaml, is a new one added. A name of a gone agent restarts that one.",
             json!({
                 "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
-                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. A new agent defaults to claude; given, only a gone agent of this harness is reused."},
+                "harness": {"type": "string", "enum": jg_hook::harness::KINDS, "description": format!("{}. A new agent defaults to claude; given, only a gone agent of this harness is reused.", jg_hook::harness::or_list())},
                 "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
                 "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
                 "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
@@ -108,9 +108,9 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     }
     if harness
         .as_deref()
-        .is_some_and(|h| h != "claude" && h != "pi")
+        .is_some_and(|h| !jg_hook::harness::KINDS.contains(&h))
     {
-        return Err("harness must be claude or pi".into());
+        return Err(format!("harness must be {}", jg_hook::harness::or_list()));
     }
     let save = opt_bool(args, "save")?;
     let fresh = opt_bool(args, "fresh")?;

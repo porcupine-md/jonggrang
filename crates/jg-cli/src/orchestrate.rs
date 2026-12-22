@@ -89,7 +89,10 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
         if crate::setup::KINDS.contains(&k.as_str()) {
             Ok(k)
         } else {
-            bail!("unknown agent kind {k:?}: use claude or pi")
+            bail!(
+                "unknown agent kind {k:?}: use {}",
+                jg_hook::harness::or_list()
+            )
         }
     };
     if !lead.eq_ignore_ascii_case("none") {
@@ -119,18 +122,19 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
 /// CLI args for each agent kind: permissions/trust, plus the appended
 /// system prompt pointing at the skill (see [`skill_system_prompt`]).
 pub fn agent_args(kind: &str, yolo: bool) -> Vec<String> {
-    let mut args: Vec<String> = match kind {
-        "claude" if yolo => vec!["--dangerously-skip-permissions".into()],
-        "claude" => vec!["--permission-mode".into(), "acceptEdits".into()],
-        // --approve trusts project-local files, so pi loads
-        // .pi/extensions/jonggrang.ts without asking.
-        "pi" => vec!["--approve".into()],
-        _ => return vec![],
+    let Some(spec) = jg_hook::harness::get(kind).filter(|s| s.available) else {
+        return vec![];
     };
-    // Both Claude Code and Pi take `--append-system-prompt <text>`. candi
-    // shell-quotes each argument; it must stay one line (no control chars).
-    args.push("--append-system-prompt".into());
-    args.push(skill_system_prompt(&jg_hook::skill_command()));
+    let mut args: Vec<String> = (spec.launch_args)(yolo)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    // How the skill system prompt is passed (Claude and Pi: `--append-system-prompt`).
+    // candi shell-quotes each argument; the text must stay one line (no control chars).
+    if let Some(flag) = spec.skill_prompt_flag {
+        args.push(flag.to_string());
+        args.push(skill_system_prompt(&jg_hook::skill_command()));
+    }
     args
 }
 
@@ -211,20 +215,22 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
         )
     };
     let base = format!("{base} {pointer}");
-    if m.kind == "claude" {
-        let mut names: Vec<String> = TOOLS
-            .iter()
-            .map(|t| format!("mcp__jonggrang__{t}"))
-            .collect();
+    // Prefix and MCP-vs-extension come from the harness spec. An unknown kind
+    // keeps the historical Pi-style list (no task_add).
+    let spec = jg_hook::harness::get(&m.kind).filter(|s| s.available);
+    let prefix = spec.map(|s| s.tools.prefix()).unwrap_or("jg_");
+    let via_mcp = spec.is_some_and(|s| s.tools.via_mcp());
+    if via_mcp {
+        let mut names: Vec<String> = TOOLS.iter().map(|t| format!("{prefix}{t}")).collect();
         if m.role == Role::Lead {
-            names.insert(0, "mcp__jonggrang__task_add".into());
+            names.insert(0, format!("{prefix}task_add"));
         }
         format!(
             "{base} (These are the jonggrang MCP tools: {}.)",
             names.join(", ")
         )
     } else {
-        let names: Vec<String> = TOOLS.iter().map(|t| format!("jg_{t}")).collect();
+        let names: Vec<String> = TOOLS.iter().map(|t| format!("{prefix}{t}")).collect();
         format!("{base} (Your jonggrang tools: {}.)", names.join(", "))
     }
 }

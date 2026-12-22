@@ -198,11 +198,10 @@ fn header() -> Option<String> {
     let agent = std::env::var("JG_AGENT").ok().filter(|s| !s.is_empty())?;
     let role = std::env::var("JG_ROLE").unwrap_or_else(|_| "worker".into());
     let kind = std::env::var("JG_KIND").unwrap_or_default();
-    let names = match kind.as_str() {
-        "pi" => " You are a Pi agent: use the `jg_` tool names.",
-        "claude" => " You are a Claude Code agent: use the MCP tool names (`mcp__jonggrang__…`).",
-        _ => "",
-    };
+    let names = jg_hook::harness::get(&kind)
+        .filter(|s| s.available)
+        .map(|s| s.skill_note)
+        .unwrap_or("");
     let lead = if role == "lead" {
         " Read the Lead section, then `jonggrang skill lead`."
     } else {

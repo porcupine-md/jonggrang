@@ -271,7 +271,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     };
     if let Some(h) = a.harness.as_deref() {
         if !crate::setup::KINDS.contains(&h) {
-            bail!("unknown harness {h:?}: use claude or pi");
+            bail!("unknown harness {h:?}: use {}", jg_hook::harness::or_list());
         }
     }
     let mut team = Team::load_or_default(&p.root)?;

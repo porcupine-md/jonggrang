@@ -1,0 +1,240 @@
+//! Claude Code harness. Behaviour matches the previous match arms.
+use super::{field, flatten_text, Color, Spec, Tools};
+use crate::install::{obj, read_json, shell_word, write_json};
+use crate::HookOutput;
+use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+fn launch_args(yolo: bool) -> &'static [&'static str] {
+    if yolo {
+        &["--dangerously-skip-permissions"]
+    } else {
+        &["--permission-mode", "acceptEdits"]
+    }
+}
+
+pub const SPEC: Spec = Spec {
+    name: "claude",
+    available: true,
+    tools: Tools::Mcp {
+        prefix: "mcp__jonggrang__",
+    },
+    color: Color::Blue,
+    skill_note: " You are a Claude Code agent: use the MCP tool names (`mcp__jonggrang__…`).",
+    launch_args,
+    skill_prompt_flag: Some("--append-system-prompt"),
+    normalize,
+    render,
+    install,
+};
+
+pub fn claude_tool(name: &str) -> Tool {
+    match name {
+        "Read" => Tool::Read,
+        "Edit" | "MultiEdit" | "NotebookEdit" => Tool::Edit,
+        "Write" => Tool::Write,
+        "Bash" => Tool::Bash,
+        "Grep" => Tool::Grep,
+        "Glob" => Tool::Glob,
+        "Task" | "Agent" => Tool::Spawn,
+        other => Tool::Other(other.to_string()),
+    }
+}
+
+fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
+    let empty = Value::Null;
+    let ti = v.get("tool_input").unwrap_or(&empty);
+    if let Some(name) = field(v, "tool_name") {
+        let tool = claude_tool(&name);
+        inp.pattern = match tool {
+            Tool::Grep => field(ti, "glob"),
+            Tool::Glob => field(ti, "pattern"),
+            _ => None,
+        };
+        inp.tool = Some(tool);
+    }
+    inp.file_path = field(ti, "file_path")
+        .or_else(|| field(ti, "notebook_path"))
+        .or_else(|| field(ti, "path"));
+    inp.command = field(ti, "command");
+    inp.output = v
+        .get("tool_response")
+        .filter(|r| !r.is_null())
+        .map(flatten_text);
+    inp.prompt = field(v, "prompt");
+    Ok(())
+}
+
+fn claude_event_name(e: HookEvent) -> &'static str {
+    match e {
+        HookEvent::PreTool => "PreToolUse",
+        HookEvent::PostTool => "PostToolUse",
+        HookEvent::PromptSubmit => "UserPromptSubmit",
+        HookEvent::Stop => "Stop",
+        HookEvent::SessionStart => "SessionStart",
+    }
+}
+
+fn out(stdout: String) -> HookOutput {
+    HookOutput {
+        stdout,
+        stderr: String::new(),
+        exit_code: 0,
+    }
+}
+
+fn render(event: HookEvent, d: &HookDecision) -> HookOutput {
+    let v = match (event, d) {
+        (HookEvent::PreTool, HookDecision::Block { reason }) => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }),
+        // SessionStart cannot block: surface the reason as context instead.
+        (HookEvent::SessionStart, HookDecision::Block { reason }) => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": reason,
+            }
+        }),
+        (_, HookDecision::Block { reason }) => json!({ "decision": "block", "reason": reason }),
+        (
+            HookEvent::PostTool | HookEvent::PromptSubmit | HookEvent::SessionStart,
+            HookDecision::Allow { context: Some(c) },
+        ) => json!({
+            "hookSpecificOutput": {
+                "hookEventName": claude_event_name(event),
+                "additionalContext": c,
+            }
+        }),
+        // PreToolUse / Stop allow: Claude needs nothing.
+        (_, HookDecision::Allow { .. }) => return out(String::new()),
+    };
+    out(v.to_string())
+}
+
+/// (Claude event name, universal event, matcher)
+const CLAUDE_EVENTS: &[(&str, &str, Option<&str>)] = &[
+    ("PreToolUse", "pre_tool", Some("*")),
+    ("PostToolUse", "post_tool", Some("*")),
+    ("UserPromptSubmit", "prompt_submit", None),
+    ("Stop", "stop", None),
+    ("SessionStart", "session_start", None),
+];
+
+/// Shell command Claude runs for `event`. `bin` is an absolute path (quoted)
+/// or the bare command `jonggrang` when that resolves to the same binary on
+/// PATH (see `jonggrang init`).
+pub fn claude_command(bin: &Path, event: &str) -> String {
+    let b = bin.display().to_string();
+    if bin.components().count() == 1 && !b.contains(char::is_whitespace) {
+        format!("{b} hook {event} --agent claude")
+    } else {
+        format!("\"{b}\" hook {event} --agent claude")
+    }
+}
+
+/// Claude permission rule that lets agents read the skill without a prompt
+/// (matters with `jonggrang up --ask`).
+pub fn skill_permission(bin: &Path) -> String {
+    format!("Bash({} skill:*)", shell_word(bin))
+}
+
+fn is_ours(cmd: &str, bin: &str) -> bool {
+    cmd.contains(" hook ") && (cmd.contains(bin) || cmd.contains("jonggrang"))
+}
+
+/// Remove previous jonggrang hook entries from one event's matcher groups.
+fn strip_ours(groups: &mut Vec<Value>, bin: &str) {
+    for g in groups.iter_mut() {
+        if let Some(hooks) = g.get_mut("hooks").and_then(Value::as_array_mut) {
+            hooks.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| is_ours(c, bin))
+            });
+        }
+    }
+    groups.retain(|g| {
+        g.get("hooks")
+            .and_then(Value::as_array)
+            .is_none_or(|h| !h.is_empty())
+    });
+}
+
+fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
+    let bin_s = bin.display().to_string();
+    let settings_p = root.join(".claude").join("settings.json");
+    let mut settings = read_json(&settings_p)?;
+    {
+        let hooks = obj(&mut settings, "hooks");
+        // Drop stale jonggrang entries under any event, then add ours.
+        for (_, v) in hooks.iter_mut() {
+            if let Some(groups) = v.as_array_mut() {
+                strip_ours(groups, &bin_s);
+            }
+        }
+        hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+        for (name, event, matcher) in CLAUDE_EVENTS {
+            let mut group = Map::new();
+            if let Some(m) = matcher {
+                group.insert("matcher".into(), json!(m));
+            }
+            group.insert(
+                "hooks".into(),
+                json!([{ "type": "command", "command": claude_command(bin, event) }]),
+            );
+            let v = hooks.entry(name.to_string()).or_insert_with(|| json!([]));
+            if !v.is_array() {
+                *v = json!([]);
+            }
+            v.as_array_mut().expect("array").push(Value::Object(group));
+        }
+    }
+    {
+        // `jonggrang skill` is read-only: never ask before running it. Rules
+        // for another binary path (an older init) are replaced.
+        let allow = obj(&mut settings, "permissions")
+            .entry("allow")
+            .or_insert_with(|| json!([]));
+        if !allow.is_array() {
+            *allow = json!([]);
+        }
+        let arr = allow.as_array_mut().expect("array");
+        let rule = skill_permission(bin);
+        arr.retain(|v| {
+            v.as_str().is_none_or(|s| {
+                s == rule
+                    || !(s.starts_with("Bash(")
+                        && s.ends_with(" skill:*)")
+                        && s.contains("jonggrang"))
+            })
+        });
+        if !arr.iter().any(|v| v == rule.as_str()) {
+            arr.push(json!(rule));
+        }
+    }
+    let enabled = settings
+        .entry("enabledMcpjsonServers")
+        .or_insert_with(|| json!([]));
+    if !enabled.is_array() {
+        *enabled = json!([]);
+    }
+    let arr = enabled.as_array_mut().expect("array");
+    if !arr.iter().any(|v| v == "jonggrang") {
+        arr.push(json!("jonggrang"));
+    }
+    write_json(&settings_p, settings)?;
+
+    let mcp_p = root.join(".mcp.json");
+    let mut mcp = read_json(&mcp_p)?;
+    obj(&mut mcp, "mcpServers").insert(
+        "jonggrang".into(),
+        json!({ "command": bin_s, "args": ["mcp"] }),
+    );
+    write_json(&mcp_p, mcp)?;
+    Ok(vec![settings_p, mcp_p])
+}

@@ -16,8 +16,11 @@ pub fn run(event: &str, kind: &str) -> i32 {
         );
         return 0;
     };
-    if kind != "claude" && kind != "pi" {
-        eprintln!("jonggrang hook: unknown agent kind {kind:?} (claude, pi)");
+    if !jg_hook::harness::KINDS.contains(&kind) {
+        eprintln!(
+            "jonggrang hook: unknown agent kind {kind:?} ({})",
+            jg_hook::harness::KINDS.join(", ")
+        );
         return 0;
     }
     let mut raw = String::new();

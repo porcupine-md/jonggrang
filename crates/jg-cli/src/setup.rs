@@ -6,7 +6,8 @@ use jg_proto::Ledger;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "pi"];
+/// Available harnesses, registry order. A const slice so `team.rs` can `.contains`.
+pub const KINDS: &[&str] = jg_hook::harness::KINDS;
 
 /// See [`jg_hook::hook_bin`].
 pub fn hook_bin() -> anyhow::Result<PathBuf> {
@@ -149,7 +150,10 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
         .filter(|k| !k.is_empty())
         .collect();
     if let Some(bad) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
-        bail!("unknown agent kind {bad:?}: use claude and/or pi");
+        bail!(
+            "unknown agent kind {bad:?}: use {}",
+            jg_hook::harness::and_or_list()
+        );
     }
     let (fresh, written, bin) = apply_init(root, &kinds)?;
     if json {

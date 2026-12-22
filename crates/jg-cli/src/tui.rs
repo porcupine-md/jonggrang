@@ -700,6 +700,18 @@ fn current_tasks(d: &Data) -> HashMap<&str, &str> {
         .collect()
 }
 
+fn kind_color(kind: &str) -> Color {
+    match jg_hook::harness::get(kind).map(|s| s.color) {
+        Some(jg_hook::harness::Color::Blue) => Color::Blue,
+        Some(jg_hook::harness::Color::Magenta) => Color::Magenta,
+        Some(jg_hook::harness::Color::Cyan) => Color::Cyan,
+        Some(jg_hook::harness::Color::Green) => Color::Green,
+        Some(jg_hook::harness::Color::Yellow) => Color::Yellow,
+        // Non-claude used to render magenta.
+        None => Color::Magenta,
+    }
+}
+
 fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     let w = r.width as usize;
     let mut lines = vec![heading(
@@ -755,11 +767,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             Span::raw(" "),
         ];
         if show_kind {
-            let kc = if a.kind == "claude" {
-                Color::Blue
-            } else {
-                Color::Magenta
-            };
+            let kc = kind_color(&a.kind);
             spans.push(Span::styled(padr(&a.kind, 7), Style::new().fg(kc)));
         }
         spans.push(Span::styled(padr(&st, 8), Style::new().fg(col)));
@@ -1215,7 +1223,7 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
             field,
         } => {
             let roles = ["worker", "reviewer"];
-            let kinds = ["claude", "pi"];
+            let kinds = jg_hook::harness::KINDS;
             let mark = |i: usize| if *field == i { ">" } else { " " };
             vec![
                 Line::raw(format!(
@@ -1226,7 +1234,7 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
                 Line::raw(format!(
                     " {} harness  {}",
                     mark(1),
-                    kinds.get(*harness).unwrap_or(&"claude")
+                    kinds.get(*harness).copied().unwrap_or("claude")
                 )),
                 Line::raw(format!(
                     " {} name     {}",
@@ -1902,7 +1910,7 @@ fn cycle_add(
     };
     match field {
         0 => step(role, 2),
-        1 => step(harness, 2),
+        1 => step(harness, jg_hook::harness::KINDS.len()),
         3 => step(tab, tabs.len().max(1)),
         _ => {}
     }
@@ -1982,7 +1990,13 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                 p,
                 crate::agentcmd::AddArgs {
                     role: if role == 1 { "reviewer" } else { "worker" }.into(),
-                    harness: Some(if harness == 1 { "pi" } else { "claude" }.into()),
+                    harness: Some(
+                        jg_hook::harness::KINDS
+                            .get(harness)
+                            .copied()
+                            .unwrap_or("claude")
+                            .into(),
+                    ),
                     name: {
                         let n = name.trim();
                         (!n.is_empty()).then(|| n.to_string())

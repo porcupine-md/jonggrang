@@ -9,6 +9,17 @@ use std::io::Write;
 use std::time::Duration;
 
 /// Board order: active work first, then trouble, then the queue, then done.
+fn paint_kind(kind: &str) -> String {
+    match jg_hook::harness::get(kind).map(|s| s.color) {
+        Some(jg_hook::harness::Color::Blue) => blue(kind),
+        Some(jg_hook::harness::Color::Magenta) => magenta(kind),
+        Some(jg_hook::harness::Color::Cyan) => cyan(kind),
+        Some(jg_hook::harness::Color::Green) => green(kind),
+        Some(jg_hook::harness::Color::Yellow) => yellow(kind),
+        None => kind.to_string(),
+    }
+}
+
 fn rank(s: TaskStatus) -> u8 {
     match s {
         TaskStatus::Running => 0,
@@ -415,16 +426,8 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     .cloned()
                     .unwrap_or_else(|| a.status.clone())
             };
-            let name = if hidden {
-                dim(&a.name)
-            } else {
-                bold(&a.name)
-            };
-            let kind = match a.kind.as_str() {
-                "claude" => blue(&a.kind),
-                "pi" => magenta(&a.kind),
-                k => k.to_string(),
-            };
+            let name = if hidden { dim(&a.name) } else { bold(&a.name) };
+            let kind = paint_kind(&a.kind);
             let task = current
                 .get(a.name.as_str())
                 .map(|t| bold(t))

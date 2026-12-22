@@ -1153,7 +1153,7 @@ fn core_tool_defs() -> Vec<Value> {
                 "goal": {"type": "string", "description": "What must be true when the task is done."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "File globs the task may edit, relative to the project root, e.g. [\"src/todos/**\"]."},
                 "deps": {"type": "array", "items": {"type": "string"}, "description": "Ids of tasks that must be done first."},
-                "agent": {"type": "string", "enum": ["claude", "pi"], "description": "Route to this agent kind only. Omit for any."},
+                "agent": {"type": "string", "enum": jg_hook::harness::KINDS, "description": "Route to this agent kind only. Omit for any."},
                 "accept": {"type": "string", "description": "Gate shell command run from the project root by task_done, e.g. \"npm test -- todos\"."},
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
             }),

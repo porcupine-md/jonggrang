@@ -472,8 +472,8 @@ pub(crate) fn conflicting_lease(
         .find(|l| globs.iter().any(|g| glob::overlap(g, &l.glob))))
 }
 
-/// Agent kinds a task may be routed to.
-pub const AGENT_KINDS: &[&str] = &["claude", "pi"];
+/// Agent kinds a task may be routed to: the harness registry's available kinds.
+pub const AGENT_KINDS: &[&str] = jg_hook::harness::KINDS;
 
 /// `^[A-Za-z0-9][A-Za-z0-9_.-]*$`
 pub fn valid_task_id(id: &str) -> bool {

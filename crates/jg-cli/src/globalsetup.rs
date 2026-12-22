@@ -86,12 +86,14 @@ impl Default for Answers {
     }
 }
 
-const HARNESSES: [&str; 2] = ["claude", "pi"];
+fn harnesses() -> &'static [&'static str] {
+    jg_hook::harness::KINDS
+}
 
 fn harness(s: &str) -> anyhow::Result<String> {
     let h = s.trim().to_lowercase();
-    if !HARNESSES.contains(&h.as_str()) {
-        bail!("unknown harness {s:?}: use claude or pi");
+    if !harnesses().contains(&h.as_str()) {
+        bail!("unknown harness {s:?}: use {}", jg_hook::harness::or_list());
     }
     Ok(h)
 }
@@ -239,6 +241,7 @@ impl Answers {
             tabs,
             agents,
             autoscale: Default::default(),
+            automations: Default::default(),
             reuse_gone: self.reuse_gone,
         }
     }
@@ -305,7 +308,8 @@ pub fn interview(
     out: &mut impl Write,
     d: &Answers,
 ) -> anyhow::Result<Answers> {
-    let lead = ask(inp, out, "Lead harness (claude/pi)", &d.lead, harness)?;
+    let lead_q = format!("Lead harness ({})", harnesses().join("/"));
+    let lead = ask(inp, out, &lead_q, &d.lead, harness)?;
     let max_agents = ask(
         inp,
         out,
@@ -342,7 +346,10 @@ pub fn interview(
     let workers = ask(
         inp,
         out,
-        "Starter workers, comma separated (claude,pi; none = the lead adds them)",
+        &format!(
+            "Starter workers, comma separated ({}; none = the lead adds them)",
+            harnesses().join(",")
+        ),
         &if d.workers.is_empty() {
             "none".to_string()
         } else {

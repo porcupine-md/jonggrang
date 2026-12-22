@@ -15,6 +15,7 @@ use std::path::Path;
 
 mod bashwatch;
 mod decide;
+pub mod harness;
 mod identity;
 mod install;
 mod normalize;
@@ -60,8 +61,8 @@ pub fn decide(
     o.decision
 }
 
-/// Full hook run. `kind` is "claude" | "pi"; `event` is the universal event;
-/// `raw` is the agent's native stdin JSON.
+/// Full hook run. `kind` is a harness name ([`harness::KINDS`]); `event` is the
+/// universal event; `raw` is the agent's native stdin JSON.
 pub fn run(
     kind: &str,
     event: HookEvent,
@@ -86,13 +87,13 @@ pub fn run(
 }
 
 /// Install hook wiring for `kind` into the project at `root`, pointing at the
-/// `jonggrang` binary `bin`. Also registers the MCP server (`bin mcp`).
+/// `jonggrang` binary `bin`. Dispatches to [`harness`].
 ///
 /// - claude: merges `<root>/.claude/settings.json` (hooks +
 ///   `enabledMcpjsonServers`) and `<root>/.mcp.json`. Idempotent.
 /// - pi: writes `<root>/.pi/extensions/jonggrang.ts`.
 pub fn install(kind: &str, root: &Path, bin: &Path) -> Result<Vec<std::path::PathBuf>> {
-    install::install(kind, root, bin)
+    harness::install(kind, root, bin)
 }
 
 /// A ledger that fails every call. For sessions without a `.jonggrang/`
