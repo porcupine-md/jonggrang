@@ -17,6 +17,7 @@
 //!   cargo test -p jg-runtime -- --ignored --nocapture live_candi
 //! jonggrang runtime --session jgtest-rt server stop && jonggrang runtime session delete jgtest-rt
 //! ```
+pub mod fixtures;
 pub mod layout;
 mod live;
 pub use live::{live_view, shown_status, PaneLive, PaneProbe};
@@ -296,6 +297,9 @@ pub enum Readiness {
 /// Error codes that mean "the agent is still coming up": retry.
 pub const NOT_READY_CODES: [&str; 2] = ["agent_not_ready", "agent_not_found"];
 
+/// `agent.rename` refusals that pass once the agent finished starting.
+pub const RENAME_LATER_CODES: [&str; 2] = ["agent_launch_pending", "agent_not_ready"];
+
 /// Agent statuses that mean "waiting for input". Pi reports `done` (not
 /// `idle`) once it has finished a turn, and right after it starts.
 pub const READY_STATUSES: [&str; 2] = ["idle", "done"];
@@ -395,6 +399,40 @@ impl Candi {
     pub fn rename_agent(&self, target: &str, name: &str) -> Result<()> {
         self.call("agent.rename", json!({ "target": target, "name": name }))
             .map(|_| ())
+    }
+
+    /// Give the agent in `pane` the name `name` in candi: the pane label
+    /// right away, then `agent.rename`. Right after `agent.start` candi
+    /// refuses a rename (`agent_launch_pending`, or `agent_not_ready`), so
+    /// that waits for the agent ([`Candi::wait_ready`]) and retries until
+    /// `timeout`. Any other error, or still refused at the deadline, is
+    /// returned (callers treat it as a warning: the ledger is the source of
+    /// truth for names).
+    pub fn relabel_agent(
+        &self,
+        pane: &str,
+        name: &str,
+        timeout: Duration,
+        poll: Duration,
+    ) -> Result<()> {
+        const M: &str = "agent.rename";
+        self.rename_pane(pane, name)?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match self.request(M, json!({ "target": pane, "name": name })) {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if e.code().is_some_and(|c| RENAME_LATER_CODES.contains(&c))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    // A timeout here is fine: the retry below reports it.
+                    let _ = self.wait_ready(pane, left, poll);
+                    std::thread::sleep(poll.min(left));
+                }
+                Err(e) => return Err(e.into_error(M)),
+            }
+        }
     }
 
     /// `pane.split` with the target keeping `ratio` (0.1..0.9) of the space.
@@ -508,7 +546,7 @@ impl Candi {
                 "destination": Value::Object(destination),
             }),
         )?;
-        require_str(&r, &["created_tab", "tab_id"], "pane.move")
+        require_str(&r, &["move_result", "created_tab", "tab_id"], "pane.move")
     }
 
     /// `pane.close`.

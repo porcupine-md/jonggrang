@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex};
 
 const BIN: &str = env!("CARGO_BIN_EXE_jonggrang");
 
+fn fixture(f: &str) -> Value {
+    jg_runtime::fixtures::value(f)
+}
+
 /// A small stateful candi: panes start in tab t1; `pane.split` adds one,
 /// `pane.close` removes it, `pane.move` changes its tab. Every request is recorded.
 struct Fake {
@@ -83,7 +87,10 @@ impl Fake {
                         let id = format!("p{}", st.next_pane);
                         st.next_pane += 1;
                         st.panes.push((id.clone(), "t1".into()));
-                        json!({"id": req["id"], "result": {"pane": {"pane_id": id}}})
+                        let mut r = fixture(jg_runtime::fixtures::PANE_SPLIT);
+                        r["pane"]["pane_id"] = json!(id);
+                        r["pane"]["tab_id"] = json!("t1");
+                        json!({"id": req["id"], "result": r})
                     }
                     "pane.close" => {
                         let id = p["pane_id"].as_str().unwrap_or("").to_string();
@@ -94,6 +101,11 @@ impl Fake {
                         let mut st = live.lock().unwrap();
                         let pane = p["pane_id"].as_str().unwrap_or("").to_string();
                         let dest = &p["destination"];
+                        let from = st
+                            .panes
+                            .iter()
+                            .find(|(x, _)| *x == pane)
+                            .map(|(_, t)| t.clone());
                         let created = if dest["type"] == "new_tab" {
                             let id = format!("t{}", st.next_tab);
                             st.next_tab += 1;
@@ -110,12 +122,31 @@ impl Fake {
                             }
                             None
                         };
-                        match created {
-                            Some(id) => {
-                                json!({"id": req["id"], "result": {"created_tab": {"tab_id": id}}})
-                            }
-                            None => json!({"id": req["id"], "result": {"type": "ok"}}),
+                        // As candi: a tab closes when its last pane leaves.
+                        let closed = from.filter(|t| !st.panes.iter().any(|(_, x)| x == t));
+                        if let Some(t) = &closed {
+                            st.tabs.retain(|(x, _)| x != t);
                         }
+                        let to = st
+                            .panes
+                            .iter()
+                            .find(|(x, _)| *x == pane)
+                            .map(|(_, t)| t.clone());
+                        // Real reply shapes (captured from candi).
+                        let mut r = fixture(if created.is_some() {
+                            jg_runtime::fixtures::PANE_MOVE_NEW_TAB
+                        } else {
+                            jg_runtime::fixtures::PANE_MOVE_TAB
+                        });
+                        let m = &mut r["move_result"];
+                        m["pane"]["pane_id"] = json!(pane);
+                        m["pane"]["tab_id"] = json!(to);
+                        m["created_tab"]["tab_id"] = json!(created);
+                        m["closed_tab_id"] = json!(closed);
+                        if created.is_none() {
+                            m.as_object_mut().unwrap().remove("created_tab");
+                        }
+                        json!({"id": req["id"], "result": r})
                     }
                     _ => json!({"id": req["id"], "result": {"type": "ok"}}),
                 };
@@ -145,6 +176,20 @@ impl Fake {
             .iter()
             .find(|(id, _)| id == tab)
             .map(|(_, label)| label.clone())
+    }
+
+    /// Move `pane` into tab `tab` (created with `label` if new), as a failed
+    /// relayout would have left it. Empty tabs close, as in candi.
+    fn scatter(&self, pane: &str, tab: &str, label: &str) {
+        let mut st = self.state.lock().unwrap();
+        if !st.tabs.iter().any(|(t, _)| t == tab) {
+            st.tabs.push((tab.into(), label.into()));
+        }
+        if let Some(row) = st.panes.iter_mut().find(|(x, _)| x == pane) {
+            row.1 = tab.into();
+        }
+        let used: Vec<String> = st.panes.iter().map(|(_, t)| t.clone()).collect();
+        st.tabs.retain(|(t, _)| used.contains(t));
     }
 
     fn calls(&self, method: &str) -> Vec<Value> {
@@ -286,8 +331,14 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         .filter(|m| m["params"]["destination"]["type"] == "new_tab")
         .map(|m| m["params"]["pane_id"].as_str().unwrap())
         .collect();
-    assert_eq!(parked, ["p2", pane.as_str(), "p0"]);
+    // One temporary tab: p2 opens it, the others join it; it closes once
+    // everyone is placed back.
+    assert_eq!(parked, ["p2"]);
     assert_eq!(moves.len(), 6, "3 parked + 3 placed");
+    assert!(
+        p.fake.tab_label("t2").is_none(),
+        "the temporary tab is gone"
+    );
     // --save: in jonggrang.yaml, which still validates.
     let yaml = std::fs::read_to_string(p.root().join("jonggrang.yaml")).unwrap();
     assert!(yaml.contains("worker-2"), "{yaml}");
@@ -382,7 +433,16 @@ fn hide_and_show_keep_the_pane_and_skip_it_in_layout() {
     let p = team();
     let added = p.json(
         None,
-        &["--json", "agent", "add", "--name", "worker-2", "--harness", "pi", "--save"],
+        &[
+            "--json",
+            "agent",
+            "add",
+            "--name",
+            "worker-2",
+            "--harness",
+            "pi",
+            "--save",
+        ],
     );
     let pane = added["pane_id"].as_str().unwrap().to_string();
     let before = p.fake.calls("pane.move").len();
@@ -413,7 +473,18 @@ fn hide_and_show_keep_the_pane_and_skip_it_in_layout() {
     let placed = lay["panes"].as_array().unwrap();
     assert!(!placed.iter().any(|x| x == &pane), "{lay}");
     // Adding beside the tab skips the hidden pane (last visible agent is worker-1, p2).
-    let extra = p.json(None, &["--json", "agent", "add", "--name", "extra", "--harness", "pi"]);
+    let extra = p.json(
+        None,
+        &[
+            "--json",
+            "agent",
+            "add",
+            "--name",
+            "extra",
+            "--harness",
+            "pi",
+        ],
+    );
     let split = p.fake.calls("pane.split").last().unwrap().clone();
     assert_ne!(split["params"]["target_pane_id"], pane);
     assert_eq!(split["params"]["target_pane_id"], "p2");
@@ -434,4 +505,51 @@ fn hide_and_show_keep_the_pane_and_skip_it_in_layout() {
     p.ok(None, &["agent", "show", "worker-2"]);
     let tab = p.fake.tab_of(&pane).unwrap();
     assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("team"));
+}
+
+/// A failed relayout left panes scattered (workers in their own tabs, the
+/// board in a leftover temporary tab). `layout` gathers the tab's members
+/// from the ledger (an added agent that is not in jonggrang.yaml included)
+/// and the board, wherever they are, and no temporary tab survives. An agent
+/// hidden while its pane sat in the temporary tab is shown in its home tab.
+#[test]
+fn layout_and_show_gather_scattered_panes_into_the_home_tab() {
+    let p = team();
+    let added = p.json(
+        None,
+        &[
+            "--json",
+            "agent",
+            "add",
+            "--name",
+            "worker-2",
+            "--harness",
+            "pi",
+        ],
+    );
+    let w2 = added["pane_id"].as_str().unwrap().to_string();
+    p.fake.scatter("p2", "t8", "jonggrang-relayout");
+    p.fake.scatter("p0", "t8", "jonggrang-relayout");
+    p.fake.scatter(&w2, "t9", "jonggrang-relayout");
+    let lay = p.json(None, &["--json", "layout", "team", "rows"]);
+    assert_eq!(lay["panes"], json!(["p1", "p2", w2]), "{lay}");
+    for pane in ["p0", "p1", "p2", w2.as_str()] {
+        assert_eq!(p.fake.tab_of(pane).as_deref(), Some("t1"), "{pane}");
+    }
+    let labels: Vec<String> = p
+        .fake
+        .state
+        .lock()
+        .unwrap()
+        .tabs
+        .iter()
+        .map(|(_, l)| l.clone())
+        .collect();
+    assert_eq!(labels, ["team"], "no leftover temporary tab");
+
+    p.fake.scatter(&w2, "t10", "jonggrang-relayout");
+    p.ok(None, &["agent", "hide", "worker-2"]);
+    let shown = p.json(None, &["--json", "agent", "show", "worker-2"]);
+    assert_eq!(shown["shown"][0]["tab"], "team", "{shown}");
+    assert_eq!(p.fake.tab_of(&w2).as_deref(), Some("t1"));
 }

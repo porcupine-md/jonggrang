@@ -1,0 +1,16 @@
+{
+  "agent": {
+    "agent": "pi",
+    "agent_status": "idle",
+    "focused": false,
+    "interactive_ready": true,
+    "name": "ui",
+    "pane_id": "w1:p5",
+    "revision": 3,
+    "state_change_seq": 2,
+    "tab_id": "w1:t1",
+    "terminal_id": "term_66339ce2ab5fc5",
+    "workspace_id": "w1"
+  },
+  "type": "agent_info"
+}

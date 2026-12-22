@@ -107,13 +107,43 @@ fn tab_id(r: &Running, p: &Project, tab: &TabSpec) -> anyhow::Result<String> {
     bail!("tab {:?} is not open in the running team", tab.name)
 }
 
-/// Live agents (with a pane, not gone, not hidden) whose pane is in
-/// `tab_id`, lead first, then in jonggrang.yaml order, then by id.
-fn tab_members(
+/// The team tab an agent belongs to: recorded by `up` / `agent add`, else
+/// its entry in jonggrang.yaml, else the board's agents tab (else the first
+/// agents tab). Only agents tabs of the current team file count, so a
+/// temporary or `hidden` tab is never a home.
+pub(crate) fn home_tab(p: &Project, team: &Team, info: &AgentInfo) -> Option<String> {
+    let valid = |t: &String| team_tab_by_name(team, t).is_some();
+    p.ledger
+        .home_tab(&info.id)
+        .ok()
+        .flatten()
+        .filter(valid)
+        .or_else(|| {
+            team.agents
+                .iter()
+                .find(|s| s.name == info.name || info.aliases.iter().any(|a| a == &s.name))
+                .map(|s| s.tab.clone())
+                .filter(valid)
+        })
+        .or_else(|| {
+            team.tabs
+                .iter()
+                .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
+                .or_else(|| team.tabs.iter().find(|t| t.kind == TabKind::Agents))
+                .map(|t| t.name.clone())
+        })
+}
+
+/// Live agents (not gone, not hidden, with a pane that still exists in the
+/// workspace, wherever it is now) whose home tab is `tab`, lead first, then
+/// in jonggrang.yaml order, then by id. Chosen from the ledger and team
+/// file, not from the panes currently in the tab, so a layout run after a
+/// failed one gathers scattered panes back.
+pub(crate) fn tab_members(
     p: &Project,
     team: &Team,
     panes: &std::collections::HashMap<String, String>,
-    tab_id: &str,
+    tab: &str,
 ) -> anyhow::Result<Vec<AgentInfo>> {
     let mut v: Vec<AgentInfo> = p
         .ledger
@@ -121,13 +151,8 @@ fn tab_members(
         .into_iter()
         .filter(|a| a.status != "gone")
         .filter(|a| p.ledger.hidden_origin(&a.id).ok().flatten().is_none())
-        .filter(|a| {
-            a.pane_id
-                .as_ref()
-                .and_then(|x| panes.get(x))
-                .map(String::as_str)
-                == Some(tab_id)
-        })
+        .filter(|a| a.pane_id.as_ref().is_some_and(|x| panes.contains_key(x)))
+        .filter(|a| home_tab(p, team, a).as_deref() == Some(tab))
         .collect();
     let rank = |a: &AgentInfo| {
         let pos = team
@@ -142,17 +167,21 @@ fn tab_members(
     Ok(v)
 }
 
-/// Re-apply `tab`'s preset to its current members (and the board when it
-/// lives there). A failure is a warning: the team keeps running.
+/// Re-apply `tab`'s preset to its members (and the board when the tab owns
+/// it). A failure is a warning: the team keeps running.
 fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, json: bool) {
+    let tab = &crate::relayout::live_tab(p, tab);
     let go = || -> anyhow::Result<()> {
         let tid = tab_id(r, p, tab)?;
         let panes = pane_tabs(r)?;
-        let members: Vec<String> = tab_members(p, team, &panes, &tid)?
+        let members: Vec<String> = tab_members(p, team, &panes, &tab.name)?
             .into_iter()
             .filter_map(|a| a.pane_id)
             .collect();
-        let board = crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid));
+        let board = (tab.board != Board::None)
+            .then(|| crate::link::board_pane(&p.root))
+            .flatten()
+            .filter(|b| panes.contains_key(b));
         orchestrate::apply_tab_layout(&r.h, &r.ws, &tid, tab, &members, board.as_deref())
     };
     if let Err(e) = go() {
@@ -248,10 +277,12 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     // Beside the tab's last agent pane, else the board (an empty tab).
     let tid = tab_id(&r, p, &tab)?;
     let panes = pane_tabs(&r)?;
-    let members = tab_members(p, &team, &panes, &tid)?;
+    let members = tab_members(p, &team, &panes, &tab.name)?;
     let beside = members
-        .last()
-        .and_then(|x| x.pane_id.clone())
+        .iter()
+        .rev()
+        .filter_map(|x| x.pane_id.clone())
+        .find(|x| panes.get(x) == Some(&tid))
         .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
         .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
     let pane = orchestrate::spawn_member(p, &r.h, &m, &beside, r.session.as_deref())?;
@@ -432,7 +463,8 @@ pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
         .with_context(|| format!("{} has no pane to hide", info.name))?;
     let r = running(p)?;
     let team = Team::load_or_default(&p.root)?;
-    let origin = origin_tab(p, &r, &team, &info)?;
+    let origin =
+        home_tab(p, &team, &info).context("the team has no agents tab to restore a pane to")?;
     let tab = team_tab_by_name(&team, &origin);
     p.ledger.hide_agent(&info.id, &origin)?;
     park_hidden(&r, &pane).with_context(|| format!("hide {}'s pane", info.name))?;
@@ -493,16 +525,14 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
     let mut tabs_done = std::collections::HashSet::new();
     for id in &who {
         let info = p.ledger.get_agent(id)?;
+        // Back to its home team tab; a recorded origin that is no team
+        // agents tab (an old temporary tab) is ignored.
         let origin = p
             .ledger
             .hidden_origin(&info.id)?
-            .or_else(|| {
-                team.agents
-                    .iter()
-                    .find(|s| s.name == info.name)
-                    .map(|s| s.tab.clone())
-            })
-            .with_context(|| format!("{} is not hidden", info.name))?;
+            .filter(|t| team_tab_by_name(&team, t).is_some())
+            .or_else(|| home_tab(p, &team, &info))
+            .with_context(|| format!("{} has no team tab to go back to", info.name))?;
         let pane = info
             .pane_id
             .clone()
@@ -587,35 +617,6 @@ fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
         .iter()
         .find(|t| t.name == name && t.kind == TabKind::Agents)
         .cloned()
-}
-
-/// The team tab to restore a pane to: its current candi tab label, else the
-/// team file, else the board's agents tab.
-fn origin_tab(p: &Project, r: &Running, team: &Team, info: &AgentInfo) -> anyhow::Result<String> {
-    let _ = p;
-    if let Some(pid) = info.pane_id.as_deref() {
-        if let Some(tid) = pane_tabs(r)?.get(pid) {
-            if let Some(tab) = r
-                .h
-                .tab_list(Some(&r.ws))?
-                .into_iter()
-                .find(|t| &t.tab_id == tid)
-            {
-                if !tab.label.is_empty() && tab.label != HIDDEN_TAB {
-                    return Ok(tab.label);
-                }
-            }
-        }
-    }
-    if let Some(s) = team.agents.iter().find(|s| s.name == info.name) {
-        return Ok(s.tab.clone());
-    }
-    team.tabs
-        .iter()
-        .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
-        .or_else(|| team.tabs.iter().find(|t| t.kind == TabKind::Agents))
-        .map(|t| t.name.clone())
-        .context("the team has no agents tab to restore a pane to")
 }
 
 /// Move `pane` into the `hidden` tab, creating it (unfocused) on demand.

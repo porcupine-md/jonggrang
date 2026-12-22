@@ -49,6 +49,14 @@ struct Fake {
 
 impl Fake {
     fn start(dir: &Path) -> Fake {
+        Fake::start_pending(dir, 0)
+    }
+
+    /// The first `pending` `agent.rename` calls are refused as candi does
+    /// right after `agent.start` (`agent_launch_pending`); `agent.get` then
+    /// reports a ready agent. Replies use candi's real shapes.
+    fn start_pending(dir: &Path, pending: usize) -> Fake {
+        let pending = std::sync::atomic::AtomicUsize::new(pending);
         let socket = dir.join("candi.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -65,7 +73,20 @@ impl Fake {
                     continue;
                 };
                 log.lock().unwrap().push(req.clone());
-                let reply = json!({"id": req["id"], "result": {"type": "ok"}});
+                use jg_runtime::fixtures::{value, AGENT_RENAME_LAUNCH_PENDING, AGENT_RENAME_OK};
+                let reply = match req["method"].as_str().unwrap_or("") {
+                    "agent.rename" => {
+                        let left = pending.load(std::sync::atomic::Ordering::SeqCst);
+                        if left > 0 {
+                            pending.store(left - 1, std::sync::atomic::Ordering::SeqCst);
+                            json!({"id": req["id"], "error": value(AGENT_RENAME_LAUNCH_PENDING)})
+                        } else {
+                            json!({"id": req["id"], "result": value(AGENT_RENAME_OK)})
+                        }
+                    }
+                    "agent.get" => json!({"id": req["id"], "result": value(AGENT_RENAME_OK)}),
+                    _ => json!({"id": req["id"], "result": {"type": "ok"}}),
+                };
                 let mut stream = stream;
                 let _ = stream.write_all(format!("{reply}\n").as_bytes());
             }
@@ -117,14 +138,7 @@ fn rename_keeps_the_alias_tells_everyone_and_saves() {
     }
     let o = run(
         d.path(),
-        &[
-            "agent",
-            "rename",
-            "worker-1",
-            "w1b",
-            "--save",
-            "--json",
-        ],
+        &["agent", "rename", "worker-1", "w1b", "--save", "--json"],
     );
     assert!(
         o.status.success(),
@@ -134,7 +148,11 @@ fn rename_keeps_the_alias_tells_everyone_and_saves() {
     );
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["name"], "w1b");
-    assert!(v["aliases"].as_array().unwrap().iter().any(|a| a == "worker-1"));
+    assert!(v["aliases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a == "worker-1"));
 
     let renamed = fake.calls("agent.rename");
     assert_eq!(renamed.len(), 1, "{renamed:?}");
@@ -155,7 +173,8 @@ fn rename_keeps_the_alias_tells_everyone_and_saves() {
     };
     let others = inbox("worker-2");
     assert!(
-        others.contains("worker-1 is now w1b") && others.contains("messages to worker-1 still arrive"),
+        others.contains("worker-1 is now w1b")
+            && others.contains("messages to worker-1 still arrive"),
         "{others}"
     );
     let mine = inbox("worker-1");
@@ -163,4 +182,51 @@ fn rename_keeps_the_alias_tells_everyone_and_saves() {
         mine.contains("You were renamed") && mine.contains("w1b"),
         "{mine}"
     );
+}
+
+/// Right after `agent add` candi refuses the new name while the agent is
+/// starting. The ledger rename and both messages happen first; the candi
+/// label waits for the agent and is retried.
+#[test]
+fn rename_right_after_start_waits_for_candi_and_still_announces() {
+    let d = project();
+    let fake = Fake::start_pending(d.path(), 1);
+    for (name, pane) in [("lead", "p1"), ("smoke-pi", "p2"), ("worker-2", "p3")] {
+        let role = if name == "lead" { "lead" } else { "worker" };
+        let o = run(
+            d.path(),
+            &[
+                "agent", "register", "--name", name, "--role", role, "--pane", pane,
+            ],
+        );
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let o = run(d.path(), &["agent", "rename", "smoke-pi", "ui", "--json"]);
+    assert!(
+        o.status.success(),
+        "stdout {}\nstderr {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["name"], "ui");
+    assert!(v["warning"].is_null(), "{v}");
+    let methods: Vec<String> = fake
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r["method"].as_str().unwrap_or("").to_string())
+        .filter(|m| m.starts_with("agent.") || m == "pane.rename")
+        .collect();
+    assert_eq!(
+        methods,
+        ["pane.rename", "agent.rename", "agent.get", "agent.rename"]
+    );
+    let inbox = |agent: &str| {
+        let o = run(d.path(), &["link", "inbox", "--agent", agent, "--json"]);
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    assert!(inbox("worker-2").contains("smoke-pi is now ui"));
+    assert!(inbox("ui").contains("You were renamed"));
 }

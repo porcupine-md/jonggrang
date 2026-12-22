@@ -88,3 +88,70 @@ pub fn agent_info(pane: &str, status: &str, name: Option<&str>, interactive: boo
     }
     json!({"type": "agent_info", "agent": a})
 }
+
+// Replies built from real candi responses (jg_runtime::fixtures), with the
+// ids swapped in. Fakes must answer in candi's real shapes: a hand-written
+// `{"created_tab": …}` once hid that candi nests it under `move_result`.
+
+/// A real `pane.move` result: `pane` now in `tab`; `created` is the new
+/// tab's id for a move to `{"type":"new_tab"}`.
+pub fn pane_move(pane: &str, tab: &str, created: Option<&str>) -> Value {
+    use jg_runtime::fixtures::{value, PANE_MOVE_NEW_TAB, PANE_MOVE_TAB};
+    let mut v = value(if created.is_some() {
+        PANE_MOVE_NEW_TAB
+    } else {
+        PANE_MOVE_TAB
+    });
+    let m = &mut v["move_result"];
+    m["pane"]["pane_id"] = json!(pane);
+    m["pane"]["tab_id"] = json!(tab);
+    m["previous_pane_id"] = json!(pane);
+    m["focused_pane_id"] = json!(pane);
+    if let Some(t) = created {
+        m["created_tab"]["tab_id"] = json!(t);
+    }
+    if let Some(o) = m.as_object_mut() {
+        o.remove("closed_tab_id");
+    }
+    v
+}
+
+/// A real `pane.split` result for the new pane `pane` in `tab`.
+pub fn pane_split(pane: &str, tab: &str) -> Value {
+    let mut v = jg_runtime::fixtures::value(jg_runtime::fixtures::PANE_SPLIT);
+    v["pane"]["pane_id"] = json!(pane);
+    v["pane"]["tab_id"] = json!(tab);
+    v
+}
+
+/// A real `tab.create` result: tab `tab` with root pane `pane`.
+pub fn tab_create(tab: &str, pane: &str) -> Value {
+    let mut v = jg_runtime::fixtures::value(jg_runtime::fixtures::TAB_CREATE);
+    v["tab"]["tab_id"] = json!(tab);
+    v["root_pane"]["pane_id"] = json!(pane);
+    v["root_pane"]["tab_id"] = json!(tab);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_keep_the_real_shapes() {
+        let m = pane_move("p2", "t9", Some("t9"));
+        assert_eq!(m["type"], "pane_move");
+        assert_eq!(m["move_result"]["created_tab"]["tab_id"], "t9");
+        assert!(m["created_tab"].is_null());
+        assert!(pane_move("p2", "t1", None)["move_result"]["created_tab"].is_null());
+        assert_eq!(pane_split("p4", "t1")["pane"]["pane_id"], "p4");
+        let t = tab_create("t3", "p7");
+        assert_eq!(
+            (
+                t["tab"]["tab_id"].as_str(),
+                t["root_pane"]["pane_id"].as_str()
+            ),
+            (Some("t3"), Some("p7"))
+        );
+    }
+}

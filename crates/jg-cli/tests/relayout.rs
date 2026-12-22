@@ -1,5 +1,5 @@
 //! `jonggrang layout` against a fake candi socket: park every pane but the
-//! first, then move them back in the order `jg_runtime::layout::plan` asks.
+//! first (in one temporary tab), then move them back in the order `jg_runtime::layout::plan` asks.
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -81,10 +81,27 @@ impl Fake {
                         {"pane_id": "p9", "tab_id": "t1", "workspace_id": "w1",
                          "label": "board", "focused": false}
                     ]}),
-                    "pane.focus" | "pane.move" => json!({
-                        "created_tab": {"tab_id": "tpark"},
-                        "pane": {"pane_id": req["params"]["pane_id"]}
-                    }),
+                    // candi's real reply (captured), ids swapped in.
+                    "pane.move" => {
+                        let d = &req["params"]["destination"];
+                        let new_tab = d["type"] == "new_tab";
+                        let mut r = jg_runtime::fixtures::value(if new_tab {
+                            jg_runtime::fixtures::PANE_MOVE_NEW_TAB
+                        } else {
+                            jg_runtime::fixtures::PANE_MOVE_TAB
+                        });
+                        let tab = if new_tab {
+                            json!("tpark")
+                        } else {
+                            d["tab_id"].clone()
+                        };
+                        r["move_result"]["pane"]["pane_id"] = req["params"]["pane_id"].clone();
+                        r["move_result"]["pane"]["tab_id"] = tab.clone();
+                        if new_tab {
+                            r["move_result"]["created_tab"]["tab_id"] = tab;
+                        }
+                        r
+                    }
                     _ => json!({"type": "ok"}),
                 };
                 log.lock().unwrap().push(req.clone());
@@ -112,10 +129,11 @@ impl Fake {
     }
 }
 
+/// Moves into the team tab t1 (not the parking tab).
 fn placed(moves: &[Value]) -> Vec<(String, String, String)> {
     moves
         .iter()
-        .filter(|m| m["params"]["destination"]["type"] == "tab")
+        .filter(|m| m["params"]["destination"]["tab_id"] == "t1")
         .map(|m| {
             let d = &m["params"]["destination"];
             (
@@ -125,6 +143,33 @@ fn placed(moves: &[Value]) -> Vec<(String, String, String)> {
             )
         })
         .collect()
+}
+
+/// Panes moved into the parking tab after the first opened it.
+fn parked_joined(moves: &[Value]) -> Vec<String> {
+    moves
+        .iter()
+        .filter(|m| m["params"]["destination"]["tab_id"] == "tpark")
+        .map(|m| m["params"]["pane_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Register the team's agents on their panes, as `up` does.
+fn register_team(root: &Path) {
+    for args in [
+        &[
+            "agent", "register", "--name", "lead", "--role", "lead", "--pane", "p1",
+        ][..],
+        &["agent", "register", "--name", "worker-1", "--pane", "p2"][..],
+        &["agent", "register", "--name", "worker-2", "--pane", "p3"][..],
+    ] {
+        let o = run(root, args);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
 }
 
 fn write_team(root: &Path, layout: &str, board: &str) {
@@ -150,6 +195,7 @@ fn main_top_to_columns_and_rows_to_grid() {
     let d = project();
     let fake = Fake::start(d.path());
     write_team(d.path(), "main-top", "right");
+    register_team(d.path());
     let o = run(d.path(), &["layout", "team", "columns"]);
     assert!(
         o.status.success(),
@@ -163,7 +209,8 @@ fn main_top_to_columns_and_rows_to_grid() {
         .filter(|m| m["params"]["destination"]["type"] == "new_tab")
         .map(|m| m["params"]["pane_id"].as_str().unwrap())
         .collect();
-    assert_eq!(parked, ["p2", "p3", "p9"]);
+    assert_eq!(parked, ["p2"]);
+    assert_eq!(parked_joined(&moves), ["p3", "p9"]);
     // columns, board right: board beside the lead, then the workers in a row.
     assert_eq!(
         placed(&moves),
@@ -175,6 +222,11 @@ fn main_top_to_columns_and_rows_to_grid() {
     );
     let focus = fake.calls("pane.focus");
     assert_eq!(focus.last().unwrap()["params"]["pane_id"], "p1");
+    // Not saved, but `layout team` prints the running preset.
+    let o = run(d.path(), &["layout", "team"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "columns");
+    let yaml = std::fs::read_to_string(d.path().join("jonggrang.yaml")).unwrap();
+    assert!(yaml.contains("layout: main-top"), "{yaml}");
 
     write_team(d.path(), "rows", "right");
     let before = fake.calls("pane.move").len();
@@ -187,7 +239,8 @@ fn main_top_to_columns_and_rows_to_grid() {
         .filter(|m| m["params"]["destination"]["type"] == "new_tab")
         .map(|m| m["params"]["pane_id"].as_str().unwrap())
         .collect();
-    assert_eq!(parked, ["p2", "p3", "p9"]);
+    assert_eq!(parked, ["p2"]);
+    assert_eq!(parked_joined(grid), ["p3", "p9"]);
     // near-square grid of 3, board on the right of the lead.
     assert_eq!(
         placed(grid),

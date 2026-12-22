@@ -3,7 +3,8 @@ use crate::link::candi_at;
 use crate::project::Project;
 use crate::team::Team;
 use anyhow::{bail, Context};
-use jg_mcp::rename_and_tell;
+use jg_mcp::{rename_and_tell, Renamed};
+use jg_proto::Ledger;
 
 /// Rename `who` (id, name or alias). `save` also updates jonggrang.yaml.
 pub fn run_with(
@@ -15,8 +16,18 @@ pub fn run_with(
 ) -> anyhow::Result<i32> {
     let from = crate::project::agent_opt(None).unwrap_or_else(|| "human".into());
     let candi = candi_at(&p.root);
-    let info = rename_and_tell(&p.ledger, &p.inbox, &from, who, new_name, candi.as_ref())
-        .with_context(|| format!("rename {who:?}"))?;
+    let Renamed { info, warning } =
+        rename_and_tell(&p.ledger, &p.inbox, &from, who, new_name, candi.as_ref())
+            .with_context(|| format!("rename {who:?}"))?;
+    if let Some(w) = &warning {
+        eprintln!("  ! {w}");
+    }
+    // The pane title shows the name too; set it now rather than at the
+    // board's next refresh.
+    if let (Some(h), Some(pane)) = (candi.as_ref(), info.pane_id.as_deref()) {
+        let task = p.ledger.current_task(&info.id).ok().flatten();
+        let _ = h.set_title(pane, &crate::engine::pane_title(&info, task.as_ref()));
+    }
     let old = info
         .aliases
         .last()
@@ -26,8 +37,7 @@ pub fn run_with(
         let mut team = Team::load_or_default(&p.root)?;
         let mut found = false;
         for a in &mut team.agents {
-            if a.name == who || a.name == info.name || info.aliases.iter().any(|x| x == &a.name)
-            {
+            if a.name == who || a.name == info.name || info.aliases.iter().any(|x| x == &a.name) {
                 a.name = info.name.clone();
                 found = true;
             }
@@ -44,6 +54,7 @@ pub fn run_with(
                 "id": info.id,
                 "name": info.name,
                 "aliases": info.aliases,
+                "warning": warning,
             })
         );
     } else {

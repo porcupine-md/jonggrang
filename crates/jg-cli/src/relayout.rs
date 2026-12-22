@@ -2,13 +2,13 @@
 //!
 //! Rearranges the panes of a running tab into a preset without restarting
 //! their processes: park every pane but the first, then move them back in
-//! member order following [`jg_runtime::layout::plan`]. Pane ids stay the
+//! member order following [`jg_runtime::layout::plan`]. Members are the
+//! agents whose home tab this is (ledger + team file). Pane ids stay the
 //! same, so the ledger is not updated. Focus returns to the pane that had it.
 use crate::link::candi_at;
 use crate::project::Project;
-use crate::team::{AgentSpec, TabSpec, Team};
+use crate::team::{TabSpec, Team};
 use anyhow::{bail, Context};
-use jg_proto::Ledger;
 use jg_runtime::layout::{Board, Preset};
 use serde_json::{json, Value};
 
@@ -24,6 +24,9 @@ pub fn run_with(
     json_out: bool,
 ) -> anyhow::Result<i32> {
     let mut team = Team::load_or_default(&p.root)?;
+    for t in team.tabs.iter_mut() {
+        *t = live_tab(p, t);
+    }
     let idx = team
         .tabs
         .iter()
@@ -67,9 +70,6 @@ pub fn run_with(
     }
     if save {
         team.save(&p.root)?;
-    } else if team.tabs.iter().filter(|t| t.board != Board::None).count() != 1 {
-        // Live rearrange may drop the board; saving that would be invalid.
-        // The running layout does not have to match a savable file.
     }
 
     let h = candi_at(&p.root)
@@ -82,54 +82,34 @@ pub fn run_with(
     let listed = h
         .call("pane.list", json!({ "workspace_id": live.workspace_id }))
         .context("pane.list")?;
-    let panes = panes_in_tab(&listed, &live.tab_id);
-    let focused = panes.iter().find(|p| p.focused).map(|p| p.id.clone());
-    let agents: Vec<&AgentSpec> = team.agents.iter().filter(|a| a.tab == tab).collect();
-    let ledger = p.ledger.list_agents().unwrap_or_default();
-    let hidden: std::collections::HashSet<String> = p
-        .ledger
-        .hidden_agents()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, _)| id)
+    let all = live_panes(&listed);
+    let focused = all
+        .iter()
+        .find(|p| p.focused && p.tab_id == live.tab_id)
+        .map(|p| p.id.clone());
+    let where_now: std::collections::HashMap<String, String> = all
+        .iter()
+        .map(|p| (p.id.clone(), p.tab_id.clone()))
         .collect();
-    let mut members = Vec::new();
-    for a in &agents {
-        if ledger.iter().any(|g| {
-            hidden.contains(g.id.as_str()) && (g.name.as_str() == a.name || g.id.as_str() == a.name)
-        }) {
-            continue;
-        }
-        let pane = ledger
-            .iter()
-            .find(|g| g.name.as_str() == a.name || g.id.as_str() == a.name)
-            .and_then(|g| g.pane_id.as_deref())
-            .filter(|id| panes.iter().any(|p| p.id == *id))
-            .map(str::to_string)
-            .or_else(|| {
-                panes.iter().find_map(|p| {
-                    (p.label.as_deref() == Some(a.name.as_str())
-                        || p.title.as_deref().is_some_and(|t| {
-                            t == a.name
-                                || t.starts_with(&format!("{} ", a.name))
-                                || t.starts_with(&format!("{} ·", a.name))
-                        }))
-                    .then(|| p.id.clone())
-                })
-            })
-            .with_context(|| format!("no pane in tab {tab:?} for agent {}", a.name))?;
-        members.push(pane);
-    }
+    // Members come from the ledger and team file (home tab = this tab, not
+    // hidden), wherever their panes are now: a failed earlier layout may
+    // have scattered them over other tabs.
+    let members: Vec<String> = crate::agentcmd::tab_members(p, &team, &where_now, tab)?
+        .into_iter()
+        .filter_map(|a| a.pane_id)
+        .collect();
     let member_set: std::collections::HashSet<&str> = members.iter().map(String::as_str).collect();
     let board_pane = board_pane_id(
-        &panes,
+        &all,
         &member_set,
         crate::link::board_pane(&p.root).as_deref(),
     );
     if board_place == Board::None {
         if let Some(b) = board_pane.as_deref() {
-            h.new_tab(b, Some(&live.workspace_id), Some("jonggrang-relayout"))
-                .context("park the board pane")?;
+            if where_now.get(b) == Some(&live.tab_id) {
+                h.new_tab(b, Some(&live.workspace_id), Some("board"))
+                    .context("move the board pane to a tab of its own")?;
+            }
         }
     }
     let spec = TabSpec {
@@ -149,6 +129,12 @@ pub fn run_with(
     if let Some(id) = &focused {
         let _ = h.focus_pane(id);
     }
+    // Remember the running preset: `layout <tab>` prints it and later
+    // relayouts (agent add/stop/hide/show) keep it, saved or not.
+    let _ = p.ledger.set_meta(
+        &format!("{LIVE_LAYOUT_META}{tab}"),
+        &format!("{layout} {board_place}"),
+    );
     if json_out {
         println!(
             "{}",
@@ -165,23 +151,50 @@ pub fn run_with(
     Ok(0)
 }
 
+/// Ledger key prefix for a tab's running `<preset> <board>` (`layout`
+/// without `--save` changes only the running team).
+const LIVE_LAYOUT_META: &str = "layout.live.";
+
+/// `tab` with the preset and board placement it runs with now: the last
+/// `jonggrang layout` of this team, else the team file's.
+pub(crate) fn live_tab(p: &Project, tab: &TabSpec) -> TabSpec {
+    let mut t = tab.clone();
+    if let Some(v) = p
+        .ledger
+        .get_meta(&format!("{LIVE_LAYOUT_META}{}", tab.name))
+        .ok()
+        .flatten()
+    {
+        let mut it = v.split_whitespace();
+        if let Some(Ok(l)) = it.next().map(str::parse::<Preset>) {
+            t.layout = l;
+        }
+        if let Some(Ok(b)) = it.next().map(str::parse::<Board>) {
+            t.board = b;
+        }
+    }
+    t
+}
+
 struct LivePane {
     id: String,
+    tab_id: String,
     label: Option<String>,
     title: Option<String>,
     focused: bool,
 }
 
-fn panes_in_tab(listed: &Value, tab_id: &str) -> Vec<LivePane> {
+/// Every pane of a `pane.list` result.
+fn live_panes(listed: &Value) -> Vec<LivePane> {
     listed
         .get("panes")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|p| p.get("tab_id").and_then(Value::as_str) == Some(tab_id))
         .filter_map(|p| {
             Some(LivePane {
                 id: p.get("pane_id")?.as_str()?.to_string(),
+                tab_id: p.get("tab_id")?.as_str()?.to_string(),
                 label: p.get("label").and_then(Value::as_str).map(str::to_string),
                 title: p
                     .get("title")
@@ -194,6 +207,8 @@ fn panes_in_tab(listed: &Value, tab_id: &str) -> Vec<LivePane> {
         .collect()
 }
 
+/// The board pane: the one `up` recorded, if it still exists, else a pane
+/// labelled or titled `board` (anywhere in the workspace).
 fn board_pane_id(
     panes: &[LivePane],
     members: &std::collections::HashSet<&str>,
@@ -204,18 +219,14 @@ fn board_pane_id(
             return Some(id.to_string());
         }
     }
-    if let Some(p) = panes.iter().find(|p| {
-        !members.contains(p.id.as_str())
-            && (p.label.as_deref() == Some("board")
-                || p.title
-                    .as_deref()
-                    .is_some_and(|t| t == "board" || t.starts_with("board ")))
-    }) {
-        return Some(p.id.clone());
-    }
-    let rest: Vec<&LivePane> = panes
+    panes
         .iter()
-        .filter(|p| !members.contains(p.id.as_str()))
-        .collect();
-    (rest.len() == 1).then(|| rest[0].id.clone())
+        .find(|p| {
+            !members.contains(p.id.as_str())
+                && (p.label.as_deref() == Some("board")
+                    || p.title
+                        .as_deref()
+                        .is_some_and(|t| t == "board" || t.starts_with("board ")))
+        })
+        .map(|p| p.id.clone())
 }

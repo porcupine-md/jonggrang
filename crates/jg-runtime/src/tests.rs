@@ -623,13 +623,9 @@ fn live_candi() {
 #[test]
 fn pane_move_tab_create_list_rename_close_shapes() {
     let (_d, h, rx) = fake_server(vec![
-        ok(json!({ "type": "pane_moved", "pane": { "pane_id": "p2" } })),
-        ok(json!({ "type": "pane_moved", "created_tab": { "tab_id": "w1:t9" } })),
-        ok(json!({
-            "type": "tab_created",
-            "tab": { "tab_id": "w1:t2", "label": "files" },
-            "root_pane": { "pane_id": "w1-p8" }
-        })),
+        ok(fixtures::value(fixtures::PANE_MOVE_TAB)),
+        ok(fixtures::value(fixtures::PANE_MOVE_NEW_TAB)),
+        ok(fixtures::value(fixtures::TAB_CREATE)),
         ok(json!({
             "type": "tab_list",
             "tabs": [{
@@ -641,11 +637,12 @@ fn pane_move_tab_create_list_rename_close_shapes() {
         ok(json!({ "type": "pane_closed" })),
     ]);
     h.move_pane("p2", "w1:t1", "down", "p1", 0.5).unwrap();
-    assert_eq!(h.new_tab("p3", Some("w1"), Some("git")).unwrap(), "w1:t9");
+    // Real candi nests the new tab: move_result.created_tab.tab_id.
+    assert_eq!(h.new_tab("p3", Some("w1"), Some("git")).unwrap(), "w1:t3");
     assert_eq!(
         h.tab_create(Some("w1"), Some("files"), Some("/tmp/proj"))
             .unwrap(),
-        ("w1:t2".into(), "w1-p8".into())
+        ("w1:t2".into(), "w1:p3".into())
     );
     assert_eq!(
         h.tab_list(Some("w1")).unwrap(),
@@ -704,4 +701,92 @@ fn pane_move_tab_create_list_rename_close_shapes() {
         h.move_pane("p2", "t", "left", "p1", 0.5),
         Err(Error::Invalid(_))
     ));
+}
+
+#[test]
+fn fixtures_are_real_candi_shapes() {
+    let nt = fixtures::value(fixtures::PANE_MOVE_NEW_TAB);
+    assert_eq!(nt["type"], "pane_move");
+    assert!(
+        nt["created_tab"].is_null(),
+        "created_tab is nested, not top level"
+    );
+    assert_eq!(nt["move_result"]["created_tab"]["label"], "hidden");
+    let mt = fixtures::value(fixtures::PANE_MOVE_TAB);
+    assert!(mt["move_result"]["created_tab"].is_null());
+    assert!(mt["move_result"]["closed_tab_id"].is_string());
+    assert!(fixtures::value(fixtures::PANE_SPLIT)["pane"]["pane_id"].is_string());
+    let tc = fixtures::value(fixtures::TAB_CREATE);
+    assert!(tc["tab"]["tab_id"].is_string() && tc["root_pane"]["pane_id"].is_string());
+    assert_eq!(
+        fixtures::value(fixtures::AGENT_RENAME_LAUNCH_PENDING)["code"],
+        "agent_launch_pending"
+    );
+    assert_eq!(
+        fixtures::value(fixtures::AGENT_RENAME_OK)["type"],
+        "agent_info"
+    );
+}
+
+#[test]
+fn split_parses_the_real_reply() {
+    let (_d, h, _rx) = fake_server(vec![ok(fixtures::value(fixtures::PANE_SPLIT))]);
+    assert_eq!(
+        h.split_ratio("w1:p1", "right", &spec(), 0.5).unwrap(),
+        "w1:p2"
+    );
+}
+
+fn from_error(fixture: &'static str) -> Responder {
+    Box::new(move |req| {
+        vec![json!({ "id": req["id"], "error": fixtures::value(fixture) }).to_string()]
+    })
+}
+
+#[test]
+fn relabel_agent_waits_out_a_pending_launch() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "ok" })),
+        from_error(fixtures::AGENT_RENAME_LAUNCH_PENDING),
+        ok(named("idle", true, false)),
+        ok(fixtures::value(fixtures::AGENT_RENAME_OK)),
+    ]);
+    h.relabel_agent(
+        "w1:p5",
+        "ui",
+        Duration::from_secs(5),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    let methods: Vec<String> = (0..4)
+        .map(|_| rx.recv().unwrap()["method"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        methods,
+        ["pane.rename", "agent.rename", "agent.get", "agent.rename"]
+    );
+}
+
+#[test]
+fn relabel_agent_gives_up_at_the_deadline_and_on_other_errors() {
+    let (_d, h, _rx) = fake_server(vec![
+        ok(json!({ "type": "ok" })),
+        from_error(fixtures::AGENT_RENAME_LAUNCH_PENDING),
+    ]);
+    let e = h
+        .relabel_agent("w1:p5", "ui", Duration::ZERO, Duration::from_millis(1))
+        .unwrap_err();
+    assert!(e.to_string().contains("agent_launch_pending"), "{e}");
+    let (_d, h, _rx) = fake_server(vec![
+        ok(json!({ "type": "ok" })),
+        from_error(fixtures::AGENT_RENAME_NOT_FOUND),
+    ]);
+    assert!(h
+        .relabel_agent(
+            "w1:p1",
+            "x",
+            Duration::from_secs(5),
+            Duration::from_millis(1)
+        )
+        .is_err());
 }

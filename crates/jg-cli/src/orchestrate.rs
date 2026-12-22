@@ -371,6 +371,9 @@ pub fn assign_ids(p: &Project, team: &mut [Member]) -> anyhow::Result<()> {
             .ledger
             .resolve_agent(&m.name)?
             .with_context(|| format!("agent {} was not registered", m.name))?;
+        if !m.tab.is_empty() {
+            p.ledger.set_home_tab(&m.id, &m.tab)?;
+        }
     }
     Ok(())
 }
@@ -513,10 +516,37 @@ pub fn spawn_member(
         .with_context(|| format!("add a pane for {} beside {beside}", m.name))
 }
 
-/// Re-arrange a tab's existing panes into `tab`'s preset: `members` (team
-/// order; the first stays put) and the `board` pane. Every other pane is
-/// parked in a tab of its own, then moved back next to its planned target,
-/// so each split sees the space the plan expects.
+/// Label of the tab [`apply_tab_layout`] parks panes in while it works.
+/// candi closes a tab when its last pane leaves, so it disappears on its own.
+pub const RELAYOUT_TAB: &str = "jonggrang-relayout";
+
+/// pane id → tab id for every pane of workspace `ws` (`pane.list`).
+pub fn pane_tab_map(h: &Candi, ws: &str) -> anyhow::Result<HashMap<String, String>> {
+    let l = h
+        .call("pane.list", json!({ "workspace_id": ws }))
+        .context("pane.list")?;
+    Ok(l["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["pane_id"].as_str()?.to_string(),
+                p["tab_id"].as_str()?.to_string(),
+            ))
+        })
+        .collect())
+}
+
+/// Re-arrange panes into `tab`'s preset in candi tab `tab_id`: `members`
+/// (team order) and the `board` pane, wherever they are now (a failed
+/// earlier run may have left them in other tabs). The first member is
+/// brought into the tab if it is elsewhere and stays put; every other pane
+/// is parked in one temporary tab ([`RELAYOUT_TAB`]), then moved back next to
+/// its planned target, so each split sees the space the plan expects. When
+/// the last parked pane leaves, candi closes the temporary tab. On an error
+/// the panes still parked are moved back into `tab_id` (beside the first
+/// member) before the error is returned, so nothing stays scattered.
 pub fn apply_tab_layout(
     h: &Candi,
     ws: &str,
@@ -526,9 +556,9 @@ pub fn apply_tab_layout(
     board: Option<&str>,
 ) -> anyhow::Result<()> {
     use jg_runtime::layout::{Board, Slot};
-    if members.is_empty() {
+    let Some(anchor) = members.first() else {
         return Ok(());
-    }
+    };
     let board_at = if board.is_some() {
         tab.board
     } else {
@@ -540,14 +570,70 @@ pub fn apply_tab_layout(
             Slot::Board => board,
         }
     };
-    for p in members.iter().skip(1).map(String::as_str).chain(board) {
-        h.new_tab(p, Some(ws), Some("jonggrang-relayout"))?;
+    let rest: Vec<&str> = members
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .chain(board)
+        .collect();
+    let where_now = pane_tab_map(h, ws)?;
+    if where_now.get(anchor).map(String::as_str) != Some(tab_id) {
+        let target = where_now
+            .iter()
+            .find(|(id, t)| t.as_str() == tab_id && id.as_str() != anchor.as_str())
+            .map(|(id, _)| id.clone())
+            .with_context(|| format!("tab {tab_id} has no pane to bring {anchor} beside"))?;
+        h.move_pane(anchor, tab_id, "right", &target, 0.5)
+            .with_context(|| format!("bring {anchor} back to tab {tab_id}"))?;
     }
-    for st in jg_runtime::layout::plan(tab.layout, members.len(), board_at) {
+    let mut parked: Vec<String> = Vec::new();
+    let result = park_and_place(
+        h,
+        ws,
+        tab_id,
+        tab,
+        members.len(),
+        board_at,
+        &rest,
+        &pane,
+        &mut parked,
+    );
+    if result.is_err() {
+        for p in &parked {
+            let _ = h.move_pane(p, tab_id, "right", anchor, 0.5);
+        }
+    }
+    result
+}
+
+/// The two phases of [`apply_tab_layout`]. `parked` always holds the panes
+/// currently in the temporary tab, for the caller's clean-up.
+#[allow(clippy::too_many_arguments)] // private helper: the caller's state, passed through
+fn park_and_place<'a>(
+    h: &Candi,
+    ws: &str,
+    tab_id: &str,
+    tab: &crate::team::TabSpec,
+    n: usize,
+    board_at: jg_runtime::layout::Board,
+    rest: &[&str],
+    pane: &dyn Fn(jg_runtime::layout::Slot) -> Option<&'a str>,
+    parked: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let mut temp: Option<String> = None;
+    for p in rest {
+        match &temp {
+            None => temp = Some(h.new_tab(p, Some(ws), Some(RELAYOUT_TAB))?),
+            Some(t) => h.move_pane(p, t, "down", &parked[0], 0.5)?,
+        }
+        parked.push(p.to_string());
+    }
+    for st in jg_runtime::layout::plan(tab.layout, n, board_at) {
         let (Some(new), Some(target)) = (pane(st.new), pane(st.target)) else {
             continue;
         };
         h.move_pane(new, tab_id, st.dir, target, st.ratio)?;
+        parked.retain(|x| x != new);
     }
     Ok(())
 }
@@ -669,6 +755,10 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let label = format!("jonggrang:{project}");
 
     assign_ids(p, &mut team)?;
+    // A fresh team runs the team file's presets, not a past `layout`.
+    for k in p.ledger.meta_keys("layout.live.").unwrap_or_default() {
+        let _ = p.ledger.take_meta(&k);
+    }
     let specs: Vec<PaneSpec> = team
         .iter()
         .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
@@ -1059,25 +1149,72 @@ mod tests {
         assert_eq!(sh_quote("/a b/it's"), r"'/a b/it'\''s'");
     }
 
-    /// A fake candi that hands out pane ids p2, p3, … and tab ids t2, ….
+    /// A fake candi that hands out pane ids p2, p3, … and tab ids t2, …,
+    /// in candi's real reply shapes (`crate::fakecandi`).
     fn fake_layout_candi(dir: &std::path::Path) -> crate::fakecandi::FakeCandi {
+        fake_layout_candi_with(dir, "t1", None)
+    }
+
+    /// [`fake_layout_candi`] whose `pane.list` puts p1 in `p1_tab` (p2, p3,
+    /// p9 in t1), and whose `fail_into_t1`-th move into t1 (0-based) fails.
+    fn fake_layout_candi_with(
+        dir: &std::path::Path,
+        p1_tab: &'static str,
+        fail_into_t1: Option<usize>,
+    ) -> crate::fakecandi::FakeCandi {
+        use crate::fakecandi as fc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let next = AtomicUsize::new(1);
-        crate::fakecandi::FakeCandi::start(dir, move |method, _params| {
+        let into_t1 = AtomicUsize::new(0);
+        fc::FakeCandi::start(dir, move |method, params| {
             let n = next.fetch_add(1, Ordering::SeqCst);
             Ok(match method {
                 "workspace.create" => json!({"workspace": {"workspace_id": "w1"},
                                              "root_pane": {"pane_id": "p1"}}),
-                "pane.split" => json!({"pane": {"pane_id": format!("p{}", n + 1)}}),
+                "pane.split" => fc::pane_split(&format!("p{}", n + 1), "t1"),
                 "tab.list" => {
                     json!({"tabs": [{"tab_id": "t1", "workspace_id": "w1", "label": "1"}]})
                 }
-                "tab.create" => json!({"tab": {"tab_id": format!("t{}", n + 1)},
-                                       "root_pane": {"pane_id": format!("p{}", n + 1)}}),
-                "pane.move" => json!({"created_tab": {"tab_id": format!("t{}", n + 1)}}),
+                "pane.list" => json!({"panes": [
+                    {"pane_id": "p1", "tab_id": p1_tab}, {"pane_id": "p2", "tab_id": "t1"},
+                    {"pane_id": "p3", "tab_id": "t1"}, {"pane_id": "p9", "tab_id": "t1"},
+                    {"pane_id": "p0", "tab_id": "t1"}]}),
+                "tab.create" => fc::tab_create(&format!("t{}", n + 1), &format!("p{}", n + 1)),
+                "pane.move" => {
+                    let pane = params["pane_id"].as_str().unwrap_or("");
+                    let d = &params["destination"];
+                    if d["type"] == "new_tab" {
+                        let t = format!("t{}", n + 1);
+                        fc::pane_move(pane, &t, Some(&t))
+                    } else {
+                        let t = d["tab_id"].as_str().unwrap_or("");
+                        if t == "t1" && Some(into_t1.fetch_add(1, Ordering::SeqCst)) == fail_into_t1
+                        {
+                            return Err(("pane_move_failed", "split refused".into()));
+                        }
+                        fc::pane_move(pane, t, None)
+                    }
+                }
                 _ => json!({"type": "ok"}),
             })
         })
+    }
+
+    /// `(pane, tab)` of every `pane.move` into an existing tab.
+    fn moved_into(c: &crate::fakecandi::FakeCandi) -> Vec<(String, String)> {
+        c.calls("pane.move")
+            .iter()
+            .filter(|m| m["params"]["destination"]["type"] == "tab")
+            .map(|m| {
+                (
+                    m["params"]["pane_id"].as_str().unwrap().to_string(),
+                    m["params"]["destination"]["tab_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                )
+            })
+            .collect()
     }
 
     fn spec_for(m: &Member) -> PaneSpec {
@@ -1184,10 +1321,21 @@ agents:
             .filter(|m| m["params"]["destination"]["type"] == "new_tab")
             .map(|m| m["params"]["pane_id"].as_str().unwrap())
             .collect();
-        assert_eq!(parked, ["p2", "p3", "p9"]);
+        // One temporary tab: the first parked pane opens it, the rest join it.
+        assert_eq!(parked, ["p2"]);
+        assert_eq!(moves[0]["params"]["destination"]["label"], RELAYOUT_TAB);
+        let temp = moves
+            .iter()
+            .filter(|m| m["params"]["destination"]["type"] == "tab");
+        let joined: Vec<&str> = temp
+            .clone()
+            .filter(|m| m["params"]["destination"]["tab_id"] != "t1")
+            .map(|m| m["params"]["pane_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(joined, ["p3", "p9"]);
         let placed: Vec<(&str, &str, &str)> = moves
             .iter()
-            .filter(|m| m["params"]["destination"]["type"] == "tab")
+            .filter(|m| m["params"]["destination"]["tab_id"] == "t1")
             .map(|m| {
                 let d = &m["params"]["destination"];
                 (
@@ -1208,6 +1356,53 @@ agents:
             })
             .collect();
         assert_eq!(placed, want);
+    }
+
+    fn rows_tab() -> crate::team::TabSpec {
+        crate::team::TabSpec {
+            name: "team".into(),
+            layout: jg_runtime::layout::Preset::Rows,
+            board: jg_runtime::layout::Board::Bottom,
+            kind: crate::team::TabKind::Agents,
+        }
+    }
+
+    /// A move that fails halfway puts every still-parked pane back into the
+    /// team tab (beside the first member) and returns the error.
+    #[test]
+    fn apply_tab_layout_puts_parked_panes_back_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi_with(dir.path(), "t1", Some(1));
+        let h = Candi::with_socket(&c.socket);
+        let members = ["p1".to_string(), "p2".into(), "p3".into()];
+        let e = apply_tab_layout(&h, "w1", "t1", &rows_tab(), &members, Some("p9")).unwrap_err();
+        assert!(format!("{e:#}").contains("split refused"), "{e:#}");
+        let into_t1: Vec<String> = moved_into(&c)
+            .into_iter()
+            .filter(|(_, t)| t == "t1")
+            .map(|(p, _)| p)
+            .collect();
+        // First placement ok, second refused, then the two still parked go back.
+        let plan = jg_runtime::layout::plan(rows_tab().layout, 3, rows_tab().board);
+        assert_eq!(into_t1.len(), 4, "{into_t1:?} for plan {plan:?}");
+        let back = &into_t1[2..];
+        assert_eq!(back.len(), 2);
+        assert!(!back.contains(&into_t1[0]), "{into_t1:?}");
+        let last = c.calls("pane.move").last().cloned().unwrap();
+        assert_eq!(last["params"]["destination"]["target_pane_id"], "p1");
+    }
+
+    /// A first member left in another tab is brought back first.
+    #[test]
+    fn apply_tab_layout_brings_the_first_member_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi_with(dir.path(), "t5", None);
+        let h = Candi::with_socket(&c.socket);
+        let members = ["p1".to_string(), "p2".into()];
+        apply_tab_layout(&h, "w1", "t1", &rows_tab(), &members, None).unwrap();
+        let first = &c.calls("pane.move")[0]["params"];
+        assert_eq!(first["pane_id"], "p1");
+        assert_eq!(first["destination"]["tab_id"], "t1");
     }
 
     #[test]

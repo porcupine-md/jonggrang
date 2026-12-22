@@ -24,9 +24,23 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// Ledger rename plus the two announcements. `candi`, when the team is
-/// running, also renames the pane label and the candi agent name. The old
-/// name stays an alias (that is `Ledger::rename_agent`).
+/// How long a rename waits for a just-started agent before candi accepts
+/// its new name (`agent_launch_pending`).
+pub const RENAME_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// What [`rename_and_tell`] did: the renamed agent, and a warning when the
+/// candi label could not be updated (the rename itself still holds).
+pub struct Renamed {
+    pub info: AgentInfo,
+    pub warning: Option<String>,
+}
+
+/// Ledger rename plus the two announcements: the ledger is the source of
+/// truth, so they always happen first. `candi`, when the team is running,
+/// then renames the pane label and the candi agent name, waiting up to
+/// [`RENAME_READY_TIMEOUT`] for an agent that is still starting; failing
+/// that is a warning, not an error. The old name stays an alias (that is
+/// `Ledger::rename_agent`).
 pub fn rename_and_tell(
     ledger: &dyn Ledger,
     inbox: &dyn Inbox,
@@ -34,14 +48,31 @@ pub fn rename_and_tell(
     who: &str,
     new_name: &str,
     candi: Option<&jg_runtime::Candi>,
-) -> Result<AgentInfo> {
+) -> Result<Renamed> {
+    rename_and_tell_within(
+        ledger,
+        inbox,
+        from,
+        who,
+        new_name,
+        candi,
+        RENAME_READY_TIMEOUT,
+    )
+}
+
+/// [`rename_and_tell`] with the candi wait bounded by `ready_timeout`.
+pub fn rename_and_tell_within(
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+    from: &str,
+    who: &str,
+    new_name: &str,
+    candi: Option<&jg_runtime::Candi>,
+    ready_timeout: std::time::Duration,
+) -> Result<Renamed> {
     let before = ledger.get_agent(who)?;
     let old = before.name.clone();
     let info = ledger.rename_agent(who, new_name)?;
-    if let (Some(h), Some(pane)) = (candi, info.pane_id.as_deref()) {
-        h.rename_agent(pane, &info.name)?;
-        h.rename_pane(pane, &info.name)?;
-    }
     if old != info.name {
         let team = format!(
             "{old} is now {} (id {}); messages to {old} still arrive",
@@ -54,7 +85,19 @@ pub fn rename_and_tell(
         );
         inbox.send(from, &info.id, &self_msg)?;
     }
-    Ok(info)
+    let warning = match (candi, info.pane_id.as_deref()) {
+        (Some(h), Some(pane)) => h
+            .relabel_agent(
+                pane,
+                &info.name,
+                ready_timeout,
+                std::time::Duration::from_millis(500),
+            )
+            .err()
+            .map(|e| format!("candi label of pane {pane} not updated: {e}")),
+        _ => None,
+    };
+    Ok(Renamed { info, warning })
 }
 
 /// Serve until EOF on `input`, without runtime liveness (`link_list` shows
@@ -619,19 +662,17 @@ impl Server<'_> {
         let name = req_str(args, "name")?;
         let from = self.me()?.to_string();
         let candi = jg_runtime::Candi::connect().ok();
-        let info = rename_and_tell(
-            self.ledger,
-            self.inbox,
-            &from,
-            &who,
-            &name,
-            candi.as_ref(),
-        )
-        .map_err(fmt_err)?;
-        Ok(format!(
+        let Renamed { info, warning } =
+            rename_and_tell(self.ledger, self.inbox, &from, &who, &name, candi.as_ref())
+                .map_err(fmt_err)?;
+        let mut out = format!(
             "renamed to {} (id {}); the old name still resolves",
             info.name, info.id
-        ))
+        );
+        if let Some(w) = warning {
+            out.push_str(&format!(" (warning: {w})"));
+        }
+        Ok(out)
     }
 
     fn task_add(&self, args: &Map<String, Value>) -> ToolOut {

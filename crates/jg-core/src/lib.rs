@@ -727,6 +727,20 @@ impl SqliteLedger {
         })
     }
 
+    /// Ledger key prefix for an agent's home team tab (from `up` / `agent
+    /// add`): where relayout and `agent show` put its pane.
+    pub const HOME_TAB_META_PREFIX: &'static str = "agent.tab.";
+
+    /// Record `id`'s home team tab.
+    pub fn set_home_tab(&self, id: &str, tab: &str) -> Result<()> {
+        self.set_meta(&format!("{}{id}", Self::HOME_TAB_META_PREFIX), tab)
+    }
+
+    /// `id`'s recorded home team tab, if any.
+    pub fn home_tab(&self, id: &str) -> Result<Option<String>> {
+        self.get_meta(&format!("{}{id}", Self::HOME_TAB_META_PREFIX))
+    }
+
     /// Ledger key prefix for a pane parked on the background `hidden` tab.
     /// The value is the team tab the pane came from.
     pub const HIDDEN_META_PREFIX: &'static str = "agent.hidden.";
