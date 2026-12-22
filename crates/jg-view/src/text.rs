@@ -106,6 +106,25 @@ pub fn split_rows(spans: Spans, w: usize) -> Vec<Spans> {
     rows
 }
 
+/// Rows `s` takes under [`split_rows`] at width `w` (at least 1), and the
+/// row holding character `at` (if given and inside `s`).
+pub fn wrap_rows(s: &str, w: usize, at: Option<usize>) -> (usize, Option<usize>) {
+    let w = w.max(1);
+    let (mut row, mut col, mut found) = (0, 0, None);
+    for (k, c) in s.chars().enumerate() {
+        let cwid = cw(c);
+        if col + cwid > w && col > 0 {
+            row += 1;
+            col = 0;
+        }
+        if at == Some(k) {
+            found = Some(row);
+        }
+        col += cwid;
+    }
+    (row + 1, found)
+}
+
 /// Word-wrap to rows of at most `w` columns; words longer than a row are
 /// split. Leading spaces of continuation rows are dropped.
 pub fn wrap_words(spans: &[Span], w: usize) -> Vec<Spans> {
@@ -322,6 +341,26 @@ mod tests {
         );
         assert_eq!(plain(&truncate(vec![s("hello world")], 6)), "hello…");
         assert_eq!(plain(&clip(vec![s("hello world")], 6)), "hello ");
+    }
+
+    #[test]
+    fn wrap_rows_matches_split_rows() {
+        for (t, w) in [
+            ("", 4),
+            ("abcd", 4),
+            ("abcde", 4),
+            ("ab漢字cd", 3),
+            ("x", 1),
+        ] {
+            let rows = split_rows(vec![s(t)], w);
+            assert_eq!(wrap_rows(t, w, None).0, rows.len(), "{t:?} at {w}");
+        }
+        assert_eq!(wrap_rows("abcdefghij", 4, Some(0)).1, Some(0));
+        assert_eq!(wrap_rows("abcdefghij", 4, Some(4)).1, Some(1));
+        assert_eq!(wrap_rows("abcdefghij", 4, Some(9)).1, Some(2));
+        assert_eq!(wrap_rows("abc", 4, Some(7)).1, None);
+        // A wide char that does not fit moves to the next row.
+        assert_eq!(wrap_rows("ab漢", 3, Some(2)).1, Some(1));
     }
 
     #[test]

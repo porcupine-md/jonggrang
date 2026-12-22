@@ -535,7 +535,9 @@ pub fn viewer_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
         if app.show == Show::Rendered {
             rows.push(Line::from(clip(content, w)));
         } else if app.wrap {
-            for (k, r) in split_rows(content, cw).into_iter().enumerate() {
+            // The top line may be scrolled partway: drop its hidden rows.
+            let skip = if i == app.scroll { app.skip } else { 0 };
+            for (k, r) in split_rows(content, cw).into_iter().enumerate().skip(skip) {
                 if rows.len() >= h {
                     break;
                 }
@@ -633,6 +635,9 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         let mut flags = vec![];
         if app.wrap && app.show != Show::Rendered {
             flags.push("wrap".to_string());
+            if app.skip > 0 {
+                flags.push(format!("line {} row {}", app.scroll + 1, app.skip + 1));
+            }
         }
         if app.hscroll > 0 && !app.wrap {
             flags.push(format!("col {}", app.hscroll + 1));

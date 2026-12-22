@@ -264,6 +264,124 @@ fn toml_and_typescript_files() {
     }
 }
 
+/// `min.js`: a short line, one 5000-char line (filler a–j, a lone `Q` at
+/// char 3000), then `tail`.
+fn minified(r: &Path) -> String {
+    let mut long: String = "abcdefghij".repeat(500);
+    long.replace_range(3000..3001, "Q");
+    std::fs::write(r.join("min.js"), format!("// min\n{long}\ntail\n")).unwrap();
+    long
+}
+
+/// Text rows of the viewer body (header, border and gutter stripped).
+fn body_rows(a: &App, out: &str) -> Vec<String> {
+    out.lines()
+        .skip(2)
+        .take(a.view_h)
+        .map(|l| l.chars().skip(1 + a.gutter_width()).collect())
+        .collect()
+}
+
+/// Soft wrap scrolls by screen rows, so a 5000-char line (63 rows at 80
+/// columns) can be read to its end, not just its first screen.
+#[test]
+fn wrap_scrolls_inside_a_long_line() {
+    let (_t, r) = fixture();
+    minified(&r);
+    let mut a = app(&r, Some("min.js"), false);
+    a.wrap = true;
+    let out = render(&mut a, 80, 24);
+    let rows = a.view_h;
+    assert!(out.contains("// min"), "{out}");
+    // Row by row into line 2.
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!((a.scroll, a.skip), (1, 1));
+    let out = render(&mut a, 80, 24);
+    assert!(!out.contains("// min"), "{out}");
+    assert!(out.contains("line 2 row 2"), "status shows the row: {out}");
+    // Page down twice: still inside line 2, deeper.
+    key(&mut a, KeyCode::PageDown);
+    key(&mut a, KeyCode::PageDown);
+    assert_eq!((a.scroll, a.skip), (1, 1 + 2 * rows));
+    let out = render(&mut a, 80, 24);
+    assert!(!out.contains("tail"), "{out}");
+    // The end: the last rows of line 2, then line 3 at the bottom.
+    key(&mut a, KeyCode::Char('G'));
+    let out = render(&mut a, 80, 24);
+    let body = body_rows(&a, &out);
+    assert_eq!(a.scroll, 1);
+    assert!(a.skip > 40, "deep inside line 2: {}", a.skip);
+    assert!(body.iter().any(|l| l.ends_with("hij")), "{out}");
+    assert!(
+        out.contains("   3 ▎ tail") || out.contains("3   tail"),
+        "{out}"
+    );
+    // Further down does nothing; back up row by row crosses into line 1.
+    let end = (a.scroll, a.skip);
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!((a.scroll, a.skip), end);
+    key(&mut a, KeyCode::Char('g'));
+    assert_eq!((a.scroll, a.skip), (0, 0));
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('k'));
+    key(&mut a, KeyCode::Char('k'));
+    assert_eq!((a.scroll, a.skip), (0, 0));
+    // From line 2 row 1, one row up is line 1.
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('k'));
+    assert_eq!((a.scroll, a.skip), (0, 0));
+    // Wrap off: back to whole lines.
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('w'));
+    assert_eq!(a.skip, 0);
+}
+
+/// Search hits and `path:LINE` targets land on the right row when wrapped.
+#[test]
+fn wrap_search_and_line_target() {
+    let (_t, r) = fixture();
+    let long = minified(&r);
+    let mut a = app(&r, Some("min.js"), false);
+    a.wrap = true;
+    render(&mut a, 80, 24);
+    a.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    a.on_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE));
+    a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(a.search.as_ref().unwrap().hits, vec![(1, 3000, 3001)]);
+    let out = render(&mut a, 80, 24);
+    assert_eq!(a.scroll, 1);
+    assert!(a.skip > 20, "scrolled into line 2: {}", a.skip);
+    let body = body_rows(&a, &out);
+    let at = body.iter().position(|l| l.contains('Q'));
+    let at = at.unwrap_or_else(|| panic!("hit not on screen:\n{out}"));
+    assert!(
+        (a.view_h / 4..a.view_h / 2).contains(&at),
+        "hit about a third down (row {at} of {}):\n{out}",
+        a.view_h
+    );
+    // The rows shown are consecutive slices of the line.
+    let joined: String = body[..at + 1].concat();
+    assert!(long.contains(&joined), "rows are a slice of line 2");
+    // path:LINE with wrap on: line 3 about a third down, under the end of
+    // the long line 2 (the file goes on, so nothing clamps it).
+    let more: String = (4..=40).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(r.join("long.js"), format!("// min\n{long}\ntail\n{more}")).unwrap();
+    a.open(&r.join("long.js"), Some(3));
+    let out = render(&mut a, 80, 24);
+    assert_eq!(a.mark_line, Some(3));
+    assert_eq!(a.scroll, 1, "{out}");
+    let at = out.lines().position(|l| l.contains("tail")).unwrap();
+    assert_eq!(at - 2, a.view_h / 3, "{out}");
+    assert!(body_rows(&a, &out)[0].starts_with(|c: char| c.is_ascii_lowercase()));
+    // Without wrap the same target keeps the old line-based placement.
+    a.wrap = false;
+    a.open(&r.join("long.js"), Some(20));
+    render(&mut a, 80, 24);
+    assert_eq!((a.scroll, a.skip), (19 - a.view_h / 3, 0));
+}
+
 #[test]
 fn markdown_preview_and_source() {
     let (_t, r) = fixture();

@@ -6,7 +6,7 @@ use crate::git::{added_diff, folder_marks, parse_hunks, Gutter, Mark, Repo};
 use crate::gitview::GitView;
 use crate::highlight::{syntax_for, Highlighter, MAX_LINES};
 use crate::target::parse_target;
-use crate::text::{find_all, plain, str_width};
+use crate::text::{find_all, plain, wrap_rows};
 use crate::tree::{all_files, Tree};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -126,6 +126,9 @@ pub struct App {
     pub wrap: bool,
     /// First logical line (row for rendered markdown) at the top.
     pub scroll: usize,
+    /// Wrapped rows of line `scroll` hidden above the top (soft wrap only),
+    /// so a line taller than the screen can be scrolled through.
+    pub skip: usize,
     pub hscroll: usize,
     /// The line `path:LINE` asked for (highlighted number).
     pub mark_line: Option<usize>,
@@ -193,6 +196,7 @@ impl App {
             md: None,
             wrap: false,
             scroll: 0,
+            skip: 0,
             hscroll: 0,
             mark_line: None,
             jump: None,
@@ -307,6 +311,7 @@ impl App {
         };
         self.doc = Some(doc);
         self.scroll = 0;
+        self.skip = 0;
         self.hscroll = 0;
         self.mark_line = line;
         self.jump = line;
@@ -381,6 +386,7 @@ impl App {
         }
         self.show = s;
         self.scroll = 0;
+        self.skip = 0;
         self.hscroll = 0;
         self.search = None;
         if s == Show::Diff && self.diff.is_none() {
@@ -488,38 +494,129 @@ impl App {
         }
     }
 
-    /// Rows logical line `i` takes when wrapped to the content width.
-    fn rows_of(&self, i: usize, content_w: usize) -> usize {
-        if !self.wrap || self.show == Show::Rendered {
-            return 1;
-        }
-        let w = str_width(&self.line_text(i));
-        w.div_ceil(content_w.max(1)).max(1)
+    /// Soft wrap applies (rendered markdown is laid out already).
+    fn wrapping(&self) -> bool {
+        self.wrap && self.show != Show::Rendered
     }
 
-    pub fn max_scroll(&self) -> usize {
+    /// Width of the text column (viewer minus gutter).
+    fn content_w(&self) -> usize {
+        self.view_w.saturating_sub(self.gutter_width()).max(1)
+    }
+
+    /// Rows logical line `i` takes on screen (1 unless wrapping).
+    fn rows_of(&self, i: usize) -> usize {
+        if !self.wrapping() {
+            return 1;
+        }
+        wrap_rows(&self.line_text(i), self.content_w(), None).0
+    }
+
+    /// The lowest top position, as (line, skipped rows): the last screenful.
+    fn max_pos(&self) -> (usize, usize) {
         let n = self.line_count();
         let h = self.view_h.max(1);
-        if !self.wrap || self.show == Show::Rendered {
-            return n.saturating_sub(h);
+        if !self.wrapping() {
+            return (n.saturating_sub(h), 0);
         }
-        let cw = self.view_w.saturating_sub(self.gutter_width()).max(1);
         let mut rows = 0;
         let mut i = n;
         while i > 0 {
-            let r = self.rows_of(i - 1, cw);
+            let r = self.rows_of(i - 1);
             if rows + r > h {
-                break;
+                return (i - 1, rows + r - h);
             }
             rows += r;
             i -= 1;
         }
-        i
+        (0, 0)
     }
 
+    /// First line at the top when scrolled to the end.
+    pub fn max_scroll(&self) -> usize {
+        self.max_pos().0
+    }
+
+    /// Keep the top position inside the document and the skip inside its line.
+    fn clamp_scroll(&mut self) {
+        if !self.wrapping() {
+            self.skip = 0;
+        }
+        let max = self.max_pos();
+        if (self.scroll, self.skip) > max {
+            (self.scroll, self.skip) = max;
+        }
+        self.skip = self.skip.min(self.rows_of(self.scroll).saturating_sub(1));
+    }
+
+    /// Scroll by `d` screen rows (logical lines when not wrapping).
     fn scroll_by(&mut self, d: isize) {
-        let max = self.max_scroll() as isize;
-        self.scroll = (self.scroll as isize + d).clamp(0, max.max(0)) as usize;
+        if !self.wrapping() {
+            self.skip = 0;
+            let max = self.max_scroll() as isize;
+            self.scroll = (self.scroll as isize + d).clamp(0, max.max(0)) as usize;
+            return;
+        }
+        let n = self.line_count();
+        let mut left = d.unsigned_abs();
+        if d > 0 {
+            let max = self.max_pos();
+            while left > 0 && (self.scroll, self.skip) < max && self.scroll < n {
+                let rest = self.rows_of(self.scroll) - self.skip;
+                if left < rest {
+                    self.skip += left;
+                    left = 0;
+                } else {
+                    left -= rest;
+                    self.scroll += 1;
+                    self.skip = 0;
+                }
+            }
+        } else {
+            while left > 0 && (self.scroll, self.skip) > (0, 0) {
+                if left <= self.skip {
+                    self.skip -= left;
+                    left = 0;
+                } else {
+                    left -= self.skip + 1;
+                    self.scroll -= 1;
+                    self.skip = self.rows_of(self.scroll) - 1;
+                }
+            }
+        }
+        self.clamp_scroll();
+    }
+
+    /// Put row `row` of line `line` about a third down the screen.
+    fn scroll_to(&mut self, line: usize, row: usize) {
+        self.scroll = line;
+        self.skip = if self.wrapping() { row } else { 0 };
+        if self.wrapping() {
+            self.scroll_by(-((self.view_h / 3) as isize));
+        } else {
+            self.scroll = line.saturating_sub(self.view_h / 3);
+        }
+        self.clamp_scroll();
+    }
+
+    /// Is row `row` of line `line` on screen?
+    fn row_visible(&self, line: usize, row: usize) -> bool {
+        let h = self.view_h.max(1);
+        if (line, row) < (self.scroll, self.skip) {
+            return false;
+        }
+        let mut off = 0;
+        let mut i = self.scroll;
+        let mut skip = self.skip;
+        while i < line {
+            off += self.rows_of(i) - skip;
+            skip = 0;
+            if off >= h {
+                return false;
+            }
+            i += 1;
+        }
+        off + row - skip < h
     }
 
     /// Bring the app up to date for a `w`×`h` frame: layout, rendered
@@ -558,9 +655,9 @@ impl App {
             }
         }
         if let Some(l) = self.jump.take() {
-            self.scroll = l.saturating_sub(1).saturating_sub(self.view_h / 3);
+            self.scroll_to(l.saturating_sub(1), 0);
         }
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.clamp_scroll();
         if self.show == Show::Source {
             if let (Some(hl), Some(d)) = (&mut self.hl, &self.doc) {
                 hl.ensure(&d.lines, self.scroll + self.view_h + 1);
@@ -610,14 +707,21 @@ impl App {
             return;
         };
         let msg = format!("match {}/{}", s.cur + 1, s.hits.len());
-        if line < self.scroll || line >= self.scroll + self.view_h.max(1) {
-            self.scroll = line.saturating_sub(self.view_h / 3);
+        let row = if self.wrapping() {
+            wrap_rows(&self.line_text(line), self.content_w(), Some(col))
+                .1
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if !self.row_visible(line, row) {
+            self.scroll_to(line, row);
         }
         let cw = self.view_w.saturating_sub(self.gutter_width());
         if !self.wrap && (col < self.hscroll || col >= self.hscroll + cw) {
             self.hscroll = col.saturating_sub(cw / 3);
         }
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.clamp_scroll();
         self.flash = Some(msg);
     }
 
@@ -869,8 +973,8 @@ impl App {
             KeyCode::Char('u') if ctrl => self.scroll_by(-page / 2),
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
             KeyCode::PageUp | KeyCode::Char('b') => self.scroll_by(-page),
-            KeyCode::Char('g') | KeyCode::Home => self.scroll = 0,
-            KeyCode::Char('G') | KeyCode::End => self.scroll = self.max_scroll(),
+            KeyCode::Char('g') | KeyCode::Home => (self.scroll, self.skip) = (0, 0),
+            KeyCode::Char('G') | KeyCode::End => (self.scroll, self.skip) = self.max_pos(),
             KeyCode::Char('h') | KeyCode::Left if !self.wrap => {
                 self.hscroll = self.hscroll.saturating_sub(8)
             }
@@ -878,6 +982,7 @@ impl App {
             KeyCode::Char('w') => {
                 self.wrap = !self.wrap;
                 self.hscroll = 0;
+                self.skip = 0;
                 self.flash = Some(format!(
                     "soft wrap {}",
                     if self.wrap { "on" } else { "off" }
