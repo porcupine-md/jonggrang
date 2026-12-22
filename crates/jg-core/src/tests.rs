@@ -1,0 +1,552 @@
+use super::*;
+use std::process::Command;
+use std::sync::{Arc, Barrier};
+
+fn nt(title: &str, paths: &[&str]) -> NewTask {
+    NewTask {
+        id: None,
+        title: title.into(),
+        goal: String::new(),
+        role: Role::Worker,
+        paths: paths.iter().map(|s| s.to_string()).collect(),
+        deps: vec![],
+        agent: None,
+        graph: None,
+        accept: None,
+        preview: None,
+    }
+}
+
+fn agent(l: &SqliteLedger, name: &str, role: Role, kind: &str) {
+    l.register_agent(AgentInfo {
+        name: name.into(),
+        role,
+        kind: kind.into(),
+        pane_id: None,
+        status: "idle".into(),
+        context_used: None,
+        last_seen: 0,
+    })
+    .unwrap();
+}
+
+fn setup() -> (tempfile::TempDir, SqliteLedger) {
+    let d = tempfile::tempdir().unwrap();
+    let l = SqliteLedger::open(d.path()).unwrap();
+    (d, l)
+}
+
+#[test]
+fn open_creates_db_and_reopens() {
+    let (d, l) = setup();
+    assert!(db_path(d.path()).exists());
+    l.add_task(nt("a", &[])).unwrap();
+    drop(l);
+    let l = SqliteLedger::open(d.path()).unwrap();
+    assert_eq!(l.list_tasks(None).unwrap().len(), 1);
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SqliteLedger>();
+}
+
+#[test]
+fn add_task_ids_and_validation() {
+    let (_d, l) = setup();
+    assert_eq!(l.add_task(nt("a", &[])).unwrap().id, "t1");
+    let mut x = nt("x", &[]);
+    x.id = Some("t2".into());
+    l.add_task(x.clone()).unwrap();
+    assert!(matches!(l.add_task(x), Err(Error::Conflict(_))));
+    assert_eq!(l.add_task(nt("b", &[])).unwrap().id, "t3");
+    assert!(matches!(l.add_task(nt("  ", &[])), Err(Error::Invalid(_))));
+    let mut bad = nt("dep", &[]);
+    bad.deps = vec!["nope".into()];
+    assert!(matches!(l.add_task(bad), Err(Error::Invalid(_))));
+    assert!(matches!(
+        l.add_task(nt("g", &["src/["])),
+        Err(Error::Invalid(_))
+    ));
+    let ev = l.events_since(0).unwrap();
+    assert_eq!(ev.iter().filter(|e| e.kind == "task.added").count(), 3);
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Queued);
+    assert!(matches!(l.get_task("zz"), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn deps_gate_ready() {
+    let (_d, l) = setup();
+    let a = l.add_task(nt("a", &[])).unwrap();
+    let mut b = nt("b", &[]);
+    b.deps = vec![a.id.clone()];
+    let b = l.add_task(b).unwrap();
+    let ready: Vec<_> = l.ready_tasks().unwrap().into_iter().map(|t| t.id).collect();
+    assert_eq!(ready, vec![a.id.clone()]);
+    agent(&l, "w1", Role::Worker, "claude");
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, a.id);
+    // b not ready while a is active
+    assert!(l.ready_tasks().unwrap().is_empty());
+    l.finish(&a.id, "w1").unwrap();
+    let ready: Vec<_> = l.ready_tasks().unwrap().into_iter().map(|t| t.id).collect();
+    assert_eq!(ready, vec![b.id]);
+}
+
+#[test]
+fn lifecycle_pass_and_fail() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    let mut p = nt("pass", &["src/a/**"]);
+    p.accept = Some("echo ok".into());
+    let p = l.add_task(p).unwrap();
+    let mut f = nt("fail", &["src/b/**"]);
+    f.accept = Some("echo broken >&2; exit 1".into());
+    let f = l.add_task(f).unwrap();
+
+    assert!(matches!(l.next_task("nobody"), Err(Error::NotFound(_))));
+    let t = l.next_task("w1").unwrap().unwrap();
+    assert_eq!(
+        (t.id.as_str(), t.status),
+        (p.id.as_str(), TaskStatus::Claimed)
+    );
+    assert_eq!(t.assignee.as_deref(), Some("w1"));
+    assert_eq!(l.current_task("w1").unwrap().unwrap().id, p.id);
+    assert!(matches!(l.next_task("w1"), Err(Error::Refused(_))));
+    assert_eq!(l.leases().unwrap().len(), 1);
+    assert_eq!(l.mark_running(&p.id).unwrap().status, TaskStatus::Running);
+    assert_eq!(l.mark_running(&p.id).unwrap().status, TaskStatus::Running);
+    assert!(matches!(l.finish(&p.id, "w2"), Err(Error::Refused(_))));
+    let (t, g) = l.finish(&p.id, "w1").unwrap();
+    assert!(g.passed && g.output.contains("ok"));
+    assert_eq!(t.status, TaskStatus::Done);
+    assert!(l.leases().unwrap().is_empty());
+    assert!(l.current_task("w1").unwrap().is_none());
+
+    let t = l.next_task("w1").unwrap().unwrap();
+    assert_eq!(t.id, f.id);
+    let (t, g) = l.finish(&f.id, "w1").unwrap();
+    assert!(!g.passed);
+    assert_eq!(t.status, TaskStatus::Review);
+    assert!(t.note.unwrap().contains("broken"));
+    assert!(l.leases().unwrap().is_empty());
+    assert!(l.next_task("w1").unwrap().is_none());
+
+    let t = l.retry(&f.id).unwrap();
+    assert_eq!((t.status, t.assignee), (TaskStatus::Queued, None));
+    assert!(matches!(l.retry(&f.id), Err(Error::Refused(_))));
+
+    let kinds: Vec<String> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    for k in [
+        "task.added",
+        "task.claimed",
+        "task.running",
+        "task.done",
+        "task.review",
+        "task.queued",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "missing {k}: {kinds:?}");
+    }
+}
+
+#[test]
+fn routing_by_role_and_kind() {
+    let (_d, l) = setup();
+    agent(&l, "pi1", Role::Worker, "pi");
+    agent(&l, "rev", Role::Reviewer, "claude");
+    let mut c = nt("claude only", &[]);
+    c.agent = Some("claude".into());
+    l.add_task(c).unwrap();
+    let mut r = nt("review", &[]);
+    r.role = Role::Reviewer;
+    let r = l.add_task(r).unwrap();
+    let any = l.add_task(nt("any", &[])).unwrap();
+    assert_eq!(l.next_task("pi1").unwrap().unwrap().id, any.id);
+    assert_eq!(l.next_task("rev").unwrap().unwrap().id, r.id);
+}
+
+#[test]
+fn overlapping_globs_skip_conflicting_task() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    agent(&l, "w2", Role::Worker, "pi");
+    let a = l.add_task(nt("api", &["src/api/**"])).unwrap();
+    let b = l.add_task(nt("api file", &["src/api/x.rs"])).unwrap();
+    let c = l.add_task(nt("ui", &["src/ui/**"])).unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, a.id);
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, c.id);
+    agent(&l, "w3", Role::Worker, "pi");
+    assert!(l.next_task("w3").unwrap().is_none());
+    l.set_status(&a.id, TaskStatus::Blocked, Some("human"))
+        .unwrap();
+    assert_eq!(l.next_task("w3").unwrap().unwrap().id, b.id);
+}
+
+#[test]
+fn check_path_and_extend_lease() {
+    let (d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    agent(&l, "w2", Role::Worker, "claude");
+    let a = l.next_task("w1").unwrap();
+    assert!(a.is_none());
+    let a = l.add_task(nt("a", &["src/api/**"])).unwrap();
+    let b = l.add_task(nt("b", &["src/ui/**"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.next_task("w2").unwrap();
+    assert_eq!(
+        l.check_path(Some(&a.id), "./src/api/x.rs").unwrap(),
+        LeaseCheck::Own
+    );
+    let abs = d.path().join("src/api/x.rs");
+    assert_eq!(
+        l.check_path(Some(&a.id), abs.to_str().unwrap()).unwrap(),
+        LeaseCheck::Own
+    );
+    match l.check_path(Some(&a.id), "src/ui/y.rs").unwrap() {
+        LeaseCheck::Other(lease) => {
+            assert_eq!((lease.task_id, lease.holder), (b.id.clone(), "w2".into()))
+        }
+        x => panic!("{x:?}"),
+    }
+    assert_eq!(
+        l.check_path(Some(&a.id), "README.md").unwrap(),
+        LeaseCheck::Free
+    );
+    assert!(matches!(
+        l.check_path(None, "src/api/x.rs").unwrap(),
+        LeaseCheck::Other(_)
+    ));
+
+    assert!(matches!(
+        l.extend_lease(&a.id, "src/ui/z.rs"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        l.extend_lease(&a.id, "src/**"),
+        Err(Error::Conflict(_))
+    ));
+    let lease = l.extend_lease(&a.id, "README.md").unwrap();
+    assert_eq!(
+        (lease.task_id.as_str(), lease.holder.as_str()),
+        (a.id.as_str(), "w1")
+    );
+    l.extend_lease(&a.id, "README.md").unwrap(); // idempotent
+    assert_eq!(
+        l.check_path(Some(&a.id), "README.md").unwrap(),
+        LeaseCheck::Own
+    );
+    assert_eq!(l.leases().unwrap().len(), 3);
+    assert!(l
+        .events_since(0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "lease.extended"));
+    let q = l.add_task(nt("q", &[])).unwrap();
+    assert!(matches!(
+        l.extend_lease(&q.id, "docs/**"),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
+fn set_status_rules() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    let a = l.add_task(nt("a", &["x/**"])).unwrap();
+    assert!(matches!(
+        l.set_status(&a.id, TaskStatus::Running, None),
+        Err(Error::Refused(_))
+    ));
+    l.next_task("w1").unwrap();
+    let t = l.set_status(&a.id, TaskStatus::Running, None).unwrap();
+    assert_eq!(t.status, TaskStatus::Running);
+    assert_eq!(l.leases().unwrap().len(), 1);
+    let t = l
+        .set_status(&a.id, TaskStatus::Queued, Some("back"))
+        .unwrap();
+    assert_eq!((t.assignee, t.note.as_deref()), (None, Some("back")));
+    assert!(l.leases().unwrap().is_empty());
+    assert!(l
+        .events_since(0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "task.running"));
+}
+
+#[test]
+fn record_base_first_touch_only() {
+    let (_d, l) = setup();
+    let a = l.add_task(nt("a", &[])).unwrap();
+    l.record_base(&a.id, "./b.txt", Some("one".into())).unwrap();
+    l.record_base(&a.id, "a.txt", None).unwrap();
+    l.record_base(&a.id, "b.txt", Some("two".into())).unwrap();
+    let t = l.touched(&a.id).unwrap();
+    assert_eq!(
+        t,
+        vec![
+            Touched {
+                path: "b.txt".into(),
+                base: Some("one".into())
+            },
+            Touched {
+                path: "a.txt".into(),
+                base: None
+            },
+        ]
+    );
+    assert!(matches!(
+        l.record_base("nope", "x", None),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn agents_and_heartbeat() {
+    let (_d, l) = setup();
+    assert!(matches!(l.get_agent("w1"), Err(Error::NotFound(_))));
+    assert!(matches!(
+        l.heartbeat("w1", None, None),
+        Err(Error::NotFound(_))
+    ));
+    agent(&l, "w1", Role::Worker, "claude");
+    l.heartbeat("w1", Some("working"), Some(0.5)).unwrap();
+    l.heartbeat("w1", None, None).unwrap();
+    let a = l.get_agent("w1").unwrap();
+    assert_eq!((a.status.as_str(), a.context_used), ("working", Some(0.5)));
+    assert!(a.last_seen > 0);
+    agent(&l, "w1", Role::Reviewer, "pi");
+    let a = l.get_agent("w1").unwrap();
+    assert_eq!((a.role, a.kind.as_str()), (Role::Reviewer, "pi"));
+    assert_eq!(l.list_agents().unwrap().len(), 1);
+}
+
+#[test]
+fn events_roundtrip() {
+    let (_d, l) = setup();
+    let s1 = l
+        .emit("x.one", Some("t1"), Some("w"), json!({"a": 1}))
+        .unwrap();
+    let s2 = l.emit("x.two", None, None, json!(null)).unwrap();
+    assert!(s2 > s1);
+    let ev = l.events_since(s1).unwrap();
+    assert_eq!(ev.len(), 1);
+    assert_eq!((ev[0].kind.as_str(), ev[0].seq), ("x.two", s2));
+    let ev = l.events_since(0).unwrap();
+    assert_eq!(ev[0].data, json!({"a": 1}));
+    assert_eq!(ev[0].task_id.as_deref(), Some("t1"));
+}
+
+#[test]
+fn finish_refused_when_context_high() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    let a = l.add_task(nt("a", &[])).unwrap();
+    l.next_task("w1").unwrap();
+    l.heartbeat("w1", None, Some(0.9)).unwrap();
+    match l.finish(&a.id, "w1") {
+        Err(Error::Refused(m)) => assert!(m.contains("90%") && m.contains("compact"), "{m}"),
+        x => panic!("{x:?}"),
+    }
+    assert_eq!(l.get_task(&a.id).unwrap().status, TaskStatus::Claimed);
+    l.heartbeat("w1", None, Some(0.85)).unwrap();
+    assert_eq!(l.finish(&a.id, "w1").unwrap().0.status, TaskStatus::Done);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn finish_commits_only_touched_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::write(root.join("keep.txt"), "old\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "bye\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    );
+    let l = SqliteLedger::open(root).unwrap();
+    agent(&l, "w1", Role::Worker, "claude");
+    let mut t = nt("edit things", &["src/**", "keep.txt", "gone.txt"]);
+    t.accept = Some("test -f src/new.rs".into());
+    let a = l.add_task(t).unwrap();
+    l.next_task("w1").unwrap();
+    // task edits
+    l.record_base(&a.id, "keep.txt", Some("old\n".into()))
+        .unwrap();
+    std::fs::write(root.join("keep.txt"), "new\n").unwrap();
+    l.record_base(&a.id, "src/new.rs", None).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/new.rs"), "fn main() {}\n").unwrap();
+    l.record_base(&a.id, "gone.txt", Some("bye\n".into()))
+        .unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    l.record_base(&a.id, "src/tmp.rs", None).unwrap(); // created then deleted
+                                                       // unrelated dirty + staged files
+    std::fs::write(root.join("unrelated.txt"), "dirty\n").unwrap();
+    std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
+    git(root, &["add", "staged.txt"]);
+
+    let (t, g) = l.finish(&a.id, "w1").unwrap();
+    assert!(g.passed, "{}", g.output);
+    assert_eq!(t.status, TaskStatus::Done);
+    let sha = t.note.clone().unwrap();
+    assert!(git(root, &["rev-parse", "--short", "HEAD"]).trim() == sha);
+    let msg = git(root, &["log", "-1", "--format=%s"]);
+    assert_eq!(msg.trim(), format!("{}: edit things", a.id));
+    let mut files: Vec<String> = git(root, &["show", "--name-only", "--format=", "HEAD"])
+        .lines()
+        .map(String::from)
+        .collect();
+    files.sort();
+    assert_eq!(files, vec!["gone.txt", "keep.txt", "src/new.rs"]);
+    let status = git(root, &["status", "--porcelain"]);
+    assert!(status.contains("?? unrelated.txt"), "{status}");
+    assert!(status.contains("A  staged.txt"), "{status}");
+
+    // nothing to commit: done without sha
+    let b = l.add_task(nt("noop", &["keep.txt"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.record_base(&b.id, "keep.txt", Some("new\n".into()))
+        .unwrap();
+    let (t, _) = l.finish(&b.id, "w1").unwrap();
+    assert_eq!((t.status, t.note), (TaskStatus::Done, None));
+}
+
+#[test]
+fn task_diff_output() {
+    let (d, l) = setup();
+    let a = l.add_task(nt("a", &[])).unwrap();
+    let root = d.path();
+    std::fs::write(root.join("f.txt"), "1\n2\nTHREE\n4\n").unwrap();
+    l.record_base(&a.id, "f.txt", Some("1\n2\n3\n4\n".into()))
+        .unwrap();
+    std::fs::write(root.join("new.txt"), "hello\n").unwrap();
+    l.record_base(&a.id, "new.txt", None).unwrap();
+    l.record_base(&a.id, "del.txt", Some("bye\n".into()))
+        .unwrap();
+    std::fs::write(root.join("same.txt"), "x\n").unwrap();
+    l.record_base(&a.id, "same.txt", Some("x\n".into()))
+        .unwrap();
+    let diff = task_diff(&l, &a.id).unwrap();
+    let expected = "\
+--- a/f.txt
++++ b/f.txt
+@@ -1,4 +1,4 @@
+ 1
+ 2
+-3
++THREE
+ 4
+--- a/new.txt
++++ b/new.txt
+@@ -0,0 +1 @@
++hello
+--- a/del.txt
++++ b/del.txt
+@@ -1 +0,0 @@
+-bye
+";
+    assert_eq!(diff, expected);
+    assert!(matches!(task_diff(&l, "nope"), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn parse_plan_shapes() {
+    let list = "- title: one\n  paths: [\"src/**\"]\n- id: x\n  title: two\n  role: reviewer\n  deps: [t1]\n";
+    let v = parse_plan(list).unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].role, Role::Worker);
+    assert_eq!(v[1].id.as_deref(), Some("x"));
+    assert_eq!(v[1].role, Role::Reviewer);
+    let map = "tasks:\n  - title: one\n    accept: \"cargo test\"\n    graph:\n      nodes: [a]\n      edges: [\"a -> b\"]\n    preview: { browser: /todos }\n";
+    let v = parse_plan(map).unwrap();
+    assert_eq!(v[0].accept.as_deref(), Some("cargo test"));
+    assert_eq!(v[0].graph.as_ref().unwrap().edges, vec!["a -> b"]);
+    assert_eq!(
+        v[0].preview.as_ref().unwrap().browser.as_deref(),
+        Some("/todos")
+    );
+    for bad in [
+        "just text",
+        "foo: 1",
+        "tasks: 3",
+        "- goal: no title",
+        "[: bad",
+    ] {
+        match parse_plan(bad) {
+            Err(Error::Invalid(m)) => assert!(!m.is_empty()),
+            x => panic!("{bad}: {x:?}"),
+        }
+    }
+    match parse_plan("- title: a\n- goal: no title\n") {
+        Err(Error::Invalid(m)) => assert!(m.contains("#2"), "{m}"),
+        x => panic!("{x:?}"),
+    }
+}
+
+#[test]
+fn concurrent_next_task_claims_each_once() {
+    const N: usize = 8;
+    let d = tempfile::tempdir().unwrap();
+    let root = Arc::new(d.path().to_path_buf());
+    // Phase 1: 8 threads open a brand-new db at once.
+    // Phase 2 (after main adds tasks): each calls next_task.
+    let open_barrier = Arc::new(Barrier::new(N));
+    let go = Arc::new(Barrier::new(N + 1));
+    let handles: Vec<_> = (0..N)
+        .map(|i| {
+            let (root, ob, go) = (root.clone(), open_barrier.clone(), go.clone());
+            std::thread::spawn(move || {
+                ob.wait();
+                let l = SqliteLedger::open(&root).unwrap();
+                agent(&l, &format!("w{i}"), Role::Worker, "claude");
+                go.wait(); // ready
+                go.wait(); // tasks added
+                l.next_task(&format!("w{i}")).unwrap().map(|t| t.id)
+            })
+        })
+        .collect();
+    go.wait();
+    let l = SqliteLedger::open(&root).unwrap();
+    for i in 0..N {
+        l.add_task(nt(&format!("task {i}"), &[&format!("mod{i}/**")]))
+            .unwrap();
+    }
+    go.wait();
+    let mut got: Vec<String> = handles
+        .into_iter()
+        .map(|h| h.join().unwrap().expect("each agent gets a task"))
+        .collect();
+    got.sort();
+    got.dedup();
+    assert_eq!(got.len(), N);
+    assert_eq!(l.leases().unwrap().len(), N);
+    for t in l.list_tasks(None).unwrap() {
+        assert_eq!(t.status, TaskStatus::Claimed);
+    }
+}

@@ -1,0 +1,648 @@
+//! Policies. Order matters: the first Block wins and later policies do not run.
+use crate::identity::context_used;
+use crate::security;
+use jg_proto::*;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// Inbox batch limits for inbox-inject and stop-gate.
+pub const BATCH_MAX_MSGS: usize = 20;
+pub const BATCH_MAX_CHARS: usize = 16_000;
+
+/// A decision plus diagnostic notes (internal errors that failed open). The
+/// CLI prints notes on stderr.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub decision: HookDecision,
+    /// Name of the policy that blocked, if any.
+    pub policy: Option<&'static str>,
+    pub notes: Vec<String>,
+}
+
+type Block = Option<(&'static str, String)>;
+
+struct St<'a> {
+    input: &'a HookInput,
+    id: &'a Identity,
+    ledger: &'a dyn Ledger,
+    inbox: &'a dyn Inbox,
+    notes: Vec<String>,
+    contexts: Vec<String>,
+}
+
+impl St<'_> {
+    fn note(&mut self, policy: &str, e: impl std::fmt::Display) {
+        self.notes
+            .push(format!("jonggrang hook: {policy} skipped (fail open): {e}"));
+    }
+    /// Directory relative tool paths resolve against.
+    fn base(&self) -> PathBuf {
+        self.input
+            .cwd
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.id.root.clone())
+    }
+    fn tool(&self) -> Option<&Tool> {
+        self.input.tool.as_ref()
+    }
+    fn is_edit(&self) -> bool {
+        matches!(self.tool(), Some(Tool::Edit | Tool::Write))
+    }
+}
+
+/// Run every policy for the event. See [`Outcome`].
+pub fn decide_with_notes(
+    input: &HookInput,
+    id: &Identity,
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+) -> Outcome {
+    let mut st = St {
+        input,
+        id,
+        ledger,
+        inbox,
+        notes: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let blocked = match input.event {
+        HookEvent::PreTool => pre_tool(&mut st),
+        HookEvent::PostTool => post_tool(&mut st),
+        HookEvent::PromptSubmit => prompt_submit(&mut st),
+        HookEvent::Stop => stop(&mut st),
+        HookEvent::SessionStart => session_start(&mut st),
+    };
+    match blocked {
+        Some((policy, reason)) => {
+            emit_blocked(&mut st, policy, &reason);
+            Outcome {
+                decision: HookDecision::Block { reason },
+                policy: Some(policy),
+                notes: st.notes,
+            }
+        }
+        None => {
+            let ctx: Vec<String> = st
+                .contexts
+                .into_iter()
+                .filter(|c| !c.trim().is_empty())
+                .collect();
+            Outcome {
+                decision: HookDecision::Allow {
+                    context: (!ctx.is_empty()).then(|| ctx.join("\n\n")),
+                },
+                policy: None,
+                notes: st.notes,
+            }
+        }
+    }
+}
+
+fn emit_blocked(st: &mut St, policy: &str, reason: &str) {
+    let agent = st.id.agent.as_deref();
+    let task = agent.and_then(|a| st.ledger.current_task(a).ok().flatten());
+    let data = serde_json::json!({
+        "policy": policy,
+        "reason": reason,
+        "event": st.input.event,
+        "kind": st.input.kind,
+        "tool": st.input.tool,
+        "path": st.input.file_path,
+    });
+    if let Err(e) = st.ledger.emit(
+        "hook.blocked",
+        task.as_ref().map(|t| t.id.as_str()),
+        agent,
+        data,
+    ) {
+        st.note("hook.blocked event", e);
+    }
+}
+
+// ───────────────────────────── pre_tool ─────────────────────────────
+
+fn pre_tool(st: &mut St) -> Block {
+    let base = st.base();
+    // 1. block-sensitive-files
+    if matches!(
+        st.tool(),
+        Some(Tool::Read | Tool::Edit | Tool::Write | Tool::Grep | Tool::Glob)
+    ) {
+        if let Some(r) = security::check_sensitive_file(
+            st.input.file_path.as_deref(),
+            st.input.pattern.as_deref(),
+            &base,
+        ) {
+            return Some(("block-sensitive-files", r));
+        }
+    }
+    let command = if st.tool() == Some(&Tool::Bash) {
+        st.input.command.clone()
+    } else {
+        None
+    };
+    if let Some(cmd) = &command {
+        // 2. block-secret-commands
+        if let Some(r) = security::check_secret_command(cmd) {
+            return Some(("block-secret-commands", r));
+        }
+        // 3. commit-convention
+        if let Some(r) = security::check_commit_convention(cmd, &base) {
+            return Some(("commit-convention", r));
+        }
+    }
+
+    let Some(agent) = st.id.agent.clone() else {
+        return None; // unmanaged: security only
+    };
+
+    // 4. no worktrees
+    if let Some(cmd) = &command {
+        if security::split_segments(cmd)
+            .iter()
+            .any(|s| WORKTREE_ADD.is_match(s))
+        {
+            return Some((
+                "no-worktree",
+                "BLOCKED: `git worktree add` is not used here — jonggrang v2 uses file leases, not worktrees. Edit files in this checkout; your task's leases protect them.".into(),
+            ));
+        }
+    }
+
+    let role = st.id.role.unwrap_or(Role::Worker);
+    let target = if st.is_edit() {
+        st.input.file_path.clone()
+    } else {
+        None
+    };
+
+    // 5. agent-first: the lead plans and delegates; it edits only .jonggrang/.
+    if role == Role::Lead {
+        if let Some(path) = &target {
+            let rel = rel_to_root(path, &base, &st.id.root);
+            let inside = rel
+                .as_deref()
+                .is_some_and(|r| r == ".jonggrang" || r.starts_with(".jonggrang/"));
+            if !inside {
+                return Some((
+                    "agent-first",
+                    format!(
+                        "AGENT-FIRST: the lead may not edit '{path}'. Only files under .jonggrang/ are editable by the lead. Add or update a task (`jonggrang task add`) and let a worker do the edit."
+                    ),
+                ));
+            }
+        }
+    }
+
+    // 6. context-gate
+    if st.tool() == Some(&Tool::Spawn) {
+        let used = context_used(st.input).or_else(|| {
+            st.ledger
+                .get_agent(&agent)
+                .ok()
+                .and_then(|a| a.context_used)
+        });
+        if let Some(u) = used {
+            if u > CONTEXT_LIMIT {
+                return Some((
+                    "context-gate",
+                    format!(
+                        "CONTEXT GATE: context is {:.0}% full (limit {:.0}%). Compact (/compact) before spawning new agents.",
+                        u * 100.0,
+                        CONTEXT_LIMIT * 100.0
+                    ),
+                ));
+            }
+        }
+    }
+
+    // 7 + 8. lease-guard and change-capture (workers and reviewers).
+    if role != Role::Lead {
+        if let Some(path) = &target {
+            return lease_guard(st, &agent, path, &base);
+        }
+    }
+    None
+}
+
+static WORKTREE_ADD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^git\b.*\bworktree\s+add\b").expect("static regex")
+});
+
+fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
+    let root = st.ledger.root().to_path_buf();
+    let Some(rel) = rel_to_root(path, base, &root) else {
+        return None; // outside the project: no leases there
+    };
+    if rel.is_empty() {
+        return None;
+    }
+    let task = match st.ledger.current_task(agent) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return Some((
+                "lease-guard",
+                format!(
+                    "LEASE GUARD: you have no current task, so you may not edit '{rel}'. Claim one first with the `task_next` tool (or `jonggrang task next`), then edit within its leased paths."
+                ),
+            ))
+        }
+        Err(e) => {
+            st.note("lease-guard", e);
+            return None;
+        }
+    };
+    match st.ledger.check_path(Some(&task.id), &rel) {
+        Ok(LeaseCheck::Own) => {}
+        Ok(LeaseCheck::Other(l)) => {
+            return Some((
+                "lease-guard",
+                format!(
+                    "LEASE GUARD: '{rel}' is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.",
+                    l.task_id, l.holder, l.holder, task.id
+                ),
+            ))
+        }
+        Ok(LeaseCheck::Free) => match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
+            Ok(_) => {}
+            Err(Error::Conflict(m)) => {
+                return Some((
+                    "lease-guard",
+                    format!(
+                        "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.",
+                        task.id
+                    ),
+                ))
+            }
+            Err(e) => st.note("lease-guard extend", e),
+        },
+        Err(e) => st.note("lease-guard", e),
+    }
+
+    // 8. change-capture: remember the pre-edit content once per task+path.
+    let abs = root.join(&rel);
+    let base_content = match std::fs::read(&abs) {
+        Ok(b) => Some(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(e) => {
+            st.note("change-capture", e);
+            None
+        }
+    };
+    if let Some(content) = base_content {
+        if let Err(e) = st.ledger.record_base(&task.id, &rel, content) {
+            st.note("change-capture", e);
+        }
+    }
+    if task.status != TaskStatus::Running {
+        if let Err(e) = st.ledger.mark_running(&task.id) {
+            st.note("change-capture mark_running", e);
+        }
+    }
+    None
+}
+
+/// Escape glob metacharacters so the lease covers exactly this path.
+pub fn glob_escape(p: &str) -> String {
+    let mut out = String::with_capacity(p.len());
+    for c in p.chars() {
+        match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Lexically clean `.`/`..` components.
+fn clean(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Canonicalize the longest existing ancestor (not the final component, so a
+/// symlink inside the project keeps its own path), then re-append the rest.
+fn canon_dir_part(p: &Path) -> PathBuf {
+    let p = clean(p);
+    let (mut head, mut tail) = match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) => (parent.to_path_buf(), vec![name.to_os_string()]),
+        _ => return p,
+    };
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&head) {
+            let mut out = c;
+            for t in tail.iter().rev() {
+                out.push(t);
+            }
+            return out;
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                head = parent.to_path_buf();
+            }
+            _ => return p,
+        }
+    }
+}
+
+/// `path` (absolute, or relative to `base`) relative to `root`, with `/`
+/// separators. None when outside root.
+pub fn rel_to_root(path: &str, base: &Path, root: &Path) -> Option<String> {
+    let p = Path::new(path);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    };
+    let root_c = std::fs::canonicalize(root).unwrap_or_else(|_| clean(root));
+    let abs_c = canon_dir_part(&abs);
+    let rel = abs_c
+        .strip_prefix(&root_c)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            clean(&abs)
+                .strip_prefix(clean(root))
+                .ok()
+                .map(Path::to_path_buf)
+        })?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+// ───────────────────────────── post_tool / prompt ─────────────────────────────
+
+fn take_batch(msgs: Vec<Message>) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut chars = 0;
+    for m in msgs {
+        let n = m.body.chars().count();
+        if out.len() >= BATCH_MAX_MSGS || (!out.is_empty() && chars + n > BATCH_MAX_CHARS) {
+            break;
+        }
+        chars += n;
+        out.push(m);
+    }
+    out
+}
+
+/// Take, ack and format the next unread batch for `agent`.
+fn pull_batch(st: &mut St, agent: &str, policy: &str) -> Option<String> {
+    let unread = match st.inbox.unread(agent) {
+        Ok(u) => u,
+        Err(e) => {
+            st.note(policy, e);
+            return None;
+        }
+    };
+    if unread.is_empty() {
+        return None;
+    }
+    let batch = take_batch(unread);
+    let ids: Vec<i64> = batch.iter().map(|m| m.id).collect();
+    if let Err(e) = st.inbox.ack(&ids) {
+        st.note(policy, e);
+    }
+    Some(format_batch(&batch))
+}
+
+fn heartbeat(st: &mut St, agent: &str, status: &str) {
+    let used = context_used(st.input);
+    if let Err(e) = st.ledger.heartbeat(agent, Some(status), used) {
+        st.note("report-state", e);
+    }
+}
+
+fn post_tool(st: &mut St) -> Block {
+    if let Some(out) = st.input.output.as_deref() {
+        if let Some(w) = security::sanitize_output(out) {
+            st.contexts.push(w);
+        }
+    }
+    if let Some(agent) = st.id.agent.clone() {
+        if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
+            st.contexts.push(b);
+        }
+        heartbeat(st, &agent, "working");
+    }
+    None
+}
+
+fn prompt_submit(st: &mut St) -> Block {
+    if let Some(agent) = st.id.agent.clone() {
+        if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
+            st.contexts.push(b);
+        }
+        heartbeat(st, &agent, "working");
+    }
+    None
+}
+
+// ───────────────────────────── stop ─────────────────────────────
+
+fn stop(st: &mut St) -> Block {
+    let agent = st.id.agent.clone()?;
+    if let Some(b) = pull_batch(st, &agent, "stop-gate") {
+        heartbeat(st, &agent, "working");
+        return Some((
+            "stop-gate",
+            format!("You have unread messages. Read them and act on them before stopping.\n\n{b}"),
+        ));
+    }
+    let stop_active = st
+        .input
+        .raw
+        .get("stop_hook_active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !stop_active {
+        let task = match st.ledger.current_task(&agent) {
+            Ok(t) => t,
+            Err(e) => {
+                st.note("stop-gate", e);
+                None
+            }
+        };
+        if let Some(t) = &task {
+            if t.status.is_active() {
+                heartbeat(st, &agent, "working");
+                return Some((
+                    "stop-gate",
+                    format!(
+                        "STOP GATE: task {} (\"{}\") is not finished: call `task_done` to run the gate, or `task_block` with a reason.",
+                        t.id, t.title
+                    ),
+                ));
+            }
+        }
+        let stray = stray_markdown(st, task.as_ref());
+        if !stray.is_empty() {
+            heartbeat(st, &agent, "working");
+            let list: String = stray.iter().map(|f| format!("  ✗ {f}\n")).collect();
+            return Some((
+                "stop-gate",
+                format!(
+                    "OUTPUT GATE: new untracked .md file(s) outside approved locations:\n{list}\nMove notes/reports under .jonggrang/ (or docs/ if they are real documentation), or delete them, before stopping."
+                ),
+            ));
+        }
+    }
+    heartbeat(st, &agent, "idle");
+    None
+}
+
+fn md_allowed(path: &str) -> bool {
+    let first = path.split('/').next().unwrap_or("");
+    if matches!(
+        first,
+        ".jonggrang" | ".claude" | ".opencode" | ".pi" | "docs"
+    ) {
+        return true;
+    }
+    if path.split('/').any(|c| c == "docs") {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        name,
+        "AGENTS.md" | "CLAUDE.md" | "SKILL.md" | "CHANGELOG.md" | "CONTRIBUTING.md"
+    ) || name.starts_with("README")
+}
+
+/// v1 quality-gate/output-enforcement: untracked `.md` files outside approved
+/// places. Files another task leases, and files the current task planned
+/// (its `paths` globs), are not this agent's stray output.
+fn stray_markdown(st: &mut St, task: Option<&Task>) -> Vec<String> {
+    let root = st.id.root.clone();
+    let Ok(o) = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return vec![];
+    };
+    if !o.status.success() {
+        return vec![];
+    }
+    let planned = task.and_then(|t| {
+        let mut b = globset::GlobSetBuilder::new();
+        for p in &t.paths {
+            if let Ok(g) = globset::GlobBuilder::new(p).literal_separator(true).build() {
+                b.add(g);
+            }
+        }
+        b.build().ok()
+    });
+    let mut out = Vec::new();
+    for f in String::from_utf8_lossy(&o.stdout).split('\0') {
+        if f.is_empty() || !f.ends_with(".md") || md_allowed(f) {
+            continue;
+        }
+        if planned.as_ref().is_some_and(|g| g.is_match(f)) {
+            continue;
+        }
+        if let Ok(LeaseCheck::Other(_)) = st.ledger.check_path(task.map(|t| t.id.as_str()), f) {
+            continue;
+        }
+        out.push(f.to_string());
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+// ───────────────────────────── session_start ─────────────────────────────
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn session_start(st: &mut St) -> Block {
+    let agent = st.id.agent.clone()?;
+    let role = st.id.role.unwrap_or(Role::Worker);
+    match st.ledger.get_agent(&agent) {
+        Ok(_) => {}
+        Err(Error::NotFound(_)) => {
+            let info = AgentInfo {
+                name: agent.clone(),
+                role,
+                kind: st.input.kind.clone(),
+                pane_id: std::env::var("HERDR_PANE_ID")
+                    .ok()
+                    .filter(|s| !s.is_empty()),
+                status: "idle".into(),
+                context_used: context_used(st.input),
+                last_seen: now(),
+            };
+            if let Err(e) = st.ledger.register_agent(info) {
+                st.note("session-start register", e);
+            }
+        }
+        Err(e) => st.note("session-start", e),
+    }
+    heartbeat(st, &agent, "idle");
+
+    let mut o = format!(
+        "[jonggrang] You are agent \"{agent}\" with role {} in a jonggrang-managed project ({}). Several agents edit this same checkout at once; there are no worktrees.\n",
+        role.as_str(),
+        st.id.root.display()
+    );
+    match st.ledger.current_task(&agent) {
+        Ok(Some(t)) => {
+            o.push_str(&format!(
+                "Current task: {} \"{}\" ({}).",
+                t.id,
+                t.title,
+                t.status.as_str()
+            ));
+            if !t.goal.is_empty() {
+                o.push_str(&format!(" Goal: {}", t.goal));
+            }
+            if !t.paths.is_empty() {
+                o.push_str(&format!(" Leased paths: {}.", t.paths.join(", ")));
+            }
+            if let Some(a) = &t.accept {
+                o.push_str(&format!(" Gate: `{a}`."));
+            }
+            o.push('\n');
+        }
+        Ok(None) if role == Role::Lead => {
+            o.push_str("You plan and delegate: add tasks for workers; do not edit project files yourself (only .jonggrang/).\n")
+        }
+        Ok(None) => o.push_str("You have no task yet: call `task_next` to claim one.\n"),
+        Err(e) => st.note("session-start", e),
+    }
+    o.push_str(
+        "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate), or `task_block` with a reason if you are stuck.",
+    );
+    st.contexts.push(o);
+    if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
+        st.contexts.push(b);
+    }
+    None
+}

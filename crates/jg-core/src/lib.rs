@@ -1,107 +1,947 @@
 //! SQLite ledger: tasks, leases, changesets, agents, events. See ARCHITECTURE.md.
 use jg_proto::*;
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+pub mod gate;
+pub mod glob;
+
+pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.
 pub fn db_path(root: &Path) -> PathBuf {
     root.join(".jonggrang").join("state.db")
 }
 
+/// One connection per ledger. `Send + Sync` (the connection sits behind a mutex).
 pub struct SqliteLedger {
     root: PathBuf,
+    conn: Mutex<Connection>,
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL,
+    paths TEXT NOT NULL DEFAULT '[]',
+    deps TEXT NOT NULL DEFAULT '[]',
+    agent TEXT,
+    graph TEXT,
+    accept TEXT,
+    preview TEXT,
+    status TEXT NOT NULL,
+    assignee TEXT,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+CREATE TABLE IF NOT EXISTS leases (
+    task_id TEXT NOT NULL,
+    glob TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, glob)
+);
+CREATE TABLE IF NOT EXISTS bases (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    base TEXT,
+    UNIQUE (task_id, path)
+);
+CREATE TABLE IF NOT EXISTS agents (
+    name TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    pane_id TEXT,
+    status TEXT NOT NULL,
+    context_used REAL,
+    last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    task_id TEXT,
+    agent TEXT,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
+const TASK_COLS: &str = "id, title, goal, role, paths, deps, agent, graph, accept, preview, \
+                         status, assignee, note, created_at, updated_at";
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+trait Ctx<T> {
+    fn ctx(self, what: &str) -> Result<T>;
+}
+impl<T> Ctx<T> for std::result::Result<T, rusqlite::Error> {
+    fn ctx(self, what: &str) -> Result<T> {
+        self.map_err(|e| Error::Other(format!("ledger {what}: {e}")))
+    }
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
+fn opt_json<T: serde::Serialize>(v: &Option<T>) -> Option<String> {
+    v.as_ref().map(to_json)
+}
+
+fn conv_err(i: usize, e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        i,
+        rusqlite::types::Type::Text,
+        Box::<dyn std::error::Error + Send + Sync>::from(e.to_string()),
+    )
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(s).map_err(|e| conv_err(i, e))
+}
+
+fn row_task(r: &Row) -> rusqlite::Result<Task> {
+    let role: String = r.get(3)?;
+    let status: String = r.get(10)?;
+    let graph: Option<String> = r.get(7)?;
+    let preview: Option<String> = r.get(9)?;
+    Ok(Task {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        goal: r.get(2)?,
+        role: Role::parse(&role).ok_or_else(|| conv_err(3, format!("bad role {role}")))?,
+        paths: from_json(4, &r.get::<_, String>(4)?)?,
+        deps: from_json(5, &r.get::<_, String>(5)?)?,
+        agent: r.get(6)?,
+        graph: graph.map(|g| from_json(7, &g)).transpose()?,
+        accept: r.get(8)?,
+        preview: preview.map(|p| from_json(9, &p)).transpose()?,
+        status: TaskStatus::parse(&status)
+            .ok_or_else(|| conv_err(10, format!("bad status {status}")))?,
+        assignee: r.get(11)?,
+        note: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+fn row_lease(r: &Row) -> rusqlite::Result<Lease> {
+    Ok(Lease {
+        task_id: r.get(0)?,
+        glob: r.get(1)?,
+        holder: r.get(2)?,
+        acquired_at: r.get(3)?,
+    })
+}
+
+fn row_agent(r: &Row) -> rusqlite::Result<AgentInfo> {
+    let role: String = r.get(1)?;
+    Ok(AgentInfo {
+        name: r.get(0)?,
+        role: Role::parse(&role).ok_or_else(|| conv_err(1, format!("bad role {role}")))?,
+        kind: r.get(2)?,
+        pane_id: r.get(3)?,
+        status: r.get(4)?,
+        context_used: r.get::<_, Option<f64>>(5)?.map(|v| v as f32),
+        last_seen: r.get(6)?,
+    })
+}
+
+// ───────────────────────── transaction helpers ─────────────────────────
+
+fn tx_get_task(tx: &Transaction, id: &str) -> Result<Task> {
+    tx.query_row(
+        &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"),
+        [id],
+        row_task,
+    )
+    .optional()
+    .ctx("get task")?
+    .ok_or_else(|| Error::NotFound(format!("task {id}")))
+}
+
+fn tx_tasks(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
+    let mut st = tx
+        .prepare(&format!(
+            "SELECT {TASK_COLS} FROM tasks {where_} ORDER BY created_at, rowid"
+        ))
+        .ctx("list tasks")?;
+    let rows = st.query_map(p, row_task).ctx("list tasks")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().ctx("list tasks")
+}
+
+fn tx_ready(tx: &Transaction) -> Result<Vec<Task>> {
+    let queued = tx_tasks(tx, "WHERE status = 'queued'", &[])?;
+    let mut out = Vec::new();
+    for t in queued {
+        let mut ok = true;
+        for d in &t.deps {
+            let st: Option<String> = tx
+                .query_row("SELECT status FROM tasks WHERE id = ?1", [d], |r| r.get(0))
+                .optional()
+                .ctx("ready deps")?;
+            if st.as_deref() != Some("done") {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+fn tx_current(tx: &Transaction, agent: &str) -> Result<Option<Task>> {
+    Ok(tx_tasks(
+        tx,
+        "WHERE status IN ('claimed','running') AND assignee = ?1",
+        &[&agent],
+    )?
+    .into_iter()
+    .next())
+}
+
+fn tx_leases(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Lease>> {
+    let mut st = tx
+        .prepare(&format!(
+            "SELECT task_id, glob, holder, acquired_at FROM leases {where_} \
+             ORDER BY acquired_at, rowid"
+        ))
+        .ctx("leases")?;
+    let rows = st.query_map(p, row_lease).ctx("leases")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().ctx("leases")
+}
+
+fn tx_get_agent(tx: &Transaction, name: &str) -> Result<AgentInfo> {
+    tx.query_row(
+        "SELECT name, role, kind, pane_id, status, context_used, last_seen \
+         FROM agents WHERE name = ?1",
+        [name],
+        row_agent,
+    )
+    .optional()
+    .ctx("get agent")?
+    .ok_or_else(|| Error::NotFound(format!("agent {name}")))
+}
+
+fn tx_emit(
+    tx: &Transaction,
+    kind: &str,
+    task_id: Option<&str>,
+    agent: Option<&str>,
+    data: &serde_json::Value,
+) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO events (at, kind, task_id, agent, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![now(), kind, task_id, agent, data.to_string()],
+    )
+    .ctx("emit")?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn tx_release(tx: &Transaction, task_id: &str) -> Result<usize> {
+    tx.execute("DELETE FROM leases WHERE task_id = ?1", [task_id])
+        .ctx("release leases")
+}
+
+fn tx_set(
+    tx: &Transaction,
+    id: &str,
+    status: TaskStatus,
+    assignee: Option<&str>,
+    note: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE tasks SET status = ?2, assignee = ?3, note = ?4, updated_at = ?5 WHERE id = ?1",
+        params![id, status.as_str(), assignee, note, now()],
+    )
+    .ctx("update task")?;
+    Ok(())
+}
+
+/// First lease of another task that overlaps any of `globs`.
+fn conflicting_lease(tx: &Transaction, task_id: &str, globs: &[String]) -> Result<Option<Lease>> {
+    let others = tx_leases(tx, "WHERE task_id <> ?1", &[&task_id])?;
+    Ok(others
+        .into_iter()
+        .find(|l| globs.iter().any(|g| glob::overlap(g, &l.glob))))
 }
 
 impl SqliteLedger {
     /// Open (creating `.jonggrang/` and the schema if needed).
     pub fn open(root: &Path) -> Result<Self> {
-        let _ = root;
-        todo!("jg-core")
+        let dir = root.join(".jonggrang");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| Error::Other(format!("create {}: {e}", dir.display())))?;
+        let conn = Connection::open(db_path(root)).ctx("open")?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .ctx("busy_timeout")?;
+        // On a brand-new db, concurrent openers can get SQLITE_BUSY from the
+        // WAL switch / schema creation without the busy handler kicking in:
+        // retry every 20ms for up to ~5s.
+        let mut last = None;
+        for _ in 0..250 {
+            let r = conn
+                .query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+                .and_then(|_| conn.execute_batch("PRAGMA synchronous = NORMAL;"))
+                .and_then(|_| conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}COMMIT;")));
+            match r {
+                Ok(()) => {
+                    last = None;
+                    break;
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    last = Some(e);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        if let Some(e) = last {
+            return Err(Error::Other(format!("ledger schema: {e}")));
+        }
+        Ok(SqliteLedger {
+            root: root.to_path_buf(),
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Run `f` in a BEGIN IMMEDIATE transaction; commit on Ok.
+    fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .ctx("begin")?;
+        let v = f(&tx)?;
+        tx.commit().ctx("commit")?;
+        Ok(v)
+    }
+
+    /// Run `f` in a deferred (read) transaction.
+    fn read<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let mut c = self.lock();
+        let tx = c.transaction().ctx("begin")?;
+        let v = f(&tx)?;
+        tx.commit().ctx("commit")?;
+        Ok(v)
+    }
+
+    /// Path relative to root: strips `./`, and the root prefix for absolute
+    /// paths under root.
+    fn rel(&self, path: &str) -> String {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            if let Ok(r) = p.strip_prefix(&self.root) {
+                return glob::normalize(&r.to_string_lossy());
+            }
+            if let Ok(canon) = self.root.canonicalize() {
+                if let Ok(r) = p.strip_prefix(&canon) {
+                    return glob::normalize(&r.to_string_lossy());
+                }
+            }
+        }
+        glob::normalize(path)
     }
 }
 
 /// Unified diff of every path the task touched: base -> current file.
 pub fn task_diff(ledger: &dyn Ledger, task_id: &str) -> Result<String> {
-    let _ = (ledger, task_id);
-    todo!("jg-core")
+    ledger.get_task(task_id)?;
+    let mut out = String::new();
+    for t in ledger.touched(task_id)? {
+        let base = t.base.unwrap_or_default();
+        let cur = match std::fs::read(ledger.root().join(&t.path)) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(Error::Other(format!("read {}: {e}", t.path))),
+        };
+        if base == cur {
+            continue;
+        }
+        let diff = similar::TextDiff::from_lines(&base, &cur);
+        let text = diff
+            .unified_diff()
+            .context_radius(3)
+            .header(&format!("a/{}", t.path), &format!("b/{}", t.path))
+            .to_string();
+        out.push_str(&text);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    Ok(out)
 }
 
 /// Parse a plan file: a YAML list of NewTask, or `{ tasks: [...] }`.
 pub fn parse_plan(yaml: &str) -> Result<Vec<NewTask>> {
-    let _ = yaml;
-    todo!("jg-core")
+    let v: serde_yaml::Value =
+        serde_yaml::from_str(yaml).map_err(|e| Error::Invalid(format!("plan is not YAML: {e}")))?;
+    let list = match v {
+        serde_yaml::Value::Sequence(s) => s,
+        serde_yaml::Value::Mapping(mut m) => match m.remove("tasks") {
+            Some(serde_yaml::Value::Sequence(s)) => s,
+            Some(_) => return Err(Error::Invalid("plan: `tasks` must be a list".into())),
+            None => {
+                return Err(Error::Invalid(
+                    "plan: expected a list of tasks or a map with `tasks:`".into(),
+                ))
+            }
+        },
+        _ => {
+            return Err(Error::Invalid(
+                "plan: expected a list of tasks or a map with `tasks:`".into(),
+            ))
+        }
+    };
+    list.into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            serde_yaml::from_value::<NewTask>(item)
+                .map_err(|e| Error::Invalid(format!("plan task #{}: {e}", i + 1)))
+        })
+        .collect()
 }
 
 impl Ledger for SqliteLedger {
     fn root(&self) -> &Path {
         &self.root
     }
-    fn add_task(&self, _t: NewTask) -> Result<Task> {
-        todo!()
+
+    fn add_task(&self, t: NewTask) -> Result<Task> {
+        if t.title.trim().is_empty() {
+            return Err(Error::Invalid("task title is empty".into()));
+        }
+        let paths: Vec<String> = t.paths.iter().map(|p| glob::normalize(p)).collect();
+        for p in &paths {
+            glob::validate(p)?;
+        }
+        if let Some(id) = &t.id {
+            if id.trim().is_empty() {
+                return Err(Error::Invalid("task id is empty".into()));
+            }
+        }
+        self.write(|tx| {
+            let exists = |id: &str| -> Result<bool> {
+                tx.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(()))
+                    .optional()
+                    .ctx("add task")
+                    .map(|o| o.is_some())
+            };
+            let id = match &t.id {
+                Some(id) => {
+                    if exists(id)? {
+                        return Err(Error::Conflict(format!("task {id} already exists")));
+                    }
+                    id.clone()
+                }
+                None => {
+                    let mut n: i64 = tx
+                        .query_row("SELECT value FROM meta WHERE key = 'next_task'", [], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .optional()
+                        .ctx("add task")?
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(1);
+                    while exists(&format!("t{n}"))? {
+                        n += 1;
+                    }
+                    tx.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES ('next_task', ?1)",
+                        [(n + 1).to_string()],
+                    )
+                    .ctx("add task")?;
+                    format!("t{n}")
+                }
+            };
+            for d in &t.deps {
+                if d == &id {
+                    return Err(Error::Invalid(format!("task {id} depends on itself")));
+                }
+                if !exists(d)? {
+                    return Err(Error::Invalid(format!("dependency {d} does not exist")));
+                }
+            }
+            let ts = now();
+            tx.execute(
+                &format!(
+                    "INSERT INTO tasks ({TASK_COLS}) VALUES \
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11)"
+                ),
+                params![
+                    id,
+                    t.title,
+                    t.goal,
+                    t.role.as_str(),
+                    to_json(&paths),
+                    to_json(&t.deps),
+                    t.agent,
+                    opt_json(&t.graph),
+                    t.accept,
+                    opt_json(&t.preview),
+                    ts
+                ],
+            )
+            .ctx("add task")?;
+            tx_emit(
+                tx,
+                "task.added",
+                Some(&id),
+                None,
+                &json!({ "title": t.title }),
+            )?;
+            tx_get_task(tx, &id)
+        })
     }
-    fn get_task(&self, _id: &str) -> Result<Task> {
-        todo!()
+
+    fn get_task(&self, id: &str) -> Result<Task> {
+        self.read(|tx| tx_get_task(tx, id))
     }
-    fn list_tasks(&self, _s: Option<TaskStatus>) -> Result<Vec<Task>> {
-        todo!()
+
+    fn list_tasks(&self, status: Option<TaskStatus>) -> Result<Vec<Task>> {
+        self.read(|tx| match status {
+            Some(s) => tx_tasks(tx, "WHERE status = ?1", &[&s.as_str()]),
+            None => tx_tasks(tx, "", &[]),
+        })
     }
+
     fn ready_tasks(&self) -> Result<Vec<Task>> {
-        todo!()
+        self.read(tx_ready)
     }
-    fn current_task(&self, _a: &str) -> Result<Option<Task>> {
-        todo!()
+
+    fn current_task(&self, agent: &str) -> Result<Option<Task>> {
+        self.read(|tx| tx_current(tx, agent))
     }
-    fn next_task(&self, _a: &str) -> Result<Option<Task>> {
-        todo!()
+
+    fn next_task(&self, agent: &str) -> Result<Option<Task>> {
+        self.write(|tx| {
+            let info = tx_get_agent(tx, agent)?;
+            if let Some(cur) = tx_current(tx, agent)? {
+                return Err(Error::Refused(format!(
+                    "{agent} already has task {} ({}); finish it first",
+                    cur.id,
+                    cur.status.as_str()
+                )));
+            }
+            let leases = tx_leases(tx, "", &[])?;
+            let pick = tx_ready(tx)?.into_iter().find(|t| {
+                t.role == info.role
+                    && t.agent.as_deref().is_none_or(|k| k == info.kind)
+                    && !t
+                        .paths
+                        .iter()
+                        .any(|g| leases.iter().any(|l| glob::overlap(g, &l.glob)))
+            });
+            let Some(t) = pick else { return Ok(None) };
+            tx_set(tx, &t.id, TaskStatus::Claimed, Some(agent), None)?;
+            let ts = now();
+            for g in &t.paths {
+                tx.execute(
+                    "INSERT OR IGNORE INTO leases (task_id, glob, holder, acquired_at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![t.id, g, agent, ts],
+                )
+                .ctx("acquire lease")?;
+            }
+            tx_emit(
+                tx,
+                "task.claimed",
+                Some(&t.id),
+                Some(agent),
+                &json!({ "paths": t.paths }),
+            )?;
+            tx_get_task(tx, &t.id).map(Some)
+        })
     }
-    fn mark_running(&self, _id: &str) -> Result<Task> {
-        todo!()
+
+    fn mark_running(&self, id: &str) -> Result<Task> {
+        self.write(|tx| {
+            let t = tx_get_task(tx, id)?;
+            match t.status {
+                TaskStatus::Running => Ok(t),
+                TaskStatus::Claimed => {
+                    tx_set(
+                        tx,
+                        id,
+                        TaskStatus::Running,
+                        t.assignee.as_deref(),
+                        t.note.as_deref(),
+                    )?;
+                    tx_emit(
+                        tx,
+                        "task.running",
+                        Some(id),
+                        t.assignee.as_deref(),
+                        &json!({}),
+                    )?;
+                    tx_get_task(tx, id)
+                }
+                s => Err(Error::Refused(format!(
+                    "task {id} is {}, not claimed",
+                    s.as_str()
+                ))),
+            }
+        })
     }
-    fn set_status(&self, _id: &str, _s: TaskStatus, _n: Option<&str>) -> Result<Task> {
-        todo!()
+
+    fn set_status(&self, id: &str, status: TaskStatus, note: Option<&str>) -> Result<Task> {
+        self.write(|tx| {
+            let t = tx_get_task(tx, id)?;
+            if status.is_active() && !t.status.is_active() {
+                return Err(Error::Refused(format!(
+                    "task {id} is {}: only next_task can claim it",
+                    t.status.as_str()
+                )));
+            }
+            if !status.is_active() {
+                tx_release(tx, id)?;
+            }
+            let assignee = if status == TaskStatus::Queued {
+                None
+            } else {
+                t.assignee.as_deref()
+            };
+            tx_set(tx, id, status, assignee, note)?;
+            tx_emit(
+                tx,
+                &format!("task.{}", status.as_str()),
+                Some(id),
+                t.assignee.as_deref(),
+                &json!({ "from": t.status.as_str(), "note": note }),
+            )?;
+            tx_get_task(tx, id)
+        })
     }
-    fn finish(&self, _id: &str, _a: &str) -> Result<(Task, GateResult)> {
-        todo!()
+
+    fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)> {
+        // Phase 1: validate (short transaction; the gate runs outside it).
+        let task = self.read(|tx| {
+            let t = tx_get_task(tx, id)?;
+            if !t.status.is_active() {
+                return Err(Error::Refused(format!(
+                    "task {id} is {}, not claimed/running",
+                    t.status.as_str()
+                )));
+            }
+            if t.assignee.as_deref() != Some(agent) {
+                return Err(Error::Refused(format!(
+                    "task {id} is assigned to {}, not {agent}",
+                    t.assignee.as_deref().unwrap_or("nobody")
+                )));
+            }
+            match tx_get_agent(tx, agent) {
+                Ok(a) => {
+                    if let Some(c) = a.context_used {
+                        if c > CONTEXT_LIMIT {
+                            return Err(Error::Refused(format!(
+                                "context {:.0}% > {:.0}%: compact first",
+                                c * 100.0,
+                                CONTEXT_LIMIT * 100.0
+                            )));
+                        }
+                    }
+                }
+                Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+            Ok(t)
+        })?;
+
+        // Phase 2: gate.
+        let gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
+            Some(cmd) => gate::run_gate(&self.root, cmd, gate::GATE_TIMEOUT)?,
+            None => GateResult {
+                passed: true,
+                output: String::new(),
+            },
+        };
+
+        // Phase 3: commit touched paths.
+        let mut note: Option<String> = None;
+        if gate.passed && gate::is_work_tree(&self.root) {
+            let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
+            if !paths.is_empty() {
+                let msg = format!("{}: {}", task.id, task.title);
+                note = gate::commit_paths(&self.root, &paths, &msg)?;
+            }
+        }
+
+        // Phase 4: record the outcome.
+        let t = self.write(|tx| {
+            let t = tx_get_task(tx, id)?;
+            if !t.status.is_active() || t.assignee.as_deref() != Some(agent) {
+                return Err(Error::Conflict(format!(
+                    "task {id} changed while its gate ran (now {})",
+                    t.status.as_str()
+                )));
+            }
+            tx_release(tx, id)?;
+            if gate.passed {
+                tx_set(tx, id, TaskStatus::Done, Some(agent), note.as_deref())?;
+                tx_emit(
+                    tx,
+                    "task.done",
+                    Some(id),
+                    Some(agent),
+                    &json!({ "commit": note }),
+                )?;
+            } else {
+                tx_set(tx, id, TaskStatus::Review, Some(agent), Some(&gate.output))?;
+                tx_emit(
+                    tx,
+                    "task.review",
+                    Some(id),
+                    Some(agent),
+                    &json!({ "gate": "failed" }),
+                )?;
+            }
+            tx_get_task(tx, id)
+        })?;
+        Ok((t, gate))
     }
-    fn retry(&self, _id: &str) -> Result<Task> {
-        todo!()
+
+    fn retry(&self, id: &str) -> Result<Task> {
+        self.write(|tx| {
+            let t = tx_get_task(tx, id)?;
+            if !matches!(t.status, TaskStatus::Review | TaskStatus::Blocked) {
+                return Err(Error::Refused(format!(
+                    "task {id} is {}: only review/blocked tasks can be retried",
+                    t.status.as_str()
+                )));
+            }
+            tx_release(tx, id)?;
+            tx_set(tx, id, TaskStatus::Queued, None, t.note.as_deref())?;
+            tx_emit(
+                tx,
+                "task.queued",
+                Some(id),
+                None,
+                &json!({ "from": t.status.as_str(), "retry": true }),
+            )?;
+            tx_get_task(tx, id)
+        })
     }
+
     fn leases(&self) -> Result<Vec<Lease>> {
-        todo!()
+        self.read(|tx| tx_leases(tx, "", &[]))
     }
-    fn check_path(&self, _t: Option<&str>, _p: &str) -> Result<LeaseCheck> {
-        todo!()
+
+    fn check_path(&self, task_id: Option<&str>, path: &str) -> Result<LeaseCheck> {
+        let path = self.rel(path);
+        self.read(|tx| {
+            let all = tx_leases(tx, "", &[])?;
+            if let Some(tid) = task_id {
+                if all
+                    .iter()
+                    .any(|l| l.task_id == tid && glob::matches(&l.glob, &path))
+                {
+                    return Ok(LeaseCheck::Own);
+                }
+            }
+            Ok(all
+                .into_iter()
+                .find(|l| Some(l.task_id.as_str()) != task_id && glob::matches(&l.glob, &path))
+                .map(LeaseCheck::Other)
+                .unwrap_or(LeaseCheck::Free))
+        })
     }
-    fn extend_lease(&self, _t: &str, _g: &str) -> Result<Lease> {
-        todo!()
+
+    fn extend_lease(&self, task_id: &str, g: &str) -> Result<Lease> {
+        let g = glob::normalize(g);
+        glob::validate(&g)?;
+        self.write(|tx| {
+            let t = tx_get_task(tx, task_id)?;
+            if !t.status.is_active() {
+                return Err(Error::Refused(format!(
+                    "task {task_id} is {}, not claimed/running",
+                    t.status.as_str()
+                )));
+            }
+            let holder = t.assignee.clone().unwrap_or_default();
+            if let Some(l) = tx_leases(tx, "WHERE task_id = ?1 AND glob = ?2", &[&task_id, &g])?
+                .into_iter()
+                .next()
+            {
+                return Ok(l);
+            }
+            if let Some(l) = conflicting_lease(tx, task_id, std::slice::from_ref(&g))? {
+                return Err(Error::Conflict(format!(
+                    "`{g}` overlaps `{}` leased by task {} ({})",
+                    l.glob, l.task_id, l.holder
+                )));
+            }
+            let ts = now();
+            tx.execute(
+                "INSERT INTO leases (task_id, glob, holder, acquired_at) VALUES (?1, ?2, ?3, ?4)",
+                params![task_id, g, holder, ts],
+            )
+            .ctx("extend lease")?;
+            tx_emit(
+                tx,
+                "lease.extended",
+                Some(task_id),
+                Some(&holder),
+                &json!({ "glob": g }),
+            )?;
+            Ok(Lease {
+                glob: g.clone(),
+                task_id: task_id.to_string(),
+                holder,
+                acquired_at: ts,
+            })
+        })
     }
-    fn record_base(&self, _t: &str, _p: &str, _b: Option<String>) -> Result<()> {
-        todo!()
+
+    fn record_base(&self, task_id: &str, path: &str, base: Option<String>) -> Result<()> {
+        let path = self.rel(path);
+        self.write(|tx| {
+            tx_get_task(tx, task_id)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO bases (task_id, path, base) VALUES (?1, ?2, ?3)",
+                params![task_id, path, base],
+            )
+            .ctx("record base")?;
+            Ok(())
+        })
     }
-    fn touched(&self, _t: &str) -> Result<Vec<Touched>> {
-        todo!()
+
+    fn touched(&self, task_id: &str) -> Result<Vec<Touched>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT path, base FROM bases WHERE task_id = ?1 ORDER BY seq")
+                .ctx("touched")?;
+            let rows = st
+                .query_map([task_id], |r| {
+                    Ok(Touched {
+                        path: r.get(0)?,
+                        base: r.get(1)?,
+                    })
+                })
+                .ctx("touched")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().ctx("touched")
+        })
     }
-    fn register_agent(&self, _i: AgentInfo) -> Result<()> {
-        todo!()
+
+    fn register_agent(&self, info: AgentInfo) -> Result<()> {
+        self.write(|tx| {
+            let seen = if info.last_seen > 0 {
+                info.last_seen
+            } else {
+                now()
+            };
+            tx.execute(
+                "INSERT INTO agents (name, role, kind, pane_id, status, context_used, last_seen) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT(name) DO UPDATE SET role = excluded.role, kind = excluded.kind, \
+                 pane_id = excluded.pane_id, status = excluded.status, \
+                 context_used = excluded.context_used, last_seen = excluded.last_seen",
+                params![
+                    info.name,
+                    info.role.as_str(),
+                    info.kind,
+                    info.pane_id,
+                    info.status,
+                    info.context_used.map(|v| v as f64),
+                    seen
+                ],
+            )
+            .ctx("register agent")?;
+            Ok(())
+        })
     }
-    fn get_agent(&self, _n: &str) -> Result<AgentInfo> {
-        todo!()
+
+    fn get_agent(&self, name: &str) -> Result<AgentInfo> {
+        self.read(|tx| tx_get_agent(tx, name))
     }
+
     fn list_agents(&self) -> Result<Vec<AgentInfo>> {
-        todo!()
+        self.read(|tx| {
+            let mut st = tx
+                .prepare(
+                    "SELECT name, role, kind, pane_id, status, context_used, last_seen \
+                     FROM agents ORDER BY name",
+                )
+                .ctx("list agents")?;
+            let rows = st.query_map([], row_agent).ctx("list agents")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .ctx("list agents")
+        })
     }
-    fn heartbeat(&self, _n: &str, _s: Option<&str>, _c: Option<f32>) -> Result<()> {
-        todo!()
+
+    fn heartbeat(&self, name: &str, status: Option<&str>, context_used: Option<f32>) -> Result<()> {
+        self.write(|tx| {
+            let n = tx
+                .execute(
+                    "UPDATE agents SET status = COALESCE(?2, status), \
+                     context_used = COALESCE(?3, context_used), last_seen = ?4 WHERE name = ?1",
+                    params![name, status, context_used.map(|v| v as f64), now()],
+                )
+                .ctx("heartbeat")?;
+            if n == 0 {
+                return Err(Error::NotFound(format!("agent {name}")));
+            }
+            Ok(())
+        })
     }
+
     fn emit(
         &self,
-        _k: &str,
-        _t: Option<&str>,
-        _a: Option<&str>,
-        _d: serde_json::Value,
+        kind: &str,
+        task_id: Option<&str>,
+        agent: Option<&str>,
+        data: serde_json::Value,
     ) -> Result<i64> {
-        todo!()
+        self.write(|tx| tx_emit(tx, kind, task_id, agent, &data))
     }
-    fn events_since(&self, _s: i64) -> Result<Vec<Event>> {
-        todo!()
+
+    fn events_since(&self, seq: i64) -> Result<Vec<Event>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare(
+                    "SELECT seq, at, kind, task_id, agent, data FROM events \
+                     WHERE seq > ?1 ORDER BY seq",
+                )
+                .ctx("events")?;
+            let rows = st
+                .query_map([seq], |r| {
+                    let data: String = r.get(5)?;
+                    Ok(Event {
+                        seq: r.get(0)?,
+                        at: r.get(1)?,
+                        kind: r.get(2)?,
+                        task_id: r.get(3)?,
+                        agent: r.get(4)?,
+                        data: serde_json::from_str(&data)
+                            .unwrap_or(serde_json::Value::String(data)),
+                    })
+                })
+                .ctx("events")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().ctx("events")
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,408 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::sync::mpsc;
+use std::thread;
+
+/// One canned reply per connection: `reply(request) -> lines to write`.
+type Responder = Box<dyn Fn(&Value) -> Vec<String> + Send>;
+
+/// Fake herdr: answers `responders.len()` connections in order, sends every
+/// received request back through the channel.
+fn fake_server(responders: Vec<Responder>) -> (tempfile::TempDir, Herdr, mpsc::Receiver<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("herdr.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for respond in responders {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let mut out = stream;
+            for l in respond(&req) {
+                out.write_all(l.as_bytes()).unwrap();
+                out.write_all(b"\n").unwrap();
+            }
+            tx.send(req).unwrap();
+        }
+    });
+    let h = Herdr::with_socket(path);
+    (dir, h, rx)
+}
+
+fn ok(result: Value) -> Responder {
+    Box::new(move |req| vec![json!({ "id": req["id"], "result": result }).to_string()])
+}
+
+fn err(code: &'static str, message: &'static str) -> Responder {
+    Box::new(move |req| {
+        vec![json!({ "id": req["id"], "error": { "code": code, "message": message } }).to_string()]
+    })
+}
+
+fn spec() -> PaneSpec {
+    let mut env = BTreeMap::new();
+    env.insert("JG_AGENT".to_string(), "w1".to_string());
+    PaneSpec {
+        cwd: PathBuf::from("/tmp/proj"),
+        env,
+    }
+}
+
+fn agent(status: &str) -> Value {
+    json!({ "type": "agent_info", "agent": {
+        "terminal_id": "t1", "agent_status": status, "workspace_id": "w1",
+        "tab_id": "w1:t1", "pane_id": "w1-p1", "focused": false, "revision": 1 } })
+}
+
+#[test]
+fn resolve_socket_order() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    let e = env(&[
+        ("HERDR_SOCKET_PATH", "/x/s.sock"),
+        ("HERDR_SESSION", "work"),
+        ("HOME", "/h"),
+    ]);
+    assert_eq!(resolve_socket(&e), Some(PathBuf::from("/x/s.sock")));
+    let e = env(&[("HERDR_SESSION", "work"), ("HOME", "/h")]);
+    assert_eq!(
+        resolve_socket(&e),
+        Some(PathBuf::from("/h/.config/herdr/sessions/work/herdr.sock"))
+    );
+    let e = env(&[("HERDR_SESSION", "default"), ("HOME", "/h")]);
+    assert_eq!(
+        resolve_socket(&e),
+        Some(PathBuf::from("/h/.config/herdr/herdr.sock"))
+    );
+    let e = env(&[("HERDR_SESSION", "bad/name"), ("HOME", "/h")]);
+    assert_eq!(
+        resolve_socket(&e),
+        Some(PathBuf::from("/h/.config/herdr/herdr.sock"))
+    );
+    let e = env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);
+    assert_eq!(
+        resolve_socket(&e),
+        Some(PathBuf::from("/xdg/herdr/herdr.sock"))
+    );
+    assert_eq!(resolve_socket(&env(&[])), None);
+}
+
+#[test]
+fn not_running_is_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Herdr::with_socket(dir.path().join("nope.sock"));
+    let e = h.ping().unwrap_err().to_string();
+    assert!(
+        e.contains("herdr is not running: start it with `herdr`"),
+        "{e}"
+    );
+    let e = h.check_running().unwrap_err().to_string();
+    assert!(e.starts_with("herdr is not running"), "{e}");
+}
+
+#[test]
+fn ping_request_shape_and_unique_ids() {
+    let pong = json!({ "type": "pong", "version": "0.9.5", "protocol": 22 });
+    let (_d, h, rx) = fake_server(vec![ok(pong.clone()), ok(pong)]);
+    h.ping().unwrap();
+    h.ping().unwrap();
+    let a = rx.recv().unwrap();
+    let b = rx.recv().unwrap();
+    assert_eq!(a["method"], "ping");
+    assert_eq!(a["params"], json!({}));
+    assert!(a["id"].is_string());
+    assert_ne!(a["id"], b["id"]);
+}
+
+#[test]
+fn error_response_maps_to_other() {
+    let (_d, h, _rx) = fake_server(vec![err("pane_not_found", "pane w9-p1 not found")]);
+    let e = h
+        .call("pane.get", json!({ "pane_id": "w9-p1" }))
+        .unwrap_err();
+    match e {
+        Error::Other(m) => assert_eq!(m, "herdr pane.get: pane_not_found: pane w9-p1 not found"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn skips_unrelated_and_garbage_lines() {
+    let r: Responder = Box::new(|req| {
+        vec![
+            "not json at all".to_string(),
+            json!({ "event": "pane.output", "data": {} }).to_string(),
+            json!({ "id": "someone_else", "result": { "type": "ok" } }).to_string(),
+            json!({ "id": req["id"], "result": { "type": "agent_list", "agents": [] } })
+                .to_string(),
+        ]
+    });
+    let (_d, h, rx) = fake_server(vec![r]);
+    let v = h.list_agents().unwrap();
+    assert_eq!(v["type"], "agent_list");
+    assert_eq!(rx.recv().unwrap()["method"], "agent.list");
+}
+
+#[test]
+fn closed_without_response_is_error() {
+    let (_d, h, _rx) = fake_server(vec![Box::new(|_| vec![])]);
+    let e = h.ping().unwrap_err().to_string();
+    assert!(e.contains("connection closed"), "{e}");
+}
+
+#[test]
+fn create_workspace_uses_root_pane() {
+    let (_d, h, rx) = fake_server(vec![ok(json!({
+        "type": "workspace_created",
+        "workspace": { "workspace_id": "w3" },
+        "tab": { "tab_id": "w3:t1" },
+        "root_pane": { "pane_id": "w3-p1" },
+    }))]);
+    let (ws, p) = h.create_workspace("lead", &spec()).unwrap();
+    assert_eq!((ws.as_str(), p.as_str()), ("w3", "w3-p1"));
+    let req = rx.recv().unwrap();
+    assert_eq!(req["method"], "workspace.create");
+    assert_eq!(
+        req["params"],
+        json!({ "cwd": "/tmp/proj", "env": { "JG_AGENT": "w1" }, "label": "lead", "focus": false })
+    );
+}
+
+#[test]
+fn create_workspace_falls_back_to_pane_list() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "workspace_created", "workspace": { "workspace_id": "w3" } })),
+        ok(json!({ "type": "pane_list", "panes": [{ "pane_id": "w3-p7" }] })),
+    ]);
+    let (ws, p) = h.create_workspace("lead", &spec()).unwrap();
+    assert_eq!((ws.as_str(), p.as_str()), ("w3", "w3-p7"));
+    rx.recv().unwrap();
+    let list = rx.recv().unwrap();
+    assert_eq!(list["method"], "pane.list");
+    assert_eq!(list["params"], json!({ "workspace_id": "w3" }));
+}
+
+#[test]
+fn split_shape() {
+    let (_d, h, rx) = fake_server(vec![ok(
+        json!({ "type": "pane_info", "pane": { "pane_id": "w3-p2" } }),
+    )]);
+    assert_eq!(h.split("w3-p1", "right", &spec()).unwrap(), "w3-p2");
+    let req = rx.recv().unwrap();
+    assert_eq!(req["method"], "pane.split");
+    assert_eq!(
+        req["params"],
+        json!({ "target_pane_id": "w3-p1", "direction": "right", "cwd": "/tmp/proj",
+                "env": { "JG_AGENT": "w1" }, "focus": false })
+    );
+    assert!(matches!(
+        h.split("w3-p1", "left", &spec()),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn start_prompt_notify_shapes() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "agent_started", "agent": {}, "argv": ["claude"] })),
+        ok(json!({ "type": "agent_prompted", "agent": {} })),
+        ok(json!({ "type": "notification_show", "shown": true, "reason": "shown" })),
+    ]);
+    h.start_agent("w3-p1", "w1", "claude", &["--model".into(), "x".into()])
+        .unwrap();
+    h.prompt("w1", "hello").unwrap();
+    h.notify("t", "b").unwrap();
+    let a = rx.recv().unwrap();
+    assert_eq!(a["method"], "agent.start");
+    assert_eq!(
+        a["params"],
+        json!({ "pane_id": "w3-p1", "name": "w1", "kind": "claude",
+                "args": ["--model", "x"], "timeout_ms": 60000 })
+    );
+    let p = rx.recv().unwrap();
+    assert_eq!(p["method"], "agent.prompt");
+    assert_eq!(p["params"], json!({ "target": "w1", "text": "hello" }));
+    let n = rx.recv().unwrap();
+    assert_eq!(n["method"], "notification.show");
+    assert_eq!(n["params"], json!({ "title": "t", "body": "b" }));
+}
+
+#[test]
+fn status_and_fallback_to_pane() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(agent("working")),
+        ok(agent("something_new")),
+        err("agent_not_found", "agent target w3-p2 not found"),
+        ok(
+            json!({ "type": "pane_info", "pane": { "pane_id": "w3-p2", "agent_status": "unknown" } }),
+        ),
+        err("agent_not_found", "agent target zz not found"),
+        err("pane_not_found", "pane zz not found"),
+    ]);
+    assert_eq!(h.agent_status("w1").unwrap(), "working");
+    assert_eq!(h.agent_status("w1").unwrap(), "unknown");
+    assert_eq!(h.agent_status("w3-p2").unwrap(), "unknown");
+    let e = h.agent_status("zz").unwrap_err().to_string();
+    assert!(e.contains("agent.get: agent_not_found"), "{e}");
+    let r = rx.recv().unwrap();
+    assert_eq!(r["method"], "agent.get");
+    assert_eq!(r["params"], json!({ "target": "w1" }));
+    rx.recv().unwrap();
+    rx.recv().unwrap();
+    let pg = rx.recv().unwrap();
+    assert_eq!(pg["method"], "pane.get");
+    assert_eq!(pg["params"], json!({ "pane_id": "w3-p2" }));
+}
+
+#[test]
+fn wait_shape_and_timeout() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(agent("idle")),
+        err("timeout", "timed out waiting for agent status"),
+        ok(agent("working")),
+        err("agent_not_running", "agent is no longer running"),
+    ]);
+    assert_eq!(h.wait("w1", &["idle", "done"], 5000).unwrap(), "idle");
+    let req = rx.recv().unwrap();
+    assert_eq!(req["method"], "agent.wait");
+    assert_eq!(
+        req["params"],
+        json!({ "target": "w1", "until": ["idle", "done"], "timeout_ms": 5000 })
+    );
+    // timeout -> current status via agent.get
+    assert_eq!(h.wait("w1", &["idle"], 10).unwrap(), "working");
+    let e = h.wait("w1", &["idle"], 10).unwrap_err().to_string();
+    assert!(e.contains("agent_not_running"), "{e}");
+    assert!(matches!(
+        h.wait("w1", &["bogus"], 10),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn read_pane_then_agent_fallback() {
+    let read =
+        |text: &str| json!({ "type": "pane_read", "read": { "pane_id": "w3-p1", "text": text } });
+    let (_d, h, rx) = fake_server(vec![
+        ok(read("$ ls\nfoo\n")),
+        err("pane_not_found", "pane w1 not found"),
+        ok(read("agent text")),
+    ]);
+    assert_eq!(h.read("w3-p1", 50).unwrap(), "$ ls\nfoo\n");
+    let r = rx.recv().unwrap();
+    assert_eq!(r["method"], "pane.read");
+    assert_eq!(
+        r["params"],
+        json!({ "pane_id": "w3-p1", "source": "recent", "lines": 50, "format": "text", "strip_ansi": true })
+    );
+    assert_eq!(h.read("w1", 10).unwrap(), "agent text");
+    rx.recv().unwrap();
+    let a = rx.recv().unwrap();
+    assert_eq!(a["method"], "agent.read");
+    assert_eq!(a["params"]["target"], "w1");
+}
+
+#[test]
+fn read_timeouts() {
+    assert_eq!(read_timeout_for(&json!({})), Some(DEFAULT_READ_TIMEOUT));
+    assert_eq!(
+        read_timeout_for(&json!({ "timeout_ms": 60000 })),
+        Some(Duration::from_secs(75))
+    );
+    assert_eq!(
+        read_timeout_for(&json!({ "wait": { "timeout_ms": 1000 } })),
+        Some(Duration::from_secs(16))
+    );
+    assert_eq!(
+        read_timeout_for(&json!({ "target": "a", "until": [] })),
+        None
+    );
+}
+
+/// Live test against a real, named, headless herdr session. Never the default.
+///
+/// ```text
+/// herdr --session jgtest-rt server &
+/// HERDR_SOCKET_PATH=$HOME/.config/herdr/sessions/jgtest-rt/herdr.sock \
+///   cargo test -p jg-runtime -- --ignored --nocapture live_herdr
+/// herdr session stop jgtest-rt
+/// ```
+#[test]
+#[ignore]
+fn live_herdr() {
+    let sock = std::env::var("HERDR_SOCKET_PATH").expect("set HERDR_SOCKET_PATH");
+    assert!(
+        sock.contains("/sessions/"),
+        "refusing to run against a non-named session: {sock}"
+    );
+    let h = Herdr::connect().expect("connect");
+    h.ping().unwrap();
+    println!("ping ok via {}", h.socket.display());
+
+    let scratch = tempfile::tempdir().unwrap();
+    let mut env = BTreeMap::new();
+    env.insert("JG_LIVE".to_string(), "rt-ok".to_string());
+    let p = PaneSpec {
+        cwd: scratch.path().to_path_buf(),
+        env,
+    };
+    let (ws, p1) = h.create_workspace("jgtest", &p).unwrap();
+    println!("workspace {ws} root pane {p1}");
+    let p2 = h.split(&p1, "right", &p).unwrap();
+    println!("split -> {p2}");
+
+    h.call(
+        "pane.send_text",
+        json!({ "pane_id": p2, "text": "echo marker-$JG_LIVE; pwd\n" }),
+    )
+    .unwrap();
+    let mut text = String::new();
+    for _ in 0..50 {
+        text = h.read(&p2, 20).unwrap();
+        if text.contains("marker-rt-ok") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("read {p2}:\n{text}");
+    assert!(text.contains("marker-rt-ok"), "env not applied: {text}");
+    assert!(
+        text.contains(scratch.path().file_name().unwrap().to_str().unwrap()),
+        "cwd not applied"
+    );
+
+    let st = h.agent_status(&p2).unwrap();
+    println!("plain pane status: {st}");
+    assert!(STATUSES.contains(&st.as_str()));
+    let e = h.prompt(&p2, "hi").unwrap_err().to_string();
+    println!("prompt on plain pane: {e}");
+    let e = h.wait(&p2, &["idle"], 500).unwrap_err().to_string();
+    println!("wait on plain pane: {e}");
+    // agent.start only accepts interactive agent kinds; a real claude/pi
+    // would cost money, so only check the error path.
+    let e = h
+        .start_agent(&p2, "jgt", "bash", &[])
+        .unwrap_err()
+        .to_string();
+    println!("start_agent kind=bash: {e}");
+    assert!(e.contains("unsupported_agent_kind"), "{e}");
+    let agents = h.list_agents().unwrap();
+    println!("agent.list type={}", agents["type"]);
+    match h.notify("jg-runtime", "live test") {
+        Ok(()) => println!("notify ok"),
+        Err(e) => println!("notify: {e}"),
+    }
+    h.call("workspace.close", json!({ "workspace_id": ws }))
+        .unwrap();
+}

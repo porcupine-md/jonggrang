@@ -304,12 +304,12 @@ dependencies = [
 name = "jg-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "globset",
  "jg-proto",
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_yaml",
  "similar",
  "tempfile",
 ]
@@ -318,6 +318,7 @@ dependencies = [
 name = "jg-hook"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "jg-proto",
  "regex",
  "serde",

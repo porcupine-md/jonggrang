@@ -1,0 +1,1200 @@
+mod fakes;
+
+use fakes::{task, FakeInbox, FakeLedger};
+use jg_hook::*;
+use jg_proto::*;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::Command;
+
+fn ident(agent: Option<&str>, role: Option<Role>, root: &Path) -> Identity {
+    Identity {
+        agent: agent.map(Into::into),
+        role,
+        root: root.to_path_buf(),
+    }
+}
+
+fn claude(tool: &str, input: Value, cwd: &Path) -> String {
+    json!({
+        "session_id": "s1",
+        "transcript_path": "/nonexistent/t.jsonl",
+        "cwd": cwd,
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": input,
+    })
+    .to_string()
+}
+
+fn decide_raw(
+    kind: &str,
+    ev: HookEvent,
+    raw: &str,
+    id: &Identity,
+    l: &FakeLedger,
+    i: &FakeInbox,
+) -> Outcome {
+    decide_with_notes(&normalize(kind, ev, raw).unwrap(), id, l, i)
+}
+
+fn is_block(o: &Outcome) -> bool {
+    matches!(o.decision, HookDecision::Block { .. })
+}
+
+fn reason(o: &Outcome) -> String {
+    match &o.decision {
+        HookDecision::Block { reason } => reason.clone(),
+        HookDecision::Allow { .. } => panic!("expected block, got {:?}", o),
+    }
+}
+
+fn context(o: &Outcome) -> Option<String> {
+    match &o.decision {
+        HookDecision::Allow { context } => context.clone(),
+        HookDecision::Block { reason } => panic!("expected allow, got block: {reason}"),
+    }
+}
+
+fn git_init(dir: &Path) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let p = std::fs::canonicalize(d.path()).unwrap();
+    (d, p)
+}
+
+// ───────────────────────── security ─────────────────────────
+
+#[test]
+fn secret_commands_table() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let blocked = [
+        "env",
+        "printenv",
+        "printenv AWS_SECRET_ACCESS_KEY",
+        "set",
+        "ls && env",
+        "ls; printenv",
+        "true || env",
+        "env | grep KEY",
+        "echo $(env)",
+        "echo `printenv`",
+        "bash -c 'env'",
+        "sh -c \"printenv\"",
+        "export API_KEY=abc123",
+        "aws configure list",
+        "aws sts get-session-token",
+        "gh auth token",
+        "gh auth status",
+        "kubectl config view",
+        "cat ~/.ssh/id_rsa",
+        "head -n1 server.pem",
+        "base64 secrets/credentials",
+        "cat ~/.aws/credentials",
+        "echo $GITHUB_TOKEN",
+        "echo ${DB_PASSWORD}",
+    ];
+    for cmd in blocked {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert!(is_block(&o), "should block: {cmd}");
+        assert_eq!(o.policy, Some("block-secret-commands"), "{cmd}");
+    }
+    let allowed = [
+        "ls -la",
+        "cargo test",
+        "set -euo pipefail",
+        "env RUST_LOG=debug cargo run",
+        "export PATH=$HOME/bin:$PATH",
+        "kubectl config view --minify",
+        "cat src/identity.rs",
+        "echo hello",
+        "git status && git diff",
+    ];
+    for cmd in allowed {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert!(!is_block(&o), "should allow: {cmd}: {o:?}");
+    }
+}
+
+#[test]
+fn sensitive_files_table() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let cases: &[(&str, Value, bool)] = &[
+        ("Read", json!({"file_path": "/home/u/.ssh/id_rsa"}), true),
+        ("Read", json!({"file_path": "certs/server.pem"}), true),
+        ("Edit", json!({"file_path": "tls.key"}), true),
+        ("Write", json!({"file_path": "a/credentials"}), true),
+        ("Read", json!({"file_path": "store.p12"}), true),
+        (
+            "Read",
+            json!({"file_path": "/home/u/.ssh/authorized_keys"}),
+            true,
+        ),
+        ("Glob", json!({"pattern": "**/*.pem"}), true),
+        (
+            "Grep",
+            json!({"pattern": "BEGIN", "glob": "*.key", "path": "."}),
+            true,
+        ),
+        ("Read", json!({"file_path": "server.pem.example"}), false),
+        ("Read", json!({"file_path": ".env.example"}), false),
+        ("Read", json!({"file_path": ".env"}), false), // git-ignored
+        ("Read", json!({"file_path": ".env.local"}), true), // not ignored
+        ("Read", json!({"file_path": "src/main.rs"}), false),
+        ("Read", json!({"file_path": "src/identity.rs"}), false),
+        (
+            "Grep",
+            json!({"pattern": "credentials", "path": "src"}),
+            false,
+        ),
+    ];
+    for (tool, input, block) in cases {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude(tool, input.clone(), &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert_eq!(is_block(&o), *block, "{tool} {input}: {o:?}");
+        if *block {
+            assert_eq!(o.policy, Some("block-sensitive-files"));
+        }
+    }
+}
+
+#[test]
+fn sensitive_file_via_symlink_is_blocked() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join("secret/.ssh")).unwrap();
+    std::fs::write(root.join("secret/.ssh/id_ed25519"), "KEY").unwrap();
+    std::os::unix::fs::symlink(root.join("secret/.ssh/id_ed25519"), root.join("notes.md")).unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Read", json!({"file_path": "notes.md"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(is_block(&o));
+    assert!(reason(&o).contains("id_ed25519"));
+    // Pi read of the same symlink, with Pi's `@` prefix.
+    let raw = json!({"event":"tool_call","tool":"read","input":{"path":"@notes.md"},"cwd":root})
+        .to_string();
+    assert!(is_block(&decide_raw(
+        "pi",
+        HookEvent::PreTool,
+        &raw,
+        &id,
+        &l,
+        &i
+    )));
+}
+
+#[test]
+fn commit_convention() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let bad = "git add -A && git commit -m \"feat: x\n\nContext: c\nWhat: w\n\nCo-authored-by: bot <b@x>\"";
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": bad}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("commit-convention"));
+    let r = reason(&o);
+    assert!(
+        r.contains("Why:")
+            && r.contains("Tradeoff:")
+            && r.contains("Caveats:")
+            && !r.contains("- What:")
+    );
+
+    let good = "git commit -m \"feat: x\" -m \"Context: c\nWhat: w\nWhy: y\nTradeoff: none\nCaveats: none\n\nCo-authored-by: bot <b@x>\"";
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": good}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    // Heredoc form Claude Code uses.
+    let heredoc = "git commit -m \"$(cat <<'EOF'\nfix: y\n\nCo-authored-by: bot <b@x>\nEOF\n)\"";
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": heredoc}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("commit-convention"));
+    // Human commit (no trailer) passes.
+    let human = "git commit -m 'wip'";
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": human}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    // -F file
+    std::fs::write(
+        root.join("msg.txt"),
+        "chore: z\n\nCo-authored-by: bot <b@x>\n",
+    )
+    .unwrap();
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": "git commit -F msg.txt"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("commit-convention"));
+}
+
+#[test]
+fn security_applies_even_when_ledger_fails() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    l.fail.set(true);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": "printenv"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("block-secret-commands"));
+    // Non-security: lease-guard fails open with a note.
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": "src/a.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(context(&o), None);
+    assert!(
+        o.notes
+            .iter()
+            .any(|n| n.contains("lease-guard") && n.contains("db is down")),
+        "{:?}",
+        o.notes
+    );
+}
+
+#[test]
+fn sanitize_output_warns() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let raw = json!({
+        "cwd": root, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "cat config"},
+        "tool_response": {"stdout": "DATABASE_URL=postgres://app:s3cr3t@db:5432/x\nAKIAIOSFODNN7EXAMPLE", "stderr": ""}
+    })
+    .to_string();
+    let o = decide_raw("claude", HookEvent::PostTool, &raw, &id, &l, &i);
+    let c = context(&o).unwrap();
+    assert!(c.contains("SECRET LEAK DETECTED"));
+    assert!(c.contains("postgres://app:<REDACTED>@") && c.contains("AWS_KEY<REDACTED>"));
+    assert!(!c.contains("s3cr3t"));
+}
+
+// ───────────────────────── managed policies ─────────────────────────
+
+#[test]
+fn unmanaged_sessions_skip_workflow_policies() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, Some(Role::Lead), &root);
+    for (tool, input) in [
+        ("Edit", json!({"file_path": "src/a.rs"})),
+        ("Bash", json!({"command": "git worktree add ../x"})),
+    ] {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude(tool, input, &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert!(!is_block(&o));
+    }
+    assert!(l.calls.borrow().is_empty(), "{:?}", l.calls.borrow());
+}
+
+#[test]
+fn worktree_add_blocked_for_managed() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    for cmd in [
+        "git worktree add ../wt -b x",
+        "cd .. && git -C repo worktree add /tmp/x",
+    ] {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert_eq!(o.policy, Some("no-worktree"), "{cmd}");
+        assert!(reason(&o).contains("leases, not worktrees"));
+    }
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Bash", json!({"command": "git worktree list"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+}
+
+#[test]
+fn lead_may_only_edit_jonggrang_dir() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("lead"), Some(Role::Lead), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": root.join("src/a.rs")}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("agent-first"));
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Write", json!({"file_path": ".jonggrang/plan.yaml"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    // Pi edit
+    let raw = json!({"event":"tool_call","tool":"edit","input":{"path":"README.md"},"cwd":root})
+        .to_string();
+    assert_eq!(
+        decide_raw("pi", HookEvent::PreTool, &raw, &id, &l, &i).policy,
+        Some("agent-first")
+    );
+    // Lead reads are fine, and no lease/record calls happen.
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Read", json!({"file_path": "src/a.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    assert_eq!(l.count("record_base"), 0);
+}
+
+#[test]
+fn context_gate_blocks_spawn() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    // Claude: estimate from transcript.
+    let t = root.join("t.jsonl");
+    std::fs::write(
+        &t,
+        [
+            json!({"type":"user","message":{"content":"hi"}}).to_string(),
+            json!({"type":"assistant","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":170000,"cache_creation_input_tokens":5000}}}).to_string(),
+            json!({"type":"user","message":{"content":"x"}}).to_string(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let raw = json!({"cwd": root, "transcript_path": t, "tool_name": "Task", "tool_input": {"prompt": "do"}}).to_string();
+    let o = decide_raw("claude", HookEvent::PreTool, &raw, &id, &l, &i);
+    assert_eq!(o.policy, Some("context-gate"));
+    // Pi: context_used in payload (Pi has no spawn tool; any Spawn-mapped tool would do).
+    let raw = json!({"cwd": root, "transcript_path": t, "tool_name": "Agent", "tool_input": {}})
+        .to_string();
+    assert!(is_block(&decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &raw,
+        &id,
+        &l,
+        &i
+    )));
+    let raw = json!({"cwd": root, "tool_name": "Task", "tool_input": {}}).to_string();
+    assert!(!is_block(&decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &raw,
+        &id,
+        &l,
+        &i
+    )));
+    assert!((claude_transcript_usage(&t).unwrap() - 0.87505).abs() < 1e-4);
+}
+
+#[test]
+fn lease_guard_no_task_blocks() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Write",
+            json!({"file_path": "src/a.rs", "content": "x"}),
+            &root,
+        ),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("lease-guard"));
+    let r = reason(&o);
+    assert!(
+        r.contains("task_next") && r.contains("jonggrang task next"),
+        "{r}"
+    );
+    // hook.blocked event emitted
+    let ev = l.events.borrow();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].0, "hook.blocked");
+    assert_eq!(ev[0].2.as_deref(), Some("w1"));
+    assert_eq!(ev[0].3["policy"], "lease-guard");
+}
+
+#[test]
+fn lease_guard_own_records_base_once_and_marks_running() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join("src/todos")).unwrap();
+    std::fs::write(root.join("src/todos/a.rs"), "old").unwrap();
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Claimed,
+        &["src/todos/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Edit",
+            json!({"file_path": root.join("src/todos/a.rs")}),
+            &root,
+        ),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o), "{o:?}");
+    assert_eq!(l.count("record_base"), 1);
+    assert_eq!(l.count("extend_lease"), 0);
+    assert_eq!(
+        l.bases.borrow()[0],
+        (
+            "t1".to_string(),
+            "src/todos/a.rs".to_string(),
+            Some("old".to_string())
+        )
+    );
+    assert_eq!(l.count("mark_running"), 1);
+    // New file -> base None; already running -> no second mark_running.
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Write", json!({"file_path": "src/todos/new.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    assert_eq!(
+        l.bases.borrow()[1],
+        ("t1".into(), "src/todos/new.rs".into(), None)
+    );
+    assert_eq!(l.count("record_base"), 2);
+    assert_eq!(l.count("mark_running"), 1);
+}
+
+#[test]
+fn lease_guard_other_blocks_and_names_holder() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/a/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": "src/b/x.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(
+        r.contains("src/b/x.rs") && r.contains("t2") && r.contains("w2") && r.contains("link_send"),
+        "{r}"
+    );
+    assert_eq!(l.count("record_base"), 0);
+    let ev = l.events.borrow();
+    assert_eq!(ev[0].1.as_deref(), Some("t1"));
+}
+
+#[test]
+fn lease_guard_free_extends_then_records() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    // Pi write with a relative path from a subdirectory cwd.
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let raw = json!({"event":"tool_call","tool":"write","input":{"path":"lib/util[1].rs","content":"x"},"cwd":root.join("src")}).to_string();
+    let o = decide_raw("pi", HookEvent::PreTool, &raw, &id, &l, &i);
+    assert!(!is_block(&o), "{o:?}");
+    assert_eq!(l.count("extend_lease"), 1);
+    assert_eq!(
+        l.leases.borrow().last().unwrap().glob,
+        "src/lib/util[[]1[]].rs"
+    );
+    assert_eq!(l.bases.borrow()[0].1, "src/lib/util[1].rs");
+}
+
+#[test]
+fn lease_guard_free_conflict_blocks() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
+    l.conflict_on_extend.set(true);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": "src/c.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("lease-guard"));
+    assert!(reason(&o).contains("overlaps t9"));
+    assert_eq!(l.count("record_base"), 0);
+}
+
+#[test]
+fn edits_outside_root_skip_lease_guard() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Write", json!({"file_path": "/tmp/elsewhere/x.txt"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    assert_eq!(l.count("current_task"), 0);
+}
+
+// ───────────────────────── post_tool / prompt ─────────────────────────
+
+#[test]
+fn inbox_inject_batches_and_acks() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let big = "x".repeat(9000);
+    let mut msgs: Vec<(&str, &str, &str)> = vec![
+        ("w2", "w1", "hello"),
+        ("lead", "w1", big.as_str()),
+        ("w3", "w1", big.as_str()),
+    ];
+    msgs.push(("w2", "other", "not for you"));
+    let i = FakeInbox::with(&msgs);
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let raw = json!({"cwd": root, "tool_name": "Read", "tool_input": {"file_path": "a"}, "tool_response": "ok"}).to_string();
+    let o = decide_raw("claude", HookEvent::PostTool, &raw, &id, &l, &i);
+    let c = context(&o).unwrap();
+    assert!(c.starts_with("[Link: 2 message(s) received]"), "{c}");
+    assert!(c.contains("From \"w2\":\nhello"));
+    assert_eq!(*i.acked.borrow(), vec![1, 2]);
+    assert_eq!(
+        l.heartbeats.borrow().last().unwrap().1.as_deref(),
+        Some("working")
+    );
+    // Next call delivers the rest; prompt_submit does the same.
+    let raw = json!({"cwd": root, "prompt": "go"}).to_string();
+    let c = context(&decide_raw(
+        "claude",
+        HookEvent::PromptSubmit,
+        &raw,
+        &id,
+        &l,
+        &i,
+    ))
+    .unwrap();
+    assert!(c.starts_with("[Link: 1 message(s) received]"));
+    assert!(context(&decide_raw(
+        "claude",
+        HookEvent::PromptSubmit,
+        &raw,
+        &id,
+        &l,
+        &i
+    ))
+    .is_none());
+}
+
+#[test]
+fn heartbeat_reports_pi_context() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("p1"), Some(Role::Worker), &root);
+    let raw = json!({"event":"tool_result","tool":"bash","input":{"command":"ls"},"output":"a\nb","cwd":root,"context_used":0.42}).to_string();
+    decide_raw("pi", HookEvent::PostTool, &raw, &id, &l, &i);
+    let hb = l.heartbeats.borrow();
+    assert_eq!(hb[0], ("p1".into(), Some("working".into()), Some(0.42)));
+}
+
+// ───────────────────────── stop ─────────────────────────
+
+#[test]
+fn stop_blocks_with_unread_and_acks() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::with(&[("w2", "w1", "need src/b changed")]);
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    // Even with stop_hook_active, unread messages block (acking prevents loops).
+    let raw = json!({"cwd": root, "stop_hook_active": true}).to_string();
+    let o = decide_raw("claude", HookEvent::Stop, &raw, &id, &l, &i);
+    let r = reason(&o);
+    assert!(r.contains("[Link: 1 message(s) received]") && r.contains("need src/b changed"));
+    assert_eq!(*i.acked.borrow(), vec![1]);
+    let o = decide_raw("claude", HookEvent::Stop, &raw, &id, &l, &i);
+    assert!(!is_block(&o));
+    assert_eq!(
+        l.heartbeats.borrow().last().unwrap().1.as_deref(),
+        Some("idle")
+    );
+}
+
+#[test]
+fn stop_blocks_unfinished_task_unless_stop_hook_active() {
+    let (_d, root) = tmp();
+    let l =
+        FakeLedger::new(&root).with_task(task("t3", Some("w1"), TaskStatus::Running, &["src/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        &json!({"cwd": root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(
+        r.contains("task t3") && r.contains("task_done") && r.contains("task_block"),
+        "{r}"
+    );
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        &json!({"cwd": root, "stop_hook_active": true}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    // Pi payload carries stop_hook_active too.
+    let o = decide_raw(
+        "pi",
+        HookEvent::Stop,
+        &json!({"event":"agent_before_settle","cwd": root, "stop_hook_active": false}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(is_block(&o));
+}
+
+#[test]
+fn stop_blocks_stray_markdown() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    for f in [
+        "NOTES.md",
+        "docs/guide.md",
+        ".jonggrang/report.md",
+        "README.md",
+        "sub/AGENTS.md",
+        "plans/p.md",
+        "other/o.md",
+    ] {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+    let l = FakeLedger::new(&root)
+        .with_task(task("t1", Some("w1"), TaskStatus::Done, &["plans/**"]))
+        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["other/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        &json!({"cwd": root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(r.contains("NOTES.md") && r.contains("plans/p.md"), "{r}");
+    for ok in [
+        "docs/guide.md",
+        "report.md",
+        "README.md",
+        "AGENTS.md",
+        "other/o.md",
+    ] {
+        assert!(!r.contains(ok), "{ok} should be allowed: {r}");
+    }
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        &json!({"cwd": root, "stop_hook_active": true}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+}
+
+#[test]
+fn stop_unmanaged_allows() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let o = decide_raw(
+        "claude",
+        HookEvent::Stop,
+        "{}",
+        &ident(None, None, &root),
+        &l,
+        &i,
+    );
+    assert_eq!(o.decision, HookDecision::Allow { context: None });
+}
+
+// ───────────────────────── session_start ─────────────────────────
+
+#[test]
+fn session_start_registers_and_orients() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("p1"), None, &root);
+    let o = decide_raw(
+        "pi",
+        HookEvent::SessionStart,
+        &json!({"event":"session_start","cwd":root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    let c = context(&o).unwrap();
+    assert!(
+        c.contains("\"p1\"")
+            && c.contains("role worker")
+            && c.contains("task_next")
+            && c.contains("leases"),
+        "{c}"
+    );
+    let a = &l.agents.borrow()[0];
+    assert_eq!(
+        (a.name.as_str(), a.role, a.kind.as_str()),
+        ("p1", Role::Worker, "pi")
+    );
+    assert_eq!(l.heartbeats.borrow()[0].1.as_deref(), Some("idle"));
+    // Second start: no re-registration; shows the current task.
+    l.tasks
+        .borrow_mut()
+        .push(task("t7", Some("p1"), TaskStatus::Claimed, &["a/**"]));
+    let o = decide_raw(
+        "pi",
+        HookEvent::SessionStart,
+        &json!({"cwd":root}).to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(context(&o).unwrap().contains("Current task: t7"));
+    assert_eq!(l.count("register_agent"), 1);
+}
+
+// ───────────────────────── render ─────────────────────────
+
+#[test]
+fn render_claude_shapes() {
+    let block = HookDecision::Block {
+        reason: "no".into(),
+    };
+    let ctx = HookDecision::Allow {
+        context: Some("hi".into()),
+    };
+    let allow = HookDecision::Allow { context: None };
+    let parse = |o: HookOutput| -> Value {
+        assert_eq!(o.exit_code, 0);
+        serde_json::from_str(&o.stdout).unwrap()
+    };
+    assert_eq!(
+        parse(render("claude", HookEvent::PreTool, &block)),
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}})
+    );
+    assert_eq!(
+        parse(render("claude", HookEvent::Stop, &block)),
+        json!({"decision":"block","reason":"no"})
+    );
+    assert_eq!(
+        parse(render("claude", HookEvent::PostTool, &block)),
+        json!({"decision":"block","reason":"no"})
+    );
+    for (ev, name) in [
+        (HookEvent::PostTool, "PostToolUse"),
+        (HookEvent::PromptSubmit, "UserPromptSubmit"),
+        (HookEvent::SessionStart, "SessionStart"),
+    ] {
+        assert_eq!(
+            parse(render("claude", ev, &ctx)),
+            json!({"hookSpecificOutput":{"hookEventName":name,"additionalContext":"hi"}})
+        );
+    }
+    for ev in [
+        HookEvent::PreTool,
+        HookEvent::PostTool,
+        HookEvent::Stop,
+        HookEvent::SessionStart,
+    ] {
+        let o = render("claude", ev, &allow);
+        assert_eq!((o.stdout.as_str(), o.exit_code), ("", 0));
+    }
+}
+
+#[test]
+fn render_pi_shapes() {
+    let o = render(
+        "pi",
+        HookEvent::PreTool,
+        &HookDecision::Block {
+            reason: "no".into(),
+        },
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&o.stdout).unwrap(),
+        json!({"decision":"block","reason":"no"})
+    );
+    let o = render(
+        "pi",
+        HookEvent::PostTool,
+        &HookDecision::Allow {
+            context: Some("c".into()),
+        },
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&o.stdout).unwrap(),
+        json!({"decision":"allow","context":"c"})
+    );
+    assert_eq!(o.exit_code, 0);
+}
+
+// ───────────────────────── end to end ─────────────────────────
+
+#[test]
+fn run_end_to_end_claude_pre_tool_use() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root).with_task(task(
+        "t2",
+        Some("worker-2"),
+        TaskStatus::Running,
+        &["src/b/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("worker-1"), Some(Role::Worker), &root);
+    l.tasks.borrow_mut().push(task(
+        "t1",
+        Some("worker-1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
+    // Verbatim shape of a Claude Code PreToolUse payload.
+    let raw = format!(
+        r#"{{
+  "session_id": "abc123",
+  "transcript_path": "/home/u/.claude/projects/x/abc123.jsonl",
+  "cwd": "{root}",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Edit",
+  "tool_input": {{
+    "file_path": "{root}/src/b/lib.rs",
+    "old_string": "a",
+    "new_string": "b"
+  }},
+  "tool_use_id": "toolu_01"
+}}"#,
+        root = root.display()
+    );
+    let out = run("claude", HookEvent::PreTool, &raw, &id, &l, &i);
+    assert_eq!(out.exit_code, 0);
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    let r = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(r.contains("t2") && r.contains("worker-2"));
+    assert_eq!(out.stderr, "");
+
+    // Allowed edit in own lease: empty stdout.
+    let raw2 = raw.replace("src/b/lib.rs", "src/a/lib.rs");
+    let out = run("claude", HookEvent::PreTool, &raw2, &id, &l, &i);
+    assert_eq!(out.stdout, "");
+    assert_eq!(l.count("record_base"), 1);
+
+    // Garbage payload fails open.
+    let out = run("claude", HookEvent::PreTool, "not json", &id, &l, &i);
+    assert_eq!(out.stdout, "");
+    assert!(out.stderr.contains("hook payload"));
+}
+
+// ───────────────────────── install ─────────────────────────
+
+#[test]
+fn install_claude_is_idempotent_and_preserves_keys() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        json!({
+            "model": "opus",
+            "permissions": {"allow": ["Bash(ls:*)"]},
+            "enabledMcpjsonServers": ["other"],
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-linter"}]},
+                    {"matcher": "*", "hooks": [{"type": "command", "command": "\"/old/jonggrang\" hook pre_tool --agent claude"}]}
+                ],
+                "Notification": [{"hooks": [{"type": "command", "command": "notify-send hi"}]}]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".mcp.json"),
+        json!({"mcpServers": {"db": {"command": "db-mcp"}}}).to_string(),
+    )
+    .unwrap();
+    let bin = Path::new("/usr/local/bin/jonggrang");
+    let paths = install("claude", &root, bin).unwrap();
+    assert_eq!(
+        paths,
+        vec![root.join(".claude/settings.json"), root.join(".mcp.json")]
+    );
+    let first = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    install("claude", &root, bin).unwrap();
+    let second = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert_eq!(first, second, "install must be idempotent");
+
+    let s: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(s["model"], "opus");
+    assert_eq!(s["permissions"]["allow"][0], "Bash(ls:*)");
+    assert_eq!(s["enabledMcpjsonServers"], json!(["other", "jonggrang"]));
+    assert_eq!(
+        s["hooks"]["Notification"][0]["hooks"][0]["command"],
+        "notify-send hi"
+    );
+    let pre = s["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 2, "{pre:?}");
+    assert_eq!(pre[0]["hooks"][0]["command"], "my-linter");
+    assert_eq!(pre[1]["matcher"], "*");
+    assert_eq!(
+        pre[1]["hooks"][0]["command"],
+        "\"/usr/local/bin/jonggrang\" hook pre_tool --agent claude"
+    );
+    for (ev, name) in [
+        ("PostToolUse", "post_tool"),
+        ("UserPromptSubmit", "prompt_submit"),
+        ("Stop", "stop"),
+        ("SessionStart", "session_start"),
+    ] {
+        let a = s["hooks"][ev].as_array().unwrap();
+        assert_eq!(a.len(), 1, "{ev}");
+        assert_eq!(
+            a[0]["hooks"][0]["command"],
+            format!("\"/usr/local/bin/jonggrang\" hook {name} --agent claude")
+        );
+    }
+    assert_eq!(s["hooks"]["PostToolUse"][0]["matcher"], "*");
+
+    let m: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(m["mcpServers"]["db"]["command"], "db-mcp");
+    assert_eq!(
+        m["mcpServers"]["jonggrang"],
+        json!({"command": "/usr/local/bin/jonggrang", "args": ["mcp"]})
+    );
+}
+
+#[test]
+fn install_pi_writes_extension() {
+    let (_d, root) = tmp();
+    let bin = Path::new("/opt/jg \"x\"/jonggrang");
+    let paths = install("pi", &root, bin).unwrap();
+    assert_eq!(paths, vec![root.join(".pi/extensions/jonggrang.ts")]);
+    let ts = std::fs::read_to_string(&paths[0]).unwrap();
+    assert!(!ts.contains("__JONGGRANG_BIN__"));
+    assert!(ts.contains(r#"const BIN: string = "/opt/jg \"x\"/jonggrang";"#));
+    for needle in [
+        "\"tool_call\"",
+        "\"tool_result\"",
+        "\"session_start\"",
+        "\"agent_before_settle\"",
+        "\"before_agent_start\"",
+        "\"task_next\"",
+        "\"task_current\"",
+        "\"task_done\"",
+        "\"task_block\"",
+        "\"link_send\"",
+        "\"link_inbox\"",
+        "\"link_list\"",
+        "[\"task\", \"next\", \"--json\"]",
+        "[\"link\", \"inbox\", \"--json\"]",
+    ] {
+        assert!(ts.contains(needle), "missing {needle}");
+    }
+    assert!(install("codex", &root, bin).is_err());
+}
+
+// ───────────────────────── identity ─────────────────────────
+
+#[test]
+fn identity_from_lookup_reads_vars() {
+    let (_d, root) = tmp();
+    let env = |k: &str| match k {
+        "JG_AGENT" => Some("worker-1".to_string()),
+        "JG_ROLE" => Some("reviewer".to_string()),
+        "JG_ROOT" => Some("/proj".to_string()),
+        _ => None,
+    };
+    let id = identity_from_lookup(env, None);
+    assert_eq!(
+        id,
+        Identity {
+            agent: Some("worker-1".into()),
+            role: Some(Role::Reviewer),
+            root: "/proj".into()
+        }
+    );
+
+    git_init(&root);
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    let id = identity_from_lookup(|_| None, Some(&root.join("a/b")));
+    assert_eq!(
+        id,
+        Identity {
+            agent: None,
+            role: None,
+            root: root.clone()
+        }
+    );
+
+    let (_d2, plain) = tmp();
+    let id = identity_from_lookup(|k| (k == "JG_AGENT").then(|| "".to_string()), Some(&plain));
+    assert_eq!(id.agent, None);
+    assert_eq!(id.root, plain);
+}

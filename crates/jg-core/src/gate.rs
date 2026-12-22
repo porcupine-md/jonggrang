@@ -1,0 +1,180 @@
+//! Gate runner and git commit of a task's touched paths.
+
+use jg_proto::{Error, GateResult, Result};
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+pub const GATE_TIMEOUT: Duration = Duration::from_secs(600);
+pub const TAIL_BYTES: usize = 4096;
+
+fn tail(buf: &[u8]) -> String {
+    let start = buf.len().saturating_sub(TAIL_BYTES);
+    String::from_utf8_lossy(&buf[start..]).into_owned()
+}
+
+/// Run `sh -c <cmd>` in `root`; combined stdout+stderr, last 4 KiB kept.
+pub fn run_gate(root: &Path, cmd: &str, timeout: Duration) -> Result<GateResult> {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(format!("exec 2>&1\n{cmd}"))
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| Error::Other(format!("gate: spawn sh: {e}")))?;
+    let mut out = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut keep: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match out.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    keep.extend_from_slice(&chunk[..n]);
+                    if keep.len() > 2 * TAIL_BYTES {
+                        keep.drain(..keep.len() - TAIL_BYTES);
+                    }
+                }
+            }
+        }
+        keep
+    });
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Err(Error::Other(format!("gate: wait: {e}"))),
+        }
+    };
+    let mut buf = reader.join().unwrap_or_default();
+    if timed_out {
+        buf.extend_from_slice(
+            format!("\n[gate timed out after {}s]\n", timeout.as_secs()).as_bytes(),
+        );
+    }
+    let passed = !timed_out && status.map(|s| s.success()).unwrap_or(false);
+    Ok(GateResult {
+        passed,
+        output: tail(&buf),
+    })
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Other(format!("git {}: {e}", args.first().unwrap_or(&""))))
+}
+
+fn git_ok(root: &Path, args: &[&str]) -> Result<Output> {
+    let o = git(root, args)?;
+    if !o.status.success() {
+        return Err(Error::Other(format!(
+            "git {} failed: {}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )));
+    }
+    Ok(o)
+}
+
+pub fn is_work_tree(root: &Path) -> bool {
+    git(root, &["rev-parse", "--is-inside-work-tree"])
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false)
+}
+
+fn has_config(root: &Path, key: &str) -> bool {
+    git(root, &["config", key])
+        .map(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+        .unwrap_or(false)
+}
+
+/// Commit exactly `paths` (root-relative). Returns the short sha, or None
+/// when there is nothing to commit.
+pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<Option<String>> {
+    let mut keep: Vec<&str> = Vec::new();
+    for p in paths {
+        let exists = root.join(p).symlink_metadata().is_ok();
+        let tracked = !exists
+            && git(root, &["ls-files", "--", p])
+                .map(|o| !o.stdout.trim_ascii().is_empty())
+                .unwrap_or(false);
+        if !exists && !tracked {
+            continue;
+        }
+        let ignored = git(root, &["check-ignore", "-q", "--", p])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ignored {
+            keep.push(p);
+        }
+    }
+    if keep.is_empty() {
+        return Ok(None);
+    }
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(&keep);
+    git_ok(root, &add)?;
+    let mut diff = vec!["diff", "--cached", "--quiet", "--"];
+    diff.extend(&keep);
+    if git(root, &diff)?.status.success() {
+        return Ok(None);
+    }
+    let mut commit: Vec<&str> = Vec::new();
+    if !has_config(root, "user.name") || !has_config(root, "user.email") {
+        commit.extend([
+            "-c",
+            "user.name=jonggrang",
+            "-c",
+            "user.email=jonggrang@localhost",
+        ]);
+    }
+    commit.extend(["commit", "-q", "-m", message, "--"]);
+    commit.extend(&keep);
+    git_ok(root, &commit)?;
+    let o = git_ok(root, &["rev-parse", "--short", "HEAD"])?;
+    Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_pass_fail_tail_timeout() {
+        let d = tempfile::tempdir().unwrap();
+        let r = run_gate(d.path(), "echo out; echo err >&2", GATE_TIMEOUT).unwrap();
+        assert!(r.passed);
+        assert!(r.output.contains("out") && r.output.contains("err"));
+        let r = run_gate(d.path(), "echo bad; exit 3", GATE_TIMEOUT).unwrap();
+        assert!(!r.passed);
+        assert_eq!(r.output.trim(), "bad");
+        let r = run_gate(d.path(), "yes x | head -c 20000; echo END", GATE_TIMEOUT).unwrap();
+        assert!(r.output.len() <= TAIL_BYTES && r.output.ends_with("END\n"));
+        let t = Instant::now();
+        let r = run_gate(d.path(), "sleep 30", Duration::from_millis(300)).unwrap();
+        assert!(!r.passed && r.output.contains("timed out"));
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+}

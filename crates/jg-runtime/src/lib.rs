@@ -1,47 +1,409 @@
-//! herdr socket client. See ARCHITECTURE.md and `herdr api schema`.
+//! herdr socket client. See ARCHITECTURE.md and `herdr api schema --json`.
+//!
+//! Protocol: newline-delimited JSON over a Unix socket. One connection per
+//! call: write `{"id","method","params"}\n`, read lines until the response with
+//! the same id (`{"id","result"}` or `{"id","error":{"code","message"}}`).
+//!
+//! Live test (needs a running named session; never the default one):
+//! ```text
+//! herdr --session jgtest-rt server &          # headless server, no client needed
+//! HERDR_SOCKET_PATH=~/.config/herdr/sessions/jgtest-rt/herdr.sock \
+//!   cargo test -p jg-runtime -- --ignored --nocapture
+//! herdr session stop jgtest-rt
+//! ```
 use jg_proto::*;
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Read timeout for calls that do not block server-side.
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Added to a call's own `timeout_ms` before giving up on the socket.
+const TIMEOUT_MARGIN: Duration = Duration::from_secs(15);
+/// Startup timeout passed to `agent.start` (herdr accepts 3001..=300000).
+const AGENT_START_TIMEOUT_MS: u64 = 60_000;
+
+const STATUSES: [&str; 5] = ["idle", "working", "blocked", "done", "unknown"];
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Herdr {
     pub socket: PathBuf,
 }
 
+/// Failure of one call, before it is flattened into `jg_proto::Error`.
+#[derive(Debug)]
+enum CallError {
+    /// The server answered with an error body.
+    Api { code: String, message: String },
+    /// Socket / protocol failure.
+    Transport(String),
+}
+
+impl CallError {
+    fn code(&self) -> Option<&str> {
+        match self {
+            CallError::Api { code, .. } => Some(code),
+            CallError::Transport(_) => None,
+        }
+    }
+    fn into_error(self, method: &str) -> Error {
+        match self {
+            CallError::Api { code, message } => {
+                Error::Other(format!("herdr {method}: {code}: {message}"))
+            }
+            CallError::Transport(m) => Error::Other(format!("herdr {method}: {m}")),
+        }
+    }
+}
+
+/// herdr's config dir: `$XDG_CONFIG_HOME/herdr`, else `$HOME/.config/herdr`
+/// (herdr/src/config/io.rs `config_dir`).
+fn config_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(x) = env("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(x).join("herdr"));
+    }
+    env("HOME")
+        .filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".config/herdr"))
+}
+
+/// Same rules as herdr/src/session.rs `validate_name`.
+fn valid_session_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Socket resolution, mirroring herdr's `active_api_socket_path`:
+/// HERDR_SOCKET_PATH, else HERDR_SESSION (`<config>/sessions/<name>/herdr.sock`;
+/// "default" means the default session), else `<config>/herdr.sock`.
+fn resolve_socket(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(p) = env("HERDR_SOCKET_PATH").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let dir = config_dir(env)?;
+    match env("HERDR_SESSION") {
+        Some(name) if name != "default" && valid_session_name(&name) => {
+            Some(dir.join("sessions").join(name).join("herdr.sock"))
+        }
+        _ => Some(dir.join("herdr.sock")),
+    }
+}
+
+fn get_str<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut cur = v;
+    for k in path {
+        cur = cur.get(*k)?;
+    }
+    cur.as_str()
+}
+
+fn require_str(v: &Value, path: &[&str], method: &str) -> Result<String> {
+    get_str(v, path).map(str::to_string).ok_or_else(|| {
+        Error::Other(format!(
+            "herdr {method}: response missing {}: {v}",
+            path.join(".")
+        ))
+    })
+}
+
+/// Map herdr's AgentStatus to the contract's strings.
+fn normalize_status(s: Option<&str>) -> String {
+    match s {
+        Some(s) if STATUSES.contains(&s) => s.to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+fn env_json(p: &PaneSpec) -> Value {
+    json!(p.env)
+}
+
 impl Herdr {
     /// Resolve the socket: HERDR_SOCKET_PATH, else HERDR_SESSION
     /// (~/.config/herdr/sessions/<name>/herdr.sock), else ~/.config/herdr/herdr.sock.
+    /// Fails when no server is listening there.
     pub fn connect() -> Result<Self> {
-        todo!("jg-runtime")
+        let env = |k: &str| std::env::var(k).ok();
+        let socket = resolve_socket(&env)
+            .ok_or_else(|| Error::Other("cannot locate herdr socket: HOME is not set".into()))?;
+        let h = Herdr::with_socket(socket);
+        h.check_running()?;
+        Ok(h)
     }
+
+    /// Use an explicit socket path. Does not connect.
+    pub fn with_socket(path: impl Into<PathBuf>) -> Self {
+        Herdr {
+            socket: path.into(),
+        }
+    }
+
+    fn check_running(&self) -> Result<()> {
+        UnixStream::connect(&self.socket).map(|_| ()).map_err(|e| {
+            Error::Other(format!(
+                "herdr is not running: start it with `herdr` (socket {}: {e})",
+                self.socket.display()
+            ))
+        })
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+
     /// Raw request: returns `result` or maps `error` to Error::Other.
-    pub fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
-        let _ = (method, params);
-        todo!("jg-runtime")
+    pub fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.request(method, params)
+            .map_err(|e| e.into_error(method))
+    }
+
+    fn request(&self, method: &str, params: Value) -> std::result::Result<Value, CallError> {
+        let id = format!(
+            "jg_{}_{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let read_timeout = read_timeout_for(&params);
+        let mut stream = UnixStream::connect(&self.socket).map_err(|e| {
+            CallError::Transport(format!(
+                "herdr is not running: start it with `herdr` (socket {}: {e})",
+                self.socket.display()
+            ))
+        })?;
+        let tx = |e: std::io::Error| CallError::Transport(e.to_string());
+        stream.set_read_timeout(read_timeout).map_err(tx)?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .map_err(tx)?;
+        let mut line = serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .map_err(|e| CallError::Transport(e.to_string()))?;
+        line.push('\n');
+        stream.write_all(line.as_bytes()).map_err(tx)?;
+        stream.flush().map_err(tx)?;
+
+        let mut reader = BufReader::new(stream);
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            let n = reader.read_line(&mut buf).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    CallError::Transport(format!(
+                        "no response within {}s",
+                        read_timeout.map(|d| d.as_secs()).unwrap_or(0)
+                    ))
+                } else {
+                    tx(e)
+                }
+            })?;
+            if n == 0 {
+                return Err(CallError::Transport(
+                    "connection closed before response".into(),
+                ));
+            }
+            let Ok(v) = serde_json::from_str::<Value>(buf.trim()) else {
+                continue; // not JSON: ignore
+            };
+            if v.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                continue; // unrelated line (event, other id)
+            }
+            if let Some(err) = v.get("error") {
+                return Err(CallError::Api {
+                    code: get_str(err, &["code"]).unwrap_or("error").to_string(),
+                    message: get_str(err, &["message"]).unwrap_or("").to_string(),
+                });
+            }
+            return match v.get("result") {
+                Some(r) => Ok(r.clone()),
+                None => Err(CallError::Transport(format!(
+                    "response has neither result nor error: {v}"
+                ))),
+            };
+        }
+    }
+
+    pub fn ping(&self) -> Result<()> {
+        self.call("ping", json!({})).map(|_| ())
+    }
+
+    /// `agent.list` result: `{"type":"agent_list","agents":[AgentInfo..]}`.
+    pub fn list_agents(&self) -> Result<Value> {
+        self.call("agent.list", json!({}))
+    }
+
+    fn pane_status(&self, pane_id: &str) -> std::result::Result<String, CallError> {
+        let r = self.request("pane.get", json!({ "pane_id": pane_id }))?;
+        Ok(normalize_status(get_str(&r, &["pane", "agent_status"])))
+    }
+}
+
+/// Socket read timeout: the call's own `timeout_ms` (top level or under
+/// `wait`) plus a margin; `agent.wait` without a timeout blocks indefinitely.
+fn read_timeout_for(params: &Value) -> Option<Duration> {
+    let ms = params
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            params
+                .get("wait")
+                .and_then(|w| w.get("timeout_ms"))
+                .and_then(Value::as_u64)
+        });
+    match ms {
+        Some(ms) => Some(Duration::from_millis(ms) + TIMEOUT_MARGIN),
+        None if params.get("until").is_some() || params.get("wait").is_some() => None,
+        None => Some(DEFAULT_READ_TIMEOUT),
     }
 }
 
 impl Runtime for Herdr {
-    fn create_workspace(&self, _l: &str, _p: &PaneSpec) -> Result<(String, String)> {
-        todo!()
+    fn create_workspace(&self, label: &str, pane: &PaneSpec) -> Result<(String, String)> {
+        const M: &str = "workspace.create";
+        let r = self.call(
+            M,
+            json!({
+                "cwd": pane.cwd.to_string_lossy(),
+                "env": env_json(pane),
+                "label": label,
+                "focus": false,
+            }),
+        )?;
+        let ws = require_str(&r, &["workspace", "workspace_id"], M)?;
+        if let Some(p) = get_str(&r, &["root_pane", "pane_id"]) {
+            return Ok((ws, p.to_string()));
+        }
+        // Older servers: find the workspace's first pane.
+        let l = self.call("pane.list", json!({ "workspace_id": ws }))?;
+        let pane_id = l
+            .get("panes")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|p| get_str(p, &["pane_id"]))
+            .ok_or_else(|| Error::Other(format!("herdr {M}: workspace {ws} has no panes")))?;
+        Ok((ws, pane_id.to_string()))
     }
-    fn split(&self, _t: &str, _d: &str, _p: &PaneSpec) -> Result<String> {
-        todo!()
+
+    fn split(&self, target: &str, direction: &str, pane: &PaneSpec) -> Result<String> {
+        if direction != "right" && direction != "down" {
+            return Err(Error::Invalid(format!(
+                "split direction must be right|down, got {direction:?}"
+            )));
+        }
+        let r = self.call(
+            "pane.split",
+            json!({
+                "target_pane_id": target,
+                "direction": direction,
+                "cwd": pane.cwd.to_string_lossy(),
+                "env": env_json(pane),
+                "focus": false,
+            }),
+        )?;
+        require_str(&r, &["pane", "pane_id"], "pane.split")
     }
-    fn start_agent(&self, _p: &str, _n: &str, _k: &str, _a: &[String]) -> Result<()> {
-        todo!()
+
+    fn start_agent(&self, pane_id: &str, name: &str, kind: &str, args: &[String]) -> Result<()> {
+        self.call(
+            "agent.start",
+            json!({
+                "pane_id": pane_id,
+                "name": name,
+                "kind": kind,
+                "args": args,
+                "timeout_ms": AGENT_START_TIMEOUT_MS,
+            }),
+        )
+        .map(|_| ())
     }
-    fn prompt(&self, _t: &str, _x: &str) -> Result<()> {
-        todo!()
+
+    fn prompt(&self, target: &str, text: &str) -> Result<()> {
+        self.call("agent.prompt", json!({ "target": target, "text": text }))
+            .map(|_| ())
     }
-    fn agent_status(&self, _t: &str) -> Result<String> {
-        todo!()
+
+    /// `agent.get`; a plain (non-agent) pane falls back to `pane.get`, whose
+    /// status is normally "unknown".
+    fn agent_status(&self, target: &str) -> Result<String> {
+        const M: &str = "agent.get";
+        match self.request(M, json!({ "target": target })) {
+            Ok(r) => Ok(normalize_status(get_str(&r, &["agent", "agent_status"]))),
+            Err(e) if e.code() == Some("agent_not_found") => match self.pane_status(target) {
+                Ok(s) => Ok(s),
+                Err(_) => Err(e.into_error(M)),
+            },
+            Err(e) => Err(e.into_error(M)),
+        }
     }
-    fn wait(&self, _t: &str, _u: &[&str], _ms: u64) -> Result<String> {
-        todo!()
+
+    /// `agent.wait`. On herdr's `timeout` error, returns the current status
+    /// instead of failing; callers compare it against `until`.
+    fn wait(&self, target: &str, until: &[&str], timeout_ms: u64) -> Result<String> {
+        const M: &str = "agent.wait";
+        if let Some(bad) = until.iter().find(|u| !STATUSES.contains(u)) {
+            return Err(Error::Invalid(format!("unknown agent status {bad:?}")));
+        }
+        match self.request(
+            M,
+            json!({ "target": target, "until": until, "timeout_ms": timeout_ms }),
+        ) {
+            Ok(r) => Ok(normalize_status(get_str(&r, &["agent", "agent_status"]))),
+            Err(e) if e.code() == Some("timeout") => self.agent_status(target),
+            Err(e) => Err(e.into_error(M)),
+        }
     }
-    fn read(&self, _t: &str, _l: usize) -> Result<String> {
-        todo!()
+
+    /// `pane.read` (source "recent") when `target` is a pane id; otherwise
+    /// `agent.read`, which also resolves agent names.
+    fn read(&self, target: &str, lines: usize) -> Result<String> {
+        let lines = lines.min(u32::MAX as usize);
+        match self.request(
+            "pane.read",
+            json!({
+                "pane_id": target,
+                "source": "recent",
+                "lines": lines,
+                "format": "text",
+                "strip_ansi": true,
+            }),
+        ) {
+            Ok(r) => require_str(&r, &["read", "text"], "pane.read"),
+            Err(e) if e.code() == Some("pane_not_found") => {
+                let r = self.call(
+                    "agent.read",
+                    json!({
+                        "target": target,
+                        "source": "recent",
+                        "lines": lines,
+                        "format": "text",
+                        "strip_ansi": true,
+                    }),
+                )?;
+                require_str(&r, &["read", "text"], "agent.read")
+            }
+            Err(e) => Err(e.into_error("pane.read")),
+        }
     }
-    fn notify(&self, _t: &str, _b: &str) -> Result<()> {
-        todo!()
+
+    fn notify(&self, title: &str, body: &str) -> Result<()> {
+        self.call("notification.show", json!({ "title": title, "body": body }))
+            .map(|_| ())
     }
 }
+
+#[cfg(test)]
+mod tests;
