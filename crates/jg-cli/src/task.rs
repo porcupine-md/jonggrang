@@ -49,7 +49,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             let text = std::fs::read_to_string(&plan)
                 .with_context(|| format!("read {}", plan.display()))?;
             let tasks = jg_core::parse_plan(&text)?;
-            let mut added = Vec::new();
+            // Ids already on the board are skipped (re-import is idempotent);
+            // the rest is validated as a whole and added in one transaction.
+            let mut fresh = Vec::new();
             let mut skipped = Vec::new();
             for t in tasks {
                 if let Some(id) = &t.id {
@@ -58,8 +60,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                         continue;
                     }
                 }
-                added.push(l.add_task(t)?);
+                fresh.push(t);
             }
+            let added = l.add_tasks(fresh)?;
             if json {
                 print_json(&json!({"added": added, "skipped": skipped}));
             } else {
@@ -67,7 +70,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                     println!("{} {}  {}", green("+"), bold(&t.id), t.title);
                 }
                 for id in &skipped {
-                    println!("{} {}  {}", dim("="), bold(id), dim("already on the board"));
+                    println!(
+                        "{} {}  {}",
+                        dim("="),
+                        bold(id),
+                        dim("skipped: already on the board (not updated)")
+                    );
                 }
                 println!(
                     "{}",
@@ -228,6 +236,17 @@ fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> a
                 .id
         }
     };
+    // Refuse a non-assignee before touching the caller's inbox.
+    let t = l.get_task(&id)?;
+    if t.assignee.as_deref() != Some(me.as_str()) {
+        bail!(
+            "task {id} is assigned to {}, not {me}",
+            t.assignee.as_deref().unwrap_or("nobody")
+        );
+    }
+    if !t.status.is_active() {
+        bail!("task {id} is {}, not claimed/running", t.status.as_str());
+    }
     if let Some(batch) = jg_link::take_batch(
         &p.inbox,
         &me,
@@ -244,7 +263,6 @@ fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> a
         return Ok(1);
     }
     if !json {
-        let t = l.get_task(&id)?;
         if let Some(a) = &t.accept {
             eprintln!("{} {} gate: {}", dim("…"), bold(&id), dim(a));
         }

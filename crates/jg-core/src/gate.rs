@@ -110,9 +110,76 @@ fn has_config(root: &Path, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// How long a commit waits for `.git/index.lock` held by another git process
+/// (an agent's own `git` in Bash, an editor, ...).
+pub const INDEX_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Is this a failure caused by another git process holding the index lock?
+fn index_locked(o: &Output) -> bool {
+    !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("index.lock")
+}
+
+/// Like [`git_ok`], but retries while `.git/index.lock` is held, for up to
+/// `wait`.
+fn git_retry(root: &Path, args: &[&str], wait: Duration) -> Result<Output> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let o = git(root, args)?;
+        if index_locked(&o) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if !o.status.success() {
+            return Err(Error::Other(format!(
+                "git {} failed: {}{}",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )));
+        }
+        return Ok(o);
+    }
+}
+
+/// Exclusive per-project commit lock: `<root>/.jonggrang/commit.lock`
+/// (flock; released when the returned file is dropped, also on crash).
+pub fn commit_lock(root: &Path) -> Result<std::fs::File> {
+    let dir = root.join(".jonggrang");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Other(format!("create {}: {e}", dir.display())))?;
+    let path = dir.join("commit.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| Error::Other(format!("open {}: {e}", path.display())))?;
+    f.lock()
+        .map_err(|e| Error::Other(format!("lock {}: {e}", path.display())))?;
+    Ok(f)
+}
+
 /// Commit exactly `paths` (root-relative). Returns the short sha, or None
 /// when there is nothing to commit.
+///
+/// Commits of one project are serialised by [`commit_lock`], and every git
+/// call that touches the index retries for up to [`INDEX_LOCK_WAIT`] while
+/// another git process holds `.git/index.lock`. If the commit still fails,
+/// the paths staged here are unstaged again (`git reset -- <paths>`), so a
+/// failed `done` leaves the index as it found it (modulo paths the user had
+/// staged themselves) and can simply be re-run.
 pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<Option<String>> {
+    commit_paths_wait(root, paths, message, INDEX_LOCK_WAIT)
+}
+
+/// [`commit_paths`] with an explicit index-lock wait (tests).
+pub fn commit_paths_wait(
+    root: &Path,
+    paths: &[String],
+    message: &str,
+    wait: Duration,
+) -> Result<Option<String>> {
+    let _lock = commit_lock(root)?;
     let mut keep: Vec<&str> = Vec::new();
     for p in paths {
         let exists = root.join(p).symlink_metadata().is_ok();
@@ -135,9 +202,22 @@ pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<Opti
     }
     let mut add = vec!["add", "-A", "--"];
     add.extend(&keep);
-    git_ok(root, &add)?;
+    git_retry(root, &add, wait)?;
+    let r = commit_staged(root, &keep, message, wait);
+    if r.is_err() {
+        unstage(root, &keep, wait);
+    }
+    r
+}
+
+fn commit_staged(
+    root: &Path,
+    keep: &[&str],
+    message: &str,
+    wait: Duration,
+) -> Result<Option<String>> {
     let mut diff = vec!["diff", "--cached", "--quiet", "--"];
-    diff.extend(&keep);
+    diff.extend(keep);
     if git(root, &diff)?.status.success() {
         return Ok(None);
     }
@@ -151,10 +231,24 @@ pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<Opti
         ]);
     }
     commit.extend(["commit", "-q", "-m", message, "--"]);
-    commit.extend(&keep);
-    git_ok(root, &commit)?;
+    commit.extend(keep);
+    git_retry(root, &commit, wait)?;
     let o = git_ok(root, &["rev-parse", "--short", "HEAD"])?;
     Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_string()))
+}
+
+/// Best effort: take `keep` out of the index again after a failed commit.
+fn unstage(root: &Path, keep: &[&str], wait: Duration) {
+    let has_head = git(root, &["rev-parse", "-q", "--verify", "HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let mut args: Vec<&str> = if has_head {
+        vec!["reset", "-q", "--"]
+    } else {
+        vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"]
+    };
+    args.extend(keep);
+    let _ = git_retry(root, &args, wait);
 }
 
 #[cfg(test)]

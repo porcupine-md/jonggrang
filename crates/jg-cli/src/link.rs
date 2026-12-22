@@ -7,9 +7,27 @@ use jg_proto::*;
 use jg_runtime::Herdr;
 use serde_json::{json, Value};
 
-/// herdr, if a server is listening.
-pub fn herdr() -> Option<Herdr> {
-    Herdr::connect().ok()
+/// The herdr this project's team runs in, if a server is listening: the
+/// socket `up` recorded in `.jonggrang/runtime.json`, else the usual
+/// resolution. Never silently falls back from a recorded socket to another
+/// session.
+pub fn herdr_at(root: &std::path::Path) -> Option<Herdr> {
+    match recorded_socket(root) {
+        Some(sock) => {
+            let h = Herdr::with_socket(sock);
+            h.ping().ok().map(|_| h)
+        }
+        None => Herdr::connect().ok(),
+    }
+}
+
+pub fn runtime_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".jonggrang").join("runtime.json")
+}
+
+fn recorded_socket(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(runtime_file(root)).ok()?).ok()?;
+    v.get("socket")?.as_str().map(std::path::PathBuf::from)
 }
 
 /// Deliver `agent`'s pending messages now, if herdr knows it and it is idle:
@@ -72,6 +90,16 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
             if to == from {
                 anyhow::bail!("cannot send a message to yourself");
             }
+            if body.trim().is_empty() {
+                anyhow::bail!("message is empty");
+            }
+            let unknown = matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
+            if unknown {
+                eprintln!(
+                    "warning: no such agent yet: {to:?} is not registered; the message is stored \
+                     and will be delivered if an agent with that name joins (see `link list`)"
+                );
+            }
             let msg = p.inbox.send(&from, &to, &body)?;
             let _ = p.ledger.emit(
                 "link.sent",
@@ -79,11 +107,13 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                 Some(&from),
                 json!({"to": to, "message_id": msg.id}),
             );
-            let delivered = herdr()
+            let delivered = herdr_at(&p.root)
                 .map(|h| deliver_pending(&h, &p.ledger, &p.inbox, &to).unwrap_or(false))
                 .unwrap_or(false);
             if json {
-                print_json(&json!({"message": msg, "delivered": delivered}));
+                print_json(
+                    &json!({"message": msg, "delivered": delivered, "unknown_agent": unknown}),
+                );
             } else if delivered {
                 println!("sent to {to} (message {}), delivered now", msg.id);
             } else {
@@ -198,7 +228,7 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
     }
     let p = crate::project::open(root)?;
     let deliver = |to: &str, _text: &str| -> Result<()> {
-        let h = Herdr::connect()?;
+        let h = herdr_at(&p.root).ok_or_else(|| Error::Other("herdr not reachable".into()))?;
         if deliver_pending(&h, &p.ledger, &p.inbox, to)? {
             Ok(())
         } else {

@@ -123,6 +123,77 @@ pub fn check_secret_command(command: &str) -> Option<String> {
     None
 }
 
+/// Commands that read (or copy out) the files named in their arguments.
+const FILE_READERS: &[&str] = &[
+    "cat", "tac", "nl", "head", "tail", "less", "more", "most", "bat", "batcat", "view", "vi",
+    "vim", "nvim", "nano", "emacs", "xxd", "od", "hexdump", "strings", "base64", "base32",
+    "openssl", "grep", "egrep", "fgrep", "rg", "ag", "awk", "gawk", "sed", "cut", "sort", "uniq",
+    "paste", "diff", "cmp", "cp", "mv", "tar", "zip", "gzip", "source", ".", "dd", "jq", "yq",
+    "tee", "column", "fold", "rev", "iconv", "envsubst", "dotenv",
+];
+
+fn unquote(t: &str) -> &str {
+    t.trim_matches(|c| c == '\'' || c == '"')
+}
+
+/// `Some(reason)` when a Bash command reads a sensitive file: a reader
+/// command (`cat`, `less`, `head`, `grep`, `source`, ...) with a file argument,
+/// or any `< file` redirection, that `check_sensitive_file` would deny for the
+/// Read tool (same predicate, so `.env.example` and git-ignored `.env` rules
+/// match the Read tool exactly). `base` is the session cwd.
+pub fn check_secret_file_read(command: &str, base: &Path) -> Option<String> {
+    for seg in split_segments(command) {
+        let toks: Vec<&str> = seg.split_whitespace().collect();
+        let mut files: Vec<&str> = Vec::new();
+        // `< file` / `<file` anywhere in the segment.
+        for (i, t) in toks.iter().enumerate() {
+            if *t == "<" {
+                if let Some(f) = toks.get(i + 1) {
+                    files.push(unquote(f));
+                }
+            } else if let Some(f) = t
+                .strip_prefix('<')
+                .filter(|f| !f.is_empty() && !f.starts_with(['<', '(']))
+            {
+                files.push(unquote(f));
+            }
+        }
+        // Skip `sudo`, `command`, `env VAR=1`, ... prefixes to the real command.
+        let mut i = 0;
+        while i < toks.len()
+            && (matches!(
+                toks[i],
+                "sudo" | "command" | "builtin" | "exec" | "env" | "nice" | "time"
+            ) || (toks[i].contains('=') && !toks[i].starts_with('-')))
+        {
+            i += 1;
+        }
+        if let Some(cmd) = toks.get(i) {
+            let name = cmd.rsplit('/').next().unwrap_or(cmd);
+            if FILE_READERS.contains(&name) {
+                for t in &toks[i + 1..] {
+                    let t = unquote(t);
+                    let t = t
+                        .split_once('=')
+                        .map(|(k, v)| if k.starts_with('-') { v } else { t })
+                        .unwrap_or(t);
+                    if !t.is_empty() && !t.starts_with('-') && !t.contains('$') {
+                        files.push(t);
+                    }
+                }
+            }
+        }
+        for f in files {
+            if let Some(r) = check_sensitive_file(Some(f), None, base) {
+                return Some(format!(
+                    "DENIED: '{seg}' reads a sensitive file via Bash. {r}"
+                ));
+            }
+        }
+    }
+    None
+}
+
 // ───────────────────────── block-sensitive-files ─────────────────────────
 
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| re_i(r"\.example$"));

@@ -97,10 +97,23 @@ A task is **ready** when it is `queued` and every dependency is `done`.
 whose path globs do not overlap a lease held by another task, then claims it
 and acquires its leases **in one transaction**.
 
+Plans (`jonggrang task import plan.yaml`) are validated as a whole and added
+in one transaction (`Ledger::add_tasks`): ids unique within the plan,
+dependencies in the plan (forward references are fine) or on the board, no
+cycles (the cycle is named). An invalid plan adds nothing. Ids already on the
+board are skipped and reported as such. Unknown fields are errors. Every task
+must have an id matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, `agent` in
+{claude, pi}, and root-relative path globs (no leading `/`, no `..`).
+
 `done` is refused when:
 - the gate (`accept`) fails, or
-- the agent's last reported context use is above 0.85 (compact first), or
-- the agent has unread link messages.
+- the agent's last reported context use is above 0.85 (compact first). For
+  Claude this is estimated from the transcript: the last assistant
+  `message.usage` over the model's window: 1,000,000 when `message.model`
+  contains `[1m]` or usage already exceeds 200k, else 200,000;
+  `JG_CONTEXT_WINDOW` (tokens) overrides; or
+- the agent has unread link messages (checked after the caller is confirmed
+  as the assignee, so a refused non-assignee keeps its inbox).
 
 ## Leases instead of worktrees
 
@@ -112,6 +125,40 @@ and acquires its leases **in one transaction**.
    can extend its lease to it without conflict (auto-extend), so unplanned
    files are still tracked.
 4. Leases are released on `done`, `review`, `blocked` or `retry`.
+5. Symlinks: lease-guard and agent-first check both the path as given and
+   the file a write really lands in (symlink chains and dangling links are
+   followed; for a new file the existing directory prefix is canonicalized).
+   Either one being leased by another task (or, for the lead, outside
+   `.jonggrang/`) blocks the edit. Change-capture records the real target.
+
+### Bash writes (`bash-guard`)
+
+Edit/Write are checked *before* they happen. A Bash command can write
+anywhere, so it is checked *after* the fact, for managed agents only:
+
+- `pre_tool` (Bash) stores a `git status --porcelain -z --untracked-files=all`
+  snapshot (status, size, mtime per path) in
+  `.jonggrang/bash/<agent>.<tool_use_id>.json`.
+- `post_tool` (Bash) takes a second snapshot; every path that is new in the
+  list or whose status/size/mtime changed counts as changed by the command.
+  - In the agent's own lease, or free: captured like an Edit. The base is the
+    `HEAD` content (`git show HEAD:<path>`, absent if untracked), since the
+    pre-command content was not saved; free paths are added to the lease.
+  - In another task's lease **and named by the command** (path, file name, or
+    a parent directory such as `src/b`): the post_tool hook blocks with a
+    reason telling the agent it modified files leased by `tX`/holder and must
+    restore them, and a `lease.violation` event is emitted. Jonggrang does not
+    revert anything itself (the holder may have uncommitted work there).
+  - In another task's lease but **not** named by the command: most likely the
+    holder edited it concurrently (one checkout, many agents), so only a
+    `lease.suspect` event is emitted.
+
+Limits, honestly: only git-visible changes are seen (git-ignored files are
+invisible); paths that became clean again (equal to `HEAD`) are not
+reported; a write the command makes through a script without naming the path
+is attributed only via `lease.suspect`; a free path another agent's Bash
+changes at the same moment may be claimed by whichever post_tool runs first;
+the check needs a git work tree.
 
 ## Changesets without worktrees
 
@@ -120,11 +167,22 @@ stores the file's current content (or "absent") as that task's base for that
 path. `jonggrang diff <task>` is the diff from each base to the current file.
 `done` commits only the task's touched paths: `git commit -- <paths>`.
 
+Commits are serialised per project with an exclusive `flock` on
+`.jonggrang/commit.lock`, and every index-writing git call retries for up to
+10 s while another git process holds `.git/index.lock`. If the commit still
+fails, the task's paths are unstaged again (`git reset -- <paths>`), a
+`task.commit_failed` event is emitted, and the task stays claimed/running
+with its leases: run `done` again (the gate runs again).
+
 Full test suites run at a **barrier**: when no lease is held.
 
 ## Link bus
 
 - `link_send(to, body)`, `link_inbox()`, `link_list()` via MCP and CLI.
+  CLI: `jonggrang link send <to> <message...> [--agent NAME]`; `--agent` may
+  come anywhere, put `--` before a message that starts with `-`. Sending to an
+  agent that is not registered still stores the message (it may join later)
+  but warns "no such agent yet".
 - Durable: messages stay unread until acknowledged.
 - Delivery:
   - target agent idle in herdr → `agent.prompt` with the batch;
@@ -144,7 +202,7 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 
 | Policy | Event | From |
 |---|---|---|
-| `block-secret-commands` | pre_tool (Bash) | v1 |
+| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files` | v1 + new |
 | `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob) | v1 |
 | `sanitize-output` | post_tool | v1 |
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
@@ -152,9 +210,10 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `context-gate` | pre_tool (Task / spawn) and `done` | v1 compaction-gate |
 | `lease-guard` | pre_tool (Edit/Write) | new |
 | `change-capture` | pre_tool (Edit/Write) | new |
+| `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
 | `stop-gate` | stop: unread messages, running task not finished, scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
-| `report-state` | all: heartbeat to ledger | new |
+| `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
 
 ## Surfaces
 

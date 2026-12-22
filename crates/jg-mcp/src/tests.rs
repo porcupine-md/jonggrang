@@ -944,3 +944,50 @@ fn tail_is_char_safe() {
     let t = tail(&s, 40, 2000);
     assert_eq!(t.chars().count(), 2001);
 }
+
+/// D10: a non-assignee's task_done must not consume its own inbox.
+#[test]
+fn task_done_by_non_assignee_keeps_inbox() {
+    let l = running_for("worker-1");
+    let i = FakeInbox::default();
+    i.send("lead", "worker-2", "for worker-2").unwrap();
+    let w2 = ident(Some("worker-2"), Some(Role::Worker));
+    let (t, err) = call("task_done", json!({"id":"t1"}), &w2, &l, &i);
+    assert!(err && t.contains("assigned to worker-1"), "{t}");
+    assert_eq!(i.unread("worker-2").unwrap().len(), 1);
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
+}
+
+/// D7: sending to an unregistered agent is stored but warns.
+#[test]
+fn link_send_unknown_agent_warns() {
+    let l = FakeLedger::new();
+    let i = FakeInbox::default();
+    let (t, err) = call(
+        "link_send",
+        json!({"to":"ghost","message":"hi"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(!err && t.contains("no such agent yet"), "{t}");
+    assert_eq!(i.unread("ghost").unwrap().len(), 1);
+    l.register_agent(AgentInfo {
+        name: "worker-2".into(),
+        role: Role::Worker,
+        kind: "pi".into(),
+        pane_id: None,
+        status: "idle".into(),
+        context_used: None,
+        last_seen: 0,
+    })
+    .unwrap();
+    let (t, _) = call(
+        "link_send",
+        json!({"to":"worker-2","message":"hi"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(!t.contains("no such agent"), "{t}");
+}

@@ -99,6 +99,7 @@ impl TaskStatus {
 
 /// Optional call graph from OPT_GRAPH_PROTOCOL: what the task must implement.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Graph {
     #[serde(default)]
     pub nodes: Vec<String>,
@@ -108,6 +109,7 @@ pub struct Graph {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Preview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
@@ -117,7 +119,10 @@ pub struct Preview {
 
 /// What a plan file or `task add` provides. This is also the YAML task format:
 /// a plan file is either a list of `NewTask` or `{ tasks: [NewTask] }`.
+/// Unknown fields are rejected (a typo like `pathz:` must not silently drop
+/// the task's leases).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewTask {
     /// Optional; the ledger assigns `t<N>` when absent.
     #[serde(default)]
@@ -249,6 +254,14 @@ pub trait Ledger {
 
     // tasks
     fn add_task(&self, t: NewTask) -> Result<Task>;
+    /// Add a whole plan. `jg_core::SqliteLedger` validates everything first
+    /// (unique ids, deps in the plan or on the board, forward references
+    /// allowed, no cycles) and inserts all tasks in one transaction: an
+    /// invalid plan adds nothing. The default (for fakes) is a non-atomic
+    /// loop over `add_task`.
+    fn add_tasks(&self, ts: Vec<NewTask>) -> Result<Vec<Task>> {
+        ts.into_iter().map(|t| self.add_task(t)).collect()
+    }
     fn get_task(&self, id: &str) -> Result<Task>;
     fn list_tasks(&self, status: Option<TaskStatus>) -> Result<Vec<Task>>;
     /// Queued tasks whose deps are all done.

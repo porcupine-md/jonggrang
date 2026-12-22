@@ -1198,3 +1198,303 @@ fn identity_from_lookup_reads_vars() {
     assert_eq!(id.agent, None);
     assert_eq!(id.root, plain);
 }
+
+// ───────────────────────── validator regressions ─────────────────────────
+
+fn git_commit_all(root: &Path) {
+    for args in [
+        &["config", "user.name", "t"][..],
+        &["config", "user.email", "t@t"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+/// D2: a symlink file inside the own lease pointing into another lease.
+#[test]
+fn d2_symlink_file_into_other_lease_blocked() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join("src/a")).unwrap();
+    std::fs::create_dir_all(root.join("src/b")).unwrap();
+    std::fs::write(root.join("src/b/y.rs"), "y").unwrap();
+    std::os::unix::fs::symlink("../b/y.rs", root.join("src/a/link.rs")).unwrap();
+    // dangling link chain into b as well
+    std::os::unix::fs::symlink("link2.rs", root.join("src/a/link1.rs")).unwrap();
+    std::os::unix::fs::symlink("../b/new.rs", root.join("src/a/link2.rs")).unwrap();
+    let l = FakeLedger::new(&root)
+        .with_task(task("ta", Some("w1"), TaskStatus::Running, &["src/a/**"]))
+        .with_task(task("tb", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    for p in ["src/a/link.rs", "src/a/link1.rs"] {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Edit", json!({"file_path": p}), &root),
+            &id,
+            &l,
+            &i,
+        );
+        let r = reason(&o);
+        assert!(
+            r.contains("src/b/") && r.contains("tb") && r.contains("symlink"),
+            "{r}"
+        );
+    }
+    assert_eq!(l.count("record_base"), 0);
+    // A symlink to an own file captures the real target.
+    std::fs::write(root.join("src/a/real.rs"), "r").unwrap();
+    std::os::unix::fs::symlink("real.rs", root.join("src/a/alias.rs")).unwrap();
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": "src/a/alias.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o), "{o:?}");
+    assert_eq!(l.bases.borrow()[0].1, "src/a/real.rs");
+}
+
+/// D2: the lead may not escape .jonggrang/ through a symlink.
+#[test]
+fn d2_lead_symlink_out_of_jonggrang_blocked() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join(".jonggrang")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/x.rs"), "x").unwrap();
+    std::os::unix::fs::symlink("../src/x.rs", root.join(".jonggrang/evil.rs")).unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("lead"), Some(Role::Lead), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude("Edit", json!({"file_path": ".jonggrang/evil.rs"}), &root),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("agent-first"));
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Write",
+            json!({"file_path": ".jonggrang/notes.yaml"}),
+            &root,
+        ),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+}
+
+/// D11: the context window follows the model.
+#[test]
+fn d11_context_window_by_model() {
+    assert_eq!(
+        claude_window(Some("claude-opus-4-1"), 170_000.0, None),
+        200_000.0
+    );
+    assert_eq!(
+        claude_window(Some("claude-sonnet-4-5[1m]"), 170_000.0, None),
+        1_000_000.0
+    );
+    assert_eq!(
+        claude_window(Some("claude-x"), 250_000.0, None),
+        1_000_000.0
+    );
+    assert_eq!(claude_window(None, 10.0, Some("500000")), 500_000.0);
+    assert_eq!(claude_window(None, 10.0, Some("junk")), 200_000.0);
+    let (_d, root) = tmp();
+    let t = root.join("t.jsonl");
+    std::fs::write(
+        &t,
+        json!({"type":"assistant","message":{"model":"claude-opus-4-1[1m]","usage":{"input_tokens":170000}}}).to_string(),
+    )
+    .unwrap();
+    // 17% of a 1M window, not 85% of 200k (unless JG_CONTEXT_WINDOW is set).
+    if std::env::var("JG_CONTEXT_WINDOW").is_err() {
+        assert!((claude_transcript_usage(&t).unwrap() - 0.17).abs() < 1e-4);
+    }
+}
+
+/// D12: managed pre_tool heartbeats.
+#[test]
+fn d12_heartbeat_on_pre_tool() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("p1"), Some(Role::Worker), &root);
+    let raw = json!({"event":"tool_call","tool":"read","input":{"path":"a.txt"},"cwd":root,"context_used":0.3}).to_string();
+    decide_raw("pi", HookEvent::PreTool, &raw, &id, &l, &i);
+    let hb = l.heartbeats.borrow();
+    assert_eq!(hb[0], ("p1".into(), Some("working".into()), Some(0.3)));
+}
+
+/// GAP: reading .env (not git-ignored) through Bash is blocked like Read.
+#[test]
+fn bash_reads_of_sensitive_files_blocked() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+    std::fs::write(root.join(".env.example"), "SECRET=").unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let bash = |cmd: &str| {
+        decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        )
+    };
+    for cmd in [
+        "cat .env",
+        "less .env",
+        "head -n 3 ./.env",
+        "grep SECRET .env",
+        "source .env",
+        ". .env",
+        "base64 .env",
+        "while read l; do echo $l; done < .env",
+        "cd src && cat ../.env",
+        "sudo cat .env",
+        "cat key.pem",
+    ] {
+        let o = bash(cmd);
+        assert_eq!(o.policy, Some("block-secret-commands"), "{cmd}: {o:?}");
+    }
+    for cmd in [
+        "cat .env.example",
+        "cat README.md",
+        "echo .env",
+        "git add .gitignore",
+        "grep -r foo src",
+    ] {
+        assert!(!is_block(&bash(cmd)), "{cmd}");
+    }
+    // git-ignored .env follows the Read-tool rule: allowed.
+    std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+    assert!(!is_block(&bash("cat .env")));
+}
+
+fn bash_pair(
+    root: &Path,
+    id: &Identity,
+    l: &FakeLedger,
+    i: &FakeInbox,
+    cmd: &str,
+    run: impl FnOnce(),
+) -> Outcome {
+    let mk = |ev: &str| {
+        json!({"cwd": root, "hook_event_name": ev, "tool_name": "Bash", "tool_use_id": "tu1",
+               "tool_input": {"command": cmd}, "tool_response": "ok"})
+        .to_string()
+    };
+    let o = decide_raw("claude", HookEvent::PreTool, &mk("PreToolUse"), id, l, i);
+    assert!(!is_block(&o), "pre: {o:?}");
+    run();
+    decide_raw("claude", HookEvent::PostTool, &mk("PostToolUse"), id, l, i)
+}
+
+/// GAP: Bash writes into another task's lease are caught after the fact.
+#[test]
+fn bash_write_into_other_lease_blocks_post_tool() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join("src/a")).unwrap();
+    std::fs::create_dir_all(root.join("src/b")).unwrap();
+    std::fs::write(root.join("src/b/y.rs"), "b\n").unwrap();
+    std::fs::write(root.join("src/a/x.rs"), "a\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root)
+        .with_task(task("ta", Some("w1"), TaskStatus::Claimed, &["src/a/**"]))
+        .with_task(task("tb", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(&root, &id, &l, &i, "sed -i s/b/B/ src/b/y.rs", || {
+        std::fs::write(root.join("src/b/y.rs"), "B\n").unwrap()
+    });
+    assert_eq!(o.policy, Some("bash-guard"));
+    let r = reason(&o);
+    assert!(
+        r.contains("src/b/y.rs") && r.contains("tb") && r.contains("w2"),
+        "{r}"
+    );
+    assert!(l
+        .events
+        .borrow()
+        .iter()
+        .any(|e| e.0 == "lease.violation" && e.3["path"] == "src/b/y.rs"));
+    // A change the command did not name (the holder editing concurrently) is
+    // not blamed on w1.
+    let o = bash_pair(&root, &id, &l, &i, "cargo test", || {
+        std::fs::write(root.join("src/b/y.rs"), "BB\n").unwrap()
+    });
+    assert!(!is_block(&o), "{o:?}");
+    assert!(l.events.borrow().iter().any(|e| e.0 == "lease.suspect"));
+}
+
+/// GAP: Bash writes to own / free paths are captured (base from HEAD) and
+/// free paths join the lease.
+#[test]
+fn bash_write_own_and_free_paths_captured() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join("src/a")).unwrap();
+    std::fs::write(root.join("src/a/x.rs"), "a\n").unwrap();
+    std::fs::write(root.join("README.md"), "r\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root).with_task(task(
+        "ta",
+        Some("w1"),
+        TaskStatus::Claimed,
+        &["src/a/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(&root, &id, &l, &i, "./gen.sh", || {
+        std::fs::write(root.join("src/a/x.rs"), "A\n").unwrap();
+        std::fs::write(root.join("src/a/new.rs"), "n\n").unwrap();
+        std::fs::write(root.join("README.md"), "R\n").unwrap();
+    });
+    assert!(!is_block(&o), "{o:?}");
+    let mut bases = l.bases.borrow().clone();
+    bases.sort();
+    assert_eq!(
+        bases,
+        vec![
+            ("ta".into(), "README.md".into(), Some("r\n".into())),
+            ("ta".into(), "src/a/new.rs".into(), None),
+            ("ta".into(), "src/a/x.rs".into(), Some("a\n".into())),
+        ]
+    );
+    assert!(l.leases.borrow().iter().any(|x| x.glob == "README.md"));
+    assert_eq!(l.count("mark_running"), 1);
+    // The snapshot file was consumed; a post without pre does nothing.
+    let n = l.count("record_base");
+    let raw = json!({"cwd": root, "tool_name": "Bash", "tool_use_id": "tu1",
+                     "tool_input": {"command": "x"}, "tool_response": "ok"})
+    .to_string();
+    std::fs::write(root.join("src/a/x.rs"), "AA\n").unwrap();
+    decide_raw("claude", HookEvent::PostTool, &raw, &id, &l, &i);
+    assert_eq!(l.count("record_base"), n);
+}

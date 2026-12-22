@@ -24,8 +24,14 @@ pub struct UpArgs {
     /// herdr session name (default: $HERDR_SESSION, else the default session).
     #[arg(long)]
     pub session: Option<String>,
-    /// Claude: --dangerously-skip-permissions instead of acceptEdits.
+    /// Ask instead of automating: Claude runs with acceptEdits (prompts for
+    /// shell commands) and the "trust this folder" dialog is left to you.
+    /// Default is full automation: no permission prompts, trust accepted;
+    /// jonggrang's hooks (leases, secrets) stay the guardrail.
     #[arg(long)]
+    pub ask: bool,
+    /// Kept for compatibility: automation is now the default.
+    #[arg(long, hide = true)]
     pub yolo: bool,
     /// Do not send the kickoff prompts.
     #[arg(long)]
@@ -119,31 +125,39 @@ pub fn kickoff_text(m: &Member) -> String {
             names.join(", ")
         )
     } else {
-        base
+        let names: Vec<String> = TOOLS.iter().map(|t| format!("jg_{t}")).collect();
+        format!("{base} (Your jonggrang tools: {}.)", names.join(", "))
     }
 }
 
 /// A first-run dialog visible in an agent's pane, and the keys that accept it.
-pub fn detect_dialog(text: &str) -> Option<(&'static str, &'static [&'static str])> {
+///
+/// The keys depend on which option is highlighted (`❯`): Claude preselects
+/// "No, exit" on some dialogs (e.g. trust when the folder declares hooks), so
+/// pressing Enter blindly would quit the agent.
+pub fn detect_dialog(text: &str) -> Option<(&'static str, Vec<&'static str>)> {
     let t = text.to_lowercase();
-    // Claude: workspace trust ("Do you trust the files in this folder?" /
-    // "Yes, I trust this folder"). Option 1 (trust) is preselected.
-    if t.contains("trust this folder")
-        || t.contains("do you trust the files")
-        || (t.contains("one you trust") && t.contains("yes"))
-    {
-        return Some(("trust", &["Enter"]));
-    }
-    // Claude --dangerously-skip-permissions warning: "1. No, exit" is
-    // preselected; "2. Yes, I accept" is one down.
-    if t.contains("bypass permissions mode") && t.contains("yes, i accept") {
-        return Some(("bypass", &["Down", "Enter"]));
-    }
-    // Claude project MCP approval: option 1 enables the server(s).
-    if t.contains("new mcp server") && t.contains(".mcp.json") {
-        return Some(("mcp", &["Enter"]));
-    }
-    None
+    let name = if t.contains("trust this folder") || t.contains("do you trust the files") {
+        "trust"
+    } else if t.contains("bypass permissions mode") && t.contains("yes, i accept") {
+        "bypass"
+    } else if t.contains("new mcp server") && t.contains(".mcp.json") {
+        "mcp"
+    } else {
+        return None;
+    };
+    let highlighted = t.lines().find(|l| l.contains('❯')).unwrap_or("");
+    let declines = ["no,", "no ", "exit", "without", "don't", "do not"]
+        .iter()
+        .any(|w| highlighted.contains(w));
+    let keys = if declines { vec!["Down", "Enter"] } else { vec!["Enter"] };
+    Some((name, keys))
+}
+
+/// The agent quit back to the shell (e.g. a declined dialog).
+fn agent_exited(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("didn't start because") || t.contains("claude code exited")
 }
 
 /// (status, interactive_ready) from `agent.get`; ready defaults to true for
@@ -164,7 +178,28 @@ fn managed_state(h: &Herdr, pane: &str) -> (String, bool) {
 
 /// Wait until the agent in `pane` is idle, answering first-run dialogs.
 /// Returns the last status seen.
-fn settle(h: &Herdr, pane: &str, name: &str, timeout: Duration) -> String {
+/// herdr only starts an agent in a pane whose shell is the sole foreground
+/// process. A freshly created pane is still running the shell's startup
+/// files, so `agent_pane_busy` is expected for a few seconds: retry for 30s.
+fn start_when_shell_ready(
+    h: &Herdr,
+    pane: &str,
+    name: &str,
+    kind: &str,
+    args: &[String],
+) -> jg_proto::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match h.start_agent(pane, name, kind, args) {
+            Err(e) if e.to_string().contains("agent_pane_busy") && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn settle(h: &Herdr, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
     let mut status = "unknown".to_string();
@@ -179,18 +214,32 @@ fn settle(h: &Herdr, pane: &str, name: &str, timeout: Duration) -> String {
         };
         // Only the bottom of the screen: an answered dialog may linger above.
         let text = h.read(pane, 30).unwrap_or_default();
+        if agent_exited(&text) {
+            eprintln!("  {} {name}: the agent exited (see its pane)", yellow("!"));
+            return "exited".into();
+        }
         let dialog = detect_dialog(&text);
         // A dialog can look idle to the detector: idle counts once no
         // unanswered dialog is on screen.
-        if status == "idle" && dialog.is_none_or(|(d, _)| answered.contains_key(d)) {
+        if status == "idle" && dialog.as_ref().is_none_or(|(d, _)| answered.contains_key(d)) {
             return status;
         }
         if let Some((dialog, keys)) = dialog {
+            // Trusting a folder lets its hooks and MCP servers run: that is
+            // the human's call unless they passed --trust.
+            if dialog == "trust" && !trust {
+                eprintln!(
+                    "  {} {name}: Claude asks whether to trust this folder. Attach and answer it, \
+                     or rerun `up` without --ask to accept it for you.",
+                    yellow("!")
+                );
+                return "needs-trust".into();
+            }
             let due = answered
                 .get(dialog)
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
             if due {
-                eprintln!("  {} {name}: accepting {dialog} dialog", dim("…"));
+                eprintln!("  {} {name}: accepting {dialog} dialog ({})", dim("…"), keys.join(" "));
                 if let Err(e) = h.call("pane.send_keys", json!({"pane_id": pane, "keys": keys})) {
                     eprintln!("  {} {name}: send_keys: {e}", yellow("!"));
                 }
@@ -202,7 +251,12 @@ fn settle(h: &Herdr, pane: &str, name: &str, timeout: Duration) -> String {
     status
 }
 
-fn pane_spec(p: &Project, m: &Member, session: Option<&str>) -> PaneSpec {
+fn pane_spec(
+    p: &Project,
+    m: &Member,
+    session: Option<&str>,
+    socket: Option<&std::path::Path>,
+) -> PaneSpec {
     let mut env = BTreeMap::new();
     env.insert("JG_ROOT".into(), p.root.display().to_string());
     env.insert("JG_AGENT".into(), m.name.clone());
@@ -210,6 +264,9 @@ fn pane_spec(p: &Project, m: &Member, session: Option<&str>) -> PaneSpec {
     env.insert("JG_KIND".into(), m.kind.clone());
     if let Some(s) = session {
         env.insert("HERDR_SESSION".into(), s.into());
+    }
+    if let Some(sock) = socket {
+        env.insert("HERDR_SOCKET_PATH".into(), sock.display().to_string());
     }
     PaneSpec {
         cwd: p.root.clone(),
@@ -244,11 +301,20 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             .ok()
             .filter(|s| !s.is_empty())
     });
-    if let Some(s) = &a.session {
-        // Herdr::connect resolves the socket from HERDR_SESSION.
-        std::env::set_var("HERDR_SESSION", s);
-    }
-    let h = Herdr::connect().context("herdr")?;
+    // An explicit session wins over an inherited HERDR_SOCKET_PATH: when
+    // jonggrang itself runs inside a herdr pane, that variable points at the
+    // user's own session, and the team must not land there.
+    let h = match &session {
+        Some(s) => Herdr::for_session(s).with_context(|| format!("herdr session `{s}`"))?,
+        None => Herdr::connect().context("herdr")?,
+    };
+    std::fs::write(
+        crate::link::runtime_file(&p.root),
+        serde_json::to_string_pretty(&json!({
+            "socket": h.socket_path(),
+            "session": session,
+        }))?,
+    )?;
     let project = p.name();
     let label = format!("jonggrang:{project}");
 
@@ -256,7 +322,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // splits (right, down, right, ...) so panes stay roughly square.
     let specs: Vec<PaneSpec> = team
         .iter()
-        .map(|m| pane_spec(p, m, session.as_deref()))
+        .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
         .collect();
     let (ws, first) = h.create_workspace(&label, &specs[0])?;
     let mut panes = vec![first];
@@ -279,7 +345,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             last_seen: now(),
         })?;
         let hname = herdr_name(&h, &project, &m.name);
-        let args = agent_args(&m.kind, a.yolo);
+        let args = agent_args(&m.kind, !a.ask);
         if !json {
             println!(
                 "{} {} {} in pane {}  {}",
@@ -290,7 +356,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 dim(&format!("{} {}", m.kind, args.join(" ")))
             );
         }
-        h.start_agent(pane, &hname, &m.kind, &args)
+        start_when_shell_ready(&h, pane, &hname, &m.kind, &args)
             .with_context(|| format!("start {} in {pane}", m.name))?;
         let _ = p.ledger.emit(
             "agent.started",
@@ -304,7 +370,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // Wait for each to be idle (answering trust dialogs), then kick off.
     let mut ready = Vec::new();
     for (m, pane) in team.iter().zip(&panes) {
-        let st = settle(&h, pane, &m.name, Duration::from_secs(a.settle_secs));
+        let st = settle(&h, pane, &m.name, Duration::from_secs(a.settle_secs), !a.ask);
         let _ = p.ledger.heartbeat(&m.name, Some(&st), None);
         let mut kicked = false;
         if st == "idle" && !a.no_kickoff {
@@ -399,7 +465,7 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
         }
     };
     loop {
-        let h = crate::link::herdr();
+        let h = crate::link::herdr_at(&p.root);
         let agents = p.ledger.list_agents()?;
         let mut live: HashMap<String, String> = HashMap::new();
         if let Some(h) = &h {
@@ -572,8 +638,23 @@ mod tests {
         assert_eq!(
             detect_dialog("WARNING: Claude Code running in Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept")
                 .map(|d| d.1),
-            Some(&["Down", "Enter"][..])
+            Some(vec!["Down", "Enter"])
         );
+        // Trust dialog as shown when the folder declares hooks: "No, exit"
+        // is preselected, so Enter alone would quit Claude.
+        let hooks_trust = " Quick safety check: Is this a project you created or one you trust?\n \
+                           ⚠ This folder configures hooks\n ❯ No, exit\n   Yes, I trust this folder\n";
+        assert_eq!(
+            detect_dialog(hooks_trust),
+            Some(("trust", vec!["Down", "Enter"]))
+        );
+        assert_eq!(
+            detect_dialog(" ❯ 1. Yes, I trust this folder\n   2. No, exit").map(|d| d.1),
+            Some(vec!["Enter"])
+        );
+        assert!(agent_exited(
+            "Claude Code didn't start because this folder isn't trusted."
+        ));
         assert_eq!(
             detect_dialog("> try \"write a test\"\n? for shortcuts"),
             None

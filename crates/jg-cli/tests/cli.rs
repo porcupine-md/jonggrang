@@ -565,3 +565,78 @@ fn events_ndjson() {
     let rest = p.ok(None, &["events", "--since", &first_seq.to_string()]);
     assert_eq!(rest.lines().count(), out.lines().count() - 1);
 }
+
+// validator regressions ────────────────────────────────────────────────────
+
+/// D3/D9: import is order-independent, atomic, rejects in-plan duplicates,
+/// and says when it skips ids already on the board.
+#[test]
+fn import_plan_forward_refs_atomic_and_duplicates() {
+    let p = Proj::new();
+    p.ok(None, &["init"]);
+    p.write(
+        "fwd.yaml",
+        "- {id: f1, title: F1, deps: [f2]}\n- {id: f2, title: F2}\n",
+    );
+    p.ok(None, &["task", "import", "fwd.yaml"]);
+    let out = p.ok(None, &["task", "import", "fwd.yaml"]);
+    assert!(out.contains("skipped: already on the board"), "{out}");
+    p.write(
+        "bad.yaml",
+        "- {id: p1, title: P1}\n- {id: p2, title: P2, deps: [zzz]}\n",
+    );
+    let o = p.run(None, &["task", "import", "bad.yaml"], None);
+    assert!(!o.status.success());
+    assert!(p.run(None, &["task", "get", "p1"], None).status.code() == Some(1));
+    p.write("dup.yaml", "- {id: d1, title: A}\n- {id: d1, title: B}\n");
+    let o = p.run(None, &["task", "import", "dup.yaml"], None);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("more than once"));
+    p.write("unk.yaml", "- {id: u1, title: U, pathz: [x]}\n");
+    let o = p.run(None, &["task", "import", "unk.yaml"], None);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("pathz"));
+}
+
+/// D6 + D7: `--agent` after the message; unknown recipients warn.
+#[test]
+fn link_send_trailing_agent_flag_and_unknown_warning() {
+    let p = Proj::demo();
+    let o = p.run(
+        None,
+        &[
+            "link", "send", "worker-2", "please", "check", "--agent", "worker-1",
+        ],
+        None,
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).is_empty());
+    let inbox = p.json(Some("worker-2"), &["link", "inbox", "--json"]);
+    let b = inbox["batch"].as_str().unwrap();
+    assert!(b.contains("From \"worker-1\":\nplease check\n"), "{b}");
+    // `--` lets a message start with a dash.
+    p.ok(
+        Some("worker-1"),
+        &["link", "send", "worker-2", "--", "--verbose", "flag"],
+    );
+    let o = p.run(Some("worker-1"), &["link", "send", "ghost", "hello"], None);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no such agent yet"));
+}
+
+/// D10: a non-assignee's `task done` is refused before its inbox is read.
+#[test]
+fn done_by_non_assignee_keeps_inbox() {
+    let p = Proj::demo();
+    p.ok(Some("worker-1"), &["task", "next"]);
+    let tid = p.json(Some("worker-1"), &["task", "current", "--json"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    p.ok(Some("worker-1"), &["link", "send", "worker-2", "keep me"]);
+    let o = p.run(Some("worker-2"), &["task", "done", &tid], None);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("assigned to worker-1"));
+    assert!(!stdout(&o).contains("gate"));
+    let inbox = p.json(Some("worker-2"), &["link", "inbox", "--json"]);
+    assert!(inbox["batch"].as_str().unwrap().contains("keep me"));
+}

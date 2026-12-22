@@ -308,6 +308,14 @@ impl Server<'_> {
             Some(id) => id,
             None => self.current(me)?.id,
         };
+        // Refuse a non-assignee before touching the caller's inbox.
+        let t = self.ledger.get_task(&task_id).map_err(fmt_err)?;
+        if t.assignee.as_deref() != Some(me) {
+            return Err(format!(
+                "task_done refused: task {task_id} is assigned to {}, not {me}",
+                t.assignee.as_deref().unwrap_or("nobody")
+            ));
+        }
         let unread = self.inbox.unread(me).map_err(fmt_err)?;
         if !unread.is_empty() {
             let ids: Vec<i64> = unread.iter().map(|m| m.id).collect();
@@ -419,6 +427,7 @@ impl Server<'_> {
         if to == me {
             return Err("cannot send a message to yourself".into());
         }
+        let unknown = matches!(self.ledger.get_agent(&to), Err(Error::NotFound(_)));
         let msg = self.inbox.send(me, &to, &body).map_err(fmt_err)?;
         let _ = self.ledger.emit(
             "link.sent",
@@ -430,11 +439,22 @@ impl Server<'_> {
             Some(d) => d(&to, &format_batch(std::slice::from_ref(&msg))).is_ok(),
             None => false,
         };
+        let warn = if unknown {
+            format!(
+                "\nwarning: no such agent yet: {to:?} is not registered; the message is stored \
+                 and will be delivered if an agent with that name joins. Check the name with link_list."
+            )
+        } else {
+            String::new()
+        };
         if delivered {
-            Ok(format!("sent to {to} (message {}), delivered now", msg.id))
+            Ok(format!(
+                "sent to {to} (message {}), delivered now{warn}",
+                msg.id
+            ))
         } else {
             Ok(format!(
-                "sent to {to} (message {}): queued; will be delivered on their next tool call",
+                "sent to {to} (message {}): queued; will be delivered on their next tool call{warn}",
                 msg.id
             ))
         }

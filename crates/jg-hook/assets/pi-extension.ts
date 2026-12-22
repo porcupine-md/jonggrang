@@ -118,7 +118,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {
-    const d = await hook("pre_tool", ctx, { event: "tool_call", tool: event.toolName, input: event.input ?? {} });
+    const d = await hook("pre_tool", ctx, { event: "tool_call", tool: event.toolName, tool_call_id: event.toolCallId, input: event.input ?? {} });
     if (d.decision === "block") return { block: true, reason: d.reason };
     return undefined;
   });
@@ -127,6 +127,7 @@ export default function (pi: ExtensionAPI) {
     const d = await hook("post_tool", ctx, {
       event: "tool_result",
       tool: event.toolName,
+      tool_call_id: event.toolCallId,
       input: event.input ?? {},
       output: textOf(event.content),
     });
@@ -164,7 +165,9 @@ export default function (pi: ExtensionAPI) {
     argv: (p: any) => string[],
   ) {
     pi.registerTool({
-      name,
+      // Prefixed: other Pi extensions (e.g. pi-link) register link_send /
+      // link_list too, and Pi refuses to load two tools with one name.
+      name: `jg_${name}`,
       label,
       description,
       parameters,

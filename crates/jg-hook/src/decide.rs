@@ -147,6 +147,10 @@ fn pre_tool(st: &mut St) -> Block {
         if let Some(r) = security::check_secret_command(cmd) {
             return Some(("block-secret-commands", r));
         }
+        // 2b. block-secret-commands: reading a sensitive file through Bash
+        if let Some(r) = security::check_secret_file_read(cmd, &base) {
+            return Some(("block-secret-commands", r));
+        }
         // 3. commit-convention
         if let Some(r) = security::check_commit_convention(cmd, &base) {
             return Some(("commit-convention", r));
@@ -156,6 +160,17 @@ fn pre_tool(st: &mut St) -> Block {
     let Some(agent) = st.id.agent.clone() else {
         return None; // unmanaged: security only
     };
+
+    // report-state: cheap heartbeat (no transcript parse; Pi sends its use).
+    let pi_used = st
+        .input
+        .raw
+        .get("context_used")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+    if let Err(e) = st.ledger.heartbeat(&agent, Some("working"), pi_used) {
+        st.note("report-state", e);
+    }
 
     // 4. no worktrees
     if let Some(cmd) = &command {
@@ -180,10 +195,12 @@ fn pre_tool(st: &mut St) -> Block {
     // 5. agent-first: the lead plans and delegates; it edits only .jonggrang/.
     if role == Role::Lead {
         if let Some(path) = &target {
-            let rel = rel_to_root(path, &base, &st.id.root);
-            let inside = rel
-                .as_deref()
-                .is_some_and(|r| r == ".jonggrang" || r.starts_with(".jonggrang/"));
+            // Both the given path and where a write really lands (symlinks).
+            let in_jg = |r: Option<String>| {
+                r.is_some_and(|r| r == ".jonggrang" || r.starts_with(".jonggrang/"))
+            };
+            let inside = in_jg(rel_to_root(path, &base, &st.id.root))
+                && in_jg(real_rel(path, &base, &st.id.root));
             if !inside {
                 return Some((
                     "agent-first",
@@ -223,7 +240,26 @@ fn pre_tool(st: &mut St) -> Block {
             return lease_guard(st, &agent, path, &base);
         }
     }
+
+    // 9. bash-guard (pre half): snapshot `git status` before the command.
+    if command.is_some() {
+        let root = st.ledger.root().to_path_buf();
+        if let Err(e) = crate::bashwatch::save_pre(&root, &agent, &bash_key(st.input)) {
+            st.note("bash-guard snapshot", e);
+        }
+    }
     None
+}
+
+/// Key pairing a Bash pre_tool snapshot with its post_tool: Claude
+/// `tool_use_id`, Pi `tool_call_id`, else "last".
+fn bash_key(input: &HookInput) -> String {
+    ["tool_use_id", "tool_call_id"]
+        .iter()
+        .find_map(|k| input.raw.get(*k).and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("last")
+        .to_string()
 }
 
 static WORKTREE_ADD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -232,19 +268,26 @@ static WORKTREE_ADD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
 
 fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
     let root = st.ledger.root().to_path_buf();
-    let Some(rel) = rel_to_root(path, base, &root) else {
+    // The path as given, and the file a write really lands in (a symlink in
+    // one lease may point into another): both must be allowed.
+    let given = rel_to_root(path, base, &root).filter(|r| !r.is_empty());
+    let real = real_rel(path, base, &root).filter(|r| !r.is_empty());
+    let mut cands: Vec<String> = given.iter().cloned().collect();
+    if let Some(r) = &real {
+        if Some(r) != given.as_ref() {
+            cands.push(r.clone());
+        }
+    }
+    let Some(shown) = cands.first().cloned() else {
         return None; // outside the project: no leases there
     };
-    if rel.is_empty() {
-        return None;
-    }
     let task = match st.ledger.current_task(agent) {
         Ok(Some(t)) => t,
         Ok(None) => {
             return Some((
                 "lease-guard",
                 format!(
-                    "LEASE GUARD: you have no current task, so you may not edit '{rel}'. Claim one first with the `task_next` tool (or `jonggrang task next`), then edit within its leased paths."
+                    "LEASE GUARD: you have no current task, so you may not edit '{shown}'. Claim one first with the `task_next` tool (or `jonggrang task next`), then edit within its leased paths."
                 ),
             ))
         }
@@ -253,18 +296,32 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
             return None;
         }
     };
-    match st.ledger.check_path(Some(&task.id), &rel) {
-        Ok(LeaseCheck::Own) => {}
-        Ok(LeaseCheck::Other(l)) => {
-            return Some((
-                "lease-guard",
-                format!(
-                    "LEASE GUARD: '{rel}' is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.",
-                    l.task_id, l.holder, l.holder, task.id
-                ),
-            ))
+    let mut free = Vec::new();
+    for rel in &cands {
+        let via = if Some(rel) != given.as_ref() {
+            format!(" (the target of symlink '{path}')")
+        } else {
+            String::new()
+        };
+        match st.ledger.check_path(Some(&task.id), rel) {
+            Ok(LeaseCheck::Own) => {}
+            Ok(LeaseCheck::Other(l)) => {
+                return Some((
+                    "lease-guard",
+                    format!(
+                        "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.",
+                        l.task_id, l.holder, l.holder, task.id
+                    ),
+                ))
+            }
+            Ok(LeaseCheck::Free) => free.push(rel.clone()),
+            Err(e) => st.note("lease-guard", e),
         }
-        Ok(LeaseCheck::Free) => match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
+    }
+    // Where the write lands: the resolved target when inside the project.
+    let rel = real.or(given)?;
+    if free.contains(&rel) {
+        match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
             Ok(_) => {}
             Err(Error::Conflict(m)) => {
                 return Some((
@@ -276,8 +333,7 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
                 ))
             }
             Err(e) => st.note("lease-guard extend", e),
-        },
-        Err(e) => st.note("lease-guard", e),
+        }
     }
 
     // 8. change-capture: remember the pre-edit content once per task+path.
@@ -301,6 +357,42 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
         }
     }
     None
+}
+
+/// Follow symlinks (chains and dangling ones too) to where a write to `path`
+/// lands; directories are canonicalized, a missing final file is kept.
+fn real_target(path: &str, base: &Path) -> PathBuf {
+    let p = Path::new(path);
+    let mut cur = canon_dir_part(&if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    });
+    for _ in 0..40 {
+        let is_link = std::fs::symlink_metadata(&cur)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_link {
+            break;
+        }
+        let Ok(t) = std::fs::read_link(&cur) else {
+            break;
+        };
+        let next = if t.is_absolute() {
+            t
+        } else {
+            cur.parent().map(|d| d.join(&t)).unwrap_or(t)
+        };
+        cur = canon_dir_part(&next);
+    }
+    cur
+}
+
+/// Root-relative path of the file a write to `path` really lands in. None
+/// when that is outside root.
+pub fn real_rel(path: &str, base: &Path, root: &Path) -> Option<String> {
+    let real = real_target(path, base);
+    rel_to_root(&real.to_string_lossy(), base, root)
 }
 
 /// Escape glob metacharacters so the lease covers exactly this path.
@@ -439,10 +531,121 @@ fn post_tool(st: &mut St) -> Block {
         }
     }
     if let Some(agent) = st.id.agent.clone() {
+        if st.tool() == Some(&Tool::Bash) {
+            if let Some(b) = bash_guard(st, &agent) {
+                heartbeat(st, &agent, "working");
+                return Some(b);
+            }
+        }
         if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
             st.contexts.push(b);
         }
         heartbeat(st, &agent, "working");
+    }
+    None
+}
+
+/// bash-guard (post half): which git-visible paths changed while the Bash
+/// command ran (vs the pre_tool snapshot)? Own/free paths are captured like an
+/// Edit (base = `HEAD` content, or absent; free paths are added to the lease).
+/// A changed path in another task's lease that the command names is a
+/// violation: block (the agent must restore it) and emit `lease.violation`.
+/// Changes the command does not name are most likely the holder's own
+/// concurrent edits: only `lease.suspect` is emitted.
+fn bash_guard(st: &mut St, agent: &str) -> Block {
+    let root = st.ledger.root().to_path_buf();
+    let changed = match crate::bashwatch::changed_since_pre(&root, agent, &bash_key(st.input)) {
+        Ok(Some(c)) => c,
+        Ok(None) => return None,
+        Err(e) => {
+            st.note("bash-guard", e);
+            return None;
+        }
+    };
+    if changed.is_empty() {
+        return None;
+    }
+    let command = st.input.command.clone().unwrap_or_default();
+    let task = match st.ledger.current_task(agent) {
+        Ok(t) => t,
+        Err(e) => {
+            st.note("bash-guard", e);
+            return None;
+        }
+    };
+    let tid = task.as_ref().map(|t| t.id.clone());
+    let mut violations: Vec<(String, Lease)> = Vec::new();
+    let mut untracked: Vec<String> = Vec::new();
+    let mut captured = false;
+    for path in changed {
+        let named = crate::bashwatch::mentions(&command, &path);
+        match st.ledger.check_path(tid.as_deref(), &path) {
+            Ok(LeaseCheck::Other(l)) => {
+                let kind = if named {
+                    "lease.violation"
+                } else {
+                    "lease.suspect"
+                };
+                let data = serde_json::json!({
+                    "path": path, "owner_task": l.task_id, "holder": l.holder,
+                    "command": command, "via": "bash",
+                });
+                if let Err(e) = st.ledger.emit(kind, tid.as_deref(), Some(agent), data) {
+                    st.note("bash-guard", e);
+                }
+                if named {
+                    violations.push((path, l));
+                }
+            }
+            Ok(check) => {
+                let Some(t) = &task else {
+                    if named {
+                        untracked.push(path);
+                    }
+                    continue;
+                };
+                if check == LeaseCheck::Free {
+                    match st.ledger.extend_lease(&t.id, &glob_escape(&path)) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            st.note("bash-guard extend", e);
+                            continue;
+                        }
+                    }
+                }
+                let base = crate::bashwatch::head_content(&root, &path);
+                if let Err(e) = st.ledger.record_base(&t.id, &path, base) {
+                    st.note("bash-guard capture", e);
+                }
+                captured = true;
+            }
+            Err(e) => st.note("bash-guard", e),
+        }
+    }
+    if captured {
+        if let Some(t) = task.as_ref().filter(|t| t.status != TaskStatus::Running) {
+            if let Err(e) = st.ledger.mark_running(&t.id) {
+                st.note("bash-guard mark_running", e);
+            }
+        }
+    }
+    if !violations.is_empty() {
+        let list: String = violations
+            .iter()
+            .map(|(p, l)| format!("  ✗ {p}  (task {}, held by {})\n", l.task_id, l.holder))
+            .collect();
+        return Some((
+            "bash-guard",
+            format!(
+                "LEASE VIOLATION: your Bash command modified file(s) leased by other tasks:\n{list}\nRestore them now: undo exactly what your command changed (do NOT `git checkout`/`git restore` them — the holder may have uncommitted work there). Then coordinate with the holder via `link_send` instead of editing their files."
+            ),
+        ));
+    }
+    if !untracked.is_empty() {
+        st.contexts.push(format!(
+            "[jonggrang] Your Bash command changed {} without a current task, so the change is not tracked or committed by jonggrang. Claim a task (`task_next`) before changing project files.",
+            untracked.join(", ")
+        ));
     }
     None
 }

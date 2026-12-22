@@ -153,10 +153,11 @@ pub enum LeaseCmd {
 
 #[derive(Subcommand)]
 pub enum LinkCmd {
-    /// Send a message (from --agent / $JG_AGENT, else "human").
+    /// Send a message (from --agent / $JG_AGENT, else "human"). `--agent`
+    /// may come anywhere; put `--` before a message that starts with `-`.
     Send {
         to: String,
-        #[arg(required = true, num_args = 1.., allow_hyphen_values = true, trailing_var_arg = true)]
+        #[arg(required = true, num_args = 1..)]
         message: Vec<String>,
         #[command(flatten)]
         who: AgentArg,

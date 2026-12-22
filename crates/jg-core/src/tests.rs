@@ -550,3 +550,219 @@ fn concurrent_next_task_claims_each_once() {
         assert_eq!(t.status, TaskStatus::Claimed);
     }
 }
+
+// ───────────────────────── validator regressions ─────────────────────────
+
+fn repo() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["config", "user.email", "t@t"]);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "init"]);
+    d
+}
+
+/// D1: parallel `task done` must not collide on .git/index.lock.
+#[test]
+fn d1_concurrent_finish_all_commit() {
+    let d = repo();
+    let root = d.path().to_path_buf();
+    let n = 8;
+    {
+        let l = SqliteLedger::open(&root).unwrap();
+        for i in 0..n {
+            agent(&l, &format!("w{i}"), Role::Worker, "claude");
+            let t = l
+                .add_task(nt(&format!("t{i}"), &[&format!("m{i}/**")]))
+                .unwrap();
+            l.next_task(&format!("w{i}")).unwrap();
+            let f = format!("m{i}/f.rs");
+            l.record_base(&t.id, &f, None).unwrap();
+            std::fs::create_dir_all(root.join(format!("m{i}"))).unwrap();
+            std::fs::write(root.join(&f), "x\n").unwrap();
+        }
+    }
+    let barrier = Arc::new(Barrier::new(n));
+    let hs: Vec<_> = (0..n)
+        .map(|i| {
+            let root = root.clone();
+            let b = barrier.clone();
+            std::thread::spawn(move || {
+                let l = SqliteLedger::open(&root).unwrap();
+                let id = l.current_task(&format!("w{i}")).unwrap().unwrap().id;
+                b.wait();
+                l.finish(&id, &format!("w{i}"))
+            })
+        })
+        .collect();
+    for h in hs {
+        let (t, g) = h.join().unwrap().expect("finish");
+        assert!(g.passed);
+        assert_eq!(t.status, TaskStatus::Done);
+    }
+    let count = git(&root, &["rev-list", "--count", "HEAD"]);
+    assert_eq!(count.trim(), (n + 1).to_string());
+    assert_eq!(git(&root, &["diff", "--cached", "--name-only"]).trim(), "");
+}
+
+/// D1: a commit waits for a foreign index.lock instead of failing.
+#[test]
+fn d1_commit_waits_for_index_lock() {
+    let d = repo();
+    let root = d.path().to_path_buf();
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    let lock = root.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let l2 = lock.clone();
+    let h = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::remove_file(l2).unwrap();
+    });
+    let sha = gate::commit_paths(&root, &["a.txt".into()], "x").unwrap();
+    h.join().unwrap();
+    assert!(sha.is_some());
+}
+
+/// D1: a failed commit leaves nothing staged, the task stays active, and a
+/// re-run succeeds.
+#[test]
+fn d1_failed_commit_unstages_and_can_rerun() {
+    let d = repo();
+    let root = d.path().to_path_buf();
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let l = SqliteLedger::open(&root).unwrap();
+    agent(&l, "w1", Role::Worker, "claude");
+    let t = l.add_task(nt("a", &["a.txt"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.record_base(&t.id, "a.txt", None).unwrap();
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    let e = l.finish(&t.id, "w1").unwrap_err().to_string();
+    assert!(
+        e.contains("commit failed") && e.contains("`task done` again"),
+        "{e}"
+    );
+    assert_eq!(git(&root, &["diff", "--cached", "--name-only"]).trim(), "");
+    let cur = l.get_task(&t.id).unwrap();
+    assert!(cur.status.is_active());
+    assert_eq!(l.leases().unwrap().len(), 1);
+    assert!(l
+        .events_since(0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "task.commit_failed"));
+    std::fs::remove_file(&hook).unwrap();
+    let (t, _) = l.finish(&t.id, "w1").unwrap();
+    assert_eq!(t.status, TaskStatus::Done);
+    assert!(t.note.is_some());
+}
+
+fn ids(ts: &[Task]) -> Vec<&str> {
+    ts.iter().map(|t| t.id.as_str()).collect()
+}
+
+/// D3: forward references within one plan resolve; an invalid plan adds
+/// nothing; cycles are reported.
+#[test]
+fn d3_add_tasks_order_independent_and_atomic() {
+    let (_d, l) = setup();
+    let plan = parse_plan("- {id: f1, title: F1, deps: [f2]}\n- {id: f2, title: F2}\n").unwrap();
+    let added = l.add_tasks(plan).unwrap();
+    assert_eq!(ids(&added), vec!["f1", "f2"]);
+    assert_eq!(l.get_task("f1").unwrap().deps, vec!["f2"]);
+    assert_eq!(ids(&l.ready_tasks().unwrap()), vec!["f2"]);
+
+    let plan = parse_plan("- {id: p1, title: P1}\n- {id: p2, title: P2, deps: [zzz]}\n").unwrap();
+    let e = l.add_tasks(plan).unwrap_err().to_string();
+    assert!(e.contains("zzz"), "{e}");
+    assert!(l.get_task("p1").is_err(), "invalid plan must add nothing");
+
+    let plan = parse_plan(
+        "- {id: c1, title: C1, deps: [c3]}\n- {id: c2, title: C2, deps: [c1]}\n- {id: c3, title: C3, deps: [c2]}\n",
+    )
+    .unwrap();
+    let e = l.add_tasks(plan).unwrap_err().to_string();
+    assert!(
+        e.contains("cycle") && e.contains("c1") && e.contains("c3"),
+        "{e}"
+    );
+    assert!(l.get_task("c1").is_err());
+
+    // deps on board tasks and auto ids work too
+    let mut a = nt("auto", &[]);
+    a.deps = vec!["f1".into()];
+    let added = l.add_tasks(vec![a, nt("auto2", &[])]).unwrap();
+    assert_eq!(added.len(), 2);
+    assert_ne!(added[0].id, added[1].id);
+    // id already on the board
+    let mut x = nt("x", &[]);
+    x.id = Some("f1".into());
+    assert!(matches!(l.add_tasks(vec![x]), Err(Error::Conflict(_))));
+}
+
+/// D4: unknown fields are rejected, with the field name and task title.
+#[test]
+fn d4_plan_unknown_fields_rejected() {
+    let e = parse_plan("- {id: u1, title: U, pathz: [\"x\"]}\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("pathz") && e.contains("\"U\""), "{e}");
+    let e = parse_plan("- {title: G, graph: {nodez: [a]}}\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("nodez"), "{e}");
+    let e = parse_plan("- {title: P, preview: {browsr: /x}}\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("browsr"), "{e}");
+}
+
+/// D8: unusable agent kinds, absolute / `..` globs and odd ids are rejected.
+#[test]
+fn d8_task_field_validation() {
+    let (_d, l) = setup();
+    let mut t = nt("x", &[]);
+    t.agent = Some("codex".into());
+    assert!(matches!(l.add_task(t), Err(Error::Invalid(_))));
+    assert!(matches!(
+        l.add_task(nt("x", &["/etc/**"])),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        l.add_task(nt("x", &["../**"])),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        l.add_task(nt("x", &["src/../../x"])),
+        Err(Error::Invalid(_))
+    ));
+    let mut t = nt("x", &[]);
+    t.id = Some("a b;rm".into());
+    assert!(matches!(l.add_task(t.clone()), Err(Error::Invalid(_))));
+    assert!(matches!(l.add_tasks(vec![t]), Err(Error::Invalid(_))));
+    let mut ok = nt("ok", &["./src/**"]);
+    ok.id = Some("T-1.a_b".into());
+    ok.agent = Some("pi".into());
+    assert_eq!(l.add_task(ok).unwrap().paths, vec!["src/**"]);
+    assert!(l.list_tasks(None).unwrap().len() == 1);
+}
+
+/// D9: a duplicate id inside one plan is an error.
+#[test]
+fn d9_duplicate_id_in_plan() {
+    let e = parse_plan("- {id: d1, title: A}\n- {id: d1, title: B}\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("d1") && e.contains("more than once"), "{e}");
+    let (_d, l) = setup();
+    let mut a = nt("a", &[]);
+    a.id = Some("d1".into());
+    let e = l.add_tasks(vec![a.clone(), a]).unwrap_err().to_string();
+    assert!(e.contains("more than once"), "{e}");
+    assert!(l.list_tasks(None).unwrap().is_empty());
+}

@@ -285,6 +285,163 @@ fn conflicting_lease(tx: &Transaction, task_id: &str, globs: &[String]) -> Resul
         .find(|l| globs.iter().any(|g| glob::overlap(g, &l.glob))))
 }
 
+/// Agent kinds a task may be routed to.
+pub const AGENT_KINDS: &[&str] = &["claude", "pi"];
+
+/// `^[A-Za-z0-9][A-Za-z0-9_.-]*$`
+pub fn valid_task_id(id: &str) -> bool {
+    let mut cs = id.chars();
+    cs.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && cs.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// Field checks shared by `add_task` and `add_tasks`. Returns the normalised
+/// lease globs.
+pub fn validate_new_task(t: &NewTask) -> Result<Vec<String>> {
+    let what = || match &t.id {
+        Some(id) => format!("task {id} ({:?})", t.title),
+        None => format!("task {:?}", t.title),
+    };
+    if t.title.trim().is_empty() {
+        return Err(Error::Invalid("task title is empty".into()));
+    }
+    if let Some(id) = &t.id {
+        if !valid_task_id(id) {
+            return Err(Error::Invalid(format!(
+                "task id {id:?} is invalid: use letters, digits, `_`, `.` or `-`, starting with a letter or digit"
+            )));
+        }
+    }
+    if let Some(a) = &t.agent {
+        if !AGENT_KINDS.contains(&a.as_str()) {
+            return Err(Error::Invalid(format!(
+                "{}: agent {a:?} is not one of {}",
+                what(),
+                AGENT_KINDS.join(", ")
+            )));
+        }
+    }
+    let paths: Vec<String> = t.paths.iter().map(|p| glob::normalize(p)).collect();
+    for p in &paths {
+        if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+            return Err(Error::Invalid(format!(
+                "{}: path glob `{p}` must be relative to the project root (no leading `/`, no `..`)",
+                what()
+            )));
+        }
+        glob::validate(p)?;
+    }
+    for d in &t.deps {
+        if !valid_task_id(d) {
+            return Err(Error::Invalid(format!(
+                "{}: invalid dependency id {d:?}",
+                what()
+            )));
+        }
+    }
+    Ok(paths)
+}
+
+/// A cycle in a dependency graph (`edges[i]` = indices task i depends on),
+/// as a path whose first and last element are equal.
+fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
+    // 0 = unvisited, 1 = on stack, 2 = done
+    fn dfs(
+        i: usize,
+        e: &[Vec<usize>],
+        st: &mut [u8],
+        stack: &mut Vec<usize>,
+    ) -> Option<Vec<usize>> {
+        st[i] = 1;
+        stack.push(i);
+        for &j in &e[i] {
+            if st[j] == 1 {
+                let k = stack.iter().position(|&x| x == j).unwrap_or(0);
+                let mut c = stack[k..].to_vec();
+                c.push(j);
+                return Some(c);
+            }
+            if st[j] == 0 {
+                if let Some(c) = dfs(j, e, st, stack) {
+                    return Some(c);
+                }
+            }
+        }
+        stack.pop();
+        st[i] = 2;
+        None
+    }
+    let mut st = vec![0u8; edges.len()];
+    for i in 0..edges.len() {
+        if st[i] == 0 {
+            if let Some(c) = dfs(i, edges, &mut st, &mut Vec::new()) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+fn tx_exists(tx: &Transaction, id: &str) -> Result<bool> {
+    tx.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(()))
+        .optional()
+        .ctx("add task")
+        .map(|o| o.is_some())
+}
+
+/// Next free `t<N>` id (advances the counter).
+fn tx_next_id(tx: &Transaction) -> Result<String> {
+    let mut n: i64 = tx
+        .query_row("SELECT value FROM meta WHERE key = 'next_task'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .ctx("add task")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    while tx_exists(tx, &format!("t{n}"))? {
+        n += 1;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('next_task', ?1)",
+        [(n + 1).to_string()],
+    )
+    .ctx("add task")?;
+    Ok(format!("t{n}"))
+}
+
+fn tx_insert_task(tx: &Transaction, id: &str, t: &NewTask, paths: &[String]) -> Result<Task> {
+    let ts = now();
+    tx.execute(
+        &format!(
+            "INSERT INTO tasks ({TASK_COLS}) VALUES \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11)"
+        ),
+        params![
+            id,
+            t.title,
+            t.goal,
+            t.role.as_str(),
+            to_json(&paths),
+            to_json(&t.deps),
+            t.agent,
+            opt_json(&t.graph),
+            t.accept,
+            opt_json(&t.preview),
+            ts
+        ],
+    )
+    .ctx("add task")?;
+    tx_emit(
+        tx,
+        "task.added",
+        Some(id),
+        None,
+        &json!({ "title": t.title }),
+    )?;
+    tx_get_task(tx, id)
+}
+
 impl SqliteLedger {
     /// Open (creating `.jonggrang/` and the schema if needed).
     pub fn open(root: &Path) -> Result<Self> {
@@ -415,13 +572,30 @@ pub fn parse_plan(yaml: &str) -> Result<Vec<NewTask>> {
             ))
         }
     };
-    list.into_iter()
+    let tasks = list
+        .into_iter()
         .enumerate()
         .map(|(i, item)| {
+            let title = item
+                .get("title")
+                .and_then(|t| t.as_str())
+                .map(|t| format!(" ({t:?})"))
+                .unwrap_or_default();
             serde_yaml::from_value::<NewTask>(item)
-                .map_err(|e| Error::Invalid(format!("plan task #{}: {e}", i + 1)))
+                .map_err(|e| Error::Invalid(format!("plan task #{}{title}: {e}", i + 1)))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    let mut seen = std::collections::HashSet::new();
+    for t in &tasks {
+        if let Some(id) = &t.id {
+            if !seen.insert(id.as_str()) {
+                return Err(Error::Invalid(format!(
+                    "plan: task id {id} appears more than once"
+                )));
+            }
+        }
+    }
+    Ok(tasks)
 }
 
 impl Ledger for SqliteLedger {
@@ -430,89 +604,102 @@ impl Ledger for SqliteLedger {
     }
 
     fn add_task(&self, t: NewTask) -> Result<Task> {
-        if t.title.trim().is_empty() {
-            return Err(Error::Invalid("task title is empty".into()));
-        }
-        let paths: Vec<String> = t.paths.iter().map(|p| glob::normalize(p)).collect();
-        for p in &paths {
-            glob::validate(p)?;
-        }
-        if let Some(id) = &t.id {
-            if id.trim().is_empty() {
-                return Err(Error::Invalid("task id is empty".into()));
-            }
-        }
+        let paths = validate_new_task(&t)?;
         self.write(|tx| {
-            let exists = |id: &str| -> Result<bool> {
-                tx.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(()))
-                    .optional()
-                    .ctx("add task")
-                    .map(|o| o.is_some())
-            };
             let id = match &t.id {
                 Some(id) => {
-                    if exists(id)? {
+                    if tx_exists(tx, id)? {
                         return Err(Error::Conflict(format!("task {id} already exists")));
                     }
                     id.clone()
                 }
-                None => {
-                    let mut n: i64 = tx
-                        .query_row("SELECT value FROM meta WHERE key = 'next_task'", [], |r| {
-                            r.get::<_, String>(0)
-                        })
-                        .optional()
-                        .ctx("add task")?
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(1);
-                    while exists(&format!("t{n}"))? {
-                        n += 1;
-                    }
-                    tx.execute(
-                        "INSERT OR REPLACE INTO meta (key, value) VALUES ('next_task', ?1)",
-                        [(n + 1).to_string()],
-                    )
-                    .ctx("add task")?;
-                    format!("t{n}")
-                }
+                None => tx_next_id(tx)?,
             };
             for d in &t.deps {
                 if d == &id {
                     return Err(Error::Invalid(format!("task {id} depends on itself")));
                 }
-                if !exists(d)? {
+                if !tx_exists(tx, d)? {
                     return Err(Error::Invalid(format!("dependency {d} does not exist")));
                 }
             }
-            let ts = now();
-            tx.execute(
-                &format!(
-                    "INSERT INTO tasks ({TASK_COLS}) VALUES \
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11)"
-                ),
-                params![
-                    id,
-                    t.title,
-                    t.goal,
-                    t.role.as_str(),
-                    to_json(&paths),
-                    to_json(&t.deps),
-                    t.agent,
-                    opt_json(&t.graph),
-                    t.accept,
-                    opt_json(&t.preview),
-                    ts
-                ],
-            )
-            .ctx("add task")?;
-            tx_emit(
-                tx,
-                "task.added",
-                Some(&id),
-                None,
-                &json!({ "title": t.title }),
-            )?;
-            tx_get_task(tx, &id)
+            tx_insert_task(tx, &id, &t, &paths)
+        })
+    }
+
+    fn add_tasks(&self, ts: Vec<NewTask>) -> Result<Vec<Task>> {
+        let mut paths = Vec::with_capacity(ts.len());
+        for t in &ts {
+            paths.push(validate_new_task(t)?);
+        }
+        self.write(|tx| {
+            // Ids first (explicit, then generated), so deps may point forward.
+            let mut ids: Vec<String> = Vec::with_capacity(ts.len());
+            let mut seen = std::collections::HashSet::new();
+            for t in &ts {
+                if let Some(id) = &t.id {
+                    if !seen.insert(id.clone()) {
+                        return Err(Error::Invalid(format!(
+                            "task id {id} appears more than once in the plan"
+                        )));
+                    }
+                    if tx_exists(tx, id)? {
+                        return Err(Error::Conflict(format!("task {id} already exists")));
+                    }
+                }
+            }
+            for t in &ts {
+                let id = match &t.id {
+                    Some(id) => id.clone(),
+                    None => loop {
+                        let id = tx_next_id(tx)?;
+                        if !seen.contains(&id) {
+                            seen.insert(id.clone());
+                            break id;
+                        }
+                    },
+                };
+                ids.push(id);
+            }
+            let plan: std::collections::HashMap<&str, usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), i))
+                .collect();
+            for (t, id) in ts.iter().zip(&ids) {
+                for d in &t.deps {
+                    if d == id {
+                        return Err(Error::Invalid(format!("task {id} depends on itself")));
+                    }
+                    if !plan.contains_key(d.as_str()) && !tx_exists(tx, d)? {
+                        return Err(Error::Invalid(format!(
+                            "task {id}: dependency {d} is neither in the plan nor on the board"
+                        )));
+                    }
+                }
+            }
+            // Board tasks cannot depend on new ones, so a cycle lies within the plan.
+            let edges: Vec<Vec<usize>> = ts
+                .iter()
+                .map(|t| {
+                    t.deps
+                        .iter()
+                        .filter_map(|d| plan.get(d.as_str()).copied())
+                        .collect()
+                })
+                .collect();
+            if let Some(cycle) = find_cycle(&edges) {
+                let names: Vec<&str> = cycle.iter().map(|&i| ids[i].as_str()).collect();
+                return Err(Error::Invalid(format!(
+                    "dependency cycle: {}",
+                    names.join(" -> ")
+                )));
+            }
+            let mut out = Vec::with_capacity(ts.len());
+            for ((t, id), p) in ts.iter().zip(&ids).zip(&paths) {
+                out.push(tx_insert_task(tx, id, t, p)?);
+            }
+            Ok(out)
         })
     }
 
@@ -684,7 +871,19 @@ impl Ledger for SqliteLedger {
             let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
             if !paths.is_empty() {
                 let msg = format!("{}: {}", task.id, task.title);
-                note = gate::commit_paths(&self.root, &paths, &msg)?;
+                note = gate::commit_paths(&self.root, &paths, &msg).map_err(|e| {
+                    let _ = self.emit(
+                        "task.commit_failed",
+                        Some(id),
+                        Some(agent),
+                        json!({ "error": e.to_string() }),
+                    );
+                    Error::Other(format!(
+                        "task {id}: gate passed but the commit failed; nothing was left staged \
+                         and the task is still {} with its leases. Run `task done` again. ({e})",
+                        task.status.as_str()
+                    ))
+                })?;
             }
         }
 

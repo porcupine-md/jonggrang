@@ -13,6 +13,7 @@
 use jg_proto::*;
 use std::path::Path;
 
+mod bashwatch;
 mod decide;
 mod identity;
 mod install;
@@ -21,11 +22,12 @@ mod render;
 pub mod security;
 
 pub use decide::{
-    decide_with_notes, glob_escape, rel_to_root, Outcome, BATCH_MAX_CHARS, BATCH_MAX_MSGS,
+    decide_with_notes, glob_escape, real_rel, rel_to_root, Outcome, BATCH_MAX_CHARS, BATCH_MAX_MSGS,
 };
 pub use identity::{
-    claude_transcript_usage, context_used, identity_from_env, identity_from_env_for_payload,
-    identity_from_lookup, CLAUDE_CONTEXT_TOKENS,
+    claude_transcript_usage, claude_window, context_used, identity_from_env,
+    identity_from_env_for_payload, identity_from_lookup, CLAUDE_CONTEXT_TOKENS,
+    CLAUDE_CONTEXT_TOKENS_1M,
 };
 pub use install::{claude_command, pi_extension_source, PI_EXTENSION_TS};
 pub use normalize::normalize;
