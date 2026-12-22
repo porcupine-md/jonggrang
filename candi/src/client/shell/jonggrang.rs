@@ -51,28 +51,194 @@ fn in_hidden_tab(snapshot: &ClientShellSnapshot, tab_id: &str) -> bool {
         .any(|tab| tab.tab_id == tab_id && tab.label == HIDDEN_TAB_LABEL)
 }
 
-/// Names of the agents parked in a `hidden` tab whose pane belongs to the
-/// project at `root`.
-pub(super) fn hidden_agents(snapshot: &ClientShellSnapshot, root: &str) -> Vec<String> {
-    snapshot
+/// A hidden agent the ledger knows about (`jonggrang agent list`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LedgerHidden {
+    pub(super) name: String,
+    pub(super) pane_id: Option<String>,
+}
+
+fn looks_like_agent_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && name.len() <= 32
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
+}
+
+fn name_from_title(title: &str) -> Option<String> {
+    let name = title.split(" · ").next()?.trim();
+    looks_like_agent_name(name).then(|| name.to_owned())
+}
+
+fn push_name(names: &mut Vec<String>, seen: &mut std::collections::HashSet<String>, name: String) {
+    if looks_like_agent_name(&name) && seen.insert(name.clone()) {
+        names.push(name);
+    }
+}
+
+/// Project of a pane. A pane with no cwd (the board, often) inherits the
+/// single project of its workspace, so the menu shows on every pane of the
+/// project, not only ones candi gave a directory.
+fn project_of_pane(
+    snapshot: &ClientShellSnapshot,
+    pane: &crate::protocol::ClientShellPane,
+) -> Option<String> {
+    if let Some(root) = pane_project_root(pane) {
+        return Some(root);
+    }
+    if pane.cwd.is_some() || pane.foreground_cwd.is_some() {
+        return None;
+    }
+    let mut roots = snapshot
+        .panes
+        .iter()
+        .filter(|other| other.workspace_id == pane.workspace_id)
+        .filter_map(pane_project_root);
+    let first = roots.next()?;
+    roots.all(|root| root == first).then_some(first)
+}
+
+fn hidden_pane_belongs(
+    snapshot: &ClientShellSnapshot,
+    pane: &crate::protocol::ClientShellPane,
+    root: &str,
+    ledger: &[LedgerHidden],
+) -> bool {
+    match pane_project_root(pane) {
+        Some(pane_root) => pane_root == root,
+        None => {
+            if ledger
+                .iter()
+                .any(|row| row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
+            {
+                return true;
+            }
+            // The parking tab may live in another workspace, and a pane candi
+            // did not detect may have no cwd. Count it for `root` unless that
+            // workspace clearly belongs to a different project.
+            let foreign = snapshot.panes.iter().any(|other| {
+                other.workspace_id == pane.workspace_id
+                    && pane_project_root(other).is_some_and(|other_root| other_root != root)
+            });
+            !foreign
+                && snapshot
+                    .panes
+                    .iter()
+                    .any(|other| pane_project_root(other).as_deref() == Some(root))
+        }
+    }
+}
+
+fn hidden_pane_name(
+    snapshot: &ClientShellSnapshot,
+    pane: &crate::protocol::ClientShellPane,
+    ledger: &[LedgerHidden],
+) -> Option<String> {
+    let agent = snapshot
         .agents
         .iter()
-        .filter(|agent| in_hidden_tab(snapshot, &agent.tab_id))
-        .filter(|agent| {
-            snapshot
-                .panes
-                .iter()
-                .find(|pane| pane.pane_id == agent.pane_id)
-                .and_then(pane_project_root)
-                .is_some_and(|pane_root| pane_root == root)
+        .find(|agent| agent.pane_id == pane.pane_id);
+    if let Some(name) = agent
+        .and_then(|agent| agent.name.clone())
+        .filter(|name| looks_like_agent_name(name))
+    {
+        return Some(name);
+    }
+    if let Some(name) = pane
+        .label
+        .as_deref()
+        .filter(|name| looks_like_agent_name(name))
+    {
+        return Some(name.to_owned());
+    }
+    let titles = [
+        pane.title.as_deref(),
+        agent.and_then(|agent| agent.title.as_deref()),
+        agent.and_then(|agent| agent.terminal_title.as_deref()),
+        agent.and_then(|agent| agent.terminal_title_stripped.as_deref()),
+    ];
+    if let Some(name) = titles.into_iter().flatten().find_map(name_from_title) {
+        return Some(name);
+    }
+    ledger
+        .iter()
+        .find(|row| row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
+        .map(|row| row.name.clone())
+}
+
+/// Names of agents parked in a `hidden` tab of this project (any workspace).
+/// A pane candi did not detect, or whose agent name is empty, still counts:
+/// its pane label, its title (`worker-2 · pi · …`) or the ledger supplies
+/// the name. Ledger rows are included even when the snapshot has no pane.
+pub(super) fn hidden_agents(snapshot: &ClientShellSnapshot, root: &str) -> Vec<String> {
+    hidden_agents_with(snapshot, root, &read_ledger_hidden(root))
+}
+
+pub(super) fn hidden_agents_with(
+    snapshot: &ClientShellSnapshot,
+    root: &str,
+    ledger: &[LedgerHidden],
+) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for pane in &snapshot.panes {
+        if !in_hidden_tab(snapshot, &pane.tab_id) {
+            continue;
+        }
+        if !hidden_pane_belongs(snapshot, pane, root, ledger) {
+            continue;
+        }
+        if let Some(name) = hidden_pane_name(snapshot, pane, ledger) {
+            push_name(&mut names, &mut seen, name);
+        }
+    }
+    for row in ledger {
+        push_name(&mut names, &mut seen, row.name.clone());
+    }
+    names
+}
+
+/// `jonggrang --json agent list`, hidden rows only. The client binary is
+/// jonggrang; tests (a different executable) skip the spawn.
+fn read_ledger_hidden(root: &str) -> Vec<LedgerHidden> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let Some(file_name) = exe.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    if !file_name.starts_with("jonggrang") {
+        return Vec::new();
+    }
+    let Ok(out) = std::process::Command::new(&exe)
+        .args(["--root", root, "--json", "agent", "list"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|row| row["hidden"] == true)
+        .filter_map(|row| {
+            Some(LedgerHidden {
+                name: row["name"].as_str()?.to_owned(),
+                pane_id: row["pane_id"].as_str().map(str::to_owned),
+            })
         })
-        .filter_map(|agent| agent.name.clone().filter(|name| !name.is_empty()))
         .collect()
 }
 
 pub(super) fn pane_context(snapshot: &ClientShellSnapshot, pane_id: &str) -> Option<JonggrangPane> {
     let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
-    let root = pane_project_root(pane)?;
+    let root = project_of_pane(snapshot, pane)?;
     let agent = snapshot
         .agents
         .iter()
@@ -371,5 +537,119 @@ mod tests {
         assert_eq!(shell_quote("/usr/bin/jonggrang"), "/usr/bin/jonggrang");
         assert_eq!(shell_quote("/a b/jg"), "'/a b/jg'");
         assert!(board_command().ends_with(" board"));
+    }
+
+    fn empty_snapshot() -> ClientShellSnapshot {
+        ClientShellSnapshot {
+            boot_id: "boot".into(),
+            revision: 1,
+            config_diagnostic: None,
+            product_announcement: None,
+            update_available: None,
+            update_install_command: String::new(),
+            server_keybindings_toml: None,
+            latest_release_notes_available: false,
+            integration_updates_available: false,
+            worktree_directory: String::new(),
+            release_notes: None,
+            focused_workspace_id: None,
+            focused_tab_id: None,
+            focused_pane_id: None,
+            tab_bar_right: Vec::new(),
+            tab_bar_right_separator: " ".into(),
+            agent_view_label: None,
+            agent_order: Vec::new(),
+            workspaces: Vec::new(),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            agents: Vec::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    fn pane(id: &str, ws: &str, tab: &str, cwd: Option<&str>) -> crate::protocol::ClientShellPane {
+        crate::protocol::ClientShellPane {
+            pane_id: id.into(),
+            workspace_id: ws.into(),
+            tab_id: tab.into(),
+            label: None,
+            title: None,
+            cwd: cwd.map(str::to_owned),
+            foreground_cwd: cwd.map(str::to_owned),
+            focused: false,
+            right_click_passthrough: false,
+        }
+    }
+
+    fn hidden_tab(id: &str, ws: &str) -> crate::protocol::ClientShellTab {
+        crate::protocol::ClientShellTab {
+            tab_id: id.into(),
+            workspace_id: ws.into(),
+            number: 2,
+            label: "hidden".into(),
+            custom_label: true,
+            zoomed: false,
+            focused: false,
+            agent_status: crate::api::schema::AgentStatus::Idle,
+        }
+    }
+
+    #[test]
+    fn hidden_agents_use_labels_titles_and_the_ledger_across_workspaces() {
+        let dir = std::env::temp_dir().join(format!("candi-jg-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".jonggrang")).unwrap();
+        let root = dir.display().to_string();
+        let mut snap = empty_snapshot();
+        snap.tabs.push(hidden_tab("tab_h", "ws_other"));
+        let mut labelled = pane("p_label", "ws_other", "tab_h", None);
+        labelled.label = Some("worker-2".into());
+        let mut titled = pane("p_title", "ws_other", "tab_h", Some(&root));
+        titled.title = Some("worker-3 · pi · t1".into());
+        let mut unnamed = pane("p_ledger", "ws_other", "tab_h", None);
+        unnamed.label = Some("not an agent".into());
+        let mut home = pane("p_board", "ws_1", "tab_1", None);
+        home.title = Some("board".into());
+        home.label = Some("board".into());
+        let shell = pane("p_shell", "ws_1", "tab_1", Some(&root));
+        snap.panes = vec![labelled, titled, unnamed, home, shell];
+        snap.tabs.push(crate::protocol::ClientShellTab {
+            tab_id: "tab_1".into(),
+            workspace_id: "ws_1".into(),
+            number: 1,
+            label: "team".into(),
+            custom_label: true,
+            zoomed: false,
+            focused: true,
+            agent_status: crate::api::schema::AgentStatus::Idle,
+        });
+
+        let ledger = vec![
+            LedgerHidden {
+                name: "worker-4".into(),
+                pane_id: Some("p_ledger".into()),
+            },
+            LedgerHidden {
+                name: "worker-5".into(),
+                pane_id: Some("p_missing".into()),
+            },
+        ];
+        assert_eq!(
+            hidden_agents_with(&snap, &root, &ledger),
+            vec!["worker-2", "worker-3", "worker-4", "worker-5"]
+        );
+
+        // The board pane has no cwd: it still belongs to the project, so the
+        // menu (which lists `hidden_agents`) appears on it.
+        let context = pane_context(&snap, "p_board").expect("board context");
+        assert_eq!(context.root, root);
+        assert!(
+            !context.hidden_agents.is_empty(),
+            "{:?}",
+            context.hidden_agents
+        );
+        let shell_context = pane_context(&snap, "p_shell").unwrap();
+        assert_eq!(shell_context.hidden_agents, context.hidden_agents);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

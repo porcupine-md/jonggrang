@@ -69,9 +69,33 @@ fn running(p: &Project) -> anyhow::Result<Running> {
     })
 }
 
-/// pane id → tab id for every pane of the workspace.
-fn pane_tabs(r: &Running) -> anyhow::Result<std::collections::HashMap<String, String>> {
-    let l = r.h.call("pane.list", json!({ "workspace_id": r.ws }))?;
+/// A candi tab, with the workspace it actually lives in. The `hidden`
+/// tab and a home tab can sit outside the workspace `up` recorded.
+struct OpenTab {
+    tab_id: String,
+    workspace_id: String,
+}
+
+fn all_tabs(r: &Running) -> anyhow::Result<Vec<jg_runtime::TabSummary>> {
+    r.h.tab_list(None).context("tab.list")
+}
+
+/// `label` in the runtime workspace, else the same label in any workspace.
+fn open_tab(r: &Running, label: &str) -> anyhow::Result<Option<OpenTab>> {
+    let tabs = all_tabs(r)?;
+    let tab = tabs
+        .iter()
+        .find(|t| t.label == label && t.workspace_id == r.ws)
+        .or_else(|| tabs.iter().find(|t| t.label == label));
+    Ok(tab.map(|t| OpenTab {
+        tab_id: t.tab_id.clone(),
+        workspace_id: t.workspace_id.clone(),
+    }))
+}
+
+/// pane id → tab id for every pane of workspace `ws`.
+fn panes_in(r: &Running, ws: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    let l = r.h.call("pane.list", json!({ "workspace_id": ws }))?;
     Ok(l["panes"]
         .as_array()
         .map(|a| {
@@ -85,6 +109,11 @@ fn pane_tabs(r: &Running) -> anyhow::Result<std::collections::HashMap<String, St
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// pane id → tab id for every pane of the runtime workspace.
+fn pane_tabs(r: &Running) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    panes_in(r, &r.ws)
 }
 
 /// The candi tab id of team tab `tab`: by label, else (the board's tab) the
@@ -125,13 +154,7 @@ pub(crate) fn home_tab(p: &Project, team: &Team, info: &AgentInfo) -> Option<Str
                 .map(|s| s.tab.clone())
                 .filter(valid)
         })
-        .or_else(|| {
-            team.tabs
-                .iter()
-                .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
-                .or_else(|| team.tabs.iter().find(|t| t.kind == TabKind::Agents))
-                .map(|t| t.name.clone())
-        })
+        .or_else(|| team.agents_tab().map(|t| t.name.clone()))
 }
 
 /// Live agents (not gone, not hidden, with a pane that still exists in the
@@ -172,8 +195,13 @@ pub(crate) fn tab_members(
 fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, json: bool) {
     let tab = &crate::relayout::live_tab(p, tab);
     let go = || -> anyhow::Result<()> {
-        let tid = tab_id(r, p, tab)?;
-        let panes = pane_tabs(r)?;
+        // Prefer the tab wherever it is open (another workspace counts).
+        // `tab_id` still covers the board-pane fallback when the label is gone.
+        let (tid, ws) = match open_tab(r, &tab.name)? {
+            Some(t) => (t.tab_id, t.workspace_id),
+            None => (tab_id(r, p, tab)?, r.ws.clone()),
+        };
+        let panes = panes_in(r, &ws)?;
         let members: Vec<String> = tab_members(p, team, &panes, &tab.name)?
             .into_iter()
             .filter_map(|a| a.pane_id)
@@ -182,7 +210,7 @@ fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, json: bool) {
             .then(|| crate::link::board_pane(&p.root))
             .flatten()
             .filter(|b| panes.contains_key(b));
-        orchestrate::apply_tab_layout(&r.h, &r.ws, &tid, tab, &members, board.as_deref())
+        orchestrate::apply_tab_layout(&r.h, &ws, &tid, tab, &members, board.as_deref())
     };
     if let Err(e) = go() {
         if !json {
@@ -795,12 +823,13 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
             .with_context(|| format!("{} has no pane", info.name))?;
         let tab = team_tab_by_name(&team, &origin)
             .with_context(|| format!("no agents tab {origin:?} to show {} in", info.name))?;
-        place_back(&r, p, &team, &tab, &pane)?;
+        let landed = place_back(&r, p, &team, &tab, &pane)?;
         let _ = p.ledger.unhide_agent(&info.id);
-        if tabs_done.insert(tab.name.clone()) {
-            relayout(&r, p, &team, &tab, json);
+        let landed_tab = team_tab_by_name(&team, &landed).unwrap_or_else(|| tab.clone());
+        if tabs_done.insert(landed.clone()) {
+            relayout(&r, p, &team, &landed_tab, json);
         }
-        shown.push(json!({"id": info.id, "name": info.name, "tab": origin, "pane_id": pane}));
+        shown.push(json!({"id": info.id, "name": info.name, "tab": landed, "pane_id": pane}));
     }
     if json {
         print_json(&json!({"shown": shown}));
@@ -876,10 +905,10 @@ fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
 }
 
 /// Move `pane` into the `hidden` tab, creating it (unfocused) on demand.
+/// An existing `hidden` tab in another workspace is reused.
 fn park_hidden(r: &Running, pane: &str) -> anyhow::Result<()> {
-    let tabs = r.h.tab_list(Some(&r.ws))?;
-    if let Some(tab) = tabs.iter().find(|t| t.label == HIDDEN_TAB) {
-        let panes = pane_tabs(r)?;
+    if let Some(tab) = open_tab(r, HIDDEN_TAB)? {
+        let panes = panes_in(r, &tab.workspace_id)?;
         if panes.get(pane) == Some(&tab.tab_id) {
             return Ok(());
         }
@@ -894,43 +923,74 @@ fn park_hidden(r: &Running, pane: &str) -> anyhow::Result<()> {
                 .context("move into the hidden tab");
         }
     }
+    // No hidden tab yet, or it has no pane to split (candi closes an empty
+    // tab). Open one in the team's workspace, unfocused.
     r.h.new_tab(pane, Some(&r.ws), Some(HIDDEN_TAB))
         .context("open the hidden tab")?;
     Ok(())
 }
 
-/// Put `pane` back in `tab`, beside a pane already there.
+/// Put `pane` back in `tab`. Returns the team-tab name it landed in.
+///
+/// The home tab may have been closed when its last pane left, or it may
+/// live in another workspace. Recreate it (the pane itself becomes the new
+/// tab, so no extra shell pane is spawned). If that fails, fall back to
+/// [`Team::agents_tab`] — never a `kind: board` tab.
 fn place_back(
     r: &Running,
     p: &Project,
     team: &Team,
     tab: &TabSpec,
     pane: &str,
-) -> anyhow::Result<()> {
-    let _ = team;
-    let tid = tab_id(r, p, tab)?;
-    let panes = pane_tabs(r)?;
-    if panes.get(pane) == Some(&tid) {
+) -> anyhow::Result<String> {
+    let _ = p;
+    if let Some(open) = open_tab(r, &tab.name)? {
+        if move_beside(r, pane, &open, &tab.name).is_ok() {
+            return Ok(tab.name.clone());
+        }
+    }
+    if r.h.new_tab(pane, Some(&r.ws), Some(&tab.name)).is_ok() {
+        return Ok(tab.name.clone());
+    }
+    if let Some(fallback) = team.agents_tab().filter(|t| t.name != tab.name) {
+        if let Some(open) = open_tab(r, &fallback.name)? {
+            move_beside(r, pane, &open, &fallback.name).with_context(|| {
+                format!(
+                    "could not recreate tab {} or place the pane in {}",
+                    tab.name, fallback.name
+                )
+            })?;
+            return Ok(fallback.name.clone());
+        }
+    }
+    anyhow::bail!(
+        "{} has no team tab to go back to (could not recreate {})",
+        pane,
+        tab.name
+    )
+}
+
+/// Split `pane` into `open` beside a pane already there. Already there is ok.
+fn move_beside(r: &Running, pane: &str, open: &OpenTab, tab_name: &str) -> anyhow::Result<()> {
+    let panes = panes_in(r, &open.workspace_id)?;
+    if panes.get(pane) == Some(&open.tab_id) {
         return Ok(());
     }
     let target = panes
         .iter()
-        .find(|(id, t)| t.as_str() == tid && id.as_str() != pane)
+        .find(|(id, t)| t.as_str() == open.tab_id && id.as_str() != pane)
         .map(|(id, _)| id.clone())
-        .with_context(|| format!("tab {} has no pane to place {} beside", tab.name, pane))?;
-    r.h.move_pane(pane, &tid, "right", &target, 0.5)
-        .with_context(|| format!("move {pane} back to tab {}", tab.name))
+        .with_context(|| format!("tab {tab_name} has no pane to place {pane} beside"))?;
+    r.h.move_pane(pane, &open.tab_id, "right", &target, 0.5)
+        .with_context(|| format!("move {pane} back to tab {tab_name}"))
 }
 
 /// If hiding focused the background tab, put focus back on a pane that stayed.
 fn focus_away(r: &Running, origin: &str, away: &str) {
-    let Ok(tabs) = r.h.tab_list(Some(&r.ws)) else {
+    let Ok(Some(tab)) = open_tab(r, origin) else {
         return;
     };
-    let Some(tab) = tabs.into_iter().find(|t| t.label == origin) else {
-        return;
-    };
-    let Ok(panes) = pane_tabs(r) else {
+    let Ok(panes) = panes_in(r, &tab.workspace_id) else {
         return;
     };
     if let Some((id, _)) = panes
@@ -938,5 +998,280 @@ fn focus_away(r: &Running, origin: &str, away: &str) {
         .find(|(id, t)| t.as_str() == tab.tab_id && id.as_str() != away)
     {
         let _ = r.h.focus_pane(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakecandi as fc;
+    use jg_proto::Role;
+    use std::sync::{Arc, Mutex};
+
+    fn agent(id: &str, name: &str, pane: &str) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            aliases: vec![],
+            role: Role::Worker,
+            kind: "pi".into(),
+            pane_id: Some(pane.into()),
+            status: "idle".into(),
+            context_used: None,
+            last_seen: crate::style::now(),
+        }
+    }
+
+    /// Fake candi: `tabs` are (tab_id, workspace, label); `panes` are
+    /// (pane_id, tab_id). `new_tab_fails` refuses a move to a new tab.
+    fn serve(
+        dir: &std::path::Path,
+        tabs: Vec<(&str, &str, &str)>,
+        panes: Vec<(&str, &str)>,
+        new_tab_fails: bool,
+    ) -> fc::FakeCandi {
+        let tabs: Vec<(String, String, String)> = tabs
+            .into_iter()
+            .map(|(id, ws, label)| (id.into(), ws.into(), label.into()))
+            .collect();
+        let panes: Vec<(String, String)> = panes
+            .into_iter()
+            .map(|(id, tab)| (id.into(), tab.into()))
+            .collect();
+        let tabs = Arc::new(Mutex::new(tabs));
+        let panes = Arc::new(Mutex::new(panes));
+        let tabs_h = tabs.clone();
+        let panes_h = panes.clone();
+        fc::FakeCandi::start(dir, move |method, params| {
+            let tabs = tabs_h.lock().unwrap();
+            let mut panes = panes_h.lock().unwrap();
+            Ok(match method {
+                "ping" => json!({"type": "ok"}),
+                "tab.list" => {
+                    let ws = params["workspace_id"].as_str();
+                    let rows: Vec<_> = tabs
+                        .iter()
+                        .filter(|(_, w, _)| ws.is_none_or(|id| id == w))
+                        .map(|(id, w, label)| {
+                            json!({"tab_id": id, "workspace_id": w, "label": label})
+                        })
+                        .collect();
+                    json!({"tabs": rows})
+                }
+                "pane.list" => {
+                    let ws = params["workspace_id"].as_str().unwrap_or("");
+                    let rows: Vec<_> = panes
+                        .iter()
+                        .filter(|(_, tab)| tabs.iter().any(|(id, w, _)| id == tab && w == ws))
+                        .map(|(id, tab)| json!({"pane_id": id, "tab_id": tab}))
+                        .collect();
+                    json!({"panes": rows})
+                }
+                "pane.move" => {
+                    let pane = params["pane_id"].as_str().unwrap_or("").to_string();
+                    let d = &params["destination"];
+                    if d["type"] == "new_tab" {
+                        if new_tab_fails {
+                            return Err(("pane_move_failed", "refused".into()));
+                        }
+                        let id = format!("t-{}", tabs.len() + 1);
+                        let ws = d["workspace_id"].as_str().unwrap_or("w1").to_string();
+                        drop(tabs);
+                        let mut tabs = tabs_h.lock().unwrap();
+                        tabs.push((
+                            id.clone(),
+                            ws,
+                            d["label"].as_str().unwrap_or("").to_string(),
+                        ));
+                        if let Some(row) = panes.iter_mut().find(|(id, _)| id == &pane) {
+                            row.1 = id.clone();
+                        }
+                        return Ok(fc::pane_move(&pane, &id, Some(&id)));
+                    }
+                    let tid = d["tab_id"].as_str().unwrap_or("").to_string();
+                    if let Some(row) = panes.iter_mut().find(|(id, _)| id == &pane) {
+                        row.1 = tid.clone();
+                    }
+                    fc::pane_move(&pane, &tid, None)
+                }
+                "pane.focus" => json!({"type": "ok"}),
+                _ => json!({"type": "ok"}),
+            })
+        })
+    }
+
+    fn project_with(dir: &std::path::Path, socket: &std::path::Path) -> Project {
+        let p = crate::project::open_unchecked(dir).unwrap();
+        std::fs::write(
+            crate::link::runtime_file(dir),
+            json!({
+                "socket": socket,
+                "workspace": "w1",
+                "session": "test",
+                "board_pane": "pboard"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn show_recreates_a_gone_home_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = serve(
+            dir.path(),
+            vec![("th", "w2", "hidden")],
+            vec![("p9", "th"), ("pboard", "th")],
+            false,
+        );
+        let p = project_with(dir.path(), &c.socket);
+        p.ledger
+            .register_agent(agent("a2", "worker-2", "p9"))
+            .unwrap();
+        p.ledger.set_home_tab("a2", "team").unwrap();
+        p.ledger.hide_agent("a2", "team").unwrap();
+
+        assert_eq!(
+            show(
+                &p,
+                ShowArgs {
+                    agent: Some("worker-2".into()),
+                    all: false
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
+        assert!(p.ledger.hidden_origin("a2").unwrap().is_none());
+        let created = c.calls("pane.move");
+        assert!(
+            created.iter().any(|m| {
+                m["params"]["destination"]["type"] == "new_tab"
+                    && m["params"]["destination"]["label"] == "team"
+                    && m["params"]["pane_id"] == "p9"
+            }),
+            "expected a new tab labelled team, got {created:?}"
+        );
+    }
+
+    #[test]
+    fn show_uses_a_home_tab_in_another_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = serve(
+            dir.path(),
+            vec![("th", "w2", "hidden"), ("tt", "w2", "team")],
+            vec![("p9", "th"), ("pboard", "tt")],
+            false,
+        );
+        let p = project_with(dir.path(), &c.socket);
+        p.ledger
+            .register_agent(agent("a2", "worker-2", "p9"))
+            .unwrap();
+        p.ledger.hide_agent("a2", "team").unwrap();
+
+        assert_eq!(
+            show(
+                &p,
+                ShowArgs {
+                    agent: Some("a2".into()),
+                    all: false
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
+        let moves = c.calls("pane.move");
+        assert!(
+            moves.iter().any(|m| {
+                m["params"]["destination"]["tab_id"] == "tt" && m["params"]["pane_id"] == "p9"
+            }),
+            "{moves:?}"
+        );
+        assert!(p.ledger.hidden_origin("a2").unwrap().is_none());
+    }
+
+    #[test]
+    fn show_falls_back_to_agents_tab_when_recreate_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("jonggrang.yaml"),
+            "tabs:\n  - name: team\n    board: right\n  - name: side\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n",
+        )
+        .unwrap();
+        let c = serve(
+            dir.path(),
+            vec![("th", "w2", "hidden"), ("tt", "w1", "team")],
+            vec![("p9", "th"), ("pboard", "tt")],
+            true,
+        );
+        let p = project_with(dir.path(), &c.socket);
+        p.ledger
+            .register_agent(agent("a2", "worker-2", "p9"))
+            .unwrap();
+        p.ledger.set_home_tab("a2", "side").unwrap();
+        p.ledger.hide_agent("a2", "side").unwrap();
+
+        assert_eq!(
+            show(
+                &p,
+                ShowArgs {
+                    agent: Some("worker-2".into()),
+                    all: false
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(p.ledger.hidden_origin("a2").unwrap(), None);
+        let moves = c.calls("pane.move");
+        assert!(
+            moves
+                .iter()
+                .any(|m| m["params"]["destination"]["tab_id"] == "tt"),
+            "{moves:?}"
+        );
+    }
+
+    #[test]
+    fn hide_parks_in_a_hidden_tab_on_another_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = serve(
+            dir.path(),
+            vec![("tt", "w1", "team"), ("th", "w2", "hidden")],
+            vec![("p9", "tt"), ("pboard", "tt"), ("ppark", "th")],
+            false,
+        );
+        let p = project_with(dir.path(), &c.socket);
+        p.ledger
+            .register_agent(agent("a2", "worker-2", "p9"))
+            .unwrap();
+        p.ledger.set_home_tab("a2", "team").unwrap();
+
+        assert_eq!(
+            hide(
+                &p,
+                HideArgs {
+                    agent: "worker-2".into()
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            p.ledger.hidden_origin("a2").unwrap().as_deref(),
+            Some("team")
+        );
+        let moves = c.calls("pane.move");
+        assert!(
+            moves.iter().any(|m| {
+                m["params"]["pane_id"] == "p9" && m["params"]["destination"]["tab_id"] == "th"
+            }),
+            "expected a move into the other workspace's hidden tab, got {moves:?}"
+        );
     }
 }
