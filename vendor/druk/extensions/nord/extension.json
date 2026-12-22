@@ -1,0 +1,139 @@
+{
+  "id": "nord",
+  "name": "Nord",
+  "version": "1.1.0",
+  "description": "Nord. Palette from https://www.nordtheme.com/docs/colors-and-palettes",
+  "themes": [
+    {
+      "id": "nord",
+      "name": "Nord",
+      "ui": {
+        "bg": "#2e3440",
+        "panelBg": "#292e39",
+        "barBg": "#242933",
+        "statusBg": "#88c0d0",
+        "statusFg": "#2e3440",
+        "text": "#d8dee9",
+        "dim": "#7b88a1",
+        "faint": "#4c566a",
+        "accent": "#88c0d0",
+        "activeTabFg": "#eceff4",
+        "inactiveTabFg": "#7b88a1",
+        "treeSelectedBg": "#434c5e",
+        "treeFocusBg": "#3b4252",
+        "dirty": "#ebcb8b",
+        "error": "#bf616a",
+        "folder": "#d8dee9",
+        "cursor": "#d8dee9",
+        "scrollbar": "#4c566a",
+        "gutter": "#4c566a",
+        "currentLine": "#3b4252",
+        "indentGuide": "#383e4a",
+        "gitAdded": "#a3be8c",
+        "gitModified": "#ebcb8b",
+        "gitDeleted": "#bf616a"
+      },
+      "syntax": {
+        "comment": {
+          "fg": "#616e88",
+          "italic": true
+        },
+        "keyword": {
+          "fg": "#81a1c1"
+        },
+        "string": {
+          "fg": "#a3be8c"
+        },
+        "number": {
+          "fg": "#b48ead"
+        },
+        "boolean": {
+          "fg": "#81a1c1"
+        },
+        "constant": {
+          "fg": "#b48ead"
+        },
+        "function": {
+          "fg": "#88c0d0"
+        },
+        "constructor": {
+          "fg": "#88c0d0"
+        },
+        "type": {
+          "fg": "#8fbcbb"
+        },
+        "namespace": {
+          "fg": "#8fbcbb"
+        },
+        "variable": {
+          "fg": "#d8dee9"
+        },
+        "variable.builtin": {
+          "fg": "#81a1c1"
+        },
+        "variable.member": {
+          "fg": "#d8dee9"
+        },
+        "property": {
+          "fg": "#8fbcbb"
+        },
+        "attribute": {
+          "fg": "#8fbcbb"
+        },
+        "tag": {
+          "fg": "#81a1c1"
+        },
+        "operator": {
+          "fg": "#81a1c1"
+        },
+        "punctuation": {
+          "fg": "#eceff4"
+        },
+        "punctuation.special": {
+          "fg": "#ebcb8b"
+        },
+        "label": {
+          "fg": "#d08770"
+        },
+        "escape": {
+          "fg": "#ebcb8b"
+        },
+        "embedded": {
+          "fg": "#d8dee9"
+        },
+        "error": {
+          "fg": "#bf616a"
+        },
+        "markup.heading": {
+          "fg": "#88c0d0",
+          "bold": true
+        },
+        "markup.strong": {
+          "fg": "#d8dee9",
+          "bold": true
+        },
+        "markup.italic": {
+          "fg": "#d8dee9",
+          "italic": true
+        },
+        "markup.raw": {
+          "fg": "#a3be8c"
+        },
+        "markup.link": {
+          "fg": "#a3be8c"
+        },
+        "markup.link.url": {
+          "fg": "#a3be8c",
+          "underline": true
+        },
+        "markup.list": {
+          "fg": "#81a1c1"
+        },
+        "markup.quote": {
+          "fg": "#616e88",
+          "italic": true
+        }
+      }
+    }
+  ]
+}

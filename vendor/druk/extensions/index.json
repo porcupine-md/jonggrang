@@ -1,0 +1,1130 @@
+{
+  "extensions": [
+    {
+      "id": "0x96f",
+      "name": "0x96f",
+      "version": "1.0.0",
+      "description": "A simple and pleasant dark theme",
+      "provides": {
+        "themes": [
+          "0x96f"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "astro-theme",
+      "name": "Astro",
+      "version": "1.0.0",
+      "description": "Astro — Michael Andreuzza’s take on the Astro Build palette, dark and light. Palette from https://github.com/michael-andreuzza/astro-theme (MIT).",
+      "provides": {
+        "themes": [
+          "astro-dark",
+          "astro-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "ayu",
+      "name": "Ayu",
+      "version": "1.1.0",
+      "description": "Ayu Dark, Mirage and Light. Palette from https://github.com/dempfi/ayu (the sublime-color-scheme files).",
+      "provides": {
+        "themes": [
+          "ayu-dark",
+          "ayu-mirage",
+          "ayu-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "bash",
+      "name": "Bash",
+      "version": "1.0.0",
+      "description": "Shell highlighting and bash-language-server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "bash"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "bushland",
+      "name": "Bushland",
+      "version": "1.0.0",
+      "description": "Bushland — earthy, calm and cozy. Palette from https://github.com/michael-andreuzza/bushland (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "bushland"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "c",
+      "name": "C",
+      "version": "1.0.0",
+      "description": "C highlighting and clangd.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "c"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "catppuccin",
+      "name": "Catppuccin",
+      "version": "1.1.0",
+      "description": "The four Catppuccin flavors. Palette from https://github.com/catppuccin/palette, capture groups following the project style guide.",
+      "provides": {
+        "themes": [
+          "catppuccin-mocha",
+          "catppuccin-macchiato",
+          "catppuccin-frappe",
+          "catppuccin-latte"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "cocoa-butter",
+      "name": "Cocoa Butter",
+      "version": "1.0.0",
+      "description": "Cocoa Butter — inspired by artisan chocolate and toasted nuts, in Burnt Chestnut and Almond Cream. Palette from https://github.com/michael-andreuzza/cocoabutter (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "cocoa-burnt-chestnut",
+          "cocoa-almond-cream"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "cpp",
+      "name": "C++",
+      "version": "1.0.0",
+      "description": "C++ highlighting and clangd.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "cpp"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "csharp",
+      "name": "C#",
+      "version": "1.0.0",
+      "description": "C# highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "csharp"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "css",
+      "name": "CSS",
+      "version": "1.0.0",
+      "description": "CSS, SCSS, Sass and Less, with the VS Code CSS server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "css",
+          "scss",
+          "sass",
+          "less"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "dart",
+      "name": "Dart",
+      "version": "1.0.0",
+      "description": "Dart highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "dart"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "diff",
+      "name": "Diff",
+      "version": "1.0.0",
+      "description": "Unified diffs and git patches — `.patch`, `.diff`, `.rej`, by patterns.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "diff"
+        ],
+        "extensions": [
+          ".patch",
+          ".diff",
+          ".rej"
+        ]
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "dotenv",
+      "name": "dotenv",
+      "version": "1.0.0",
+      "description": "`.env` files, whatever they are named.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "dotenv"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "dracula",
+      "name": "Dracula",
+      "version": "1.1.0",
+      "description": "Dracula. Palette from https://draculatheme.com/contribute",
+      "provides": {
+        "themes": [
+          "dracula"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "elixir",
+      "name": "Elixir",
+      "version": "1.1.0",
+      "description": "Elixir highlighting and expert, the Elixir language server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "elixir"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "eslint",
+      "name": "ESLint",
+      "version": "1.0.0",
+      "description": "ESLint diagnostics from the project's own eslint, beside whatever language server is already serving the file.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "typescript",
+          "typescriptreact",
+          "javascript",
+          "javascriptreact",
+          "vue",
+          "svelte"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "lsp"
+      ]
+    },
+    {
+      "id": "everforest",
+      "name": "Everforest",
+      "version": "1.1.0",
+      "description": "Everforest Dark and Light, medium contrast. Palette and highlight semantics from https://github.com/sainnhe/everforest/blob/master/palette.md — the syntax colors follow that table’s Treesitter notes, which differ from the Vim ones (strings are aqua, not green; fields are blue).",
+      "provides": {
+        "themes": [
+          "everforest-dark",
+          "everforest-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "flexoki",
+      "name": "Flexoki",
+      "version": "1.0.0",
+      "description": "Flexoki Dark and Light. Palette from https://stephango.com/flexoki; the capture groups follow that page’s syntax highlighting table and the official Helix port.",
+      "provides": {
+        "themes": [
+          "flexoki-dark",
+          "flexoki-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "version": "1.0.0",
+      "description": "Go highlighting and gopls.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "go"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "gruvbox",
+      "name": "Gruvbox",
+      "version": "1.1.0",
+      "description": "Gruvbox Dark and Light. Palette from https://github.com/morhetz/gruvbox",
+      "provides": {
+        "themes": [
+          "gruvbox",
+          "gruvbox-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "hcl",
+      "name": "HCL and Terraform",
+      "version": "1.0.0",
+      "description": "HashiCorp configuration: `.tf`, `.tfvars` and `.hcl`, by patterns.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "terraform",
+          "hcl"
+        ],
+        "extensions": [
+          ".tf",
+          ".tfvars",
+          ".hcl"
+        ]
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "hearth",
+      "name": "Hearth",
+      "version": "1.0.0",
+      "description": "Hearth — a warm one-accent theme in six variants: Hearth, Azure and Teal, each light and dark. Palette from https://github.com/ryanfurrer/hearth-theme (MIT), https://hearth.ryanfurrer.com.",
+      "provides": {
+        "themes": [
+          "hearth-dark",
+          "hearth-light",
+          "hearth-dark-azure",
+          "hearth-light-azure",
+          "hearth-dark-teal",
+          "hearth-light-teal"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "html",
+      "name": "HTML",
+      "version": "1.0.0",
+      "description": "HTML highlighting and the VS Code HTML server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "html"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "ini",
+      "name": "INI",
+      "version": "1.0.0",
+      "description": "INI and .conf highlighting, by patterns.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "ini"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "java",
+      "name": "Java",
+      "version": "1.0.0",
+      "description": "Java highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "java"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "json",
+      "name": "JSON",
+      "version": "1.2.0",
+      "description": "JSON and JSONC highlighting and the VS Code JSON server. Also reads `bun.lock`.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "json",
+          "jsonc"
+        ],
+        "extensions": [
+          ".jsonc"
+        ]
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "kanagawa",
+      "name": "Kanagawa",
+      "version": "1.1.0",
+      "description": "Kanagawa Wave, Dragon and Lotus. Palette from https://github.com/rebelot/kanagawa.nvim",
+      "provides": {
+        "themes": [
+          "kanagawa-wave",
+          "kanagawa-dragon",
+          "kanagawa-lotus"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "kotlin",
+      "name": "Kotlin",
+      "version": "1.0.0",
+      "description": "Kotlin highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "kotlin"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "liquid",
+      "name": "Liquid",
+      "version": "1.0.0",
+      "description": "Shopify Liquid templates, by patterns.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "liquid"
+        ],
+        "extensions": [
+          ".liquid"
+        ]
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "lua",
+      "name": "Lua",
+      "version": "1.0.0",
+      "description": "Lua highlighting and lua-language-server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "lua"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "malibu",
+      "name": "Malibu",
+      "version": "1.0.0",
+      "description": "Malibu — a retro theme inspired by the surfing days in Malibu beach, in Sunset and Sunrise. Palette from https://github.com/michael-andreuzza/malibutheme (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "malibu-sunset",
+          "malibu-sunrise"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "markdown",
+      "name": "Markdown",
+      "version": "1.0.0",
+      "description": "Markdown highlighting, on OpenTUI's own grammar.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "markdown"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "material-icons",
+      "name": "Material icons",
+      "version": "1.0.0",
+      "description": "The Material Icon Theme (PKief) — every file and folder association and its colour, drawn with Material Design Icons. Needs a patched Nerd Font.",
+      "provides": {
+        "themes": [],
+        "icons": [
+          "material"
+        ],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "icons"
+      ]
+    },
+    {
+      "id": "nerd-icons",
+      "name": "Nerd Font icons",
+      "version": "1.1.0",
+      "description": "File and folder glyphs from the Devicons and Font Awesome ranges. Needs a patched Nerd Font.",
+      "provides": {
+        "themes": [],
+        "icons": [
+          "nerd"
+        ],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "icons"
+      ]
+    },
+    {
+      "id": "nord",
+      "name": "Nord",
+      "version": "1.1.0",
+      "description": "Nord. Palette from https://www.nordtheme.com/docs/colors-and-palettes",
+      "provides": {
+        "themes": [
+          "nord"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "one-dark",
+      "name": "One Dark",
+      "version": "1.1.0",
+      "description": "Atom One Dark. Colors from atom/atom `one-dark-syntax` (`styles/colors.less`, resolved from HSL) and `one-dark-ui`; the capture groups follow the \"Official Syntax Variables\" in `styles/syntax-variables.less` and `styles/syntax/base.less`.",
+      "provides": {
+        "themes": [
+          "one-dark"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "oxlint",
+      "name": "oxlint",
+      "version": "1.0.0",
+      "description": "oxlint diagnostics from the project's own oxlint, beside whatever language server is already serving the file. The oxc linter, in Rust.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "typescript",
+          "typescriptreact",
+          "javascript",
+          "javascriptreact",
+          "vue",
+          "svelte"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "lsp"
+      ]
+    },
+    {
+      "id": "php",
+      "name": "PHP",
+      "version": "1.0.0",
+      "description": "PHP highlighting and intelephense.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "php"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "version": "1.0.0",
+      "description": "Python highlighting and pyright.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "python"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "r",
+      "name": "R",
+      "version": "1.0.0",
+      "description": "R highlighting and the languageserver R package — the language of statistics and data analysis, its .R scripts and .Rprofile.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "r"
+        ],
+        "extensions": [
+          ".r",
+          ".rprofile"
+        ]
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "relentless",
+      "name": "Relentless",
+      "version": "1.0.0",
+      "description": "Relentless — elegant, simple and electric, in Midnight and Sunset. Palette from https://github.com/michael-andreuzza/relentless (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "relentless-midnight",
+          "relentless-sunset"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "rose-pine",
+      "name": "Rosé Pine",
+      "version": "1.1.0",
+      "description": "Rosé Pine, Moon and Dawn. Palette from https://github.com/rose-pine/neovim (`lua/rose-pine/palette.lua`); the capture groups and UI slots follow the official VS Code port, https://github.com/rose-pine/vscode.",
+      "provides": {
+        "themes": [
+          "rose-pine",
+          "rose-pine-moon",
+          "rose-pine-dawn"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "ruby",
+      "name": "Ruby",
+      "version": "1.0.0",
+      "description": "Ruby highlighting and solargraph.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "ruby"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "version": "1.0.0",
+      "description": "Rust highlighting and rust-analyzer.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "rust"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "scala",
+      "name": "Scala",
+      "version": "1.0.0",
+      "description": "Scala highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "scala"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "sequoia",
+      "name": "Sequoia",
+      "version": "1.0.0",
+      "description": "Sequoia — black, elegant and monochrome, in six variants: Moonlight, Monochrome and Retro, each dark and light. Palette from https://github.com/Sequoia-Theme/vs-code (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "sequoia-moonlight",
+          "sequoia-moonlight-light",
+          "sequoia-monochrome",
+          "sequoia-monochrome-light",
+          "sequoia-retro",
+          "sequoia-retro-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "serendipity",
+      "name": "Serendipity",
+      "version": "1.0.0",
+      "description": "Serendipity — an elegant, minimal palette in seven variants. Palette from https://github.com/Serendipity-Theme/vs-code and https://github.com/michael-andreuzza/old-serendipity (MIT), by Michael Andreuzza.",
+      "provides": {
+        "themes": [
+          "serendipity-midnight",
+          "serendipity-midnight-electric",
+          "serendipity-sunset",
+          "serendipity-morning",
+          "serendipity-midnight-v1",
+          "serendipity-sunset-v1",
+          "serendipity-morning-v1"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "solarized",
+      "name": "Solarized",
+      "version": "1.1.0",
+      "description": "Solarized Dark and Light. Palette from https://github.com/altercation/solarized; the capture groups follow that repository’s own vim colorscheme — Statement is green, Constant cyan, Identifier blue, Type yellow, Special red.",
+      "provides": {
+        "themes": [
+          "solarized-dark",
+          "solarized-light"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "solidity",
+      "name": "Solidity",
+      "version": "1.0.0",
+      "description": "Solidity highlighting and the Nomic Foundation language server.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "solidity"
+        ],
+        "extensions": [
+          ".sol"
+        ]
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "sql",
+      "name": "SQL",
+      "version": "1.0.0",
+      "description": "SQL highlighting, by patterns.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "sql"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "svelte",
+      "name": "Svelte",
+      "version": "1.0.0",
+      "description": "Svelte highlighting, by patterns — no wasm grammar ships for it.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "svelte"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "swift",
+      "name": "Swift",
+      "version": "1.0.0",
+      "description": "Swift highlighting and sourcekit-lsp.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "swift"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "tokyo-night",
+      "name": "Tokyo Night",
+      "version": "1.1.0",
+      "description": "Tokyo Night. Palette from https://github.com/folke/tokyonight.nvim",
+      "provides": {
+        "themes": [
+          "tokyo-night"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "toml",
+      "name": "TOML",
+      "version": "1.0.0",
+      "description": "TOML highlighting.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "toml"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "tsrx",
+      "name": "Octane (tsrx)",
+      "version": "1.0.0",
+      "description": "Octane's tsrx: the tsx grammar plus the @if / @for / @{ directives it cannot parse.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "tsrx"
+        ],
+        "extensions": [
+          ".tsrx"
+        ]
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "typescript",
+      "name": "TypeScript",
+      "version": "1.1.0",
+      "description": "TypeScript, JavaScript and their React dialects, with typescript-language-server. A project on TypeScript 7 is served by its own `tsc --lsp` instead.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "typescript",
+          "javascript",
+          "typescriptreact",
+          "javascriptreact"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "vesper",
+      "name": "Vesper",
+      "version": "1.1.0",
+      "description": "Vesper. Palette from https://github.com/raunofreiberg/vesper",
+      "provides": {
+        "themes": [
+          "vesper"
+        ],
+        "icons": [],
+        "filetypes": [],
+        "extensions": []
+      },
+      "categories": [
+        "theme"
+      ]
+    },
+    {
+      "id": "vue",
+      "name": "Vue",
+      "version": "1.2.0",
+      "description": "Vue single-file component highlighting, with the Vue language server and TypeScript in <script> blocks.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "vue"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    },
+    {
+      "id": "yaml",
+      "name": "YAML",
+      "version": "1.0.0",
+      "description": "YAML highlighting. Patterns rather than a grammar: tree-sitter-yaml needs an external scanner OpenTUI cannot link.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "yaml"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language"
+      ]
+    },
+    {
+      "id": "zig",
+      "name": "Zig",
+      "version": "1.0.0",
+      "description": "Zig highlighting on OpenTUI's grammar, and zls.",
+      "provides": {
+        "themes": [],
+        "icons": [],
+        "filetypes": [
+          "zig"
+        ],
+        "extensions": []
+      },
+      "categories": [
+        "language",
+        "lsp"
+      ]
+    }
+  ]
+}

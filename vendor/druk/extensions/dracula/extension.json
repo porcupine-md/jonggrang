@@ -1,0 +1,139 @@
+{
+  "id": "dracula",
+  "name": "Dracula",
+  "version": "1.1.0",
+  "description": "Dracula. Palette from https://draculatheme.com/contribute",
+  "themes": [
+    {
+      "id": "dracula",
+      "name": "Dracula",
+      "ui": {
+        "bg": "#282a36",
+        "panelBg": "#21222c",
+        "barBg": "#191a21",
+        "statusBg": "#bd93f9",
+        "statusFg": "#282a36",
+        "text": "#f8f8f2",
+        "dim": "#6272a4",
+        "faint": "#44475a",
+        "accent": "#bd93f9",
+        "activeTabFg": "#f8f8f2",
+        "inactiveTabFg": "#6272a4",
+        "treeSelectedBg": "#44475a",
+        "treeFocusBg": "#343746",
+        "dirty": "#f1fa8c",
+        "error": "#ff5555",
+        "folder": "#f8f8f2",
+        "cursor": "#f8f8f2",
+        "scrollbar": "#6272a4",
+        "gutter": "#6272a4",
+        "currentLine": "#21222c",
+        "indentGuide": "#343641",
+        "gitAdded": "#50fa7b",
+        "gitModified": "#f1fa8c",
+        "gitDeleted": "#ff5555"
+      },
+      "syntax": {
+        "comment": {
+          "fg": "#6272a4",
+          "italic": true
+        },
+        "keyword": {
+          "fg": "#ff79c6"
+        },
+        "string": {
+          "fg": "#f1fa8c"
+        },
+        "number": {
+          "fg": "#bd93f9"
+        },
+        "boolean": {
+          "fg": "#bd93f9"
+        },
+        "constant": {
+          "fg": "#bd93f9"
+        },
+        "function": {
+          "fg": "#50fa7b"
+        },
+        "constructor": {
+          "fg": "#50fa7b"
+        },
+        "type": {
+          "fg": "#8be9fd"
+        },
+        "namespace": {
+          "fg": "#8be9fd"
+        },
+        "variable": {
+          "fg": "#f8f8f2"
+        },
+        "variable.builtin": {
+          "fg": "#bd93f9"
+        },
+        "variable.member": {
+          "fg": "#f8f8f2"
+        },
+        "property": {
+          "fg": "#8be9fd"
+        },
+        "attribute": {
+          "fg": "#50fa7b"
+        },
+        "tag": {
+          "fg": "#ff79c6"
+        },
+        "operator": {
+          "fg": "#ff79c6"
+        },
+        "punctuation": {
+          "fg": "#f8f8f2"
+        },
+        "punctuation.special": {
+          "fg": "#ff79c6"
+        },
+        "label": {
+          "fg": "#ffb86c"
+        },
+        "escape": {
+          "fg": "#ffb86c"
+        },
+        "embedded": {
+          "fg": "#f8f8f2"
+        },
+        "error": {
+          "fg": "#ff5555"
+        },
+        "markup.heading": {
+          "fg": "#50fa7b",
+          "bold": true
+        },
+        "markup.strong": {
+          "fg": "#f8f8f2",
+          "bold": true
+        },
+        "markup.italic": {
+          "fg": "#f8f8f2",
+          "italic": true
+        },
+        "markup.raw": {
+          "fg": "#f1fa8c"
+        },
+        "markup.link": {
+          "fg": "#f1fa8c"
+        },
+        "markup.link.url": {
+          "fg": "#f1fa8c",
+          "underline": true
+        },
+        "markup.list": {
+          "fg": "#ff79c6"
+        },
+        "markup.quote": {
+          "fg": "#6272a4",
+          "italic": true
+        }
+      }
+    }
+  ]
+}
