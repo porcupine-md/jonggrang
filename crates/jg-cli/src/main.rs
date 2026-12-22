@@ -234,7 +234,13 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     match cli.cmd {
         Cmd::Init { agents } => setup::init(&root, &agents, json),
         Cmd::Doctor => setup::doctor(&root, json),
-        Cmd::Task(c) => task::run(&project::open(&root)?, c, json),
+        Cmd::Task(c) => {
+            // Creating work is how a project starts: set it up first, as `up` does.
+            if matches!(c, TaskCmd::Import { .. } | TaskCmd::Add { .. }) {
+                setup::auto_init(&root)?;
+            }
+            task::run(&project::open(&root)?, c, json)
+        }
         Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),

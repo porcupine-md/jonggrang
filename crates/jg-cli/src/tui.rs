@@ -227,7 +227,8 @@ fn hint_line(items: &[Hint], short: bool, sep: &'static str) -> Line<'static> {
 }
 
 /// The hint bar for `w` columns: one line when it fits (long, then short
-/// labels), else two lines.
+/// labels), else short labels packed greedily onto as many lines as needed,
+/// so no hint is ever cut off at the pane edge.
 pub fn hints(items: &[Hint], w: u16) -> Vec<Line<'static>> {
     for (short, sep) in [(false, " · "), (true, " · "), (true, "  ")] {
         let l = hint_line(items, short, sep);
@@ -235,11 +236,18 @@ pub fn hints(items: &[Hint], w: u16) -> Vec<Line<'static>> {
             return vec![l];
         }
     }
-    let half = items.len().div_ceil(2);
-    vec![
-        hint_line(&items[..half], true, "  "),
-        hint_line(&items[half..], true, "  "),
-    ]
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < items.len() {
+        let mut end = start + 1;
+        while end < items.len() && hint_line(&items[start..=end], true, "  ").width() <= w as usize
+        {
+            end += 1;
+        }
+        lines.push(hint_line(&items[start..end], true, "  "));
+        start = end;
+    }
+    lines
 }
 
 // ───────────────────────────── drawing ─────────────────────────────
@@ -1919,8 +1927,12 @@ mod tests {
         assert_eq!(hints(BOARD_HINTS, 140).len(), 1);
         let narrow = hints(BOARD_HINTS, 60);
         assert!(narrow.iter().all(|l| l.width() <= 60));
-        let tiny = hints(BOARD_HINTS, 40);
-        assert_eq!(tiny.len(), 2);
+        for w in [40u16, 51, 60, 72] {
+            let ls = hints(BOARD_HINTS, w);
+            assert!(ls.iter().all(|l| l.width() <= w as usize), "width {w}");
+            let keys: usize = ls.iter().map(|l| l.spans.len()).sum();
+            assert!(keys >= BOARD_HINTS.len() * 3, "every hint kept at {w}");
+        }
     }
 
     #[test]

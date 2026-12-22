@@ -30,5 +30,5 @@
 
 
  07:59:30 nudged worker-2 toward t3
- j/k sel  ⏎ jump  d diff  f files  D diffs  r retry
- b block  l links  m mem  ? help  q quit
+ j/k sel  ⏎ jump  d diff  f files  D diffs  r retry  b block
+ l links  m mem  ? help  q quit

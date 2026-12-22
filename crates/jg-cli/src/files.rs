@@ -94,13 +94,24 @@ pub fn druk_args(root: &Path, cwd: &Path, path: Option<&str>, diffs: bool) -> Ve
     args
 }
 
-/// The shell line a candi pane runs: `exec env DRUK_ROOT=<root> <druk> <args>`.
+/// druk follows the OS light/dark setting by default; inside candi (always dark)
+/// that gives a white editor on a light desktop, so pin dark unless the user chose.
+fn druk_appearance() -> String {
+    std::env::var("DRUK_OS_APPEARANCE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "dark".into())
+}
+
+/// The shell line a candi pane runs:
+/// `exec env DRUK_ROOT=<root> DRUK_OS_APPEARANCE=<a> <druk> <args>`.
 /// `exec`, so quitting druk closes the pane (and its tab).
 pub fn druk_command(druk: &Path, root: &Path, args: &[String]) -> String {
     let mut words = vec![
         "exec".to_string(),
         "env".to_string(),
         sh_quote(&format!("DRUK_ROOT={}", root.display())),
+        sh_quote(&format!("DRUK_OS_APPEARANCE={}", druk_appearance())),
         sh_quote(&druk.display().to_string()),
     ];
     words.extend(args.iter().map(|a| sh_quote(a)));
@@ -295,6 +306,7 @@ pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
     let err = std::process::Command::new(&druk)
         .args(&args)
         .env("DRUK_ROOT", root)
+        .env("DRUK_OS_APPEARANCE", druk_appearance())
         .exec();
     Err(err).with_context(|| format!("exec {}", druk.display()))
 }
@@ -359,7 +371,7 @@ mod tests {
                 Path::new("/my p"),
                 &["/my p/a".into()]
             ),
-            "exec env 'DRUK_ROOT=/my p' /b/druk '/my p/a'"
+            "exec env 'DRUK_ROOT=/my p' DRUK_OS_APPEARANCE=dark /b/druk '/my p/a'"
         );
     }
 
@@ -412,13 +424,13 @@ mod tests {
         assert_eq!(reqs[2]["params"]["label"], "files:a.rs");
         assert_eq!(
             reqs[3]["params"]["text"],
-            "exec env DRUK_ROOT=/p /b/druk /p/src/a.rs"
+            "exec env DRUK_ROOT=/p DRUK_OS_APPEARANCE=dark /b/druk /p/src/a.rs"
         );
         assert_eq!(reqs[6]["params"]["label"], "diffs");
         assert_eq!(reqs[6]["params"]["focus"], false);
         assert_eq!(
             reqs[7]["params"]["text"],
-            "exec env DRUK_ROOT=/p /b/druk diffs /p"
+            "exec env DRUK_ROOT=/p DRUK_OS_APPEARANCE=dark /b/druk diffs /p"
         );
     }
 }
