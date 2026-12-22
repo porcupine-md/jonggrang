@@ -306,43 +306,50 @@ carries its own memory and later tasks start from it.
   `link list` shows the same live statuses as the board (`gone` for a closed
   pane). `watch` exits when all tasks are done;
   `board` shows a "✔ all done" banner. Board keys: `j/k` select, `⏎` focus
-  the worker's pane, `d` diff, `f` the task's file in druk, `D` druk diffs,
+  the worker's pane, `d` diff, `f` the task's file in relief, `D` relief diffs,
   `r` retry, `b` block (tells the worker), `l` links, `m` project memory, `?` help, `q` quit;
   detail panel at ≥ 100 columns.
-- **Files**: druk in its own candi tab, see "Files (druk)".
+- **Files**: relief in its own candi tab, see "Files (relief)".
 - **TUI** later, inside candi (plugin pane): board, per-task diff, review notes
   that become link messages.
 - **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
   `.pen` files) are attached per task through `preview`.
 
-## Files (druk)
+## Files (relief)
 
-The session's file manager is **druk**, a terminal code editor (file tree,
-tabs, search, git marks, `druk diffs`, review notes), forked into
-`vendor/druk/` from letstri/druk (MIT, upstream archived; see
-`vendor/druk/FORK.md`). Fork changes are marked `jonggrang fork:`: no update
-checks or background extension-market calls by default, `druk update` only
-says it is updated with jonggrang, and `DRUK_ROOT` keeps the tree at the
-project root when a file inside it is opened. Name and config dir
-(`~/.config/druk`) are unchanged.
+The session's file manager is **relief**, a terminal code editor (file tree,
+tabs, search, git marks, `relief diffs`, review notes): our fork of
+letstri/druk 1.40.1 (MIT, upstream archived), kept in `vendor/relief/` (see
+`vendor/relief/FORK.md`) and renamed so it never collides with an installed
+upstream druk, as candi is for herdr: binary `relief`, config
+`$XDG_CONFIG_HOME/relief`, state/log `$XDG_STATE_HOME/relief`, data
+`$XDG_DATA_HOME/relief`, cache `$XDG_CACHE_HOME/relief`, project folder
+`.relief/`, environment `RELIEF_*` (`DRUK_*` is never read and is dropped at
+startup). Fork changes are marked `jonggrang fork:`: no update checks or
+background extension-market calls by default, `relief update` only says it is
+updated with jonggrang, nothing can be published, and `RELIEF_ROOT` keeps the
+tree at the project root when a file inside it is opened.
 
 - **Build**: `scripts/install.sh` (bun: `bun install` + `bun run build` in
-  `vendor/druk`, a self-contained binary copied to `target/druk/druk`, then
-  `$PREFIX/bin/druk`; the same script installs `jonggrang` and `candi`).
-- **Located** as `$JG_DRUK`, else `druk` next to the `jonggrang` binary, else
-  on `PATH`; otherwise an error with the install hint.
+  `vendor/relief`, a self-contained binary copied to `target/relief/relief`,
+  then `$PREFIX/bin/relief`; the same script installs `jonggrang` and `candi`).
+- **Located** as `$JG_RELIEF`, else `relief` next to the `jonggrang` binary,
+  else on `PATH`; otherwise an error with the install hint.
+- **Appearance**: relief follows the OS light/dark setting; candi is always
+  dark, so jonggrang passes `RELIEF_OS_APPEARANCE=dark` unless the caller's
+  environment sets `RELIEF_OS_APPEARANCE`.
 - **`jonggrang files [path] [--diffs] [--here]`**: inside the jonggrang candi
   session (`CANDI_PANE_ID` set, `.jonggrang/runtime.json` names a live
   workspace on the same socket) it works with tabs of the team's workspace
-  (`tab.list` / `tab.focus` / `tab.create`, then `exec env DRUK_ROOT=<root>
-  druk …` in the new tab's pane, so quitting druk closes the tab): no path →
-  focus the `files` tab (or create it); a path → always a new tab
-  `files:<name>`; `--diffs` → focus or create `diffs` running `druk diffs`.
-  Anywhere else (or with `--here`) it execs druk in the current terminal. It
-  needs no initialised project.
-- **`jonggrang up`** opens a second tab `files` with druk at the project root,
+  (`tab.list` / `tab.focus` / `tab.create`, then `exec env RELIEF_ROOT=<root>
+  RELIEF_OS_APPEARANCE=<a> relief …` in the new tab's pane, so quitting relief
+  closes the tab): no path → focus the `files` tab (or create it); a path →
+  always a new tab `files:<name>`; `--diffs` → focus or create `diffs` running
+  `relief diffs`. Anywhere else (or with `--here`) it execs relief in the
+  current terminal. It needs no initialised project.
+- **`jonggrang up`** opens a second tab `files` with relief at the project root,
   unfocused, so the agents tab stays in front (`--no-files` skips it; a
-  missing druk is a warning).
+  missing relief is a warning).
 - **Board**: `f` opens the selected task's first touched file that still
   exists, else the literal prefix of its first lease glob (`src/todos/**` →
   `src/todos`), else the `files` tab; `D` opens `diffs`. Both only work inside

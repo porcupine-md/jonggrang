@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build and install jonggrang, candi and druk into $PREFIX/bin (default ~/.local).
+# Build and install jonggrang, candi and relief into $PREFIX/bin (default ~/.local).
 #
 #   scripts/install.sh                 # everything
 #   PREFIX=/tmp/jg scripts/install.sh  # somewhere else
-#   scripts/install.sh jonggrang druk  # only some of them
+#   scripts/install.sh jonggrang relief  # only some of them
 #
 # Idempotent: rebuilds incrementally and replaces the installed binaries
 # atomically (copy to a temp name, then rename), so a running copy keeps going.
 # Build outputs: target/release (jonggrang), target/candi (candi),
-# target/druk/druk (druk, built with bun from vendor/druk).
+# target/relief/relief (relief, built with bun from vendor/relief).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +18,7 @@ BIN="$PREFIX/bin"
 unset HERDR_SOCKET_PATH
 
 want=("$@")
-[ ${#want[@]} -eq 0 ] && want=(jonggrang candi druk)
+[ ${#want[@]} -eq 0 ] && want=(jonggrang candi relief)
 has() { local x; for x in "${want[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
 
 say() { printf '\033[36m▶\033[0m %s\n' "$*"; }
@@ -54,20 +54,20 @@ if has candi; then
   install_bin "$ROOT/target/candi/release/candi" candi
 fi
 
-if has druk; then
+if has relief; then
   BUN="$(find_tool bun "$HOME/.local/bin/bun" "$HOME/.bun/bin/bun")" || die "bun not found (https://bun.sh)"
-  say "building druk (bun, vendor/druk)"
-  ( cd "$ROOT/vendor/druk" && "$BUN" install --frozen-lockfile >/dev/null && "$BUN" run build >/dev/null )
-  built="$(ls -t "$ROOT"/vendor/druk/dist/*/druk 2>/dev/null | head -n1)"
-  [ -n "$built" ] || die "druk build produced no binary under vendor/druk/dist"
-  mkdir -p "$ROOT/target/druk"
-  cp "$built" "$ROOT/target/druk/druk.tmp.$$" && mv -f "$ROOT/target/druk/druk.tmp.$$" "$ROOT/target/druk/druk"
-  install_bin "$ROOT/target/druk/druk" druk
+  say "building relief (bun, vendor/relief)"
+  ( cd "$ROOT/vendor/relief" && "$BUN" install --frozen-lockfile >/dev/null && "$BUN" run build >/dev/null )
+  built="$(ls -t "$ROOT"/vendor/relief/dist/*/relief 2>/dev/null | head -n1)"
+  [ -n "$built" ] || die "relief build produced no binary under vendor/relief/dist"
+  mkdir -p "$ROOT/target/relief"
+  cp "$built" "$ROOT/target/relief/relief.tmp.$$" && mv -f "$ROOT/target/relief/relief.tmp.$$" "$ROOT/target/relief/relief"
+  install_bin "$ROOT/target/relief/relief" relief
 fi
 
 echo
 say "versions"
-for b in jonggrang candi druk; do
+for b in jonggrang candi relief; do
   has "$b" || continue
   printf '  %-10s %s\n' "$b" "$("$BIN/$b" --version 2>/dev/null | head -n1 || echo '?')"
 done

@@ -191,7 +191,7 @@ const BOARD_HINTS: &[Hint] = &[
     ("⏎", "jump to worker", "jump"),
     ("d", "diff", "diff"),
     ("f", "files", "files"),
-    ("D", "druk diffs", "diffs"),
+    ("D", "relief diffs", "diffs"),
     ("r", "retry", "retry"),
     ("b", "block", "block"),
     ("l", "links", "links"),
@@ -943,8 +943,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("g / G", "first / last task"),
         ("⏎", "jump to the worker's pane"),
         ("d", "diff of the task"),
-        ("f", "the task's file in druk"),
-        ("D", "uncommitted changes in druk"),
+        ("f", "the task's file in relief"),
+        ("D", "uncommitted changes in relief"),
         ("r", "retry (review/blocked → queued)"),
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
@@ -1826,7 +1826,7 @@ mod tests {
         for want in [
             "╭", "t2 · GET /todos endpoint", "goal", "Implement GET /todos endpoint",
             "2 held", "touched", "src/t2/list.rs", "cargo test t2",
-            "j/k select · ⏎ jump to worker · d diff · f files · D druk diffs · r retry · b block · l links · m memory · ? help · q quit",
+            "j/k select · ⏎ jump to worker · d diff · f files · D relief diffs · r retry · b block · l links · m memory · ? help · q quit",
             "1 running", "1 attention",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");

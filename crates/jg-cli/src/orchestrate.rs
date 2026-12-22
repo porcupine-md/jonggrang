@@ -37,7 +37,7 @@ pub struct UpArgs {
     /// Do not send the kickoff prompts.
     #[arg(long)]
     pub no_kickoff: bool,
-    /// Do not open the second tab `files` (druk at the project root).
+    /// Do not open the second tab `files` (relief at the project root).
     #[arg(long)]
     pub no_files: bool,
     /// Seconds to wait for each agent to become idle.
@@ -480,7 +480,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
         eprintln!("  {} board pane: {e}", yellow("!"));
     }
-    // Second tab: druk at the project root, left in the background.
+    // Second tab: relief at the project root, left in the background.
     let files_pane = if a.no_files {
         None
     } else {
@@ -608,32 +608,32 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 "  files:   tab {} pane {} ({})",
                 bold(crate::files::FILES_TAB),
                 bold(fp),
-                dim("druk")
+                dim("relief")
             );
         }
     }
     Ok(0)
 }
 
-/// Open the `files` tab (druk at the project root) without focusing it.
-/// A missing druk is a warning, not a failure: the team still starts.
+/// Open the `files` tab (relief at the project root) without focusing it.
+/// A missing relief is a warning, not a failure: the team still starts.
 fn files_tab(h: &Candi, ws: &str, p: &Project, json: bool) -> Option<String> {
-    let druk = match crate::files::locate_druk() {
+    let relief = match crate::files::locate_relief() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("  {} files tab skipped: {e:#}", yellow("!"));
             return None;
         }
     };
-    match crate::files::open_tab(h, ws, &p.root, &druk, None, false, &p.root, false) {
+    match crate::files::open_tab(h, ws, &p.root, &relief, None, false, &p.root, false) {
         Ok(crate::files::Opened::Created { pane, .. }) => {
             if !json {
                 println!(
-                    "{} {} druk    in tab {}  {}",
+                    "{} {} relief in tab {}  {}",
                     cyan("▶"),
                     bold(&pad("files", 9)),
                     crate::files::FILES_TAB,
-                    dim(&druk.display().to_string())
+                    dim(&relief.display().to_string())
                 );
             }
             Some(pane)

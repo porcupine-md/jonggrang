@@ -113,7 +113,7 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
-    /// Open druk (file manager / editor): in a `files` tab of the jonggrang
+    /// Open relief (file manager / editor): in a `files` tab of the jonggrang
     /// candi session when run inside it, else in this terminal.
     Files(files::FilesArgs),
     /// Check candi, agent CLIs, hooks and the database.
