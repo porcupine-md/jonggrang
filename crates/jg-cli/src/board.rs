@@ -29,6 +29,8 @@ pub struct Snapshot {
     pub events: Vec<Event>,
     /// Current waits (`task_wait`), oldest first.
     pub waits: Vec<Wait>,
+    /// Agent ids whose panes are on the background `hidden` tab.
+    pub hidden: HashSet<String>,
 }
 
 impl Snapshot {
@@ -107,6 +109,12 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     for w in &mut waits {
         shown(&mut w.agent);
     }
+    let hidden = l
+        .hidden_agents()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     Ok(Snapshot {
         tasks,
         ready,
@@ -114,6 +122,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         leases,
         events,
         waits,
+        hidden,
     })
 }
 
@@ -397,10 +406,19 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             ))
         ));
         for a in &s.agents {
-            let st = live
-                .and_then(|m| m.get(&a.id))
-                .cloned()
-                .unwrap_or_else(|| a.status.clone());
+            let hidden = s.hidden.contains(&a.id);
+            let st = if hidden {
+                "hidden".into()
+            } else {
+                live.and_then(|m| m.get(&a.id))
+                    .cloned()
+                    .unwrap_or_else(|| a.status.clone())
+            };
+            let name = if hidden {
+                dim(&a.name)
+            } else {
+                bold(&a.name)
+            };
             let kind = match a.kind.as_str() {
                 "claude" => blue(&a.kind),
                 "pi" => magenta(&a.kind),
@@ -410,9 +428,10 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 .get(a.name.as_str())
                 .map(|t| bold(t))
                 .unwrap_or_else(|| dim("—"));
+            let mark = if hidden { "\u{25cc} " } else { "  " };
             o.push_str(&format!(
-                "   {}  {}  {}  {}  {}  {}  {}\n",
-                bold(&pad(&a.name, name_w)),
+                " {mark}{}  {}  {}  {}  {}  {}  {}\n",
+                pad(&name, name_w),
                 pad(&kind, 6),
                 pad(&dim(a.role.as_str()), 8),
                 pad(&agent_status(&st), 8),

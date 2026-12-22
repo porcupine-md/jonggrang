@@ -284,6 +284,12 @@ pub enum AgentCmd {
     Add(agentcmd::AddArgs),
     /// Stop a running agent: close its pane, put its task back in the queue.
     Stop(agentcmd::StopArgs),
+    /// Move an agent's pane to the background `hidden` tab. The agent keeps running.
+    Hide(agentcmd::HideArgs),
+    /// Bring a hidden agent's pane back to its team tab.
+    Show(agentcmd::ShowArgs),
+    /// Registered agents, with a marker for hidden panes.
+    List,
     /// Rename an agent; the old name stays as an alias.
     Rename {
         agent: String,
@@ -403,6 +409,9 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
         Cmd::Agent(AgentCmd::Add(a)) => agentcmd::add(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::Stop(a)) => agentcmd::stop(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Hide(a)) => agentcmd::hide(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Show(a)) => agentcmd::show(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::List) => agentcmd::list(&project::open(&root)?, json),
         Cmd::Agent(AgentCmd::Rename {
             agent,
             new_name,

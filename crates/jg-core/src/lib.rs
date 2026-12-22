@@ -727,6 +727,40 @@ impl SqliteLedger {
         })
     }
 
+    /// Ledger key prefix for a pane parked on the background `hidden` tab.
+    /// The value is the team tab the pane came from.
+    pub const HIDDEN_META_PREFIX: &'static str = "agent.hidden.";
+
+    /// Remember that `id`'s pane is hidden, and which team tab to restore it to.
+    pub fn hide_agent(&self, id: &str, tab: &str) -> Result<()> {
+        self.set_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX), tab)
+    }
+
+    /// The team tab a hidden agent's pane came from, if it is hidden.
+    pub fn hidden_origin(&self, id: &str) -> Result<Option<String>> {
+        self.get_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX))
+    }
+
+    /// Forget that `id` is hidden. Returns the tab it came from.
+    pub fn unhide_agent(&self, id: &str) -> Result<Option<String>> {
+        self.take_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX))
+    }
+
+    /// Hidden agents as `(id, origin tab)`, oldest key first.
+    pub fn hidden_agents(&self) -> Result<Vec<(String, String)>> {
+        let keys = self.meta_keys(Self::HIDDEN_META_PREFIX)?;
+        let mut out = Vec::new();
+        for k in keys {
+            let Some(id) = k.strip_prefix(Self::HIDDEN_META_PREFIX) else {
+                continue;
+            };
+            if let Some(tab) = self.get_meta(&k)? {
+                out.push((id.to_string(), tab));
+            }
+        }
+        Ok(out)
+    }
+
     /// Keys in `meta` starting with `prefix`.
     pub fn meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
         self.read(|tx| {

@@ -86,8 +86,20 @@ pub fn run_with(
     let focused = panes.iter().find(|p| p.focused).map(|p| p.id.clone());
     let agents: Vec<&AgentSpec> = team.agents.iter().filter(|a| a.tab == tab).collect();
     let ledger = p.ledger.list_agents().unwrap_or_default();
+    let hidden: std::collections::HashSet<String> = p
+        .ledger
+        .hidden_agents()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     let mut members = Vec::new();
     for a in &agents {
+        if ledger.iter().any(|g| {
+            hidden.contains(g.id.as_str()) && (g.name.as_str() == a.name || g.id.as_str() == a.name)
+        }) {
+            continue;
+        }
         let pane = ledger
             .iter()
             .find(|g| g.name.as_str() == a.name || g.id.as_str() == a.name)

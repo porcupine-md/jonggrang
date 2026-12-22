@@ -31,4 +31,4 @@
                                                                                  │                                                         │
                                                                                  ╰─────────────────────────────────────────────────────────╯
  07:59:30 nudged worker-2 toward t3
- j/k sel · ⏎ jump · d diff · f files · D diffs · r retry · b block · l links · m mem · a add · x stop · n ren · y lay · ? help · q quit
+ j/k sel  ⏎ jump  d diff  f files  D diffs  r retry  b block  l links  m mem  a add  x stop  n ren  y lay  h hide  o menu  ? help  q quit

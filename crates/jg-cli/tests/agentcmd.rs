@@ -9,10 +9,18 @@ use std::sync::{Arc, Mutex};
 
 const BIN: &str = env!("CARGO_BIN_EXE_jonggrang");
 
-/// A small stateful candi: panes live in tab t1; `pane.split` adds one,
-/// `pane.close` removes it. Every request is recorded.
+/// A small stateful candi: panes start in tab t1; `pane.split` adds one,
+/// `pane.close` removes it, `pane.move` changes its tab. Every request is recorded.
 struct Fake {
     requests: Arc<Mutex<Vec<Value>>>,
+    state: Arc<Mutex<FakeState>>,
+}
+
+struct FakeState {
+    panes: Vec<(String, String)>,
+    tabs: Vec<(String, String)>,
+    next_pane: u32,
+    next_tab: u32,
 }
 
 impl Fake {
@@ -20,14 +28,18 @@ impl Fake {
         let listener = UnixListener::bind(socket).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
-        let panes = Arc::new(Mutex::new(
-            vec!["p0", "p1", "p2"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>(),
-        ));
+        let state = Arc::new(Mutex::new(FakeState {
+            panes: vec![
+                ("p0".into(), "t1".into()),
+                ("p1".into(), "t1".into()),
+                ("p2".into(), "t1".into()),
+            ],
+            tabs: vec![("t1".into(), "team".into())],
+            next_pane: 3,
+            next_tab: 2,
+        }));
+        let live = state.clone();
         std::thread::spawn(move || {
-            let mut next = 3;
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -45,29 +57,65 @@ impl Fake {
                         json!({"id": req["id"], "error": {"code": "agent_not_found", "message": "no"}})
                     }
                     "pane.list" => {
-                        let ps: Vec<Value> = panes
-                            .lock()
-                            .unwrap()
+                        let st = live.lock().unwrap();
+                        let ps: Vec<Value> = st
+                            .panes
                             .iter()
-                            .map(|id| json!({"pane_id": id, "tab_id": "t1", "workspace_id": "w1"}))
+                            .map(|(id, tab)| {
+                                json!({"pane_id": id, "tab_id": tab, "workspace_id": "w1"})
+                            })
                             .collect();
                         json!({"id": req["id"], "result": {"panes": ps}})
                     }
-                    "tab.list" => json!({"id": req["id"], "result": {"tabs": [
-                        {"tab_id": "t1", "workspace_id": "w1", "label": "team"}]}}),
+                    "tab.list" => {
+                        let st = live.lock().unwrap();
+                        let tabs: Vec<Value> = st
+                            .tabs
+                            .iter()
+                            .map(|(id, label)| {
+                                json!({"tab_id": id, "workspace_id": "w1", "label": label})
+                            })
+                            .collect();
+                        json!({"id": req["id"], "result": {"tabs": tabs}})
+                    }
                     "pane.split" => {
-                        let id = format!("p{next}");
-                        next += 1;
-                        panes.lock().unwrap().push(id.clone());
+                        let mut st = live.lock().unwrap();
+                        let id = format!("p{}", st.next_pane);
+                        st.next_pane += 1;
+                        st.panes.push((id.clone(), "t1".into()));
                         json!({"id": req["id"], "result": {"pane": {"pane_id": id}}})
                     }
                     "pane.close" => {
                         let id = p["pane_id"].as_str().unwrap_or("").to_string();
-                        panes.lock().unwrap().retain(|x| *x != id);
+                        live.lock().unwrap().panes.retain(|(x, _)| *x != id);
                         json!({"id": req["id"], "result": {"type": "ok"}})
                     }
                     "pane.move" => {
-                        json!({"id": req["id"], "result": {"created_tab": {"tab_id": "t9"}}})
+                        let mut st = live.lock().unwrap();
+                        let pane = p["pane_id"].as_str().unwrap_or("").to_string();
+                        let dest = &p["destination"];
+                        let created = if dest["type"] == "new_tab" {
+                            let id = format!("t{}", st.next_tab);
+                            st.next_tab += 1;
+                            let label = dest["label"].as_str().unwrap_or("").to_string();
+                            st.tabs.push((id.clone(), label));
+                            if let Some(row) = st.panes.iter_mut().find(|(x, _)| *x == pane) {
+                                row.1 = id.clone();
+                            }
+                            Some(id)
+                        } else {
+                            let tab = dest["tab_id"].as_str().unwrap_or("t1").to_string();
+                            if let Some(row) = st.panes.iter_mut().find(|(x, _)| *x == pane) {
+                                row.1 = tab;
+                            }
+                            None
+                        };
+                        match created {
+                            Some(id) => {
+                                json!({"id": req["id"], "result": {"created_tab": {"tab_id": id}}})
+                            }
+                            None => json!({"id": req["id"], "result": {"type": "ok"}}),
+                        }
                     }
                     _ => json!({"id": req["id"], "result": {"type": "ok"}}),
                 };
@@ -76,7 +124,27 @@ impl Fake {
                 let _ = out.write_all(format!("{reply}\n").as_bytes());
             }
         });
-        Fake { requests }
+        Fake { requests, state }
+    }
+
+    fn tab_of(&self, pane: &str) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .panes
+            .iter()
+            .find(|(id, _)| id == pane)
+            .map(|(_, tab)| tab.clone())
+    }
+
+    fn tab_label(&self, tab: &str) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .tabs
+            .iter()
+            .find(|(id, _)| id == tab)
+            .map(|(_, label)| label.clone())
     }
 
     fn calls(&self, method: &str) -> Vec<Value> {
@@ -307,4 +375,63 @@ fn stop_closes_the_pane_requeues_the_task_and_announces() {
     // Stopping the lead with --force works; nothing to requeue.
     let v = p.json(None, &["--json", "agent", "stop", "lead", "--force"]);
     assert!(v["requeued"].is_null());
+}
+
+#[test]
+fn hide_and_show_keep_the_pane_and_skip_it_in_layout() {
+    let p = team();
+    let added = p.json(
+        None,
+        &["--json", "agent", "add", "--name", "worker-2", "--harness", "pi", "--save"],
+    );
+    let pane = added["pane_id"].as_str().unwrap().to_string();
+    let before = p.fake.calls("pane.move").len();
+    let v = p.json(None, &["--json", "agent", "hide", "worker-2"]);
+    assert_eq!(v["hidden"], true);
+    assert_eq!(v["pane_id"], pane);
+    let moved = p.fake.calls("pane.move");
+    let hide_move = moved.iter().skip(before).find(|m| {
+        m["params"]["pane_id"] == pane && m["params"]["destination"]["type"] == "new_tab"
+    });
+    let hide_move = hide_move.expect("hide opens the hidden tab");
+    assert_eq!(hide_move["params"]["focus"], false);
+    assert_eq!(hide_move["params"]["destination"]["label"], "hidden");
+    let tab = p.fake.tab_of(&pane).unwrap();
+    assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("hidden"));
+    // The process is still registered on the same pane, marked hidden.
+    let list = p.json(None, &["--json", "agent", "list"]);
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "worker-2")
+        .unwrap();
+    assert_eq!(row["hidden"], true);
+    assert_eq!(row["pane_id"], pane);
+    // Layout of the team tab does not place the hidden pane.
+    let lay = p.json(None, &["--json", "layout", "team", "rows"]);
+    let placed = lay["panes"].as_array().unwrap();
+    assert!(!placed.iter().any(|x| x == &pane), "{lay}");
+    // Adding beside the tab skips the hidden pane (last visible agent is worker-1, p2).
+    let extra = p.json(None, &["--json", "agent", "add", "--name", "extra", "--harness", "pi"]);
+    let split = p.fake.calls("pane.split").last().unwrap().clone();
+    assert_ne!(split["params"]["target_pane_id"], pane);
+    assert_eq!(split["params"]["target_pane_id"], "p2");
+    let _ = extra;
+    // show --all brings every hidden pane back to the team tab.
+    p.ok(None, &["agent", "show", "--all"]);
+    let tab = p.fake.tab_of(&pane).unwrap();
+    assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("team"), "{tab}");
+    let list = p.ok(None, &["agent", "list"]);
+    assert!(
+        !list
+            .lines()
+            .any(|l| l.contains("worker-2") && l.contains("hidden")),
+        "{list}"
+    );
+    // Hide again and show by name.
+    p.ok(None, &["agent", "hide", "worker-2"]);
+    p.ok(None, &["agent", "show", "worker-2"]);
+    let tab = p.fake.tab_of(&pane).unwrap();
+    assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("team"));
 }

@@ -10,8 +10,10 @@ use crate::project::Project;
 use crate::style::{now, trunc};
 use jg_proto::*;
 use ratatui::crossterm::event::{
-    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -67,7 +69,7 @@ pub enum View {
 }
 
 /// Board form over the AGENTS section. `a` / `x` / `n`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Prompt {
     Add {
         role: usize,
@@ -82,6 +84,12 @@ pub enum Prompt {
     },
     Stop {
         who: String,
+    },
+    /// Right-click or `o` on the selected agent. `m` and Enter are taken.
+    Menu {
+        who: String,
+        sel: usize,
+        hidden: bool,
     },
 }
 
@@ -225,6 +233,8 @@ const BOARD_HINTS: &[Hint] = &[
     ("x", "stop agent", "stop"),
     ("n", "rename", "ren"),
     ("y", "layout", "lay"),
+    ("h", "hide pane", "hide"),
+    ("o", "agent menu", "menu"),
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
@@ -389,18 +399,42 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
 }
 
 /// Tasks, agents, link, recent (and on narrow panes a short detail strip).
-fn draw_columns(
-    f: &mut Frame,
-    r: Rect,
-    d: &Data,
-    sel: Option<usize>,
-    agent_sel: usize,
-    narrow: bool,
-) {
+/// Agent row under a right-click, if the click landed on one.
+fn agent_at(area: Rect, d: &Data, sel: Option<usize>, col: u16, row: u16) -> Option<usize> {
+    let hint_h = hints(BOARD_HINTS, area.width).len() as u16;
+    let banner = u16::from(board::all_done(&d.snap.tasks) || d.snap.deadlock(d.now).is_some());
+    let body_y = area.y + 2 + banner;
+    let body_h = area.height.saturating_sub(2 + banner + 1 + hint_h);
+    let body = Rect {
+        x: area.x,
+        y: body_y,
+        width: area.width,
+        height: body_h,
+    };
+    let wide = area.width >= WIDE;
+    let column = if wide {
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .spacing(1)
+            .split(body)[0]
+    } else {
+        body
+    };
+    if col < column.x || col >= column.x + column.width {
+        return None;
+    }
+    let agents = section_rects(column, d, !wide, sel.is_some())[2];
+    if row <= agents.y || row >= agents.y + agents.height {
+        return None;
+    }
+    let i = (row - agents.y - 1) as usize;
+    (i < d.snap.agents.len()).then_some(i)
+}
+
+fn section_rects(r: Rect, d: &Data, narrow: bool, strip: bool) -> [Rect; 5] {
     let h = r.height;
     let agents_h = (d.snap.agents.len().max(1) as u16 + 1).min(9);
     let link_h = (d.messages.len().clamp(1, if narrow { 3 } else { 4 }) as u16) + 1;
-    let strip_h = if narrow && sel.is_some() { 3 } else { 0 };
+    let strip_h = if strip { 3 } else { 0 };
     let recent_min = 3;
     let fixed = agents_h + link_h + strip_h + recent_min;
     let tasks_want = d.snap.tasks.len().max(1) as u16 + 1;
@@ -413,8 +447,21 @@ fn draw_columns(
         Constraint::Fill(1),
     ])
     .areas(r);
+    [tasks, strip, agents, link, recent]
+}
+
+fn draw_columns(
+    f: &mut Frame,
+    r: Rect,
+    d: &Data,
+    sel: Option<usize>,
+    agent_sel: usize,
+    narrow: bool,
+) {
+    let strip_on = narrow && sel.is_some();
+    let [tasks, strip, agents, link, recent] = section_rects(r, d, narrow, strip_on);
     draw_tasks(f, tasks, d, sel);
-    if strip_h > 0 {
+    if strip_on {
         draw_strip(f, strip, d, sel);
     }
     draw_agents(f, agents, d, agent_sel);
@@ -650,16 +697,31 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     let show_seen = w >= 62;
     let cells = if w >= 80 { 10 } else { 6 };
     for (i, a) in d.snap.agents.iter().enumerate() {
-        let st = d
-            .live
-            .get(&a.id)
-            .cloned()
-            .unwrap_or_else(|| a.status.clone());
-        let col = agent_color(&st);
-        let mark = if i == sel { " ▸ " } else { " ● " };
+        let hidden = d.snap.hidden.contains(&a.id);
+        let st = if hidden {
+            "hidden".into()
+        } else {
+            d.live
+                .get(&a.id)
+                .cloned()
+                .unwrap_or_else(|| a.status.clone())
+        };
+        let col = if hidden { Color::DarkGray } else { agent_color(&st) };
+        let mark = if i == sel {
+            " \u{25b8} "
+        } else if hidden {
+            " \u{25cc} "
+        } else {
+            " \u{25cf} "
+        };
+        let name_style = if hidden {
+            Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM)
+        } else {
+            Style::new().bold()
+        };
         let mut spans = vec![
             Span::styled(mark, Style::new().fg(col)),
-            Span::styled(padr(&a.name, name_w), Style::new().bold()),
+            Span::styled(padr(&a.name, name_w), name_style),
             Span::raw(" "),
         ];
         if show_kind {
@@ -1031,6 +1093,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("x", "stop the selected agent"),
         ("n", "rename the selected agent"),
         ("y", "cycle that tab's layout"),
+        ("h", "hide or show the selected pane"),
+        ("o", "agent menu (right-click a row)"),
         ("?", "this help"),
         ("q  Ctrl-C", "quit"),
     ];
@@ -1131,6 +1195,16 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
             Line::raw(format!(" stop {who}?")),
             Line::styled(" y stops · n/esc cancels", dim()),
         ],
+        Prompt::Menu { who, sel, hidden } => {
+            let items = menu_items(*hidden);
+            let mut lines = vec![Line::raw(format!(" {who}"))];
+            for (i, item) in items.iter().enumerate() {
+                let mark = if i == *sel { ">" } else { " " };
+                lines.push(Line::raw(format!(" {mark} {item}")));
+            }
+            lines.push(Line::styled(" j/k · enter · esc", dim()));
+            lines
+        }
     };
     let w = 52.min(area.width.saturating_sub(2));
     let h = (lines.len() as u16 + 2).min(area.height);
@@ -1655,6 +1729,12 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             ui.flash(msg);
             return Flow::Refresh;
         }
+        KeyCode::Char('h') => {
+            let msg = toggle_hidden(p, d, ui);
+            ui.flash(msg);
+            return Flow::Refresh;
+        }
+        KeyCode::Char('o') => open_agent_menu(d, ui),
         _ => {}
     }
     Flow::Continue
@@ -1673,6 +1753,22 @@ fn prompt_key(p: &Project, _d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         _ => {}
     }
     match prompt {
+        Prompt::Menu { who, mut sel, hidden } => match k.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                sel = (sel + 1) % MENU_LEN;
+                ui.prompt = Some(Prompt::Menu { who, sel, hidden });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                sel = (sel + MENU_LEN - 1) % MENU_LEN;
+                ui.prompt = Some(Prompt::Menu { who, sel, hidden });
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() && (1..=5).contains(&(c as u8 - b'0')) => {
+                sel = (c as u8 - b'1') as usize;
+                ui.prompt = None;
+                return submit_prompt(p, ui, Prompt::Menu { who, sel, hidden });
+            }
+            _ => {}
+        },
         Prompt::Stop { who } => {
             if k.code == KeyCode::Char('y') {
                 ui.prompt = None;
@@ -1752,6 +1848,30 @@ fn cycle_add(
     }
 }
 
+const MENU_LEN: usize = 5;
+
+fn menu_items(hidden: bool) -> [&'static str; MENU_LEN] {
+    [
+        if hidden { "Show pane" } else { "Hide pane" },
+        "Focus pane",
+        "Rename…",
+        "Stop",
+        "Add worker",
+    ]
+}
+
+fn open_agent_menu(d: &Data, ui: &mut Ui) {
+    let Some(a) = d.snap.agents.get(ui.agent_sel) else {
+        ui.flash("no agent selected");
+        return;
+    };
+    ui.prompt = Some(Prompt::Menu {
+        who: a.name.clone(),
+        sel: 0,
+        hidden: d.snap.hidden.contains(&a.id),
+    });
+}
+
 fn agent_tabs(p: &Project) -> Vec<String> {
     crate::team::Team::load_or_default(&p.root)
         .map(|t| {
@@ -1818,9 +1938,101 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                 Err(e) => format!("{e:#}"),
             }
         }
+        Prompt::Menu { who, sel, hidden } => {
+            return menu_action(p, ui, &who, sel, hidden);
+        }
     };
     ui.flash(msg);
     Flow::Refresh
+}
+
+fn menu_action(p: &Project, ui: &mut Ui, who: &str, sel: usize, hidden: bool) -> Flow {
+    match sel {
+        0 => {
+            let msg = if hidden {
+                match crate::agentcmd::show(
+                    p,
+                    crate::agentcmd::ShowArgs {
+                        agent: Some(who.into()),
+                        all: false,
+                    },
+                    true,
+                ) {
+                    Ok(_) => format!("showed {who}"),
+                    Err(e) => format!("{e:#}"),
+                }
+            } else {
+                match crate::agentcmd::hide(
+                    p,
+                    crate::agentcmd::HideArgs { agent: who.into() },
+                    true,
+                ) {
+                    Ok(_) => format!("hid {who}"),
+                    Err(e) => format!("{e:#}"),
+                }
+            };
+            ui.flash(msg);
+            Flow::Refresh
+        }
+        1 => {
+            ui.flash(match crate::agentcmd::focus(p, who) {
+                Ok(s) => s,
+                Err(e) => format!("{e:#}"),
+            });
+            Flow::Refresh
+        }
+        2 => {
+            ui.prompt = Some(Prompt::Rename {
+                who: who.into(),
+                buf: who.into(),
+            });
+            Flow::Continue
+        }
+        3 => {
+            ui.prompt = Some(Prompt::Stop { who: who.into() });
+            Flow::Continue
+        }
+        _ => {
+            ui.prompt = Some(Prompt::Add {
+                role: 0,
+                harness: 0,
+                name: String::new(),
+                tab: 0,
+                field: 0,
+            });
+            Flow::Continue
+        }
+    }
+}
+
+fn toggle_hidden(p: &Project, d: &Data, ui: &Ui) -> String {
+    let Some(a) = d.snap.agents.get(ui.agent_sel) else {
+        return "no agent selected".into();
+    };
+    if d.snap.hidden.contains(&a.id) {
+        match crate::agentcmd::show(
+            p,
+            crate::agentcmd::ShowArgs {
+                agent: Some(a.name.clone()),
+                all: false,
+            },
+            true,
+        ) {
+            Ok(_) => format!("showed {}", a.name),
+            Err(e) => format!("{e:#}"),
+        }
+    } else {
+        match crate::agentcmd::hide(
+            p,
+            crate::agentcmd::HideArgs {
+                agent: a.name.clone(),
+            },
+            true,
+        ) {
+            Ok(_) => format!("hid {}", a.name),
+            Err(e) => format!("{e:#}"),
+        }
+    }
 }
 
 fn cycle_layout(p: &Project, agent: &AgentInfo) -> String {
@@ -1915,7 +2127,9 @@ pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
         anyhow::bail!("board needs a terminal: use `jonggrang watch` or `status --json`");
     }
     let mut term = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let res = event_loop(&mut term, p, interval);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     res.map(|_| 0)
 }
@@ -1947,6 +2161,21 @@ fn event_loop(
                 TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
                     flow = handle_key(p, &data, &mut ui, k);
                     dirty = true;
+                }
+                TermEvent::Mouse(m)
+                    if m.kind == MouseEventKind::Down(MouseButton::Right)
+                        && ui.prompt.is_none()
+                        && ui.view == View::Board =>
+                {
+                    let size = term.size()?;
+                    let area = Rect::new(0, 0, size.width, size.height);
+                    if let Some(i) =
+                        agent_at(area, &data, selected(&data, &ui), m.column, m.row)
+                    {
+                        ui.agent_sel = i;
+                        open_agent_menu(&data, &mut ui);
+                        dirty = true;
+                    }
                 }
                 TermEvent::Resize(..) => dirty = true,
                 _ => {}
@@ -2157,6 +2386,7 @@ mod tests {
                 leases,
                 events,
                 waits: vec![],
+                hidden: HashSet::new(),
             },
             live: HashMap::from([("lead".to_string(), "idle".to_string())]),
             messages: vec![
@@ -2439,6 +2669,14 @@ mod tests {
                 },
                 vec!["stop worker-2?", "y stops"],
             ),
+            (
+                Prompt::Menu {
+                    who: "worker-1".into(),
+                    sel: 0,
+                    hidden: false,
+                },
+                vec!["> Hide pane", "Focus pane", "Rename", "Stop", "Add worker"],
+            ),
         ] {
             let ui = Ui {
                 agent_sel: 1,
@@ -2574,6 +2812,61 @@ mod tests {
         assert_eq!(w, ["aaa bbb", "ccc", "ddddddd", "dddddd", "e"]);
         assert!(w.iter().all(|l| l.chars().count() <= 7));
         assert_eq!(wrap_words("", 5), [""]);
+    }
+
+    #[test]
+    fn hidden_agent_is_dimmed_with_a_marker() {
+        let mut d = data();
+        d.snap.hidden.insert("worker-2".into());
+        let out = render(&d, &Ui::default(), 60, 34);
+        snapshot("board_hidden_60", &out);
+        assert!(out.contains("\u{25cc} worker-2"), "{out}");
+        assert!(out.contains("hidden"), "{out}");
+        assert!(widest(&out) <= 60, "{out}");
+    }
+
+    #[test]
+    fn menu_key_opens_and_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let d = data();
+        let mut ui = Ui {
+            agent_sel: 1,
+            ..Ui::default()
+        };
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        handle_key(&p, &d, &mut ui, key('o'));
+        match &ui.prompt {
+            Some(Prompt::Menu { who, sel, hidden }) => {
+                assert_eq!((who.as_str(), *sel, *hidden), ("worker-1", 0, false));
+            }
+            other => panic!("menu not open: {other:?}"),
+        }
+        handle_key(&p, &d, &mut ui, key('j'));
+        match &ui.prompt {
+            Some(Prompt::Menu { sel: 1, .. }) => {}
+            other => panic!("j did not move the menu: {other:?}"),
+        }
+        handle_key(&p, &d, &mut ui, key('k'));
+        match &ui.prompt {
+            Some(Prompt::Menu { sel: 0, .. }) => {}
+            other => panic!("k did not move the menu: {other:?}"),
+        }
+        handle_key(&p, &d, &mut ui, key('3'));
+        assert!(
+            matches!(&ui.prompt, Some(Prompt::Rename { who, .. }) if who == "worker-1"),
+            "{:?}",
+            ui.prompt
+        );
+        let area = Rect::new(0, 0, 60, 34);
+        let mut found = None;
+        for row in 0..34 {
+            if let Some(i) = agent_at(area, &d, Some(3), 2, row) {
+                found = Some(i);
+                break;
+            }
+        }
+        assert_eq!(found, Some(0), "right-click should land on an agent row");
     }
 
     #[test]

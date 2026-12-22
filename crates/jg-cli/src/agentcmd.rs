@@ -107,8 +107,8 @@ fn tab_id(r: &Running, p: &Project, tab: &TabSpec) -> anyhow::Result<String> {
     bail!("tab {:?} is not open in the running team", tab.name)
 }
 
-/// Live agents (with a pane, not gone) whose pane is in `tab_id`, lead
-/// first, then in jonggrang.yaml order, then by id.
+/// Live agents (with a pane, not gone, not hidden) whose pane is in
+/// `tab_id`, lead first, then in jonggrang.yaml order, then by id.
 fn tab_members(
     p: &Project,
     team: &Team,
@@ -120,6 +120,7 @@ fn tab_members(
         .list_agents()?
         .into_iter()
         .filter(|a| a.status != "gone")
+        .filter(|a| p.ledger.hidden_origin(&a.id).ok().flatten().is_none())
         .filter(|a| {
             a.pane_id
                 .as_ref()
@@ -354,6 +355,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
         status: "gone".into(),
         ..info.clone()
     })?;
+    let _ = p.ledger.unhide_agent(&info.id);
     let mut requeued = None;
     if let Some(t) = p.ledger.current_task(&info.id)? {
         if let Some(why) = reclaim_reason(&t, Some(&info), PaneLive::Gone, None, now()) {
@@ -389,4 +391,295 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
         println!("{} {text}", green("✔"));
     }
     Ok(0)
+}
+
+const HIDDEN_TAB: &str = "hidden";
+
+#[derive(Args)]
+pub struct HideArgs {
+    /// Agent name, id or former name.
+    pub agent: String,
+}
+
+#[derive(Args)]
+pub struct ShowArgs {
+    /// Agent name, id or former name. Omit with --all.
+    pub agent: Option<String>,
+    /// Bring every hidden agent back.
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// Move the agent's pane into the background `hidden` tab. The process keeps
+/// running and the pane id does not change. The team tab is laid out again
+/// without that pane.
+pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
+    let info = p
+        .ledger
+        .get_agent(&a.agent)
+        .with_context(|| format!("no agent {:?}", a.agent))?;
+    if p.ledger.hidden_origin(&info.id)?.is_some() {
+        if json {
+            print_json(&json!({"id": info.id, "name": info.name, "hidden": true}));
+        } else {
+            println!("{} {} is already hidden", green("✔"), bold(&info.name));
+        }
+        return Ok(0);
+    }
+    let pane = info
+        .pane_id
+        .clone()
+        .with_context(|| format!("{} has no pane to hide", info.name))?;
+    let r = running(p)?;
+    let team = Team::load_or_default(&p.root)?;
+    let origin = origin_tab(p, &r, &team, &info)?;
+    let tab = team_tab_by_name(&team, &origin);
+    p.ledger.hide_agent(&info.id, &origin)?;
+    park_hidden(&r, &pane).with_context(|| format!("hide {}'s pane", info.name))?;
+    if let Some(tab) = &tab {
+        relayout(&r, p, &team, tab, json);
+    }
+    focus_away(&r, &origin, &pane);
+    let _ = p.ledger.emit(
+        "agent.hidden",
+        None,
+        Some(&info.id),
+        json!({"name": info.name, "tab": origin, "pane": pane}),
+    );
+    if json {
+        print_json(&json!({
+            "id": info.id, "name": info.name, "pane_id": pane,
+            "tab": origin, "hidden": true
+        }));
+    } else {
+        println!(
+            "{} {} hidden (still running, pane {pane}; back with `jonggrang agent show {}`)",
+            green("✔"),
+            bold(&info.name),
+            info.name
+        );
+    }
+    Ok(0)
+}
+
+/// Move a hidden pane back to the team tab it came from and re-apply that
+/// tab's layout. `--all` shows every hidden agent.
+pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
+    let who: Vec<String> = if a.all {
+        p.ledger
+            .hidden_agents()?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    } else {
+        let name = a
+            .agent
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .context("pass an agent, or --all")?;
+        vec![p.ledger.get_agent(name)?.id]
+    };
+    if who.is_empty() {
+        if json {
+            print_json(&json!({"shown": []}));
+        } else {
+            println!("no hidden agents");
+        }
+        return Ok(0);
+    }
+    let r = running(p)?;
+    let team = Team::load_or_default(&p.root)?;
+    let mut shown = Vec::new();
+    let mut tabs_done = std::collections::HashSet::new();
+    for id in &who {
+        let info = p.ledger.get_agent(id)?;
+        let origin = p
+            .ledger
+            .hidden_origin(&info.id)?
+            .or_else(|| {
+                team.agents
+                    .iter()
+                    .find(|s| s.name == info.name)
+                    .map(|s| s.tab.clone())
+            })
+            .with_context(|| format!("{} is not hidden", info.name))?;
+        let pane = info
+            .pane_id
+            .clone()
+            .with_context(|| format!("{} has no pane", info.name))?;
+        let tab = team_tab_by_name(&team, &origin)
+            .with_context(|| format!("no agents tab {origin:?} to show {} in", info.name))?;
+        place_back(&r, p, &team, &tab, &pane)?;
+        let _ = p.ledger.unhide_agent(&info.id);
+        if tabs_done.insert(tab.name.clone()) {
+            relayout(&r, p, &team, &tab, json);
+        }
+        shown.push(json!({"id": info.id, "name": info.name, "tab": origin, "pane_id": pane}));
+    }
+    if json {
+        print_json(&json!({"shown": shown}));
+    } else {
+        for row in &shown {
+            println!(
+                "{} {} back in tab {} (pane {})",
+                green("✔"),
+                bold(row["name"].as_str().unwrap_or("?")),
+                row["tab"].as_str().unwrap_or("?"),
+                row["pane_id"].as_str().unwrap_or("?")
+            );
+        }
+    }
+    Ok(0)
+}
+
+/// Registered agents. A hidden pane is marked `hidden` (the process is still running).
+pub fn list(p: &Project, json: bool) -> anyhow::Result<i32> {
+    let hidden: std::collections::HashSet<String> = p
+        .ledger
+        .hidden_agents()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let mut rows = crate::link::agent_rows(p)?;
+    for row in &mut rows {
+        let id = row["id"].as_str().unwrap_or("");
+        row["hidden"] = json!(hidden.contains(id));
+    }
+    if json {
+        print_json(&rows);
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("{}", dim("no agents registered"));
+        return Ok(0);
+    }
+    for r in &rows {
+        let name = r["name"].as_str().unwrap_or("");
+        let mark = if r["hidden"] == true { " hidden" } else { "" };
+        println!(
+            "{}  {}  {}{mark}",
+            bold(&pad(name, 12)),
+            pad(r["kind"].as_str().unwrap_or(""), 6),
+            pad(r["status"].as_str().unwrap_or(""), 8)
+        );
+    }
+    Ok(0)
+}
+
+/// Focus the agent's pane. Used by the board menu; the pane id is unchanged.
+pub fn focus(p: &Project, agent: &str) -> anyhow::Result<String> {
+    let info = p
+        .ledger
+        .get_agent(agent)
+        .with_context(|| format!("no agent {agent:?}"))?;
+    let pane = info
+        .pane_id
+        .as_deref()
+        .with_context(|| format!("{} has no pane", info.name))?;
+    let r = running(p)?;
+    r.h.focus_pane(pane)
+        .with_context(|| format!("focus {pane}"))?;
+    Ok(format!("focused {} (pane {pane})", info.name))
+}
+
+fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
+    team.tabs
+        .iter()
+        .find(|t| t.name == name && t.kind == TabKind::Agents)
+        .cloned()
+}
+
+/// The team tab to restore a pane to: its current candi tab label, else the
+/// team file, else the board's agents tab.
+fn origin_tab(p: &Project, r: &Running, team: &Team, info: &AgentInfo) -> anyhow::Result<String> {
+    let _ = p;
+    if let Some(pid) = info.pane_id.as_deref() {
+        if let Some(tid) = pane_tabs(r)?.get(pid) {
+            if let Some(tab) = r
+                .h
+                .tab_list(Some(&r.ws))?
+                .into_iter()
+                .find(|t| &t.tab_id == tid)
+            {
+                if !tab.label.is_empty() && tab.label != HIDDEN_TAB {
+                    return Ok(tab.label);
+                }
+            }
+        }
+    }
+    if let Some(s) = team.agents.iter().find(|s| s.name == info.name) {
+        return Ok(s.tab.clone());
+    }
+    team.tabs
+        .iter()
+        .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
+        .or_else(|| team.tabs.iter().find(|t| t.kind == TabKind::Agents))
+        .map(|t| t.name.clone())
+        .context("the team has no agents tab to restore a pane to")
+}
+
+/// Move `pane` into the `hidden` tab, creating it (unfocused) on demand.
+fn park_hidden(r: &Running, pane: &str) -> anyhow::Result<()> {
+    let tabs = r.h.tab_list(Some(&r.ws))?;
+    if let Some(tab) = tabs.iter().find(|t| t.label == HIDDEN_TAB) {
+        let panes = pane_tabs(r)?;
+        if panes.get(pane) == Some(&tab.tab_id) {
+            return Ok(());
+        }
+        if let Some(target) = panes
+            .iter()
+            .find(|(id, t)| t.as_str() == tab.tab_id && id.as_str() != pane)
+            .map(|(id, _)| id.clone())
+        {
+            return r
+                .h
+                .move_pane(pane, &tab.tab_id, "down", &target, 0.5)
+                .context("move into the hidden tab");
+        }
+    }
+    r.h.new_tab(pane, Some(&r.ws), Some(HIDDEN_TAB))
+        .context("open the hidden tab")?;
+    Ok(())
+}
+
+/// Put `pane` back in `tab`, beside a pane already there.
+fn place_back(
+    r: &Running,
+    p: &Project,
+    team: &Team,
+    tab: &TabSpec,
+    pane: &str,
+) -> anyhow::Result<()> {
+    let _ = team;
+    let tid = tab_id(r, p, tab)?;
+    let panes = pane_tabs(r)?;
+    if panes.get(pane) == Some(&tid) {
+        return Ok(());
+    }
+    let target = panes
+        .iter()
+        .find(|(id, t)| t.as_str() == tid && id.as_str() != pane)
+        .map(|(id, _)| id.clone())
+        .with_context(|| format!("tab {} has no pane to place {} beside", tab.name, pane))?;
+    r.h.move_pane(pane, &tid, "right", &target, 0.5)
+        .with_context(|| format!("move {pane} back to tab {}", tab.name))
+}
+
+/// If hiding focused the background tab, put focus back on a pane that stayed.
+fn focus_away(r: &Running, origin: &str, away: &str) {
+    let Ok(tabs) = r.h.tab_list(Some(&r.ws)) else {
+        return;
+    };
+    let Some(tab) = tabs.into_iter().find(|t| t.label == origin) else {
+        return;
+    };
+    let Ok(panes) = pane_tabs(r) else {
+        return;
+    };
+    if let Some((id, _)) = panes
+        .iter()
+        .find(|(id, t)| t.as_str() == tab.tab_id && id.as_str() != away)
+    {
+        let _ = r.h.focus_pane(id);
+    }
 }

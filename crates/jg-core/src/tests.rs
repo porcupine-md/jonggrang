@@ -1381,3 +1381,15 @@ fn commit_trailer_uses_current_name() {
     let body = git(root, &["log", "-1", "--format=%B"]);
     assert!(body.contains("Jonggrang-Agent: builder\n"), "{body}");
 }
+
+#[test]
+fn hidden_origin_is_remembered_until_shown() {
+    let (_d, l) = setup();
+    assert!(l.hidden_agents().unwrap().is_empty());
+    l.hide_agent("a2", "team").unwrap();
+    assert_eq!(l.hidden_origin("a2").unwrap().as_deref(), Some("team"));
+    assert!(l.hidden_origin("a1").unwrap().is_none());
+    assert_eq!(l.hidden_agents().unwrap(), vec![("a2".into(), "team".into())]);
+    assert_eq!(l.unhide_agent("a2").unwrap().as_deref(), Some("team"));
+    assert!(l.hidden_agents().unwrap().is_empty());
+}
