@@ -1471,10 +1471,15 @@ fn bash_write_own_and_free_paths_captured() {
     ));
     let i = FakeInbox::default();
     let id = ident(Some("w1"), Some(Role::Worker), &root);
+    // Own-lease changes are captured whether or not the command names them;
+    // a free file the command does not name (README.md) and build output
+    // (__pycache__) are side effects and stay out of the task.
     let o = bash_pair(&root, &id, &l, &i, "./gen.sh", || {
         std::fs::write(root.join("src/a/x.rs"), "A\n").unwrap();
         std::fs::write(root.join("src/a/new.rs"), "n\n").unwrap();
         std::fs::write(root.join("README.md"), "R\n").unwrap();
+        std::fs::create_dir_all(root.join("src/a/__pycache__")).unwrap();
+        std::fs::write(root.join("src/a/__pycache__/x.pyc"), "b").unwrap();
     });
     assert!(!is_block(&o), "{o:?}");
     let mut bases = l.bases.borrow().clone();
@@ -1482,13 +1487,23 @@ fn bash_write_own_and_free_paths_captured() {
     assert_eq!(
         bases,
         vec![
-            ("ta".into(), "README.md".into(), Some("r\n".into())),
             ("ta".into(), "src/a/new.rs".into(), None),
             ("ta".into(), "src/a/x.rs".into(), Some("a\n".into())),
         ]
     );
-    assert!(l.leases.borrow().iter().any(|x| x.glob == "README.md"));
+    assert!(!l.leases.borrow().iter().any(|x| x.glob == "README.md"));
     assert_eq!(l.count("mark_running"), 1);
+    // Named in the command: the free file joins the task's lease.
+    let o = bash_pair(&root, &id, &l, &i, "sed -i s/R/RR/ README.md", || {
+        std::fs::write(root.join("README.md"), "RR\n").unwrap();
+    });
+    assert!(!is_block(&o), "{o:?}");
+    assert!(l.leases.borrow().iter().any(|x| x.glob == "README.md"));
+    assert!(l
+        .bases
+        .borrow()
+        .iter()
+        .any(|b| b.1 == "README.md" && b.2.as_deref() == Some("r\n")));
     // The snapshot file was consumed; a post without pre does nothing.
     let n = l.count("record_base");
     let raw = json!({"cwd": root, "tool_name": "Bash", "tool_use_id": "tu1",

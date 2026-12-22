@@ -41,7 +41,9 @@ pub struct Candi {
 }
 
 /// Old name from when Jonggrang drove an installed herdr. Use [`Candi`].
-#[deprecated(note = "renamed to `Candi`: jg-runtime now targets candi, the Jonggrang fork of herdr")]
+#[deprecated(
+    note = "renamed to `Candi`: jg-runtime now targets candi, the Jonggrang fork of herdr"
+)]
 pub type Herdr = Candi;
 
 /// Failure of one call, before it is flattened into `jg_proto::Error`.

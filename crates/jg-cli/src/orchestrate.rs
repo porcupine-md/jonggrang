@@ -150,7 +150,11 @@ pub fn detect_dialog(text: &str) -> Option<(&'static str, Vec<&'static str>)> {
     let declines = ["no,", "no ", "exit", "without", "don't", "do not"]
         .iter()
         .any(|w| highlighted.contains(w));
-    let keys = if declines { vec!["Down", "Enter"] } else { vec!["Enter"] };
+    let keys = if declines {
+        vec!["Down", "Enter"]
+    } else {
+        vec!["Enter"]
+    };
     Some((name, keys))
 }
 
@@ -221,7 +225,11 @@ fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> 
         let dialog = detect_dialog(&text);
         // A dialog can look idle to the detector: idle counts once no
         // unanswered dialog is on screen.
-        if status == "idle" && dialog.as_ref().is_none_or(|(d, _)| answered.contains_key(d)) {
+        if status == "idle"
+            && dialog
+                .as_ref()
+                .is_none_or(|(d, _)| answered.contains_key(d))
+        {
             return status;
         }
         if let Some((dialog, keys)) = dialog {
@@ -239,7 +247,11 @@ fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> 
                 .get(dialog)
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
             if due {
-                eprintln!("  {} {name}: accepting {dialog} dialog ({})", dim("…"), keys.join(" "));
+                eprintln!(
+                    "  {} {name}: accepting {dialog} dialog ({})",
+                    dim("…"),
+                    keys.join(" ")
+                );
                 if let Err(e) = h.call("pane.send_keys", json!({"pane_id": pane, "keys": keys})) {
                     eprintln!("  {} {name}: send_keys: {e}", yellow("!"));
                 }
@@ -370,18 +382,28 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // Wait for each to be idle (answering trust dialogs), then kick off.
     let mut ready = Vec::new();
     for (m, pane) in team.iter().zip(&panes) {
-        let st = settle(&h, pane, &m.name, Duration::from_secs(a.settle_secs), !a.ask);
+        let st = settle(
+            &h,
+            pane,
+            &m.name,
+            Duration::from_secs(a.settle_secs),
+            !a.ask,
+        );
         let _ = p.ledger.heartbeat(&m.name, Some(&st), None);
         let mut kicked = false;
         if st == "idle" && !a.no_kickoff {
             let text = kickoff_text(m);
-            for attempt in 1..=3 {
+            // Right after a dialog is answered the pane can look idle before
+            // candi binds it as a named agent (`agent_not_ready`): keep
+            // trying for ~30s.
+            const ATTEMPTS: u32 = 15;
+            for attempt in 1..=ATTEMPTS {
                 match h.prompt(pane, &text) {
                     Ok(()) => {
                         kicked = true;
                         break;
                     }
-                    Err(e) if attempt == 3 => {
+                    Err(e) if attempt == ATTEMPTS => {
                         eprintln!("  {} {}: kickoff failed: {e}", yellow("!"), m.name)
                     }
                     Err(_) => std::thread::sleep(Duration::from_secs(2)),

@@ -578,6 +578,11 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
     let mut untracked: Vec<String> = Vec::new();
     let mut captured = false;
     for path in changed {
+        // Build output (bytecode, deps, dist dirs) appears as a side effect
+        // of running tests or gates: never a task's change.
+        if crate::bashwatch::is_build_artifact(&path) {
+            continue;
+        }
         let named = crate::bashwatch::mentions(&command, &path);
         match st.ledger.check_path(tid.as_deref(), &path) {
             Ok(LeaseCheck::Other(l)) => {
@@ -605,6 +610,12 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
                     continue;
                 };
                 if check == LeaseCheck::Free {
+                    // An unleased file the command did not name is a side
+                    // effect (e.g. a test writing a fixture): leave it alone
+                    // rather than pulling it into this task's commit.
+                    if !named {
+                        continue;
+                    }
                     match st.ledger.extend_lease(&t.id, &glob_escape(&path)) {
                         Ok(_) => {}
                         Err(e) => {

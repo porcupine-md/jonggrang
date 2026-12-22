@@ -166,3 +166,51 @@ pub fn mentions(command: &str, path: &str) -> bool {
     }
     (2..parts.len()).any(|n| command.contains(&parts[..n].join("/")))
 }
+
+/// Paths that are build or tool output, never source: skipped by the Bash
+/// guard even when they are not git-ignored.
+pub fn is_build_artifact(path: &str) -> bool {
+    const DIRS: &[&str] = &[
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "node_modules",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".parcel-cache",
+        "dist",
+        "build",
+        "target",
+        "coverage",
+        ".gradle",
+        ".DS_Store",
+    ];
+    const EXTS: &[&str] = &[
+        ".pyc", ".pyo", ".o", ".obj", ".class", ".so", ".dylib", ".log",
+    ];
+    path.split('/').any(|seg| DIRS.contains(&seg)) || EXTS.iter().any(|e| path.ends_with(e))
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::is_build_artifact;
+
+    #[test]
+    fn build_output_is_skipped_but_sources_are_not() {
+        for p in [
+            "todo/__pycache__/cli.cpython-314.pyc",
+            "node_modules/x/index.js",
+            "target/debug/a",
+            "app.log",
+        ] {
+            assert!(is_build_artifact(p), "{p}");
+        }
+        for p in ["todo/cli.py", "src/build.rs", "docs/targets.md", "dist.md"] {
+            assert!(!is_build_artifact(p), "{p}");
+        }
+    }
+}
