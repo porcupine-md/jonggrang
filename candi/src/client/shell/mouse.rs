@@ -1835,6 +1835,20 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                // An agent row in the sidebar opens its pane's menu (with the
+                // jonggrang items). Checked before workspaces so the workspace
+                // menu never swallows a click on the agent list.
+                let agent_pane_id = self
+                    .hits
+                    .agents
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, pane_id)| pane_id.clone());
+                if let Some(pane_id) = agent_pane_id {
+                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -2398,5 +2412,90 @@ impl ClientShellState {
             },
             outcome,
         );
+    }
+}
+
+#[cfg(test)]
+mod agent_row_tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    fn state() -> ClientShellState {
+        let mut snap = super::super::tests::snapshot();
+        let mut pane = snap.panes[0].clone();
+        pane.pane_id = "pane_2".into();
+        pane.focused = false;
+        snap.panes.push(pane);
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(snap));
+        // An agent row lying inside a workspace row's rect: the agent wins.
+        state.hits.agents = vec![(Rect::new(0, 10, 20, 1), "pane_2".into())];
+        state.hits.workspaces = vec![WorkspaceHit {
+            rect: Rect::new(0, 8, 20, 4),
+            endpoint_id: state.active_endpoint_id.clone(),
+            workspace_id: "ws_1".into(),
+            indented: false,
+            group_toggle: None,
+        }];
+        state
+    }
+
+    fn click(
+        state: &mut ClientShellState,
+        button: MouseButton,
+        x: u16,
+        y: u16,
+    ) -> ClientShellInput {
+        let mut outcome = ClientShellInput::default();
+        state.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(button),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::empty(),
+            },
+            &mut outcome,
+        );
+        outcome
+    }
+
+    fn menu_target(state: &ClientShellState) -> Option<&ClientContextMenuTarget> {
+        match state.overlay.as_ref() {
+            Some(ClientShellOverlay::ContextMenu(menu)) => Some(&menu.target),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn right_click_on_agent_row_opens_its_pane_menu() {
+        let mut state = state();
+        let outcome = click(&mut state, MouseButton::Right, 4, 10);
+        assert!(outcome.repaint);
+        match menu_target(&state) {
+            Some(ClientContextMenuTarget::Pane { pane_id, .. }) => assert_eq!(pane_id, "pane_2"),
+            other => panic!("expected the pane menu for pane_2, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn right_click_beside_agent_row_still_opens_workspace_menu() {
+        let mut state = state();
+        click(&mut state, MouseButton::Right, 4, 9);
+        assert!(
+            matches!(
+                menu_target(&state),
+                Some(ClientContextMenuTarget::Workspace { .. })
+            ),
+            "{:?}",
+            menu_target(&state)
+        );
+    }
+
+    #[test]
+    fn right_click_on_agent_row_respects_mouse_capture() {
+        let mut state = state();
+        state.config.mouse_capture = false;
+        click(&mut state, MouseButton::Right, 4, 10);
+        assert!(menu_target(&state).is_none());
     }
 }
