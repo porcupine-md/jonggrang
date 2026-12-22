@@ -1032,3 +1032,68 @@ fn skill_prints_anywhere_and_init_allows_it() {
     let man = stdout(&p.hook(Some("worker-1"), "session_start", "claude", &payload));
     assert!(man.contains("skill` first and follow it"), "{man}");
 }
+
+/// Agents get stable ids (a1, a2, …) at registration; data stores the id,
+/// every command accepts id or name (old JG_AGENT values are names), and
+/// output shows names. `link send '*'` reaches every other agent.
+#[test]
+fn agent_ids_resolve_names_show_and_broadcast() {
+    let p = Proj::new();
+    p.ok(None, &["init"]);
+    for n in ["w1", "w2", "w3"] {
+        p.ok(
+            None,
+            &["agent", "register", "--name", n, "--kind", "claude"],
+        );
+    }
+    let rows = p.json(None, &["link", "list", "--json"]);
+    let id_of = |n: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        (id_of("w1"), id_of("w2"), id_of("w3")),
+        ("a1".into(), "a2".into(), "a3".into())
+    );
+    p.ok(None, &["task", "add", "--title", "x", "--paths", "a/**"]);
+    // Claimed through the id (what `jonggrang up` puts in JG_AGENT) …
+    p.ok(Some("a1"), &["task", "next"]);
+    // … shown by name.
+    let t = p.json(None, &["task", "get", "t1", "--json"]);
+    assert_eq!(t["assignee"], "w1", "{t}");
+    let leases = p.json(None, &["lease", "list", "--json"]);
+    assert_eq!(leases[0]["holder"], "w1", "{leases}");
+    assert!(p.ok(None, &["status"]).contains("w1"));
+    // Hook identity by id and by legacy name: both own the task's lease.
+    let write = p.claude_pre(
+        "Write",
+        json!({"file_path": p.root().join("a/x.rs"), "content": "x"}),
+    );
+    for who in ["a1", "w1"] {
+        let o = p.hook(Some(who), "pre_tool", "claude", &write);
+        assert!(!stdout(&o).contains("deny"), "{who}: {}", stdout(&o));
+    }
+    p.ok(None, &["task", "add", "--title", "y", "--paths", "b/**"]);
+    p.ok(Some("w2"), &["task", "next"]);
+    let o = p.hook(Some("a2"), "pre_tool", "claude", &write);
+    assert!(stdout(&o).contains("held by w1"), "{}", stdout(&o));
+    // Broadcast from w1 (by id): w2 and w3 each get one copy, w1 none.
+    let out = p.ok(Some("a1"), &["link", "send", "*", "rebasing", "now"]);
+    assert!(out.contains("sent to all 2 agents (w2, w3)"), "{out}");
+    for who in ["w2", "a3"] {
+        let b = p.json(Some(who), &["link", "inbox", "--json"]);
+        let batch = b["batch"].as_str().unwrap_or_default();
+        assert!(batch.contains("From \"w1\":\nrebasing now"), "{who}: {b}");
+    }
+    let b = p.json(Some("w1"), &["link", "inbox", "--json"]);
+    assert!(b["batch"].is_null(), "{b}");
+    // Done by legacy name finishes the task claimed by id.
+    let v = p.json(Some("w1"), &["task", "done", "--json"]);
+    assert_eq!(v["task"]["status"], "done", "{v}");
+}

@@ -54,6 +54,8 @@ pub fn board_pane(root: &std::path::Path) -> Option<String> {
 pub fn deliver_pending(h: &Candi, p: &Project, agent: &str) -> Result<bool> {
     let (ledger, inbox) = (&p.ledger, &p.inbox);
     let info = ledger.get_agent(agent)?;
+    // `agent` may be a name or alias; keys and events use the id.
+    let agent = info.id.as_str();
     if info.status == "starting" || crate::engine::kickoff_pending(p, agent) {
         return Ok(false);
     }
@@ -103,13 +105,16 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
         LinkCmd::Send { to, message, who } => {
             let from = agent_opt(who.agent).unwrap_or_else(|| "human".into());
             let body = message.join(" ");
-            if to == from {
+            let from_id = canon_agent(&p.ledger, &from);
+            let broadcast = to == BROADCAST;
+            let to_id = canon_agent(&p.ledger, &to);
+            if !broadcast && to_id == from_id {
                 anyhow::bail!("cannot send a message to yourself");
             }
             if body.trim().is_empty() {
                 anyhow::bail!("message is empty");
             }
-            let unknown = matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
+            let unknown = !broadcast && matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
             if unknown {
                 eprintln!(
                     "warning: no such agent yet: {to:?} is not registered; the message is stored \
@@ -120,21 +125,51 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
             let _ = p.ledger.emit(
                 "link.sent",
                 None,
-                Some(&from),
-                json!({"to": to, "message_id": msg.id}),
+                Some(&from_id),
+                json!({"to": if broadcast { BROADCAST } else { to_id.as_str() }, "message_id": msg.id}),
             );
-            let delivered = candi_at(&p.root)
-                .map(|h| deliver_pending(&h, p, &to).unwrap_or(false))
-                .unwrap_or(false);
+            // `*`: every registered agent except the sender.
+            let targets: Vec<AgentInfo> = if broadcast {
+                p.ledger
+                    .list_agents()?
+                    .into_iter()
+                    .filter(|a| a.id != from_id)
+                    .collect()
+            } else {
+                vec![]
+            };
+            let h = candi_at(&p.root);
+            let try_deliver = |id: &str| {
+                h.as_ref()
+                    .is_some_and(|h| deliver_pending(h, p, id).unwrap_or(false))
+            };
+            if broadcast {
+                let delivered = targets.iter().filter(|a| try_deliver(&a.id)).count();
+                let names: Vec<&str> = targets.iter().map(|a| a.name.as_str()).collect();
+                if json {
+                    print_json(
+                        &json!({"message": msg, "recipients": names, "delivered": delivered}),
+                    );
+                } else {
+                    println!(
+                        "sent to all {} agents ({}): {delivered} delivered now, the rest on their next tool call",
+                        names.len(),
+                        names.join(", ")
+                    );
+                }
+                return Ok(0);
+            }
+            let delivered = try_deliver(&to_id);
+            let shown = msg.to.clone();
             if json {
                 print_json(
                     &json!({"message": msg, "delivered": delivered, "unknown_agent": unknown}),
                 );
             } else if delivered {
-                println!("sent to {to} (message {}), delivered now", msg.id);
+                println!("sent to {shown} (message {}), delivered now", msg.id);
             } else {
                 println!(
-                    "sent to {to} (message {}): queued; will be delivered on their next tool call",
+                    "sent to {shown} (message {}): queued; will be delivered on their next tool call",
                     msg.id
                 );
             }
@@ -207,13 +242,14 @@ pub fn rows_with_live(
     agents: Vec<AgentInfo>,
     live: &std::collections::HashMap<String, String>,
 ) -> Vec<Value> {
-    let me = agent_opt(None);
+    let me = agent_opt(None).map(|m| canon_agent(&p.ledger, &m));
     let mut rows = Vec::new();
     for a in agents {
         let status = jg_runtime::shown_status(&a, live);
-        let task = p.ledger.current_task(&a.name).ok().flatten().map(|t| t.id);
+        let task = p.ledger.current_task(&a.id).ok().flatten().map(|t| t.id);
         let mut row = json!({
             "name": a.name,
+            "id": a.id,
             "role": a.role.as_str(),
             "kind": a.kind,
             "status": status,
@@ -222,7 +258,7 @@ pub fn rows_with_live(
             "pane_id": a.pane_id,
             "last_seen": a.last_seen,
         });
-        if me.as_deref() == Some(a.name.as_str()) {
+        if me.as_deref() == Some(a.id.as_str()) {
             row["me"] = json!(true);
         }
         rows.push(row);

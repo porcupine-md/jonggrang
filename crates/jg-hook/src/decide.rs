@@ -48,6 +48,13 @@ impl St<'_> {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.id.root.clone())
     }
+    /// The current display name of agent `id` (for messages).
+    fn name(&self, id: &str) -> String {
+        self.ledger
+            .get_agent(id)
+            .map(|a| a.name)
+            .unwrap_or_else(|_| id.to_string())
+    }
     fn tool(&self) -> Option<&Tool> {
         self.input.tool.as_ref()
     }
@@ -79,6 +86,13 @@ pub fn decide_with_notes(
     ledger: &dyn Ledger,
     inbox: &dyn Inbox,
 ) -> Outcome {
+    // JG_AGENT may be an id (agents started by `jonggrang up`), or a name or
+    // alias (older sessions): policies work with the id.
+    let mut canon = id.clone();
+    if let Some(a) = &id.agent {
+        canon.agent = Some(canon_agent(ledger, a));
+    }
+    let id = &canon;
     let mut st = St {
         input,
         id,
@@ -354,7 +368,7 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
                     "lease-guard",
                     format!(
                         "LEASE GUARD: '{rel}'{via} is leased by task {} (held by {}). Do not edit it. Send {} a message with `link_send` to coordinate (ask them to make the change or release the file), or pick another approach that stays within your task {}'s paths.{hint}",
-                        l.task_id, l.holder, l.holder, task.id
+                        l.task_id, st.name(&l.holder), st.name(&l.holder), task.id
                     ),
                 ));
             }
@@ -706,7 +720,13 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
     if !violations.is_empty() {
         let list: String = violations
             .iter()
-            .map(|(p, l)| format!("  ✗ {p}  (task {}, held by {})\n", l.task_id, l.holder))
+            .map(|(p, l)| {
+                format!(
+                    "  ✗ {p}  (task {}, held by {})\n",
+                    l.task_id,
+                    st.name(&l.holder)
+                )
+            })
             .collect();
         let (p0, l0) = &violations[0];
         let hint = st.wait_hint(&l0.task_id, p0);
@@ -883,8 +903,12 @@ fn session_start(st: &mut St) -> Block {
     match st.ledger.get_agent(&agent) {
         Ok(_) => {}
         Err(Error::NotFound(_)) => {
+            // An unknown JG_AGENT becomes the agent's id (a running process
+            // can't change its env), and its first name.
             let info = AgentInfo {
+                id: agent.clone(),
                 name: agent.clone(),
+                aliases: vec![],
                 role,
                 kind: st.input.kind.clone(),
                 pane_id: std::env::var("CANDI_PANE_ID")
@@ -902,8 +926,9 @@ fn session_start(st: &mut St) -> Block {
     }
     heartbeat(st, &agent, "idle");
 
+    let shown = st.name(&agent);
     let mut o = format!(
-        "[jonggrang] You are agent \"{agent}\" with role {} in a jonggrang-managed project ({}). Several agents edit this same checkout at once; there are no worktrees.\n",
+        "[jonggrang] You are agent \"{shown}\" with role {} in a jonggrang-managed project ({}). Several agents edit this same checkout at once; there are no worktrees.\n",
         role.as_str(),
         st.id.root.display()
     );

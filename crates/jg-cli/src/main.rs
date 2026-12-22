@@ -229,6 +229,7 @@ pub enum LinkCmd {
     /// Send a message (from --agent / $JG_AGENT, else "human"). `--agent`
     /// may come anywhere; put `--` before a message that starts with `-`.
     Send {
+        /// Recipient: agent name, id or former name; `*` = every other agent.
         to: String,
         #[arg(required = true, num_args = 1..)]
         message: Vec<String>,

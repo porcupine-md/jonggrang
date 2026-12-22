@@ -38,6 +38,47 @@ fn row_to_msg(r: &Row) -> rusqlite::Result<Message> {
 
 const COLS: &str = "id, sender, recipient, body, at, read";
 
+/// The ledger's agents (same db): `(id, name, aliases)`. Empty when the
+/// ledger has not created its table (an inbox opened on its own, in tests).
+fn agents(conn: &Connection) -> Vec<(String, String, Vec<String>)> {
+    let q = || -> rusqlite::Result<Vec<(String, String, Vec<String>)>> {
+        let mut st = conn.prepare("SELECT id, name, aliases FROM agents ORDER BY name")?;
+        let rows = st.query_map([], |r| {
+            let aliases: String = r.get(2)?;
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                serde_json::from_str(&aliases).unwrap_or_default(),
+            ))
+        })?;
+        rows.collect()
+    };
+    q().unwrap_or_default()
+}
+
+/// The id `who` (id, name or alias) resolves to, else `who` unchanged.
+fn resolve(all: &[(String, String, Vec<String>)], who: &str) -> String {
+    all.iter()
+        .find(|a| a.0 == who)
+        .or_else(|| all.iter().find(|a| a.1 == who))
+        .or_else(|| all.iter().find(|a| a.2.iter().any(|x| x == who)))
+        .map(|a| a.0.clone())
+        .unwrap_or_else(|| who.to_string())
+}
+
+/// Messages store ids; callers see the agents' current names.
+fn shown(all: &[(String, String, Vec<String>)], mut m: Message) -> Message {
+    let name = |id: &str| {
+        all.iter()
+            .find(|a| a.0 == id)
+            .map(|a| a.1.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    m.from = name(&m.from);
+    m.to = name(&m.to);
+    m
+}
+
 impl SqliteInbox {
     /// Open `<root>/.jonggrang/state.db` (creating it and the `messages` table).
     pub fn open(root: &Path) -> Result<Self> {
@@ -98,31 +139,61 @@ impl Inbox for SqliteInbox {
             )));
         }
         let at = now();
-        let conn = self.conn();
-        conn.execute(
-            "INSERT INTO messages(sender, recipient, body, at, read) VALUES (?1, ?2, ?3, ?4, 0)",
-            params![from, to, body, at],
-        )
-        .map_err(db)?;
-        Ok(Message {
-            id: conn.last_insert_rowid(),
-            from: from.into(),
-            to: to.into(),
+        let mut conn = self.conn();
+        let all = agents(&conn);
+        let from_id = resolve(&all, from);
+        let to_ids: Vec<String> = if to == BROADCAST {
+            let ids: Vec<String> = all
+                .iter()
+                .map(|a| a.0.clone())
+                .filter(|id| *id != from_id)
+                .collect();
+            if ids.is_empty() {
+                return Err(Error::Invalid(
+                    "broadcast: no other registered agents".into(),
+                ));
+            }
+            ids
+        } else {
+            vec![resolve(&all, to)]
+        };
+        let tx = conn.transaction().map_err(db)?;
+        let mut first = None;
+        for to_id in &to_ids {
+            tx.execute(
+                "INSERT INTO messages(sender, recipient, body, at, read) VALUES (?1, ?2, ?3, ?4, 0)",
+                params![from_id, to_id, body, at],
+            )
+            .map_err(db)?;
+            first.get_or_insert(tx.last_insert_rowid());
+        }
+        tx.commit().map_err(db)?;
+        let m = Message {
+            id: first.unwrap_or_default(),
+            from: from_id,
+            to: to_ids[0].clone(),
             body: body.into(),
             at,
             read: false,
-        })
+        };
+        let mut m = shown(&all, m);
+        if to == BROADCAST {
+            m.to = BROADCAST.into();
+        }
+        Ok(m)
     }
 
     fn unread(&self, to: &str) -> Result<Vec<Message>> {
         let conn = self.conn();
+        let all = agents(&conn);
         let mut st = conn
             .prepare(&format!(
                 "SELECT {COLS} FROM messages WHERE recipient = ?1 AND read = 0 ORDER BY id"
             ))
             .map_err(db)?;
-        let rows = st.query_map([to], row_to_msg).map_err(db)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db)
+        let rows = st.query_map([resolve(&all, to)], row_to_msg).map_err(db)?;
+        let v: Vec<Message> = rows.collect::<rusqlite::Result<_>>().map_err(db)?;
+        Ok(v.into_iter().map(|m| shown(&all, m)).collect())
     }
 
     fn ack(&self, ids: &[i64]) -> Result<()> {
@@ -144,6 +215,7 @@ impl Inbox for SqliteInbox {
 
     fn history(&self, agent: &str, limit: usize) -> Result<Vec<Message>> {
         let conn = self.conn();
+        let all = agents(&conn);
         let mut st = conn
             .prepare(&format!(
                 "SELECT {COLS} FROM messages WHERE sender = ?1 OR recipient = ?1
@@ -152,11 +224,11 @@ impl Inbox for SqliteInbox {
             .map_err(db)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = st
-            .query_map(params![agent, limit], row_to_msg)
+            .query_map(params![resolve(&all, agent), limit], row_to_msg)
             .map_err(db)?;
         let mut v: Vec<Message> = rows.collect::<rusqlite::Result<_>>().map_err(db)?;
         v.reverse();
-        Ok(v)
+        Ok(v.into_iter().map(|m| shown(&all, m)).collect())
     }
 }
 
@@ -215,6 +287,67 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let i = SqliteInbox::open(d.path()).unwrap();
         (d, i)
+    }
+
+    /// An inbox next to a ledger-like agents table: a1 lead, a2 worker-1
+    /// (formerly w1), a3 worker-2.
+    fn inbox_with_agents() -> (tempfile::TempDir, SqliteInbox) {
+        let (d, i) = inbox();
+        i.conn()
+            .execute_batch(
+                r#"CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                       aliases TEXT NOT NULL DEFAULT '[]');
+                   INSERT INTO agents VALUES ('a1', 'lead', '[]');
+                   INSERT INTO agents VALUES ('a2', 'worker-1', '["w1"]');
+                   INSERT INTO agents VALUES ('a3', 'worker-2', '[]');"#,
+            )
+            .unwrap();
+        (d, i)
+    }
+
+    #[test]
+    fn messages_store_ids_and_show_names() {
+        let (_d, i) = inbox_with_agents();
+        // To by alias, from by name: stored as ids.
+        let m = i.send("lead", "w1", "hi").unwrap();
+        assert_eq!((m.from.as_str(), m.to.as_str()), ("lead", "worker-1"));
+        let stored: (String, String) = i
+            .conn()
+            .query_row(
+                "SELECT sender, recipient FROM messages WHERE id = ?1",
+                [m.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("a1".into(), "a2".into()));
+        // Any of id, name or alias reads the same inbox.
+        for who in ["a2", "worker-1", "w1"] {
+            let u = i.unread(who).unwrap();
+            assert_eq!(u.len(), 1, "{who}");
+            assert_eq!(u[0].from, "lead");
+        }
+        assert_eq!(i.history("a1", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn broadcast_reaches_everyone_but_the_sender() {
+        let (_d, i) = inbox_with_agents();
+        let m = i.send("worker-1", BROADCAST, "rebasing main").unwrap();
+        assert_eq!(m.to, "*");
+        assert_eq!(m.from, "worker-1");
+        assert!(i.unread("worker-1").unwrap().is_empty());
+        for who in ["lead", "worker-2"] {
+            let u = i.unread(who).unwrap();
+            assert_eq!(u.len(), 1, "{who}");
+            assert_eq!(
+                (u[0].from.as_str(), u[0].body.as_str()),
+                ("worker-1", "rebasing main")
+            );
+            assert_eq!(u[0].to, who);
+        }
+        // Without other agents there is nobody to broadcast to.
+        let (_d2, lone) = inbox();
+        assert!(lone.send("human", BROADCAST, "x").is_err());
     }
 
     #[test]

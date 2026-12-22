@@ -47,6 +47,10 @@ pub struct UpArgs {
 }
 
 pub struct Member {
+    /// Stable agent id (`JG_AGENT`), set by [`assign_ids`] before the panes
+    /// are made; empty until then.
+    pub id: String,
+    /// Display name (lead, worker-1, …).
     pub name: String,
     pub role: Role,
     pub kind: String,
@@ -65,6 +69,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
     };
     if !lead.eq_ignore_ascii_case("none") {
         team.push(Member {
+            id: String::new(),
             name: "lead".into(),
             role: Role::Lead,
             kind: check(lead)?,
@@ -72,6 +77,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
     }
     for (i, k) in workers.iter().filter(|k| !k.trim().is_empty()).enumerate() {
         team.push(Member {
+            id: String::new(),
             name: format!("worker-{}", i + 1),
             role: Role::Worker,
             kind: check(k)?,
@@ -303,6 +309,33 @@ fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> 
     status
 }
 
+/// Give each member its stable id: an agent already known by that name (a
+/// re-run of `up`) keeps its id; a new one is registered (status
+/// "starting", no pane yet) and gets a fresh `a<N>`. Runs before the panes
+/// exist because their env carries `JG_AGENT` = the id.
+pub fn assign_ids(p: &Project, team: &mut [Member]) -> anyhow::Result<()> {
+    for m in team.iter_mut() {
+        if p.ledger.resolve_agent(&m.name)?.is_none() {
+            p.ledger.register_agent(AgentInfo {
+                id: String::new(),
+                name: m.name.clone(),
+                aliases: vec![],
+                role: m.role,
+                kind: m.kind.clone(),
+                pane_id: None,
+                status: "starting".into(),
+                context_used: None,
+                last_seen: now(),
+            })?;
+        }
+        m.id = p
+            .ledger
+            .resolve_agent(&m.name)?
+            .with_context(|| format!("agent {} was not registered", m.name))?;
+    }
+    Ok(())
+}
+
 fn pane_spec(
     p: &Project,
     m: &Member,
@@ -311,7 +344,7 @@ fn pane_spec(
 ) -> PaneSpec {
     let mut env = BTreeMap::new();
     env.insert("JG_ROOT".into(), p.root.display().to_string());
-    env.insert("JG_AGENT".into(), m.name.clone());
+    env.insert("JG_AGENT".into(), m.id.clone());
     env.insert("JG_ROLE".into(), m.role.as_str().into());
     env.insert("JG_KIND".into(), m.kind.clone());
     if let Some(s) = session {
@@ -436,7 +469,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
-    let team = plan_team(&a.lead, &a.workers)?;
+    let mut team = plan_team(&a.lead, &a.workers)?;
     let name = a
         .session
         .clone()
@@ -462,6 +495,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let project = p.name();
     let label = format!("jonggrang:{project}");
 
+    assign_ids(p, &mut team)?;
     // Workspace: member 0 in the root pane, then the planned splits.
     let specs: Vec<PaneSpec> = team
         .iter()
@@ -507,7 +541,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let mut started = Vec::new();
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
         let info = AgentInfo {
+            id: m.id.clone(),
             name: m.name.clone(),
+            aliases: vec![],
             role: m.role,
             kind: m.kind.clone(),
             pane_id: Some(pane.clone()),
@@ -518,9 +554,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         let _ = h.set_title(pane, &crate::engine::pane_title(&info, None));
         p.ledger.register_agent(info)?;
         if a.no_kickoff {
-            p.ledger.take_meta(&crate::engine::kickoff_key(&m.name))?;
+            p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
         } else {
-            crate::engine::set_kickoff(p, &m.name, &kickoff_text(m), hname)?;
+            crate::engine::set_kickoff(p, &m.id, &kickoff_text(m), hname)?;
         }
     }
     // The board runs while the team starts.
@@ -553,7 +589,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         let _ = p.ledger.emit(
             "agent.started",
             None,
-            Some(&m.name),
+            Some(&m.id),
             json!({"kind": m.kind, "pane": pane, "workspace": ws, "candi_name": hname}),
         );
         started.push(hname.clone());
@@ -578,7 +614,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             let _ = h.rename_agent(pane, hname);
         }
         if !a.no_kickoff {
-            let info = p.ledger.get_agent(&m.name)?;
+            let info = p.ledger.get_agent(&m.id)?;
             if st == "idle" {
                 match crate::engine::deliver_kickoff(p, &h, &info, KICKOFF_WAIT) {
                     Kickoff::Sent => kicked = true,
@@ -614,7 +650,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         // sends a pending kickoff first).
         let _ = p
             .ledger
-            .heartbeat(&m.name, Some(if kicked { "working" } else { &st }), None);
+            .heartbeat(&m.id, Some(if kicked { "working" } else { &st }), None);
         if !json {
             println!(
                 "{} {}  {}{}",
@@ -933,6 +969,7 @@ mod tests {
     #[test]
     fn kickoff_mentions_mcp_names_for_claude() {
         let w = Member {
+            id: "a2".into(),
             name: "worker-1".into(),
             role: Role::Worker,
             kind: "claude".into(),
@@ -941,6 +978,7 @@ mod tests {
         assert!(k.starts_with("You are worker-1, a claude worker in a jonggrang team."));
         assert!(k.contains("mcp__jonggrang__task_next"));
         let p = Member {
+            id: "a3".into(),
             name: "worker-2".into(),
             role: Role::Worker,
             kind: "pi".into(),

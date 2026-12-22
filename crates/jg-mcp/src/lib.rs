@@ -226,6 +226,20 @@ impl Server<'_> {
             .ok_or_else(|| "JG_AGENT not set".to_string())
     }
 
+    /// The caller's agent id: JG_AGENT may be an id, a name or an alias.
+    fn me_id(&self) -> std::result::Result<String, String> {
+        Ok(canon_agent(self.ledger, self.me()?))
+    }
+
+    /// A task as JSON, with the assignee shown by its current name.
+    fn task_json(&self, t: &Task) -> Value {
+        let mut v = task_json(t);
+        if let Some(a) = &t.assignee {
+            v["assignee"] = json!(AgentNames::of(self.ledger).name(a));
+        }
+        v
+    }
+
     fn current(&self, me: &str) -> std::result::Result<Task, String> {
         self.ledger
             .current_task(me)
@@ -272,7 +286,7 @@ impl Server<'_> {
             return Ok(format!(
                 "You already have task {}. Finish it (task_done) or block it (task_block) first.\n{}\n{}",
                 t.id,
-                pretty(&task_json(&t)),
+                pretty(&self.task_json(&t)),
                 task_hint(&t)
             ));
         }
@@ -280,7 +294,7 @@ impl Server<'_> {
             Some(t) => Ok(format!(
                 "Claimed task {}.\n{}\n{}{}",
                 t.id,
-                pretty(&task_json(&t)),
+                pretty(&self.task_json(&t)),
                 task_hint(&t),
                 self.memory_for(&t)
             )),
@@ -308,7 +322,7 @@ impl Server<'_> {
         match self.ledger.current_task(me).map_err(fmt_err)? {
             Some(t) => Ok(format!(
                 "{}\n{}{}",
-                pretty(&task_json(&t)),
+                pretty(&self.task_json(&t)),
                 task_hint(&t),
                 self.memory_for(&t)
             )),
@@ -319,7 +333,7 @@ impl Server<'_> {
     fn task_get(&self, args: &Map<String, Value>) -> ToolOut {
         let id = req_str(args, "id")?;
         let t = self.ledger.get_task(&id).map_err(fmt_err)?;
-        Ok(pretty(&task_json(&t)))
+        Ok(pretty(&self.task_json(&t)))
     }
 
     fn task_list(&self, args: &Map<String, Value>) -> ToolOut {
@@ -335,12 +349,13 @@ impl Server<'_> {
         if tasks.is_empty() {
             return Ok("no tasks".into());
         }
+        let names = AgentNames::of(self.ledger);
         let rows: Vec<Value> = tasks
             .iter()
             .map(|t| {
                 let mut row = json!({"id": t.id, "title": t.title, "status": t.status.as_str()});
                 if let Some(a) = &t.assignee {
-                    row["assignee"] = json!(a);
+                    row["assignee"] = json!(names.name(a));
                 }
                 if !t.deps.is_empty() {
                     row["deps"] = json!(t.deps);
@@ -359,10 +374,16 @@ impl Server<'_> {
         };
         // Refuse a non-assignee before touching the caller's inbox.
         let t = self.ledger.get_task(&task_id).map_err(fmt_err)?;
-        if t.assignee.as_deref() != Some(me) {
+        let my_id = self.me_id()?;
+        if t.assignee.as_deref() != Some(my_id.as_str()) {
+            let names = AgentNames::of(self.ledger);
             return Err(format!(
-                "task_done refused: task {task_id} is assigned to {}, not {me}",
-                t.assignee.as_deref().unwrap_or("nobody")
+                "task_done refused: task {task_id} is assigned to {}, not {}",
+                t.assignee
+                    .as_deref()
+                    .map(|a| names.name(a))
+                    .unwrap_or("nobody"),
+                names.name(&my_id)
             ));
         }
         let learnings = learnings_arg(args)?;
@@ -509,7 +530,11 @@ impl Server<'_> {
             preview: None,
         };
         let t = self.ledger.add_task(nt).map_err(fmt_err)?;
-        Ok(format!("added task {}\n{}", t.id, pretty(&task_json(&t))))
+        Ok(format!(
+            "added task {}\n{}",
+            t.id,
+            pretty(&self.task_json(&t))
+        ))
     }
 
     // ───────────── leases ─────────────
@@ -519,12 +544,14 @@ impl Server<'_> {
         if leases.is_empty() {
             return Ok("no leases held".into());
         }
-        let me = self.id.agent.as_deref();
+        let me = self.me_id().ok();
+        let names = AgentNames::of(self.ledger);
         let rows: Vec<Value> = leases
             .iter()
             .map(|l| {
-                let mut row = json!({"glob": l.glob, "task": l.task_id, "holder": l.holder});
-                if Some(l.holder.as_str()) == me {
+                let mut row =
+                    json!({"glob": l.glob, "task": l.task_id, "holder": names.name(&l.holder)});
+                if Some(&l.holder) == me.as_ref() {
                     row["mine"] = json!(true);
                 }
                 row
@@ -545,23 +572,51 @@ impl Server<'_> {
 
     fn link_send(&self, args: &Map<String, Value>) -> ToolOut {
         let me = self.me()?;
+        let my_id = self.me_id()?;
         let to = req_str(args, "to")?;
         let body = req_str(args, "message")?;
-        if to == me {
+        let broadcast = to == BROADCAST;
+        // Recipients by id; `to` may be an id, a name or an alias.
+        let to_id = canon_agent(self.ledger, &to);
+        if !broadcast && to_id == my_id {
             return Err("cannot send a message to yourself".into());
         }
-        let unknown = matches!(self.ledger.get_agent(&to), Err(Error::NotFound(_)));
+        let unknown = !broadcast && matches!(self.ledger.get_agent(&to), Err(Error::NotFound(_)));
         let msg = self.inbox.send(me, &to, &body).map_err(fmt_err)?;
         let _ = self.ledger.emit(
             "link.sent",
             None,
-            Some(me),
-            json!({"to": to, "message_id": msg.id}),
+            Some(&my_id),
+            json!({"to": if broadcast { BROADCAST } else { to_id.as_str() }, "message_id": msg.id}),
         );
-        let delivered = match self.deliver {
-            Some(d) => d(&to, &format_batch(std::slice::from_ref(&msg))).is_ok(),
-            None => false,
+        let recipients: Vec<AgentInfo> = if broadcast {
+            self.ledger
+                .list_agents()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.id != my_id)
+                .collect()
+        } else {
+            vec![]
         };
+        let batch = format_batch(std::slice::from_ref(&msg));
+        let delivered = match self.deliver {
+            Some(d) if broadcast => recipients
+                .iter()
+                .filter(|a| d(&a.id, &batch).is_ok())
+                .count(),
+            Some(d) => usize::from(d(&to_id, &batch).is_ok()),
+            None => 0,
+        };
+        if broadcast {
+            let names: Vec<&str> = recipients.iter().map(|a| a.name.as_str()).collect();
+            return Ok(format!(
+                "sent to all {} agents ({}): {delivered} delivered now, the rest on their next tool call",
+                names.len(),
+                names.join(", ")
+            ));
+        }
+        let shown = msg.to.clone();
         let warn = if unknown {
             format!(
                 "\nwarning: no such agent yet: {to:?} is not registered; the message is stored \
@@ -570,14 +625,14 @@ impl Server<'_> {
         } else {
             String::new()
         };
-        if delivered {
+        if delivered > 0 {
             Ok(format!(
-                "sent to {to} (message {}), delivered now{warn}",
+                "sent to {shown} (message {}), delivered now{warn}",
                 msg.id
             ))
         } else {
             Ok(format!(
-                "sent to {to} (message {}): queued; will be delivered on their next tool call{warn}",
+                "sent to {shown} (message {}): queued; will be delivered on their next tool call{warn}",
                 msg.id
             ))
         }
@@ -601,24 +656,20 @@ impl Server<'_> {
         }
         let rt = self.probe.and_then(|p| p());
         let (live, _) = jg_runtime::live_view(rt.as_deref(), &agents);
-        let me = self.id.agent.as_deref();
+        let me = self.me_id().ok();
         let mut rows = Vec::with_capacity(agents.len());
         for a in &agents {
-            let task = self
-                .ledger
-                .current_task(&a.name)
-                .ok()
-                .flatten()
-                .map(|t| t.id);
+            let task = self.ledger.current_task(&a.id).ok().flatten().map(|t| t.id);
             let mut row = json!({
                 "name": a.name,
+                "id": a.id,
                 "role": a.role.as_str(),
                 "kind": a.kind,
                 "status": jg_runtime::shown_status(a, &live),
                 "task": task,
                 "context_used": a.context_used.map(round2),
             });
-            if Some(a.name.as_str()) == me {
+            if Some(&a.id) == me.as_ref() {
                 row["me"] = json!(true);
             }
             rows.push(row);
@@ -966,7 +1017,7 @@ pub fn tool_defs() -> Vec<Value> {
             "link_send",
             "Send a message to another agent (e.g. to ask for a file another task leases, or to hand over information).",
             json!({
-                "to": {"type": "string", "description": "Recipient agent name, e.g. \"worker-2\" or \"lead\" (see link_list)."},
+                "to": {"type": "string", "description": "Recipient agent name (or id or former name), e.g. \"worker-2\" or \"lead\" (see link_list); \"*\" sends one copy to every other agent."},
                 "message": {"type": "string", "description": "Message text. Be specific and self-contained."},
             }),
             &["to", "message"],

@@ -278,7 +278,7 @@ export default function (pi: ExtensionAPI) {
     "Link: send",
     "Send a message to another jonggrang agent by name.",
     Type.Object({
-      to: Type.String({ description: "Recipient agent name, e.g. worker-2" }),
+      to: Type.String({ description: "Recipient agent name (or id or former name), e.g. worker-2; \"*\" sends one copy to every other agent" }),
       message: Type.String({ description: "Message body" }),
     }),
     (p) => ["link", "send", String(p.to ?? ""), String(p.message ?? "")],

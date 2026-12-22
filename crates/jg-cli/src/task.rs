@@ -136,7 +136,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 preview: None,
             })?;
             if json {
-                print_json(&t);
+                print_json(&named(l, &t));
             } else {
                 println!("{} {}  {}", green("+"), bold(&t.id), t.title);
             }
@@ -154,7 +154,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             if json {
                 let v: Vec<Value> = tasks
                     .iter()
-                    .map(|t| with_ready(t, ready.contains(&t.id)))
+                    .map(|t| with_ready(&named(l, t), ready.contains(&t.id)))
                     .collect();
                 print_json(&v);
             } else if tasks.is_empty() {
@@ -162,7 +162,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             } else {
                 let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
                 for t in &tasks {
-                    println!("{}", task_line(t, ready.contains(&t.id), id_w));
+                    println!("{}", task_line(&named(l, t), ready.contains(&t.id), id_w));
                 }
             }
             Ok(0)
@@ -171,9 +171,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             let t = l.get_task(&id)?;
             let ready = l.ready_tasks()?.iter().any(|r| r.id == t.id);
             if json {
-                print_json(&with_ready(&t, ready));
+                print_json(&with_ready(&named(l, &t), ready));
             } else {
-                print_task(&t, ready, &l.touched(&t.id).unwrap_or_default());
+                print_task(&named(l, &t), ready, &l.touched(&t.id).unwrap_or_default());
             }
             Ok(0)
         }
@@ -181,7 +181,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             let me = agent_required(who.agent)?;
             if let Some(t) = l.current_task(&me)? {
                 if json {
-                    print_json(&t);
+                    print_json(&named(l, &t));
                 } else {
                     println!(
                         "{} {} already has {}; finish it first",
@@ -189,17 +189,17 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                         me,
                         bold(&t.id)
                     );
-                    print_task(&t, false, &[]);
+                    print_task(&named(l, &t), false, &[]);
                 }
                 return Ok(0);
             }
             match l.next_task(&me)? {
                 Some(t) => {
                     if json {
-                        print_json(&with_memory(p, &t));
+                        print_json(&with_memory(p, &named(l, &t)));
                     } else {
                         println!("{} {} claimed {}", green("✔"), me, bold(&t.id));
-                        print_task(&t, false, &[]);
+                        print_task(&named(l, &t), false, &[]);
                         print_memory(p, &t);
                     }
                 }
@@ -216,9 +216,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
         TaskCmd::Current { who } => {
             let me = agent_required(who.agent)?;
             match l.current_task(&me)? {
-                Some(t) if json => print_json(&with_memory(p, &t)),
+                Some(t) if json => print_json(&with_memory(p, &named(l, &t))),
                 Some(t) => {
-                    print_task(&t, false, &l.touched(&t.id).unwrap_or_default());
+                    print_task(&named(l, &t), false, &l.touched(&t.id).unwrap_or_default());
                     print_memory(p, &t);
                 }
                 None if json => println!("null"),
@@ -242,7 +242,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 .with_context(|| format!("{me} has no current task"))?;
             let t = l.set_status(&cur.id, TaskStatus::Blocked, Some(&reason))?;
             if json {
-                print_json(&t);
+                print_json(&named(l, &t));
             } else {
                 println!(
                     "{} {} blocked: {}  {}",
@@ -295,7 +295,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
         TaskCmd::Retry { id } => {
             let t = l.retry(&id)?;
             if json {
-                print_json(&t);
+                print_json(&named(l, &t));
             } else {
                 println!("{} {} queued again", cyan("↺"), bold(&t.id));
             }
@@ -325,12 +325,19 @@ fn done(
                 .id
         }
     };
-    // Refuse a non-assignee before touching the caller's inbox.
+    // Refuse a non-assignee before touching the caller's inbox. `me` may
+    // be an id, a name or an alias: compare ids.
     let t = l.get_task(&id)?;
-    if t.assignee.as_deref() != Some(me.as_str()) {
+    let my_id = canon_agent(l, &me);
+    if t.assignee.as_deref() != Some(my_id.as_str()) {
+        let names = AgentNames::of(l);
         bail!(
-            "task {id} is assigned to {}, not {me}",
-            t.assignee.as_deref().unwrap_or("nobody")
+            "task {id} is assigned to {}, not {}",
+            t.assignee
+                .as_deref()
+                .map(|a| names.name(a))
+                .unwrap_or("nobody"),
+            names.name(&my_id)
         );
     }
     if !t.status.is_active() {
@@ -448,6 +455,15 @@ fn tail(s: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// `t` with its assignee (an agent id) shown by the agent's current name.
+fn named(l: &dyn Ledger, t: &Task) -> Task {
+    let mut t = t.clone();
+    if let Some(a) = &t.assignee {
+        t.assignee = Some(AgentNames::of(l).name(a).to_string());
+    }
+    t
+}
+
 fn with_ready(t: &Task, ready: bool) -> Value {
     let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
@@ -518,7 +534,17 @@ fn print_task(t: &Task, ready: bool, touched: &[Touched]) {
 }
 
 pub fn lease_list(p: &Project, json: bool) -> anyhow::Result<i32> {
-    let leases = p.ledger.leases()?;
+    // Holders are agent ids: show their current names.
+    let names = AgentNames::of(&p.ledger);
+    let leases: Vec<Lease> = p
+        .ledger
+        .leases()?
+        .into_iter()
+        .map(|mut l| {
+            l.holder = names.name(&l.holder).to_string();
+            l
+        })
+        .collect();
     if json {
         print_json(&leases);
     } else if leases.is_empty() {
@@ -581,8 +607,12 @@ pub fn register(
     json: bool,
 ) -> anyhow::Result<i32> {
     let role = Role::parse(role).context("--role must be lead, worker or reviewer")?;
+    // A new agent gets a fresh id (a1, a2, …); a known name (or id or
+    // alias) updates that agent.
     let info = AgentInfo {
+        id: String::new(),
         name,
+        aliases: vec![],
         role,
         kind,
         pane_id: pane,
@@ -591,10 +621,11 @@ pub fn register(
         last_seen: now(),
     };
     p.ledger.register_agent(info.clone())?;
+    let info = p.ledger.get_agent(&info.name)?;
     p.ledger.emit(
         "agent.registered",
         None,
-        Some(&info.name),
+        Some(&info.id),
         json!({"role": role.as_str(), "kind": info.kind}),
     )?;
     if json {

@@ -49,19 +49,19 @@ pub fn live_view(
             (Some(h), Some(pane)) => match h.probe_pane(pane) {
                 Ok(true) => {
                     if let Ok(st) = h.probe_status(pane) {
-                        live.insert(a.name.clone(), st);
+                        live.insert(a.id.clone(), st);
                     }
                     PaneLive::Alive
                 }
                 Ok(false) => {
-                    live.insert(a.name.clone(), "gone".into());
+                    live.insert(a.id.clone(), "gone".into());
                     PaneLive::Gone
                 }
                 Err(_) => PaneLive::Unknown,
             },
             _ => PaneLive::Unknown,
         };
-        panes.insert(a.name.clone(), state);
+        panes.insert(a.id.clone(), state);
     }
     (live, panes)
 }
@@ -69,9 +69,7 @@ pub fn live_view(
 /// An agent's status as everyone should show it: candi's live one when
 /// known (`gone` for a closed pane), else the ledger's.
 pub fn shown_status(a: &AgentInfo, live: &HashMap<String, String>) -> String {
-    live.get(&a.name)
-        .cloned()
-        .unwrap_or_else(|| a.status.clone())
+    live.get(&a.id).cloned().unwrap_or_else(|| a.status.clone())
 }
 
 #[cfg(test)]
@@ -97,7 +95,9 @@ mod tests {
 
     fn agent(name: &str, pane: Option<&str>) -> AgentInfo {
         AgentInfo {
+            id: name.into(),
             name: name.into(),
+            aliases: vec![],
             role: Role::Worker,
             kind: "claude".into(),
             pane_id: pane.map(Into::into),

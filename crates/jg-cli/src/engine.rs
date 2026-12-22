@@ -132,7 +132,7 @@ pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) ->
             Err(e) => return Kickoff::Failed(e.to_string()),
         }
     }
-    let key = kickoff_key(&a.name);
+    let key = kickoff_key(&a.id);
     let raw = match p.ledger.take_meta(&key) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Kickoff::NotPending,
@@ -152,11 +152,11 @@ pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) ->
     match sent {
         Ok(()) => {
             let _ = h.rename_agent(pane, &cname);
-            let _ = p.ledger.heartbeat(&a.name, Some("working"), None);
+            let _ = p.ledger.heartbeat(&a.id, Some("working"), None);
             let _ = p.ledger.emit(
                 "agent.kickoff",
                 None,
-                Some(&a.name),
+                Some(&a.id),
                 json!({"pane": pane, "candi_name": cname}),
             );
             Kickoff::Sent
@@ -237,7 +237,7 @@ impl Engine {
             let pending = self.kickoff(p, h, &agents, &mut live);
             let agents: Vec<AgentInfo> = agents
                 .into_iter()
-                .filter(|a| !pending.contains(&a.name))
+                .filter(|a| !pending.contains(&a.id))
                 .collect();
             self.deliver_wakes(p, h, &agents, &mut live);
             self.deliver(p, h, &agents, &mut live);
@@ -262,7 +262,7 @@ impl Engine {
             let Some(name) = t.assignee.clone() else {
                 continue;
             };
-            let agent = agents.iter().find(|a| a.name == name);
+            let agent = agents.iter().find(|a| a.id == name);
             let pane = panes.get(&name).copied().unwrap_or(PaneLive::Unknown);
             let Some(why) =
                 reclaim_reason(&t, agent, pane, live.get(&name).map(String::as_str), t_now)
@@ -278,7 +278,11 @@ impl Engine {
                         Some(&name),
                         json!({"reason": why, "from": t.status.as_str()}),
                     );
-                    self.note(format!("reclaimed {} from {name} ({why})", t.id));
+                    self.note(format!(
+                        "reclaimed {} from {} ({why})",
+                        t.id,
+                        agent.map(|a| a.name.as_str()).unwrap_or(name.as_str())
+                    ));
                 }
                 Err(e) => self.note(format!("reclaim {} failed: {e}", t.id)),
             }
@@ -298,41 +302,33 @@ impl Engine {
     ) -> HashSet<String> {
         let mut pending = HashSet::new();
         for a in agents.iter().filter(|a| a.status != "starting") {
-            if !kickoff_pending(p, &a.name) {
+            if !kickoff_pending(p, &a.id) {
                 // Delivered elsewhere (by `up` or another board): retire our notice.
-                if self
-                    .failures
-                    .remove(&format!("kickoff:{}", a.name))
-                    .is_some()
-                {
+                if self.failures.remove(&format!("kickoff:{}", a.id)).is_some() {
                     self.note(format!("kickoff to {} delivered", a.name));
                 }
                 continue;
             }
-            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
-                pending.insert(a.name.clone());
+            if !live.get(&a.id).is_some_and(|s| is_ready_status(s)) {
+                pending.insert(a.id.clone());
                 continue;
             }
             match deliver_kickoff(p, h, a, Duration::ZERO) {
                 Kickoff::Sent => {
-                    self.failures.remove(&format!("kickoff:{}", a.name));
-                    live.insert(a.name.clone(), "working".into());
+                    self.failures.remove(&format!("kickoff:{}", a.id));
+                    live.insert(a.id.clone(), "working".into());
                     self.note(format!("kickoff sent to {}", a.name));
                 }
                 Kickoff::NotPending => {
-                    if self
-                        .failures
-                        .remove(&format!("kickoff:{}", a.name))
-                        .is_some()
-                    {
+                    if self.failures.remove(&format!("kickoff:{}", a.id)).is_some() {
                         self.note(format!("kickoff to {} delivered", a.name));
                     }
                 }
                 Kickoff::Failed(e) => {
-                    pending.insert(a.name.clone());
+                    pending.insert(a.id.clone());
                     self.note_failure(
-                        &format!("kickoff:{}", a.name),
-                        format!("kickoff to {} pending: {e}", a.name),
+                        &format!("kickoff:{}", a.id),
+                        format!("kickoff to {} pending: {e}", a.id),
                     );
                 }
             }
@@ -348,12 +344,12 @@ impl Engine {
         live: &mut HashMap<String, String>,
     ) {
         for a in agents.iter().filter(|a| a.status != "starting") {
-            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
+            if !live.get(&a.id).is_some_and(|s| is_ready_status(s)) {
                 continue;
             }
-            match deliver_pending(h, p, &a.name) {
+            match deliver_pending(h, p, &a.id) {
                 Ok(true) => {
-                    live.insert(a.name.clone(), "working".into());
+                    live.insert(a.id.clone(), "working".into());
                     self.note(format!("delivered messages to {}", a.name));
                 }
                 Ok(false) => {}
@@ -386,10 +382,10 @@ impl Engine {
             .iter()
             .filter(|a| a.role != Role::Lead && a.status != "starting")
         {
-            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
+            if !live.get(&a.id).is_some_and(|s| is_ready_status(s)) {
                 continue;
             }
-            if p.ledger.current_task(&a.name)?.is_some() {
+            if p.ledger.current_task(&a.id)?.is_some() {
                 continue;
             }
             let rest: Vec<Task> = ready
@@ -401,7 +397,7 @@ impl Engine {
                 continue;
             };
             offered.insert(t.id.clone());
-            let key = (a.name.clone(), t.id.clone(), t.updated_at);
+            let key = (a.id.clone(), t.id.clone(), t.updated_at);
             if self.nudged.contains(&key) {
                 continue;
             }
@@ -414,18 +410,18 @@ impl Engine {
             match h.prompt(pane, NUDGE_TEXT) {
                 Ok(()) => {
                     self.nudged.insert(key);
-                    live.insert(a.name.clone(), "working".into());
+                    live.insert(a.id.clone(), "working".into());
                     let _ = p.ledger.emit(
                         "agent.nudged",
                         Some(&t.id),
-                        Some(&a.name),
+                        Some(&a.id),
                         json!({"rev": t.updated_at}),
                     );
                     self.note(format!("nudged {} toward {}", a.name, t.id));
                 }
                 Err(e) => self.note_failure(
-                    &format!("nudge:{}", a.name),
-                    format!("nudge {} failed (retrying): {e}", a.name),
+                    &format!("nudge:{}", a.id),
+                    format!("nudge {} failed (retrying): {e}", a.id),
                 ),
             }
         }
@@ -448,7 +444,7 @@ impl Engine {
         let kind = |name: &str| {
             agents
                 .iter()
-                .find(|a| a.name == name)
+                .find(|a| a.id == name)
                 .map(|a| a.kind.clone())
                 .unwrap_or_default()
         };
@@ -528,10 +524,10 @@ impl Engine {
         };
         for key in keys {
             let name = &key[WAKE_PREFIX.len()..];
-            let Some(a) = agents.iter().find(|a| a.name == name) else {
+            let Some(a) = agents.iter().find(|a| a.id == name) else {
                 continue;
             };
-            if a.status == "starting" || !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
+            if a.status == "starting" || !live.get(&a.id).is_some_and(|s| is_ready_status(s)) {
                 continue;
             }
             let Some(pane) = a.pane_id.as_deref().filter(|s| !s.is_empty()) else {
@@ -544,23 +540,23 @@ impl Engine {
             let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
             let task = v["task"].as_str().unwrap_or_default().to_string();
             let text = v["text"].as_str().unwrap_or_default().to_string();
-            let current = p.ledger.current_task(&a.name).ok().flatten();
+            let current = p.ledger.current_task(&a.id).ok().flatten();
             if text.is_empty() || current.as_ref().map(|t| t.id.as_str()) != Some(task.as_str()) {
                 continue; // stale: the task moved on
             }
             match h.prompt(pane, &text) {
                 Ok(()) => {
-                    live.insert(a.name.clone(), "working".into());
+                    live.insert(a.id.clone(), "working".into());
                     let _ = p
                         .ledger
-                        .emit("agent.woken", Some(&task), Some(&a.name), json!({}));
+                        .emit("agent.woken", Some(&task), Some(&a.id), json!({}));
                     self.note(format!("woke {} for {task}", a.name));
                 }
                 Err(e) => {
                     let _ = p.ledger.set_meta(&key, &raw);
                     self.note_failure(
-                        &format!("wakeup:{}", a.name),
-                        format!("wake-up of {} failed (retrying): {e}", a.name),
+                        &format!("wakeup:{}", a.id),
+                        format!("wake-up of {} failed (retrying): {e}", a.id),
                     );
                 }
             }
@@ -607,12 +603,12 @@ impl Engine {
                 lines.len() - LEAD_MAX_LINES
             ));
         }
-        let msg = p.inbox.send(JONGGRANG, &lead.name, body.trim_end())?;
+        let msg = p.inbox.send(JONGGRANG, &lead.id, body.trim_end())?;
         let _ = p.ledger.emit(
             "link.sent",
             None,
             Some(JONGGRANG),
-            json!({"to": lead.name, "message_id": msg.id}),
+            json!({"to": lead.id, "message_id": msg.id}),
         );
         self.note(format!(
             "told {} about {} change(s)",
@@ -632,13 +628,13 @@ impl Engine {
     ) {
         let mut want: Vec<(String, String)> = Vec::new();
         for a in agents {
-            if panes.get(&a.name) != Some(&PaneLive::Alive) {
+            if panes.get(&a.id) != Some(&PaneLive::Alive) {
                 continue;
             }
             let Some(pane) = a.pane_id.clone() else {
                 continue;
             };
-            let task = p.ledger.current_task(&a.name).ok().flatten();
+            let task = p.ledger.current_task(&a.id).ok().flatten();
             want.push((pane, pane_title(a, task.as_ref())));
         }
         if let Some(b) = crate::link::board_pane(&p.root) {
@@ -903,7 +899,9 @@ mod tests {
 
     fn agent(last_seen: i64) -> AgentInfo {
         AgentInfo {
+            id: "worker-1".into(),
             name: "worker-1".into(),
+            aliases: vec![],
             role: Role::Worker,
             kind: "claude".into(),
             pane_id: Some("w1-p2".into()),
@@ -1199,6 +1197,7 @@ mod tests {
         let p = crate::project::open_unchecked(dir.path()).unwrap();
         live_agent(&p, "working");
         let mut lead = agent(now());
+        lead.id = "lead".into();
         lead.name = "lead".into();
         lead.role = Role::Lead;
         lead.pane_id = Some("w1:p9".into());
@@ -1245,7 +1244,9 @@ mod tests {
     fn reg(p: &Project, name: &str, role: Role, pane: &str) {
         p.ledger
             .register_agent(AgentInfo {
+                id: name.into(),
                 name: name.into(),
+                aliases: vec![],
                 role,
                 kind: "claude".into(),
                 pane_id: Some(pane.into()),

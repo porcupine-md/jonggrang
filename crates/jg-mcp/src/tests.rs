@@ -1004,7 +1004,9 @@ fn link_list_marks_me_and_tasks() {
     let l = running_for("worker-1");
     for (n, r) in [("lead", Role::Lead), ("worker-1", Role::Worker)] {
         l.register_agent(AgentInfo {
+            id: n.into(),
             name: n.into(),
+            aliases: vec![],
             role: r,
             kind: "claude".into(),
             pane_id: None,
@@ -1049,7 +1051,9 @@ fn listed_statuses(probe: Option<Probe>) -> Vec<(String, String)> {
         ("worker-2", None),
     ] {
         l.register_agent(AgentInfo {
+            id: n.into(),
             name: n.into(),
+            aliases: vec![],
             role: Role::Worker,
             kind: "claude".into(),
             pane_id: pane.map(Into::into),
@@ -1186,7 +1190,9 @@ fn link_send_unknown_agent_warns() {
     assert!(!err && t.contains("no such agent yet"), "{t}");
     assert_eq!(i.unread("ghost").unwrap().len(), 1);
     l.register_agent(AgentInfo {
+        id: "worker-2".into(),
         name: "worker-2".into(),
+        aliases: vec![],
         role: Role::Worker,
         kind: "pi".into(),
         pane_id: None,

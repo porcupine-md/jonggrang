@@ -614,7 +614,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data) {
     for a in &d.snap.agents {
         let st = d
             .live
-            .get(&a.name)
+            .get(&a.id)
             .cloned()
             .unwrap_or_else(|| a.status.clone());
         let col = agent_color(&st);
@@ -1646,7 +1646,9 @@ mod tests {
 
     fn agent(name: &str, kind: &str, status: &str, ctx: Option<f32>, pane: &str) -> AgentInfo {
         AgentInfo {
+            id: name.into(),
             name: name.into(),
+            aliases: vec![],
             role: if name == "lead" {
                 Role::Lead
             } else {

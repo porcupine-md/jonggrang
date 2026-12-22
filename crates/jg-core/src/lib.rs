@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS bases (
     UNIQUE (task_id, path)
 );
 CREATE TABLE IF NOT EXISTS agents (
-    name TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]',
     role TEXT NOT NULL,
     kind TEXT NOT NULL,
     pane_id TEXT,
@@ -94,6 +96,26 @@ CREATE TABLE IF NOT EXISTS mem_nodes (
     node TEXT NOT NULL
 );
 "#;
+
+/// Bring an older ledger up to the current schema (inside the schema
+/// transaction). Agents from before ids existed (`agents.name` was the key)
+/// get id = their old name, so stored assignees/holders/senders still match
+/// and older `JG_AGENT` values still resolve.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('agents')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !cols.iter().any(|c| c == "id") {
+        conn.execute_batch(
+            "ALTER TABLE agents RENAME COLUMN name TO id;
+             ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT '';
+             ALTER TABLE agents ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+             UPDATE agents SET name = id;",
+        )?;
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS agents_name ON agents(name);")
+}
 
 /// Full-text index of the memory nodes (derived, rebuilt from the files).
 /// Optional: without FTS5 the search falls back to substring matching.
@@ -176,16 +198,21 @@ fn row_lease(r: &Row) -> rusqlite::Result<Lease> {
     })
 }
 
+const AGENT_COLS: &str = "id, name, aliases, role, kind, pane_id, status, context_used, last_seen";
+
 fn row_agent(r: &Row) -> rusqlite::Result<AgentInfo> {
-    let role: String = r.get(1)?;
+    let role: String = r.get(3)?;
+    let aliases: String = r.get(2)?;
     Ok(AgentInfo {
-        name: r.get(0)?,
-        role: Role::parse(&role).ok_or_else(|| conv_err(1, format!("bad role {role}")))?,
-        kind: r.get(2)?,
-        pane_id: r.get(3)?,
-        status: r.get(4)?,
-        context_used: r.get::<_, Option<f64>>(5)?.map(|v| v as f32),
-        last_seen: r.get(6)?,
+        id: r.get(0)?,
+        name: r.get(1)?,
+        aliases: serde_json::from_str(&aliases).map_err(|e| conv_err(2, e))?,
+        role: Role::parse(&role).ok_or_else(|| conv_err(3, format!("bad role {role}")))?,
+        kind: r.get(4)?,
+        pane_id: r.get(5)?,
+        status: r.get(6)?,
+        context_used: r.get::<_, Option<f64>>(7)?.map(|v| v as f32),
+        last_seen: r.get(8)?,
     })
 }
 
@@ -255,16 +282,77 @@ fn tx_leases(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Resu
     rows.collect::<rusqlite::Result<Vec<_>>>().ctx("leases")
 }
 
+fn tx_agents(tx: &Transaction) -> Result<Vec<AgentInfo>> {
+    let mut st = tx
+        .prepare(&format!("SELECT {AGENT_COLS} FROM agents ORDER BY name"))
+        .ctx("list agents")?;
+    let rows = st.query_map([], row_agent).ctx("list agents")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .ctx("list agents")
+}
+
+/// The agent `who` names: by id, then current name, then alias.
+fn tx_find_agent(tx: &Transaction, who: &str) -> Result<Option<AgentInfo>> {
+    let all = tx_agents(tx)?;
+    let pos = all
+        .iter()
+        .position(|a| a.id == who)
+        .or_else(|| all.iter().position(|a| a.name == who))
+        .or_else(|| all.iter().position(|a| a.aliases.iter().any(|x| x == who)));
+    Ok(pos.map(|i| all.into_iter().nth(i).expect("position")))
+}
+
+/// The id `who` resolves to, else `who` unchanged (unregistered agents).
+fn tx_canon(tx: &Transaction, who: &str) -> Result<String> {
+    Ok(tx_find_agent(tx, who)?
+        .map(|a| a.id)
+        .unwrap_or_else(|| who.to_string()))
+}
+
+/// The current display name of `id` (or `id` itself when unknown).
+fn tx_shown(tx: &Transaction, id: &str) -> String {
+    tx_find_agent(tx, id)
+        .ok()
+        .flatten()
+        .map(|a| a.name)
+        .unwrap_or_else(|| id.to_string())
+}
+
 fn tx_get_agent(tx: &Transaction, name: &str) -> Result<AgentInfo> {
-    tx.query_row(
-        "SELECT name, role, kind, pane_id, status, context_used, last_seen \
-         FROM agents WHERE name = ?1",
-        [name],
-        row_agent,
-    )
-    .optional()
-    .ctx("get agent")?
-    .ok_or_else(|| Error::NotFound(format!("agent {name}")))
+    tx_find_agent(tx, name)?.ok_or_else(|| Error::NotFound(format!("agent {name}")))
+}
+
+/// Refuse `name` unless it is valid and no agent other than `except` uses
+/// it as id, name or alias.
+fn tx_name_free(tx: &Transaction, name: &str, except: Option<&str>) -> Result<()> {
+    if !valid_agent_name(name) {
+        return Err(Error::Invalid(format!(
+            "agent name {name:?}: use lowercase letters, digits and '-' (not a<digits>, at most 32)"
+        )));
+    }
+    for a in tx_agents(tx)? {
+        if Some(a.id.as_str()) == except {
+            continue;
+        }
+        if a.id == name || a.name == name || a.aliases.iter().any(|x| x == name) {
+            return Err(Error::Conflict(format!(
+                "agent name {name} is taken by {} ({})",
+                a.name, a.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A fresh `a<N>` id: one past the highest allocated so far.
+fn tx_new_agent_id(tx: &Transaction) -> Result<String> {
+    let n = tx_agents(tx)?
+        .iter()
+        .filter(|a| is_agent_id_shaped(&a.id))
+        .filter_map(|a| a.id[1..].parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    Ok(format!("a{}", n + 1))
 }
 
 fn tx_emit(
@@ -538,7 +626,9 @@ impl SqliteLedger {
             let r = conn
                 .query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
                 .and_then(|_| conn.execute_batch("PRAGMA synchronous = NORMAL;"))
-                .and_then(|_| conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}COMMIT;")));
+                .and_then(|_| conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}")))
+                .and_then(|_| migrate(&conn))
+                .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {
                     last = None;
@@ -1010,15 +1100,17 @@ impl Ledger for SqliteLedger {
     }
 
     fn current_task(&self, agent: &str) -> Result<Option<Task>> {
-        self.read(|tx| tx_current(tx, agent))
+        self.read(|tx| tx_current(tx, &tx_canon(tx, agent)?))
     }
 
     fn next_task(&self, agent: &str) -> Result<Option<Task>> {
         self.write(|tx| {
             let info = tx_get_agent(tx, agent)?;
+            let agent = info.id.as_str();
             if let Some(cur) = tx_current(tx, agent)? {
                 return Err(Error::Refused(format!(
-                    "{agent} already has task {} ({}); finish it first",
+                    "{} already has task {} ({}); finish it first",
+                    info.name,
                     cur.id,
                     cur.status.as_str()
                 )));
@@ -1130,6 +1222,8 @@ impl Ledger for SqliteLedger {
         agent: &str,
         commit: &CommitFields,
     ) -> Result<(Task, GateResult)> {
+        let agent_id = self.read(|tx| tx_canon(tx, agent))?;
+        let agent = agent_id.as_str();
         // Phase 1: validate (short transaction; the gate runs outside it).
         let task = self.read(|tx| {
             let t = tx_get_task(tx, id)?;
@@ -1141,8 +1235,12 @@ impl Ledger for SqliteLedger {
             }
             if t.assignee.as_deref() != Some(agent) {
                 return Err(Error::Refused(format!(
-                    "task {id} is assigned to {}, not {agent}",
-                    t.assignee.as_deref().unwrap_or("nobody")
+                    "task {id} is assigned to {}, not {}",
+                    t.assignee
+                        .as_deref()
+                        .map(|a| tx_shown(tx, a))
+                        .unwrap_or_else(|| "nobody".into()),
+                    tx_shown(tx, agent)
                 )));
             }
             Ok(t)
@@ -1162,7 +1260,12 @@ impl Ledger for SqliteLedger {
         if gate.passed && gate::is_work_tree(&self.root) {
             let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
             if !paths.is_empty() {
-                let msg = task_commit_message_with(&task, commit);
+                // The trailer names the agent by its current name.
+                let mut shown = task.clone();
+                if let Some(a) = &task.assignee {
+                    shown.assignee = Some(self.get_agent(a).map(|x| x.name).unwrap_or(a.clone()));
+                }
+                let msg = task_commit_message_with(&shown, commit);
                 note = gate::commit_paths(&self.root, &paths, &msg).map_err(|e| {
                     let _ = self.emit(
                         "task.commit_failed",
@@ -1242,6 +1345,8 @@ impl Ledger for SqliteLedger {
         path: Option<&str>,
         reason: &str,
     ) -> Result<WaitResult> {
+        let agent_id = self.read(|tx| tx_canon(tx, agent))?;
+        let agent = agent_id.as_str();
         let on = on.map(str::trim).filter(|s| !s.is_empty());
         let path = path
             .map(str::trim)
@@ -1263,7 +1368,8 @@ impl Ledger for SqliteLedger {
         self.write(|tx| {
             let Some(cur) = tx_current(tx, agent)? else {
                 return Err(Error::Refused(format!(
-                    "{agent} has no current task: only the assignee of an active task may wait"
+                    "{} has no current task: only the assignee of an active task may wait",
+                    tx_shown(tx, agent)
                 )));
             };
             let mut ready: Vec<String> = Vec::new();
@@ -1499,23 +1605,63 @@ impl Ledger for SqliteLedger {
             } else {
                 now()
             };
-            tx.execute(
-                "INSERT INTO agents (name, role, kind, pane_id, status, context_used, last_seen) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                 ON CONFLICT(name) DO UPDATE SET role = excluded.role, kind = excluded.kind, \
-                 pane_id = excluded.pane_id, status = excluded.status, \
-                 context_used = excluded.context_used, last_seen = excluded.last_seen",
-                params![
-                    info.name,
-                    info.role.as_str(),
-                    info.kind,
-                    info.pane_id,
-                    info.status,
-                    info.context_used.map(|v| v as f64),
-                    seen
-                ],
-            )
-            .ctx("register agent")?;
+            let existing = if info.id.is_empty() {
+                tx_find_agent(tx, &info.name)?
+            } else {
+                tx_find_agent(tx, &info.id)?.filter(|a| a.id == info.id)
+            };
+            match existing {
+                Some(a) => {
+                    tx.execute(
+                        "UPDATE agents SET role = ?2, kind = ?3, pane_id = ?4, status = ?5, \
+                         context_used = ?6, last_seen = ?7 WHERE id = ?1",
+                        params![
+                            a.id,
+                            info.role.as_str(),
+                            info.kind,
+                            info.pane_id,
+                            info.status,
+                            info.context_used.map(|v| v as f64),
+                            seen
+                        ],
+                    )
+                    .ctx("register agent")?;
+                }
+                None => {
+                    let id = if info.id.is_empty() {
+                        tx_new_agent_id(tx)?
+                    } else {
+                        info.id.clone()
+                    };
+                    let name = if info.name.is_empty() {
+                        id.clone()
+                    } else {
+                        info.name.clone()
+                    };
+                    // A legacy-style registration may use its id as name.
+                    if name != id {
+                        tx_name_free(tx, &name, None)?;
+                    }
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO agents ({AGENT_COLS}) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+                        ),
+                        params![
+                            id,
+                            name,
+                            to_json(&info.aliases),
+                            info.role.as_str(),
+                            info.kind,
+                            info.pane_id,
+                            info.status,
+                            info.context_used.map(|v| v as f64),
+                            seen
+                        ],
+                    )
+                    .ctx("register agent")?;
+                }
+            }
             Ok(())
         })
     }
@@ -1525,26 +1671,49 @@ impl Ledger for SqliteLedger {
     }
 
     fn list_agents(&self) -> Result<Vec<AgentInfo>> {
-        self.read(|tx| {
-            let mut st = tx
-                .prepare(
-                    "SELECT name, role, kind, pane_id, status, context_used, last_seen \
-                     FROM agents ORDER BY name",
-                )
-                .ctx("list agents")?;
-            let rows = st.query_map([], row_agent).ctx("list agents")?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .ctx("list agents")
+        self.read(tx_agents)
+    }
+
+    fn resolve_agent(&self, who: &str) -> Result<Option<AgentName>> {
+        self.read(|tx| Ok(tx_find_agent(tx, who)?.map(|a| a.id)))
+    }
+
+    fn rename_agent(&self, who: &str, new_name: &str) -> Result<AgentInfo> {
+        self.write(|tx| {
+            let mut a = tx_get_agent(tx, who)?;
+            if a.name == new_name {
+                return Ok(a);
+            }
+            tx_name_free(tx, new_name, Some(&a.id))?;
+            let old = std::mem::replace(&mut a.name, new_name.to_string());
+            a.aliases.retain(|x| x != new_name);
+            if !a.aliases.contains(&old) {
+                a.aliases.push(old.clone());
+            }
+            tx.execute(
+                "UPDATE agents SET name = ?2, aliases = ?3 WHERE id = ?1",
+                params![a.id, a.name, to_json(&a.aliases)],
+            )
+            .ctx("rename agent")?;
+            tx_emit(
+                tx,
+                "agent.renamed",
+                None,
+                Some(&a.id),
+                &json!({ "from": old, "to": a.name }),
+            )?;
+            Ok(a)
         })
     }
 
     fn heartbeat(&self, name: &str, status: Option<&str>, context_used: Option<f32>) -> Result<()> {
         self.write(|tx| {
+            let id = tx_canon(tx, name)?;
             let n = tx
                 .execute(
                     "UPDATE agents SET status = COALESCE(?2, status), \
-                     context_used = COALESCE(?3, context_used), last_seen = ?4 WHERE name = ?1",
-                    params![name, status, context_used.map(|v| v as f64), now()],
+                     context_used = COALESCE(?3, context_used), last_seen = ?4 WHERE id = ?1",
+                    params![id, status, context_used.map(|v| v as f64), now()],
                 )
                 .ctx("heartbeat")?;
             if n == 0 {

@@ -188,6 +188,7 @@ pub struct Task {
     pub accept: Option<String>,
     pub preview: Option<Preview>,
     pub status: TaskStatus,
+    /// Agent id (see [`AgentInfo`]); show it with [`AgentNames`].
     pub assignee: Option<AgentName>,
     /// Last status note (gate output tail, block reason, ...).
     pub note: Option<String>,
@@ -201,6 +202,7 @@ pub struct Task {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wait {
     pub task_id: TaskId,
+    /// Agent id.
     pub agent: AgentName,
     /// Wake when this task is done (or blocked / in review / reclaimed).
     pub on_task: Option<TaskId>,
@@ -230,6 +232,7 @@ pub enum WaitResult {
 pub struct Lease {
     pub glob: String,
     pub task_id: TaskId,
+    /// Agent id of the task's assignee.
     pub holder: AgentName,
     pub acquired_at: i64,
 }
@@ -246,9 +249,85 @@ pub enum LeaseCheck {
 
 // ───────────────────────────── agents ─────────────────────────────
 
+/// A display name: lowercase ASCII letters, digits and `-`, starting with a
+/// letter or digit, at most 32 chars. `*` (broadcast) is never a name, nor
+/// is an id-shaped `a<digits>` (it would be ambiguous with agent ids).
+pub fn valid_agent_name(s: &str) -> bool {
+    let ok_chars = !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !s.starts_with('-');
+    ok_chars && !is_agent_id_shaped(s)
+}
+
+/// `a<digits>`: the shape of ids jonggrang allocates.
+pub fn is_agent_id_shaped(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('a') && s[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// The recipient that means "every registered agent except the sender".
+pub const BROADCAST: &str = "*";
+
+/// The id `who` (id, name or alias) resolves to, else `who` itself (an
+/// unregistered agent keeps the string it was given).
+pub fn canon_agent(l: &dyn Ledger, who: &str) -> AgentName {
+    l.resolve_agent(who)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| who.to_string())
+}
+
+/// Id → current name for showing agents; unknown ids show as themselves.
+#[derive(Debug, Clone, Default)]
+pub struct AgentNames(pub std::collections::HashMap<AgentName, AgentName>);
+
+impl AgentNames {
+    pub fn of(l: &dyn Ledger) -> Self {
+        AgentNames(
+            l.list_agents()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| (a.id, a.name))
+                .collect(),
+        )
+    }
+    pub fn from_agents(agents: &[AgentInfo]) -> Self {
+        AgentNames(
+            agents
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect(),
+        )
+    }
+    /// The current name of `id` (or `id` when unknown).
+    pub fn name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.0.get(id).map(String::as_str).unwrap_or(id)
+    }
+}
+
+/// An agent's identity is split from its label:
+/// - `id` is stable, made once when the agent is registered (`a1`, `a2`, …;
+///   agents from ledgers made before ids existed keep their old name as id).
+///   `JG_AGENT` carries it, because a running process's env can't change.
+///   Tasks (`assignee`), leases (`holder`), link messages (`from`/`to`) and
+///   events store the id.
+/// - `name` is the unique, editable display name (see [`valid_agent_name`]);
+///   former names stay in `aliases`.
+///
+/// Everything that takes an agent accepts id, name or alias
+/// ([`Ledger::resolve_agent`]); everything that shows one shows `name`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
+    /// Stable id. Empty in [`Ledger::register_agent`] = allocate one (or
+    /// update the agent `name` resolves to).
+    #[serde(default)]
+    pub id: AgentName,
+    /// Current display name.
     pub name: AgentName,
+    /// Former names (oldest first); they still resolve to this agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<AgentName>,
     pub role: Role,
     /// "claude" | "pi"
     pub kind: String,
@@ -281,6 +360,7 @@ pub struct Event {
     /// "link.sent", "hook.blocked".
     pub kind: String,
     pub task_id: Option<TaskId>,
+    /// Agent id (or a pseudo-agent such as `jonggrang`).
     pub agent: Option<AgentName>,
     pub data: serde_json::Value,
 }
@@ -525,8 +605,31 @@ pub trait Ledger {
     fn touched(&self, task_id: &str) -> Result<Vec<Touched>>;
 
     // agents
+    /// Upsert an agent. With `info.id` set: that agent (created with
+    /// `info.name`, or the id as name, when new). With `info.id` empty: the
+    /// agent `info.name` resolves to, else a new one with a fresh `a<N>` id.
+    /// An existing agent keeps its name and aliases.
     fn register_agent(&self, info: AgentInfo) -> Result<()>;
+    /// By id, name or alias.
     fn get_agent(&self, name: &str) -> Result<AgentInfo>;
+    /// The id of the agent `who` names: its id, current name or an alias
+    /// (in that order). `None` when no agent matches.
+    fn resolve_agent(&self, who: &str) -> Result<Option<AgentName>> {
+        let all = self.list_agents()?;
+        let hit = all
+            .iter()
+            .find(|a| a.id == who)
+            .or_else(|| all.iter().find(|a| a.name == who))
+            .or_else(|| all.iter().find(|a| a.aliases.iter().any(|x| x == who)));
+        Ok(hit.map(|a| a.id.clone()))
+    }
+    /// Give the agent `who` (id, name or alias) the display name `new_name`;
+    /// the old name becomes an alias. Refused when `new_name` is invalid
+    /// ([`valid_agent_name`]) or is another agent's id, name or alias.
+    fn rename_agent(&self, who: &str, new_name: &str) -> Result<AgentInfo> {
+        let _ = (who, new_name);
+        Err(Error::Other("rename not supported".into()))
+    }
     fn list_agents(&self) -> Result<Vec<AgentInfo>>;
     /// Update status and/or context use; also bumps last_seen.
     fn heartbeat(&self, name: &str, status: Option<&str>, context_used: Option<f32>) -> Result<()>;
@@ -579,6 +682,7 @@ pub trait Ledger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
+    /// Stored as agent ids; [`Inbox`] reads return current names.
     pub from: AgentName,
     pub to: AgentName,
     pub body: String,
@@ -587,8 +691,12 @@ pub struct Message {
 }
 
 /// Durable inbox. Implemented by `jg_link::SqliteInbox` on the same
-/// `.jonggrang/state.db`.
+/// `.jonggrang/state.db`. Messages store agent ids; `from`, `to` and the
+/// `to` of `unread`/`history` accept id, name or alias, and returned
+/// messages carry the agents' current names.
 pub trait Inbox {
+    /// `to` = [`BROADCAST`] (`*`): one copy to every registered agent except
+    /// the sender; the returned message has `to: "*"` and the first copy's id.
     fn send(&self, from: &str, to: &str, body: &str) -> Result<Message>;
     /// Unread messages for `to`, oldest first.
     fn unread(&self, to: &str) -> Result<Vec<Message>>;
@@ -673,6 +781,8 @@ pub struct HookInput {
 /// Who is calling, from env (JG_AGENT, JG_ROLE, JG_KIND, JG_ROOT).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Identity {
+    /// `JG_AGENT`: an agent id (from `jonggrang up`), or a name/alias for
+    /// sessions started before ids; resolve with [`canon_agent`].
     pub agent: Option<AgentName>,
     pub role: Option<Role>,
     pub root: std::path::PathBuf,

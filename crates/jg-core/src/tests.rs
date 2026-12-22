@@ -19,7 +19,9 @@ fn nt(title: &str, paths: &[&str]) -> NewTask {
 
 fn agent(l: &SqliteLedger, name: &str, role: Role, kind: &str) {
     l.register_agent(AgentInfo {
+        id: name.into(),
         name: name.into(),
+        aliases: vec![],
         role,
         kind: kind.into(),
         pane_id: None,
@@ -1245,4 +1247,137 @@ fn commit_includes_cargo_lock_when_a_manifest_changed() {
     gate::commit_paths(root, &["sub/Cargo.toml".into()], "y").unwrap();
     let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(files.trim(), "sub/Cargo.toml");
+}
+
+// ───────────── agent identity: ids, names, aliases ─────────────
+
+fn new_agent(l: &SqliteLedger, name: &str) -> String {
+    l.register_agent(AgentInfo {
+        id: String::new(),
+        name: name.into(),
+        aliases: vec![],
+        role: Role::Worker,
+        kind: "claude".into(),
+        pane_id: None,
+        status: "idle".into(),
+        context_used: None,
+        last_seen: 0,
+    })
+    .unwrap();
+    l.resolve_agent(name).unwrap().unwrap()
+}
+
+/// A ledger from before agent ids (`agents.name` was the key) opens with
+/// id = old name, so stored assignees and old `JG_AGENT` values still work.
+#[test]
+fn old_schema_agents_migrate_to_id_equals_name() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".jonggrang")).unwrap();
+    {
+        let c = Connection::open(db_path(d.path())).unwrap();
+        c.execute_batch(
+            "CREATE TABLE agents (name TEXT PRIMARY KEY, role TEXT NOT NULL, kind TEXT NOT NULL,
+                pane_id TEXT, status TEXT NOT NULL, context_used REAL, last_seen INTEGER NOT NULL);
+             INSERT INTO agents VALUES ('worker-1', 'worker', 'claude', 'w1:p1', 'idle', 0.5, 7);
+             INSERT INTO agents VALUES ('lead', 'lead', 'claude', NULL, 'idle', NULL, 7);",
+        )
+        .unwrap();
+    }
+    let l = SqliteLedger::open(d.path()).unwrap();
+    let a = l.get_agent("worker-1").unwrap();
+    assert_eq!((a.id.as_str(), a.name.as_str()), ("worker-1", "worker-1"));
+    assert!(a.aliases.is_empty());
+    assert_eq!(a.pane_id.as_deref(), Some("w1:p1"));
+    assert_eq!(a.context_used, Some(0.5));
+    // Works as before: claim, current task, assignee = the old name.
+    let t = l.add_task(nt("x", &["x/**"])).unwrap();
+    assert_eq!(l.next_task("worker-1").unwrap().unwrap().id, t.id);
+    assert_eq!(
+        l.get_task(&t.id).unwrap().assignee.as_deref(),
+        Some("worker-1")
+    );
+    // New agents get a<N> ids next to the migrated ones; reopening is a no-op.
+    assert_eq!(new_agent(&l, "worker-2"), "a1");
+    drop(l);
+    let l = SqliteLedger::open(d.path()).unwrap();
+    assert_eq!(l.list_agents().unwrap().len(), 3);
+}
+
+#[test]
+fn ids_are_allocated_and_names_aliases_resolve() {
+    let (_d, l) = setup();
+    let a = new_agent(&l, "worker-1");
+    let b = new_agent(&l, "worker-2");
+    assert_eq!((a.as_str(), b.as_str()), ("a1", "a2"));
+    // Re-registering by name updates the same agent.
+    assert_eq!(new_agent(&l, "worker-1"), "a1");
+    assert_eq!(l.list_agents().unwrap().len(), 2);
+    // Data stores the id; any of id/name resolves for the API.
+    let t = l.add_task(nt("x", &["x/**"])).unwrap();
+    l.next_task("worker-1").unwrap();
+    assert_eq!(l.get_task(&t.id).unwrap().assignee.as_deref(), Some("a1"));
+    assert_eq!(l.current_task("a1").unwrap().unwrap().id, t.id);
+
+    let r = l.rename_agent("worker-1", "builder").unwrap();
+    assert_eq!((r.id.as_str(), r.name.as_str()), ("a1", "builder"));
+    assert_eq!(r.aliases, vec!["worker-1"]);
+    for who in ["a1", "builder", "worker-1"] {
+        assert_eq!(
+            l.resolve_agent(who).unwrap().as_deref(),
+            Some("a1"),
+            "{who}"
+        );
+        assert_eq!(l.current_task(who).unwrap().unwrap().id, t.id, "{who}");
+    }
+    l.heartbeat("worker-1", Some("working"), None).unwrap();
+    assert_eq!(l.get_agent("builder").unwrap().status, "working");
+    // Duplicates (name, alias or id of another agent) and bad names refuse.
+    for taken in ["worker-2", "a2", "a1"] {
+        assert!(l.rename_agent("builder", taken).is_err(), "{taken}");
+    }
+    assert!(matches!(
+        l.rename_agent("worker-2", "worker-1"),
+        Err(Error::Conflict(_))
+    ));
+    for bad in ["*", "Bob", "", "-x", "a7", "has space"] {
+        assert!(
+            matches!(l.rename_agent("builder", bad), Err(Error::Invalid(_))),
+            "{bad:?}"
+        );
+    }
+    // A new agent can't take another's name or alias either.
+    for taken in ["builder", "worker-1"] {
+        let r = l.register_agent(AgentInfo {
+            id: "a9".into(),
+            name: taken.into(),
+            ..l.get_agent("worker-2").unwrap()
+        });
+        assert!(matches!(r, Err(Error::Conflict(_))), "{taken}: {r:?}");
+    }
+    let renamed_back = l.rename_agent("a1", "worker-1").unwrap();
+    assert_eq!(renamed_back.aliases, vec!["builder"]);
+    assert_eq!(l.resolve_agent("nobody").unwrap(), None);
+    assert!(l
+        .events_since(0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "agent.renamed"));
+}
+
+/// The commit trailer names the agent by its current name.
+#[test]
+fn commit_trailer_uses_current_name() {
+    let d = repo();
+    let root = d.path();
+    let l = SqliteLedger::open(root).unwrap();
+    let id = new_agent(&l, "worker-1");
+    let t = l.add_task(nt("named", &["a.txt"])).unwrap();
+    l.next_task(&id).unwrap();
+    l.rename_agent(&id, "builder").unwrap();
+    l.record_base(&t.id, "a.txt", None).unwrap();
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    let (t, g) = l.finish(&t.id, "worker-1").unwrap();
+    assert!(g.passed && t.status == TaskStatus::Done);
+    let body = git(root, &["log", "-1", "--format=%B"]);
+    assert!(body.contains("Jonggrang-Agent: builder\n"), "{body}");
 }

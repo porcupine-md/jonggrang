@@ -83,13 +83,37 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     tasks.sort_by_key(|t| (rank(t.status), t.created_at, natural(&t.id)));
     let ready = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
     let events = recent_events(p, n_events)?;
+    let agents = l.list_agents()?;
+    // The ledger stores agent ids; a snapshot is for showing, so it carries
+    // the agents' current names (agents themselves keep both).
+    let names = AgentNames::from_agents(&agents);
+    let shown = |id: &mut String| *id = names.name(id).to_string();
+    for t in &mut tasks {
+        if let Some(a) = t.assignee.as_mut() {
+            shown(a);
+        }
+    }
+    let mut leases = l.leases()?;
+    for x in &mut leases {
+        shown(&mut x.holder);
+    }
+    let mut events = events;
+    for e in &mut events {
+        if let Some(a) = e.agent.as_mut() {
+            shown(a);
+        }
+    }
+    let mut waits = l.waits()?;
+    for w in &mut waits {
+        shown(&mut w.agent);
+    }
     Ok(Snapshot {
         tasks,
         ready,
-        agents: l.list_agents()?,
-        leases: l.leases()?,
+        agents,
+        leases,
         events,
-        waits: l.waits()?,
+        waits,
     })
 }
 
@@ -374,7 +398,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         ));
         for a in &s.agents {
             let st = live
-                .and_then(|m| m.get(&a.name))
+                .and_then(|m| m.get(&a.id))
                 .cloned()
                 .unwrap_or_else(|| a.status.clone());
             let kind = match a.kind.as_str() {
