@@ -13,6 +13,11 @@
 //!     role: lead         # lead | worker | reviewer (at most one lead)
 //!     harness: claude    # claude | pi
 //!     tab: team
+//! autoscale:            # optional: the board sizes the team (off by default)
+//!   enabled: true
+//!   min_workers: 1
+//!   harnesses: [claude, pi]
+//!   idle_secs: 300
 //! ```
 //!
 //! Without the file `up` uses [`Team::default_team`]. Agent names become
@@ -92,6 +97,54 @@ fn default_max_agents() -> usize {
     DEFAULT_MAX_AGENTS
 }
 
+fn default_min_workers() -> usize {
+    1
+}
+
+fn default_harnesses() -> Vec<String> {
+    ["claude", "pi"].iter().map(|s| s.to_string()).collect()
+}
+
+fn default_idle_secs() -> i64 {
+    300
+}
+
+/// The `autoscale:` block: the board adds and stops workers by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Autoscale {
+    /// Off: the lead sizes the team (agent_add / agent_stop).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Workers kept even when nothing is ready (the lead is not counted).
+    #[serde(default = "default_min_workers")]
+    pub min_workers: usize,
+    /// Harnesses of added workers, in turn and balanced over the live ones;
+    /// a ready task's `agent` picks its own.
+    #[serde(default = "default_harnesses")]
+    pub harnesses: Vec<String>,
+    /// An idle worker is stopped after this long without a ready task.
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: i64,
+}
+
+impl Default for Autoscale {
+    fn default() -> Self {
+        Autoscale {
+            enabled: false,
+            min_workers: default_min_workers(),
+            harnesses: default_harnesses(),
+            idle_secs: default_idle_secs(),
+        }
+    }
+}
+
+impl Autoscale {
+    fn is_default(&self) -> bool {
+        *self == Autoscale::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Team {
@@ -103,6 +156,10 @@ pub struct Team {
     pub tabs: Vec<TabSpec>,
     #[serde(default)]
     pub agents: Vec<AgentSpec>,
+    /// Off unless the file says otherwise (then left out of the file and
+    /// of `up --json`, so teams without the block are unchanged).
+    #[serde(default, skip_serializing_if = "Autoscale::is_default")]
+    pub autoscale: Autoscale,
 }
 
 /// Commented example `jonggrang init` writes when there is no team file:
@@ -126,6 +183,17 @@ pub const EXAMPLE: &str = "\
 #   role:    lead | worker | reviewer; at most one lead
 #   harness: claude | pi
 #   tab:     an agents tab above
+#
+# autoscale: let the board size the team (off by default). A round with ready
+#   worker tasks whose paths are disjoint adds workers up to max_agents (the
+#   harnesses in turn, balanced; a task's `agent` picks its own), and workers
+#   idle longer than idle_secs are stopped once no ready task remains, never
+#   below min_workers and never one holding a task.
+# autoscale:
+#   enabled: true
+#   min_workers: 1
+#   harnesses: [claude, pi]
+#   idle_secs: 300
 #
 # `jonggrang up --lead K --workers K1,K2` overrides the agents.
 max_agents: 6
@@ -438,6 +506,55 @@ impl Team {
                 Some(_) => {}
             }
         }
+        self.validate_autoscale(src)?;
+        Ok(())
+    }
+
+    /// The `autoscale:` block, when the file sets one (a block equal to the
+    /// default was never written, so it is not held against `max_agents`).
+    fn validate_autoscale(&self, src: &str) -> anyhow::Result<()> {
+        if self.autoscale.is_default() {
+            return Ok(());
+        }
+        let a = &self.autoscale;
+        let err = |field: &str, msg: String| -> anyhow::Error {
+            match key_line(src, "autoscale", field) {
+                Some(n) => anyhow::anyhow!("{TEAM_FILE} line {n}: autoscale.{field}: {msg}"),
+                None => anyhow::anyhow!("{TEAM_FILE}: autoscale.{field}: {msg}"),
+            }
+        };
+        if a.harnesses.is_empty() {
+            bail!(err("harnesses", "at least one harness is needed".into()));
+        }
+        if let Some(bad) = a
+            .harnesses
+            .iter()
+            .find(|h| !crate::setup::KINDS.contains(&h.as_str()))
+        {
+            return Err(err(
+                "harnesses",
+                format!("unknown harness {bad:?}: use claude or pi"),
+            ));
+        }
+        if a.idle_secs < 1 {
+            bail!(err("idle_secs", "must be at least 1".into()));
+        }
+        // Workers fit beside the lead(s): min_workers must leave the team possible.
+        let leads = self
+            .agents
+            .iter()
+            .filter(|s| s.role() == Role::Lead)
+            .count();
+        let room = self.max_agents.saturating_sub(leads);
+        if a.min_workers > room {
+            bail!(err(
+                "min_workers",
+                format!(
+                    "{} is more than the {room} worker slot(s) under max_agents {}",
+                    a.min_workers, self.max_agents
+                )
+            ));
+        }
         Ok(())
     }
 
@@ -530,6 +647,28 @@ fn line_of(src: &str, section: &str, i: usize, field: &str) -> Option<usize> {
     item_line
 }
 
+/// 1-based line of `field:` under the top-level mapping `section` (best
+/// effort, as [`line_of`]).
+fn key_line(src: &str, section: &str, field: &str) -> Option<usize> {
+    let lines: Vec<&str> = src.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.trim_end() == format!("{section}:"))?;
+    for (n, l) in lines.iter().enumerate().skip(start + 1) {
+        let t = l.trim_start();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !l.starts_with(' ') {
+            break; // next top-level key
+        }
+        if t.starts_with(&format!("{field}:")) {
+            return Some(n + 1);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,5 +707,34 @@ mod tests {
         assert_eq!(t.max_agents, DEFAULT_MAX_AGENTS);
         assert_eq!(t.agents.len(), 1);
         assert_eq!(t.agents[0].role(), Role::Lead);
+        assert!(t.autoscale == Autoscale::default() && !t.autoscale.enabled);
+        assert!(!serde_yaml::to_string(&t).unwrap().contains("autoscale"));
+    }
+
+    #[test]
+    fn autoscale_block_parses_and_its_errors_name_the_line() {
+        let src = "max_agents: 3
+tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\nautoscale:\n  enabled: true\n  min_workers: 2\n  harnesses: [pi]\n  idle_secs: 60\n";
+        let t = Team::parse(src).unwrap();
+        assert_eq!(
+            t.autoscale,
+            Autoscale {
+                enabled: true,
+                min_workers: 2,
+                harnesses: vec!["pi".into()],
+                idle_secs: 60,
+            }
+        );
+        assert!(serde_yaml::to_string(&t).unwrap().contains("autoscale:"));
+        // min_workers must fit beside the lead (3 - 1 = 2 slots): line 12.
+        let e = Team::parse(&src.replace("min_workers: 2", "min_workers: 3"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("line 12") && e.contains("autoscale.min_workers") && e.contains("2 worker"),
+            "{e}"
+        );
+        assert_eq!(key_line(src, "autoscale", "idle_secs"), Some(14));
+        assert_eq!(key_line(src, "autoscale", "nowhere"), None);
     }
 }

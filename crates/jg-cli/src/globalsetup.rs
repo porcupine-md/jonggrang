@@ -192,6 +192,7 @@ impl Answers {
             max_agents: self.max_agents,
             tabs,
             agents,
+            autoscale: Default::default(),
         }
     }
 

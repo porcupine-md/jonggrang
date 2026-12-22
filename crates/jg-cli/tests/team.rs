@@ -294,3 +294,94 @@ fn max_agents_defaults_to_6_and_must_fit_the_agents() {
     let v = dry(d.path(), &["--workers", "pi,pi,pi"]);
     assert_eq!(v["max_agents"], 4);
 }
+
+// ───────────── autoscale ─────────────
+
+/// A one-tab team, the lead alone (8 lines).
+const LEAD_ONLY: &str = "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n";
+
+#[test]
+fn autoscale_is_off_unless_the_block_says_otherwise() {
+    let d = project();
+    let file = d.path().join("jonggrang.yaml");
+    std::fs::write(&file, LEAD_ONLY).unwrap();
+    assert_eq!(
+        dry(d.path(), &[])["autoscale"],
+        Value::Null,
+        "no block, no key"
+    );
+    // Only `enabled: true`: the rest defaults.
+    std::fs::write(&file, format!("{LEAD_ONLY}autoscale:\n  enabled: true\n")).unwrap();
+    let a = &dry(d.path(), &[])["autoscale"];
+    assert_eq!(a["enabled"], true);
+    assert_eq!(a["min_workers"], 1);
+    assert_eq!(a["harnesses"], serde_json::json!(["claude", "pi"]));
+    assert_eq!(a["idle_secs"], 300);
+    // Explicit values round-trip.
+    std::fs::write(
+        &file,
+        format!("{LEAD_ONLY}autoscale:\n  enabled: false\n  min_workers: 3\n  harnesses: [pi]\n  idle_secs: 45\n"),
+    )
+    .unwrap();
+    let a = &dry(d.path(), &[])["autoscale"];
+    assert_eq!(a["enabled"], false);
+    assert_eq!(a["min_workers"], 3);
+    assert_eq!(a["harnesses"], serde_json::json!(["pi"]));
+    assert_eq!(a["idle_secs"], 45);
+}
+
+#[test]
+fn autoscale_errors_name_the_field_and_line() {
+    let d = project();
+    // `autoscale:` is line 9 of the file.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "autoscale:\n  harnesses: [codex]\n",
+            &["line 10", "autoscale.harnesses", "codex"],
+        ),
+        (
+            "autoscale:\n  enabled: true\n  harnesses: []\n",
+            &["line 11", "autoscale.harnesses", "at least one"],
+        ),
+        (
+            "autoscale:\n  idle_secs: 0\n",
+            &["line 10", "autoscale.idle_secs"],
+        ),
+        (
+            "autoscale:\n  min_workers: 6\n",
+            &[
+                "line 10",
+                "autoscale.min_workers",
+                "5 worker slot",
+                "max_agents 6",
+            ],
+        ),
+        ("autoscale:\n  colour: red\n", &["line 10", "colour"]),
+    ];
+    for (block, want) in cases {
+        let e = refused(d.path(), &format!("{LEAD_ONLY}{block}"));
+        for w in *want {
+            assert!(e.contains(w), "missing {w:?} in:\n{e}");
+        }
+    }
+    // min_workers fits when max_agents leaves room beside the lead.
+    std::fs::write(
+        d.path().join("jonggrang.yaml"),
+        format!("max_agents: 4\n{LEAD_ONLY}autoscale:\n  enabled: true\n  min_workers: 3\n"),
+    )
+    .unwrap();
+    assert_eq!(dry(d.path(), &[])["autoscale"]["min_workers"], 3);
+    // Flags raising max_agents do not change the block.
+    assert_eq!(
+        dry(d.path(), &["--workers", "pi,pi"])["autoscale"]["min_workers"],
+        3
+    );
+    // A block equal to the default is nothing written: not held against
+    // max_agents, and left out of the output.
+    std::fs::write(
+        d.path().join("jonggrang.yaml"),
+        format!("max_agents: 1\n{LEAD_ONLY}autoscale:\n  enabled: false\n"),
+    )
+    .unwrap();
+    assert_eq!(dry(d.path(), &[])["autoscale"], Value::Null);
+}
