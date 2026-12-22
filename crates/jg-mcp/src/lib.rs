@@ -376,9 +376,6 @@ impl Server<'_> {
             "mem_search" => self.mem_search(args),
             "mem_get" => self.mem_get(args),
             "mem_add" => self.mem_add(args),
-            "agent_rename" => self.agent_rename(args),
-            "agent_add" => self.agent_add(args),
-            "agent_stop" => self.agent_stop(args),
             _ => {
                 return tools_agent::call(self, name, args)
                     .or_else(|| tools_review::call(self, name, args))
@@ -629,66 +626,6 @@ impl Server<'_> {
                 "{tool} refused: only the lead may do this; link_send the lead to ask"
             ))
         }
-    }
-
-    fn agent_add(&self, args: &Map<String, Value>) -> ToolOut {
-        self.lead_only("agent_add")?;
-        let role = opt_str(args, "role")?.unwrap_or_else(|| "worker".into());
-        let harness = opt_str(args, "harness")?.unwrap_or_else(|| "claude".into());
-        if role != "worker" && role != "reviewer" {
-            return Err("role must be worker or reviewer".into());
-        }
-        if harness != "claude" && harness != "pi" {
-            return Err("harness must be claude or pi".into());
-        }
-        let mut argv = vec![
-            "agent".into(),
-            "add".into(),
-            "--role".into(),
-            role,
-            "--harness".into(),
-            harness,
-            "--json".into(),
-        ];
-        if let Some(name) = opt_str(args, "name")? {
-            argv.push("--name".into());
-            argv.push(name);
-        }
-        if let Some(tab) = opt_str(args, "tab")? {
-            argv.push("--tab".into());
-            argv.push(tab);
-        }
-        run_jonggrang(&argv)
-    }
-
-    fn agent_stop(&self, args: &Map<String, Value>) -> ToolOut {
-        self.lead_only("agent_stop")?;
-        let agent = req_str(args, "agent")?;
-        run_jonggrang(&["agent", "stop", &agent, "--json"])
-    }
-
-    fn agent_rename(&self, args: &Map<String, Value>) -> ToolOut {
-        if self.id.role != Some(Role::Lead) {
-            return Err(
-                "agent_rename refused: only the lead may rename agents; link_send the lead to ask"
-                    .into(),
-            );
-        }
-        let who = req_str(args, "agent")?;
-        let name = req_str(args, "name")?;
-        let from = self.me()?.to_string();
-        let candi = jg_runtime::Candi::connect().ok();
-        let Renamed { info, warning } =
-            rename_and_tell(self.ledger, self.inbox, &from, &who, &name, candi.as_ref())
-                .map_err(fmt_err)?;
-        let mut out = format!(
-            "renamed to {} (id {}); the old name still resolves",
-            info.name, info.id
-        );
-        if let Some(w) = warning {
-            out.push_str(&format!(" (warning: {w})"));
-        }
-        Ok(out)
     }
 
     fn task_add(&self, args: &Map<String, Value>) -> ToolOut {
@@ -1204,34 +1141,6 @@ fn core_tool_defs() -> Vec<Value> {
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
             }),
             &["title"],
-        ),
-        tool(
-            "agent_add",
-            "Add an agent to the running team. Lead only. Never exceeds max_agents.",
-            json!({
-                "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
-                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. Default claude."},
-                "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
-                "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."}
-            }),
-            &[],
-        ),
-        tool(
-            "agent_stop",
-            "Stop a running agent (close its pane, requeue its task). Lead only. Cannot stop the lead.",
-            json!({
-                "agent": {"type": "string", "description": "Agent id, current name or former name."}
-            }),
-            &["agent"],
-        ),
-        tool(
-            "agent_rename",
-            "Rename an agent. The old name stays an alias, so messages to it still arrive. Lead only. Tells the team and the renamed agent.",
-            json!({
-                "agent": {"type": "string", "description": "Agent id, current name or former name."},
-                "name": {"type": "string", "description": "New display name."}
-            }),
-            &["agent", "name"],
         ),
         tool(
             "lease_list",

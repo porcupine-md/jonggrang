@@ -1,18 +1,184 @@
-//! Agent lifecycle tools (stop, retire, replace an agent; capacity).
-//!
-//! Scaffold: filled in by the `agent-lifecycle` task. Add tool schemas to
-//! [`defs`] (appended to `tool_defs()` after the core tools) and dispatch
-//! them in [`call`] (tried after the core tools; return `None` for names
-//! this module does not own). Tests go in `tests_agent.rs`.
-use crate::{Server, ToolOut};
-use serde_json::{Map, Value};
+//! Lead tools that change the running team: `agent_add` (with `save`),
+//! `agent_stop`, `agent_restart`, `agent_forget` (`all` = prune),
+//! `agent_hide`, `agent_show` and `agent_rename`. All are lead only. Except
+//! rename, they shell out to the `jonggrang agent …` CLI (`JONGGRANG_BIN` in
+//! tests), so they behave exactly like the commands a human runs.
+use crate::{
+    fmt_err, opt_str, rename_and_tell, req_str, run_jonggrang, tool, Renamed, Server, ToolOut,
+};
+use serde_json::{json, Map, Value};
 
 /// This module's tool schemas (built with `crate::tool`).
 pub(crate) fn defs() -> Vec<Value> {
-    Vec::new()
+    let agent = |what: &str| json!({"type": "string", "description": format!("Agent id, current name or former name. {what}")});
+    vec![
+        tool(
+            "agent_add",
+            "Add an agent to the running team. Lead only. Never exceeds max_agents.",
+            json!({
+                "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
+                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. Default claude."},
+                "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
+                "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
+                "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."}
+            }),
+            &[],
+        ),
+        tool(
+            "agent_stop",
+            "Stop a running agent (close its pane, requeue its task). Lead only. Cannot stop the lead.",
+            json!({"agent": agent("")}),
+            &["agent"],
+        ),
+        tool(
+            "agent_restart",
+            "Restart a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab. A task it still holds stays its own. Lead only. Refused while its pane is alive.",
+            json!({"agent": agent("")}),
+            &["agent"],
+        ),
+        tool(
+            "agent_forget",
+            "Remove a gone agent with no current task from the team, freeing its name for agent_add. With all: true, forget every gone agent (ones still holding a task are kept). Lead only.",
+            json!({
+                "agent": agent("Omit with all."),
+                "all": {"type": "boolean", "description": "Forget every gone agent instead of one."}
+            }),
+            &[],
+        ),
+        tool(
+            "agent_hide",
+            "Move an agent's pane to the background `hidden` tab. It keeps running and gets messages. With all: true, hide every visible worker and reviewer (never the lead). Lead only.",
+            json!({
+                "agent": agent("Omit with all."),
+                "all": {"type": "boolean", "description": "Hide every visible worker and reviewer."}
+            }),
+            &[],
+        ),
+        tool(
+            "agent_show",
+            "Bring a hidden agent's pane back to its team tab. With all: true, show every hidden agent. Lead only.",
+            json!({
+                "agent": agent("Omit with all."),
+                "all": {"type": "boolean", "description": "Show every hidden agent."}
+            }),
+            &[],
+        ),
+        tool(
+            "agent_rename",
+            "Rename an agent. The old name stays an alias, so messages to it still arrive. Lead only. Tells the team and the renamed agent.",
+            json!({
+                "agent": agent(""),
+                "name": {"type": "string", "description": "New display name."}
+            }),
+            &["agent", "name"],
+        ),
+    ]
 }
 
 /// Run tool `name` if this module owns it, else `None`.
-pub(crate) fn call(_srv: &Server, _name: &str, _args: &Map<String, Value>) -> Option<ToolOut> {
-    None
+pub(crate) fn call(srv: &Server, name: &str, args: &Map<String, Value>) -> Option<ToolOut> {
+    Some(match name {
+        "agent_add" => agent_add(srv, args),
+        "agent_stop" => one(srv, args, "agent_stop", "stop"),
+        "agent_restart" => one(srv, args, "agent_restart", "restart"),
+        "agent_forget" => one_or_all(srv, args, "agent_forget", &["forget"], &["prune"]),
+        "agent_hide" => one_or_all(srv, args, "agent_hide", &["hide"], &["hide", "--all"]),
+        "agent_show" => one_or_all(srv, args, "agent_show", &["show"], &["show", "--all"]),
+        "agent_rename" => agent_rename(srv, args),
+        _ => return None,
+    })
+}
+
+/// An optional boolean argument.
+fn opt_bool(args: &Map<String, Value>, key: &str) -> std::result::Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{key} must be true or false")),
+    }
+}
+
+fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
+    srv.lead_only("agent_add")?;
+    let role = opt_str(args, "role")?.unwrap_or_else(|| "worker".into());
+    let harness = opt_str(args, "harness")?.unwrap_or_else(|| "claude".into());
+    if role != "worker" && role != "reviewer" {
+        return Err("role must be worker or reviewer".into());
+    }
+    if harness != "claude" && harness != "pi" {
+        return Err("harness must be claude or pi".into());
+    }
+    let save = opt_bool(args, "save")?;
+    let mut argv: Vec<String> = vec![
+        "agent".into(),
+        "add".into(),
+        "--role".into(),
+        role,
+        "--harness".into(),
+        harness,
+        "--json".into(),
+    ];
+    if let Some(name) = opt_str(args, "name")? {
+        argv.push("--name".into());
+        argv.push(name);
+    }
+    if let Some(tab) = opt_str(args, "tab")? {
+        argv.push("--tab".into());
+        argv.push(tab);
+    }
+    if save {
+        argv.push("--save".into());
+    }
+    run_jonggrang(&argv)
+}
+
+/// `jonggrang agent <cmd> <agent> --json`.
+fn one(srv: &Server, args: &Map<String, Value>, tool: &str, cmd: &str) -> ToolOut {
+    srv.lead_only(tool)?;
+    let agent = req_str(args, "agent")?;
+    run_jonggrang(&["agent", cmd, agent.as_str(), "--json"])
+}
+
+/// `jonggrang agent <one…> <agent> --json`, or `agent <all…> --json` with
+/// `all: true`. Exactly one of `agent` and `all` must be given.
+fn one_or_all(
+    srv: &Server,
+    args: &Map<String, Value>,
+    tool: &str,
+    one: &[&str],
+    all: &[&str],
+) -> ToolOut {
+    srv.lead_only(tool)?;
+    let agent = opt_str(args, "agent")?.filter(|s| !s.trim().is_empty());
+    let mut argv: Vec<String> = vec!["agent".into()];
+    match (agent, opt_bool(args, "all")?) {
+        (Some(_), true) => return Err(format!("{tool}: pass agent or all: true, not both")),
+        (None, false) => return Err(format!("{tool}: pass agent, or all: true")),
+        (Some(a), false) => {
+            argv.extend(one.iter().map(|s| s.to_string()));
+            argv.push(a);
+        }
+        (None, true) => argv.extend(all.iter().map(|s| s.to_string())),
+    }
+    argv.push("--json".into());
+    run_jonggrang(&argv)
+}
+
+fn agent_rename(srv: &Server, args: &Map<String, Value>) -> ToolOut {
+    srv.lead_only("agent_rename")?;
+    let who = req_str(args, "agent")?;
+    let name = req_str(args, "name")?;
+    let from = srv.me()?.to_string();
+    let candi = jg_runtime::Candi::connect().ok();
+    let Renamed { info, warning } =
+        rename_and_tell(srv.ledger, srv.inbox, &from, &who, &name, candi.as_ref())
+            .map_err(fmt_err)?;
+    let mut out = format!(
+        "renamed to {} (id {}); the old name still resolves",
+        info.name, info.id
+    );
+    if let Some(w) = warning {
+        out.push_str(&format!(" (warning: {w})"));
+    }
+    Ok(out)
 }
