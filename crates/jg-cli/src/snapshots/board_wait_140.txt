@@ -8,7 +8,7 @@
  ○ t6  README usage section                                     —                │                                                         │
  ✔ t1  Todo store                                               worker-1         │goal                                                     │
 ── AGENTS ───────────────────────────────────────────────────────────────── 3 ── │  Implement POST /todos with validation with tests.      │
- ● lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │                                                         │
+ ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │                                                         │
  ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  15s                             │paths   src/t3/**  test/t3/**                            │
  ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  15s                             │leases  none held                                        │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │touched src/t2/list.rs  test/t2/list.rs                  │
@@ -31,4 +31,4 @@
                                                                                  │                                                         │
                                                                                  ╰─────────────────────────────────────────────────────────╯
  07:59:30 nudged worker-2 toward t3
- j/k select · ⏎ jump to worker · d diff · f files · D diffs · r retry · b block · l links · m memory · ? help · q quit
+ j/k sel · ⏎ jump · d diff · f files · D diffs · r retry · b block · l links · m mem · a add · x stop · n ren · y lay · ? help · q quit

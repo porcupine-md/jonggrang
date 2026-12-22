@@ -8,7 +8,7 @@
  ○ an-id-that-is-far-t…  README usage section                   —                │goal                                                     │
  ✔ t1                    Todo store                             worker-1         │  Implement Validation errors as JSON with tests.        │
 ── AGENTS ───────────────────────────────────────────────────────────────── 3 ── │                                                         │
- ● lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t4/**  test/t4/**                            │
+ ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t4/**  test/t4/**                            │
  ● worker-1 claude working memo…▰▰▰▰▰▱▱▱▱▱  47%  15s                             │leases  none held                                        │
  ● worker-2 pi     working task…▰▰▰▰▰▰▰▰▰▱  88%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │gate    cargo test t4                                    │
@@ -31,4 +31,4 @@
                                                                                  │                                                         │
                                                                                  ╰─────────────────────────────────────────────────────────╯
  07:59:30 nudged worker-2 toward t3
- j/k select · ⏎ jump to worker · d diff · f files · D diffs · r retry · b block · l links · m memory · ? help · q quit
+ j/k sel · ⏎ jump · d diff · f files · D diffs · r retry · b block · l links · m mem · a add · x stop · n ren · y lay · ? help · q quit

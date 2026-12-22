@@ -8,7 +8,7 @@
  ○ t6  README usage section                                     —                │goal                                                     │
  ✔ t1  Todo store                                               worker-1         │  Implement GET /todos endpoint with tests.              │
 ── AGENTS ───────────────────────────────────────────────────────────────── 3 ── │                                                         │
- ● lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t2/**  test/t2/**                            │
+ ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t2/**  test/t2/**                            │
  ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  15s                             │leases  2 held                                           │
  ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │gate    cargo test t2                                    │
@@ -31,4 +31,4 @@
                                                                                  │                                                         │
                                                                                  ╰─────────────────────────────────────────────────────────╯
  07:59:30 nudged worker-2 toward t3
- j/k select · ⏎ jump to worker · d diff · f files · D diffs · r retry · b block · l links · m memory · ? help · q quit
+ j/k sel · ⏎ jump · d diff · f files · D diffs · r retry · b block · l links · m mem · a add · x stop · n ren · y lay · ? help · q quit

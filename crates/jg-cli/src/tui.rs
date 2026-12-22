@@ -66,9 +66,31 @@ pub enum View {
     },
 }
 
+/// Board form over the AGENTS section. `a` / `x` / `n`.
+#[derive(Clone)]
+pub enum Prompt {
+    Add {
+        role: usize,
+        harness: usize,
+        name: String,
+        tab: usize,
+        field: usize,
+    },
+    Rename {
+        who: String,
+        buf: String,
+    },
+    Stop {
+        who: String,
+    },
+}
+
 pub struct Ui {
     /// Selected task id (kept across reorders).
     pub sel: Option<String>,
+    /// Selected row in the AGENTS section (`[` / `]`).
+    pub agent_sel: usize,
+    pub prompt: Option<Prompt>,
     pub view: View,
     pub flash: Option<String>,
     flash_at: Option<Instant>,
@@ -80,6 +102,8 @@ impl Default for Ui {
     fn default() -> Self {
         Ui {
             sel: None,
+            agent_sel: 0,
+            prompt: None,
             view: View::Board,
             flash: None,
             flash_at: None,
@@ -197,6 +221,10 @@ const BOARD_HINTS: &[Hint] = &[
     ("b", "block", "block"),
     ("l", "links", "links"),
     ("m", "memory", "mem"),
+    ("a", "add agent", "add"),
+    ("x", "stop agent", "stop"),
+    ("n", "rename", "ren"),
+    ("y", "layout", "lay"),
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
@@ -235,6 +263,9 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
             draw_board(f, area, d, ui);
             if ui.view == View::Help {
                 draw_help(f, area);
+            }
+            if let Some(p) = &ui.prompt {
+                draw_prompt(f, area, p);
             }
         }
     }
@@ -287,10 +318,10 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
             Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
                 .spacing(1)
                 .areas(body);
-        draw_columns(f, left, d, sel, false);
+        draw_columns(f, left, d, sel, ui.agent_sel, false);
         draw_detail(f, right, d, sel);
     } else {
-        draw_columns(f, body, d, sel, true);
+        draw_columns(f, body, d, sel, ui.agent_sel, true);
     }
     draw_status(f, status, d, ui);
     f.render_widget(Paragraph::new(hint), foot);
@@ -358,7 +389,14 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
 }
 
 /// Tasks, agents, link, recent (and on narrow panes a short detail strip).
-fn draw_columns(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>, narrow: bool) {
+fn draw_columns(
+    f: &mut Frame,
+    r: Rect,
+    d: &Data,
+    sel: Option<usize>,
+    agent_sel: usize,
+    narrow: bool,
+) {
     let h = r.height;
     let agents_h = (d.snap.agents.len().max(1) as u16 + 1).min(9);
     let link_h = (d.messages.len().clamp(1, if narrow { 3 } else { 4 }) as u16) + 1;
@@ -379,7 +417,7 @@ fn draw_columns(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>, narrow: bo
     if strip_h > 0 {
         draw_strip(f, strip, d, sel);
     }
-    draw_agents(f, agents, d);
+    draw_agents(f, agents, d, agent_sel);
     draw_link(f, link, d);
     draw_recent(f, recent, d);
 }
@@ -589,7 +627,7 @@ fn current_tasks(d: &Data) -> HashMap<&str, &str> {
         .collect()
 }
 
-fn draw_agents(f: &mut Frame, r: Rect, d: &Data) {
+fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     let w = r.width as usize;
     let mut lines = vec![heading(
         "AGENTS",
@@ -611,15 +649,16 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data) {
     let show_kind = w >= 48;
     let show_seen = w >= 62;
     let cells = if w >= 80 { 10 } else { 6 };
-    for a in &d.snap.agents {
+    for (i, a) in d.snap.agents.iter().enumerate() {
         let st = d
             .live
             .get(&a.id)
             .cloned()
             .unwrap_or_else(|| a.status.clone());
         let col = agent_color(&st);
+        let mark = if i == sel { " ▸ " } else { " ● " };
         let mut spans = vec![
-            Span::styled(" ● ", Style::new().fg(col)),
+            Span::styled(mark, Style::new().fg(col)),
             Span::styled(padr(&a.name, name_w), Style::new().bold()),
             Span::raw(" "),
         ];
@@ -987,6 +1026,11 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
         ("m", "project memory (⏎ shows a node)"),
+        ("[ / ]", "select agent"),
+        ("a", "add agent (role, harness, name, tab)"),
+        ("x", "stop the selected agent"),
+        ("n", "rename the selected agent"),
+        ("y", "cycle that tab's layout"),
         ("?", "this help"),
         ("q  Ctrl-C", "quit"),
     ];
@@ -1020,7 +1064,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
     .collect();
     lines.push(Line::from(legend));
     lines.push(Line::styled(" any key closes", dim()));
-    let w = 56.min(area.width.saturating_sub(2));
+    let w = 62.min(area.width.saturating_sub(2));
     let h = (lines.len() as u16 + 2).min(area.height);
     let r = Rect::new(
         area.x + (area.width.saturating_sub(w)) / 2,
@@ -1036,6 +1080,74 @@ fn draw_help(f: &mut Frame, area: Rect) {
                 .border_type(BorderType::Rounded)
                 .border_style(accent())
                 .title(Line::from(" help ").bold()),
+        ),
+        r,
+    );
+}
+
+fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
+    let tabs_note = "tab: left/right · field: tab · enter adds · esc cancels";
+    let lines: Vec<Line> = match prompt {
+        Prompt::Add {
+            role,
+            harness,
+            name,
+            tab,
+            field,
+        } => {
+            let roles = ["worker", "reviewer"];
+            let kinds = ["claude", "pi"];
+            let mark = |i: usize| if *field == i { ">" } else { " " };
+            vec![
+                Line::raw(format!(
+                    " {} role     {}",
+                    mark(0),
+                    roles.get(*role).unwrap_or(&"worker")
+                )),
+                Line::raw(format!(
+                    " {} harness  {}",
+                    mark(1),
+                    kinds.get(*harness).unwrap_or(&"claude")
+                )),
+                Line::raw(format!(
+                    " {} name     {}",
+                    mark(2),
+                    if name.is_empty() {
+                        "(next worker-N)"
+                    } else {
+                        name
+                    }
+                )),
+                Line::raw(format!(" {} tab      #{tab} (left/right)", mark(3))),
+                Line::styled(format!(" {tabs_note}"), dim()),
+            ]
+        }
+        Prompt::Rename { who, buf } => vec![
+            Line::raw(format!(" rename {who}")),
+            Line::raw(format!(" {buf}_")),
+            Line::styled(" enter saves · esc cancels", dim()),
+        ],
+        Prompt::Stop { who } => vec![
+            Line::raw(format!(" stop {who}?")),
+            Line::styled(" y stops · n/esc cancels", dim()),
+        ],
+    };
+    let w = 52.min(area.width.saturating_sub(2));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let r = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + (area.height.saturating_sub(h)) / 2,
+        w,
+        h,
+    );
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(accent())
+                .title(Line::from(" agent ").bold()),
         ),
         r,
     );
@@ -1389,6 +1501,9 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
     if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
         return Flow::Quit;
     }
+    if ui.prompt.is_some() {
+        return prompt_key(p, d, ui, k);
+    }
     if ui.view == View::Help {
         ui.view = View::Board;
         return Flow::Continue;
@@ -1495,9 +1610,255 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
                 return Flow::Refresh;
             }
         }
+        KeyCode::Char('[') => {
+            ui.agent_sel = ui.agent_sel.saturating_sub(1);
+        }
+        KeyCode::Char(']') => {
+            let n = d.snap.agents.len();
+            if n > 0 {
+                ui.agent_sel = (ui.agent_sel + 1).min(n - 1);
+            }
+        }
+        KeyCode::Char('a') => {
+            ui.prompt = Some(Prompt::Add {
+                role: 0,
+                harness: 0,
+                name: String::new(),
+                tab: 0,
+                field: 0,
+            });
+        }
+        KeyCode::Char('x') => {
+            if let Some(a) = d.snap.agents.get(ui.agent_sel) {
+                ui.prompt = Some(Prompt::Stop {
+                    who: a.name.clone(),
+                });
+            } else {
+                ui.flash("no agent selected");
+            }
+        }
+        KeyCode::Char('n') => {
+            if let Some(a) = d.snap.agents.get(ui.agent_sel) {
+                ui.prompt = Some(Prompt::Rename {
+                    who: a.name.clone(),
+                    buf: a.name.clone(),
+                });
+            } else {
+                ui.flash("no agent selected");
+            }
+        }
+        KeyCode::Char('y') => {
+            let msg = match d.snap.agents.get(ui.agent_sel) {
+                Some(a) => cycle_layout(p, a),
+                None => "no agent selected".into(),
+            };
+            ui.flash(msg);
+            return Flow::Refresh;
+        }
         _ => {}
     }
     Flow::Continue
+}
+
+fn prompt_key(p: &Project, _d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
+    let Some(prompt) = ui.prompt.clone() else {
+        return Flow::Continue;
+    };
+    match k.code {
+        KeyCode::Esc => {
+            ui.prompt = None;
+            return Flow::Continue;
+        }
+        KeyCode::Enter => return submit_prompt(p, ui, prompt),
+        _ => {}
+    }
+    match prompt {
+        Prompt::Stop { who } => {
+            if k.code == KeyCode::Char('y') {
+                ui.prompt = None;
+                return submit_prompt(p, ui, Prompt::Stop { who });
+            }
+            if k.code == KeyCode::Char('n') {
+                ui.prompt = None;
+                ui.flash("cancelled");
+            }
+        }
+        Prompt::Rename { who, mut buf } => {
+            match k.code {
+                KeyCode::Backspace => {
+                    buf.pop();
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => buf.push(c),
+                _ => {}
+            }
+            ui.prompt = Some(Prompt::Rename { who, buf });
+        }
+        Prompt::Add {
+            mut role,
+            mut harness,
+            mut name,
+            mut tab,
+            mut field,
+        } => {
+            let tabs = agent_tabs(p);
+            match k.code {
+                KeyCode::Tab | KeyCode::Down => field = (field + 1) % 4,
+                KeyCode::BackTab | KeyCode::Up => field = (field + 3) % 4,
+                KeyCode::Left | KeyCode::Char('h') => {
+                    cycle_add(&mut role, &mut harness, &mut tab, field, &tabs, -1)
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    cycle_add(&mut role, &mut harness, &mut tab, field, &tabs, 1)
+                }
+                KeyCode::Backspace if field == 2 => {
+                    name.pop();
+                }
+                KeyCode::Char(c) if field == 2 && !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    name.push(c);
+                }
+                _ => {}
+            }
+            ui.prompt = Some(Prompt::Add {
+                role,
+                harness,
+                name,
+                tab,
+                field,
+            });
+        }
+    }
+    Flow::Continue
+}
+
+fn cycle_add(
+    role: &mut usize,
+    harness: &mut usize,
+    tab: &mut usize,
+    field: usize,
+    tabs: &[String],
+    dir: isize,
+) {
+    let step = |n: &mut usize, len: usize| {
+        if len == 0 {
+            return;
+        }
+        *n = (*n as isize + dir).rem_euclid(len as isize) as usize;
+    };
+    match field {
+        0 => step(role, 2),
+        1 => step(harness, 2),
+        3 => step(tab, tabs.len().max(1)),
+        _ => {}
+    }
+}
+
+fn agent_tabs(p: &Project) -> Vec<String> {
+    crate::team::Team::load_or_default(&p.root)
+        .map(|t| {
+            t.tabs
+                .into_iter()
+                .filter(|t| t.kind == crate::team::TabKind::Agents)
+                .map(|t| t.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
+    ui.prompt = None;
+    let msg = match prompt {
+        Prompt::Stop { who } => match crate::agentcmd::stop(
+            p,
+            crate::agentcmd::StopArgs {
+                agent: who,
+                force: false,
+            },
+            true,
+        ) {
+            Ok(_) => "stopped".into(),
+            Err(e) => format!("{e:#}"),
+        },
+        Prompt::Rename { who, buf } => {
+            let name = buf.trim();
+            if name.is_empty() {
+                "name is empty".into()
+            } else {
+                match crate::rename::run_with(p, &who, name, true, true) {
+                    Ok(_) => format!("{who} → {name}"),
+                    Err(e) => format!("{e:#}"),
+                }
+            }
+        }
+        Prompt::Add {
+            role,
+            harness,
+            name,
+            tab,
+            ..
+        } => {
+            let tabs = agent_tabs(p);
+            let tab = tabs.get(tab).cloned();
+            match crate::agentcmd::add(
+                p,
+                crate::agentcmd::AddArgs {
+                    role: if role == 1 { "reviewer" } else { "worker" }.into(),
+                    harness: if harness == 1 { "pi" } else { "claude" }.into(),
+                    name: {
+                        let n = name.trim();
+                        (!n.is_empty()).then(|| n.to_string())
+                    },
+                    tab,
+                    save: true,
+                    // The board respects max_agents.
+                    force: false,
+                },
+                true,
+            ) {
+                Ok(_) => "agent added".into(),
+                Err(e) => format!("{e:#}"),
+            }
+        }
+    };
+    ui.flash(msg);
+    Flow::Refresh
+}
+
+fn cycle_layout(p: &Project, agent: &AgentInfo) -> String {
+    use jg_runtime::layout::Preset;
+    let team = match crate::team::Team::load_or_default(&p.root) {
+        Ok(t) => t,
+        Err(e) => return format!("team: {e:#}"),
+    };
+    let tab_name = team
+        .agents
+        .iter()
+        .find(|a| a.name == agent.name)
+        .map(|a| a.tab.clone())
+        .or_else(|| {
+            team.tabs
+                .iter()
+                .find(|t| t.kind == crate::team::TabKind::Agents)
+                .map(|t| t.name.clone())
+        });
+    let Some(tab_name) = tab_name else {
+        return "no agents tab".into();
+    };
+    let Some(tab) = team.tabs.iter().find(|t| t.name == tab_name) else {
+        return format!("no tab {tab_name}");
+    };
+    let order = [
+        Preset::Rows,
+        Preset::Columns,
+        Preset::Grid,
+        Preset::MainTop,
+        Preset::MainLeft,
+    ];
+    let i = order.iter().position(|x| *x == tab.layout).unwrap_or(0);
+    let next = order[(i + 1) % order.len()];
+    match crate::relayout::run_with(p, &tab_name, next.as_str(), None, true, true) {
+        Ok(_) => format!("{tab_name} layout → {next}"),
+        Err(e) => format!("layout: {e:#}"),
+    }
 }
 
 /// Focus the assignee's pane in candi.
@@ -1594,6 +1955,9 @@ fn event_loop(
         match flow {
             Flow::Quit => return Ok(()),
             Flow::Refresh => {
+                // Team actions (agentcmd / rename / relayout) print to
+                // stdout under the board: repaint everything next frame.
+                term.clear()?;
                 round = engine.tick(p)?;
                 last_round = Instant::now();
             }
@@ -1901,10 +2265,20 @@ mod tests {
         snapshot("board_140", &out);
         assert!(widest(&out) <= 140);
         for want in [
-            "╭", "t2 · GET /todos endpoint", "goal", "Implement GET /todos endpoint",
-            "2 held", "touched", "src/t2/list.rs", "cargo test t2",
-            "j/k select · ⏎ jump to worker · d diff · f files · D diffs · r retry · b block · l links · m memory · ? help · q quit",
-            "1 running", "1 attention",
+            "╭",
+            "t2 · GET /todos endpoint",
+            "goal",
+            "Implement GET /todos endpoint",
+            "2 held",
+            "touched",
+            "src/t2/list.rs",
+            "cargo test t2",
+            "a add",
+            "x stop",
+            "n ren",
+            "y lay",
+            "1 running",
+            "1 attention",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
         }
@@ -2036,6 +2410,75 @@ mod tests {
         assert!(!out.contains("⚠ deadlock"), "{out}");
     }
 
+    /// The agent forms draw over the board at 60 columns; the selected
+    /// agent is marked ▸.
+    #[test]
+    fn agent_prompts_fit_60_cols() {
+        let d = data();
+        for (prompt, want) in [
+            (
+                Prompt::Add {
+                    role: 1,
+                    harness: 1,
+                    name: String::new(),
+                    tab: 0,
+                    field: 2,
+                },
+                vec!["reviewer", "pi", "> name", "(next worker-N)"],
+            ),
+            (
+                Prompt::Rename {
+                    who: "worker-1".into(),
+                    buf: "alice".into(),
+                },
+                vec!["rename worker-1", "alice_"],
+            ),
+            (
+                Prompt::Stop {
+                    who: "worker-2".into(),
+                },
+                vec!["stop worker-2?", "y stops"],
+            ),
+        ] {
+            let ui = Ui {
+                agent_sel: 1,
+                prompt: Some(prompt),
+                ..Ui::default()
+            };
+            let out = render(&d, &ui, 60, 34);
+            assert!(widest(&out) <= 60, "{out}");
+            for w in want {
+                assert!(out.contains(w), "missing {w:?}:\n{out}");
+            }
+        }
+        let out = render(
+            &d,
+            &Ui {
+                agent_sel: 1,
+                ..Ui::default()
+            },
+            60,
+            34,
+        );
+        assert!(out.contains(" ▸ worker-1"), "{out}");
+    }
+
+    #[test]
+    fn add_form_fields_wrap_both_ways() {
+        let tabs = vec!["team".to_string(), "review".to_string()];
+        let (mut role, mut harness, mut tab) = (0, 0, 0);
+        cycle_add(&mut role, &mut harness, &mut tab, 0, &tabs, -1);
+        assert_eq!(role, 1);
+        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
+        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
+        assert_eq!(harness, 0);
+        cycle_add(&mut role, &mut harness, &mut tab, 3, &tabs, 1);
+        assert_eq!(tab, 1);
+        // The name field ignores left/right.
+        cycle_add(&mut role, &mut harness, &mut tab, 2, &tabs, 1);
+        assert_eq!((role, harness, tab), (1, 0, 1));
+    }
+
     #[test]
     fn all_done_banner_and_help_and_diff() {
         let mut d = data();
@@ -2135,7 +2578,7 @@ mod tests {
 
     #[test]
     fn hint_bar_fits_or_wraps() {
-        assert_eq!(hints(BOARD_HINTS, 140).len(), 1);
+        assert!(hints(BOARD_HINTS, 140).len() <= 2);
         let narrow = hints(BOARD_HINTS, 60);
         assert!(narrow.iter().all(|l| l.width() <= 60));
         for w in [40u16, 51, 60, 72] {

@@ -11,7 +11,7 @@
    ↳ expected 422, got 200
 
 ── AGENTS ───────────────────────────────────────────── 3 ──
- ● lead     claude idle    —    ▰▱▱▱▱▱  21%
+ ▸ lead     claude idle    —    ▰▱▱▱▱▱  21%
  ● worker-1 claude working memo…▰▰▰▱▱▱  47%
  ● worker-2 pi     working task…▰▰▰▰▰▱  88%
 ── LINK ──────────────────────────────────────── 1 unread ──
@@ -31,4 +31,4 @@
 
  07:59:30 nudged worker-2 toward t3
  j/k sel  ⏎ jump  d diff  f files  D diffs  r retry  b block
- l links  m mem  ? help  q quit
+ l links  m mem  a add  x stop  n ren  y lay  ? help  q quit
