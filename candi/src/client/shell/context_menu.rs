@@ -71,6 +71,7 @@ impl ClientContextMenuOverlay {
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
                     item("Zoom", Action::Zoom),
+                    item("Move to tab ▸", Action::MoveToTab),
                     item(
                         if *right_click_passthrough {
                             "Use Candi right-click menu"
@@ -110,6 +111,18 @@ impl ClientContextMenuOverlay {
                 if agents.len() > 1 {
                     items.push(item("Show all", Action::ShowAllHiddenAgents));
                 }
+                items
+            }
+            ClientContextMenuTarget::MoveToTab { tabs, .. } => {
+                let mut items = tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| ClientContextMenuItem {
+                        label: label.clone().into(),
+                        action: Action::MovePaneToTab(index),
+                    })
+                    .collect::<Vec<_>>();
+                items.push(item("New tab", Action::MovePaneToNewTab));
                 items
             }
         }
@@ -271,8 +284,99 @@ impl ClientShellState {
             ClientContextMenuTarget::HiddenAgents { root, agents } => {
                 self.activate_hidden_agents_action(root, agents, action, outcome)
             }
+            ClientContextMenuTarget::MoveToTab {
+                pane_id,
+                workspace_id,
+                tabs,
+                new_tab_label,
+            } => {
+                self.activate_move_to_tab_action(
+                    pane_id,
+                    workspace_id,
+                    tabs,
+                    new_tab_label,
+                    action,
+                    outcome,
+                );
+            }
         }
         outcome.repaint = true;
+    }
+
+    /// The "Move to tab ▸" picker for `pane_id`: the other tabs of its
+    /// workspace (never jonggrang's `hidden` parking tab) plus "New tab".
+    pub(super) fn open_move_to_tab_menu(&mut self, pane_id: String, x: u16, y: u16) {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
+            return;
+        };
+        let tabs = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.workspace_id == pane.workspace_id
+                    && tab.tab_id != pane.tab_id
+                    && tab.label != "hidden"
+            })
+            .map(|tab| (tab.tab_id.clone(), tab.label.clone()))
+            .collect();
+        let new_tab_label = pane
+            .label
+            .clone()
+            .or_else(|| pane.title.clone())
+            .filter(|label| !label.trim().is_empty());
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::MoveToTab {
+                workspace_id: pane.workspace_id.clone(),
+                pane_id,
+                tabs,
+                new_tab_label,
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
+    /// Moves the pane with `pane.move`. The server focuses the moved pane
+    /// (`focus: true`) and closes the source tab if the move empties it.
+    fn activate_move_to_tab_action(
+        &mut self,
+        pane_id: String,
+        workspace_id: String,
+        tabs: Vec<(String, String)>,
+        new_tab_label: Option<String>,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, PaneMoveDestination, PaneMoveParams, SplitDirection};
+
+        let destination = match action {
+            ClientContextMenuAction::MovePaneToTab(index) => match tabs.into_iter().nth(index) {
+                Some((tab_id, _)) => PaneMoveDestination::Tab {
+                    tab_id,
+                    target_pane_id: None,
+                    split: SplitDirection::Right,
+                    ratio: None,
+                },
+                None => return,
+            },
+            ClientContextMenuAction::MovePaneToNewTab => PaneMoveDestination::NewTab {
+                workspace_id: Some(workspace_id),
+                label: new_tab_label,
+            },
+            _ => return,
+        };
+        self.push_endpoint_method(
+            Method::PaneMove(PaneMoveParams {
+                pane_id,
+                destination,
+                focus: true,
+            }),
+            outcome,
+        );
     }
 
     fn activate_workspace_context_action(
@@ -504,6 +608,10 @@ impl ClientShellState {
                 outcome,
             ),
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
+            ClientContextMenuAction::MoveToTab => {
+                let (x, y) = self.pane_menu_origin(&pane_id);
+                self.open_move_to_tab_menu(pane_id, x, y);
+            }
             _ => {}
         }
     }
@@ -591,5 +699,156 @@ impl ClientShellState {
             _ => return,
         };
         self.run_jonggrang(root, args, outcome);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::snapshot;
+    use super::*;
+    use crate::api::schema::{Method, PaneMoveDestination, SplitDirection};
+
+    fn tab(tab_id: &str, workspace_id: &str, label: &str) -> ClientShellTab {
+        ClientShellTab {
+            tab_id: tab_id.into(),
+            workspace_id: workspace_id.into(),
+            number: 1,
+            label: label.into(),
+            custom_label: true,
+            zoomed: false,
+            focused: false,
+            agent_status: crate::api::schema::AgentStatus::Idle,
+        }
+    }
+
+    /// pane_1 (labeled "board") lives in tab_1 of ws_1, beside tabs "2",
+    /// "hidden" and a tab of another workspace.
+    fn state() -> ClientShellState {
+        let mut snap = snapshot();
+        snap.panes[0].label = Some("board".into());
+        snap.tabs.push(tab("tab_2", "ws_1", "2"));
+        snap.tabs.push(tab("tab_h", "ws_1", "hidden"));
+        snap.tabs.push(tab("tab_x", "ws_2", "elsewhere"));
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(snap));
+        state
+    }
+
+    fn labels(state: &ClientShellState) -> Vec<String> {
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+            panic!("expected a context menu");
+        };
+        menu.items()
+            .into_iter()
+            .map(|i| i.label.into_owned())
+            .collect()
+    }
+
+    fn activate(state: &mut ClientShellState, label: &str) -> ClientShellInput {
+        let index = labels(state)
+            .iter()
+            .position(|l| l == label)
+            .unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(state)));
+        let mut outcome = ClientShellInput::default();
+        state.activate_context_menu_item(index, &mut outcome);
+        outcome
+    }
+
+    fn pane_moves(outcome: &ClientShellInput) -> Vec<crate::api::schema::PaneMoveParams> {
+        outcome
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                ClientShellAction::Endpoint { request, .. } => match &request.method {
+                    Method::PaneMove(params) => Some(params.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn open_picker(state: &mut ClientShellState) {
+        state.open_pane_context_menu("pane_1".into(), 3, 3);
+        let outcome = activate(state, "Move to tab ▸");
+        assert!(outcome.actions.is_empty());
+    }
+
+    #[test]
+    fn move_to_tab_lists_other_tabs_of_the_workspace_but_not_hidden() {
+        let mut state = state();
+        open_picker(&mut state);
+        assert_eq!(labels(&state), ["2", "New tab"]);
+    }
+
+    #[test]
+    fn move_to_existing_tab_moves_and_focuses_the_pane() {
+        let mut state = state();
+        open_picker(&mut state);
+        let outcome = activate(&mut state, "2");
+        let moves = pane_moves(&outcome);
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].pane_id, "pane_1");
+        assert!(moves[0].focus, "focus follows the pane");
+        assert_eq!(
+            moves[0].destination,
+            PaneMoveDestination::Tab {
+                tab_id: "tab_2".into(),
+                target_pane_id: None,
+                split: SplitDirection::Right,
+                ratio: None,
+            }
+        );
+        assert!(state.overlay.is_none());
+    }
+
+    #[test]
+    fn move_to_new_tab_names_it_after_the_pane() {
+        let mut state = state();
+        open_picker(&mut state);
+        let moves = pane_moves(&activate(&mut state, "New tab"));
+        assert_eq!(moves.len(), 1);
+        assert!(moves[0].focus);
+        assert_eq!(
+            moves[0].destination,
+            PaneMoveDestination::NewTab {
+                workspace_id: Some("ws_1".into()),
+                label: Some("board".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn move_to_new_tab_falls_back_to_title_then_server_default() {
+        let mut state = state();
+        let mut snap = state.snapshot.as_deref().unwrap().clone();
+        snap.panes[0].label = None;
+        snap.panes[0].title = Some("board".into());
+        state.set_snapshot(Box::new(snap.clone()));
+        open_picker(&mut state);
+        let moves = pane_moves(&activate(&mut state, "New tab"));
+        assert!(matches!(
+            &moves[0].destination,
+            PaneMoveDestination::NewTab { label: Some(l), .. } if l == "board"
+        ));
+
+        snap.panes[0].title = None;
+        state.set_snapshot(Box::new(snap));
+        open_picker(&mut state);
+        let moves = pane_moves(&activate(&mut state, "New tab"));
+        assert!(matches!(
+            &moves[0].destination,
+            PaneMoveDestination::NewTab { label: None, .. }
+        ));
+    }
+
+    #[test]
+    fn alone_in_its_workspace_the_picker_offers_only_a_new_tab() {
+        let mut state = state();
+        let mut snap = state.snapshot.as_deref().unwrap().clone();
+        snap.tabs.retain(|tab| tab.tab_id != "tab_2");
+        state.set_snapshot(Box::new(snap));
+        open_picker(&mut state);
+        assert_eq!(labels(&state), ["New tab"]);
     }
 }

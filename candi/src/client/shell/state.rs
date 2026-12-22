@@ -550,6 +550,11 @@ pub(super) enum ClientContextMenuAction {
     /// Index into `ClientContextMenuTarget::HiddenAgents::agents`.
     ShowHiddenAgent(usize),
     ShowAllHiddenAgents,
+    /// Opens the "move pane to tab" picker from the pane menu.
+    MoveToTab,
+    /// Index into `ClientContextMenuTarget::MoveToTab::tabs`.
+    MovePaneToTab(usize),
+    MovePaneToNewTab,
 }
 
 #[derive(Debug)]
@@ -577,6 +582,15 @@ pub(super) enum ClientContextMenuTarget {
     },
     /// Picker of hidden jonggrang agents (`jonggrang agent show`).
     HiddenAgents { root: String, agents: Vec<String> },
+    /// Picker of tabs to move `pane_id` into: the workspace's other tabs
+    /// (never the `hidden` one) plus a new tab named `new_tab_label`.
+    MoveToTab {
+        pane_id: String,
+        workspace_id: String,
+        /// `(tab_id, label)` of each destination tab.
+        tabs: Vec<(String, String)>,
+        new_tab_label: Option<String>,
+    },
 }
 
 #[derive(Debug)]
