@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 jg-proto.workspace = true
+jg-core.workspace = true
 jg-hook.workspace = true
 jg-runtime.workspace = true
 serde.workspace = true

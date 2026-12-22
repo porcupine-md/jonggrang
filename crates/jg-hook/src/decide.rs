@@ -70,11 +70,19 @@ impl St<'_> {
             "task_wait"
         }
     }
-    /// Appended when an edit is blocked by another task's lease.
+    /// Appended when an edit is blocked by another task's lease. Claude
+    /// agents also get `lease_request` (an MCP tool; Pi has no such tool).
     fn wait_hint(&self, task: &str, path: &str) -> String {
         let t = self.wait_tool();
+        let ask = if self.input.kind == "pi" {
+            String::new()
+        } else {
+            format!(
+                " If {task} may not need it, call lease_request {{path: \"{path}\", reason: \"…\"}} to ask its holder to release it (you get a link message when they do)."
+            )
+        };
         format!(
-            " If you need {task}'s work first, call {t} {{on: \"{task}\"}} (or {t} {{path: \"{path}\"}}) and stop; you'll be woken when it's done."
+            " If you need {task}'s work first, call {t} {{on: \"{task}\"}} (or {t} {{path: \"{path}\"}}) and stop; you'll be woken when it's done.{ask}"
         )
     }
 }

@@ -1840,6 +1840,10 @@ fn lease_guard_block_suggests_task_wait() {
             && r.contains("you'll be woken when it's done"),
         "{r}"
     );
+    assert!(
+        r.contains("call lease_request {path: \"src/b/x.rs\", reason: \"…\"}"),
+        "{r}"
+    );
     let o = decide_raw(
         "pi",
         HookEvent::PreTool,
@@ -1851,6 +1855,8 @@ fn lease_guard_block_suggests_task_wait() {
     );
     let r = reason(&o);
     assert!(r.contains("call jg_task_wait {on: \"t2\"}"), "{r}");
+    // Pi has no lease_request tool: not suggested.
+    assert!(!r.contains("lease_request"), "{r}");
 }
 
 /// The Bash guard's violation message carries the same hint.
