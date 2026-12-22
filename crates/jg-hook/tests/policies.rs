@@ -658,8 +658,24 @@ fn lease_guard_free_conflict_blocks() {
         &i,
     );
     assert_eq!(o.policy, Some("lease-guard"));
-    assert!(reason(&o).contains("overlaps t9"));
+    let r = reason(&o);
+    assert!(r.contains("overlaps t9"), "{r}");
+    assert!(
+        r.contains("call task_wait {on: \"t9\"}") && r.contains("{path: \"src/c.rs\"}"),
+        "{r}"
+    );
     assert_eq!(l.count("record_base"), 0);
+    let o = decide_raw(
+        "pi",
+        HookEvent::PreTool,
+        &json!({"event":"tool_call","tool":"write","cwd":root,"input":{"path":"src/c.rs","content":"x"}})
+            .to_string(),
+        &id,
+        &l,
+        &i,
+    );
+    let r = reason(&o);
+    assert!(r.contains("call jg_task_wait {on: \"t9\"}"), "{r}");
 }
 
 #[test]
@@ -979,6 +995,144 @@ fn memory_dir_is_not_editable_directly() {
         &i,
     );
     assert!(!is_block(&o), "{o:?}");
+}
+
+/// Bash must not change project memory. Reads stay allowed. An unmanaged
+/// session is not subject to the guard (security policies only).
+#[test]
+fn bash_cannot_write_project_memory() {
+    let (_d, root) = tmp();
+    std::fs::create_dir_all(root.join(".jonggrang/memory/nodes")).unwrap();
+    std::fs::write(root.join(".jonggrang/memory/nodes/01X.md"), "old\n").unwrap();
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["**"],
+    ));
+    let i = FakeInbox::default();
+    let blocked = [
+        "echo hi > .jonggrang/memory/nodes/01X.md",
+        "echo hi >>.jonggrang/memory/nodes/new.md",
+        "echo hi >| .jonggrang/memory/nodes/01X.md",
+        "echo hi | tee .jonggrang/memory/nodes/01X.md",
+        "tee -a .jonggrang/memory/nodes/01X.md",
+        "cp /tmp/x.md .jonggrang/memory/nodes/01X.md",
+        "cp -t .jonggrang/memory/nodes /tmp/x.md",
+        "mv /tmp/x.md .jonggrang/memory/nodes/01X.md",
+        "mv .jonggrang/memory/nodes/01X.md /tmp/x.md",
+        "sed -i 's/old/new/' .jonggrang/memory/nodes/01X.md",
+        "sed -i.bak s/old/new/ .jonggrang/memory/nodes/01X.md",
+        "rm .jonggrang/memory/nodes/01X.md",
+        "rm -rf -- .jonggrang/memory",
+        "mkdir -p .jonggrang/memory/extra",
+        "dd of=.jonggrang/memory/nodes/01X.md",
+        "python3 -c 'open(\".jonggrang/memory/nodes/01X.md\",\"w\").write(\"z\")' >/dev/null",
+    ];
+    // The python one-liner is not a redirect onto memory (the path sits inside
+    // the script). The trailing redirect is to /dev/null, so pre_tool allows
+    // it; post_tool must still catch the write. Drop it from the pre list.
+    let blocked = &blocked[..blocked.len() - 1];
+    for role in [Role::Worker, Role::Lead] {
+        let agent = if role == Role::Lead { "lead" } else { "w1" };
+        let id = ident(Some(agent), Some(role), &root);
+        for cmd in blocked {
+            let o = decide_raw(
+                "claude",
+                HookEvent::PreTool,
+                &claude("Bash", json!({"command": cmd}), &root),
+                &id,
+                &l,
+                &i,
+            );
+            assert_eq!(o.policy, Some("bash-guard"), "{role:?} {cmd}: {o:?}");
+            let r = reason(&o);
+            assert!(
+                r.contains("mem_add") && r.contains(".jonggrang/memory"),
+                "{cmd}: {r}"
+            );
+        }
+    }
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let allowed = [
+        "cat .jonggrang/memory/nodes/01X.md",
+        "grep -n mem_add .jonggrang/memory/nodes/01X.md",
+        "sed -n '1p' .jonggrang/memory/nodes/01X.md",
+        "cp .jonggrang/memory/nodes/01X.md /tmp/01X.md",
+        "echo .jonggrang/memory/nodes/01X.md",
+        "ls .jonggrang/memory",
+        "cat < .jonggrang/memory/nodes/01X.md",
+    ];
+    for cmd in allowed {
+        let o = decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        );
+        assert!(!is_block(&o), "read should pass: {cmd}: {o:?}");
+    }
+    // Unmanaged: security policies only.
+    let human = ident(None, None, &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Bash",
+            json!({"command": "echo hi > .jonggrang/memory/nodes/01X.md"}),
+            &root,
+        ),
+        &human,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o), "{o:?}");
+}
+
+/// A write the pre parser cannot see (path buried in a script) is still a
+/// memory change after the command, including when git ignores `.jonggrang/`.
+#[test]
+fn bash_memory_write_caught_after_the_command() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join(".jonggrang/memory/nodes")).unwrap();
+    std::fs::write(root.join(".jonggrang/memory/nodes/01X.md"), "old\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let cmd = "python3 -c 'open(\".jonggrang/memory/nodes/01X.md\",\"w\").write(\"z\")'";
+    let o = bash_pair(&root, &id, &l, &i, cmd, || {
+        std::fs::write(root.join(".jonggrang/memory/nodes/01X.md"), "z\n").unwrap();
+    });
+    assert_eq!(o.policy, Some("bash-guard"), "{o:?}");
+    let r = reason(&o);
+    assert!(
+        r.contains(".jonggrang/memory/nodes/01X.md") && r.contains("mem_add"),
+        "{r}"
+    );
+    assert!(
+        !l.bases.borrow().iter().any(|b| b.1.contains("memory")),
+        "memory must not be captured: {:?}",
+        l.bases.borrow()
+    );
+    // Deleting an untracked memory file never shows up in git status. The
+    // path is inside the script, so pre_tool cannot see it; post_tool must.
+    std::fs::write(root.join(".jonggrang/memory/nodes/new.md"), "n\n").unwrap();
+    let cmd = "python3 -c 'import os; os.remove(\".jonggrang/memory/nodes/new.md\")'";
+    let o = bash_pair(&root, &id, &l, &i, cmd, || {
+        std::fs::remove_file(root.join(".jonggrang/memory/nodes/new.md")).unwrap();
+    });
+    assert_eq!(o.policy, Some("bash-guard"), "{o:?}");
+    assert!(reason(&o).contains("new.md"), "{}", reason(&o));
 }
 
 // ───────────────────────── render ─────────────────────────

@@ -170,7 +170,9 @@ impl Ledger for FakeLedger {
     fn extend_lease(&self, task_id: &str, glob: &str) -> Result<Lease> {
         self.call("extend_lease")?;
         if self.conflict_on_extend.get() {
-            return Err(Error::Conflict(format!("{glob} overlaps t9")));
+            return Err(Error::Conflict(format!(
+                "`{glob}` overlaps t9 leased by task t9 (w9)"
+            )));
         }
         let holder = self.get_task(task_id)?.assignee.unwrap_or_default();
         let l = Lease {

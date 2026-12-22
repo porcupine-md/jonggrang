@@ -3,7 +3,7 @@
 //! Policies by event (first Block wins; contexts are joined):
 //! - pre_tool: block-sensitive-files, block-secret-commands, commit-convention
 //!   (all sessions); no-worktree, agent-first, context-gate, lease-guard,
-//!   change-capture (managed sessions, i.e. `JG_AGENT` set).
+//!   change-capture, bash-guard memory writes (managed sessions, i.e. `JG_AGENT` set).
 //! - post_tool: sanitize-output (all); inbox-inject + heartbeat (managed).
 //! - prompt_submit: inbox-inject + heartbeat (managed).
 //! - stop: stop-gate (unread messages, unfinished task, stray `.md`) + heartbeat.

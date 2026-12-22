@@ -284,14 +284,36 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
 
-    // 9. bash-guard (pre half): snapshot `git status` before the command.
-    if command.is_some() {
+    // 9. bash-guard (pre half): a managed agent may not change project
+    // memory from the shell (redirect, tee, cp, mv, sed -i, rm, …). Reads
+    // stay allowed. Then snapshot `git status` so post_tool can see what
+    // the command actually changed.
+    if let Some(cmd) = &command {
         let root = st.ledger.root().to_path_buf();
+        if let Some(path) = crate::bashwatch::memory_write(cmd, &base, &root) {
+            return Some(("bash-guard", memory_bash_reason(&path)));
+        }
         if let Err(e) = crate::bashwatch::save_pre(&root, &agent, &bash_key(st.input)) {
             st.note("bash-guard snapshot", e);
         }
     }
     None
+}
+
+/// Task id from `extend_lease`'s overlap error: `` `g` overlaps `o` leased by task t9 (holder) ``.
+fn overlap_task(msg: &str) -> Option<&str> {
+    const KEY: &str = "leased by task ";
+    let rest = msg.split(KEY).nth(1)?.trim_start();
+    let id = rest
+        .split(|c: char| c.is_whitespace() || c == '(' || c == '`' || c == ',')
+        .next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn memory_bash_reason(path: &str) -> String {
+    format!(
+        "MEMORY GUARD: '{path}' is project memory; do not change it from Bash (redirect, tee, cp, mv, sed -i, rm, or any other write). Record learnings with `task_done` (its `learnings` argument) or `mem_add`; to change a node, add a new one that `supersedes` it. Reading memory is fine."
+    )
 }
 
 /// Key pairing a Bash pre_tool snapshot with its post_tool: Claude
@@ -368,10 +390,13 @@ fn lease_guard(st: &mut St, agent: &str, path: &str, base: &Path) -> Block {
         match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
             Ok(_) => {}
             Err(Error::Conflict(m)) => {
+                let hint = overlap_task(&m)
+                    .map(|id| st.wait_hint(id, &rel))
+                    .unwrap_or_default();
                 return Some((
                     "lease-guard",
                     format!(
-                        "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.",
+                        "LEASE GUARD: could not extend task {}'s lease to '{rel}': {m}. Coordinate with the holder via `link_send`, or pick another approach.{hint}",
                         task.id
                     ),
                 ))
@@ -596,6 +621,8 @@ fn post_tool(st: &mut St) -> Block {
 /// violation: block (the agent must restore it) and emit `lease.violation`.
 /// Changes the command does not name are most likely the holder's own
 /// concurrent edits: only `lease.suspect` is emitted.
+/// A change under `.jonggrang/memory` is never captured: memory is written
+/// only by `mem_add` / `task_done` learnings.
 fn bash_guard(st: &mut St, agent: &str) -> Block {
     let root = st.ledger.root().to_path_buf();
     let changed = match crate::bashwatch::changed_since_pre(&root, agent, &bash_key(st.input)) {
@@ -620,11 +647,16 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
     let tid = task.as_ref().map(|t| t.id.clone());
     let mut violations: Vec<(String, Lease)> = Vec::new();
     let mut untracked: Vec<String> = Vec::new();
+    let mut memory_hits: Vec<String> = Vec::new();
     let mut captured = false;
     for path in changed {
         // Build output (bytecode, deps, dist dirs) appears as a side effect
         // of running tests or gates: never a task's change.
         if crate::bashwatch::is_build_artifact(&path) {
+            continue;
+        }
+        if crate::bashwatch::is_memory_path(&path) {
+            memory_hits.push(path);
             continue;
         }
         let named = crate::bashwatch::mentions(&command, &path);
@@ -683,6 +715,15 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
                 st.note("bash-guard mark_running", e);
             }
         }
+    }
+    if !memory_hits.is_empty() {
+        let list = memory_hits.join(", ");
+        return Some((
+            "bash-guard",
+            format!(
+                "MEMORY GUARD: your Bash command changed project memory ({list}). Undo exactly that change (do NOT `git checkout`/`git restore` — other agents share this checkout). Do not edit .jonggrang/memory directly. Record learnings with `task_done` (its `learnings` argument) or `mem_add`; to change a node, add a new one that `supersedes` it."
+            ),
+        ));
     }
     if !violations.is_empty() {
         let list: String = violations
