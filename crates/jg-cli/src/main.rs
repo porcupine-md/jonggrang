@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 mod agentcmd;
+mod autoscale;
 mod board;
 mod engine;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod orchestrate;
 mod project;
 mod relayout;
 mod rename;
+mod reviewflow;
 mod runtime;
 mod setup;
 mod skill;

@@ -196,6 +196,12 @@ pub struct Engine {
     pub log: VecDeque<(i64, String)>,
     /// When true, also print each action as an NDJSON line (watch --json).
     pub json: bool,
+    /// State kept across rounds by `autoscale::tick`.
+    #[allow(dead_code)] // read once the `autoscale` feature fills it in
+    pub autoscale: crate::autoscale::State,
+    /// State kept across rounds by `reviewflow::tick`.
+    #[allow(dead_code)] // read once the `reviewflow` feature fills it in
+    pub reviewflow: crate::reviewflow::State,
 }
 
 impl Engine {
@@ -235,14 +241,19 @@ impl Engine {
 
         if let Some(h) = &h {
             let pending = self.kickoff(p, h, &agents, &mut live);
-            let agents: Vec<AgentInfo> = agents
-                .into_iter()
+            let settled: Vec<AgentInfo> = agents
+                .iter()
                 .filter(|a| !pending.contains(&a.id))
+                .cloned()
                 .collect();
-            self.deliver_wakes(p, h, &agents, &mut live);
-            self.deliver(p, h, &agents, &mut live);
-            self.nudge(p, h, &agents, &mut live)?;
-            self.titles(p, h, &agents, &panes);
+            self.deliver_wakes(p, h, &settled, &mut live);
+            self.deliver(p, h, &settled, &mut live);
+            self.nudge(p, h, &settled, &mut live)?;
+            self.titles(p, h, &settled, &panes);
+            // Feature rounds: every registered agent (kickoff-pending ones
+            // included), after this round's deliveries and nudges.
+            crate::reviewflow::tick(p, h, &agents, self)?;
+            crate::autoscale::tick(p, h, &agents, self)?;
         }
         Ok(Round {
             live,

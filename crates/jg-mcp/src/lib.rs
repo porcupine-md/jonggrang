@@ -17,6 +17,13 @@ pub type Deliver<'a> = &'a dyn Fn(&str, &str) -> Result<()>;
 pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 
 /// Protocol versions this server speaks, newest first.
+// Feature tool modules: each has `defs()` (appended to `tool_defs`) and
+// `call()` (tried after the core tools), so features do not share this file.
+mod tools_agent;
+mod tools_handoff;
+mod tools_lease;
+mod tools_review;
+
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const PARSE_ERROR: i64 = -32700;
@@ -173,7 +180,7 @@ fn error_reply(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// Outcome of one tool: Ok text, or Err text shown with `isError: true`.
-type ToolOut = std::result::Result<String, String>;
+pub(crate) type ToolOut = std::result::Result<String, String>;
 
 /// Binary the lead tools shell out to. Tests set `JONGGRANG_BIN` to a script.
 fn jonggrang_exe() -> std::path::PathBuf {
@@ -183,7 +190,7 @@ fn jonggrang_exe() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("jonggrang"))
 }
 
-fn run_jonggrang(args: &[impl AsRef<std::ffi::OsStr>]) -> ToolOut {
+pub(crate) fn run_jonggrang(args: &[impl AsRef<std::ffi::OsStr>]) -> ToolOut {
     let out = std::process::Command::new(jonggrang_exe())
         .args(args.iter().map(|a| a.as_ref()))
         .output()
@@ -191,18 +198,22 @@ fn run_jonggrang(args: &[impl AsRef<std::ffi::OsStr>]) -> ToolOut {
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
-        Ok(if stdout.is_empty() { "(ok)".into() } else { stdout })
+        Ok(if stdout.is_empty() {
+            "(ok)".into()
+        } else {
+            stdout
+        })
     } else {
         Err(if !stderr.is_empty() { stderr } else { stdout })
     }
 }
 
-struct Server<'a> {
-    id: &'a Identity,
-    ledger: &'a dyn Ledger,
-    inbox: &'a dyn Inbox,
-    deliver: Option<Deliver<'a>>,
-    probe: Option<Probe<'a>>,
+pub(crate) struct Server<'a> {
+    pub(crate) id: &'a Identity,
+    pub(crate) ledger: &'a dyn Ledger,
+    pub(crate) inbox: &'a dyn Inbox,
+    pub(crate) deliver: Option<Deliver<'a>>,
+    pub(crate) probe: Option<Probe<'a>>,
 }
 
 impl Server<'_> {
@@ -317,7 +328,7 @@ impl Server<'_> {
         )
     }
 
-    fn me(&self) -> std::result::Result<&str, String> {
+    pub(crate) fn me(&self) -> std::result::Result<&str, String> {
         self.id
             .agent
             .as_deref()
@@ -325,12 +336,12 @@ impl Server<'_> {
     }
 
     /// The caller's agent id: JG_AGENT may be an id, a name or an alias.
-    fn me_id(&self) -> std::result::Result<String, String> {
+    pub(crate) fn me_id(&self) -> std::result::Result<String, String> {
         Ok(canon_agent(self.ledger, self.me()?))
     }
 
     /// A task as JSON, with the assignee shown by its current name.
-    fn task_json(&self, t: &Task) -> Value {
+    pub(crate) fn task_json(&self, t: &Task) -> Value {
         let mut v = task_json(t);
         if let Some(a) = &t.assignee {
             v["assignee"] = json!(AgentNames::of(self.ledger).name(a));
@@ -338,7 +349,7 @@ impl Server<'_> {
         v
     }
 
-    fn current(&self, me: &str) -> std::result::Result<Task, String> {
+    pub(crate) fn current(&self, me: &str) -> std::result::Result<Task, String> {
         self.ledger
             .current_task(me)
             .map_err(fmt_err)?
@@ -368,7 +379,12 @@ impl Server<'_> {
             "agent_rename" => self.agent_rename(args),
             "agent_add" => self.agent_add(args),
             "agent_stop" => self.agent_stop(args),
-            _ => return None,
+            _ => {
+                return tools_agent::call(self, name, args)
+                    .or_else(|| tools_review::call(self, name, args))
+                    .or_else(|| tools_handoff::call(self, name, args))
+                    .or_else(|| tools_lease::call(self, name, args))
+            }
         })
     }
 
@@ -605,7 +621,7 @@ impl Server<'_> {
         }
     }
 
-    fn lead_only(&self, tool: &str) -> std::result::Result<(), String> {
+    pub(crate) fn lead_only(&self, tool: &str) -> std::result::Result<(), String> {
         if self.id.role == Some(Role::Lead) {
             Ok(())
         } else {
@@ -874,7 +890,7 @@ impl Server<'_> {
     // ───────────── project memory ─────────────
 
     /// "Project memory for these paths" block for a claimed task, or "".
-    fn memory_for(&self, t: &Task) -> String {
+    pub(crate) fn memory_for(&self, t: &Task) -> String {
         match self.ledger.mem_context(&t.paths, MEMORY_CONTEXT_CHARS) {
             Ok(Some(m)) => format!("\n\n{m}"),
             _ => String::new(),
@@ -993,20 +1009,20 @@ fn commit_arg(args: &Map<String, Value>) -> std::result::Result<CommitFields, St
 
 // ───────────── helpers ─────────────
 
-fn fmt_err(e: Error) -> String {
+pub(crate) fn fmt_err(e: Error) -> String {
     format!("error: {e}")
 }
 
-fn round2(f: f32) -> f64 {
+pub(crate) fn round2(f: f32) -> f64 {
     ((f as f64) * 100.0).round() / 100.0
 }
 
-fn pretty(v: &Value) -> String {
+pub(crate) fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
 }
 
 /// Task as JSON without nulls, empty lists and timestamps (compact context).
-fn task_json(t: &Task) -> Value {
+pub(crate) fn task_json(t: &Task) -> Value {
     let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
         m.remove("created_at");
@@ -1021,7 +1037,7 @@ fn task_json(t: &Task) -> Value {
     v
 }
 
-fn task_hint(t: &Task) -> String {
+pub(crate) fn task_hint(t: &Task) -> String {
     let paths = if t.paths.is_empty() {
         "none (use lease_extend before editing)".to_string()
     } else {
@@ -1038,7 +1054,7 @@ fn task_hint(t: &Task) -> String {
 }
 
 /// Last `max_lines` lines, at most `max_chars` chars.
-fn tail(s: &str, max_lines: usize, max_chars: usize) -> String {
+pub(crate) fn tail(s: &str, max_lines: usize, max_chars: usize) -> String {
     let s = s.trim_end();
     let lines: Vec<&str> = s.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
@@ -1052,7 +1068,10 @@ fn tail(s: &str, max_lines: usize, max_chars: usize) -> String {
     }
 }
 
-fn opt_str(args: &Map<String, Value>, key: &str) -> std::result::Result<Option<String>, String> {
+pub(crate) fn opt_str(
+    args: &Map<String, Value>,
+    key: &str,
+) -> std::result::Result<Option<String>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -1060,14 +1079,17 @@ fn opt_str(args: &Map<String, Value>, key: &str) -> std::result::Result<Option<S
     }
 }
 
-fn req_str(args: &Map<String, Value>, key: &str) -> std::result::Result<String, String> {
+pub(crate) fn req_str(args: &Map<String, Value>, key: &str) -> std::result::Result<String, String> {
     match opt_str(args, key)? {
         Some(s) if !s.trim().is_empty() => Ok(s),
         _ => Err(format!("missing required argument `{key}`")),
     }
 }
 
-fn str_list(args: &Map<String, Value>, key: &str) -> std::result::Result<Vec<String>, String> {
+pub(crate) fn str_list(
+    args: &Map<String, Value>,
+    key: &str,
+) -> std::result::Result<Vec<String>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(vec![]),
         Some(Value::String(s)) => Ok(vec![s.clone()]),
@@ -1083,7 +1105,7 @@ fn str_list(args: &Map<String, Value>, key: &str) -> std::result::Result<Vec<Str
     }
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
         "description": description,
@@ -1098,6 +1120,17 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 
 /// The MCP tool definitions.
 pub fn tool_defs() -> Vec<Value> {
+    let mut defs = core_tool_defs();
+    defs.extend(tools_agent::defs());
+    defs.extend(tools_review::defs());
+    defs.extend(tools_handoff::defs());
+    defs.extend(tools_lease::defs());
+    defs
+}
+
+/// The tools defined in this file (feature modules append theirs in
+/// [`tool_defs`]).
+fn core_tool_defs() -> Vec<Value> {
     vec![
         tool(
             "task_next",
@@ -1269,6 +1302,14 @@ pub fn tool_defs() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_agent;
+#[cfg(test)]
+mod tests_handoff;
+#[cfg(test)]
+mod tests_lease;
+#[cfg(test)]
+mod tests_review;
 
 /// JSON schema of one learning (task_done `learnings` item, mem_add input).
 fn commit_schema() -> Value {

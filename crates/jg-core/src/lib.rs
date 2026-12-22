@@ -11,6 +11,13 @@ pub mod glob;
 pub mod memory;
 pub mod wait;
 
+// Feature modules: each adds `impl SqliteLedger` blocks and its own schema
+// through `migrate`, so features do not have to share this file.
+pub mod agents;
+pub mod handoff;
+pub mod leasereq;
+pub mod review;
+
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.
@@ -128,14 +135,14 @@ const MEM_SIG: &str = "mem_sig";
 const TASK_COLS: &str = "id, title, goal, role, paths, deps, agent, graph, accept, preview, \
                          status, assignee, note, created_at, updated_at";
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
 
-trait Ctx<T> {
+pub(crate) trait Ctx<T> {
     fn ctx(self, what: &str) -> Result<T>;
 }
 impl<T> Ctx<T> for std::result::Result<T, rusqlite::Error> {
@@ -144,15 +151,15 @@ impl<T> Ctx<T> for std::result::Result<T, rusqlite::Error> {
     }
 }
 
-fn to_json<T: serde::Serialize>(v: &T) -> String {
+pub(crate) fn to_json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "null".into())
 }
 
-fn opt_json<T: serde::Serialize>(v: &Option<T>) -> Option<String> {
+pub(crate) fn opt_json<T: serde::Serialize>(v: &Option<T>) -> Option<String> {
     v.as_ref().map(to_json)
 }
 
-fn conv_err(i: usize, e: impl std::fmt::Display) -> rusqlite::Error {
+pub(crate) fn conv_err(i: usize, e: impl std::fmt::Display) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         i,
         rusqlite::types::Type::Text,
@@ -160,11 +167,11 @@ fn conv_err(i: usize, e: impl std::fmt::Display) -> rusqlite::Error {
     )
 }
 
-fn from_json<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
+pub(crate) fn from_json<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
     serde_json::from_str(s).map_err(|e| conv_err(i, e))
 }
 
-fn row_task(r: &Row) -> rusqlite::Result<Task> {
+pub(crate) fn row_task(r: &Row) -> rusqlite::Result<Task> {
     let role: String = r.get(3)?;
     let status: String = r.get(10)?;
     let graph: Option<String> = r.get(7)?;
@@ -189,7 +196,7 @@ fn row_task(r: &Row) -> rusqlite::Result<Task> {
     })
 }
 
-fn row_lease(r: &Row) -> rusqlite::Result<Lease> {
+pub(crate) fn row_lease(r: &Row) -> rusqlite::Result<Lease> {
     Ok(Lease {
         task_id: r.get(0)?,
         glob: r.get(1)?,
@@ -200,7 +207,7 @@ fn row_lease(r: &Row) -> rusqlite::Result<Lease> {
 
 const AGENT_COLS: &str = "id, name, aliases, role, kind, pane_id, status, context_used, last_seen";
 
-fn row_agent(r: &Row) -> rusqlite::Result<AgentInfo> {
+pub(crate) fn row_agent(r: &Row) -> rusqlite::Result<AgentInfo> {
     let role: String = r.get(3)?;
     let aliases: String = r.get(2)?;
     Ok(AgentInfo {
@@ -218,7 +225,7 @@ fn row_agent(r: &Row) -> rusqlite::Result<AgentInfo> {
 
 // ───────────────────────── transaction helpers ─────────────────────────
 
-fn tx_get_task(tx: &Transaction, id: &str) -> Result<Task> {
+pub(crate) fn tx_get_task(tx: &Transaction, id: &str) -> Result<Task> {
     tx.query_row(
         &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"),
         [id],
@@ -229,7 +236,11 @@ fn tx_get_task(tx: &Transaction, id: &str) -> Result<Task> {
     .ok_or_else(|| Error::NotFound(format!("task {id}")))
 }
 
-fn tx_tasks(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Task>> {
+pub(crate) fn tx_tasks(
+    tx: &Transaction,
+    where_: &str,
+    p: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Task>> {
     let mut st = tx
         .prepare(&format!(
             "SELECT {TASK_COLS} FROM tasks {where_} ORDER BY created_at, rowid"
@@ -239,7 +250,7 @@ fn tx_tasks(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Resul
     rows.collect::<rusqlite::Result<Vec<_>>>().ctx("list tasks")
 }
 
-fn tx_ready(tx: &Transaction) -> Result<Vec<Task>> {
+pub(crate) fn tx_ready(tx: &Transaction) -> Result<Vec<Task>> {
     let queued = tx_tasks(tx, "WHERE status = 'queued'", &[])?;
     let mut out = Vec::new();
     for t in queued {
@@ -261,7 +272,7 @@ fn tx_ready(tx: &Transaction) -> Result<Vec<Task>> {
     Ok(out)
 }
 
-fn tx_current(tx: &Transaction, agent: &str) -> Result<Option<Task>> {
+pub(crate) fn tx_current(tx: &Transaction, agent: &str) -> Result<Option<Task>> {
     Ok(tx_tasks(
         tx,
         "WHERE status IN ('claimed','running','waiting') AND assignee = ?1",
@@ -271,7 +282,11 @@ fn tx_current(tx: &Transaction, agent: &str) -> Result<Option<Task>> {
     .next())
 }
 
-fn tx_leases(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Lease>> {
+pub(crate) fn tx_leases(
+    tx: &Transaction,
+    where_: &str,
+    p: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Lease>> {
     let mut st = tx
         .prepare(&format!(
             "SELECT task_id, glob, holder, acquired_at FROM leases {where_} \
@@ -282,7 +297,7 @@ fn tx_leases(tx: &Transaction, where_: &str, p: &[&dyn rusqlite::ToSql]) -> Resu
     rows.collect::<rusqlite::Result<Vec<_>>>().ctx("leases")
 }
 
-fn tx_agents(tx: &Transaction) -> Result<Vec<AgentInfo>> {
+pub(crate) fn tx_agents(tx: &Transaction) -> Result<Vec<AgentInfo>> {
     let mut st = tx
         .prepare(&format!("SELECT {AGENT_COLS} FROM agents ORDER BY name"))
         .ctx("list agents")?;
@@ -292,7 +307,7 @@ fn tx_agents(tx: &Transaction) -> Result<Vec<AgentInfo>> {
 }
 
 /// The agent `who` names: by id, then current name, then alias.
-fn tx_find_agent(tx: &Transaction, who: &str) -> Result<Option<AgentInfo>> {
+pub(crate) fn tx_find_agent(tx: &Transaction, who: &str) -> Result<Option<AgentInfo>> {
     let all = tx_agents(tx)?;
     let pos = all
         .iter()
@@ -303,14 +318,14 @@ fn tx_find_agent(tx: &Transaction, who: &str) -> Result<Option<AgentInfo>> {
 }
 
 /// The id `who` resolves to, else `who` unchanged (unregistered agents).
-fn tx_canon(tx: &Transaction, who: &str) -> Result<String> {
+pub(crate) fn tx_canon(tx: &Transaction, who: &str) -> Result<String> {
     Ok(tx_find_agent(tx, who)?
         .map(|a| a.id)
         .unwrap_or_else(|| who.to_string()))
 }
 
 /// The current display name of `id` (or `id` itself when unknown).
-fn tx_shown(tx: &Transaction, id: &str) -> String {
+pub(crate) fn tx_shown(tx: &Transaction, id: &str) -> String {
     tx_find_agent(tx, id)
         .ok()
         .flatten()
@@ -318,13 +333,13 @@ fn tx_shown(tx: &Transaction, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-fn tx_get_agent(tx: &Transaction, name: &str) -> Result<AgentInfo> {
+pub(crate) fn tx_get_agent(tx: &Transaction, name: &str) -> Result<AgentInfo> {
     tx_find_agent(tx, name)?.ok_or_else(|| Error::NotFound(format!("agent {name}")))
 }
 
 /// Refuse `name` unless it is valid and no agent other than `except` uses
 /// it as id, name or alias.
-fn tx_name_free(tx: &Transaction, name: &str, except: Option<&str>) -> Result<()> {
+pub(crate) fn tx_name_free(tx: &Transaction, name: &str, except: Option<&str>) -> Result<()> {
     if !valid_agent_name(name) {
         return Err(Error::Invalid(format!(
             "agent name {name:?}: use lowercase letters, digits and '-' (not a<digits>, at most 32)"
@@ -345,7 +360,7 @@ fn tx_name_free(tx: &Transaction, name: &str, except: Option<&str>) -> Result<()
 }
 
 /// A fresh `a<N>` id: one past the highest allocated so far.
-fn tx_new_agent_id(tx: &Transaction) -> Result<String> {
+pub(crate) fn tx_new_agent_id(tx: &Transaction) -> Result<String> {
     let n = tx_agents(tx)?
         .iter()
         .filter(|a| is_agent_id_shaped(&a.id))
@@ -355,7 +370,7 @@ fn tx_new_agent_id(tx: &Transaction) -> Result<String> {
     Ok(format!("a{}", n + 1))
 }
 
-fn tx_emit(
+pub(crate) fn tx_emit(
     tx: &Transaction,
     kind: &str,
     task_id: Option<&str>,
@@ -370,12 +385,12 @@ fn tx_emit(
     Ok(tx.last_insert_rowid())
 }
 
-fn tx_release(tx: &Transaction, task_id: &str) -> Result<usize> {
+pub(crate) fn tx_release(tx: &Transaction, task_id: &str) -> Result<usize> {
     tx.execute("DELETE FROM leases WHERE task_id = ?1", [task_id])
         .ctx("release leases")
 }
 
-fn tx_set(
+pub(crate) fn tx_set(
     tx: &Transaction,
     id: &str,
     status: TaskStatus,
@@ -394,7 +409,7 @@ fn tx_set(
     Ok(())
 }
 
-fn row_wait(r: &Row) -> rusqlite::Result<Wait> {
+pub(crate) fn row_wait(r: &Row) -> rusqlite::Result<Wait> {
     let st: Option<String> = r.get(6)?;
     Ok(Wait {
         task_id: r.get(0)?,
@@ -407,7 +422,7 @@ fn row_wait(r: &Row) -> rusqlite::Result<Wait> {
     })
 }
 
-fn tx_waits(tx: &Transaction) -> Result<Vec<Wait>> {
+pub(crate) fn tx_waits(tx: &Transaction) -> Result<Vec<Wait>> {
     let mut st = tx
         .prepare(
             "SELECT task_id, agent, on_task, on_path, reason, since, on_status \
@@ -419,7 +434,7 @@ fn tx_waits(tx: &Transaction) -> Result<Vec<Wait>> {
 }
 
 /// Waiting -> running, clearing the wait; emits `task.resumed`.
-fn tx_resume(tx: &Transaction, id: &str, why: &str) -> Result<Task> {
+pub(crate) fn tx_resume(tx: &Transaction, id: &str, why: &str) -> Result<Task> {
     let t = tx_get_task(tx, id)?;
     if t.status != TaskStatus::Waiting {
         return Err(Error::Refused(format!(
@@ -445,7 +460,11 @@ fn tx_resume(tx: &Transaction, id: &str, why: &str) -> Result<Task> {
 }
 
 /// First lease of another task that overlaps any of `globs`.
-fn conflicting_lease(tx: &Transaction, task_id: &str, globs: &[String]) -> Result<Option<Lease>> {
+pub(crate) fn conflicting_lease(
+    tx: &Transaction,
+    task_id: &str,
+    globs: &[String],
+) -> Result<Option<Lease>> {
     let others = tx_leases(tx, "WHERE task_id <> ?1", &[&task_id])?;
     Ok(others
         .into_iter()
@@ -549,7 +568,7 @@ fn find_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
     None
 }
 
-fn tx_exists(tx: &Transaction, id: &str) -> Result<bool> {
+pub(crate) fn tx_exists(tx: &Transaction, id: &str) -> Result<bool> {
     tx.query_row("SELECT 1 FROM tasks WHERE id = ?1", [id], |_| Ok(()))
         .optional()
         .ctx("add task")
@@ -557,7 +576,7 @@ fn tx_exists(tx: &Transaction, id: &str) -> Result<bool> {
 }
 
 /// Next free `t<N>` id (advances the counter).
-fn tx_next_id(tx: &Transaction) -> Result<String> {
+pub(crate) fn tx_next_id(tx: &Transaction) -> Result<String> {
     let mut n: i64 = tx
         .query_row("SELECT value FROM meta WHERE key = 'next_task'", [], |r| {
             r.get::<_, String>(0)
@@ -577,7 +596,12 @@ fn tx_next_id(tx: &Transaction) -> Result<String> {
     Ok(format!("t{n}"))
 }
 
-fn tx_insert_task(tx: &Transaction, id: &str, t: &NewTask, paths: &[String]) -> Result<Task> {
+pub(crate) fn tx_insert_task(
+    tx: &Transaction,
+    id: &str,
+    t: &NewTask,
+    paths: &[String],
+) -> Result<Task> {
     let ts = now();
     tx.execute(
         &format!(
@@ -628,6 +652,10 @@ impl SqliteLedger {
                 .and_then(|_| conn.execute_batch("PRAGMA synchronous = NORMAL;"))
                 .and_then(|_| conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}")))
                 .and_then(|_| migrate(&conn))
+                .and_then(|_| agents::migrate(&conn))
+                .and_then(|_| review::migrate(&conn))
+                .and_then(|_| handoff::migrate(&conn))
+                .and_then(|_| leasereq::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {
@@ -788,12 +816,12 @@ impl SqliteLedger {
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Run `f` in a BEGIN IMMEDIATE transaction; commit on Ok.
-    fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let mut c = self.lock();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -804,7 +832,7 @@ impl SqliteLedger {
     }
 
     /// Run `f` in a deferred (read) transaction.
-    fn read<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let mut c = self.lock();
         let tx = c.transaction().ctx("begin")?;
         let v = f(&tx)?;
@@ -814,7 +842,7 @@ impl SqliteLedger {
 
     /// Path relative to root: strips `./`, and the root prefix for absolute
     /// paths under root.
-    fn rel(&self, path: &str) -> String {
+    pub(crate) fn rel(&self, path: &str) -> String {
         let p = Path::new(path);
         if p.is_absolute() {
             if let Ok(r) = p.strip_prefix(&self.root) {

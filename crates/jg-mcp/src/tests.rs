@@ -4,26 +4,26 @@ use std::path::{Path, PathBuf};
 
 // ───────────── fakes ─────────────
 
-type Beat = (String, Option<String>, Option<f32>);
+pub(crate) type Beat = (String, Option<String>, Option<f32>);
 /// (by, learnings, task status at the time) of one mem_add call.
-type MemCall = (MemBy, Vec<Learning>, Option<TaskStatus>);
+pub(crate) type MemCall = (MemBy, Vec<Learning>, Option<TaskStatus>);
 
 #[derive(Default)]
-struct FakeLedger {
-    root: PathBuf,
-    tasks: RefCell<Vec<Task>>,
-    leases: RefCell<Vec<Lease>>,
-    agents: RefCell<Vec<AgentInfo>>,
-    events: RefCell<Vec<(String, Option<String>, Value)>>,
-    heartbeats: RefCell<Vec<Beat>>,
-    gate_passes: Cell<bool>,
+pub(crate) struct FakeLedger {
+    pub(crate) root: PathBuf,
+    pub(crate) tasks: RefCell<Vec<Task>>,
+    pub(crate) leases: RefCell<Vec<Lease>>,
+    pub(crate) agents: RefCell<Vec<AgentInfo>>,
+    pub(crate) events: RefCell<Vec<(String, Option<String>, Value)>>,
+    pub(crate) heartbeats: RefCell<Vec<Beat>>,
+    pub(crate) gate_passes: Cell<bool>,
     /// (by, learnings, task status at the time) per mem_add call.
-    mem_added: RefCell<Vec<MemCall>>,
+    pub(crate) mem_added: RefCell<Vec<MemCall>>,
     /// Commit fields passed to finish_with (last call).
-    commit: RefCell<Option<CommitFields>>,
+    pub(crate) commit: RefCell<Option<CommitFields>>,
 }
 
-fn task(id: &str, status: TaskStatus) -> Task {
+pub(crate) fn task(id: &str, status: TaskStatus) -> Task {
     Task {
         id: id.into(),
         title: format!("title {id}"),
@@ -44,12 +44,12 @@ fn task(id: &str, status: TaskStatus) -> Task {
 }
 
 impl FakeLedger {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let l = FakeLedger::default();
         l.gate_passes.set(true);
         l
     }
-    fn with_tasks(tasks: Vec<Task>) -> Self {
+    pub(crate) fn with_tasks(tasks: Vec<Task>) -> Self {
         let l = Self::new();
         *l.tasks.borrow_mut() = tasks;
         l
@@ -373,8 +373,8 @@ impl Ledger for FakeLedger {
 }
 
 #[derive(Default)]
-struct FakeInbox {
-    msgs: RefCell<Vec<Message>>,
+pub(crate) struct FakeInbox {
+    pub(crate) msgs: RefCell<Vec<Message>>,
 }
 
 impl Inbox for FakeInbox {
@@ -415,7 +415,7 @@ impl Inbox for FakeInbox {
 
 // ───────────── harness ─────────────
 
-fn ident(agent: Option<&str>, role: Option<Role>) -> Identity {
+pub(crate) fn ident(agent: Option<&str>, role: Option<Role>) -> Identity {
     Identity {
         agent: agent.map(str::to_string),
         role,
@@ -423,11 +423,11 @@ fn ident(agent: Option<&str>, role: Option<Role>) -> Identity {
     }
 }
 
-fn worker() -> Identity {
+pub(crate) fn worker() -> Identity {
     ident(Some("worker-1"), Some(Role::Worker))
 }
 
-fn run_raw(
+pub(crate) fn run_raw(
     input: &str,
     id: &Identity,
     ledger: &dyn Ledger,
@@ -444,17 +444,22 @@ fn run_raw(
         .collect()
 }
 
-fn run(msgs: &[Value], id: &Identity, ledger: &dyn Ledger, inbox: &dyn Inbox) -> Vec<Value> {
+pub(crate) fn run(
+    msgs: &[Value],
+    id: &Identity,
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+) -> Vec<Value> {
     let input: String = msgs.iter().map(|m| format!("{m}\n")).collect();
     run_raw(&input, id, ledger, inbox, None)
 }
 
-fn call_msg(name: &str, args: Value) -> Value {
+pub(crate) fn call_msg(name: &str, args: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})
 }
 
 /// Call one tool, return (text, isError).
-fn call_with(
+pub(crate) fn call_with(
     name: &str,
     args: Value,
     id: &Identity,
@@ -473,7 +478,13 @@ fn call_with(
     )
 }
 
-fn call(name: &str, args: Value, id: &Identity, l: &dyn Ledger, i: &dyn Inbox) -> (String, bool) {
+pub(crate) fn call(
+    name: &str,
+    args: Value,
+    id: &Identity,
+    l: &dyn Ledger,
+    i: &dyn Inbox,
+) -> (String, bool) {
     call_with(name, args, id, l, i, None)
 }
 
@@ -649,7 +660,16 @@ fn tools_list_has_all_tools_with_valid_schemas() {
     );
     let tools = out[0]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ALL_TOOLS);
+    // Core tools, then each feature module's tools in `tool_defs` order.
+    let expected: Vec<&str> = [
+        ALL_TOOLS,
+        crate::tests_agent::TOOLS,
+        crate::tests_review::TOOLS,
+        crate::tests_handoff::TOOLS,
+        crate::tests_lease::TOOLS,
+    ]
+    .concat();
+    assert_eq!(names, expected);
     for t in tools {
         assert!(!t["description"].as_str().unwrap().is_empty());
         let s = &t["inputSchema"];
@@ -667,7 +687,7 @@ fn tools_list_has_all_tools_with_valid_schemas() {
         }
     }
     // Every listed tool is dispatchable (no -32602 unknown tool).
-    for n in ALL_TOOLS {
+    for n in &expected {
         let out = run(&[call_msg(n, json!({}))], &worker(), &l, &i);
         assert!(out[0]["result"].is_object(), "{n}: {out:?}");
     }
@@ -767,7 +787,7 @@ fn task_current_get_list() {
     assert!(err && t.contains("invalid status"));
 }
 
-fn running_for(agent: &str) -> FakeLedger {
+pub(crate) fn running_for(agent: &str) -> FakeLedger {
     let mut t1 = task("t1", TaskStatus::Running);
     t1.assignee = Some(agent.into());
     let l = FakeLedger::with_tasks(vec![t1]);
@@ -1049,7 +1069,7 @@ fn link_list_marks_me_and_tasks() {
 }
 
 /// Fake candi: pane `w:p1` is alive and idle, every other pane is closed.
-struct FakeProbe;
+pub(crate) struct FakeProbe;
 impl jg_runtime::PaneProbe for FakeProbe {
     fn probe_pane(&self, pane_id: &str) -> Result<bool> {
         Ok(pane_id == "w:p1")
@@ -1060,7 +1080,7 @@ impl jg_runtime::PaneProbe for FakeProbe {
 }
 
 /// `link_list` statuses: (name, pane) agents all "working" in the ledger.
-fn listed_statuses(probe: Option<Probe>) -> Vec<(String, String)> {
+pub(crate) fn listed_statuses(probe: Option<Probe>) -> Vec<(String, String)> {
     let l = FakeLedger::new();
     for (n, pane) in [
         ("lead", Some("w:p1")),
@@ -1100,7 +1120,7 @@ fn listed_statuses(probe: Option<Probe>) -> Vec<(String, String)> {
         .collect()
 }
 
-fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()
@@ -1493,7 +1513,9 @@ fn agent_rename_is_lead_only_and_tells_the_team() {
         "{bodies:?}"
     );
     assert!(
-        bodies.iter().any(|b| b.contains("You were renamed") && b.contains("w1b")),
+        bodies
+            .iter()
+            .any(|b| b.contains("You were renamed") && b.contains("w1b")),
         "{bodies:?}"
     );
     assert_eq!(l.get_agent("worker-1").unwrap().name, "w1b");
