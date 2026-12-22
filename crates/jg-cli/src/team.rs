@@ -13,7 +13,7 @@
 //! agents:
 //!   - name: lead
 //!     role: lead         # lead | worker | reviewer (at most one lead)
-//!     harness: claude    # claude | pi
+//!     harness: claude    # claude | pi | codex | opencode
 //!     tab: team
 //! autoscale:            # optional: the board sizes the team (off by default)
 //!   enabled: true
@@ -207,7 +207,7 @@ pub const EXAMPLE: &str = "\
 # agents: the agents `up` starts, one pane each.
 #   name:    display name, unique (lowercase letters, digits, '-')
 #   role:    lead | worker | reviewer; at most one lead
-#   harness: claude | pi
+#   harness: claude | pi | codex | opencode
 #   tab:     an agents tab above
 #
 # autoscale: let the board size the team (off by default). A round with ready
@@ -533,7 +533,11 @@ impl Team {
                     "agents",
                     i,
                     "harness",
-                    format!("unknown harness {:?}: use claude or pi", a.harness),
+                    format!(
+                        "unknown harness {:?}: use {}",
+                        a.harness,
+                        jg_hook::harness::or_list()
+                    ),
                 ));
             }
             match self.tabs.iter().find(|t| t.name == a.tab) {
@@ -579,7 +583,7 @@ impl Team {
         {
             return Err(err(
                 "harnesses",
-                format!("unknown harness {bad:?}: use claude or pi"),
+                format!("unknown harness {bad:?}: use {}", jg_hook::harness::or_list()),
             ));
         }
         if a.idle_secs < 1 {
@@ -726,6 +730,22 @@ pub(crate) fn key_line(src: &str, section: &str, field: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXAMPLE is a const (written by init, parsed as the default team), so
+    /// its harness list is text: it must name every available harness, and
+    /// errors name them through the registry.
+    #[test]
+    fn example_and_errors_name_every_harness() {
+        let line = EXAMPLE
+            .lines()
+            .find(|l| l.trim_start_matches('#').trim_start().starts_with("harness:"))
+            .expect("harness line");
+        let listed: Vec<&str> = line.split(':').nth(1).unwrap().split('|').map(str::trim).collect();
+        assert_eq!(listed, jg_hook::harness::KINDS, "{line}");
+        let bad = "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: nosuch\n    tab: team\n";
+        let err = Team::parse(bad).unwrap_err().to_string();
+        assert!(err.contains(&jg_hook::harness::or_list()), "{err}");
+    }
 
     /// Both files and a terminal: the answer picks; no terminal: the
     /// project file, without asking.

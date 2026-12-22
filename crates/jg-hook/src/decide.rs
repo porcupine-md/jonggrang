@@ -61,20 +61,16 @@ impl St<'_> {
     fn is_edit(&self) -> bool {
         matches!(self.tool(), Some(Tool::Edit | Tool::Write))
     }
-    /// The `task_wait` tool as this agent kind calls it (Pi tools are
-    /// `jg_`-prefixed).
-    fn wait_tool(&self) -> &'static str {
-        if self.input.kind == "pi" {
-            "jg_task_wait"
-        } else {
-            "task_wait"
-        }
+    /// The agent's tools, from its harness spec.
+    fn tools(&self) -> crate::harness::Tools {
+        crate::harness::tools_of(&self.input.kind)
     }
-    /// Appended when an edit is blocked by another task's lease. Claude
-    /// agents also get `lease_request` (an MCP tool; Pi has no such tool).
+    /// Appended when an edit is blocked by another task's lease. Harnesses
+    /// with `lease_request` (MCP ones) also get that suggestion.
     fn wait_hint(&self, task: &str, path: &str) -> String {
-        let t = self.wait_tool();
-        let ask = if self.input.kind == "pi" {
+        let tools = self.tools();
+        let t = tools.hint_name("task_wait");
+        let ask = if !tools.has_lease_request() {
             String::new()
         } else {
             format!(
@@ -1056,7 +1052,7 @@ fn session_start(st: &mut St) -> Block {
     }
     o.push_str(&skill_pointer());
     o.push('\n');
-    let wait = st.wait_tool();
+    let wait = st.tools().hint_name("task_wait");
     o.push_str(&format!(
         "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. If you need another task's work first, call `{wait}` {{on: \"tN\"}} (or {{path: \"...\"}}) and stop: you keep your task and leases and are woken when it is done. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate; pass `learnings` — decisions, gotchas, conventions others must know, not a diary — to record them in project memory), or `task_block` with a reason if you are stuck. `mem_search` / `mem_get` read project memory.",
     ));

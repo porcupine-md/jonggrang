@@ -1924,6 +1924,41 @@ fn lease_guard_block_suggests_task_wait() {
     assert!(r.contains("call jg_task_wait {on: \"t2\"}"), "{r}");
     // Pi has no lease_request tool: not suggested.
     assert!(!r.contains("lease_request"), "{r}");
+
+    // The hint follows the harness spec, not the kind's name: every MCP
+    // harness (not only Claude) gets bare names and lease_request.
+    for (kind, raw) in [
+        (
+            "codex",
+            json!({"cwd": root, "tool_name": "apply_patch", "tool_input": {"command":
+                "*** Begin Patch\n*** Update File: src/b/x.rs\n@@\n-a\n+b\n*** End Patch"}}),
+        ),
+        (
+            "opencode",
+            json!({"cwd": root, "tool": "edit", "input": {"path": "src/b/x.rs"}}),
+        ),
+    ] {
+        assert!(harness::tools_of(kind).via_mcp(), "{kind}");
+        let o = decide_raw(kind, HookEvent::PreTool, &raw.to_string(), &id, &l, &i);
+        let r = reason(&o);
+        assert!(r.contains("call task_wait {on: \"t2\"}"), "{kind}: {r}");
+        assert!(r.contains("call lease_request {path: \"src/b/x.rs\""), "{kind}: {r}");
+    }
+}
+
+/// Hint naming derives from [`harness::Tools`]: an extension-style harness
+/// other than Pi gets its own prefix and no lease_request; an unknown kind
+/// gets the MCP default.
+#[test]
+fn hint_names_follow_the_tools_kind() {
+    let ext = harness::Tools::Extension { prefix: "xx_" };
+    assert_eq!(ext.hint_name("task_wait"), "xx_task_wait");
+    assert!(!ext.has_lease_request());
+    let mcp = harness::Tools::Mcp { prefix: "srv_" };
+    assert_eq!(mcp.hint_name("task_wait"), "task_wait");
+    assert!(mcp.has_lease_request());
+    assert_eq!(harness::tools_of("pi").hint_name("task_wait"), "jg_task_wait");
+    assert!(harness::tools_of("nosuch").has_lease_request());
 }
 
 /// The Bash guard's violation message carries the same hint.

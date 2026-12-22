@@ -40,6 +40,34 @@ impl Tools {
     pub fn via_mcp(self) -> bool {
         matches!(self, Tools::Mcp { .. })
     }
+
+    /// How hook messages name jonggrang tool `name`: an extension's tools
+    /// carry their prefix (`jg_task_wait`); MCP tools are named bare
+    /// (`task_wait`), as the skill and kickoff do.
+    pub fn hint_name(self, name: &str) -> String {
+        match self {
+            Tools::Mcp { .. } => name.to_string(),
+            Tools::Extension { prefix } => format!("{prefix}{name}"),
+        }
+    }
+
+    /// Whether the agent has `lease_request` (and the other lease_* tools):
+    /// an MCP harness gets every tool of `jonggrang mcp`; an extension
+    /// registers only the task_/link_/mem_ subset.
+    pub fn has_lease_request(self) -> bool {
+        self.via_mcp()
+    }
+}
+
+/// Tools of harness `kind`. An unknown kind gets the MCP tools, as the
+/// historical non-Pi default.
+pub fn tools_of(kind: &str) -> Tools {
+    get(kind).map_or(
+        Tools::Mcp {
+            prefix: "mcp__jonggrang__",
+        },
+        |s| s.tools,
+    )
 }
 
 /// Board / TUI colour token. Mapped by the CLI; a new harness picks one of these.

@@ -108,22 +108,51 @@ fn param_line(name: &str, schema: &Value, required: bool) -> String {
 
 /// The `tools` topic, rendered from the MCP tool definitions and the Pi
 /// extension, so it cannot drift from the code.
-pub fn tools_md() -> String {
-    let pi = pi_tools();
-    let mut s = String::from(
-        "# jonggrang tools\n\nClaude Code: MCP tools, called `mcp__jonggrang__<name>`. Pi: `jg_<name>` \
-         tools (same parameters; they run the jonggrang CLI). Where Pi has no tool, the \
-         alternative is given.\n",
-    );
-    for t in jg_mcp::tool_defs() {
-        let name = t["name"].as_str().unwrap_or("?");
-        let pi_name = if pi.iter().any(|p| p == name) {
-            format!("`jg_{name}`")
+/// How each available harness calls MCP tool `name`, harnesses with the
+/// same answer grouped: "claude, codex: `mcp__jonggrang__x` · pi: `jg_x`".
+/// Extension harnesses lack some tools ([`pi_tools`] lists the extension's);
+/// for those the CLI alternative is given.
+fn tool_names(name: &str, ext_tools: &[String]) -> String {
+    let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
+    for spec in jg_hook::harness::ALL.iter().filter(|s| s.available) {
+        let prefix = spec.tools.prefix();
+        let shown = if spec.tools.via_mcp() || ext_tools.iter().any(|p| p == name) {
+            format!("`{prefix}{name}`")
         } else {
             pi_fallback(name).to_string()
         };
+        match groups.iter_mut().find(|(s, _)| *s == shown) {
+            Some((_, kinds)) => kinds.push(spec.name),
+            None => groups.push((shown, vec![spec.name])),
+        }
+    }
+    groups
+        .iter()
+        .map(|(shown, kinds)| format!("{}: {shown}", kinds.join(", ")))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+pub fn tools_md() -> String {
+    let ext_tools = pi_tools();
+    let mut s = String::from("# jonggrang tools\n\n");
+    for spec in jg_hook::harness::ALL.iter().filter(|s| s.available) {
+        let p = spec.tools.prefix();
+        s.push_str(&if spec.tools.via_mcp() {
+            format!("- {}: MCP tools, called `{p}<name>`.\n", spec.name)
+        } else {
+            format!(
+                "- {}: `{p}<name>` tools (same parameters; they run the jonggrang CLI). \
+                 Where it has no tool, the alternative is given.\n",
+                spec.name
+            )
+        });
+    }
+    for t in jg_mcp::tool_defs() {
+        let name = t["name"].as_str().unwrap_or("?");
         s.push_str(&format!(
-            "\n## `{name}`\n\nClaude: `mcp__jonggrang__{name}` · Pi: {pi_name}\n\n{}\n",
+            "\n## `{name}`\n\n{}\n\n{}\n",
+            tool_names(name, &ext_tools),
             t["description"].as_str().unwrap_or("")
         ));
         let required: Vec<&str> = t
@@ -161,13 +190,22 @@ pub fn tools_md() -> String {
             _ => s.push_str("\nNo parameters.\n"),
         }
     }
-    // A Pi tool with no MCP counterpart would be listed here.
+    // An extension tool with no MCP counterpart would be listed here.
     let mcp: Vec<String> = jg_mcp::tool_defs()
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
-    for p in pi.iter().filter(|p| !mcp.contains(p)) {
-        s.push_str(&format!("\n## `jg_{p}` (Pi only)\n"));
+    for spec in jg_hook::harness::ALL
+        .iter()
+        .filter(|s| s.available && !s.tools.via_mcp())
+    {
+        for p in ext_tools.iter().filter(|p| !mcp.contains(p)) {
+            s.push_str(&format!(
+                "\n## `{}{p}` ({} only)\n",
+                spec.tools.prefix(),
+                spec.name
+            ));
+        }
     }
     s
 }
@@ -263,6 +301,24 @@ mod tests {
             v.push((n.to_string(), text(Some(n)).unwrap()));
         }
         v
+    }
+
+    /// The tools topic is built from the harness registry: every available
+    /// harness is introduced and named on each tool with its own prefix.
+    #[test]
+    fn tools_topic_names_every_harness() {
+        let tools = tools_md();
+        for spec in jg_hook::harness::ALL.iter().filter(|s| s.available) {
+            assert!(tools.contains(&format!("- {}: ", spec.name)), "{}", spec.name);
+            if spec.tools.via_mcp() {
+                assert!(
+                    tools.contains(&format!("`{}task_next`", spec.tools.prefix())),
+                    "{}",
+                    spec.name
+                );
+            }
+        }
+        assert!(!tools.contains("Claude Code:"), "no hard-coded harness intro");
     }
 
     /// Every MCP tool and every Pi `jg_` tool is in the main playbook (its

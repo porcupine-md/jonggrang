@@ -66,7 +66,7 @@ enum Cmd {
     /// Create .jonggrang/, git-ignore it and install hooks + MCP for agent kinds.
     Init {
         /// Agent kinds to wire up.
-        #[arg(long, value_delimiter = ',', default_value = "claude,pi")]
+        #[arg(long, value_delimiter = ',', default_value = "claude,pi", help = kinds_help("Agent kinds to wire up"))]
         agents: Vec<String>,
     },
     /// The task board.
@@ -102,8 +102,8 @@ enum Cmd {
     Hook {
         /// pre_tool | post_tool | prompt_submit | stop | session_start
         event: String,
-        /// Agent kind: claude | pi.
-        #[arg(long = "agent", value_name = "KIND")]
+        /// Agent kind (a harness name).
+        #[arg(long = "agent", value_name = "KIND", help = kinds_help("Agent kind"))]
         kind: String,
     },
     /// MCP server on stdin/stdout (task_*, lease_*, link_* tools).
@@ -344,6 +344,12 @@ fn hook_fast() -> Option<i32> {
         }
     }
     Some(hook::run(&event?, &kind?))
+}
+
+/// `--help` text naming the available harnesses from the registry:
+/// "Agent kind: claude | pi | codex | opencode".
+fn kinds_help(what: &str) -> String {
+    format!("{what}: {}", jg_hook::harness::KINDS.join(" | "))
 }
 
 fn main() {
