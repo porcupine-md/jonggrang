@@ -138,7 +138,25 @@ lists every key; rebind them under `[keys]` in the candi config.
 
 The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
 project: Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
-agents ▸, Add worker (claude / pi).
+agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
+agent list opens that agent's pane menu, so you can reach these items without
+finding the pane first.
+
+- **Hidden agents ▸** lists every parked agent of the project, on any pane
+  (the board's too). Picking one brings it back to its home tab and re-applies
+  that tab's layout. If the home tab is gone, it is recreated, or the agent
+  lands in the agents tab. `ctrl+b I` and `jonggrang agent show` do the same.
+- **Move to tab ▸** moves the pane, board or agent, into another tab of its
+  workspace (never the `hidden` parking tab), or into a **New tab**, and
+  focuses it there.
+- **Send right-clicks to pane** hands right-clicks on that pane to the program
+  running in it: a TUI with its own mouse menu gets the click, and candi's
+  menu no longer opens there. It only applies while that program has turned
+  on mouse reporting. The item then reads **Use Candi right-click menu**. To
+  switch back, open the menu from the keyboard (`ctrl+b m` or `shift+F10`)
+  and pick it. To pass right-clicks through only while holding a modifier,
+  set `right_click_passthrough_modifier` (e.g. `"alt"`) in the candi config
+  instead.
 
 **Board.** `jonggrang board` stays open after everything is done (a "all
 done" banner). `?` opens help.
@@ -176,11 +194,13 @@ max_agents: 6          # the most agents the team may have, the lead included
 tabs:                  # one per candi tab, in order
   - name: team
     layout: main-top   # rows | columns | grid | main-top | main-left
-    board: right       # right | bottom | none; exactly one tab has the board
+    board: right       # right | bottom | none; the board goes beside agents here...
   - name: review
     layout: columns
+# - name: board
+#   kind: board        # ...or in a full-size tab of its own (then no `board:` above)
   - name: files
-    kind: files        # agents (default) | files | git
+    kind: files        # agents (default) | board | files | git
   - name: git
     kind: git
 agents:                # the agents `up` starts, one pane each
@@ -198,6 +218,12 @@ autoscale:             # optional: let the board size the team (off by default)
   harnesses: [claude, pi]   # added workers take these in turn, balanced
   idle_secs: 300       # an idle worker is stopped after this long without work
 ```
+
+One tab holds the board in total: either `board: right|bottom` on one agents
+tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
+never both. With a board tab, new agents (`agent add`, `--workers`,
+autoscale) go to the first agents tab. `jonggrang setup` offers the board
+`right`, `bottom` or `tab`.
 
 Errors name the field and its line. Layout presets:
 
@@ -218,7 +244,7 @@ starts alone.
 Change a running team:
 
 ```bash
-jonggrang agent add --harness pi --save   # next free worker-N, in the board's tab
+jonggrang agent add --harness pi --save   # next free worker-N, in the board's agents tab (else the first)
 jonggrang agent add --role reviewer --name checker --tab review
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
