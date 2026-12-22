@@ -27,7 +27,7 @@ Add the global `--json` flag for machine output.
 | Command | Tool equivalent |
 |---|---|
 | `jonggrang task next` | `task_next` / `jg_task_next` |
-| `jonggrang task done [tN] --learnings '[{"kind":"gotcha","title":"…","body":"…","about":["src/x/**"]}]'` (or `--learnings @file.json`) | `task_done` |
+| `jonggrang task done [tN] --learnings '[{"kind":"gotcha","title":"…","body":"…","about":["src/x/**"]}]'` (or `--learnings @file.json`); commit lines with `--context … --what … --why … --tradeoff … --caveats …` | `task_done` |
 | `jonggrang task block "reason"` | `task_block` |
 | `jonggrang task wait --on tN --reason "…"` / `--path src/x.rs` | `task_wait` |
 | `jonggrang link send worker-2 "message"` | `link_send` |

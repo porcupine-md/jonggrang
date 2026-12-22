@@ -9,6 +9,39 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 
+/// The repo's commit convention lines for `task done`: rendered into the
+/// task commit after the goal as `Context:` … `Caveats:`.
+#[derive(Args, Default)]
+pub struct CommitArgs {
+    /// Commit `Context:` line: the task, plan or problem this answers.
+    #[arg(long)]
+    pub context: Option<String>,
+    /// Commit `What:` line: what changed.
+    #[arg(long)]
+    pub what: Option<String>,
+    /// Commit `Why:` line: why it changed this way.
+    #[arg(long)]
+    pub why: Option<String>,
+    /// Commit `Tradeoff:` line: what was given up and why.
+    #[arg(long)]
+    pub tradeoff: Option<String>,
+    /// Commit `Caveats:` line: limits, follow-ups, risks.
+    #[arg(long)]
+    pub caveats: Option<String>,
+}
+
+impl From<CommitArgs> for CommitFields {
+    fn from(c: CommitArgs) -> Self {
+        CommitFields {
+            context: c.context,
+            what: c.what,
+            why: c.why,
+            tradeoff: c.tradeoff,
+            caveats: c.caveats,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct AddArgs {
     #[arg(long)]
@@ -193,7 +226,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        TaskCmd::Done { id, learnings, who } => done(p, id, learnings, who.agent, json),
+        TaskCmd::Done {
+            id,
+            learnings,
+            commit,
+            who,
+        } => done(p, id, learnings, commit.into(), who.agent, json),
         TaskCmd::Block { reason, who } => {
             let me = agent_required(who.agent)?;
             if reason.trim().is_empty() {
@@ -272,6 +310,7 @@ fn done(
     p: &Project,
     id: Option<String>,
     learnings: Option<String>,
+    commit: CommitFields,
     agent: Option<String>,
     json: bool,
 ) -> anyhow::Result<i32> {
@@ -339,7 +378,7 @@ fn done(
             eprintln!("{} {} gate: {}", dim("…"), bold(&id), dim(a));
         }
     }
-    let (t, gate) = l.finish(&id, &me)?;
+    let (t, gate) = l.finish_with(&id, &me, &commit)?;
     if json {
         print_json(&json!({"task": t, "gate": gate, "memory": nodes}));
     } else if gate.passed {

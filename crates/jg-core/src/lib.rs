@@ -1121,6 +1121,15 @@ impl Ledger for SqliteLedger {
     }
 
     fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)> {
+        self.finish_with(id, agent, &CommitFields::default())
+    }
+
+    fn finish_with(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+    ) -> Result<(Task, GateResult)> {
         // Phase 1: validate (short transaction; the gate runs outside it).
         let task = self.read(|tx| {
             let t = tx_get_task(tx, id)?;
@@ -1168,7 +1177,7 @@ impl Ledger for SqliteLedger {
         if gate.passed && gate::is_work_tree(&self.root) {
             let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
             if !paths.is_empty() {
-                let msg = task_commit_message(&task);
+                let msg = task_commit_message_with(&task, commit);
                 note = gate::commit_paths(&self.root, &paths, &msg).map_err(|e| {
                     let _ = self.emit(
                         "task.commit_failed",
@@ -1719,6 +1728,27 @@ impl Ledger for SqliteLedger {
     }
 }
 
+/// Wrap words at 72 columns; lines after the first start with `indent`.
+/// Ends with a newline.
+fn wrap72(text: &str, indent: &str) -> String {
+    let mut out = String::new();
+    let mut line = String::new();
+    for w in text.split(' ').filter(|w| !w.is_empty()) {
+        if !line.trim().is_empty() && line.len() + 1 + w.len() > 72 {
+            out.push_str(&line);
+            out.push('\n');
+            line = indent.to_string();
+        }
+        if !line.trim().is_empty() {
+            line.push(' ');
+        }
+        line.push_str(w);
+    }
+    out.push_str(&line);
+    out.push('\n');
+    out
+}
+
 /// Co-author trailer on every commit jonggrang makes for a task (as in v1);
 /// override with `$JONGGRANG_COAUTHOR` ("name <email>").
 pub const DEFAULT_COAUTHOR: &str = "jonggrang-dev <koko@jonggrang.dev>";
@@ -1726,24 +1756,26 @@ pub const DEFAULT_COAUTHOR: &str = "jonggrang-dev <koko@jonggrang.dev>";
 /// Commit message for a finished task: `<id>: <title>`, the goal as body, then
 /// trailers naming the task, the agent and the jonggrang co-author.
 pub fn task_commit_message(task: &Task) -> String {
+    task_commit_message_with(task, &CommitFields::default())
+}
+
+/// [`task_commit_message`] with the commit convention fields (`Context:`,
+/// `What:`, `Why:`, `Tradeoff:`, `Caveats:`) after the goal, in that order.
+/// Blank fields are left out; with none the message is the plain one.
+pub fn task_commit_message_with(task: &Task, commit: &CommitFields) -> String {
     let mut m = format!("{}: {}\n", task.id, task.title);
     let goal = task.goal.split_whitespace().collect::<Vec<_>>().join(" ");
     if !goal.is_empty() {
         m.push('\n');
-        let mut line = String::new();
-        for w in goal.split(' ') {
-            if !line.is_empty() && line.len() + 1 + w.len() > 72 {
-                m.push_str(&line);
-                m.push('\n');
-                line.clear();
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(w);
-        }
-        m.push_str(&line);
+        m.push_str(&wrap72(&goal, ""));
+    }
+    let fields = commit.entries();
+    if !fields.is_empty() {
         m.push('\n');
+        for (label, text) in fields {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            m.push_str(&wrap72(&format!("{label}: {text}"), "  "));
+        }
     }
     m.push_str(&format!("\nJonggrang-Task: {}\n", task.id));
     if let Some(a) = &task.assignee {

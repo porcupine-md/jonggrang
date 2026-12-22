@@ -197,9 +197,24 @@ export default function (pi: ExtensionAPI) {
   cliTool(
     "task_done",
     "Task: done",
-    "Finish the current task: runs its gate. Pass -> done; fail -> review with the gate output. Pass learnings (decisions, gotchas, conventions others must know; not a diary): they go to project memory and are committed with the task.",
-    Type.Object({ learnings: Type.Optional(Type.Array(learning, { maxItems: 5, description: "At most 5 learnings for later tasks" })) }),
-    (p) => ["task", "done", "--json", ...(Array.isArray(p.learnings) && p.learnings.length ? [`--learnings=${JSON.stringify(p.learnings)}`] : [])],
+    "Finish the current task: runs its gate. Pass -> done; fail -> review with the gate output. Pass learnings (decisions, gotchas, conventions others must know; not a diary): they go to project memory and are committed with the task. Pass commit {context, what, why, tradeoff, caveats}: the Context:/What:/Why:/Tradeoff:/Caveats: lines of the task commit.",
+    Type.Object({
+      learnings: Type.Optional(Type.Array(learning, { maxItems: 5, description: "At most 5 learnings for later tasks" })),
+      commit: Type.Optional(Type.Object({
+        context: Type.Optional(Type.String({ description: "Where this change sits: the task, plan or problem it answers" })),
+        what: Type.Optional(Type.String({ description: "What changed" })),
+        why: Type.Optional(Type.String({ description: "Why it changed this way" })),
+        tradeoff: Type.Optional(Type.String({ description: "What was given up or chosen against, and why" })),
+        caveats: Type.Optional(Type.String({ description: "Known limits, follow-ups, risks (\"none\" if none)" })),
+      }, { description: "Commit convention lines for this task's commit" })),
+    }),
+    (p) => [
+      "task", "done", "--json",
+      ...(Array.isArray(p.learnings) && p.learnings.length ? [`--learnings=${JSON.stringify(p.learnings)}`] : []),
+      ...["context", "what", "why", "tradeoff", "caveats"]
+        .filter((k) => p.commit && typeof p.commit[k] === "string" && p.commit[k].trim())
+        .map((k) => `--${k}=${String(p.commit[k])}`),
+    ],
   );
   cliTool(
     "mem_search",

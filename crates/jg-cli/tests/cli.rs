@@ -434,9 +434,29 @@ fn done_runs_gate_commits_only_task_paths() {
         .unwrap()
         .contains("[Link: 1 message(s) received]"));
 
-    let v = p.json(Some("worker-1"), &["task", "done", "--json"]);
+    let v = p.json(
+        Some("worker-1"),
+        &[
+            "task",
+            "done",
+            "--json",
+            "--what",
+            "Adds the todo store.",
+            "--why",
+            "Handlers need one.",
+            "--caveats",
+            "none",
+        ],
+    );
     assert_eq!(v["gate"]["passed"], json!(true), "{v}");
     assert_eq!(v["task"]["status"], "done");
+    // Commit convention flags land in the body, in order, before trailers.
+    let body = git(p.root(), &["log", "-1", "--format=%B"]);
+    let body = String::from_utf8_lossy(&body.stdout).into_owned();
+    assert!(
+        body.contains("\nWhat: Adds the todo store.\nWhy: Handlers need one.\nCaveats: none\n\nJonggrang-Task: t1"),
+        "{body}"
+    );
 
     let log = git(p.root(), &["log", "-1", "--name-only", "--format=%s"]);
     let log = String::from_utf8_lossy(&log.stdout).into_owned();

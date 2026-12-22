@@ -1149,3 +1149,103 @@ fn task_commit_message_wraps_goal_and_adds_trailers() {
         "\nJonggrang-Task: t9\nJonggrang-Agent: worker-1\nCo-authored-by: jonggrang-dev <koko@jonggrang.dev>\n"
     ), "{m}");
 }
+
+#[test]
+fn task_commit_message_renders_commit_fields_in_order() {
+    let (_d, l) = setup();
+    agent(&l, "worker-1", Role::Worker, "claude");
+    let mut n = nt("Todo store", &["a/**"]);
+    n.id = Some("t9".into());
+    n.goal = "Store todos.".into();
+    l.add_task(n).unwrap();
+    let t = l.next_task("worker-1").unwrap().unwrap();
+    let c = CommitFields {
+        // Given out of order and with a blank field: order is the
+        // convention's, blanks are dropped, long text wraps indented.
+        caveats: Some("None known.".into()),
+        why: Some("Handlers need\n  a store.".into()),
+        context: Some("t1 of the todo plan.".into()),
+        what: Some("long ".repeat(30)),
+        tradeoff: Some("   ".into()),
+    };
+    let m = crate::task_commit_message_with(&t, &c);
+    assert!(
+        m.starts_with(
+            "t9: Todo store\n\nStore todos.\n\nContext: t1 of the todo plan.\nWhat: long"
+        ),
+        "{m}"
+    );
+    assert!(m.contains("\n  long"), "{m}");
+    assert!(
+        m.contains("\nWhy: Handlers need a store.\nCaveats: None known.\n\nJonggrang-Task: t9\n"),
+        "{m}"
+    );
+    assert!(!m.contains("Tradeoff"), "{m}");
+    assert!(m.lines().all(|l| l.len() <= 72), "{m}");
+    // No fields: the plain message.
+    assert_eq!(
+        crate::task_commit_message_with(&t, &CommitFields::default()),
+        crate::task_commit_message(&t)
+    );
+}
+
+#[test]
+fn finish_with_puts_commit_fields_in_the_commit() {
+    let d = repo();
+    let root = d.path();
+    let l = SqliteLedger::open(root).unwrap();
+    agent(&l, "w1", Role::Worker, "claude");
+    let a = l.add_task(nt("fields", &["a.txt"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.record_base(&a.id, "a.txt", None).unwrap();
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    let c = CommitFields {
+        what: Some("Adds a.".into()),
+        why: Some("Needed.".into()),
+        ..CommitFields::default()
+    };
+    let (t, g) = l.finish_with(&a.id, "w1", &c).unwrap();
+    assert!(g.passed && t.status == TaskStatus::Done);
+    let body = git(root, &["log", "-1", "--format=%B"]);
+    assert!(body.contains("\nWhat: Adds a.\nWhy: Needed.\n"), "{body}");
+    assert!(body.contains("Jonggrang-Task: "), "{body}");
+}
+
+/// Cargo rewrites Cargo.lock when a Cargo.toml dependency changes; the
+/// task commit takes it along (nearest lock above the manifest).
+#[test]
+fn commit_includes_cargo_lock_when_a_manifest_changed() {
+    let d = repo();
+    let root = d.path();
+    std::fs::create_dir_all(root.join("crates/x")).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    for f in [
+        "Cargo.lock",
+        "crates/x/Cargo.toml",
+        "sub/Cargo.lock",
+        "sub/Cargo.toml",
+    ] {
+        std::fs::write(root.join(f), "v1\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "crates"]);
+    for f in ["Cargo.lock", "crates/x/Cargo.toml", "sub/Cargo.lock"] {
+        std::fs::write(root.join(f), "v2\n").unwrap();
+    }
+    // Only crates/x/Cargo.toml was touched: the root lock comes along, the
+    // unrelated sub/Cargo.lock does not.
+    let sha = gate::commit_paths(root, &["crates/x/Cargo.toml".into()], "x").unwrap();
+    assert!(sha.is_some());
+    let mut files: Vec<String> = git(root, &["show", "--name-only", "--format=", "HEAD"])
+        .lines()
+        .map(String::from)
+        .collect();
+    files.sort();
+    assert_eq!(files, vec!["Cargo.lock", "crates/x/Cargo.toml"]);
+    // A manifest touch with a clean lock commits just the manifest.
+    std::fs::write(root.join("sub/Cargo.toml"), "v3\n").unwrap();
+    git(root, &["checkout", "--", "sub/Cargo.lock"]);
+    gate::commit_paths(root, &["sub/Cargo.toml".into()], "y").unwrap();
+    let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.trim(), "sub/Cargo.toml");
+}

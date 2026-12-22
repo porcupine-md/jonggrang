@@ -292,6 +292,60 @@ pub const MEMORY_RETRACTED: &str = "retracted";
 /// Most learnings one `task_done` / `mem_add` call may record.
 pub const MAX_LEARNINGS: usize = 5;
 
+/// The repo's commit convention fields an agent may pass to `task_done`.
+/// Rendered into the task commit body as `Context:` … `Caveats:` lines (in
+/// [`CommitFields::LABELS`] order) after the goal; empty fields are skipped.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tradeoff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<String>,
+}
+
+impl CommitFields {
+    /// Field keys and their commit-body labels, in the convention's order.
+    pub const LABELS: [(&'static str, &'static str); 5] = [
+        ("context", "Context"),
+        ("what", "What"),
+        ("why", "Why"),
+        ("tradeoff", "Tradeoff"),
+        ("caveats", "Caveats"),
+    ];
+
+    /// `(label, text)` for each non-blank field, in convention order.
+    pub fn entries(&self) -> Vec<(&'static str, &str)> {
+        let vals = [
+            &self.context,
+            &self.what,
+            &self.why,
+            &self.tradeoff,
+            &self.caveats,
+        ];
+        Self::LABELS
+            .iter()
+            .zip(vals)
+            .filter_map(|((_, label), v)| {
+                v.as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (*label, v))
+            })
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries().is_empty()
+    }
+}
+
 /// What an agent passes to `task_done` / `mem_add`. Becomes a [`MemNode`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -412,6 +466,17 @@ pub trait Ledger {
     /// otherwise run the gate (if any). Pass -> done (leases released).
     /// Fail -> review with the output tail as note (leases released).
     fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)>;
+    /// [`Ledger::finish`] with commit convention fields for the task commit
+    /// body. The default (fakes) ignores them.
+    fn finish_with(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+    ) -> Result<(Task, GateResult)> {
+        let _ = commit;
+        self.finish(id, agent)
+    }
     /// review/blocked -> queued, clears assignee.
     fn retry(&self, id: &str) -> Result<Task>;
 

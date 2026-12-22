@@ -180,8 +180,9 @@ pub fn commit_paths_wait(
     wait: Duration,
 ) -> Result<Option<String>> {
     let _lock = commit_lock(root)?;
+    let locks = cargo_locks(root, paths);
     let mut keep: Vec<&str> = Vec::new();
-    for p in paths {
+    for p in paths.iter().chain(&locks) {
         let exists = root.join(p).symlink_metadata().is_ok();
         let tracked = !exists
             && git(root, &["ls-files", "--", p])
@@ -208,6 +209,38 @@ pub fn commit_paths_wait(
         unstage(root, &keep, wait);
     }
     r
+}
+
+/// Cargo writes `Cargo.lock` itself when a `Cargo.toml` dependency changes,
+/// so the hooks never attribute it to the task. For each touched
+/// `Cargo.toml`, the nearest `Cargo.lock` at or above it (inside `root`) is
+/// added when git shows it changed (or untracked) and it isn't listed yet.
+fn cargo_locks(root: &Path, paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let p = Path::new(p);
+        if p.file_name().and_then(|n| n.to_str()) != Some("Cargo.toml") {
+            continue;
+        }
+        let lock = p
+            .ancestors()
+            .skip(1)
+            .map(|d| d.join("Cargo.lock"))
+            .find(|l| root.join(l).is_file());
+        let Some(lock) = lock.and_then(|l| l.to_str().map(str::to_string)) else {
+            continue;
+        };
+        if paths.contains(&lock) || out.contains(&lock) {
+            continue;
+        }
+        let dirty = git(root, &["status", "--porcelain", "--", &lock])
+            .map(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+            .unwrap_or(false);
+        if dirty {
+            out.push(lock);
+        }
+    }
+    out
 }
 
 fn commit_staged(

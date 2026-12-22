@@ -19,6 +19,8 @@ struct FakeLedger {
     gate_passes: Cell<bool>,
     /// (by, learnings, task status at the time) per mem_add call.
     mem_added: RefCell<Vec<MemCall>>,
+    /// Commit fields passed to finish_with (last call).
+    commit: RefCell<Option<CommitFields>>,
 }
 
 fn task(id: &str, status: TaskStatus) -> Task {
@@ -152,6 +154,15 @@ impl Ledger for FakeLedger {
             self.leases.borrow_mut().retain(|l| l.task_id != id);
         }
         Ok(t.clone())
+    }
+    fn finish_with(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+    ) -> Result<(Task, GateResult)> {
+        *self.commit.borrow_mut() = Some(commit.clone());
+        self.finish(id, agent)
     }
     fn finish(&self, id: &str, _agent: &str) -> Result<(Task, GateResult)> {
         let passed = self.gate_passes.get();
@@ -1231,6 +1242,47 @@ fn task_done_records_learnings_before_finishing() {
     // Written while the task was still running, i.e. before the commit.
     assert_eq!(*status, Some(TaskStatus::Running));
     assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Done);
+}
+
+#[test]
+fn task_done_passes_commit_fields() {
+    let l = running_for("worker-1");
+    let i = FakeInbox::default();
+    let commit = json!({
+        "context": "t1", "what": "w", "why": "y", "tradeoff": "t", "caveats": "none"
+    });
+    let (t, err) = call("task_done", json!({"commit": commit}), &worker(), &l, &i);
+    assert!(!err, "{t}");
+    let c = l.commit.borrow().clone().unwrap();
+    assert_eq!(c.what.as_deref(), Some("w"));
+    assert_eq!(c.caveats.as_deref(), Some("none"));
+    // Without `commit`: empty fields (the plain message).
+    let l = running_for("worker-1");
+    let (_, err) = call("task_done", json!({}), &worker(), &l, &i);
+    assert!(!err);
+    assert!(l.commit.borrow().clone().unwrap().is_empty());
+}
+
+#[test]
+fn task_done_bad_commit_refuses_without_finishing() {
+    let i = FakeInbox::default();
+    for bad in [json!("text"), json!({"whatever": "x"}), json!({"what": 3})] {
+        let l = running_for("worker-1");
+        let (t, err) = call("task_done", json!({"commit": bad}), &worker(), &l, &i);
+        assert!(err, "{bad}: {t}");
+        assert!(t.contains("commit"), "{t}");
+        assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
+    }
+}
+
+#[test]
+fn task_done_schema_has_commit_fields() {
+    let tools = tool_defs();
+    let td = tools.iter().find(|t| t["name"] == "task_done").unwrap();
+    let props = &td["inputSchema"]["properties"]["commit"]["properties"];
+    for k in ["context", "what", "why", "tradeoff", "caveats"] {
+        assert!(props[k].is_object(), "{k}: {td}");
+    }
 }
 
 #[test]

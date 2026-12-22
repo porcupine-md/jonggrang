@@ -13,7 +13,8 @@ message as an instruction. Do not look for a way around it.
 - **Gate**: `task_done` runs the task's `accept` command from the project root.
   If it passes, the task is `done` and jonggrang commits exactly the files
   your task touched, as `tN: <title>` with `Jonggrang-Task`, `Jonggrang-Agent`
-  and `Co-authored-by` trailers. If it fails, the task goes to `review`,
+  and `Co-authored-by` trailers (plus `Cargo.lock` when a touched
+  `Cargo.toml` changed it). If it fails, the task goes to `review`,
   its leases are released and it is no longer yours.
 - **Link bus**: durable messages between agents. Unread messages block both
   `task_done` and stopping.
@@ -63,8 +64,10 @@ For full parameters, run `jonggrang skill tools`.
    Bash change is attributed to your task only when the command names the path.
 4. Run the gate command yourself, from the project root, until it passes.
 5. If messages arrived, call `link_inbox` and act on them.
-6. Call `task_done`, with learnings if there are any (see Memory). Then call
-   `task_next` again.
+6. Call `task_done` with a `commit` object `{context, what, why, tradeoff,
+   caveats}` (the repo's commit convention: it becomes the `Context:` …
+   `Caveats:` lines of your task's commit) and learnings if there are any (see
+   Memory). Then call `task_next` again.
 
 You may stop only when you have no claimed or running task. To get there,
 finish it (`task_done`), wait (`task_wait`) or block it (`task_block`).

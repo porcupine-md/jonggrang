@@ -212,7 +212,9 @@ impl Server<'_> {
              done. Project memory: task_next shows what earlier tasks \
              learned about your paths; mem_search / mem_get find more. When you finish, pass \
              learnings to task_done: decisions, gotchas, conventions others must know — not a diary \
-             (mem_add records one mid-task). Memory is committed with your task's code.",
+             (mem_add records one mid-task). Memory is committed with your task's code. Also pass \
+             task_done a `commit` object {{context, what, why, tradeoff, caveats}}: it becomes \
+             the Context:/What:/Why:/Tradeoff:/Caveats: lines of the task commit.",
             jg_hook::skill_pointer()
         )
     }
@@ -364,6 +366,7 @@ impl Server<'_> {
             ));
         }
         let learnings = learnings_arg(args)?;
+        let commit = commit_arg(args)?;
         let unread = self.inbox.unread(me).map_err(fmt_err)?;
         if !unread.is_empty() {
             let ids: Vec<i64> = unread.iter().map(|m| m.id).collect();
@@ -398,7 +401,10 @@ impl Server<'_> {
                 ids.join(", ")
             )
         };
-        let (t, gate) = self.ledger.finish(&task_id, me).map_err(fmt_err)?;
+        let (t, gate) = self
+            .ledger
+            .finish_with(&task_id, me, &commit)
+            .map_err(fmt_err)?;
         let has_gate = t.accept.is_some();
         if gate.passed {
             let what = if has_gate { "gate passed" } else { "no gate" };
@@ -760,6 +766,19 @@ fn learnings_arg(args: &Map<String, Value>) -> std::result::Result<Vec<Learning>
     }
 }
 
+fn commit_arg(args: &Map<String, Value>) -> std::result::Result<CommitFields, String> {
+    match args.get("commit") {
+        None | Some(Value::Null) => Ok(CommitFields::default()),
+        Some(v @ Value::Object(_)) => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("argument `commit`: {e}"))
+        }
+        Some(_) => Err(
+            "argument `commit` must be an object {context?, what?, why?, tradeoff?, caveats?}"
+                .into(),
+        ),
+    }
+}
+
 // ───────────── helpers ─────────────
 
 fn fmt_err(e: Error) -> String {
@@ -907,6 +926,7 @@ pub fn tool_defs() -> Vec<Value> {
                     "items": learning_schema(),
                     "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
                 },
+                "commit": commit_schema(),
             }),
             &[],
         ),
@@ -1011,6 +1031,22 @@ pub fn tool_defs() -> Vec<Value> {
 mod tests;
 
 /// JSON schema of one learning (task_done `learnings` item, mem_add input).
+fn commit_schema() -> Value {
+    let field = |d: &str| json!({"type": "string", "description": d});
+    json!({
+        "type": "object",
+        "description": "The repo's commit convention lines for this task's commit, rendered after the goal as Context:/What:/Why:/Tradeoff:/Caveats:. Pass all five; omitted ones are left out.",
+        "properties": {
+            "context": field("Where this change sits: the task, plan or problem it answers."),
+            "what": field("What changed, in a sentence or two."),
+            "why": field("Why it changed this way."),
+            "tradeoff": field("What was given up or chosen against, and why."),
+            "caveats": field("Known limits, follow-ups, risks (\"none\" if none)."),
+        },
+        "additionalProperties": false,
+    })
+}
+
 fn learning_schema() -> Value {
     json!({
         "type": "object",

@@ -435,4 +435,19 @@ mod tests {
             );
         }
     }
+
+    /// Workers learn to pass the commit convention fields to task_done
+    /// (MCP object and CLI flags), named as the tool schema names them.
+    #[test]
+    fn playbook_teaches_commit_fields() {
+        let cli = text(Some("cli")).unwrap();
+        for (key, _) in jg_proto::CommitFields::LABELS {
+            assert!(SKILL.contains(key), "SKILL.md misses commit field {key}");
+            assert!(cli.contains(&format!("--{key}")), "cli.md misses --{key}");
+        }
+        assert!(
+            SKILL.contains("`commit` object"),
+            "SKILL.md misses the commit object"
+        );
+    }
 }

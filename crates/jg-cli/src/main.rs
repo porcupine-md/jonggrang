@@ -187,6 +187,8 @@ pub enum TaskCmd {
         #[arg(long, value_name = "JSON")]
         learnings: Option<String>,
         #[command(flatten)]
+        commit: task::CommitArgs,
+        #[command(flatten)]
         who: AgentArg,
     },
     /// Block the agent's current task with a reason (releases its leases).
