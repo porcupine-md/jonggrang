@@ -873,15 +873,20 @@ pub fn lead_line(e: &Event) -> Option<String> {
 }
 
 /// The ready task `info` would get from `next_task`, without claiming it.
+/// A queued task whose assignee is set is reserved (handoff, rejected review):
+/// only that agent is offered it, and it is offered before other ready tasks.
+/// The task's own lease rows do not block — a handoff keeps them.
 pub fn candidate<'a>(info: &AgentInfo, ready: &'a [Task], leases: &[Lease]) -> Option<&'a Task> {
-    ready.iter().find(|t| {
+    let fits = |t: &&Task| {
         t.role == info.role
             && t.agent.as_deref().is_none_or(|k| k == info.kind)
-            && !t
-                .paths
-                .iter()
-                .any(|g| leases.iter().any(|l| jg_core::globs_overlap(g, &l.glob)))
-    })
+            && t.assignee.as_deref().is_none_or(|a| a == info.id)
+            && !jg_core::handoff::claim_blocked(&t.id, &t.paths, leases)
+    };
+    ready
+        .iter()
+        .find(|t| fits(t) && t.assignee.as_deref() == Some(info.id.as_str()))
+        .or_else(|| ready.iter().find(|t| fits(t)))
 }
 
 #[cfg(test)]

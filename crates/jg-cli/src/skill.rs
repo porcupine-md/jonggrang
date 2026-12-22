@@ -70,6 +70,7 @@ fn pi_fallback(tool: &str) -> &'static str {
         "lease_request" | "lease_release" | "lease_requests" => {
             "none yet: ask the holder with `jg_link_send`"
         }
+        "task_split" | "task_handoff" => "none yet: tell the lead with `jg_link_send`",
         "review_next" | "review_approve" | "review_reject" => {
             "none yet: reviewers run as Claude agents"
         }

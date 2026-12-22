@@ -1200,25 +1200,24 @@ impl Ledger for SqliteLedger {
                     ready.push(t);
                 }
             }
+            // A handoff (and a rejected review) reserved via assignee is offered first.
+            ready.sort_by_key(|t| t.assignee.as_deref() != Some(agent));
             let pick = ready.into_iter().find(|t| {
                 t.role == info.role
                     && t.agent.as_deref().is_none_or(|k| k == info.kind)
-                    && !t
-                        .paths
-                        .iter()
-                        .any(|g| leases.iter().any(|l| glob::overlap(g, &l.glob)))
+                    // Own lease rows do not block: a handoff keeps them with the task.
+                    && !handoff::claim_blocked(&t.id, &t.paths, &leases)
             });
             let Some(t) = pick else { return Ok(None) };
-            tx_set(tx, &t.id, TaskStatus::Claimed, Some(agent), None)?;
-            let ts = now();
-            for g in &t.paths {
-                tx.execute(
-                    "INSERT OR IGNORE INTO leases (task_id, glob, holder, acquired_at) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![t.id, g, agent, ts],
-                )
-                .ctx("acquire lease")?;
-            }
+            // Keep the queued note (handoff note, review rejection) for task_next.
+            tx_set(
+                tx,
+                &t.id,
+                TaskStatus::Claimed,
+                Some(agent),
+                t.note.as_deref(),
+            )?;
+            handoff::tx_rebind_leases(tx, &t.id, &t.paths, agent)?;
             tx_emit(
                 tx,
                 "task.claimed",

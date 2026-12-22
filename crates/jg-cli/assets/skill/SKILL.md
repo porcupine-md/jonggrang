@@ -52,6 +52,7 @@ no tool, run the `jonggrang …` CLI through bash.
 | add a task (lead only) | `task_add` | `jonggrang task add …` |
 | manage agents (lead) | `agent_add`, `agent_stop`, `agent_rename`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_rename`, else `jonggrang agent …` |
 | ask for / give up a leased file | `lease_request`, `lease_requests`, `lease_release` | none yet |
+| split or hand off your task | `task_split`, `task_handoff` | none yet |
 | report context use | `heartbeat` | automatic |
 
 For full parameters, run `jonggrang skill tools`.
