@@ -648,6 +648,105 @@ fn push_pull_fetch_with_a_local_remote() {
     assert!(a.git.modal.is_none());
 }
 
+/// Dirty work tree: rebase after a diverged pull offers autostash.
+/// A conflicting re-apply is a note, not a failed rebase.
+#[test]
+fn pull_rebase_autostash_stashes_and_notes_conflicts() {
+    let t = tempfile::tempdir().unwrap();
+    let bare = t.path().join("remote.git");
+    git(
+        t.path(),
+        &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+    );
+    let r = repo(t.path(), "local");
+    std::fs::write(r.join("f.txt"), "base\n").unwrap();
+    std::fs::write(r.join("g.txt"), "g\n").unwrap();
+    git(&r, &["add", "."]);
+    git(&r, &["commit", "-qm", "init"]);
+    git(&r, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&r, &["push", "-q", "-u", "origin", "main"]);
+    let other = t.path().join("other");
+    git(
+        t.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.name", "Bob"]);
+    git(&other, &["config", "user.email", "bob@example.com"]);
+
+    // Local commit plus an unstaged edit that does not overlap the remote.
+    std::fs::write(r.join("g.txt"), "g\nours\n").unwrap();
+    git(&r, &["commit", "-qam", "ours"]);
+    std::fs::write(r.join("f.txt"), "base\ndirty\n").unwrap();
+    std::fs::write(other.join("other.txt"), "remote\n").unwrap();
+    git(&other, &["add", "other.txt"]);
+    git(&other, &["commit", "-qm", "theirs"]);
+    git(&other, &["push", "-q"]);
+
+    let mut a = open(&r);
+    key(&mut a, KeyCode::Char('p'));
+    wait(&mut a);
+    match &a.git.modal {
+        Some(Modal::Choice { title, .. }) => assert_eq!(title, "pull: cannot fast-forward"),
+        m => panic!("{m:?}"),
+    }
+    key(&mut a, KeyCode::Char('r'));
+    wait(&mut a);
+    match &a.git.modal {
+        Some(Modal::Confirm { title, body, .. }) => {
+            assert_eq!(title, "stash local changes and rebase?");
+            let text = body.join("\n");
+            assert!(
+                text.contains("stashes") && text.contains("re-applies"),
+                "{text}"
+            );
+        }
+        m => panic!("{m:?}"),
+    }
+    key(&mut a, KeyCode::Char('y'));
+    wait(&mut a);
+    assert!(a.git.modal.is_none(), "{:?}", a.git.modal);
+    assert_eq!(std::fs::read_to_string(r.join("f.txt")).unwrap(), "base\ndirty\n");
+    assert!(r.join("other.txt").exists());
+    assert_eq!((a.git.status.head.ahead, a.git.status.head.behind), (1, 0));
+
+    // Same choice when the re-apply conflicts: note, rebase still landed.
+    std::fs::write(r.join("f.txt"), "local-dirty\n").unwrap();
+    std::fs::write(other.join("f.txt"), "remote-line\n").unwrap();
+    git(&other, &["commit", "-qam", "theirs f"]);
+    git(&other, &["push", "-q"]);
+    key(&mut a, KeyCode::Char('p'));
+    wait(&mut a);
+    key(&mut a, KeyCode::Char('r'));
+    wait(&mut a);
+    match &a.git.modal {
+        Some(Modal::Confirm { title, .. }) => {
+            assert_eq!(title, "stash local changes and rebase?")
+        }
+        m => panic!("{m:?}"),
+    }
+    key(&mut a, KeyCode::Char('y'));
+    wait(&mut a);
+    match &a.git.modal {
+        Some(Modal::Message { title, body, error, .. }) => {
+            assert!(*error);
+            assert_eq!(title, "stash re-apply conflicted");
+            let text = body.join("\n");
+            assert!(
+                text.contains("stashed") && text.contains("re-applied") && text.contains("stash"),
+                "{text}"
+            );
+        }
+        m => panic!("{m:?}"),
+    }
+    assert!(!a.git.status.conflicts.is_empty(), "work tree should show the conflict");
+    assert!(git_out(&r, &["stash", "list"]).contains("autostash"));
+}
+
 // ───────────────────────── snapshots ─────────────────────────
 
 fn render(a: &mut App, w: u16, h: u16) -> String {

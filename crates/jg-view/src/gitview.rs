@@ -225,6 +225,11 @@ pub enum Follow {
     },
     /// `pull --ff-only` failed → offer rebase / merge.
     Pull,
+    /// `pull --rebase` refused because of local changes → offer autostash.
+    Rebase,
+    /// `pull --rebase --autostash` finished; a conflicted re-apply is a note,
+    /// not a failed rebase.
+    Autostash,
     /// `branch -d` refused (unmerged) → offer `-D`.
     DeleteBranch(String),
 }
@@ -912,6 +917,19 @@ impl App {
         self.git_refresh(true);
         match res {
             Ok(out) => {
+                if op.follow == Follow::Autostash && self.autostash_conflicted(&out) {
+                    self.git.modal = Some(Modal::Message {
+                        title: s("stash re-apply conflicted"),
+                        body: vec![
+                            s("The rebase finished. Your local changes were stashed and re-applied, and that re-apply conflicted."),
+                            s("The changes are still safe in the stash (autostash)."),
+                            s("Conflicted files are in the work tree. Resolve them, or run git stash pop / git stash drop."),
+                        ],
+                        error: true,
+                        scroll: 0,
+                    });
+                    return;
+                }
                 let last = out
                     .lines()
                     .rev()
@@ -991,7 +1009,7 @@ impl App {
                             Op::network(
                                 "pull --rebase",
                                 &["pull", "--rebase"],
-                                Follow::None,
+                                Follow::Rebase,
                                 "pulled (rebase)",
                             ),
                         ),
@@ -1007,6 +1025,23 @@ impl App {
                         ),
                     ],
                 });
+                return;
+            }
+            Follow::Rebase if e.contains("cannot pull with rebase") => {
+                self.confirm(
+                    s("stash local changes and rebase?"),
+                    vec![
+                        s("pull --rebase cannot run while you have local changes."),
+                        s("pull --rebase --autostash stashes them, rebases onto upstream, then re-applies the stash."),
+                        s("If the re-apply conflicts, the changes stay in the stash and the conflicted files are left in the work tree."),
+                    ],
+                    Op::network(
+                        "pull --rebase --autostash",
+                        &["pull", "--rebase", "--autostash"],
+                        Follow::Autostash,
+                        "pulled (rebase, autostash)",
+                    ),
+                );
                 return;
             }
             Follow::DeleteBranch(b) if e.contains("not fully merged") => {
@@ -1039,6 +1074,15 @@ impl App {
             error: true,
             scroll: 0,
         });
+    }
+
+    /// Rebase landed, but putting the autostash back conflicted. Git still
+    /// exits 0; the note is in the output and the work tree has conflicts.
+    fn autostash_conflicted(&self, out: &str) -> bool {
+        let e = out.to_lowercase();
+        e.contains("autostash resulted in conflicts")
+            || e.contains("could not apply") && e.contains("autostash")
+            || !self.git.status.conflicts.is_empty()
     }
 
     fn confirm(&mut self, title: String, body: Vec<String>, op: Op) {
