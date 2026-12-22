@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                                                   5 changed
+── demo ─────────────────│── web/app.ts ──────────────────────────────── 12 lines · TypeScript · U ─
+ ▸ src                   │   1 ▎ // Todo model.
+ ▸ todo                • │   2 ▎ export interface Todo {
+ ▾ web                 • │   3 ▎   id: number;
+     app.ts            U │   4 ▎   text: string;
+   Cargo.toml          U │   5 ▎   done: boolean;
+   README.md             │   6 ▎ }
+                         │   7 ▎
+                         │   8 ▎ export function toggle(t: Todo): Todo {
+                         │   9 ▎   return { ...t, done: !t.done };
+                         │  10 ▎ }
+                         │  11 ▎
+                         │  12 ▎ const list: Array<Todo> = [];
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+ 1-12/12 lines
+ j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  w wrap  d diff  Tab tree  ? help
+ q quit

@@ -213,6 +213,57 @@ fn rust_file_with_line_target() {
     assert!(out.contains("Rust") && out.contains("fn adds()"), "{out}");
 }
 
+const CARGO_TOML: &str = r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+# Release builds
+[profile.release]
+lto = true
+"#;
+
+const APP_TS: &str = r#"// Todo model.
+export interface Todo {
+  id: number;
+  text: string;
+  done: boolean;
+}
+
+export function toggle(t: Todo): Todo {
+  return { ...t, done: !t.done };
+}
+
+const list: Array<Todo> = [];
+"#;
+
+/// TOML and TypeScript come from build.rs's extra syntaxes, not syntect's
+/// bundled set (where they fell back to INI/JavaScript).
+#[test]
+fn toml_and_typescript_files() {
+    let (_t, r) = fixture();
+    std::fs::write(r.join("Cargo.toml"), CARGO_TOML).unwrap();
+    std::fs::create_dir_all(r.join("web")).unwrap();
+    std::fs::write(r.join("web/app.ts"), APP_TS).unwrap();
+    for (file, syntax, snap, line) in [
+        ("Cargo.toml", "TOML", "code_toml_100", "[profile.release]"),
+        (
+            "web/app.ts",
+            "TypeScript",
+            "code_ts_100",
+            "export interface Todo {",
+        ),
+    ] {
+        let mut a = app(&r, Some(file), false);
+        let out = render(&mut a, 100, 24);
+        snapshot(snap, &out);
+        assert!(out.contains(syntax) && out.contains(line), "{out}");
+    }
+}
+
 #[test]
 fn markdown_preview_and_source() {
     let (_t, r) = fixture();

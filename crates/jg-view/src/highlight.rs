@@ -1,4 +1,5 @@
-//! Syntax highlighting with syntect's bundled syntaxes and the
+//! Syntax highlighting with syntect's bundled syntaxes plus TOML and
+//! TypeScript (compiled in by `build.rs` from `syntaxes/`) and the
 //! `base16-ocean.dark` theme (foreground colors only: the terminal keeps its
 //! own background). Highlighting is incremental: lines are colored on
 //! demand, top to bottom, so opening a big file costs only the visible part.
@@ -18,7 +19,12 @@ pub const MAX_LINES: usize = 50_000;
 
 fn syntaxes() -> &'static SyntaxSet {
     static S: OnceLock<SyntaxSet> = OnceLock::new();
-    S.get_or_init(SyntaxSet::load_defaults_newlines)
+    S.get_or_init(|| {
+        syntect::dumps::from_binary(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/syntaxes.packdump"
+        )))
+    })
 }
 
 fn theme() -> &'static Theme {
@@ -34,8 +40,8 @@ fn theme() -> &'static Theme {
 /// Extensions the bundled set lacks, mapped to a close syntax.
 fn alias(ext: &str) -> Option<&'static str> {
     Some(match ext {
-        "toml" | "ini" | "cfg" | "conf" => "INI",
-        "ts" | "tsx" | "mts" | "cts" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "ini" | "cfg" | "conf" => "TOML",
+        "tsx" | "jsx" | "mjs" | "cjs" => "JavaScript",
         "jsonc" | "json5" => "JSON",
         "zsh" | "fish" | "envrc" => "Bourne Again Shell (bash)",
         "kts" => "Java",
@@ -54,7 +60,6 @@ pub fn syntax_for(path: &Path, first_line: &str) -> Option<&'static SyntaxRefere
         .or_else(|| alias(&ext.to_ascii_lowercase()).and_then(|n| ss.find_syntax_by_name(n)))
         .or_else(|| match name {
             "Dockerfile" | "Containerfile" => ss.find_syntax_by_name("Bourne Again Shell (bash)"),
-            "Cargo.lock" => ss.find_syntax_by_name("INI"),
             _ => None,
         })
         .or_else(|| ss.find_syntax_by_first_line(first_line))
@@ -72,7 +77,7 @@ pub fn syntax_for_token(token: &str) -> Option<&'static SyntaxReference> {
         .or_else(|| alias(t).and_then(|n| ss.find_syntax_by_name(n)))
         .or_else(|| match t {
             "shell" | "console" | "zsh" => ss.find_syntax_by_name("Bourne Again Shell (bash)"),
-            "typescript" => ss.find_syntax_by_name("JavaScript"),
+            "typescript" => ss.find_syntax_by_name("TypeScript"),
             _ => None,
         })
 }
@@ -153,11 +158,34 @@ mod tests {
             "Bourne Again Shell (bash)"
         );
         assert!(syntax_for(Path::new("notes.txt"), "hello").is_none());
+        for (f, want) in [
+            ("Cargo.toml", "TOML"),
+            ("Cargo.lock", "TOML"),
+            ("a.ts", "TypeScript"),
+            ("a.mts", "TypeScript"),
+            ("a.tsx", "JavaScript"),
+            ("setup.cfg", "TOML"),
+        ] {
+            assert_eq!(
+                syntax_for(Path::new(f), "").map(|s| s.name.as_str()),
+                Some(want),
+                "{f}"
+            );
+        }
+        assert_eq!(syntax_for_token("toml").unwrap().name, "TOML");
+        assert_eq!(syntax_for_token("ts").unwrap().name, "TypeScript");
+        assert_eq!(syntax_for_token("typescript").unwrap().name, "TypeScript");
         assert_eq!(syntax_for_token("py").unwrap().name, "Python");
         assert_eq!(syntax_for_token("rust,ignore").unwrap().name, "Rust");
         let src = vec!["fn main() {}".to_string()];
         let out = highlight_block(syntax_for_token("rust").unwrap(), &src);
         assert_eq!(crate::text::plain(&out[0]), "fn main() {}");
         assert!(out[0].len() > 1, "colored in several runs");
+        let ts = vec!["interface A { x: number }".to_string()];
+        let out = highlight_block(syntax_for_token("ts").unwrap(), &ts);
+        assert!(out[0].len() > 3, "TypeScript types colored: {:?}", out[0]);
+        let toml = vec!["name = \"x\" # c".to_string()];
+        let out = highlight_block(syntax_for_token("toml").unwrap(), &toml);
+        assert!(out[0].len() > 2, "TOML colored: {:?}", out[0]);
     }
 }

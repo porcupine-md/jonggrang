@@ -1,0 +1,8 @@
+Extra syntaxes compiled into the viewer by build.rs, on top of syntect's
+bundled set (which lacks TOML and TypeScript).
+
+TOML.sublime-syntax        jasonwilliams/sublime_toml_highlighting @ f5a57e8
+                           (MIT, LICENSE-TOML), as pinned by bat v0.27.0
+TypeScript.sublime-syntax  sharkdp/bat v0.27.0 assets/syntaxes/02_Extra,
+                           from Microsoft/TypeScript-Sublime-Plugin
+                           (Apache-2.0, LICENSE-TypeScript)
