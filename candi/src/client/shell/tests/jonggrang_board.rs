@@ -254,12 +254,14 @@ fn show_board_key_outside_a_project_shows_a_notice() {
     assert!(notice.body.contains(".jonggrang"), "{}", notice.body);
 }
 
-fn menu_labels(state: &mut ClientShellState, pane_id: &str) -> Vec<&'static str> {
+fn menu_labels(state: &mut ClientShellState, pane_id: &str) -> Vec<String> {
     state.open_pane_context_menu(pane_id.into(), 5, 5);
     match state.overlay.as_ref() {
-        Some(ClientShellOverlay::ContextMenu(menu)) => {
-            menu.items().iter().map(|item| item.label).collect()
-        }
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .map(|item| item.label.to_string())
+            .collect(),
         _ => panic!("pane context menu"),
     }
 }
@@ -268,7 +270,7 @@ fn activate(state: &mut ClientShellState, pane_id: &str, label: &str) -> ClientS
     let labels = menu_labels(state, pane_id);
     let index = labels
         .iter()
-        .position(|candidate| *candidate == label)
+        .position(|candidate| candidate == label)
         .unwrap_or_else(|| panic!("{label} not in {labels:?}"));
     let mut outcome = ClientShellInput::default();
     state.activate_context_menu_item(index, &mut outcome);
@@ -287,9 +289,15 @@ const JONGGRANG_ITEMS: [&str; 5] = [
 fn pane_menu_hides_jonggrang_items_outside_a_project() {
     let mut state = state_with(project_snapshot("/"));
     let labels = menu_labels(&mut state, "pane_1");
-    assert!(labels.contains(&"Split right"), "{labels:?}");
+    assert!(
+        labels.iter().any(|label| label == "Split right"),
+        "{labels:?}"
+    );
     for item in JONGGRANG_ITEMS {
-        assert!(!labels.contains(&item), "{item} shown outside a project");
+        assert!(
+            !labels.iter().any(|label| label == item),
+            "{item} shown outside a project"
+        );
     }
 }
 
@@ -302,14 +310,29 @@ fn pane_menu_shows_jonggrang_items_in_a_project() {
 
     let labels = menu_labels(&mut state, "pane_1");
     for item in JONGGRANG_ITEMS {
-        assert!(labels.contains(&item), "{item} missing: {labels:?}");
+        assert!(
+            labels.iter().any(|label| label == item),
+            "{item} missing: {labels:?}"
+        );
     }
     // A plain shell pane in the project: no agent items.
     let labels = menu_labels(&mut state, "pane_2");
-    assert!(labels.contains(&"Show board"), "{labels:?}");
-    assert!(labels.contains(&"Add worker (pi)"), "{labels:?}");
-    assert!(!labels.contains(&"Rename agent…"), "{labels:?}");
-    assert!(!labels.contains(&"Stop agent"), "{labels:?}");
+    assert!(
+        labels.iter().any(|label| label == "Show board"),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "Add worker (pi)"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Rename agent…"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Stop agent"),
+        "{labels:?}"
+    );
 }
 
 #[test]
@@ -408,4 +431,219 @@ fn pane_menu_rename_agent_runs_jonggrang_agent_rename() {
     activate(&mut state, "pane_1", "Rename agent…");
     let save = state.handle_input_bytes(b"\r");
     assert!(run_jonggrang(&save).is_empty());
+}
+
+/// Adds a `hidden` tab holding agent `name` on pane `pane_id` in the project.
+fn hide_in_snapshot(snap: &mut ClientShellSnapshot, project: &Project, pane_id: &str, name: &str) {
+    if !snap.tabs.iter().any(|tab| tab.tab_id == "tab_hidden") {
+        snap.tabs.push(ClientShellTab {
+            tab_id: "tab_hidden".into(),
+            workspace_id: "ws_1".into(),
+            number: 2,
+            label: "hidden".into(),
+            custom_label: true,
+            zoomed: false,
+            focused: false,
+            agent_status: AgentStatus::Idle,
+        });
+    }
+    snap.panes
+        .push(pane(pane_id, "tab_hidden", &project.root()));
+    let mut hidden = agent(pane_id, name);
+    hidden.tab_id = "tab_hidden".into();
+    snap.agents.push(hidden);
+}
+
+fn prefix_key(state: &mut ClientShellState, key: &[u8]) -> ClientShellInput {
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(key)
+}
+
+#[test]
+fn hidden_agents_are_listed_per_project() {
+    use super::super::jonggrang::hidden_agents;
+    let project = Project::new("hidden-list");
+    let other = Project::new("hidden-other");
+    let mut snap = project_snapshot(&project.sub());
+    hide_in_snapshot(&mut snap, &project, "pane_8", "worker-2");
+    hide_in_snapshot(&mut snap, &other, "pane_9", "elsewhere");
+    assert_eq!(hidden_agents(&snap, &project.root()), vec!["worker-2"]);
+    assert_eq!(hidden_agents(&snap, &other.root()), vec!["elsewhere"]);
+}
+
+#[test]
+fn pane_menu_offers_hide_on_agent_panes_and_hidden_agents_when_any() {
+    let project = Project::new("hide-menu");
+    let mut snap = project_snapshot(&project.sub());
+    snap.panes.push(pane("pane_2", "tab_1", &project.root()));
+    let mut state = state_with(snap.clone());
+
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(
+        labels.iter().any(|label| label == "Hide agent pane"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Hidden agents ▸"),
+        "{labels:?}"
+    );
+    let labels = menu_labels(&mut state, "pane_2");
+    assert!(
+        !labels.iter().any(|label| label == "Hide agent pane"),
+        "{labels:?}"
+    );
+
+    hide_in_snapshot(&mut snap, &project, "pane_8", "worker-2");
+    let mut state = state_with(snap);
+    for pane_id in ["pane_1", "pane_2"] {
+        let labels = menu_labels(&mut state, pane_id);
+        assert!(
+            labels.iter().any(|label| label == "Hidden agents ▸"),
+            "{labels:?}"
+        );
+    }
+    // The hidden pane itself cannot be hidden again.
+    let labels = menu_labels(&mut state, "pane_8");
+    assert!(
+        !labels.iter().any(|label| label == "Hide agent pane"),
+        "{labels:?}"
+    );
+
+    // Outside a project: no jonggrang items at all.
+    let mut outside = state_with(project_snapshot("/"));
+    let labels = menu_labels(&mut outside, "pane_1");
+    assert!(!labels.iter().any(|label| label == "Hide agent pane"));
+    assert!(!labels.iter().any(|label| label == "Hidden agents ▸"));
+}
+
+#[test]
+fn pane_menu_hide_runs_jonggrang_agent_hide() {
+    let project = Project::new("hide-run");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let outcome = activate(&mut state, "pane_1", "Hide agent pane");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            project.root(),
+            vec!["agent".to_owned(), "hide".into(), "worker-1".into()]
+        )]
+    );
+}
+
+#[test]
+fn hidden_agents_picker_shows_one_or_all() {
+    let project = Project::new("hidden-pick");
+    let mut snap = project_snapshot(&project.sub());
+    hide_in_snapshot(&mut snap, &project, "pane_8", "worker-2");
+    hide_in_snapshot(&mut snap, &project, "pane_9", "worker-3");
+    let mut state = state_with(snap);
+
+    activate(&mut state, "pane_1", "Hidden agents ▸");
+    let labels = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .map(|item| item.label.to_string())
+            .collect::<Vec<_>>(),
+        _ => panic!("hidden agents picker"),
+    };
+    assert_eq!(labels, ["Show worker-2", "Show worker-3", "Show all"]);
+
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(1, &mut outcome);
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            project.root(),
+            vec!["agent".to_owned(), "show".into(), "worker-3".into()]
+        )]
+    );
+
+    // prefix+I opens the same picker from the keyboard.
+    let opened = prefix_key(&mut state, b"I");
+    assert!(run_jonggrang(&opened).is_empty());
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(2, &mut outcome);
+    assert_eq!(
+        run_jonggrang(&outcome)[0].1,
+        vec!["agent".to_owned(), "show".into(), "--all".into()]
+    );
+}
+
+#[test]
+fn hide_key_hides_the_focused_agent_or_explains_why_not() {
+    let project = Project::new("hide-key");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let outcome = prefix_key(&mut state, b"i");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            project.root(),
+            vec!["agent".to_owned(), "hide".into(), "worker-1".into()]
+        )]
+    );
+
+    // A plain shell pane: a notice, nothing runs.
+    let mut snap = project_snapshot(&project.sub());
+    snap.agents.clear();
+    let mut state = state_with(snap);
+    let outcome = prefix_key(&mut state, b"i");
+    assert!(run_jonggrang(&outcome).is_empty());
+    assert!(state.visible_endpoint_notice.is_some());
+
+    // No hidden agents: prefix+I explains instead of opening an empty picker.
+    let outcome = prefix_key(&mut state, b"I");
+    assert!(run_jonggrang(&outcome).is_empty());
+    assert!(!matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ContextMenu(_))
+    ));
+}
+
+#[test]
+fn menu_key_opens_the_focused_pane_menu_at_the_pane() {
+    let project = Project::new("menu-key");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    state.compose(106, 20).expect("frame");
+    let pane = state
+        .hits
+        .panes
+        .iter()
+        .find(|hit| hit.pane_id == "pane_1")
+        .expect("pane hit")
+        .inner_rect;
+
+    let outcome = prefix_key(&mut state, b"m");
+    assert!(outcome.repaint);
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Pane { pane_id, .. },
+            x,
+            y,
+            ..
+        })) => {
+            assert_eq!(pane_id, "pane_1");
+            assert_eq!((*x, *y), (pane.x + 1, pane.y + 1));
+        }
+        other => panic!("expected the pane menu, got {other:?}"),
+    }
+    // Keyboard navigation reaches the jonggrang items too.
+    let labels = menu_labels(&mut state, "pane_1");
+    let hide = labels
+        .iter()
+        .position(|label| label == "Hide agent pane")
+        .unwrap();
+    for _ in 0..hide {
+        state.handle_input_bytes(b"\x1b[B");
+    }
+    let outcome = state.handle_input_bytes(b"\r");
+    assert_eq!(run_jonggrang(&outcome)[0].1[1], "hide");
+
+    // shift+F10 (xterm `CSI 21;2~`) opens it without the prefix.
+    state.overlay = None;
+    state.handle_input_bytes(b"\x1b[21;2~");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ContextMenu(_))
+    ));
 }

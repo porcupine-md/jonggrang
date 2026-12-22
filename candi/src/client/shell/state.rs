@@ -544,6 +544,12 @@ pub(super) enum ClientContextMenuAction {
     StopAgent,
     AddWorkerClaude,
     AddWorkerPi,
+    HideAgent,
+    /// Opens the hidden-agents picker from the pane menu.
+    HiddenAgents,
+    /// Index into `ClientContextMenuTarget::HiddenAgents::agents`.
+    ShowHiddenAgent(usize),
+    ShowAllHiddenAgents,
 }
 
 #[derive(Debug)]
@@ -569,6 +575,8 @@ pub(super) enum ClientContextMenuTarget {
         /// Set when the pane is inside a jonggrang project.
         jonggrang: Option<super::jonggrang::JonggrangPane>,
     },
+    /// Picker of hidden jonggrang agents (`jonggrang agent show`).
+    HiddenAgents { root: String, agents: Vec<String> },
 }
 
 #[derive(Debug)]
@@ -580,7 +588,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 

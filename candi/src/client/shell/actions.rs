@@ -66,6 +66,18 @@ impl ClientShellState {
                     self.show_board(None, outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::HideAgent {
+                    self.hide_focused_agent(outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::ShowHiddenAgent {
+                    self.pick_hidden_agent(outcome);
+                    return;
+                }
+                if action == crate::input::KeybindAction::PaneMenu {
+                    self.open_focused_pane_menu(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;

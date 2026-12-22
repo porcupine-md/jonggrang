@@ -389,6 +389,13 @@ pub struct KeysConfig {
     /// Show the jonggrang board: focus the pane labeled `board`, or split one off
     /// the focused pane. Default: "prefix+a".
     pub show_board: BindingConfig,
+    /// Hide the focused jonggrang agent pane (`jonggrang agent hide`). Default: "prefix+i".
+    pub hide_agent: BindingConfig,
+    /// Pick a hidden jonggrang agent to show again. Default: "prefix+shift+i".
+    pub show_hidden_agent: BindingConfig,
+    /// Open the focused pane's context menu from the keyboard.
+    /// Default: ["prefix+m", "shift+f10", "menu"].
+    pub pane_menu: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Candi session. Default: "ctrl+v".
@@ -530,6 +537,12 @@ pub(crate) struct KeysConfigOverlay {
     next_blocked_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_board: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_agent: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_hidden_agent: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pane_menu: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -679,6 +692,9 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(next_agent);
         apply_field!(next_blocked_agent);
         apply_field!(show_board);
+        apply_field!(hide_agent);
+        apply_field!(show_hidden_agent);
+        apply_field!(pane_menu);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -786,6 +802,9 @@ impl KeysConfig {
         copy_effective_action_field!(next_agent, keybinds.next_agent);
         copy_effective_action_field!(next_blocked_agent, keybinds.next_blocked_agent);
         copy_effective_action_field!(show_board, keybinds.show_board);
+        copy_effective_action_field!(hide_agent, keybinds.hide_agent);
+        copy_effective_action_field!(show_hidden_agent, keybinds.show_hidden_agent);
+        copy_effective_action_field!(pane_menu, keybinds.pane_menu);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1162,6 +1181,13 @@ impl Default for KeysConfig {
             next_agent: BindingConfig::empty(),
             next_blocked_agent: BindingConfig::one("prefix+shift+b"),
             show_board: BindingConfig::one("prefix+a"),
+            hide_agent: BindingConfig::one("prefix+i"),
+            show_hidden_agent: BindingConfig::one("prefix+shift+i"),
+            pane_menu: BindingConfig::Many(vec![
+                "prefix+m".into(),
+                "shift+f10".into(),
+                "menu".into(),
+            ]),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),

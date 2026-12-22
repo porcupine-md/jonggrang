@@ -111,10 +111,34 @@ jonggrang events -f      # NDJSON log; --since N skips older events
 claimed work put back on the queue. A waiting agent is never reclaimed for
 silence. Idle workers are nudged toward a ready task.
 
-### Board keys
+### Keybindings
 
-`jonggrang board` stays open after everything is done (a "all done" banner).
-`?` opens help.
+**Terminal (candi).** Press the prefix `ctrl+b`, then the key. `ctrl+b ?`
+lists every key; rebind them under `[keys]` in the candi config.
+
+| Key | Action |
+|---|---|
+| `a` | show the board: focus it, or split one off the focused pane |
+| `m` (also `shift+F10` / Menu, no prefix) | pane menu: everything right-click offers, from the keyboard |
+| `i` | hide the focused agent pane (it keeps running; `agent hide`) |
+| `I` | pick a hidden agent to show again (`agent show`) |
+| `B` | next blocked agent |
+| `v` / `-` | split right / down |
+| `x` / `z` | close / zoom the pane |
+| `h` `j` `k` `l` | focus a pane (`H` `J` `K` `L` swap) |
+| `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab |
+| `w` / `g` | workspaces / find an agent, pane or workspace |
+| `r` / `[` | resize mode / copy mode |
+| `P` | rename the pane |
+| `b` | toggle the sidebar |
+| `q` | detach (the team keeps running) |
+
+The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
+project: Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
+agents ▸, Add worker (claude / pi).
+
+**Board.** `jonggrang board` stays open after everything is done (a "all
+done" banner). `?` opens help.
 
 | Key | Action |
 |---|---|
@@ -132,6 +156,9 @@ silence. Idle workers are nudged toward a ready task.
 | `x` | stop the selected agent, after a confirm (`agent stop`) |
 | `n` | rename the selected agent (`agent rename --save`) |
 | `y` | cycle the selected agent's tab layout (`layout --save`) |
+| `h` | hide or show the selected agent's pane (`agent hide` / `agent show`) |
+| `o` | agent menu for the selected agent |
+| `?` | help |
 | `q` | quit |
 
 `f` and `D` only work inside the candi session; the board will not take over

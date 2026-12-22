@@ -370,6 +370,9 @@ pub struct Keybinds {
     pub next_agent: ActionKeybinds,
     pub next_blocked_agent: ActionKeybinds,
     pub show_board: ActionKeybinds,
+    pub hide_agent: ActionKeybinds,
+    pub show_hidden_agent: ActionKeybinds,
+    pub pane_menu: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -555,6 +558,9 @@ impl Config {
             next_agent: empty_action!(),
             next_blocked_agent: empty_action!(),
             show_board: empty_action!(),
+            hide_agent: empty_action!(),
+            show_hidden_agent: empty_action!(),
+            pane_menu: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -690,6 +696,9 @@ impl Config {
             apply_action!(keybinds.next_agent, next_agent, source);
             apply_action!(keybinds.next_blocked_agent, next_blocked_agent, source);
             apply_action!(keybinds.show_board, show_board, source);
+            apply_action!(keybinds.hide_agent, hide_agent, source);
+            apply_action!(keybinds.show_hidden_agent, show_hidden_agent, source);
+            apply_action!(keybinds.pane_menu, pane_menu, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,
@@ -1342,6 +1351,7 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
         "ampersand" => KeyCode::Char('&'),
         "backtick" => KeyCode::Char('`'),
         "plus" => KeyCode::Char('+'),
+        "menu" => KeyCode::Menu,
         _ if single_char.is_some() => {
             let ch = single_char?;
             if ch.is_ascii_uppercase() {
@@ -2428,6 +2438,70 @@ switch_tab = "prefix+?"
         ] {
             assert!(!other.matches_prefix(&a), "{name} also matches prefix+a");
         }
+    }
+
+    #[test]
+    fn default_jonggrang_agent_keys_are_conflict_free() {
+        let config = Config::default();
+        let diagnostics = config.collect_diagnostics();
+        for name in ["hide_agent", "show_hidden_agent", "pane_menu"] {
+            assert!(
+                !diagnostics.iter().any(|diag| diag.contains(name)),
+                "{name}: {diagnostics:?}"
+            );
+        }
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.hide_agent),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('i'),
+                KeyModifiers::empty()
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.show_hidden_agent),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('i'),
+                KeyModifiers::SHIFT
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.pane_menu),
+            vec![
+                BindingTrigger::Prefix((KeyCode::Char('m'), KeyModifiers::empty())),
+                BindingTrigger::Direct((KeyCode::F(10), KeyModifiers::SHIFT)),
+                BindingTrigger::Direct((KeyCode::Menu, KeyModifiers::empty())),
+            ]
+        );
+        let i = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::empty());
+        let shift_i = KeyEvent::new(KeyCode::Char('I'), KeyModifiers::empty());
+        let m = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::empty());
+        for (name, other) in [
+            ("show_board", &kb.show_board),
+            ("toggle_sidebar", &kb.toggle_sidebar),
+            ("next_blocked_agent", &kb.next_blocked_agent),
+            ("new_tab", &kb.new_tab),
+            ("help", &kb.help),
+        ] {
+            for key in [&i, &shift_i, &m] {
+                assert!(!other.matches_prefix(key), "{name} also matches {key:?}");
+            }
+        }
+        assert!(!kb.hide_agent.matches_prefix(&shift_i));
+        assert!(kb.show_hidden_agent.matches_prefix(&shift_i));
+        assert!(kb.pane_menu.matches_prefix(&m));
+    }
+
+    #[test]
+    fn menu_key_name_parses_and_formats() {
+        assert_eq!(
+            parse_key_combo("menu"),
+            Some((KeyCode::Menu, KeyModifiers::empty()))
+        );
+        assert_eq!(
+            format_key_combo((KeyCode::Menu, KeyModifiers::empty())),
+            "menu"
+        );
     }
 
     #[test]

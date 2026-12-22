@@ -292,6 +292,8 @@ fn parse_legacy_special_sequence(data: &str) -> Option<TerminalKey> {
         "\x1b[21~" => Some(TerminalKey::new(KeyCode::F(10), KeyModifiers::empty())),
         "\x1b[23~" => Some(TerminalKey::new(KeyCode::F(11), KeyModifiers::empty())),
         "\x1b[24~" => Some(TerminalKey::new(KeyCode::F(12), KeyModifiers::empty())),
+        // xterm-style terminals send the Menu key as the VT220 "Do" key.
+        "\x1b[29~" => Some(TerminalKey::new(KeyCode::Menu, KeyModifiers::empty())),
         "\x1b[Z" => Some(TerminalKey::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
         _ => parse_xterm_modified_special_sequence(data),
     }
@@ -347,6 +349,7 @@ fn parse_xterm_modified_special_sequence(data: &str) -> Option<TerminalKey> {
         "21" => KeyCode::F(10),
         "23" => KeyCode::F(11),
         "24" => KeyCode::F(12),
+        "29" => KeyCode::Menu,
         _ => return None,
     };
     Some(
@@ -1374,5 +1377,17 @@ mod tests {
     fn linux_terminal_variants_fixture_parses() {
         let corpus = include_str!("../../tests/fixtures/linux_terminal_variants.tsv");
         assert_fixture_corpus_parses(corpus);
+    }
+
+    #[test]
+    fn menu_key_parses_from_legacy_and_modified_sequences() {
+        assert_eq!(
+            parse_terminal_key_sequence("\x1b[29~").map(|key| (key.code, key.modifiers)),
+            Some((KeyCode::Menu, KeyModifiers::empty()))
+        );
+        assert_eq!(
+            parse_terminal_key_sequence("\x1b[29;2~").map(|key| (key.code, key.modifiers)),
+            Some((KeyCode::Menu, KeyModifiers::SHIFT))
+        );
     }
 }

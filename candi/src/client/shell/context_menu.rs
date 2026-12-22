@@ -4,7 +4,10 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
         match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
@@ -83,9 +86,29 @@ impl ClientContextMenuOverlay {
                     if jonggrang.agent.is_some() {
                         items.push(item("Rename agent…", Action::RenameAgent));
                         items.push(item("Stop agent", Action::StopAgent));
+                        if !jonggrang.hidden {
+                            items.push(item("Hide agent pane", Action::HideAgent));
+                        }
+                    }
+                    if !jonggrang.hidden_agents.is_empty() {
+                        items.push(item("Hidden agents ▸", Action::HiddenAgents));
                     }
                     items.push(item("Add worker (claude)", Action::AddWorkerClaude));
                     items.push(item("Add worker (pi)", Action::AddWorkerPi));
+                }
+                items
+            }
+            ClientContextMenuTarget::HiddenAgents { agents, .. } => {
+                let mut items = agents
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| ClientContextMenuItem {
+                        label: format!("Show {name}").into(),
+                        action: Action::ShowHiddenAgent(index),
+                    })
+                    .collect::<Vec<_>>();
+                if agents.len() > 1 {
+                    items.push(item("Show all", Action::ShowAllHiddenAgents));
                 }
                 items
             }
@@ -229,6 +252,8 @@ impl ClientShellState {
                             | ClientContextMenuAction::StopAgent
                             | ClientContextMenuAction::AddWorkerClaude
                             | ClientContextMenuAction::AddWorkerPi
+                            | ClientContextMenuAction::HideAgent
+                            | ClientContextMenuAction::HiddenAgents
                     )
                 }) {
                     self.activate_jonggrang_context_action(pane_id, jonggrang, action, outcome);
@@ -242,6 +267,9 @@ impl ClientShellState {
                         outcome,
                     )
                 }
+            }
+            ClientContextMenuTarget::HiddenAgents { root, agents } => {
+                self.activate_hidden_agents_action(root, agents, action, outcome)
             }
         }
         outcome.repaint = true;
@@ -526,7 +554,42 @@ impl ClientShellState {
             ClientContextMenuAction::AddWorkerPi => {
                 self.run_jonggrang(jonggrang.root, add_worker("pi"), outcome)
             }
+            ClientContextMenuAction::HideAgent => {
+                if let Some(name) = jonggrang.agent {
+                    self.run_jonggrang(
+                        jonggrang.root,
+                        vec!["agent".into(), "hide".into(), name],
+                        outcome,
+                    );
+                }
+            }
+            ClientContextMenuAction::HiddenAgents => {
+                let (x, y) = self.pane_menu_origin(&pane_id);
+                self.open_hidden_agents_menu(jonggrang.root, jonggrang.hidden_agents, x, y);
+            }
             _ => {}
         }
+    }
+
+    fn activate_hidden_agents_action(
+        &mut self,
+        root: String,
+        agents: Vec<String>,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        let args = match action {
+            ClientContextMenuAction::ShowHiddenAgent(index) => {
+                match agents.into_iter().nth(index) {
+                    Some(name) => vec!["agent".into(), "show".into(), name],
+                    None => return,
+                }
+            }
+            ClientContextMenuAction::ShowAllHiddenAgents => {
+                vec!["agent".into(), "show".into(), "--all".into()]
+            }
+            _ => return,
+        };
+        self.run_jonggrang(root, args, outcome);
     }
 }

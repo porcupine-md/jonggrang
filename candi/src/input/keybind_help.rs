@@ -349,6 +349,13 @@ pub(crate) fn keybind_help_groups(
     );
     help.action(AGENTS, &k.next_blocked_agent, "next blocked agent");
     help.action(AGENTS, &k.show_board, "show jonggrang board");
+    help.action(AGENTS, &k.hide_agent, "hide jonggrang agent pane");
+    help.action(
+        AGENTS,
+        &k.show_hidden_agent,
+        "show a hidden jonggrang agent",
+    );
+    help.action(AGENTS, &k.pane_menu, "pane menu (right-click menu)");
     help.indexed(AGENTS, &k.focus_agent, "focus agent 1-9");
     help.action(AGENTS, &k.goto, "find agent, pane or workspace");
     help.action(AGENTS, &k.open_notification_target, "jump to notification");
@@ -600,6 +607,20 @@ mod tests {
         assert!(groups[1].2.contains(&entry("n / p", "next / previous tab")));
         assert!(groups[3].2.contains(&entry("B", "next blocked agent")));
         assert!(groups[3].2.contains(&entry("a", "show jonggrang board")));
+        assert!(groups[3]
+            .2
+            .contains(&entry("i", "hide jonggrang agent pane")));
+        assert!(groups[3]
+            .2
+            .contains(&entry("I", "show a hidden jonggrang agent")));
+        assert!(groups[3]
+            .2
+            .contains(&entry("m", "pane menu (right-click menu)")));
+        let direct_agents = &groups[6].2;
+        assert!(
+            direct_agents.contains(&entry("shift+f10 / menu", "pane menu (right-click menu)")),
+            "{direct_agents:?}"
+        );
         let direct_agents = &groups[6].2;
         assert_eq!(direct_agents[0], entry("alt+n", "next agent"));
     }
