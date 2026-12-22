@@ -6,14 +6,18 @@ The terminal workspace (candi, a rebranded fork of herdr) is built in. Agents
 run natively in panes of that workspace. There are **no worktrees** and no
 per-agent branches: everyone edits the same tree, and hooks keep them apart.
 
-Claude Code and Pi are wired up today. Codex and opencode are later.
+Four agent harnesses are wired up: Claude Code, Pi, Codex and opencode.
+Claude Code and Pi are used daily. The Codex and opencode adapters were built
+from those tools' documentation and tested against recorded payloads. They have
+**not yet been run against the real `codex` and `opencode` CLIs**, so expect
+rough edges there (see [Harnesses](#harnesses)).
 
 Deeper design: [ARCHITECTURE.md](ARCHITECTURE.md). Milestones: [ROADMAP.md](ROADMAP.md).
 
 ## Install
 
-You need Rust (`cargo`) and, to actually run a team, `claude` and `pi` on
-`PATH`. There is no separate candi install.
+You need Rust (`cargo`) and, to actually run a team, the CLI of each harness
+you use on `PATH` (`claude`, `pi`, `codex`, `opencode`). There is no separate candi install.
 
 ```bash
 scripts/install.sh                  # builds --release, installs ~/.local/bin/jonggrang
@@ -38,7 +42,8 @@ jonggrang init                  # .jonggrang/, gitignore it, hooks + MCP (claude
 jonggrang doctor
 ```
 
-`init --agents claude,pi` is the default. State lives in `.jonggrang/state.db`
+`init --agents claude,pi` is the default; add `codex` or `opencode` to the list
+to wire those up too (`up` runs `init` for every harness on a fresh project). State lives in `.jonggrang/state.db`
 (git-ignored). Project memory under `.jonggrang/memory/` is the exception: it
 is committed with the code.
 
@@ -206,7 +211,7 @@ tabs:                  # one per candi tab, in order
 agents:                # the agents `up` starts, one pane each
   - name: lead
     role: lead         # lead | worker | reviewer; at most one lead
-    harness: claude    # claude | pi
+    harness: claude    # claude | pi | codex | opencode
     tab: team
   - name: checker
     role: reviewer
@@ -297,6 +302,79 @@ With an `autoscale:` block enabled, every orchestrator round sizes the team:
 
 Autoscale adds workers only; add a reviewer yourself.
 
+#### Automations
+
+An `automations:` list makes the board act on events by itself. Rules run
+every orchestrator round (after autoscale):
+
+```yaml
+automations:
+  - name: fix-failing          # unique
+    on: gate_failed            # a task failed its gate...
+    count: 2                   # ...for the 2nd time (default 1)
+    do: add_task               # queue `<task>-fix`: same paths, role, harness and gate
+  - name: tell-lead
+    on: task_blocked           # a task was blocked (task_block)
+    do: message
+    to: lead                   # an agent, a role (lead/worker/reviewer) or *
+    text: "{task} is blocked: {note}"
+  - name: nightly
+    on: every
+    interval: 30m              # 45s | 30m | 2h | 1d
+    do: run
+    command: cargo test        # sh -c from the project root, in the background
+  - name: wrap-up
+    on: all_done               # every task is done (once per drained board)
+    do: message
+    to: "*"
+    text: "All tasks done."
+```
+
+| Trigger | Fires | Extra field |
+|---|---|---|
+| `gate_failed` | a task's `count`th gate failure | `count` (default 1) |
+| `task_blocked` | a task is blocked | |
+| `every` | each `interval`, first one interval after the board saw the rule | `interval` |
+| `all_done` | every task is done, once per drained board | |
+
+| Action | Does | Fields |
+|---|---|---|
+| `add_task` | queues a fix task `<task>-fix` with the source task's paths, role, harness and gate (`gate_failed` / `task_blocked` only) | `title`, `goal` (defaults name the failure and the gate output tail) |
+| `message` | sends `text` from `jonggrang` | `to`, `text` |
+| `run` | runs `command` with `sh -c` from the project root, in the background; it gets `JG_AUTOMATION` and `JG_TASK` | `command` |
+
+`title`, `goal` and `text` are templates: `{rule}`, `{task}`, `{title}`,
+`{goal}`, `{note}`, `{output}` (last lines of the task's note, i.e. the gate
+output) and `{count}`. A field that does not fit the rule's trigger or action
+is an error that names its line. Each firing is an `automation.fired` event
+(in `jonggrang events` and the board's RECENT list), and a rule fires at most
+once per trigger key, even across board restarts or with several boards. A
+`run` adds an `automation.run` event with its exit code and output tail.
+
+#### Harnesses
+
+Each agent's `harness` picks the coding agent CLI that runs in its pane. Every
+harness is one module in `crates/jg-hook/src/harness/` (a registry): how its
+hook payloads become jonggrang's universal input, how decisions are rendered
+back, what `init` installs, and its launch flags. Adding a harness does not
+touch the CLI, the MCP schema or the hook dispatcher.
+
+| Harness | `init` writes | Jonggrang tools | Notes |
+|---|---|---|---|
+| `claude` | `.claude/settings.json` hooks, `.mcp.json` | MCP `mcp__jonggrang__*` | |
+| `pi` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
+| `codex` | `.codex/hooks.json`, `.codex/config.toml` (MCP server) | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
+| `opencode` | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` (MCP server) | MCP `jonggrang_*` | not yet run against the real CLI |
+
+Codex loads a project's `.codex/` (our hooks and MCP server) only in a
+trusted directory, and it would normally ask about that once per directory.
+An unattended agent can't answer that question. Agents started by `up`
+without `--ask`, by `agent add` or by autoscale therefore get a per-run
+override (`-c projects={"<root>"={trust_level="trusted"}}`, for the project
+root and its git root). Nothing is written to `~/.codex/config.toml`. With
+`up --ask` the override is left out and Codex asks as usual. Codex also runs
+with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
+
 ### Global team config
 
 `jonggrang setup` creates or updates `~/.config/jonggrang/jonggrang.yaml`
@@ -349,10 +427,15 @@ leases is blocked, and the block names the owner. A path nobody leases is
 added to the agent's own lease (auto-extend), so unplanned files are still
 tracked. Leases drop on done, review, blocked or retry. `jonggrang lease list`
 shows who holds what. Symlinks are checked both as written and as the real
-target.
+target. Two tasks may not hold overlapping globs. Overlap is decided segment
+by segment, so `tests/codex*.rs` and `tests/policies.rs`, or `assets/codex*`
+and `assets/opencode*`, can be leased by different tasks at once.
 
-**Bash.** Edit and Write are checked before they run. A shell command is
-checked after, against `git status`. A write into another task's lease that
+**Bash.** Edit and Write are checked before they run. So is an edit that
+touches several files in one call (Codex `apply_patch`): every file it adds,
+updates, deletes or moves is checked first. One file in another task's lease
+denies the whole patch and names that file, and no lease is taken for the
+others. A shell command is checked after, against `git status`. A write into another task's lease that
 the command named is a violation: the agent must undo it by hand. Jonggrang
 does not revert it (the holder may have uncommitted work there). Do not
 `git checkout`, `git restore` or `git reset` a shared file to "fix" that.
@@ -432,6 +515,23 @@ Agents normally pass learnings when they finish a task (`task done
 same commit as the code. Claiming a task surfaces the memory that overlaps
 its paths.
 
+## Session report
+
+`jonggrang report` summarises a session from the event log. Per task it shows
+the title, assignees, wall time from claim to done, gate runs and failures
+(with the failing check's tail while the task still holds it), waits,
+handoffs, review rejections and the commit. Per agent it shows the tasks done
+and the busy time (time holding a task, minus waits). Totals cover the whole
+window.
+
+```bash
+jonggrang report                        # since the last `jonggrang up`
+jonggrang report --since 2h             # or an event seq, or an RFC 3339 time
+jonggrang report --all                  # the whole event log
+jonggrang --json report                 # machine-readable
+jonggrang report --html report.html     # also write one self-contained page (light and dark, no scripts)
+```
+
 ## Useful commands
 
 | Command | What |
@@ -449,6 +549,7 @@ its paths.
 | `jonggrang link …` | `send`, `inbox`, `list` |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
 | `jonggrang events` | event log |
+| `jonggrang report` | session report: tasks, times, gate failures, commits (`--json`, `--html FILE`) |
 | `jonggrang doctor` | candi, CLIs, hooks, database |
 | `jonggrang skill` | the playbook agents read first (`skill --list`) |
 | `jonggrang runtime …` | the embedded candi CLI |

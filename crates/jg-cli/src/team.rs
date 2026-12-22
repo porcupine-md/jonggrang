@@ -221,6 +221,32 @@ pub const EXAMPLE: &str = "\
 #   harnesses: [claude, pi]
 #   idle_secs: 300
 #
+# automations: rules the board runs every round (none by default). Each
+#   fires once per trigger (a task's Nth gate failure, a blocked task, an
+#   interval, every task done) and is logged as an automation.fired event.
+#   on: gate_failed (count: Nth failure, default 1) | task_blocked |
+#       every (interval: 45s, 30m, 2h, 1d) | all_done
+#   do: add_task (a `<task>-fix` task; title/goal override, gate_failed and
+#       task_blocked only) | message (to: agent, role or *; text) |
+#       run (command: sh -c from the project root, in the background)
+#   Templates in title/goal/text: {rule} {task} {title} {goal} {note}
+#   {output} {count}.
+# automations:
+#   - name: fix-failing
+#     on: gate_failed
+#     count: 2
+#     do: add_task
+#   - name: tell-lead
+#     on: task_blocked
+#     do: message
+#     to: lead
+#     text: \"{task} is blocked: {note}\"
+#   - name: nightly
+#     on: every
+#     interval: 30m
+#     do: run
+#     command: cargo test
+#
 # reuse_gone: true (default) makes `agent add` (and the lead's agent_add,
 #   the board and autoscale) restart a gone agent of the same role and
 #   harness that holds no task (same id, name, tab) before adding a new
@@ -745,6 +771,23 @@ mod tests {
         let bad = "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: nosuch\n    tab: team\n";
         let err = Team::parse(bad).unwrap_err().to_string();
         assert!(err.contains(&jg_hook::harness::or_list()), "{err}");
+    }
+
+    /// The commented `automations:` example in EXAMPLE, uncommented, is a
+    /// valid block (one rule per trigger kind it shows).
+    #[test]
+    fn example_automations_block_is_valid() {
+        let lines: Vec<&str> = EXAMPLE.lines().collect();
+        let start = lines.iter().position(|l| *l == "# automations:").expect("block");
+        let block: Vec<&str> = lines[start..]
+            .iter()
+            .take_while(|l| l.len() > 1)
+            .map(|l| l.strip_prefix("# ").unwrap_or(l))
+            .collect();
+        let src = format!("{EXAMPLE}{}\n", block.join("\n"));
+        let t = Team::parse(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let names: Vec<&str> = t.automations.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["fix-failing", "tell-lead", "nightly"]);
     }
 
     /// Both files and a terminal: the answer picks; no terminal: the

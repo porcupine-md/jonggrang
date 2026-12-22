@@ -154,7 +154,7 @@ Details: `jonggrang skill lead`.
 
 ## Inspect state (CLI, read-only)
 
-`jonggrang status --json`, `jonggrang task list`, `jonggrang task get tN`,
-`jonggrang diff tN`, `jonggrang lease list`, `jonggrang link list`,
-`jonggrang memory search <words> --path <glob>`, `jonggrang events --since N`.
-More: `jonggrang skill cli`; block messages: `jonggrang skill hooks`.
+`jonggrang status --json`, `jonggrang task list`, `jonggrang task get tN`, `jonggrang diff tN`,
+`jonggrang lease list`, `jonggrang link list`, `jonggrang memory search <words> --path <glob>`,
+`jonggrang events --since N`, `jonggrang report` (session report). More: `jonggrang skill cli`;
+block messages: `jonggrang skill hooks`.

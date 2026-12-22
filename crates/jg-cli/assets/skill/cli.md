@@ -19,6 +19,7 @@ Add the global `--json` flag for machine output.
 | `jonggrang memory list --path <glob>` / `jonggrang memory show <id>` | Memory nodes |
 | `jonggrang memory doctor` | Forks, dangling links, broken node files |
 | `jonggrang events --since N` | Event log as NDJSON (`task.done`, `hook.blocked`, `lease.violation`, …) |
+| `jonggrang report` / `jonggrang report --since 2h` / `--all` / `--html report.html` | Session report: per task wall time, gate runs and failures, waits, commit; per agent tasks done and busy time (global `--json` for machine output) |
 | `jonggrang doctor` | Hooks, MCP, database, candi health |
 | `jonggrang skill [topic]` | This playbook (`jonggrang skill --list`) |
 
@@ -38,7 +39,7 @@ Add the global `--json` flag for machine output.
 
 | Command | Use |
 |---|---|
-| `jonggrang task add [--id short-name] --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi] [--role worker]` | Add one task |
+| `jonggrang task add [--id short-name] --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi\|codex\|opencode] [--role worker]` | Add one task |
 | `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
 | `jonggrang agent hide <agent>` / `agent show <agent>` or `--all` | Park or restore a pane. The agent stays live: same task, leases and messages |

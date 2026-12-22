@@ -5,8 +5,8 @@
 
 ## What it is
 
-Jonggrang v2 lets many coding agents (Claude Code and Pi first; Codex and
-opencode later) work **in the same checkout at the same time** without stepping
+Jonggrang v2 lets many coding agents (Claude Code, Pi, Codex and opencode;
+the last two built from their docs, not yet run against the real CLIs) work **in the same checkout at the same time** without stepping
 on each other, talk to each other across terminals, and prove that their task
 is really finished before it counts as done.
 
@@ -40,7 +40,7 @@ Jonggrang owns four things:
 | `jg-proto` | Shared types and traits. The contract every other crate codes against. |
 | `jg-core` | SQLite ledger: tasks, state machine, `next`, leases, heartbeats, changeset snapshots, events, agent registry, gate runner, diffs. |
 | `jg-link` | Link bus: send, inbox, ack, batch formatting (pi-link compatible wording). |
-| `jg-hook` | Normalises Claude/Pi hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format. Installers for Claude and Pi. |
+| `jg-hook` | The harness registry (`src/harness/`: claude, pi, codex, opencode): normalises each agent's hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format, installs each harness's hooks and MCP config. |
 | `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
 | `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*`, `mem_*` tools for agents. |
 | `jg-cli` | The `jonggrang` binary. Wires everything. |
@@ -246,6 +246,22 @@ and on spawning deadlocked agents, which cannot compact themselves on demand.
    followed; for a new file the existing directory prefix is canonicalized).
    Either one being leased by another task (or, for the lead, outside
    `.jonggrang/`) blocks the edit. Change-capture records the real target.
+6. Edits that touch several files in one call (Codex `apply_patch`) carry
+   every path in `HookInput::file_paths` (the patch's Add/Update/Delete/Move
+   headers). The sensitive-file, memory, agent-first and lease guards check
+   each one before the tool runs. Lease-guard runs in two passes: it checks
+   every path first, and only then extends the lease to free paths and
+   records their bases. So one foreign path denies the whole call, names that
+   path, and leaves no lease behind. A shell command that pipes a patch to
+   `apply_patch` stays a Bash call (bash-guard still sees it) and also
+   carries `file_paths`.
+7. Overlap (`jg-core/src/glob.rs`): two tasks may not hold overlapping globs.
+   Globs whose literal directory parts agree are compared segment by segment.
+   A `**` segment matches anything from there on. Other segments can only
+   match the same name when their literal prefixes are compatible, so
+   `tests/codex*.rs` and `tests/policies.rs` don't overlap. The check is
+   conservative: it never reports "no overlap" for globs that do overlap, and
+   with a `{a,b}` alternation it falls back to the directory parts.
 
 ### Bash writes (`bash-guard`)
 
@@ -316,7 +332,8 @@ Full test suites run at a **barrier**: when no lease is held.
 
 ## Hooks
 
-One entry point: `jonggrang hook <event> --agent <claude|pi>`. Input is the
+One entry point: `jonggrang hook <event> --agent <kind>` (`claude`, `pi`,
+`codex`, `opencode`: see "Harnesses"). Input is the
 agent's native JSON on stdin. Output is the agent's native decision format.
 
 Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
@@ -328,15 +345,46 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | v1 + new |
 | `sanitize-output` | post_tool | v1 |
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
-| `agent-first` (lead may not edit) | pre_tool (Edit/Write) | v1 |
+| `agent-first` (lead may not edit) | pre_tool (Edit/Write), every path of a multi-file edit | v1 |
 | `memory-guard` | pre_tool (Edit/Write): `.jonggrang/memory/` is never edited directly (all roles); memory changes only through `task_done` learnings / `mem_add` | new |
-| `lease-guard` | pre_tool (Edit/Write) | new |
-| `change-capture` | pre_tool (Edit/Write) | new |
+| `lease-guard` | pre_tool (Edit/Write), every path of a multi-file edit | new |
+| `change-capture` | pre_tool (Edit/Write), every path of a multi-file edit | new |
 | `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
 | `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
 | `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory, the `jonggrang skill` pointer; an unmanaged session gets only the pointer | new |
 | `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
+
+## Harnesses
+
+`crates/jg-hook/src/harness/` has one module per agent CLI. Each exports a
+`Spec`: `name`, `available`, its tools (`Tools::Mcp {prefix}` or Pi's `jg_`
+tools), pane color, skill note, `launch_args(yolo)`, an optional
+`trust_args(root)`, `normalize` (native payload → `HookInput`), `render`
+(`HookDecision` → native stdout/exit code) and `install` (hooks + MCP config
+files). `harness::KINDS` lists the available specs. The CLI, the MCP schema,
+`init`, `up`, the team-file validation and the skill text all take their
+lists from it, so a new harness is one module plus its assets and tests.
+
+| Harness | Payload / reply | Installed | Launch |
+|---|---|---|---|
+| claude | Claude Code hook JSON / exit code + JSON | `.claude/settings.json`, `.mcp.json` | `--dangerously-skip-permissions` (yolo), else `--permission-mode acceptEdits` |
+| pi | the jonggrang Pi extension's payload / serialized decision | `.pi/extensions/jonggrang.ts` | `--approve` |
+| codex | Claude-shaped hook JSON (`.codex/hooks.json`) / `permissionDecision` or `decision: block` | `.codex/hooks.json`, `.codex/config.toml` block | approval/sandbox flags, `--dangerously-bypass-hook-trust`; yolo adds the trust override |
+| opencode | plugin V2 (`.opencode/plugins/jonggrang.ts`) / serialized decision | plugin, `.opencode/opencode.json` | none (opencode allows every tool) |
+
+Codex trust: Codex disables a project's `.codex/` layers (our hooks and MCP)
+in an untrusted directory and asks once per directory. Without `--ask`
+(`up`, and always for `agent add` and autoscale), `Spec::trust_args(root)`
+adds `-c projects={"<root>"={trust_level="trusted"},…}` for the root and its
+git root, for that run only. It is one inline-table value because Codex
+splits `-c` keys on `.`. Nothing is written to `~/.codex/config.toml`.
+Codex `apply_patch` normalizes to Edit (Write for a one-file Add) with every
+patched path in `file_paths`.
+
+Status: codex and opencode were built from their documentation and tested
+with recorded payloads (`crates/jg-hook/tests/fakes/`). They have not been
+run against the real CLIs yet.
 
 ## Project memory
 
@@ -566,10 +614,31 @@ candi itself stores no jonggrang state.
   the session (the board never takes over its own terminal) and report in the
   flash line.
 
+Automations (`jg-cli/src/automate.rs`): the optional `automations:` list of
+rules `{name, on, do, …}`. Triggers are `gate_failed` (`count`),
+`task_blocked`, `every` (`interval`) and `all_done`. Actions are `add_task`
+(a `<task>-fix` task with the source's paths, role, agent and gate),
+`message` (`to`, `text`, from `jonggrang`) and `run` (`command`, `sh -c` in
+the background, `automation.run` event on exit). The board's engine calls
+`automate::tick` every round after autoscale. A firing is recorded as an
+`automation.fired` event keyed by rule + trigger key, and the fired keys are
+read back from the ledger, so a rule fires once per key across board
+restarts and several boards. Validation names the line, like the rest of the
+team file.
+
+Session report (`jg-cli/src/report.rs`, `jonggrang report`): built from the
+event log and the task list only. The window is the last `up` (its burst of
+`agent.started` events), `--since <seq|RFC3339|duration>` or `--all`.
+Output is a text table, the global `--json`, or `--html FILE` (one
+self-contained page). Older events name agents by display name and newer
+ones by id; `name_map` folds both.
+
 ## Init
 
-`jonggrang init` writes hooks (`.claude/settings.json`), `.mcp.json` and the Pi
-extension. They call the bare command `jonggrang` when `jonggrang` on `PATH`
+`jonggrang init` runs each harness's `install` (default `--agents claude,pi`):
+Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi extension,
+Codex `.codex/hooks.json` + `.codex/config.toml`, and the opencode plugin +
+`.opencode/opencode.json`. They call the bare command `jonggrang` when `jonggrang` on `PATH`
 resolves (canonical path) to the binary running `init`, else its absolute
 path. `jonggrang up` runs `init` (all agent kinds) first when the project has
 no `.jonggrang/state.db`, saying so in one line on stderr. `.claude/settings.json`
@@ -610,5 +679,5 @@ the Pi extension registers (parsed from its source), so it cannot drift.
 
 ## Not in scope yet
 
-Device tunnels, bot reviewer, web dashboard, Codex/opencode adapters,
-automations.
+Device tunnels, web dashboard. Codex and opencode run end to end against the
+real CLIs (the adapters exist but have only been tested with recorded payloads).

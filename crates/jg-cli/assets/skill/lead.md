@@ -129,6 +129,37 @@ autoscale:
 - With autoscale on, still add a `reviewer` yourself (see Review): autoscale
   adds workers only.
 
+### Automations
+
+An `automations:` list in `jonggrang.yaml` makes the board act on events for
+you. Each rule fires once per trigger (also across board restarts) and is
+logged as an `automation.fired` event (`jonggrang events`, the board's RECENT).
+
+```yaml
+automations:
+  - name: fix-failing
+    on: gate_failed     # gate_failed (count: Nth failure) | task_blocked | every | all_done
+    count: 2
+    do: add_task        # queues `<task>-fix`: same paths, role, harness and gate
+  - name: tell-lead
+    on: task_blocked
+    do: message         # from `jonggrang`; to: an agent, a role or *
+    to: lead
+    text: "{task} is blocked: {note}"
+  - name: nightly
+    on: every
+    interval: 30m       # 45s | 30m | 2h | 1d
+    do: run             # sh -c from the project root, in the background
+    command: cargo test
+```
+
+- `add_task` works only on `gate_failed` and `task_blocked`. Its `title` and
+  `goal` default to naming the failure and the gate output tail.
+- Templates in `title`, `goal` and `text`: `{rule}` `{task}` `{title}`
+  `{goal}` `{note}` `{output}` `{count}`.
+- A `run` records an `automation.run` event with its exit code and output tail.
+- A queued fix task is an ordinary task. Reshape or drop it like any other.
+
 ## Running the team
 
 - You get `[jonggrang] board update:` messages: done with commit, blocked with

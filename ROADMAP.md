@@ -13,7 +13,8 @@ Status legend: ⬜ not started · 🟨 in progress · ✅ done
 | M6 | TUI | Board, diff; built-in read-only file viewer (`jg-view`: tree, code, markdown preview, diffs): `jonggrang files`, `files` tab in `up`, board `f`/`D` | TUI |
 | M7 | Teams | Agent ids + editable names, broadcast `*`, `jonggrang.yaml` (tabs, layout presets, agents, `max_agents`), global config, `agent add/stop/rename`, `jonggrang layout`, board agent keys, lead-only start with `agent_add`/`agent_stop` | `jonggrang up` starts the lead alone; it grows the team |
 | M8 | Team lifecycle | Agent lifecycle: `agent restart` / `forget` / `prune` / `hide --all` and the lead's MCP tools for them; reviewer bot flow (`approval`, `review_next` / `review_approve` / `review_reject`, board shows `◇`); lease request negotiation (`lease_request` / `lease_release` / `lease_requests`); task split and handoff (`task_split` / `task_handoff`); `autoscale:` block (the board adds and stops workers by itself); lead board updates for all of it | Add a `reviewer`, watch a passed gate wait in `◇ approval`; turn on `autoscale:` and see workers come and go |
-| later | | Codex/opencode adapters, automations, tunnels | |
+| M9 | Plan C | Harness registry (`jg-hook/src/harness/`, one module per agent CLI); Codex and opencode adapters (built from docs, recorded-payload tests; not yet run against the real CLIs), Codex per-run trust override, pre-run lease guard for multi-file edits (`apply_patch`), segment-wise lease overlap; `automations:` (gate_failed / task_blocked / every / all_done → add_task / message / run); `jonggrang report` (text, `--json`, `--html`) | `jonggrang report --html r.html` after a session; add an `automations:` rule and fail a gate twice |
+| later | | Codex/opencode against the real CLIs, tunnels, web dashboard | |
 
 Install everything (one `jonggrang` binary: runtime and file viewer included) with `scripts/install.sh` (`PREFIX` defaults to `~/.local`).
 
