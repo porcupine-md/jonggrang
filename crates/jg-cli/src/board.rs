@@ -87,6 +87,11 @@ pub fn status(p: &Project, watch: bool, json: bool) -> anyhow::Result<i32> {
     }
 }
 
+/// Every task done (and there is at least one).
+pub fn all_done(tasks: &[Task]) -> bool {
+    !tasks.is_empty() && tasks.iter().all(|t| t.status == TaskStatus::Done)
+}
+
 pub fn counts(tasks: &[Task]) -> HashMap<TaskStatus, usize> {
     let mut c = HashMap::new();
     for t in tasks {
@@ -434,7 +439,7 @@ fn event_line(e: &Event, w: usize) -> String {
     format!("{head}  {}", dim(&trunc(&detail, room)))
 }
 
-fn event_detail(d: &Value) -> String {
+pub fn event_detail(d: &Value) -> String {
     let Value::Object(m) = d else {
         return String::new();
     };

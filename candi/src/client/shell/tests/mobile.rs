@@ -21,12 +21,11 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
             .map(|cell| cell.symbol.as_str())
             .collect::<String>()
     };
+    // The hint bar owns the last row, so the bottom tab bar keeps its hits.
     assert!(row_text(&bottom, 29).contains("update ready"));
+    assert!(row_text(&bottom, 29).contains("NAVIGATE"));
     assert!(!row_text(&bottom, 28).contains("update ready"));
-    assert!(state.hits.tabs.is_empty());
-    assert!(state.hits.new_tab.is_empty());
-    assert!(state.hits.tab_scroll_left.is_empty());
-    assert!(state.hits.tab_scroll_right.is_empty());
+    assert!(!state.hits.tabs.is_empty());
 
     state.config.tab_bar_position = crate::config::TabBarPositionConfig::Top;
     state.visible_notification = Some(ClientVisibleNotification {

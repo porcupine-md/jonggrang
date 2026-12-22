@@ -19,6 +19,8 @@ mod endpoints;
 pub(super) use endpoints::*;
 mod global_menu;
 mod graphics;
+mod hint_bar;
+use hint_bar::HINT_BAR_MIN_ROWS;
 mod input;
 mod input_source;
 mod link_hover;
@@ -182,10 +184,9 @@ fn status_icon(
     use crate::api::schema::AgentStatus;
     use crate::config::StatusIndicatorStyle;
     match (style, status) {
-        (
-            StatusIndicatorStyle::Dots,
-            AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Done,
-        ) => "●",
+        (StatusIndicatorStyle::Dots, AgentStatus::Blocked) => "●",
+        (StatusIndicatorStyle::Dots, AgentStatus::Working) => "◐",
+        (StatusIndicatorStyle::Dots, AgentStatus::Done) => "✔",
         (StatusIndicatorStyle::Dots, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Dots, AgentStatus::Unknown) => "·",
         (StatusIndicatorStyle::Symbols, AgentStatus::Blocked) => "×",
@@ -230,8 +231,8 @@ fn status_color(
     match status {
         AgentStatus::Working => palette.yellow,
         AgentStatus::Blocked => palette.red,
-        AgentStatus::Done => palette.teal,
-        AgentStatus::Idle => palette.green,
+        AgentStatus::Done => palette.green,
+        AgentStatus::Idle => palette.overlay0,
         AgentStatus::Unknown => palette.overlay0,
     }
 }

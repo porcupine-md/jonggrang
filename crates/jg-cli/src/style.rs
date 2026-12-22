@@ -164,10 +164,10 @@ pub fn status_icon(status: jg_proto::TaskStatus) -> &'static str {
     use jg_proto::TaskStatus::*;
     match status {
         Done => "✔",
-        Running => "●",
-        Claimed => "◐",
-        Review => "◆",
-        Blocked => "■",
+        Running => "◐",
+        Claimed => "●",
+        Review => "✖",
+        Blocked => "✖",
         Queued => "○",
     }
 }

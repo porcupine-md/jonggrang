@@ -978,10 +978,12 @@ pub struct UiConfig {
     pub pane_scrollbars: bool,
     /// Keep split panes visually separated instead of sharing divider borders. Default: true.
     pub pane_gaps: bool,
-    /// Show agent labels in split pane borders when no manual pane label is set. Default: false.
+    /// Show agent labels in split pane borders when no manual pane label is set. Default: true.
     pub show_agent_labels_on_pane_borders: bool,
     /// Hide the tab row when the workspace has one tab. Default: false.
     pub hide_tab_bar_when_single_tab: bool,
+    /// Show the bottom hint bar (mode, key hints, agent summary, version). Default: true.
+    pub hint_bar: bool,
     /// Desktop tab row placement. Default: top.
     pub tab_bar_position: TabBarPositionConfig,
     /// Ordered entries shown at the right edge of the desktop tab row. Empty by default.
@@ -1217,8 +1219,9 @@ impl Default for UiConfig {
             pane_outer_borders: true,
             pane_scrollbars: true,
             pane_gaps: true,
-            show_agent_labels_on_pane_borders: false,
+            show_agent_labels_on_pane_borders: true,
             hide_tab_bar_when_single_tab: false,
+            hint_bar: true,
             tab_bar_position: TabBarPositionConfig::Top,
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: " ".into(),
@@ -1524,7 +1527,8 @@ status_indicators = "symbols"
         assert!(default_config.ui.pane_outer_borders);
         assert!(default_config.ui.pane_scrollbars);
         assert!(default_config.ui.pane_gaps);
-        assert!(!default_config.ui.show_agent_labels_on_pane_borders);
+        assert!(default_config.ui.show_agent_labels_on_pane_borders);
+        assert!(default_config.ui.hint_bar);
         assert!(!default_config.ui.hide_tab_bar_when_single_tab);
         assert_eq!(
             default_config.ui.tab_bar_position,
@@ -1539,8 +1543,9 @@ pane_borders = "always"
 pane_outer_borders = false
 pane_scrollbars = false
 pane_gaps = true
-show_agent_labels_on_pane_borders = true
+show_agent_labels_on_pane_borders = false
 hide_tab_bar_when_single_tab = true
+hint_bar = false
 tab_bar_position = "bottom"
 tab_bar_right = [
   { type = "zoom" },
@@ -1556,7 +1561,8 @@ tab_bar_right_separator = " · "
         assert!(!config.ui.pane_outer_borders);
         assert!(!config.ui.pane_scrollbars);
         assert!(config.ui.pane_gaps);
-        assert!(config.ui.show_agent_labels_on_pane_borders);
+        assert!(!config.ui.show_agent_labels_on_pane_borders);
+        assert!(!config.ui.hint_bar);
         assert!(config.ui.hide_tab_bar_when_single_tab);
         assert_eq!(config.ui.tab_bar_position, TabBarPositionConfig::Bottom);
         assert_eq!(config.ui.tab_bar_right.len(), 5);
@@ -1968,8 +1974,10 @@ delay_seconds = {}
     }
 
     #[test]
-    fn missing_onboarding_shows_setup() {
+    fn missing_onboarding_skips_welcome_popup() {
         let config = Config::default();
+        assert!(!config.should_show_onboarding());
+        let config: Config = toml::from_str("onboarding = true").unwrap();
         assert!(config.should_show_onboarding());
     }
 

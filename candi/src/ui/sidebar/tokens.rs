@@ -94,6 +94,16 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::Pane => context
                             .pane
                             .map(|value| ResolvedTokenKind::Pane(value.to_string())),
+                        AgentSidebarToken::PaneOrLocation => Some(match context.pane {
+                            Some(pane) => ResolvedTokenKind::Pane(pane.to_string()),
+                            None => ResolvedTokenKind::Workspace(
+                                [context.machine, Some(context.workspace), context.tab]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            ),
+                        }),
                         AgentSidebarToken::Agent => context
                             .agent_label
                             .map(|value| ResolvedTokenKind::Agent(value.to_string())),

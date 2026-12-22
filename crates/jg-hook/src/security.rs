@@ -295,7 +295,60 @@ pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path)
 
 // ───────────────────────── commit-convention ─────────────────────────
 
-static GIT_COMMIT: LazyLock<Regex> = LazyLock::new(|| re(r"^git\s+commit\b"));
+/// Is this segment a `git … commit`? Skips leading `VAR=value` assignments
+/// and git's global options (`-C <dir>`, `-c k=v`, `--git-dir <dir>`,
+/// `--git-dir=<dir>`, `--no-pager`, …) so `git -C . commit` is caught too.
+fn is_git_commit(segment: &str) -> bool {
+    let mut words = segment
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"']))
+        .skip_while(|w| {
+            w.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        });
+    if !matches!(words.next(), Some(g) if g == "git" || g.ends_with("/git")) {
+        return false;
+    }
+    // Global options that take a separate value argument.
+    const WITH_VALUE: &[&str] = &[
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--exec-path",
+        "--super-prefix",
+        "--config-env",
+        "--list-cmds",
+        "--attr-source",
+    ];
+    while let Some(w) = words.next() {
+        if WITH_VALUE.contains(&w) {
+            words.next();
+        } else if w.starts_with('-') {
+            // `--git-dir=x`, `--no-pager`, `-p`, `-P`, `--bare`, …
+        } else {
+            return w == "commit";
+        }
+    }
+    false
+}
+
+/// The `-C <dir>` options of a git segment, applied in order to `cwd`.
+fn git_dir_for(segment: &str, cwd: &Path) -> PathBuf {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let mut dir = cwd.to_path_buf();
+    for w in words.windows(2) {
+        if w[0] == "commit" {
+            break;
+        }
+        if w[0] == "-C" {
+            dir = dir.join(w[1].trim_matches(['\'', '"']));
+        }
+    }
+    dir
+}
 static MSG_ARG: LazyLock<Regex> =
     LazyLock::new(|| re(r#"(?:-m|--message)\s+["']((?:[^"\\]|\\.)*)["']"#));
 static FILE_ARG: LazyLock<Regex> =
@@ -347,13 +400,10 @@ fn extract_commit_message(command: &str, cwd: &Path) -> String {
 /// `Some(reason)` when an agent commit (one with a `Co-authored-by:` trailer)
 /// misses any of the five structured fields. Human commits pass.
 pub fn check_commit_convention(command: &str, cwd: &Path) -> Option<String> {
-    if !split_segments(command)
-        .iter()
-        .any(|s| GIT_COMMIT.is_match(s))
-    {
-        return None;
-    }
-    let msg = extract_commit_message(command, cwd);
+    let seg = split_segments(command)
+        .into_iter()
+        .find(|s| is_git_commit(s))?;
+    let msg = extract_commit_message(command, &git_dir_for(&seg, cwd));
     if msg.is_empty() || !CO_AUTHOR.is_match(&msg) {
         return None;
     }
@@ -437,6 +487,42 @@ mod tests {
             vec!["echo", "env", "ls", "grep x", "printenv"]
         );
         assert_eq!(split_segments("echo `env`"), vec!["echo", "env"]);
+    }
+
+    #[test]
+    fn d5_git_commit_with_global_options() {
+        for c in [
+            "git commit -m x",
+            "git -C . commit -m x",
+            "git -C sub/dir commit",
+            "git -c user.name=x commit -m y",
+            "git --git-dir .git commit",
+            "git --git-dir=.git --work-tree=. commit",
+            "git --no-pager -c a=b -C . commit --amend",
+            "GIT_AUTHOR_NAME=x git commit -m y",
+            "/usr/bin/git commit",
+        ] {
+            assert!(is_git_commit(c), "{c}");
+        }
+        for c in [
+            "git status",
+            "git -C commit status",
+            "git log --grep commit",
+            "echo git commit",
+            "gitk commit",
+        ] {
+            assert!(!is_git_commit(c), "{c}");
+        }
+        let cwd = Path::new("/tmp");
+        let bad = r#"git -C . commit -m "feat: x\n\nCo-authored-by: a <a@b>""#;
+        assert!(check_commit_convention(bad, cwd).is_some());
+        let bad =
+            r#"git -c core.hooksPath=/dev/null commit -m "feat: x\n\nCo-authored-by: a <a@b>""#;
+        assert!(check_commit_convention(bad, cwd).is_some());
+        let bad = r#"git --git-dir .git commit -m "feat: x\n\nCo-authored-by: a <a@b>""#;
+        assert!(check_commit_convention(bad, cwd).is_some());
+        let human = r#"git -C . commit -m "feat: x""#;
+        assert!(check_commit_convention(human, cwd).is_none());
     }
 
     #[test]

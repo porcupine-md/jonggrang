@@ -253,6 +253,7 @@ mod copy;
 mod endpoint_requests;
 mod endpoints;
 mod graphics;
+mod hint_bar;
 mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;

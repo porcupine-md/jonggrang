@@ -17,9 +17,9 @@ pub use self::{
         upsert_section_value,
     },
     keybinds::{
-        format_prefix_combos, normalize_key_combo, terminal_key_matches_combo, ActionKeybinds,
-        BindingConfig, CommandKeybindConfig, CustomCommandAction, CustomCommandKeybind,
-        IndexedKeybind, KeyCombo, Keybinds, LiveKeybindConfig,
+        format_key_combo, format_prefix_combos, normalize_key_combo, terminal_key_matches_combo,
+        ActionKeybinds, BindingConfig, CommandKeybindConfig, CustomCommandAction,
+        CustomCommandKeybind, IndexedKeybind, KeyCombo, Keybinds, LiveKeybindConfig,
     },
     model::{
         validated_sidebar_bounds, AgentPanelSortConfig, Config, ConfigReloadReport,
@@ -91,8 +91,10 @@ pub(crate) fn test_config_env_lock() -> &'static std::sync::Mutex<()> {
 }
 
 impl Config {
+    /// The first-run welcome popup is opt-in: the hint bar and the `?`
+    /// cheat-sheet carry the same guidance without covering the screen.
     pub fn should_show_onboarding(&self) -> bool {
-        self.onboarding.unwrap_or(true)
+        self.onboarding.unwrap_or(false)
     }
 
     pub fn kitty_graphics_enabled(&self) -> bool {

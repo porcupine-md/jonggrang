@@ -1,15 +1,15 @@
 //! `up` (start the team in candi) and `watch` (the orchestrator loop).
 use crate::board;
-use crate::link::deliver_pending;
+use crate::engine::Engine;
 use crate::project::Project;
 use crate::style::*;
 use crate::task::print_json;
 use anyhow::{bail, Context};
 use clap::Args;
 use jg_proto::*;
-use jg_runtime::Candi;
+use jg_runtime::{Candi, Readiness};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -164,24 +164,6 @@ fn agent_exited(text: &str) -> bool {
     t.contains("didn't start because") || t.contains("claude code exited")
 }
 
-/// (status, interactive_ready) from `agent.get`; ready defaults to true for
-/// servers that do not report it.
-fn managed_state(h: &Candi, pane: &str) -> (String, bool) {
-    match h.call("agent.get", json!({"target": pane})) {
-        Ok(v) => {
-            let a = &v["agent"];
-            let st = a["agent_status"].as_str().unwrap_or("unknown").to_string();
-            (st, a["interactive_ready"].as_bool().unwrap_or(true))
-        }
-        Err(_) => (
-            h.agent_status(pane).unwrap_or_else(|_| "unknown".into()),
-            false,
-        ),
-    }
-}
-
-/// Wait until the agent in `pane` is idle, answering first-run dialogs.
-/// Returns the last status seen.
 /// candi only starts an agent in a pane whose shell is the sole foreground
 /// process. A freshly created pane is still running the shell's startup
 /// files, so `agent_pane_busy` is expected for a few seconds: retry for 30s.
@@ -203,18 +185,27 @@ fn start_when_shell_ready(
     }
 }
 
-fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
+/// Wait until the agent is ready for prompts, answering first-run dialogs
+/// in its pane. Readiness is asked by candi agent *name* (`hname`), not by
+/// pane: right after `agent.start` the pane can look idle (the shell) before
+/// candi has bound the name and finished the managed launch. Returns "idle"
+/// when ready, else the last status seen.
+fn settle(
+    h: &Candi,
+    pane: &str,
+    hname: &str,
+    name: &str,
+    timeout: Duration,
+    trust: bool,
+) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
     let mut status = "unknown".to_string();
     while start.elapsed() < timeout {
-        let (st, ready) = managed_state(h, pane);
-        // candi accepts prompts only once the managed start has finished
-        // (`interactive_ready`); before that "idle" may be the shell.
-        status = if st == "idle" && !ready {
-            "starting".into()
-        } else {
-            st
+        status = match h.readiness(hname) {
+            Ok(Readiness::Ready) => "idle".into(),
+            Ok(Readiness::Starting(st)) => st,
+            Err(_) => h.agent_status(pane).unwrap_or_else(|_| "unknown".into()),
         };
         // Only the bottom of the screen: an answered dialog may linger above.
         let text = h.read(pane, 30).unwrap_or_default();
@@ -306,6 +297,95 @@ fn candi_name(h: &Candi, project: &str, name: &str) -> String {
     n.chars().take(32).collect()
 }
 
+/// A pane in the `up` layout: a team member (index into the team) or the
+/// board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Member(usize),
+    Board,
+}
+
+/// One `pane.split`: split `target` in `dir`; `target` keeps `ratio` of the
+/// space and `new` gets the rest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitStep {
+    pub target: Slot,
+    pub dir: &'static str,
+    pub ratio: f32,
+    pub new: Slot,
+}
+
+/// Share of the width the agent column keeps; the board gets the rest.
+pub const AGENTS_RATIO: f32 = 0.64;
+/// Share of the agent column's height the lead keeps above the workers.
+pub const LEAD_RATIO: f32 = 0.34;
+
+/// The splits that turn member 0's pane into the full layout:
+///
+/// ```text
+/// ┌──────── lead ────────┬───────┐
+/// ├─ worker-1 ┬ worker-2 ┤ board │   workers stacked when ≤ 2,
+/// ├─ worker-3 ┴──────────┤       │   two per row when ≥ 3
+/// └──────────────────────┴───────┘
+/// ```
+/// Members are numbered as in [`plan_team`]: lead first when present.
+pub fn plan_layout(has_lead: bool, workers: usize) -> Vec<SplitStep> {
+    let mut steps = vec![SplitStep {
+        target: Slot::Member(0),
+        dir: "right",
+        ratio: AGENTS_RATIO,
+        new: Slot::Board,
+    }];
+    let off = usize::from(has_lead);
+    if workers == 0 {
+        return steps;
+    }
+    let w = |i: usize| Slot::Member(off + i);
+    if has_lead {
+        steps.push(SplitStep {
+            target: Slot::Member(0),
+            dir: "down",
+            ratio: LEAD_RATIO,
+            new: w(0),
+        });
+    }
+    let per_row = if workers <= 2 { 1 } else { 2 };
+    let rows = workers.div_ceil(per_row);
+    // Rows top to bottom: each split keeps 1/(rows left) for the row above.
+    for r in 1..rows {
+        steps.push(SplitStep {
+            target: w((r - 1) * per_row),
+            dir: "down",
+            ratio: 1.0 / (rows - r + 1) as f32,
+            new: w(r * per_row),
+        });
+    }
+    for r in 0..rows {
+        let head = r * per_row;
+        if per_row == 2 && head + 1 < workers {
+            steps.push(SplitStep {
+                target: w(head),
+                dir: "right",
+                ratio: 0.5,
+                new: w(head + 1),
+            });
+        }
+    }
+    steps
+}
+
+/// Shell-quote one word for `sh`.
+fn sh_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let team = plan_team(&a.lead, &a.workers)?;
     let session = a.session.clone().or_else(|| {
@@ -320,34 +400,50 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         Some(s) => Candi::for_session(s).with_context(|| format!("candi session `{s}`"))?,
         None => Candi::connect().context("candi")?,
     };
+    let project = p.name();
+    let label = format!("jonggrang:{project}");
+
+    // Workspace: member 0 in the root pane, then the planned splits.
+    let specs: Vec<PaneSpec> = team
+        .iter()
+        .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
+        .collect();
+    let board_spec = board_spec(p, session.as_deref(), h.socket_path());
+    let (ws, first) = h.create_workspace(&label, &specs[0])?;
+    let mut pane_of: HashMap<Slot, String> = HashMap::from([(Slot::Member(0), first)]);
+    let has_lead = team.first().is_some_and(|m| m.role == Role::Lead);
+    let n_workers = team.len() - usize::from(has_lead);
+    for st in plan_layout(has_lead, n_workers) {
+        let target = pane_of[&st.target].clone();
+        let spec = match st.new {
+            Slot::Member(i) => &specs[i],
+            Slot::Board => &board_spec,
+        };
+        let id = h
+            .split_ratio(&target, st.dir, spec, st.ratio)
+            .with_context(|| format!("split {target} {}", st.dir))?;
+        pane_of.insert(st.new, id);
+    }
+    let panes: Vec<String> = (0..team.len())
+        .map(|i| pane_of[&Slot::Member(i)].clone())
+        .collect();
+    let board = pane_of[&Slot::Board].clone();
     std::fs::write(
         crate::link::runtime_file(&p.root),
         serde_json::to_string_pretty(&json!({
             "socket": h.socket_path(),
             "session": session,
+            "workspace": ws,
+            "board_pane": board,
         }))?,
     )?;
-    let project = p.name();
-    let label = format!("jonggrang:{project}");
+    let _ = h.set_title(&board, crate::engine::BOARD_TITLE);
 
-    // Workspace + panes: first member in the root pane, then a spiral of
-    // splits (right, down, right, ...) so panes stay roughly square.
-    let specs: Vec<PaneSpec> = team
-        .iter()
-        .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
-        .collect();
-    let (ws, first) = h.create_workspace(&label, &specs[0])?;
-    let mut panes = vec![first];
-    for (i, spec) in specs.iter().enumerate().skip(1) {
-        let dir = if i % 2 == 1 { "right" } else { "down" };
-        let target = panes[i - 1].clone();
-        panes.push(h.split(&target, dir, spec)?);
-    }
-
-    // Register, then start.
+    // Register (status "starting": the board neither nudges nor delivers to
+    // them until the kickoff is done), title, start.
     let mut started = Vec::new();
     for (m, pane) in team.iter().zip(&panes) {
-        p.ledger.register_agent(AgentInfo {
+        let info = AgentInfo {
             name: m.name.clone(),
             role: m.role,
             kind: m.kind.clone(),
@@ -355,7 +451,18 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             status: "starting".into(),
             context_used: None,
             last_seen: now(),
-        })?;
+        };
+        let _ = h.set_title(pane, &crate::engine::pane_title(&info, None));
+        p.ledger.register_agent(info)?;
+    }
+    // The board runs while the team starts.
+    let exe = std::env::current_exe()
+        .map(|e| e.display().to_string())
+        .unwrap_or_else(|_| "jonggrang".into());
+    if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
+        eprintln!("  {} board pane: {e}", yellow("!"));
+    }
+    for (m, pane) in team.iter().zip(&panes) {
         let hname = candi_name(&h, &project, &m.name);
         let args = agent_args(&m.kind, !a.ask);
         if !json {
@@ -374,40 +481,34 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             "agent.started",
             None,
             Some(&m.name),
-            json!({"kind": m.kind, "pane": pane, "workspace": ws}),
+            json!({"kind": m.kind, "pane": pane, "workspace": ws, "candi_name": hname}),
         );
         started.push(hname);
     }
 
-    // Wait for each to be idle (answering trust dialogs), then kick off.
+    // Wait for each to be ready (answering dialogs), then kick off.
     let mut ready = Vec::new();
-    for (m, pane) in team.iter().zip(&panes) {
+    for ((m, pane), hname) in team.iter().zip(&panes).zip(&started) {
         let st = settle(
             &h,
             pane,
+            hname,
             &m.name,
             Duration::from_secs(a.settle_secs),
             !a.ask,
         );
-        let _ = p.ledger.heartbeat(&m.name, Some(&st), None);
         let mut kicked = false;
         if st == "idle" && !a.no_kickoff {
-            let text = kickoff_text(m);
-            // Right after a dialog is answered the pane can look idle before
-            // candi binds it as a named agent (`agent_not_ready`): keep
-            // trying for ~30s.
-            const ATTEMPTS: u32 = 15;
-            for attempt in 1..=ATTEMPTS {
-                match h.prompt(pane, &text) {
-                    Ok(()) => {
-                        kicked = true;
-                        break;
-                    }
-                    Err(e) if attempt == ATTEMPTS => {
-                        eprintln!("  {} {}: kickoff failed: {e}", yellow("!"), m.name)
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_secs(2)),
-                }
+            // Again by name: the prompt is refused (`agent_not_ready`) until
+            // candi has bound the name; wait for it, up to 60s.
+            match h.prompt_when_ready(
+                hname,
+                &kickoff_text(m),
+                Duration::from_secs(60),
+                Duration::from_millis(500),
+            ) {
+                Ok(()) => kicked = true,
+                Err(e) => eprintln!("  {} {}: kickoff failed: {e}", yellow("!"), m.name),
             }
         } else if st != "idle" {
             eprintln!(
@@ -422,6 +523,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 }
             );
         }
+        let _ = p
+            .ledger
+            .heartbeat(&m.name, Some(if kicked { "working" } else { &st }), None);
         if !json {
             println!(
                 "{} {}  {}{}",
@@ -441,7 +545,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
         ready.push(
             json!({"name": m.name, "kind": m.kind, "role": m.role.as_str(),
-            "pane_id": pane, "candi_name": started[ready.len()], "status": st, "kickoff": kicked}),
+            "pane_id": pane, "candi_name": hname, "status": st, "kickoff": kicked}),
         );
     }
 
@@ -451,115 +555,48 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     };
     if json {
         print_json(&json!({"workspace": ws, "label": label, "session": session,
-            "attach": attach, "agents": ready}));
+            "attach": attach, "board_pane": board, "agents": ready}));
     } else {
         println!("\n{} workspace {} ({})", green("✔"), bold(&ws), dim(&label));
         println!("  attach:  {}", cyan(&attach));
-        println!("  board:   {}", cyan("jonggrang watch"));
+        println!(
+            "  board:   pane {} ({})",
+            bold(&board),
+            dim("jonggrang board")
+        );
     }
     Ok(0)
 }
 
-/// The ready task `info` would get from `next_task`, without claiming it.
-fn candidate<'a>(info: &AgentInfo, ready: &'a [Task], leases: &[Lease]) -> Option<&'a Task> {
-    ready.iter().find(|t| {
-        t.role == info.role
-            && t.agent.as_deref().is_none_or(|k| k == info.kind)
-            && !t
-                .paths
-                .iter()
-                .any(|g| leases.iter().any(|l| jg_core::globs_overlap(g, &l.glob)))
-    })
+/// The board pane: same project and candi socket, no agent identity.
+fn board_spec(p: &Project, session: Option<&str>, socket: &std::path::Path) -> PaneSpec {
+    let mut env = BTreeMap::new();
+    env.insert("JG_ROOT".into(), p.root.display().to_string());
+    env.insert("CANDI_SOCKET_PATH".into(), socket.display().to_string());
+    if let Some(s) = session {
+        env.insert("CANDI_SESSION".into(), s.into());
+    }
+    PaneSpec {
+        cwd: p.root.clone(),
+        env,
+    }
 }
 
 pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
     let interval = Duration::from_secs(interval.max(1));
-    let mut nudged: HashSet<(String, String)> = HashSet::new();
-    let mut log: Vec<String> = Vec::new();
-    let note = |log: &mut Vec<String>, s: String| {
-        if json {
-            println!("{}", json!({"at": now(), "action": s}));
-        }
-        log.push(format!("{} {s}", dim(&clock())));
-        let n = log.len();
-        if n > 6 {
-            log.drain(..n - 6);
-        }
-    };
+    let mut engine = Engine::new(json);
     loop {
-        let h = crate::link::candi_at(&p.root);
-        let agents = p.ledger.list_agents()?;
-        let mut live: HashMap<String, String> = HashMap::new();
-        if let Some(h) = &h {
-            for a in &agents {
-                if let Some(pane) = a.pane_id.as_deref() {
-                    if let Ok(st) = h.agent_status(pane) {
-                        live.insert(a.name.clone(), st);
-                    }
-                }
-            }
-            // Deliver pending messages to idle agents.
-            for a in &agents {
-                if live.get(&a.name).map(String::as_str) != Some("idle") {
-                    continue;
-                }
-                match deliver_pending(h, &p.ledger, &p.inbox, &a.name) {
-                    Ok(true) => {
-                        live.insert(a.name.clone(), "working".into());
-                        note(&mut log, format!("delivered messages to {}", a.name));
-                    }
-                    Ok(false) => {}
-                    Err(e) => note(&mut log, format!("delivery to {} failed: {e}", a.name)),
-                }
-            }
-            // Nudge idle workers without a task toward a ready task.
-            let ready = p.ledger.ready_tasks()?;
-            let leases = p.ledger.leases()?;
-            let mut offered: HashSet<String> = HashSet::new();
-            for a in agents.iter().filter(|a| a.role != Role::Lead) {
-                if live.get(&a.name).map(String::as_str) != Some("idle") {
-                    continue;
-                }
-                if p.ledger.current_task(&a.name)?.is_some() {
-                    continue;
-                }
-                let rest: Vec<Task> = ready
-                    .iter()
-                    .filter(|t| !offered.contains(&t.id))
-                    .cloned()
-                    .collect();
-                let Some(t) = candidate(a, &rest, &leases) else {
-                    continue;
-                };
-                offered.insert(t.id.clone());
-                if !nudged.insert((a.name.clone(), t.id.clone())) {
-                    continue;
-                }
-                let Some(pane) = a.pane_id.as_deref() else {
-                    continue;
-                };
-                match h.prompt(pane, "There is a ready task for you: call task_next.") {
-                    Ok(()) => {
-                        live.insert(a.name.clone(), "working".into());
-                        note(&mut log, format!("nudged {} toward {}", a.name, t.id));
-                    }
-                    Err(e) => note(&mut log, format!("nudge {} failed: {e}", a.name)),
-                }
-            }
-        }
-
+        let round = engine.tick(p)?;
         let snap = board::snapshot(p, 8)?;
-        let all_done =
-            !snap.tasks.is_empty() && snap.tasks.iter().all(|t| t.status == TaskStatus::Done);
         if !json {
-            let mut frame = board::render(p, &snap, Some(&live));
-            if !log.is_empty() {
+            let mut frame = board::render(p, &snap, Some(&round.live));
+            if !engine.log.is_empty() {
                 frame.push_str(&format!(" {}\n", bold("WATCH")));
-                for l in &log {
-                    frame.push_str(&format!("   {l}\n"));
+                for (at, l) in engine.log.iter().rev().take(6).rev() {
+                    frame.push_str(&format!("   {} {l}\n", dim(&clock(*at))));
                 }
             }
-            let candi_note = if h.is_some() {
+            let candi_note = if round.candi {
                 String::new()
             } else {
                 format!("  {}", yellow("candi not reachable: board only"))
@@ -572,7 +609,7 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
             );
             let _ = o.flush();
         }
-        if all_done {
+        if board::all_done(&snap.tasks) {
             summary(p, &snap, json);
             return Ok(0);
         }
@@ -618,8 +655,8 @@ fn summary(p: &Project, s: &board::Snapshot, json: bool) {
 }
 
 /// HH:MM:SS (UTC).
-fn clock() -> String {
-    let s = now().rem_euclid(86_400);
+pub fn clock(at: i64) -> String {
+    let s = at.rem_euclid(86_400);
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
@@ -644,6 +681,70 @@ mod tests {
             ["--dangerously-skip-permissions"]
         );
         assert_eq!(agent_args("pi", false), ["--approve"]);
+    }
+
+    fn steps(has_lead: bool, workers: usize) -> Vec<(Slot, &'static str, Slot)> {
+        plan_layout(has_lead, workers)
+            .into_iter()
+            .map(|s| (s.target, s.dir, s.new))
+            .collect()
+    }
+
+    #[test]
+    fn layout_plans() {
+        use Slot::*;
+        // Board always first, to the right of member 0, 36% wide.
+        let p = plan_layout(true, 2);
+        assert_eq!(p[0].new, Board);
+        assert!((p[0].ratio - 0.64).abs() < 1e-6);
+        // lead + 2 workers: lead on top, workers stacked below.
+        assert_eq!(
+            steps(true, 2),
+            [
+                (Member(0), "right", Board),
+                (Member(0), "down", Member(1)),
+                (Member(1), "down", Member(2)),
+            ]
+        );
+        // No lead, one worker: just the board.
+        assert_eq!(steps(false, 1), [(Member(0), "right", Board)]);
+        // lead + 4 workers: 2×2 grid under the lead.
+        assert_eq!(
+            steps(true, 4),
+            [
+                (Member(0), "right", Board),
+                (Member(0), "down", Member(1)),
+                (Member(1), "down", Member(3)),
+                (Member(1), "right", Member(2)),
+                (Member(3), "right", Member(4)),
+            ]
+        );
+        // 3 workers, no lead: two on top, one full-width below.
+        assert_eq!(
+            steps(false, 3),
+            [
+                (Member(0), "right", Board),
+                (Member(0), "down", Member(2)),
+                (Member(0), "right", Member(1)),
+            ]
+        );
+        // 6 workers: three equal rows (1/3, then 1/2 of the rest).
+        let p = plan_layout(false, 6);
+        let downs: Vec<f32> = p
+            .iter()
+            .filter(|s| s.dir == "down")
+            .map(|s| s.ratio)
+            .collect();
+        assert_eq!(downs.len(), 2);
+        assert!((downs[0] - 1.0 / 3.0).abs() < 1e-6 && (downs[1] - 0.5).abs() < 1e-6);
+        // Every member gets exactly one pane.
+        for (lead, n) in [(true, 1), (true, 3), (false, 5), (true, 7)] {
+            let mut made: Vec<Slot> = plan_layout(lead, n).into_iter().map(|s| s.new).collect();
+            made.push(Member(0));
+            assert_eq!(made.len(), usize::from(lead) + n + 1, "{lead} {n}");
+        }
+        assert_eq!(sh_quote("/usr/bin/jonggrang"), "/usr/bin/jonggrang");
+        assert_eq!(sh_quote("/a b/it's"), r"'/a b/it'\''s'");
     }
 
     #[test]

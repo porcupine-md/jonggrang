@@ -261,6 +261,113 @@ fn start_prompt_notify_shapes() {
     assert_eq!(n["params"], json!({ "title": "t", "body": "b" }));
 }
 
+fn named(status: &str, interactive: bool, pending: bool) -> Value {
+    json!({ "type": "agent_info", "agent": {
+        "terminal_id": "t1", "agent_status": status, "workspace_id": "w1",
+        "tab_id": "w1:t1", "pane_id": "w1-p1", "focused": false, "revision": 1,
+        "name": "worker-1", "interactive_ready": interactive, "launch_pending": pending } })
+}
+
+/// The kickoff race: right after `agent.start` the name is unbound, then
+/// `agent_not_ready`, then launch pending, then the shell looks idle before
+/// the agent is interactive; even a "ready" agent may refuse the first
+/// prompt. The prompt must go out exactly once, by name, after all that.
+#[test]
+fn prompt_when_ready_waits_for_named_interactive_idle_agent() {
+    let (_d, h, rx) = fake_server(vec![
+        err("agent_not_found", "agent target worker-1 not found"),
+        err(
+            "agent_not_ready",
+            "agent worker-1 is not an active named agent",
+        ),
+        ok(named("idle", false, true)),
+        ok(named("working", true, false)),
+        ok(named("idle", false, false)),
+        ok(named("idle", true, false)),
+        err(
+            "agent_not_ready",
+            "agent worker-1 is no longer the pane foreground process",
+        ),
+        ok(named("idle", true, false)),
+        ok(json!({ "type": "ok" })),
+    ]);
+    h.prompt_when_ready(
+        "worker-1",
+        "hello",
+        Duration::from_secs(5),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    let reqs: Vec<Value> = rx.try_iter().collect();
+    assert_eq!(reqs.len(), 9);
+    for r in &reqs[..6] {
+        assert_eq!(r["method"], "agent.get");
+        assert_eq!(r["params"]["target"], "worker-1");
+    }
+    assert_eq!(reqs[6]["method"], "agent.prompt");
+    assert_eq!(reqs[7]["method"], "agent.get");
+    assert_eq!(reqs[8]["method"], "agent.prompt");
+    assert_eq!(
+        reqs[8]["params"],
+        json!({"target": "worker-1", "text": "hello"})
+    );
+}
+
+#[test]
+fn wait_ready_times_out_and_fails_on_other_errors() {
+    let (_d, h, _rx) = fake_server(vec![
+        ok(named("working", true, false)),
+        ok(named("working", true, false)),
+        ok(named("working", true, false)),
+    ]);
+    let e = h
+        .wait_ready("w", Duration::from_millis(1), Duration::from_millis(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not ready after"), "{e}");
+    assert!(e.contains("working"), "{e}");
+    let (_d, h, _rx) = fake_server(vec![err("agent_target_ambiguous", "two")]);
+    let e = h
+        .wait_ready("w", Duration::from_secs(5), Duration::from_millis(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("agent_target_ambiguous"), "{e}");
+}
+
+#[test]
+fn layout_helpers_shapes() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "pane_info", "pane": { "pane_id": "w1-p2" } })),
+        ok(json!({ "type": "ok" })),
+        ok(json!({ "type": "ok" })),
+        ok(json!({ "type": "ok" })),
+        ok(json!({ "type": "pane_info", "pane": { "pane_id": "w1-p2" } })),
+        err("pane_not_found", "pane w1-p9 not found"),
+    ]);
+    assert_eq!(
+        h.split_ratio("w1-p1", "right", &spec(), 0.64).unwrap(),
+        "w1-p2"
+    );
+    h.set_title("w1-p2", "board").unwrap();
+    h.focus_pane("w1-p2").unwrap();
+    h.run_in_pane("w1-p2", "jonggrang board").unwrap();
+    assert!(h.pane_exists("w1-p2").unwrap());
+    assert!(!h.pane_exists("w1-p9").unwrap());
+    let r: Vec<Value> = rx.try_iter().collect();
+    assert_eq!(r[0]["method"], "pane.split");
+    assert!((r[0]["params"]["ratio"].as_f64().unwrap() - 0.64).abs() < 1e-6);
+    assert_eq!(r[0]["params"]["direction"], "right");
+    assert_eq!(r[1]["method"], "pane.report_metadata");
+    assert_eq!(
+        r[1]["params"],
+        json!({"pane_id": "w1-p2", "source": "jonggrang", "title": "board"})
+    );
+    assert_eq!(r[2]["method"], "pane.focus");
+    assert_eq!(r[3]["method"], "pane.send_input");
+    assert_eq!(r[3]["params"]["keys"], json!(["Enter"]));
+    assert_eq!(r[4]["method"], "pane.get");
+}
+
 #[test]
 fn status_and_fallback_to_pane() {
     let (_d, h, rx) = fake_server(vec![

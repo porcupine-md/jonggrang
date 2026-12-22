@@ -1,0 +1,34 @@
+  JONGGRANG  todo-api  /work/todo-api
+ ████░░░░░░░░░░░░░░░░░░░░ 1/6  ✔ 1 done  ◐ 1 running  ● 1 claimed  ✖ 1 attention  ○ 2 queued
+── TASKS ────────────────────────────────────────────────────────────────── 6 ── ╭ t2 · GET /todos endpoint ───────────────────────────────╮
+▍◐ t2  GET /todos endpoint                                      worker-1 ⤷t1     │◐ running  worker-1  · 2m ago                            │
+ ● t3  POST /todos with validation                              worker-2 ⤷t1     │role    worker                                           │
+ ✖ t4  Validation errors as JSON                                —        ⤷t1     │deps    ✔ t1                                             │
+ ○ t5  Pagination and filtering of the list                     —        ⤷t2,t3  │                                                         │
+ ○ t6  README usage section                                     —                │goal                                                     │
+ ✔ t1  Todo store                                               worker-1         │  Implement GET /todos endpoint with tests.              │
+── AGENTS ───────────────────────────────────────────────────────────────── 3 ── │                                                         │
+ ● lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t2/**  test/t2/**                            │
+ ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  15s                             │leases  2 held                                           │
+ ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
+── LINK ──────────────────────────────────────────────────────────── 1 unread ── │gate    cargo test t2                                    │
+  4m lead → worker-1  Use the shared Todo type from t1.                          │                                                         │
+  3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │history                                                  │
+── RECENT ────────────────────────────────────────────────────────────────────── │  10m task.claimed worker-1                              │
+ 15m task.done        t1 worker-1  commit=4f2a9c1                                │                                                         │
+ 10m task.claimed     t2 worker-1                                                │                                                         │
+  6m task.review      t4 worker-2  from=running                                  │                                                         │
+  5m task.claimed     t3 worker-2                                                │                                                         │
+  1m link.sent        worker-2  message_id=1  → worker-1                         │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 │                                                         │
+                                                                                 ╰─────────────────────────────────────────────────────────╯
+ 07:59:30 nudged worker-2 toward t3
+ j/k select · ⏎ jump to worker · d diff · r retry · b block · l links · ? help · q quit

@@ -217,7 +217,26 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 
 ## Surfaces
 
-- **CLI** first. Every TUI action will call the same functions as the CLI.
+- **CLI** first. Every TUI action calls the same functions as the CLI.
+- **`jonggrang up`** builds one candi workspace `jonggrang:<project>`: agent
+  panes on the left (lead on top; workers stacked, or two per row from three
+  workers up), a board pane on the right (36% wide) running `jonggrang board`
+  with the same `JG_ROOT` and candi socket. Pane titles come from
+  `pane.report_metadata` (source `jonggrang`): `worker-1 · claude · t1 Todo
+  store`, `board`. Kickoff prompts go by candi agent name once `agent.get
+  <name>` reports `interactive_ready` and idle (`agent_not_ready` is retried
+  for up to 60 s).
+- **`jonggrang board`** (ratatui) and **`jonggrang watch`** (plain text) run
+  the same orchestrator round (`jg-cli/src/engine.rs`): live statuses from
+  candi; reclaim (a claimed/running task whose assignee's pane is gone, or
+  whose assignee has been silent for 10 min and is not seen working, goes back
+  to `queued` with note `assignee <name> gone` and a `task.reclaimed` event);
+  deliver link messages to idle agents; nudge idle workers toward a ready task
+  once per task revision (`agent.nudged` events, so several boards do not
+  repeat it); keep pane titles current. `watch` exits when all tasks are done;
+  `board` shows a "✔ all done" banner. Board keys: `j/k` select, `⏎` focus
+  the worker's pane, `d` diff, `r` retry, `b` block (tells the worker), `l`
+  links, `?` help, `q` quit; detail panel at ≥ 100 columns.
 - **TUI** later, inside candi (plugin pane): board, per-task diff, file preview
   in the style of druk (preview tabs, inline/split diff, review notes that
   become link messages).

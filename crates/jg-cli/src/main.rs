@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 mod board;
+mod engine;
 mod hook;
 mod link;
 mod orchestrate;
@@ -14,6 +15,7 @@ mod project;
 mod setup;
 mod style;
 mod task;
+mod tui;
 
 #[derive(Parser)]
 #[command(
@@ -90,9 +92,17 @@ enum Cmd {
     },
     /// Start the team in a candi workspace.
     Up(orchestrate::UpArgs),
-    /// Orchestrator loop: board + nudge idle workers + deliver messages.
+    /// Orchestrator loop, plain text: board + reclaim dead workers + nudge
+    /// idle workers + deliver messages; exits when every task is done.
     Watch {
         /// Seconds between rounds.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
+    /// Interactive board (TUI): tasks, agents, links, diffs; runs the
+    /// orchestrator loop like `watch` but stays open when all is done.
+    Board {
+        /// Seconds between orchestrator rounds.
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
@@ -218,6 +228,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
         Cmd::Mcp { who } => link::mcp(&root, who.agent),
         Cmd::Up(a) => orchestrate::up(&project::open(&root)?, a, json),
+        Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
         Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
         Cmd::Agent(AgentCmd::Register {
             name,

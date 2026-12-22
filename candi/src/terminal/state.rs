@@ -2565,7 +2565,9 @@ impl TerminalState {
             self.manual_label.clone().or_else(|| {
                 show_agent_labels
                     .then(|| {
-                        self.effective_display_agent()
+                        self.agent_name
+                            .clone()
+                            .or_else(|| self.effective_display_agent())
                             .or_else(|| self.effective_agent_label().map(str::to_string))
                     })
                     .flatten()
@@ -4570,6 +4572,11 @@ mod tests {
         terminal.set_manual_label("reviewer".into());
         terminal.clear_manual_label();
         assert_eq!(terminal.border_label(true).as_deref(), Some("claude"));
+
+        // An agent.rename name beats the detected agent kind.
+        terminal.set_agent_name("lead".into());
+        assert_eq!(terminal.border_label(true).as_deref(), Some("lead"));
+        assert_eq!(terminal.border_label(false), None);
     }
 
     #[test]

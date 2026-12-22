@@ -125,20 +125,36 @@ impl ClientShellState {
                 Style::default().fg(self.config.palette.overlay0),
             );
         }
-        render::render_mode_bar(
-            &mut buffer,
-            Rect::new(0, 0, cols, rows),
-            self.mode,
-            None,
-            self.endpoint_error.as_deref(),
-            false,
-            &self.config.keybinds,
-            &self.config.palette,
-        );
+        if layout.hint_bar.is_empty() {
+            render::render_mode_bar(
+                &mut buffer,
+                Rect::new(0, 0, cols, rows),
+                self.mode,
+                None,
+                self.endpoint_error.as_deref(),
+                false,
+                &self.config.keybinds,
+                &self.config.palette,
+            );
+        } else {
+            hint_bar::render_hint_bar(
+                &mut buffer,
+                layout.hint_bar,
+                hint_bar::HintBarContext {
+                    mode: self.mode,
+                    overlay_open: self.overlay.is_some(),
+                    copy_mode: None,
+                    endpoint_error: self.endpoint_error.as_deref(),
+                    snapshot: local_snapshot,
+                    keybinds: &self.config.keybinds,
+                    palette: &self.config.palette,
+                },
+            );
+        }
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
                 &mut buffer,
-                Rect::new(0, 0, cols, rows),
+                Rect::new(0, 0, cols, rows.saturating_sub(layout.hint_bar.height)),
                 notice,
                 1,
                 &self.config.palette,
@@ -318,7 +334,23 @@ impl ClientShellState {
         let mobile_navigate_panel = !layout.mobile_header.is_empty()
             && self.mode == ClientShellMode::Navigate
             && self.endpoint_error.is_none();
-        let mode_bar = if mobile_navigate_panel || self.overlay.is_some() {
+        let mode_bar = if !layout.hint_bar.is_empty() {
+            // The hint bar owns the mode badge, so nothing overlays the panes.
+            hint_bar::render_hint_bar(
+                &mut buffer,
+                layout.hint_bar,
+                hint_bar::HintBarContext {
+                    mode: self.mode,
+                    overlay_open: self.overlay.is_some(),
+                    copy_mode: self.copy_mode.as_ref(),
+                    endpoint_error: self.endpoint_error.as_deref(),
+                    snapshot: Some(snapshot),
+                    keybinds: &self.config.keybinds,
+                    palette: &self.config.palette,
+                },
+            );
+            None
+        } else if mobile_navigate_panel || self.overlay.is_some() {
             None
         } else {
             render::render_mode_bar(
@@ -466,6 +498,8 @@ impl ClientShellState {
         {
             let cursor = frame.cursor.clone();
             let mut composed = frame.to_ratatui_buffer()?;
+            // Bottom toasts sit above the hint bar instead of covering it.
+            let toast_area = Rect::new(0, 0, cols, rows.saturating_sub(layout.hint_bar.height));
             if let Some(diagnostic) = self.config_diagnostic.as_deref() {
                 let diagnostic_area = if layout.mobile_header.is_empty() {
                     Rect::new(0, 0, cols, rows)
@@ -495,7 +529,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        toast_area,
                         notice,
                         u16::from(has_config_diagnostic) + lifecycle_offset,
                         &self.config.palette,
@@ -513,7 +547,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     notifications::render_visible_notification(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        toast_area,
                         notification,
                         self.config.toast_position,
                         u16::from(has_config_diagnostic) + lifecycle_offset,

@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 libc = "0.2"
+ratatui = "0.30"
 
 [dev-dependencies]
 tempfile.workspace = true

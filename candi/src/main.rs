@@ -67,9 +67,9 @@ mod worktree;
 const DEFAULT_CONFIG: &str = r##"# candi configuration
 # Place this file at ~/.config/candi/config.toml
 
-# Show first-run notification setup on startup.
-# Missing also shows onboarding; set false after you've chosen.
-# onboarding = true
+# Show the first-run welcome popup on startup. Off by default: the bottom
+# hint bar and the prefix+? cheat-sheet show the same guidance.
+# onboarding = false
 
 [theme]
 # Built-in themes: catppuccin, terminal, tokyo-night, dracula, nord,
@@ -309,11 +309,13 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # pane_gaps = true
 
 # Show detected/reported agent labels in split pane borders when no manual pane name is set.
-# show_agent_labels_on_pane_borders = false
+# show_agent_labels_on_pane_borders = true
 
 # Hide the tab row when a workspace has exactly one tab.
 # New tabs can still be created with the configured keybinding.
 # hide_tab_bar_when_single_tab = false
+# show the bottom hint bar (mode, key hints, agent summary, version)
+# hint_bar = true
 
 # Desktop tab row placement: "top" or "bottom".
 # tab_bar_position = "top"
@@ -345,14 +347,15 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # accent = "cyan"
 
 # Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
-# pane, agent, terminal_title, and terminal_title_stripped.
+# pane, pane_or_location (pane title, else machine · workspace · tab), agent,
+# terminal_title, and terminal_title_stripped.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.
 # [ui.sidebar.agents]
 # Blank rows between agent entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
-# rows = [["state_icon", "machine", "workspace", "tab"], ["agent"]]
+# rows = [["state_icon", "agent"], ["pane_or_location"]]
 # Optional canonical agent IDs replace the default rows for matching agents.
 # [ui.sidebar.agents.rows_by_agent]
 # claude = [["state_icon", "machine", "workspace", "tab"], ["terminal_title_stripped"], ["agent"]]

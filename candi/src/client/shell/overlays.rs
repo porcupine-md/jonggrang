@@ -1049,17 +1049,13 @@ fn help_lines(
     query: &str,
     palette: &Palette,
 ) -> Vec<(usize, ratatui::text::Line<'static>)> {
+    use crate::input::KeybindHelpSection;
     use ratatui::text::{Line, Span};
 
     let groups = crate::input::filter_keybind_help_groups(
         crate::input::keybind_help_groups(&keybinds.keybinds, &keybinds.prefix),
         query,
     );
-    let key_width = groups
-        .iter()
-        .flat_map(|(_, entries)| entries.iter().map(|(key, _)| key.chars().count()))
-        .max()
-        .unwrap_or(8);
     if groups.is_empty() {
         let message = " no matching keybinds";
         return vec![(
@@ -1071,39 +1067,71 @@ fn help_lines(
         )];
     }
 
+    let bg = Style::default().bg(palette.panel_bg);
+    // One key column for the whole sheet; unusually long keys push their
+    // own label instead of widening every row.
+    let key_width = groups
+        .iter()
+        .flat_map(|(_, _, entries)| entries.iter())
+        .map(|(key, _)| unicode_width::UnicodeWidthStr::width(key.as_str()))
+        .filter(|width| *width <= 16)
+        .max()
+        .unwrap_or(8)
+        .max(8);
     let mut lines = Vec::new();
-    for (group, entries) in groups {
+    let mut section = None;
+    for (group_section, group, entries) in groups {
+        if section != Some(group_section) {
+            section = Some(group_section);
+            let (title, detail) = match group_section {
+                KeybindHelpSection::Prefix => (
+                    "PREFIX COMMANDS",
+                    format!(" press {}, then", keybinds.primary_prefix_label()),
+                ),
+                KeybindHelpSection::Direct => ("DIRECT SHORTCUTS", " no prefix needed".to_owned()),
+                KeybindHelpSection::Modes => ("MODES & MOUSE", String::new()),
+            };
+            if !lines.is_empty() {
+                lines.push((0, Line::raw("")));
+            }
+            let title = format!(" {title} ");
+            lines.push((
+                title.chars().count() + detail.chars().count() + 1,
+                Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        title,
+                        Style::default()
+                            .fg(palette.accent_foreground())
+                            .bg(palette.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(detail, bg.fg(palette.overlay0)),
+                ]),
+            ));
+        }
         lines.push((
-            group.len() + 1,
+            group.chars().count() + 1,
             Line::from(Span::styled(
                 format!(" {group}"),
-                Style::default()
-                    .fg(palette.accent)
-                    .bg(palette.panel_bg)
-                    .add_modifier(Modifier::BOLD),
+                bg.fg(palette.accent).add_modifier(Modifier::BOLD),
             )),
         ));
         for (key, label) in entries {
-            let padded_key = format!(" {key:<key_width$} ");
+            let pad = key_width.saturating_sub(unicode_width::UnicodeWidthStr::width(key.as_str()));
+            let padded_key = format!("   {key}{} ", " ".repeat(pad));
             let width = padded_key.chars().count() + label.chars().count();
             lines.push((
                 width,
                 Line::from(vec![
                     Span::styled(
                         padded_key,
-                        Style::default()
-                            .fg(palette.mauve)
-                            .bg(palette.panel_bg)
-                            .add_modifier(Modifier::BOLD),
+                        bg.fg(palette.mauve).add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(
-                        label.into_owned(),
-                        Style::default().fg(palette.text).bg(palette.panel_bg),
-                    ),
+                    Span::styled(label.into_owned(), bg.fg(palette.text)),
                 ]),
             ));
         }
-        lines.push((0, Line::raw("")));
     }
     lines
 }
@@ -1116,7 +1144,7 @@ fn render_help_overlay(
 ) -> Option<OverlayRender> {
     use ratatui::widgets::{Paragraph, Widget, Wrap};
 
-    let q = popup(b.area, 76, 22)?;
+    let q = popup(b.area, 80, 34)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
     if i.width < 20 || i.height < 6 {
         return None;
@@ -1126,7 +1154,7 @@ fn render_help_overlay(
         i.x,
         i.y,
         i.width,
-        "keybinds",
+        " keybinds · cheat-sheet",
         Style::default()
             .fg(p.text)
             .bg(p.panel_bg)
@@ -1232,7 +1260,7 @@ fn render_help_overlay(
         if h.search_focused {
             " edit ←→/home/end · kill ^u/^k · yank ^y · scroll ↑↓ · back esc"
         } else {
-            " search / · scroll j/k/↑↓/pgup/pgdn · close esc/enter"
+            " search / · scroll j/k/↑↓/pgup/pgdn · close esc/q"
         },
         Style::default().fg(p.overlay0).bg(p.panel_bg),
     );

@@ -279,6 +279,150 @@ impl Candi {
     }
 }
 
+/// What `agent.get <name>` says about a managed agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    /// Bound to its name, interactive, idle: prompts will be accepted.
+    Ready,
+    /// Not there yet: the name is unbound / `agent_not_ready`, the managed
+    /// launch is pending, or it is not idle. Carries a short status.
+    Starting(String),
+}
+
+/// Error codes that mean "the agent is still coming up": retry.
+const NOT_READY_CODES: [&str; 2] = ["agent_not_ready", "agent_not_found"];
+
+impl Candi {
+    /// One `agent.get` by candi agent *name* (not pane id): `Ready` only when
+    /// the name is bound, `interactive_ready`, not `launch_pending` and idle.
+    /// `agent_not_ready` / `agent_not_found` are `Starting`, other errors fail.
+    pub fn readiness(&self, name: &str) -> Result<Readiness> {
+        const M: &str = "agent.get";
+        match self.request(M, json!({ "target": name })) {
+            Ok(r) => {
+                let a = &r["agent"];
+                let st = normalize_status(a["agent_status"].as_str());
+                let interactive = a["interactive_ready"].as_bool().unwrap_or(true);
+                let pending = a["launch_pending"].as_bool().unwrap_or(false);
+                if st == "idle" && interactive && !pending {
+                    Ok(Readiness::Ready)
+                } else if st == "idle" {
+                    Ok(Readiness::Starting("starting".into()))
+                } else {
+                    Ok(Readiness::Starting(st))
+                }
+            }
+            Err(e) if e.code().is_some_and(|c| NOT_READY_CODES.contains(&c)) => {
+                Ok(Readiness::Starting("starting".into()))
+            }
+            Err(e) => Err(e.into_error(M)),
+        }
+    }
+
+    /// Poll [`Candi::readiness`] every `poll` until `Ready` or `timeout`.
+    pub fn wait_ready(&self, name: &str, timeout: Duration, poll: Duration) -> Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let last = match self.readiness(name)? {
+                Readiness::Ready => return Ok(()),
+                Readiness::Starting(s) => s,
+            };
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::Other(format!(
+                    "candi agent {name} not ready after {}s (last status: {last})",
+                    timeout.as_secs()
+                )));
+            }
+            std::thread::sleep(poll);
+        }
+    }
+
+    /// Wait until the agent named `name` is ready, then `agent.prompt` it by
+    /// name. A prompt refused with `agent_not_ready` (the race right after
+    /// `agent.start`, or after a dialog) waits and retries, all within
+    /// `timeout`.
+    pub fn prompt_when_ready(
+        &self,
+        name: &str,
+        text: &str,
+        timeout: Duration,
+        poll: Duration,
+    ) -> Result<()> {
+        const M: &str = "agent.prompt";
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            self.wait_ready(name, left, poll)?;
+            match self.request(M, json!({ "target": name, "text": text })) {
+                Ok(_) => return Ok(()),
+                Err(e)
+                    if e.code().is_some_and(|c| NOT_READY_CODES.contains(&c))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(poll);
+                }
+                Err(e) => return Err(e.into_error(M)),
+            }
+        }
+    }
+
+    /// `pane.split` with the target keeping `ratio` (0.1..0.9) of the space.
+    pub fn split_ratio(
+        &self,
+        target: &str,
+        direction: &str,
+        pane: &PaneSpec,
+        ratio: f32,
+    ) -> Result<String> {
+        let r = self.call(
+            "pane.split",
+            json!({
+                "target_pane_id": target,
+                "direction": direction,
+                "ratio": ratio.clamp(0.1, 0.9),
+                "cwd": pane.cwd.to_string_lossy(),
+                "env": env_json(pane),
+                "focus": false,
+            }),
+        )?;
+        require_str(&r, &["pane", "pane_id"], "pane.split")
+    }
+
+    /// Set the pane's title (`pane.report_metadata`, source `jonggrang`).
+    pub fn set_title(&self, pane_id: &str, title: &str) -> Result<()> {
+        self.call(
+            "pane.report_metadata",
+            json!({ "pane_id": pane_id, "source": "jonggrang", "title": title }),
+        )
+        .map(|_| ())
+    }
+
+    /// `pane.focus`.
+    pub fn focus_pane(&self, pane_id: &str) -> Result<()> {
+        self.call("pane.focus", json!({ "pane_id": pane_id }))
+            .map(|_| ())
+    }
+
+    /// Type `text` into the pane and press Enter (`pane.send_input`).
+    pub fn run_in_pane(&self, pane_id: &str, text: &str) -> Result<()> {
+        self.call(
+            "pane.send_input",
+            json!({ "pane_id": pane_id, "text": text, "keys": ["Enter"] }),
+        )
+        .map(|_| ())
+    }
+
+    /// Does the pane still exist? `Ok(false)` only on `pane_not_found`;
+    /// transport errors stay errors (unknown, not gone).
+    pub fn pane_exists(&self, pane_id: &str) -> Result<bool> {
+        match self.request("pane.get", json!({ "pane_id": pane_id })) {
+            Ok(_) => Ok(true),
+            Err(e) if e.code() == Some("pane_not_found") => Ok(false),
+            Err(e) => Err(e.into_error("pane.get")),
+        }
+    }
+}
+
 /// Socket read timeout: the call's own `timeout_ms` (top level or under
 /// `wait`) plus a margin; `agent.wait` without a timeout blocks indefinitely.
 fn read_timeout_for(params: &Value) -> Option<Duration> {

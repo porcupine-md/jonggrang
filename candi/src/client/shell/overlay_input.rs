@@ -881,7 +881,9 @@ impl ClientShellState {
                         help.scroll = 0;
                     }
                 }
-                _ if text_character == Some('?') => self.overlay = None,
+                _ if text_character == Some('?') || text_character == Some('q') => {
+                    self.overlay = None
+                }
                 _ => {}
             }
             outcome.repaint = true;

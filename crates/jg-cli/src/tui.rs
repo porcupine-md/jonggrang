@@ -1,0 +1,1676 @@
+//! `jonggrang board`: the interactive board (ratatui). Runs the same
+//! orchestrator rounds as `watch` ([`crate::engine`]) and draws tasks, agents,
+//! link messages and events; a detail panel when the pane is wide.
+//!
+//! Rendering is pure: [`draw`] takes a [`Data`] snapshot and the [`Ui`]
+//! state, so it is tested at fixed sizes with ratatui's `TestBackend`.
+use crate::board::{self, Snapshot};
+use crate::engine::Engine;
+use crate::project::Project;
+use crate::style::{now, trunc};
+use jg_proto::*;
+use ratatui::crossterm::event::{
+    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::Frame;
+use std::collections::HashMap;
+use std::io::IsTerminal;
+use std::time::{Duration, Instant};
+
+/// Panes at least this wide get the detail panel.
+pub const WIDE: u16 = 100;
+const FLASH_FOR: Duration = Duration::from_secs(4);
+
+/// Everything one frame shows (read from the ledger after a round).
+pub struct Data {
+    pub project: String,
+    pub root: String,
+    pub snap: Snapshot,
+    /// candi's status per agent (overrides the ledger's).
+    pub live: HashMap<String, String>,
+    pub messages: Vec<Message>,
+    /// Engine actions (time, text), newest last.
+    pub log: Vec<(i64, String)>,
+    pub candi: bool,
+    pub now: i64,
+    /// Files the selected task touched.
+    pub touched: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum View {
+    Board,
+    Help,
+    Diff {
+        task: String,
+        lines: Vec<String>,
+        scroll: usize,
+    },
+    Links {
+        scroll: usize,
+    },
+}
+
+pub struct Ui {
+    /// Selected task id (kept across reorders).
+    pub sel: Option<String>,
+    pub view: View,
+    pub flash: Option<String>,
+    flash_at: Option<Instant>,
+    /// Body height of the last full-screen view, for paging.
+    page: usize,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui {
+            sel: None,
+            view: View::Board,
+            flash: None,
+            flash_at: None,
+            page: 20,
+        }
+    }
+}
+
+impl Ui {
+    fn flash(&mut self, s: impl Into<String>) {
+        self.flash = Some(s.into());
+        self.flash_at = Some(Instant::now());
+    }
+}
+
+/// Index of the selected task in board order (first task when none).
+pub fn selected(d: &Data, ui: &Ui) -> Option<usize> {
+    if d.snap.tasks.is_empty() {
+        return None;
+    }
+    Some(
+        ui.sel
+            .as_ref()
+            .and_then(|id| d.snap.tasks.iter().position(|t| &t.id == id))
+            .unwrap_or(0),
+    )
+}
+
+// ───────────────────────────── styles ─────────────────────────────
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+fn accent() -> Style {
+    Style::new().fg(Color::Cyan)
+}
+
+/// Board glyph and color for a task status.
+pub fn task_glyph(s: TaskStatus) -> (&'static str, Color) {
+    match s {
+        TaskStatus::Queued => ("○", Color::Gray),
+        TaskStatus::Running => ("◐", Color::Yellow),
+        TaskStatus::Claimed => ("●", Color::Yellow),
+        TaskStatus::Done => ("✔", Color::Green),
+        TaskStatus::Review | TaskStatus::Blocked => ("✖", Color::Red),
+    }
+}
+
+fn agent_color(st: &str) -> Color {
+    match st {
+        "working" => Color::Yellow,
+        "idle" => Color::Green,
+        "blocked" => Color::Red,
+        "done" => Color::Cyan,
+        _ => Color::DarkGray,
+    }
+}
+
+fn ago(now: i64, at: i64) -> String {
+    let d = (now - at).max(0);
+    match d {
+        0..=59 => format!("{d}s"),
+        60..=3599 => format!("{}m", d / 60),
+        3600..=86_399 => format!("{}h", d / 3600),
+        _ => format!("{}d", d / 86_400),
+    }
+}
+
+fn padr(s: &str, w: usize) -> String {
+    let s = trunc(s, w);
+    let n = s.chars().count();
+    format!("{s}{}", " ".repeat(w.saturating_sub(n)))
+}
+
+/// `── TITLE ─────── right ─`
+fn heading(title: &str, right: &str, w: u16) -> Line<'static> {
+    let w = w as usize;
+    let left = format!("── {title} ");
+    let right = if right.is_empty() {
+        String::new()
+    } else {
+        format!(" {right} ──")
+    };
+    let fill = w.saturating_sub(left.chars().count() + right.chars().count());
+    Line::from(vec![
+        Span::styled("── ", dim()),
+        Span::styled(title.to_string(), Style::new().bold()),
+        Span::raw(" "),
+        Span::styled("─".repeat(fill), dim()),
+        Span::styled(right, dim()),
+    ])
+}
+
+fn progress(done: usize, total: usize, cells: usize) -> Vec<Span<'static>> {
+    let total = total.max(1);
+    let full = (done * cells + total / 2) / total;
+    vec![
+        Span::styled("█".repeat(full.min(cells)), Style::new().fg(Color::Green)),
+        Span::styled("░".repeat(cells - full.min(cells)), dim()),
+    ]
+}
+
+// ───────────────────────────── hint bar ─────────────────────────────
+
+type Hint = (&'static str, &'static str, &'static str);
+
+const BOARD_HINTS: &[Hint] = &[
+    ("j/k", "select", "sel"),
+    ("⏎", "jump to worker", "jump"),
+    ("d", "diff", "diff"),
+    ("r", "retry", "retry"),
+    ("b", "block", "block"),
+    ("l", "links", "links"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
+const PAGER_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("space/b", "page", "page"),
+    ("g/G", "top/end", "top/end"),
+    ("Esc", "back", "back"),
+    ("q", "quit", "quit"),
+];
+
+fn hint_line(items: &[Hint], short: bool, sep: &'static str) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    for (i, (k, long, s)) in items.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(sep, dim()));
+        }
+        spans.push(Span::styled(*k, accent().bold()));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(if short { *s } else { *long }, dim()));
+    }
+    Line::from(spans)
+}
+
+/// The hint bar for `w` columns: one line when it fits (long, then short
+/// labels), else two lines.
+pub fn hints(items: &[Hint], w: u16) -> Vec<Line<'static>> {
+    for (short, sep) in [(false, " · "), (true, " · "), (true, "  ")] {
+        let l = hint_line(items, short, sep);
+        if l.width() <= w as usize {
+            return vec![l];
+        }
+    }
+    let half = items.len().div_ceil(2);
+    vec![
+        hint_line(&items[..half], true, "  "),
+        hint_line(&items[half..], true, "  "),
+    ]
+}
+
+// ───────────────────────────── drawing ─────────────────────────────
+
+pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
+    let area = f.area();
+    match &ui.view {
+        View::Diff {
+            task,
+            lines,
+            scroll,
+        } => draw_diff(f, area, d, task, lines, *scroll),
+        View::Links { scroll } => draw_links(f, area, d, *scroll),
+        View::Board | View::Help => {
+            draw_board(f, area, d, ui);
+            if ui.view == View::Help {
+                draw_help(f, area);
+            }
+        }
+    }
+}
+
+fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
+    let hint = hints(BOARD_HINTS, area.width);
+    let done = board::all_done(&d.snap.tasks);
+    let [head, banner, body, status, foot] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(u16::from(done)),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(hint.len() as u16),
+    ])
+    .areas(area);
+    draw_header(f, head, d);
+    if done {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!(" ✔ all done · {} task(s) ", d.snap.tasks.len()),
+                    Style::new().fg(Color::Black).bg(Color::Green).bold(),
+                ),
+            ])),
+            banner,
+        );
+    }
+    let sel = selected(d, ui);
+    if area.width >= WIDE {
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+                .spacing(1)
+                .areas(body);
+        draw_columns(f, left, d, sel, false);
+        draw_detail(f, right, d, sel);
+    } else {
+        draw_columns(f, body, d, sel, true);
+    }
+    draw_status(f, status, d, ui);
+    f.render_widget(Paragraph::new(hint), foot);
+}
+
+fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
+    let w = r.width as usize;
+    let c = board::counts(&d.snap.tasks);
+    let n = |s: TaskStatus| c.get(&s).copied().unwrap_or(0);
+    let mut l1 = vec![
+        Span::raw(" "),
+        Span::styled(
+            " JONGGRANG ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        Span::raw(" "),
+        Span::styled(d.project.clone(), Style::new().bold()),
+    ];
+    let used = 13 + d.project.chars().count();
+    let tail = if d.candi { "" } else { "candi offline" };
+    let room = w.saturating_sub(used + 2 + tail.chars().count() + 2);
+    if room > 8 {
+        l1.push(Span::styled(format!("  {}", trunc(&d.root, room)), dim()));
+    }
+    if !d.candi {
+        let pad = w.saturating_sub(Line::from(l1.clone()).width() + tail.len() + 1);
+        l1.push(Span::raw(" ".repeat(pad)));
+        l1.push(Span::styled(tail, Style::new().fg(Color::Yellow)));
+    }
+    let total = d.snap.tasks.len();
+    let cells = (w / 5).clamp(8, 24);
+    let mut l2 = vec![Span::raw(" ")];
+    l2.extend(progress(n(TaskStatus::Done), total, cells));
+    l2.push(Span::styled(
+        format!(" {}/{}", n(TaskStatus::Done), total),
+        dim(),
+    ));
+    let groups = [
+        (TaskStatus::Done, n(TaskStatus::Done), "done"),
+        (TaskStatus::Running, n(TaskStatus::Running), "running"),
+        (TaskStatus::Claimed, n(TaskStatus::Claimed), "claimed"),
+        (
+            TaskStatus::Review,
+            n(TaskStatus::Review) + n(TaskStatus::Blocked),
+            "attention",
+        ),
+        (TaskStatus::Queued, n(TaskStatus::Queued), "queued"),
+    ];
+    let wide = w >= 90;
+    for (st, k, label) in groups {
+        if k == 0 {
+            continue;
+        }
+        let (g, col) = task_glyph(st);
+        l2.push(Span::raw("  "));
+        let text = if wide {
+            format!("{g} {k} {label}")
+        } else {
+            format!("{g} {k}")
+        };
+        l2.push(Span::styled(text, Style::new().fg(col)));
+    }
+    f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), r);
+}
+
+/// Tasks, agents, link, recent (and on narrow panes a short detail strip).
+fn draw_columns(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>, narrow: bool) {
+    let h = r.height;
+    let agents_h = (d.snap.agents.len().max(1) as u16 + 1).min(9);
+    let link_h = (d.messages.len().clamp(1, if narrow { 3 } else { 4 }) as u16) + 1;
+    let strip_h = if narrow && sel.is_some() { 3 } else { 0 };
+    let recent_min = 3;
+    let fixed = agents_h + link_h + strip_h + recent_min;
+    let tasks_want = d.snap.tasks.len().max(1) as u16 + 1;
+    let tasks_h = tasks_want.min(h.saturating_sub(fixed)).max(3.min(h));
+    let [tasks, strip, agents, link, recent] = Layout::vertical([
+        Constraint::Length(tasks_h),
+        Constraint::Length(strip_h),
+        Constraint::Length(agents_h),
+        Constraint::Length(link_h),
+        Constraint::Fill(1),
+    ])
+    .areas(r);
+    draw_tasks(f, tasks, d, sel);
+    if strip_h > 0 {
+        draw_strip(f, strip, d, sel);
+    }
+    draw_agents(f, agents, d);
+    draw_link(f, link, d);
+    draw_recent(f, recent, d);
+}
+
+fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
+    let w = r.width as usize;
+    let tasks = &d.snap.tasks;
+    let mut lines = vec![heading("TASKS", &format!("{}", tasks.len()), r.width)];
+    if tasks.is_empty() {
+        lines.push(Line::styled(
+            "  no tasks yet: jonggrang task import <plan.yaml>",
+            dim(),
+        ));
+        f.render_widget(Paragraph::new(lines), r);
+        return;
+    }
+    let status_of: HashMap<&str, TaskStatus> =
+        tasks.iter().map(|t| (t.id.as_str(), t.status)).collect();
+    let id_w = tasks
+        .iter()
+        .map(|t| t.id.chars().count())
+        .max()
+        .unwrap_or(2)
+        .clamp(2, 8);
+    let who_w = if w >= 44 {
+        tasks
+            .iter()
+            .filter_map(|t| t.assignee.as_ref().map(|a| a.chars().count()))
+            .max()
+            .unwrap_or(1)
+            .clamp(1, 10)
+    } else {
+        0
+    };
+    let deps_w = if w >= 56 {
+        tasks
+            .iter()
+            .filter(|t| !t.deps.is_empty())
+            .map(|t| 2 + t.deps.join(",").chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(14)
+    } else {
+        0
+    };
+    // marker(1) glyph(2) id title who deps
+    let fixed = 1 + 2 + id_w + 2 + who_w + usize::from(who_w > 0) * 2 + deps_w + 1;
+    let title_w = w.saturating_sub(fixed).max(6);
+    let rows = (r.height as usize).saturating_sub(1);
+    let sel_i = sel.unwrap_or(0);
+    let off = (sel_i + 1).saturating_sub(rows);
+    for (i, t) in tasks.iter().enumerate().skip(off).take(rows) {
+        let is_sel = Some(i) == sel;
+        let (g, col) = task_glyph(t.status);
+        let ready = t.status == TaskStatus::Queued && d.snap.ready.contains(&t.id);
+        let gcol = if ready { Color::Cyan } else { col };
+        let mut spans = vec![
+            Span::styled(if is_sel { "▍" } else { " " }, accent()),
+            Span::styled(format!("{g} "), Style::new().fg(gcol)),
+            Span::styled(padr(&t.id, id_w), Style::new().bold()),
+            Span::raw("  "),
+        ];
+        let title_style = if t.status == TaskStatus::Done {
+            dim()
+        } else {
+            Style::new()
+        };
+        spans.push(Span::styled(padr(&t.title, title_w), title_style));
+        if who_w > 0 {
+            spans.push(Span::raw("  "));
+            spans.push(match &t.assignee {
+                Some(a) => Span::styled(padr(a, who_w), Style::new().fg(Color::Magenta)),
+                None => Span::styled(padr("—", who_w), dim()),
+            });
+        }
+        if deps_w > 0 && !t.deps.is_empty() {
+            spans.push(Span::styled(" ⤷", dim()));
+            let mut left = deps_w.saturating_sub(2);
+            for (k, dep) in t.deps.iter().enumerate() {
+                let piece = if k == 0 {
+                    dep.clone()
+                } else {
+                    format!(",{dep}")
+                };
+                if piece.chars().count() > left {
+                    spans.push(Span::styled("…", dim()));
+                    break;
+                }
+                left -= piece.chars().count();
+                let c = match status_of.get(dep.as_str()) {
+                    Some(TaskStatus::Done) => Color::Green,
+                    Some(s) if s.is_active() => Color::Yellow,
+                    _ => Color::DarkGray,
+                };
+                spans.push(Span::styled(piece, Style::new().fg(c)));
+            }
+        }
+        let mut line = Line::from(spans);
+        if is_sel {
+            line = line.style(
+                Style::new()
+                    .bg(Color::Indexed(236))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        lines.push(line);
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+/// Narrow panes: two lines about the selected task under the list.
+fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
+    let Some(t) = sel.and_then(|i| d.snap.tasks.get(i)) else {
+        return;
+    };
+    let w = r.width as usize;
+    let goal = if t.goal.trim().is_empty() {
+        t.title.clone()
+    } else {
+        t.goal.trim().replace('\n', " ")
+    };
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" › ", accent()),
+        Span::styled(t.id.clone(), Style::new().bold()),
+        Span::raw(" "),
+        Span::raw(trunc(&goal, w.saturating_sub(5 + t.id.chars().count()))),
+    ])];
+    let second = match t.status {
+        TaskStatus::Review | TaskStatus::Blocked => last_line(t.note.as_deref())
+            .map(|n| Span::styled(trunc(&format!("   ↳ {n}"), w), Style::new().fg(Color::Red))),
+        TaskStatus::Done => t
+            .note
+            .as_deref()
+            .map(|c| Span::styled(trunc(&format!("   commit {c}"), w), dim())),
+        _ => {
+            let globs = t.paths.join(" ");
+            let gate = t.accept.as_deref().unwrap_or("no gate");
+            Some(Span::styled(
+                trunc(&format!("   {globs}  ⚑ {gate}"), w),
+                dim(),
+            ))
+        }
+    };
+    if let Some(s) = second {
+        lines.push(Line::from(s));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+fn last_line(s: Option<&str>) -> Option<String> {
+    s?.trim()
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+}
+
+fn current_tasks(d: &Data) -> HashMap<&str, &str> {
+    d.snap
+        .tasks
+        .iter()
+        .filter(|t| t.status.is_active())
+        .filter_map(|t| t.assignee.as_deref().map(|a| (a, t.id.as_str())))
+        .collect()
+}
+
+fn draw_agents(f: &mut Frame, r: Rect, d: &Data) {
+    let w = r.width as usize;
+    let mut lines = vec![heading(
+        "AGENTS",
+        &format!("{}", d.snap.agents.len()),
+        r.width,
+    )];
+    if d.snap.agents.is_empty() {
+        lines.push(Line::styled("  no agents: jonggrang up", dim()));
+    }
+    let current = current_tasks(d);
+    let name_w = d
+        .snap
+        .agents
+        .iter()
+        .map(|a| a.name.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 12);
+    let show_kind = w >= 48;
+    let show_seen = w >= 62;
+    let cells = if w >= 80 { 10 } else { 6 };
+    for a in &d.snap.agents {
+        let st = d
+            .live
+            .get(&a.name)
+            .cloned()
+            .unwrap_or_else(|| a.status.clone());
+        let col = agent_color(&st);
+        let mut spans = vec![
+            Span::styled(" ● ", Style::new().fg(col)),
+            Span::styled(padr(&a.name, name_w), Style::new().bold()),
+            Span::raw(" "),
+        ];
+        if show_kind {
+            let kc = if a.kind == "claude" {
+                Color::Blue
+            } else {
+                Color::Magenta
+            };
+            spans.push(Span::styled(padr(&a.kind, 7), Style::new().fg(kc)));
+        }
+        spans.push(Span::styled(padr(&st, 8), Style::new().fg(col)));
+        match current.get(a.name.as_str()) {
+            Some(t) => spans.push(Span::styled(padr(t, 5), Style::new().bold())),
+            None => spans.push(Span::styled(padr("—", 5), dim())),
+        }
+        match a.context_used {
+            Some(c) => {
+                let c = c.clamp(0.0, 1.0);
+                let full = ((c * cells as f32).round() as usize).min(cells);
+                let cc = if c > CONTEXT_LIMIT {
+                    Color::Red
+                } else if c >= 0.6 {
+                    Color::Yellow
+                } else {
+                    Color::Green
+                };
+                spans.push(Span::styled("▰".repeat(full), Style::new().fg(cc)));
+                spans.push(Span::styled("▱".repeat(cells - full), dim()));
+                spans.push(Span::styled(
+                    format!(" {:>3.0}%", c * 100.0),
+                    Style::new().fg(cc),
+                ));
+            }
+            None => spans.push(Span::styled(padr("—", cells + 5), dim())),
+        }
+        if show_seen {
+            spans.push(Span::styled(
+                format!("  {:>3}", ago(d.now, a.last_seen)),
+                dim(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+fn draw_link(f: &mut Frame, r: Rect, d: &Data) {
+    let w = r.width as usize;
+    let unread = d.messages.iter().filter(|m| !m.read).count();
+    let right = if unread > 0 {
+        format!("{unread} unread")
+    } else {
+        String::new()
+    };
+    let mut lines = vec![heading("LINK", &right, r.width)];
+    let rows = (r.height as usize).saturating_sub(1);
+    if d.messages.is_empty() {
+        lines.push(Line::styled("  no messages", dim()));
+    }
+    let start = d.messages.len().saturating_sub(rows);
+    for m in &d.messages[start..] {
+        lines.push(message_line(m, d.now, w));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+fn message_line(m: &Message, now: i64, w: usize) -> Line<'static> {
+    let head = format!(" {:>3} ", ago(now, m.at));
+    let who = format!("{} → {}", m.from, m.to);
+    let body = m.body.lines().next().unwrap_or("").to_string();
+    let room = w.saturating_sub(head.chars().count() + who.chars().count() + 2);
+    Line::from(vec![
+        Span::styled(head, dim()),
+        Span::styled(who, Style::new().fg(Color::Magenta)),
+        Span::raw("  "),
+        Span::styled(
+            trunc(&body, room),
+            if m.read {
+                Style::new()
+            } else {
+                Style::new().bold()
+            },
+        ),
+    ])
+}
+
+fn event_color(kind: &str) -> Color {
+    if kind.ends_with(".done") || kind.ends_with(".delivered") {
+        Color::Green
+    } else if kind.contains("blocked")
+        || kind.contains("review")
+        || kind.contains("fail")
+        || kind.contains("reclaimed")
+        || kind.contains("violation")
+    {
+        Color::Red
+    } else if kind.starts_with("link.") {
+        Color::Cyan
+    } else if kind.contains("claimed") || kind.contains("running") {
+        Color::Yellow
+    } else {
+        Color::Gray
+    }
+}
+
+fn draw_recent(f: &mut Frame, r: Rect, d: &Data) {
+    if r.height == 0 {
+        return;
+    }
+    let w = r.width as usize;
+    let mut lines = vec![heading("RECENT", "", r.width)];
+    let rows = (r.height as usize).saturating_sub(1);
+    let ev = &d.snap.events;
+    let kind_w = if w >= 70 { 16 } else { 14 };
+    for e in &ev[ev.len().saturating_sub(rows)..] {
+        let who = [e.task_id.as_deref(), e.agent.as_deref()]
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let head = format!(" {:>3} ", ago(d.now, e.at));
+        let detail = board::event_detail(&e.data);
+        let used = head.len() + kind_w + 1 + who.chars().count() + 2;
+        lines.push(Line::from(vec![
+            Span::styled(head, dim()),
+            Span::styled(padr(&e.kind, kind_w), Style::new().fg(event_color(&e.kind))),
+            Span::raw(" "),
+            Span::styled(who, Style::new().fg(Color::Magenta)),
+            Span::raw("  "),
+            Span::styled(trunc(&detail, w.saturating_sub(used)), dim()),
+        ]));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+/// The wide-pane detail panel for the selected task.
+fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(dim());
+    let Some(t) = sel.and_then(|i| d.snap.tasks.get(i)) else {
+        f.render_widget(
+            Paragraph::new(Line::styled(" nothing selected", dim())).block(block.title(" DETAIL ")),
+            r,
+        );
+        return;
+    };
+    let title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(t.id.clone(), Style::new().bold().fg(Color::Cyan)),
+        Span::styled(" · ", dim()),
+        Span::styled(
+            trunc(&t.title, (r.width as usize).saturating_sub(t.id.len() + 8)),
+            Style::new().bold(),
+        ),
+        Span::raw(" "),
+    ]);
+    let (g, col) = task_glyph(t.status);
+    let label = |s: &str| Span::styled(format!("{s:<8}"), dim());
+    let mut lines: Vec<Line> = Vec::new();
+    let mut head = vec![Span::styled(
+        format!("{g} {}", t.status.as_str()),
+        Style::new().fg(col).bold(),
+    )];
+    if t.status == TaskStatus::Queued && d.snap.ready.contains(&t.id) {
+        head.push(Span::styled(" (ready)", accent()));
+    }
+    if let Some(a) = &t.assignee {
+        head.push(Span::styled("  ", dim()));
+        head.push(Span::styled(a.clone(), Style::new().fg(Color::Magenta)));
+    }
+    head.push(Span::styled(
+        format!("  · {} ago", ago(d.now, t.updated_at)),
+        dim(),
+    ));
+    lines.push(Line::from(head));
+    let mut route = t.role.as_str().to_string();
+    if let Some(k) = &t.agent {
+        route.push_str(&format!(" · {k} only"));
+    }
+    lines.push(Line::from(vec![label("role"), Span::raw(route)]));
+    if !t.deps.is_empty() {
+        let status_of: HashMap<&str, TaskStatus> = d
+            .snap
+            .tasks
+            .iter()
+            .map(|t| (t.id.as_str(), t.status))
+            .collect();
+        let mut spans = vec![label("deps")];
+        for dep in &t.deps {
+            let (g, c) = status_of
+                .get(dep.as_str())
+                .map(|s| task_glyph(*s))
+                .unwrap_or(("?", Color::DarkGray));
+            spans.push(Span::styled(format!("{g} {dep}  "), Style::new().fg(c)));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::raw(""));
+    if !t.goal.trim().is_empty() {
+        lines.push(Line::from(label("goal")));
+        for l in t.goal.trim().lines() {
+            lines.push(Line::raw(format!("  {l}")));
+        }
+        lines.push(Line::raw(""));
+    }
+    let held: Vec<&str> = d
+        .snap
+        .leases
+        .iter()
+        .filter(|l| l.task_id == t.id)
+        .map(|l| l.glob.as_str())
+        .collect();
+    let mut paths = vec![label("paths")];
+    if t.paths.is_empty() {
+        paths.push(Span::styled("none (auto-extends)", dim()));
+    }
+    for p in &t.paths {
+        let c = if held.contains(&p.as_str()) {
+            Color::Green
+        } else {
+            Color::Gray
+        };
+        paths.push(Span::styled(format!("{p}  "), Style::new().fg(c)));
+    }
+    lines.push(Line::from(paths));
+    let extra: Vec<&str> = held
+        .iter()
+        .copied()
+        .filter(|g| !t.paths.iter().any(|p| p == g))
+        .collect();
+    let mut lease = vec![label("leases")];
+    if held.is_empty() {
+        lease.push(Span::styled("none held", dim()));
+    } else {
+        lease.push(Span::styled(
+            format!("{} held", held.len()),
+            Style::new().fg(Color::Green),
+        ));
+        if !extra.is_empty() {
+            lease.push(Span::styled(format!("  +{}", extra.join("  ")), dim()));
+        }
+    }
+    lines.push(Line::from(lease));
+    if !d.touched.is_empty() {
+        lines.push(Line::from(vec![
+            label("touched"),
+            Span::raw(d.touched.join("  ")),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        label("gate"),
+        match &t.accept {
+            Some(c) => Span::styled(c.clone(), accent()),
+            None => Span::styled("none", dim()),
+        },
+    ]));
+    match t.status {
+        TaskStatus::Done => {
+            if let Some(c) = &t.note {
+                lines.push(Line::from(vec![
+                    label("commit"),
+                    Span::styled(c.clone(), Style::new().fg(Color::Green)),
+                ]));
+            }
+        }
+        _ => {
+            if let Some(note) = t.note.as_deref().filter(|n| !n.trim().is_empty()) {
+                let red = matches!(t.status, TaskStatus::Review | TaskStatus::Blocked);
+                lines.push(Line::raw(""));
+                lines.push(Line::from(label(if red { "output" } else { "note" })));
+                let all: Vec<&str> = note.trim_end().lines().collect();
+                let inner = (r.height as usize).saturating_sub(lines.len() + 2).max(2);
+                for l in &all[all.len().saturating_sub(inner.min(10))..] {
+                    lines.push(Line::styled(
+                        format!("  {l}"),
+                        if red {
+                            Style::new().fg(Color::Red)
+                        } else {
+                            dim()
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    // This task's history, newest last, in whatever room is left.
+    let hist: Vec<&Event> = d
+        .snap
+        .events
+        .iter()
+        .filter(|e| e.task_id.as_deref() == Some(t.id.as_str()))
+        .collect();
+    let room = (r.height as usize).saturating_sub(lines.len() + 4);
+    if !hist.is_empty() && room >= 2 {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(label("history")));
+        for e in &hist[hist.len().saturating_sub(room - 1)..] {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {:>3} ", ago(d.now, e.at)), dim()),
+                Span::styled(e.kind.clone(), Style::new().fg(event_color(&e.kind))),
+                Span::raw(" "),
+                Span::styled(
+                    e.agent.clone().unwrap_or_default(),
+                    Style::new().fg(Color::Magenta),
+                ),
+            ]));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block.title(title))
+            .wrap(Wrap { trim: false }),
+        r,
+    );
+}
+
+fn draw_status(f: &mut Frame, r: Rect, d: &Data, ui: &Ui) {
+    let line = if let Some(m) = &ui.flash {
+        Line::from(vec![
+            Span::styled(" ▸ ", Style::new().fg(Color::Yellow)),
+            Span::styled(m.clone(), Style::new().fg(Color::Yellow)),
+        ])
+    } else if let Some((at, s)) = d.log.last() {
+        Line::from(vec![
+            Span::styled(format!(" {} ", crate::orchestrate::clock(*at)), dim()),
+            Span::raw(s.clone()),
+        ])
+    } else if !d.candi {
+        Line::styled(
+            " candi not reachable: board only (no nudges, no delivery)",
+            dim(),
+        )
+    } else {
+        Line::styled(" watching", dim())
+    };
+    f.render_widget(Paragraph::new(line), r);
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let keys: &[(&str, &str)] = &[
+        ("j / k  ↓ / ↑", "select task"),
+        ("g / G", "first / last task"),
+        ("⏎", "jump to the worker's pane"),
+        ("d", "diff of the task"),
+        ("r", "retry (review/blocked → queued)"),
+        ("b", "block the task (tells its worker)"),
+        ("l", "link messages"),
+        ("?", "this help"),
+        ("q  Ctrl-C", "quit"),
+    ];
+    let mut lines: Vec<Line> = keys
+        .iter()
+        .map(|(k, v)| {
+            Line::from(vec![
+                Span::styled(format!(" {k:<13}"), accent().bold()),
+                Span::raw(*v),
+            ])
+        })
+        .collect();
+    lines.push(Line::raw(""));
+    let legend: Vec<Span> = [
+        TaskStatus::Queued,
+        TaskStatus::Running,
+        TaskStatus::Claimed,
+        TaskStatus::Done,
+        TaskStatus::Review,
+    ]
+    .iter()
+    .map(|s| {
+        let (g, c) = task_glyph(*s);
+        let name = if *s == TaskStatus::Review {
+            "review/blocked"
+        } else {
+            s.as_str()
+        };
+        Span::styled(format!(" {g} {name}"), Style::new().fg(c))
+    })
+    .collect();
+    lines.push(Line::from(legend));
+    lines.push(Line::styled(" any key closes", dim()));
+    let w = 56.min(area.width.saturating_sub(2));
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let r = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + (area.height.saturating_sub(h)) / 2,
+        w,
+        h,
+    );
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(accent())
+                .title(Line::from(" help ").bold()),
+        ),
+        r,
+    );
+}
+
+/// Full-screen pager with a title line and the pager hint bar.
+fn pager(f: &mut Frame, area: Rect, title: Line<'static>, body: Vec<Line<'static>>, scroll: usize) {
+    let hint = hints(PAGER_HINTS, area.width);
+    let [head, main, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(hint.len() as u16),
+    ])
+    .areas(area);
+    f.render_widget(Paragraph::new(title), head);
+    let max = body.len().saturating_sub(main.height as usize);
+    let scroll = scroll.min(max);
+    f.render_widget(
+        Paragraph::new(body).scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        main,
+    );
+    f.render_widget(Paragraph::new(hint), foot);
+}
+
+fn diff_style(l: &str) -> Style {
+    if l.starts_with("+++") || l.starts_with("---") {
+        Style::new().bold()
+    } else if l.starts_with('+') {
+        Style::new().fg(Color::Green)
+    } else if l.starts_with('-') {
+        Style::new().fg(Color::Red)
+    } else if l.starts_with("@@") {
+        accent()
+    } else {
+        Style::new()
+    }
+}
+
+fn draw_diff(f: &mut Frame, area: Rect, d: &Data, task: &str, lines: &[String], scroll: usize) {
+    let adds = lines
+        .iter()
+        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+        .count();
+    let dels = lines
+        .iter()
+        .filter(|l| l.starts_with('-') && !l.starts_with("---"))
+        .count();
+    let title = d
+        .snap
+        .tasks
+        .iter()
+        .find(|t| t.id == task)
+        .map(|t| t.title.clone())
+        .unwrap_or_default();
+    let head = Line::from(vec![
+        Span::styled(
+            " DIFF ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        Span::raw(" "),
+        Span::styled(task.to_string(), Style::new().bold()),
+        Span::styled(" · ", dim()),
+        Span::raw(trunc(
+            &title,
+            (area.width as usize).saturating_sub(task.len() + 24),
+        )),
+        Span::styled(format!("  +{adds}"), Style::new().fg(Color::Green)),
+        Span::styled(format!(" −{dels}"), Style::new().fg(Color::Red)),
+    ]);
+    let body: Vec<Line<'static>> = if lines.is_empty() {
+        vec![Line::styled(format!(" {task}: no changes"), dim())]
+    } else {
+        lines
+            .iter()
+            .map(|l| Line::styled(l.clone(), diff_style(l)))
+            .collect()
+    };
+    pager(f, area, head, body, scroll);
+}
+
+fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
+    let head = Line::from(vec![
+        Span::styled(
+            " LINK ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        Span::styled(format!("  last {} message(s)", d.messages.len()), dim()),
+    ]);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    if d.messages.is_empty() {
+        body.push(Line::styled(" no messages yet", dim()));
+    }
+    for m in &d.messages {
+        body.push(Line::from(vec![
+            Span::styled(format!(" {:>3} ", ago(d.now, m.at)), dim()),
+            Span::styled(
+                format!("{} → {}", m.from, m.to),
+                Style::new().fg(Color::Magenta),
+            ),
+            Span::styled(
+                if m.read { "" } else { "  unread" },
+                Style::new().fg(Color::Yellow),
+            ),
+        ]));
+        for l in m.body.lines() {
+            body.push(Line::raw(format!("     {l}")));
+        }
+    }
+    pager(f, area, head, body, scroll);
+}
+
+// ───────────────────────────── loop ─────────────────────────────
+
+fn gather(
+    p: &Project,
+    engine: &Engine,
+    round: &crate::engine::Round,
+    ui: &Ui,
+) -> anyhow::Result<Data> {
+    let snap = board::snapshot(p, 40)?;
+    let sel_id = ui
+        .sel
+        .clone()
+        .or_else(|| snap.tasks.first().map(|t| t.id.clone()));
+    let touched = sel_id
+        .and_then(|id| p.ledger.touched(&id).ok())
+        .map(|v| v.into_iter().map(|t| t.path).collect())
+        .unwrap_or_default();
+    Ok(Data {
+        project: p.name(),
+        root: p.root.display().to_string(),
+        snap,
+        live: round.live.clone(),
+        messages: p.inbox.recent(100)?,
+        log: engine.log.iter().cloned().collect(),
+        candi: round.candi,
+        now: now(),
+        touched,
+    })
+}
+
+enum Flow {
+    Continue,
+    /// Something changed: run a round now.
+    Refresh,
+    Quit,
+}
+
+fn move_sel(d: &Data, ui: &mut Ui, to: impl FnOnce(usize, usize) -> usize) {
+    let n = d.snap.tasks.len();
+    if n == 0 {
+        return;
+    }
+    let cur = selected(d, ui).unwrap_or(0);
+    let next = to(cur, n).min(n - 1);
+    ui.sel = Some(d.snap.tasks[next].id.clone());
+}
+
+fn scroll_of(view: &mut View) -> Option<&mut usize> {
+    match view {
+        View::Diff { scroll, .. } | View::Links { scroll } => Some(scroll),
+        _ => None,
+    }
+}
+
+fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
+    if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+        return Flow::Quit;
+    }
+    if ui.view == View::Help {
+        ui.view = View::Board;
+        return Flow::Continue;
+    }
+    let page = ui.page.max(1);
+    if let Some(s) = scroll_of(&mut ui.view) {
+        match k.code {
+            KeyCode::Char('q') => return Flow::Quit,
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
+                ui.view = View::Board
+            }
+            KeyCode::Char('j') | KeyCode::Down => *s += 1,
+            KeyCode::Char('k') | KeyCode::Up => *s = s.saturating_sub(1),
+            KeyCode::Char(' ') | KeyCode::PageDown | KeyCode::Char('f') => *s += page,
+            KeyCode::Char('b') | KeyCode::PageUp => *s = s.saturating_sub(page),
+            KeyCode::Char('g') | KeyCode::Home => *s = 0,
+            KeyCode::Char('G') | KeyCode::End => *s = usize::MAX / 2,
+            _ => {}
+        }
+        return Flow::Continue;
+    }
+    let sel = selected(d, ui).and_then(|i| d.snap.tasks.get(i)).cloned();
+    match k.code {
+        KeyCode::Char('q') | KeyCode::Esc => return Flow::Quit,
+        KeyCode::Char('j') | KeyCode::Down => move_sel(d, ui, |c, _| c + 1),
+        KeyCode::Char('k') | KeyCode::Up => move_sel(d, ui, |c, _| c.saturating_sub(1)),
+        KeyCode::Char('g') | KeyCode::Home => move_sel(d, ui, |_, _| 0),
+        KeyCode::Char('G') | KeyCode::End => move_sel(d, ui, |_, n| n - 1),
+        KeyCode::Char('?') => ui.view = View::Help,
+        KeyCode::Char('l') => {
+            ui.view = View::Links {
+                scroll: usize::MAX / 2,
+            }
+        }
+        KeyCode::Char('d') => {
+            if let Some(t) = sel {
+                match jg_core::task_diff(&p.ledger, &t.id) {
+                    Ok(text) => {
+                        ui.view = View::Diff {
+                            task: t.id.clone(),
+                            lines: text.lines().map(str::to_string).collect(),
+                            scroll: 0,
+                        }
+                    }
+                    Err(e) => ui.flash(format!("diff {}: {e}", t.id)),
+                }
+            }
+        }
+        KeyCode::Enter => match sel {
+            Some(t) => ui.flash(jump(p, d, &t)),
+            None => ui.flash("no task selected"),
+        },
+        KeyCode::Char('r') => {
+            if let Some(t) = sel {
+                match p.ledger.retry(&t.id) {
+                    Ok(_) => {
+                        ui.flash(format!("{} back in the queue", t.id));
+                        return Flow::Refresh;
+                    }
+                    Err(Error::Refused(_)) => ui.flash(format!(
+                        "{} is {}: only review/blocked tasks can be retried",
+                        t.id,
+                        t.status.as_str()
+                    )),
+                    Err(e) => ui.flash(format!("retry {}: {e}", t.id)),
+                }
+            }
+        }
+        KeyCode::Char('b') => {
+            if let Some(t) = sel {
+                ui.flash(block(p, &t));
+                return Flow::Refresh;
+            }
+        }
+        _ => {}
+    }
+    Flow::Continue
+}
+
+/// Focus the assignee's pane in candi.
+fn jump(p: &Project, d: &Data, t: &Task) -> String {
+    let Some(name) = &t.assignee else {
+        return format!("{} has no worker", t.id);
+    };
+    let Some(pane) = d
+        .snap
+        .agents
+        .iter()
+        .find(|a| &a.name == name)
+        .and_then(|a| a.pane_id.clone())
+    else {
+        return format!("{name} has no candi pane");
+    };
+    let Some(h) = crate::link::candi_at(&p.root) else {
+        return "candi not reachable".into();
+    };
+    match h.focus_pane(&pane) {
+        Ok(()) => format!("jumped to {name} (pane {pane})"),
+        Err(e) => format!("focus {pane}: {e}"),
+    }
+}
+
+/// Block an active task from the board and tell its worker.
+fn block(p: &Project, t: &Task) -> String {
+    if !t.status.is_active() {
+        return format!(
+            "{} is {}: only claimed/running tasks can be blocked",
+            t.id,
+            t.status.as_str()
+        );
+    }
+    let note = "blocked from the board";
+    if let Err(e) = p.ledger.set_status(&t.id, TaskStatus::Blocked, Some(note)) {
+        return format!("block {}: {e}", t.id);
+    }
+    if let Some(a) = &t.assignee {
+        let _ = p.inbox.send(
+            "human",
+            a,
+            &format!(
+                "Your task {} was blocked from the board: stop working on it and call task_next.",
+                t.id
+            ),
+        );
+    }
+    format!("{} blocked; its worker is told", t.id)
+}
+
+pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
+    if !std::io::stdout().is_terminal() {
+        anyhow::bail!("board needs a terminal: use `jonggrang watch` or `status --json`");
+    }
+    let mut term = ratatui::init();
+    let res = event_loop(&mut term, p, interval);
+    ratatui::restore();
+    res.map(|_| 0)
+}
+
+fn event_loop(
+    term: &mut ratatui::DefaultTerminal,
+    p: &Project,
+    interval: u64,
+) -> anyhow::Result<()> {
+    let interval = Duration::from_secs(interval.max(1));
+    let mut engine = Engine::new(false);
+    let mut ui = Ui::default();
+    let mut round = engine.tick(p)?;
+    let mut data = gather(p, &engine, &round, &ui)?;
+    ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
+    let mut last_round = Instant::now();
+    let mut last_read = Instant::now();
+    loop {
+        if ui.flash_at.is_some_and(|t| t.elapsed() > FLASH_FOR) {
+            ui.flash = None;
+            ui.flash_at = None;
+        }
+        ui.page = (term.size()?.height as usize).saturating_sub(3);
+        term.draw(|f| draw(f, &data, &ui))?;
+        let mut flow = Flow::Continue;
+        let mut dirty = false;
+        if event::poll(Duration::from_millis(250))? {
+            match event::read()? {
+                TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
+                    flow = handle_key(p, &data, &mut ui, k);
+                    dirty = true;
+                }
+                TermEvent::Resize(..) => dirty = true,
+                _ => {}
+            }
+        }
+        match flow {
+            Flow::Quit => return Ok(()),
+            Flow::Refresh => {
+                round = engine.tick(p)?;
+                last_round = Instant::now();
+            }
+            Flow::Continue if last_round.elapsed() >= interval => {
+                round = engine.tick(p)?;
+                last_round = Instant::now();
+                dirty = true;
+            }
+            Flow::Continue => {}
+        }
+        if dirty || matches!(flow, Flow::Refresh) || last_read.elapsed() >= Duration::from_secs(1) {
+            data = gather(p, &engine, &round, &ui)?;
+            last_read = Instant::now();
+        }
+        // Pin the selection to a task id so reorders do not move it.
+        if ui.sel.is_none() {
+            ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::collections::HashSet;
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn task(id: &str, title: &str, status: TaskStatus, who: Option<&str>, deps: &[&str]) -> Task {
+        Task {
+            id: id.into(),
+            title: title.into(),
+            goal: format!("Implement {title} with tests."),
+            role: Role::Worker,
+            paths: vec![format!("src/{id}/**"), format!("test/{id}/**")],
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+            agent: None,
+            graph: None,
+            accept: Some(format!("cargo test {id}")),
+            preview: None,
+            status,
+            assignee: who.map(str::to_string),
+            note: None,
+            created_at: NOW - 3600,
+            updated_at: NOW - 120,
+        }
+    }
+
+    fn agent(name: &str, kind: &str, status: &str, ctx: Option<f32>, pane: &str) -> AgentInfo {
+        AgentInfo {
+            name: name.into(),
+            role: if name == "lead" {
+                Role::Lead
+            } else {
+                Role::Worker
+            },
+            kind: kind.into(),
+            pane_id: Some(pane.into()),
+            status: status.into(),
+            context_used: ctx,
+            last_seen: NOW - 15,
+        }
+    }
+
+    fn data() -> Data {
+        let mut review = task(
+            "t4",
+            "Validation errors as JSON",
+            TaskStatus::Review,
+            None,
+            &["t1"],
+        );
+        review.note = Some(
+            "running 3 tests\ntest todos::rejects_empty ... FAILED\nexpected 422, got 200".into(),
+        );
+        let mut done = task("t1", "Todo store", TaskStatus::Done, Some("worker-1"), &[]);
+        done.note = Some("4f2a9c1".into());
+        let tasks = vec![
+            task(
+                "t2",
+                "GET /todos endpoint",
+                TaskStatus::Running,
+                Some("worker-1"),
+                &["t1"],
+            ),
+            task(
+                "t3",
+                "POST /todos with validation",
+                TaskStatus::Claimed,
+                Some("worker-2"),
+                &["t1"],
+            ),
+            review,
+            task(
+                "t5",
+                "Pagination and filtering of the list",
+                TaskStatus::Queued,
+                None,
+                &["t2", "t3"],
+            ),
+            task("t6", "README usage section", TaskStatus::Queued, None, &[]),
+            done,
+        ];
+        let ready: HashSet<String> = ["t6".to_string()].into();
+        let leases = vec![
+            Lease {
+                glob: "src/t2/**".into(),
+                task_id: "t2".into(),
+                holder: "worker-1".into(),
+                acquired_at: NOW - 100,
+            },
+            Lease {
+                glob: "test/t2/**".into(),
+                task_id: "t2".into(),
+                holder: "worker-1".into(),
+                acquired_at: NOW - 100,
+            },
+        ];
+        let ev = |seq: i64,
+                  ago: i64,
+                  kind: &str,
+                  task: Option<&str>,
+                  agent: Option<&str>,
+                  data: serde_json::Value| Event {
+            seq,
+            at: NOW - ago,
+            kind: kind.into(),
+            task_id: task.map(str::to_string),
+            agent: agent.map(str::to_string),
+            data,
+        };
+        let events = vec![
+            ev(
+                1,
+                900,
+                "task.done",
+                Some("t1"),
+                Some("worker-1"),
+                serde_json::json!({"commit": "4f2a9c1"}),
+            ),
+            ev(
+                2,
+                600,
+                "task.claimed",
+                Some("t2"),
+                Some("worker-1"),
+                serde_json::json!({}),
+            ),
+            ev(
+                3,
+                400,
+                "task.review",
+                Some("t4"),
+                Some("worker-2"),
+                serde_json::json!({"from": "running"}),
+            ),
+            ev(
+                4,
+                300,
+                "task.claimed",
+                Some("t3"),
+                Some("worker-2"),
+                serde_json::json!({}),
+            ),
+            ev(
+                5,
+                60,
+                "link.sent",
+                None,
+                Some("worker-2"),
+                serde_json::json!({"to": "worker-1", "message_id": 1}),
+            ),
+        ];
+        let msg = |id: i64, from: &str, to: &str, body: &str, read: bool| Message {
+            id,
+            from: from.into(),
+            to: to.into(),
+            body: body.into(),
+            at: NOW - 60 * (5 - id),
+            read,
+        };
+        Data {
+            project: "todo-api".into(),
+            root: "/work/todo-api".into(),
+            snap: Snapshot {
+                tasks,
+                ready,
+                agents: vec![
+                    agent("lead", "claude", "idle", Some(0.21), "w1-p1"),
+                    agent("worker-1", "claude", "working", Some(0.47), "w1-p3"),
+                    agent("worker-2", "pi", "working", Some(0.88), "w1-p4"),
+                ],
+                leases,
+                events,
+            },
+            live: HashMap::from([("lead".to_string(), "idle".to_string())]),
+            messages: vec![
+                msg(
+                    1,
+                    "lead",
+                    "worker-1",
+                    "Use the shared Todo type from t1.",
+                    true,
+                ),
+                msg(
+                    2,
+                    "worker-2",
+                    "worker-1",
+                    "I need src/t2/types.rs too: can you export Todo?",
+                    false,
+                ),
+            ],
+            log: vec![(NOW - 30, "nudged worker-2 toward t3".into())],
+            candi: true,
+            now: NOW,
+            touched: vec!["src/t2/list.rs".into(), "test/t2/list.rs".into()],
+        }
+    }
+
+    /// Render to plain text (one line per row, trailing spaces trimmed).
+    fn render(d: &Data, ui: &Ui, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, d, ui)).unwrap();
+        let buf = t.backend().buffer().clone();
+        let mut out = String::new();
+        for y in 0..h {
+            let mut line = String::new();
+            for x in 0..w {
+                line.push_str(buf[(x, y)].symbol());
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Compare with `src/snapshots/<name>.txt`; `UPDATE_SNAPSHOTS=1` (or a
+    /// missing file) writes it.
+    fn snapshot(name: &str, got: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/snapshots")
+            .join(format!("{name}.txt"));
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() || !path.exists() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, got).unwrap();
+            return;
+        }
+        let want = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            got, want,
+            "snapshot {name} differs (UPDATE_SNAPSHOTS=1 to accept):\n{got}"
+        );
+    }
+
+    fn widest(s: &str) -> usize {
+        s.lines().map(|l| l.chars().count()).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn board_at_60_cols() {
+        let d = data();
+        let ui = Ui {
+            sel: Some("t4".into()),
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 60, 34);
+        snapshot("board_60", &out);
+        assert!(widest(&out) <= 60);
+        for want in [
+            "JONGGRANG",
+            "todo-api",
+            "── TASKS",
+            "◐ t2",
+            "● t3",
+            "✖ t4",
+            "○ t5",
+            "✔ t1",
+            "worker-1",
+            "── AGENTS",
+            "── LINK",
+            "1 unread",
+            "── RECENT",
+            "↳ expected 422, got 200",
+            "j/k",
+            "quit",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        // No detail panel on narrow panes.
+        assert!(!out.contains("╭"), "{out}");
+        // The hint bar is the last line(s).
+        assert!(out.trim_end().lines().last().unwrap().contains("quit"));
+    }
+
+    #[test]
+    fn board_at_140_cols() {
+        let d = data();
+        let ui = Ui::default();
+        let out = render(&d, &ui, 140, 34);
+        snapshot("board_140", &out);
+        assert!(widest(&out) <= 140);
+        for want in [
+            "╭", "t2 · GET /todos endpoint", "goal", "Implement GET /todos endpoint",
+            "2 held", "touched", "src/t2/list.rs", "cargo test t2",
+            "j/k select · ⏎ jump to worker · d diff · r retry · b block · l links · ? help · q quit",
+            "1 running", "1 attention",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+    }
+
+    #[test]
+    fn all_done_banner_and_help_and_diff() {
+        let mut d = data();
+        for t in &mut d.snap.tasks {
+            t.status = TaskStatus::Done;
+        }
+        let out = render(&d, &Ui::default(), 60, 30);
+        assert!(out.contains("✔ all done · 6 task(s)"), "{out}");
+        let ui = Ui {
+            view: View::Help,
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 60, 30);
+        assert!(out.contains("jump to the worker's pane"), "{out}");
+        let ui = Ui {
+            view: View::Diff {
+                task: "t2".into(),
+                lines: vec![
+                    "--- a/x".into(),
+                    "+++ b/x".into(),
+                    "@@ -1 +1 @@".into(),
+                    "-old".into(),
+                    "+new".into(),
+                ],
+                scroll: 0,
+            },
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 60, 12);
+        assert!(
+            out.contains("DIFF  t2 · GET /todos endpoint  +1 −1"),
+            "{out}"
+        );
+        assert!(out.contains("+new") && out.contains("Esc back"), "{out}");
+    }
+
+    #[test]
+    fn hint_bar_fits_or_wraps() {
+        assert_eq!(hints(BOARD_HINTS, 140).len(), 1);
+        let narrow = hints(BOARD_HINTS, 60);
+        assert!(narrow.iter().all(|l| l.width() <= 60));
+        let tiny = hints(BOARD_HINTS, 40);
+        assert_eq!(tiny.len(), 2);
+    }
+
+    #[test]
+    fn selection_follows_task_id() {
+        let d = data();
+        let mut ui = Ui::default();
+        assert_eq!(selected(&d, &ui), Some(0));
+        move_sel(&d, &mut ui, |c, _| c + 1);
+        assert_eq!(ui.sel.as_deref(), Some("t3"));
+        move_sel(&d, &mut ui, |_, n| n + 5);
+        assert_eq!(ui.sel.as_deref(), Some("t1"));
+        ui.sel = Some("gone".into());
+        assert_eq!(selected(&d, &ui), Some(0));
+    }
+}

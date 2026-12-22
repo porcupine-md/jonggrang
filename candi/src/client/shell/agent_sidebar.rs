@@ -35,13 +35,22 @@ pub(super) fn ordered_agent_pane_ids(
             .collect();
     }
     let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
-    if sort == crate::config::AgentPanelSortConfig::Priority {
-        agents.sort_by_key(|agent| {
-            (
-                std::cmp::Reverse(status_priority(agent.agent_status)),
-                std::cmp::Reverse(agent.state_change_seq),
-            )
-        });
+    match sort {
+        crate::config::AgentPanelSortConfig::Priority => {
+            agents.sort_by_key(|agent| {
+                (
+                    std::cmp::Reverse(status_priority(agent.agent_status)),
+                    std::cmp::Reverse(agent.state_change_seq),
+                )
+            });
+        }
+        // Grouped order, except that blocked agents always come first: they
+        // are the ones waiting on a human.
+        crate::config::AgentPanelSortConfig::Spaces => {
+            agents.sort_by_key(|agent| {
+                agent.agent_status != crate::api::schema::AgentStatus::Blocked
+            });
+        }
     }
     agents
         .into_iter()

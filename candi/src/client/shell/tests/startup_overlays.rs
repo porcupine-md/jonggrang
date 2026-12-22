@@ -601,7 +601,8 @@ fn config_diagnostic_offsets_only_the_pane_rows_it_overlaps() {
         .event
         .position = Some(crate::config::ToastCandiPosition::BottomRight);
     state.compose(106, 20).expect("bottom notification frame");
-    assert_eq!(state.hits.notification_toast.bottom(), 19);
+    // Bottom toasts stay clear of the hint bar on the last row.
+    assert_eq!(state.hits.notification_toast.bottom(), 18);
 }
 
 #[test]
@@ -749,6 +750,7 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
     assert!(!bottom_row.contains("NAVIGATE"));
+    assert!(bottom_row.contains("POPUP  esc close"));
     let text = notes
         .cells
         .chunks(notes.width as usize)

@@ -112,6 +112,9 @@ pub enum AgentSidebarToken {
     Workspace,
     Tab,
     Pane,
+    /// The reported pane title when there is one, otherwise the agent's
+    /// location (`machine · workspace · tab`).
+    PaneOrLocation,
     Agent,
     TerminalTitle,
     TerminalTitleStripped,
@@ -276,6 +279,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::Workspace => "workspace".into(),
         AgentSidebarToken::Tab => "tab".into(),
         AgentSidebarToken::Pane => "pane".into(),
+        AgentSidebarToken::PaneOrLocation => "pane_or_location".into(),
         AgentSidebarToken::Agent => "agent".into(),
         AgentSidebarToken::TerminalTitle => "terminal_title".into(),
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
@@ -335,6 +339,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("workspace", Self::Workspace),
                 ("tab", Self::Tab),
                 ("pane", Self::Pane),
+                ("pane_or_location", Self::PaneOrLocation),
                 ("agent", Self::Agent),
                 ("terminal_title", Self::TerminalTitle),
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
@@ -440,14 +445,11 @@ impl AgentsSidebarConfig {
 impl Default for AgentsSidebarConfig {
     fn default() -> Self {
         Self {
+            // Name first, then where it runs: the reported pane title (for
+            // example `worker-1 · claude · t1 Todo store`) or its location.
             rows: vec![
-                vec![
-                    AgentSidebarToken::StateIcon,
-                    AgentSidebarToken::Machine,
-                    AgentSidebarToken::Workspace,
-                    AgentSidebarToken::Tab,
-                ],
-                vec![AgentSidebarToken::Agent],
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
+                vec![AgentSidebarToken::PaneOrLocation],
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
@@ -492,13 +494,8 @@ mod tests {
         assert_eq!(
             config.agents.rows,
             vec![
-                vec![
-                    AgentSidebarToken::StateIcon,
-                    AgentSidebarToken::Machine,
-                    AgentSidebarToken::Workspace,
-                    AgentSidebarToken::Tab,
-                ],
-                vec![AgentSidebarToken::Agent],
+                vec![AgentSidebarToken::StateIcon, AgentSidebarToken::Agent],
+                vec![AgentSidebarToken::PaneOrLocation],
             ]
         );
         assert!(config.agents.rows_by_agent.is_empty());

@@ -25,9 +25,23 @@ pub fn runtime_file(root: &std::path::Path) -> std::path::PathBuf {
     root.join(".jonggrang").join("runtime.json")
 }
 
+fn runtime_json(root: &std::path::Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(runtime_file(root)).ok()?).ok()
+}
+
 fn recorded_socket(root: &std::path::Path) -> Option<std::path::PathBuf> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(runtime_file(root)).ok()?).ok()?;
-    v.get("socket")?.as_str().map(std::path::PathBuf::from)
+    runtime_json(root)?
+        .get("socket")?
+        .as_str()
+        .map(std::path::PathBuf::from)
+}
+
+/// The board pane `up` created, if any.
+pub fn board_pane(root: &std::path::Path) -> Option<String> {
+    runtime_json(root)?
+        .get("board_pane")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Deliver `agent`'s pending messages now, if candi knows it and it is idle:

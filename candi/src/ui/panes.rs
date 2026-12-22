@@ -728,6 +728,26 @@ fn line_touches_pane(x: u16, y: u16, info: &PaneInfo, pane_gaps: bool) -> bool {
         || (x == shared_right && y == shared_bottom)
 }
 
+/// Status glyph and colour for a pane title: blocked red ●, working amber ◐,
+/// finished-but-unseen green ✔, idle dim ○. None for panes without an agent.
+fn pane_title_status(
+    terminal: &crate::terminal::TerminalState,
+    seen: bool,
+    palette: &Palette,
+) -> Option<(&'static str, Color)> {
+    use crate::detect::AgentState;
+    if terminal.effective_agent_label().is_none() && terminal.state == AgentState::Unknown {
+        return None;
+    }
+    Some(match (terminal.state, seen) {
+        (AgentState::Blocked, _) => ("●", palette.red),
+        (AgentState::Working, _) => ("◐", palette.yellow),
+        (AgentState::Idle, false) => ("✔", palette.green),
+        (AgentState::Idle, true) => ("○", palette.overlay0),
+        (AgentState::Unknown, _) => ("·", palette.overlay0),
+    })
+}
+
 fn render_pane_border_titles(
     app: &AppState,
     ws: &crate::workspace::Workspace,
@@ -740,11 +760,25 @@ fn render_pane_border_titles(
         if !info.borders.contains(Borders::TOP) || info.rect.width <= 4 {
             continue;
         }
-        let Some(title) = ws
-            .pane_state(info.id)
-            .and_then(|pane| app.terminals.get(&pane.attached_terminal_id))
-            .and_then(|terminal| terminal.border_label(app.show_agent_labels_on_pane_borders))
-            .and_then(|label| pane_border_title(&label, info.rect.width, info.is_focused))
+        let Some((pane, terminal)) = ws.pane_state(info.id).and_then(|pane| {
+            app.terminals
+                .get(&pane.attached_terminal_id)
+                .map(|terminal| (pane, terminal))
+        }) else {
+            continue;
+        };
+        let status = pane_title_status(terminal, pane.seen, &app.palette);
+        // Reserve room for the status glyph and its trailing space.
+        let status_width = if status.is_some() { 2 } else { 0 };
+        let Some(title) = terminal
+            .border_label(app.show_agent_labels_on_pane_borders)
+            .and_then(|label| {
+                pane_border_title(
+                    &label,
+                    info.rect.width.saturating_sub(status_width),
+                    info.is_focused,
+                )
+            })
         else {
             continue;
         };
@@ -752,7 +786,7 @@ fn render_pane_border_titles(
         if y < area.y || y >= area.y.saturating_add(area.height) {
             continue;
         }
-        let start_x = info.rect.x.saturating_add(1);
+        let mut start_x = info.rect.x.saturating_add(1);
         let end_x = info
             .rect
             .x
@@ -765,11 +799,26 @@ fn render_pane_border_titles(
         let color = if info.is_focused {
             app.palette.accent
         } else {
-            app.palette.overlay0
+            app.palette.overlay1
         };
         let mut style = Style::default().fg(color);
         if info.is_focused {
             style = style.add_modifier(Modifier::BOLD);
+        }
+        if let Some((glyph, glyph_color)) = status {
+            if end_x.saturating_sub(start_x) > 2 {
+                buf.set_stringn(start_x, y, " ", 1, style);
+                buf.set_stringn(
+                    start_x + 1,
+                    y,
+                    glyph,
+                    1,
+                    Style::default()
+                        .fg(glyph_color)
+                        .add_modifier(Modifier::BOLD),
+                );
+                start_x += 2;
+            }
         }
         buf.set_stringn(
             start_x,
@@ -1045,6 +1094,55 @@ mod tests {
         assert_eq!(buffer[(4, 0)].symbol(), "模");
         assert_eq!(buffer[(5, 0)].symbol(), " ");
         assert_eq!(buffer[(6, 0)].symbol(), "块");
+    }
+
+    #[test]
+    fn pane_title_leads_with_agent_status_glyph() {
+        let mut app = AppState::test_new();
+        app.view.terminal_area = Rect::new(0, 0, 40, 3);
+        let ws = Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        app.view.pane_infos = vec![PaneInfo {
+            id: pane_id,
+            rect: Rect::new(0, 0, 40, 3),
+            inner_rect: Rect::default(),
+            scrollbar_rect: None,
+            borders: Borders::ALL,
+            is_focused: true,
+        }];
+        let terminal_id = ws.tabs[0].panes[&pane_id].attached_terminal_id.clone();
+        let mut terminal_state = TerminalState::new(terminal_id.clone(), "/tmp".into());
+        terminal_state.set_detected_state(
+            Some(crate::detect::Agent::Claude),
+            crate::detect::AgentState::Blocked,
+        );
+        terminal_state.set_manual_label("worker-1 · claude · t1".into());
+        app.terminals.insert(terminal_id.clone(), terminal_state);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, &[], frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top = (0..40)
+            .map(|x| buffer[(x, 0)].symbol().to_owned())
+            .collect::<String>();
+        assert!(top.starts_with("┌ ● worker-1 · claude · t1 "), "{top}");
+        assert_eq!(buffer[(2, 0)].fg, app.palette.red);
+
+        // Plain shells keep a bare label without a glyph.
+        let mut plain = TerminalState::new(terminal_id.clone(), "/tmp".into());
+        plain.set_manual_label("build".into());
+        app.terminals.insert(terminal_id, plain);
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, &[], frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top = (0..40)
+            .map(|x| buffer[(x, 0)].symbol().to_owned())
+            .collect::<String>();
+        assert!(top.starts_with("┌ build "), "{top}");
     }
 
     #[test]

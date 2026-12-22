@@ -25,6 +25,10 @@ Modifications made in this fork:
 - Removed upstream website snapshots, release manifests, release/preview
   tooling, GitHub workflows and contributor-process files that only apply to
   the herdr project.
+- Reworked TUI chrome: an always-visible bottom hint bar (mode badge, key
+  hints built from the live keybindings, agent summary, version), a grouped
+  prefix/direct keybind cheat-sheet, status glyphs in pane titles and the
+  agents dock, and the first-run welcome popup off by default.
 - The JSON socket API wire format is unchanged.
 
 Third-party code vendored by herdr (vendor/libghostty-vt, vendor/portable-pty)

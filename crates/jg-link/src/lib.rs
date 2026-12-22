@@ -160,6 +160,23 @@ impl Inbox for SqliteInbox {
     }
 }
 
+impl SqliteInbox {
+    /// The last `limit` messages between anyone, oldest first (for boards).
+    pub fn recent(&self, limit: usize) -> Result<Vec<Message>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare(&format!(
+                "SELECT {COLS} FROM messages ORDER BY id DESC LIMIT ?1"
+            ))
+            .map_err(db)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = st.query_map([limit], row_to_msg).map_err(db)?;
+        let mut v: Vec<Message> = rows.collect::<rusqlite::Result<_>>().map_err(db)?;
+        v.reverse();
+        Ok(v)
+    }
+}
+
 /// Take the next pi-link batch for `to`: oldest unread first, at most
 /// `max_msgs` messages and `max_chars` total body chars (a single oversized
 /// first message is still taken alone). Acks exactly the taken messages and
@@ -236,6 +253,16 @@ mod tests {
         }
         let bodies: Vec<_> = i.unread("w").unwrap().into_iter().map(|m| m.body).collect();
         assert_eq!(bodies, ["m0", "m1", "m2", "m3", "m4"]);
+    }
+
+    #[test]
+    fn recent_across_agents() {
+        let (_d, i) = inbox();
+        i.send("a", "b", "1").unwrap();
+        i.send("x", "y", "2").unwrap();
+        i.send("b", "a", "3").unwrap();
+        let v: Vec<_> = i.recent(2).unwrap().into_iter().map(|m| m.body).collect();
+        assert_eq!(v, ["2", "3"]);
     }
 
     #[test]

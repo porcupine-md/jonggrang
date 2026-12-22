@@ -350,6 +350,23 @@ detach = "prefix+x"
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
 
+    let frame_text = |state: &mut ClientShellState| {
+        let frame = state.compose(106, 20).expect("frame");
+        frame
+            .cells
+            .chunks(frame.width as usize)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let normal = frame_text(&mut state);
+    assert!(normal.contains("NORMAL"), "frame: {normal:?}");
+    assert!(normal.contains("ctrl+a prefix"), "frame: {normal:?}");
+
     let old_default = state.handle_input_bytes(&[0x02]);
     assert_eq!(
         old_default.requests.len(),
@@ -360,19 +377,9 @@ detach = "prefix+x"
     let prefix = state.handle_input_bytes(&[0x01]);
     assert!(prefix.requests.is_empty());
     assert!(prefix.repaint);
-    let frame = state.compose(106, 20).expect("prefix frame");
-    let text = frame
-        .cells
-        .chunks(frame.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = frame_text(&mut state);
     assert!(text.contains("PREFIX"), "frame: {text:?}");
-    assert!(text.contains("ctrl+a"), "frame: {text:?}");
+    assert!(text.contains("x detach"), "frame: {text:?}");
 
     let detach = state.handle_input_bytes(b"x");
     assert!(detach.detach);
@@ -864,7 +871,7 @@ fn help_overlay_restores_released_search_scroll_and_custom_binding_behavior() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("global"));
+    assert!(text.contains("PREFIX COMMANDS"));
     assert!(state.hits.help_max_scroll > 0);
     assert_ne!(state.hits.help_scrollbar, Rect::default());
 
@@ -881,7 +888,7 @@ fn help_overlay_restores_released_search_scroll_and_custom_binding_behavior() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("custom"));
+    assert!(text.contains("Custom commands"));
     assert!(text.contains("run plugin action"));
     state.handle_input_bytes(b"\x1b");
 
@@ -925,6 +932,19 @@ fn help_overlay_restores_released_search_scroll_and_custom_binding_behavior() {
         }))
     ));
     state.handle_input_bytes(b"?");
+    assert!(state.overlay.is_none());
+
+    // `q` closes the cheat-sheet too, unless the search field has focus.
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::Help),
+        &mut open,
+    );
+    state.compose(106, 30).expect("reopened help");
+    state.handle_input_bytes(b"/");
+    state.handle_input_bytes(b"q");
+    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
+    state.handle_input_bytes(b"\x1b");
+    state.handle_input_bytes(b"q");
     assert!(state.overlay.is_none());
 }
 
