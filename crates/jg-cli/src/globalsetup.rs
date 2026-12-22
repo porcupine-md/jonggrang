@@ -3,8 +3,9 @@
 //!
 //! Interactive on a terminal (questions with defaults, the YAML shown before
 //! writing); otherwise driven by flags. It writes the simple team shape: one
-//! agents tab `team` (layout, board), optional `files` and `git` tabs, the
-//! lead and optional starter workers. Only that file is ever written.
+//! agents tab `team` (layout, board beside the agents or in its own tab),
+//! optional `files` and `git` tabs, the lead and optional starter workers.
+//! Only that file is ever written.
 use crate::task::print_json;
 use crate::team::{self, AgentSpec, TabKind, TabSpec, Team, DEFAULT_MAX_AGENTS, DEFAULT_TAB};
 use anyhow::{bail, Context};
@@ -26,7 +27,7 @@ pub struct SetupArgs {
     /// Team tab layout: rows | columns | grid | main-top | main-left.
     #[arg(long)]
     pub layout: Option<String>,
-    /// Board position: right | bottom | none.
+    /// Board: right | bottom | tab (a full-size tab of its own).
     #[arg(long)]
     pub board: Option<String>,
     /// No `files` tab.
@@ -54,6 +55,9 @@ pub struct Answers {
     pub max_agents: usize,
     pub layout: Preset,
     pub board: Board,
+    /// The board TUI in its own full-size tab (`kind: board`), not beside
+    /// the agents. `board` is then unused.
+    pub board_tab: bool,
     pub files: bool,
     pub git: bool,
     pub workers: Vec<String>,
@@ -66,6 +70,7 @@ impl Default for Answers {
             max_agents: DEFAULT_MAX_AGENTS,
             layout: Preset::MainTop,
             board: Board::Right,
+            board_tab: false,
             files: true,
             git: true,
             workers: vec![],
@@ -87,19 +92,29 @@ fn preset(s: &str) -> anyhow::Result<Preset> {
     s.trim().parse::<Preset>().map_err(anyhow::Error::msg)
 }
 
-fn board(s: &str) -> anyhow::Result<Board> {
-    s.trim().parse::<Board>().map_err(anyhow::Error::msg)
+/// `right` | `bottom` place the board on the agents tab; `tab` (also
+/// `own`) gives it a full-size tab of its own.
+fn board_choice(s: &str) -> anyhow::Result<(Board, bool)> {
+    match s.trim().to_lowercase().as_str() {
+        "tab" | "own" | "own-tab" => Ok((Board::Right, true)),
+        other => {
+            let b = other.parse::<Board>().map_err(anyhow::Error::msg)?;
+            if b == Board::None {
+                bail!("use right, bottom or tab (tab: the board in its own full-size tab)");
+            }
+            Ok((b, false))
+        }
+    }
 }
 
 impl Answers {
-    /// Prefill from an existing team: its lead, first agents tab, files/git
-    /// tabs and the other agents' harnesses.
+    /// Prefill from an existing team: its lead, the agents tab new agents
+    /// join ([`Team::agents_tab`]: the board's agents tab, else the first
+    /// one when the board has its own tab), files/git tabs and the other
+    /// agents' harnesses.
     pub fn from_team(t: &Team) -> Answers {
-        let tab = t
-            .tabs
-            .iter()
-            .find(|x| x.kind == TabKind::Agents && x.board != Board::None)
-            .or_else(|| t.tabs.iter().find(|x| x.kind == TabKind::Agents));
+        let own = t.tabs.iter().any(|x| x.kind == TabKind::Board);
+        let tab = t.agents_tab();
         Answers {
             lead: t
                 .agents
@@ -109,7 +124,12 @@ impl Answers {
                 .unwrap_or_else(|| "claude".into()),
             max_agents: t.max_agents,
             layout: tab.map(|x| x.layout).unwrap_or(Preset::MainTop),
-            board: tab.map(|x| x.board).unwrap_or(Board::Right),
+            board: if own {
+                Board::Right
+            } else {
+                tab.map(|x| x.board).unwrap_or(Board::Right)
+            },
+            board_tab: own,
             files: t.tabs.iter().any(|x| x.kind == TabKind::Files),
             git: t.tabs.iter().any(|x| x.kind == TabKind::Git),
             workers: t
@@ -133,7 +153,9 @@ impl Answers {
             self.layout = preset(l)?;
         }
         if let Some(b) = &a.board {
-            self.board = board(b)?;
+            let (board, own) = board_choice(b)?;
+            self.board = board;
+            self.board_tab = own;
         }
         if a.no_files {
             self.files = false;
@@ -155,9 +177,21 @@ impl Answers {
         let mut tabs = vec![TabSpec {
             name: DEFAULT_TAB.into(),
             layout: self.layout,
-            board: self.board,
+            board: if self.board_tab {
+                Board::None
+            } else {
+                self.board
+            },
             kind: TabKind::Agents,
         }];
+        if self.board_tab {
+            tabs.push(TabSpec {
+                name: "board".into(),
+                layout: Preset::MainTop,
+                board: Board::None,
+                kind: TabKind::Board,
+            });
+        }
         if self.files {
             tabs.push(TabSpec {
                 name: "files".into(),
@@ -279,12 +313,16 @@ pub fn interview(
         &d.layout.to_string(),
         preset,
     )?;
-    let board = ask(
+    let (board, board_tab) = ask(
         inp,
         out,
-        "Board position (right/bottom/none)",
-        &d.board.to_string(),
-        board,
+        "Board (right/bottom/tab \u{2014} tab is its own full-size tab)",
+        &if d.board_tab {
+            "tab".to_string()
+        } else {
+            d.board.to_string()
+        },
+        board_choice,
     )?;
     let files = ask(inp, out, "Add a files tab (y/n)", yn(d.files), yes_no)?;
     let git = ask(inp, out, "Add a git tab (y/n)", yn(d.git), yes_no)?;
@@ -310,6 +348,7 @@ pub fn interview(
         max_agents,
         layout,
         board,
+        board_tab,
         files,
         git,
         workers,
@@ -494,6 +533,7 @@ mod tests {
                 max_agents: 4,
                 layout: Preset::Grid,
                 board: Board::Bottom,
+                board_tab: false,
                 files: false,
                 git: true,
                 workers: vec!["pi".into(), "claude".into()],
@@ -559,5 +599,44 @@ mod tests {
         assert!(src.contains("max_agents: 2"), "{src}");
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("answer again"), "{out}");
+    }
+
+    #[test]
+    fn the_board_can_have_its_own_tab() {
+        let mut out = Vec::new();
+        let a = interview(
+            &mut feed("\n\n\ntab\n\n\n\n"),
+            &mut out,
+            &Answers::default(),
+        )
+        .unwrap();
+        assert!(a.board_tab);
+        let t = Team::parse(&a.yaml().unwrap()).unwrap();
+        assert!(t
+            .tabs
+            .iter()
+            .any(|x| x.kind == TabKind::Board && x.name == "board" && x.board == Board::None));
+        assert_eq!(
+            t.agents_tab().map(|x| (x.name.as_str(), x.board)),
+            Some(("team", Board::None))
+        );
+        let back = Answers::from_team(&t);
+        assert!(back.board_tab);
+        assert_eq!(back.to_team(), a.to_team());
+
+        let mut d = Answers::default();
+        d.apply(&SetupArgs {
+            board: Some("own".into()),
+            ..SetupArgs::default()
+        })
+        .unwrap();
+        assert!(d.board_tab);
+        d.apply(&SetupArgs {
+            board: Some("bottom".into()),
+            ..SetupArgs::default()
+        })
+        .unwrap();
+        assert!(!d.board_tab && d.board == Board::Bottom);
+        assert!(board_choice("none").is_err());
     }
 }

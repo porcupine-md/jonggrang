@@ -5,9 +5,11 @@
 //! tabs:
 //!   - name: team
 //!     layout: main-top   # rows | columns | grid | main-top | main-left
-//!     board: right       # right | bottom | none (exactly one board overall)
+//!     board: right       # right | bottom | none
 //!   - name: files
-//!     kind: files        # agents (default) | files | git
+//!     kind: files        # agents (default) | files | git | board
+//!                        # the board is one agents tab's `board:`, or
+//!                        # exactly one `kind: board` tab, never both
 //! agents:
 //!   - name: lead
 //!     role: lead         # lead | worker | reviewer (at most one lead)
@@ -43,6 +45,8 @@ pub enum TabKind {
     Files,
     /// The git view.
     Git,
+    /// The board TUI, full-size: this tab is the board, so `board:` stays none.
+    Board,
 }
 
 fn default_layout() -> Preset {
@@ -175,9 +179,12 @@ pub const EXAMPLE: &str = "\
 #   `jonggrang agent add`), up to this many.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
-#   kind:   agents (default) | files (file viewer) | git (git view)
+#   kind:   agents (default) | files (file viewer) | git (git view) | board
+#           (the board TUI, full-size, one such tab at most)
 #   layout: rows | columns | grid | main-top | main-left (agents tabs)
-#   board:  right | bottom | none; exactly one tab has the board
+#   board:  right | bottom | none. Exactly one tab holds the board: an
+#           agents tab with `board: right|bottom`, or one `kind: board` tab,
+#           never both. A `kind: board` tab does not set `board:`.
 # agents: the agents `up` starts, one pane each.
 #   name:    display name, unique (lowercase letters, digits, '-')
 #   role:    lead | worker | reviewer; at most one lead
@@ -451,9 +458,23 @@ impl Team {
                 ));
             }
         }
-        let boards = self.tabs.iter().filter(|t| t.board != Board::None).count();
-        if boards != 1 {
-            bail!("{TEAM_FILE}: tabs: exactly one tab needs `board: right|bottom`, found {boards}");
+        // One tab holds the board in total: placed beside agents, or its own tab.
+        let placed = self
+            .tabs
+            .iter()
+            .filter(|t| t.kind == TabKind::Agents && t.board != Board::None)
+            .count();
+        let own = self
+            .tabs
+            .iter()
+            .filter(|t| t.kind == TabKind::Board)
+            .count();
+        if placed + own != 1 {
+            bail!(
+                "{TEAM_FILE}: tabs: exactly one tab holds the board \
+                 (`board: right|bottom` on one agents tab, or one `kind: board` tab, never both), \
+                 found {placed} placed and {own} board tab(s)"
+            );
         }
         for (i, a) in self.agents.iter().enumerate() {
             if !valid_agent_name(&a.name) {
@@ -558,8 +579,19 @@ impl Team {
         Ok(())
     }
 
+    /// Where new agents go: agent add's default tab, autoscale (it adds
+    /// through agent add), and `--lead` / `--workers`. The agents tab that
+    /// holds the board, else the first agents tab. A `kind: board` tab is
+    /// the board by itself, so it is never this tab.
+    pub fn agents_tab(&self) -> Option<&TabSpec> {
+        self.tabs
+            .iter()
+            .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
+            .or_else(|| self.tabs.iter().find(|t| t.kind == TabKind::Agents))
+    }
+
     /// `--lead K` / `--workers K1,K2` replace the agents: lead (unless
-    /// `none`) and worker-1.. in the board's agents tab (else the first one).
+    /// `none`) and worker-1.. in [`Team::agents_tab`].
     pub fn with_agents_from_flags(
         mut self,
         lead: Option<&str>,
@@ -572,10 +604,7 @@ impl Team {
         let members =
             crate::orchestrate::plan_team(lead.unwrap_or("claude"), workers.unwrap_or(&default))?;
         let tab = self
-            .tabs
-            .iter()
-            .find(|t| t.kind == TabKind::Agents && t.board != Board::None)
-            .or_else(|| self.tabs.iter().find(|t| t.kind == TabKind::Agents))
+            .agents_tab()
             .map(|t| t.name.clone())
             .context("the team has no agents tab for --lead/--workers")?;
         self.agents = members
@@ -736,5 +765,62 @@ tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead
         );
         assert_eq!(key_line(src, "autoscale", "idle_secs"), Some(14));
         assert_eq!(key_line(src, "autoscale", "nowhere"), None);
+    }
+
+    #[test]
+    fn a_board_tab_holds_the_board_and_agents_stay_on_an_agents_tab() {
+        let src = "\
+tabs:
+  - name: team
+    layout: columns
+  - name: board
+    kind: board
+  - name: files
+    kind: files
+agents:
+  - name: lead
+    role: lead
+    harness: claude
+    tab: team
+";
+        let t = Team::parse(src).unwrap();
+        assert_eq!(t.tabs[1].kind, TabKind::Board);
+        assert_eq!(t.tabs[1].board, Board::None);
+        assert_eq!(t.agents_tab().map(|x| x.name.as_str()), Some("team"));
+        let flagged = t
+            .clone()
+            .with_agents_from_flags(Some("pi"), Some(&["claude".into()]))
+            .unwrap();
+        assert!(flagged.agents.iter().all(|a| a.tab == "team"));
+        assert_eq!(flagged.agents[0].harness, "pi");
+        let again = Team::parse(&serde_yaml::to_string(&t).unwrap()).unwrap();
+        assert_eq!(again, t);
+
+        let both = "tabs:\n  - name: team\n    board: right\n  - name: board\n    kind: board\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n";
+        let e = Team::parse(both).unwrap_err().to_string();
+        assert!(
+            e.contains("exactly one tab") && e.contains("never both"),
+            "{e}"
+        );
+
+        let two = "tabs:\n  - name: b1\n    kind: board\n  - name: b2\n    kind: board\n  - name: team\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n";
+        let e = Team::parse(two).unwrap_err().to_string();
+        assert!(e.contains("2 board tab"), "{e}");
+
+        let none = "tabs:\n  - name: team\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n";
+        let e = Team::parse(none).unwrap_err().to_string();
+        assert!(e.contains("exactly one tab"), "{e}");
+
+        let field = "tabs:\n  - name: team\n  - name: board\n    kind: board\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n";
+        let e = Team::parse(field).unwrap_err().to_string();
+        assert!(
+            e.contains("tabs[1].board") && e.contains("only an agents tab"),
+            "{e}"
+        );
+
+        let e = Team::parse(&src.replace("tab: team", "tab: board"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not an agents tab"), "{e}");
     }
 }

@@ -638,10 +638,34 @@ fn park_and_place<'a>(
     Ok(())
 }
 
-/// Create the workspace and every agents tab of `spec` (in file order):
-/// the first tab with members (or the board) opens the workspace, later
-/// ones are new tabs labelled with their name. Returns the workspace, each
-/// member's pane (team order) and the board pane.
+/// Open `tab_name`: the first call creates the workspace (its root pane
+/// runs `spec`), later calls add a background tab. Returns the root pane.
+fn open_tab_root(
+    h: &Candi,
+    ws: &mut Option<String>,
+    label: &str,
+    tab_name: &str,
+    spec: &PaneSpec,
+) -> anyhow::Result<String> {
+    match ws {
+        None => {
+            let (w, root) = h.create_workspace(label, spec)?;
+            if let Some(t) = h.tab_list(Some(&w)).ok().and_then(|t| t.into_iter().next()) {
+                let _ = h.call("tab.rename", json!({"tab_id": t.tab_id, "label": tab_name}));
+            }
+            *ws = Some(w);
+            Ok(root)
+        }
+        Some(w) => Ok(tab_with_env(h, w, tab_name, spec)?.1),
+    }
+}
+
+/// Create the workspace and every agents tab of `spec` (in file order),
+/// plus a `kind: board` tab when the file has one: the first tab with
+/// members (or the board) opens the workspace, later ones are new tabs
+/// labelled with their name. A board tab is a single pane (the board TUI,
+/// full-size; `up` starts it). Returns the workspace, each member's pane
+/// (team order) and the board pane.
 pub fn build_agent_tabs(
     h: &Candi,
     spec: &crate::team::Team,
@@ -654,32 +678,32 @@ pub fn build_agent_tabs(
     let mut ws: Option<String> = None;
     let mut panes: Vec<Option<String>> = vec![None; team.len()];
     let mut board = None;
-    for tab in spec.tabs.iter().filter(|t| t.kind == TabKind::Agents) {
-        let members: Vec<usize> = (0..team.len())
-            .filter(|&i| team[i].tab == tab.name)
-            .collect();
-        let has_board = tab.board != jg_runtime::layout::Board::None;
-        if members.is_empty() && !has_board {
-            continue;
-        }
-        let first = members.first().map_or(board_spec, |&i| &specs[i]);
-        let root = match &ws {
-            None => {
-                let (w, root) = h.create_workspace(label, first)?;
-                if let Some(t) = h.tab_list(Some(&w)).ok().and_then(|t| t.into_iter().next()) {
-                    let _ = h.call("tab.rename", json!({"tab_id": t.tab_id, "label": tab.name}));
-                }
-                ws = Some(w);
-                root
+    for tab in &spec.tabs {
+        match tab.kind {
+            TabKind::Files | TabKind::Git => continue,
+            TabKind::Board => {
+                // One pane, no splits: the board TUI fills the tab.
+                let root = open_tab_root(h, &mut ws, label, &tab.name, board_spec)?;
+                board = Some(root);
             }
-            Some(w) => tab_with_env(h, w, &tab.name, first)?.1,
-        };
-        let built = build_tab_panes(h, tab, root, &members, specs, board_spec)?;
-        for (i, pane) in built.members {
-            panes[i] = Some(pane);
-        }
-        if built.board.is_some() {
-            board = built.board;
+            TabKind::Agents => {
+                let members: Vec<usize> = (0..team.len())
+                    .filter(|&i| team[i].tab == tab.name)
+                    .collect();
+                let has_board = tab.board != jg_runtime::layout::Board::None;
+                if members.is_empty() && !has_board {
+                    continue;
+                }
+                let first = members.first().map_or(board_spec, |&i| &specs[i]);
+                let root = open_tab_root(h, &mut ws, label, &tab.name, first)?;
+                let built = build_tab_panes(h, tab, root, &members, specs, board_spec)?;
+                for (i, pane) in built.members {
+                    panes[i] = Some(pane);
+                }
+                if built.board.is_some() {
+                    board = built.board;
+                }
+            }
         }
     }
     let ws = ws.context("the team has no agents tab to start")?;
@@ -805,7 +829,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             crate::engine::set_kickoff(p, &m.id, &kickoff_text_for(m, spec.max_agents), hname)?;
         }
     }
-    // The board runs while the team starts.
+    // The board runs while the team starts. A `kind: board` tab is that
+    // pane alone, so the TUI is full-size; otherwise it is the split pane
+    // `build_agent_tabs` placed beside the agents.
     let exe = std::env::current_exe()
         .map(|e| e.display().to_string())
         .unwrap_or_else(|_| "jonggrang".into());
@@ -818,7 +844,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         let view = match t.kind {
             crate::team::TabKind::Files => crate::files::View::Files,
             crate::team::TabKind::Git => crate::files::View::Git,
-            crate::team::TabKind::Agents => continue,
+            crate::team::TabKind::Agents | crate::team::TabKind::Board => continue,
         };
         let pane = files_tab(&h, &ws, p, json, view);
         if view == crate::files::View::Files {
@@ -1298,6 +1324,86 @@ agents:
         all.sort();
         all.dedup();
         assert_eq!(all.len(), 5, "{panes:?} {board}");
+    }
+
+    /// A `kind: board` tab is one pane (no split), so `up`'s `jonggrang board`
+    /// fills it. Agents still open the workspace when their tab comes first;
+    /// the board tab does when it is first.
+    #[test]
+    fn a_board_tab_is_one_full_size_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let spec = crate::team::Team::parse(
+            "tabs:
+  - name: core
+    layout: columns
+  - name: board
+    kind: board
+agents:
+  - {name: lead, role: lead, harness: claude, tab: core}
+  - {name: w1, harness: pi, tab: core}
+",
+        )
+        .unwrap();
+        let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
+        for (i, m) in team.iter_mut().enumerate() {
+            m.id = format!("a{}", i + 1);
+        }
+        let specs: Vec<PaneSpec> = team.iter().map(spec_for).collect();
+        let board_spec = PaneSpec {
+            cwd: "/proj".into(),
+            env: BTreeMap::from([("JG_ROOT".into(), "/proj".into())]),
+        };
+        let (_ws, panes, board) =
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+        assert_eq!(c.calls("tab.rename")[0]["params"]["label"], "core");
+        let tabs = c.calls("tab.create");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["params"]["label"], "board");
+        assert_eq!(tabs[0]["params"]["env"]["JG_ROOT"], "/proj");
+        assert!(tabs[0]["params"]["env"].get("JG_AGENT").is_none());
+        assert_ne!(board, "p1", "the board is the new tab's root, not the lead");
+        assert!(!panes.contains(&board));
+        // The only split is the second agent beside the lead, never the board.
+        let splits = c.calls("pane.split");
+        assert_eq!(splits.len(), 1, "a board tab is not split");
+        assert_ne!(splits[0]["params"]["target_pane_id"], board);
+
+        // Board tab first: it opens the workspace, still one pane.
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let spec = crate::team::Team::parse(
+            "tabs:
+  - name: board
+    kind: board
+  - name: core
+    layout: columns
+agents:
+  - {name: lead, role: lead, harness: claude, tab: core}
+",
+        )
+        .unwrap();
+        let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
+        team[0].id = "a1".into();
+        let specs = vec![spec_for(&team[0])];
+        let (ws, panes, board) =
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+        assert_eq!(ws, "w1");
+        assert_eq!(board, "p1");
+        assert_eq!(c.calls("tab.rename")[0]["params"]["label"], "board");
+        assert!(c.calls("workspace.create")[0]["params"]["env"]
+            .get("JG_AGENT")
+            .is_none());
+        assert_eq!(c.calls("tab.create")[0]["params"]["label"], "core");
+        assert_eq!(c.calls("tab.create")[0]["params"]["env"]["JG_AGENT"], "a1");
+        assert!(
+            c.calls("pane.split").is_empty(),
+            "the board tab stays one pane"
+        );
+        assert_eq!(panes.len(), 1);
+        assert_ne!(panes[0], board);
     }
 
     /// `apply_tab_layout` parks every pane but the first, then moves each
