@@ -623,6 +623,8 @@ const ALL_TOOLS: &[&str] = &[
     "task_block",
     "task_wait",
     "task_add",
+    "agent_add",
+    "agent_stop",
     "agent_rename",
     "lease_list",
     "lease_extend",
@@ -1495,4 +1497,55 @@ fn agent_rename_is_lead_only_and_tells_the_team() {
         "{bodies:?}"
     );
     assert_eq!(l.get_agent("worker-1").unwrap().name, "w1b");
+}
+
+#[test]
+fn agent_add_and_stop_are_lead_only_and_call_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("jg");
+    let log = dir.path().join("args");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho '{{}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let prev = std::env::var_os("JONGGRANG_BIN");
+    std::env::set_var("JONGGRANG_BIN", &script);
+    let l = FakeLedger::new();
+    let i = FakeInbox::default();
+    let lead = ident(Some("lead"), Some(Role::Lead));
+    let (t, err) = call(
+        "agent_add",
+        json!({"role": "worker", "harness": "pi", "name": "w9"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("only the lead"), "{t}");
+    assert!(!log.exists(), "a refused call must not run the binary");
+    let (t, err) = call(
+        "agent_add",
+        json!({"role": "reviewer", "harness": "claude", "tab": "team"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    let (t, err) = call("agent_stop", json!({"agent": "w9"}), &lead, &l, &i);
+    assert!(!err, "{t}");
+    let (t, err) = call("agent_stop", json!({"agent": "w9"}), &worker(), &l, &i);
+    assert!(err && t.contains("only the lead"), "{t}");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("agent\nadd\n"), "{logged}");
+    assert!(logged.contains("--role\nreviewer"), "{logged}");
+    assert!(!logged.contains("--force"), "{logged}");
+    assert!(logged.contains("agent\nstop\nw9"), "{logged}");
+    match prev {
+        Some(v) => std::env::set_var("JONGGRANG_BIN", v),
+        None => std::env::remove_var("JONGGRANG_BIN"),
+    }
 }

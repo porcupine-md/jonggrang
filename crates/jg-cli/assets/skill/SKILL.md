@@ -50,6 +50,8 @@ no tool, run the `jonggrang …` CLI through bash.
 | add a glob to my lease | `lease_extend` | edit the file (auto-extends) |
 | add a task (lead only) | `task_add` | `jonggrang task add …` |
 | rename an agent (lead) | `agent_rename` | `jg_agent_rename` |
+| add an agent (lead) | `agent_add` | `jg_agent_add` |
+| stop an agent (lead) | `agent_stop` | `jg_agent_stop` |
 | report context use | `heartbeat` | automatic |
 
 For full parameters, run `jonggrang skill tools`.

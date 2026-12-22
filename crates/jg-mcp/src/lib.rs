@@ -132,6 +132,28 @@ fn error_reply(id: Value, code: i64, message: &str) -> Value {
 /// Outcome of one tool: Ok text, or Err text shown with `isError: true`.
 type ToolOut = std::result::Result<String, String>;
 
+/// Binary the lead tools shell out to. Tests set `JONGGRANG_BIN` to a script.
+fn jonggrang_exe() -> std::path::PathBuf {
+    std::env::var_os("JONGGRANG_BIN")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("jonggrang"))
+}
+
+fn run_jonggrang(args: &[impl AsRef<std::ffi::OsStr>]) -> ToolOut {
+    let out = std::process::Command::new(jonggrang_exe())
+        .args(args.iter().map(|a| a.as_ref()))
+        .output()
+        .map_err(|e| format!("jonggrang: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(if stdout.is_empty() { "(ok)".into() } else { stdout })
+    } else {
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
 struct Server<'a> {
     id: &'a Identity,
     ledger: &'a dyn Ledger,
@@ -301,6 +323,8 @@ impl Server<'_> {
             "mem_get" => self.mem_get(args),
             "mem_add" => self.mem_add(args),
             "agent_rename" => self.agent_rename(args),
+            "agent_add" => self.agent_add(args),
+            "agent_stop" => self.agent_stop(args),
             _ => return None,
         })
     }
@@ -536,6 +560,52 @@ impl Server<'_> {
                 ))
             }
         }
+    }
+
+    fn lead_only(&self, tool: &str) -> std::result::Result<(), String> {
+        if self.id.role == Some(Role::Lead) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{tool} refused: only the lead may do this; link_send the lead to ask"
+            ))
+        }
+    }
+
+    fn agent_add(&self, args: &Map<String, Value>) -> ToolOut {
+        self.lead_only("agent_add")?;
+        let role = opt_str(args, "role")?.unwrap_or_else(|| "worker".into());
+        let harness = opt_str(args, "harness")?.unwrap_or_else(|| "claude".into());
+        if role != "worker" && role != "reviewer" {
+            return Err("role must be worker or reviewer".into());
+        }
+        if harness != "claude" && harness != "pi" {
+            return Err("harness must be claude or pi".into());
+        }
+        let mut argv = vec![
+            "agent".into(),
+            "add".into(),
+            "--role".into(),
+            role,
+            "--harness".into(),
+            harness,
+            "--json".into(),
+        ];
+        if let Some(name) = opt_str(args, "name")? {
+            argv.push("--name".into());
+            argv.push(name);
+        }
+        if let Some(tab) = opt_str(args, "tab")? {
+            argv.push("--tab".into());
+            argv.push(tab);
+        }
+        run_jonggrang(&argv)
+    }
+
+    fn agent_stop(&self, args: &Map<String, Value>) -> ToolOut {
+        self.lead_only("agent_stop")?;
+        let agent = req_str(args, "agent")?;
+        run_jonggrang(&["agent", "stop", &agent, "--json"])
     }
 
     fn agent_rename(&self, args: &Map<String, Value>) -> ToolOut {
@@ -1060,6 +1130,25 @@ pub fn tool_defs() -> Vec<Value> {
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
             }),
             &["title"],
+        ),
+        tool(
+            "agent_add",
+            "Add an agent to the running team. Lead only. Never exceeds max_agents.",
+            json!({
+                "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
+                "harness": {"type": "string", "enum": ["claude", "pi"], "description": "claude or pi. Default claude."},
+                "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
+                "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."}
+            }),
+            &[],
+        ),
+        tool(
+            "agent_stop",
+            "Stop a running agent (close its pane, requeue its task). Lead only. Cannot stop the lead.",
+            json!({
+                "agent": {"type": "string", "description": "Agent id, current name or former name."}
+            }),
+            &["agent"],
         ),
         tool(
             "agent_rename",

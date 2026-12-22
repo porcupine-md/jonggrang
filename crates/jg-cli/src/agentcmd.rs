@@ -30,6 +30,9 @@ pub struct AddArgs {
     /// Also add it to jonggrang.yaml.
     #[arg(long)]
     pub save: bool,
+    /// Add even when the team is already at max_agents. The lead's tools never set this.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args)]
@@ -225,9 +228,9 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
         .into_iter()
         .filter(|x| x.status != "gone" && x.pane_id.is_some())
         .count();
-    if live >= team.max_agents {
+    if live >= team.max_agents && !a.force {
         bail!(
-            "the team already has {live} agents (max_agents: {}): stop one first, or raise max_agents in jonggrang.yaml",
+            "team is at max_agents ({}); stop an idle agent or raise max_agents",
             team.max_agents
         );
     }

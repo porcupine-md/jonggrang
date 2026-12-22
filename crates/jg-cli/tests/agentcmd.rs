@@ -253,8 +253,14 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
     .unwrap();
     let o = p.run(None, &["agent", "add"]);
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("max_agents: 3"),
+        String::from_utf8_lossy(&o.stderr).contains("team is at max_agents (3)"),
         "{o:?}"
+    );
+    // A human may pass --force; the lead's tools never do.
+    let o = p.run(None, &["agent", "add", "--force", "--name", "over-cap"]);
+    assert!(
+        !String::from_utf8_lossy(&o.stderr).contains("team is at max_agents"),
+        "--force must skip the cap: {o:?}"
     );
 }
 

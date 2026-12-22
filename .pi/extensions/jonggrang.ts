@@ -284,6 +284,33 @@ export default function (pi: ExtensionAPI) {
     (p) => ["link", "send", String(p.to ?? ""), String(p.message ?? "")],
   );
   cliTool(
+    "agent_add",
+    "Agent: add",
+    "Add an agent to the running team (lead only). role worker|reviewer, harness claude|pi. Never exceeds max_agents.",
+    Type.Object({
+      role: Type.Optional(Type.String({ description: "worker or reviewer (default worker)" })),
+      harness: Type.Optional(Type.String({ description: "claude or pi (default claude)" })),
+      name: Type.Optional(Type.String({ description: "Display name; omit for the next worker-N" })),
+      tab: Type.Optional(Type.String({ description: "Agents tab; omit for the board's tab" })),
+    }),
+    (p) => [
+      "agent", "add", "--json",
+      `--role=${String(p.role ?? "worker")}`,
+      `--harness=${String(p.harness ?? "claude")}`,
+      ...(p.name ? [`--name=${String(p.name)}`] : []),
+      ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
+    ],
+  );
+  cliTool(
+    "agent_stop",
+    "Agent: stop",
+    "Stop a running agent (lead only). Closes its pane and requeues its task. Cannot stop the lead.",
+    Type.Object({
+      agent: Type.String({ description: "Agent id, current name or former name" }),
+    }),
+    (p) => ["agent", "stop", String(p.agent ?? ""), "--json"],
+  );
+  cliTool(
     "agent_rename",
     "Agent: rename",
     "Rename an agent (lead only). The old name stays an alias. Tells the team and the renamed agent.",
