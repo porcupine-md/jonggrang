@@ -1004,6 +1004,35 @@ fn draw_help(f: &mut Frame, area: Rect) {
 }
 
 /// Full-screen pager with a title line and the pager hint bar.
+/// Greedy word wrap to `width` columns (chars); long words are split.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let mut word = word.to_string();
+        while word.chars().count() > width {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            let head: String = word.chars().take(width).collect();
+            word = word.chars().skip(width).collect();
+            out.push(head);
+        }
+        let need = cur.chars().count() + usize::from(!cur.is_empty()) + word.chars().count();
+        if need > width && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&word);
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 fn pager(f: &mut Frame, area: Rect, title: Line<'static>, body: Vec<Line<'static>>, scroll: usize) {
     let hint = hints(PAGER_HINTS, area.width);
     let [head, main, foot] = Layout::vertical([
@@ -1211,7 +1240,14 @@ fn draw_mem_node(f: &mut Frame, area: Rect, n: &MemNode, scroll: usize) {
         body.push(kv("supersedes", n.supersedes.join("  ")));
     }
     body.push(Line::raw(""));
-    body.extend(n.body.lines().map(|l| Line::raw(format!(" {l}"))));
+    let width = (area.width as usize).saturating_sub(2).max(20);
+    for l in n.body.lines() {
+        body.extend(
+            wrap_words(l, width)
+                .into_iter()
+                .map(|w| Line::raw(format!(" {w}"))),
+        );
+    }
     pager(f, area, head, body, scroll);
 }
 
@@ -1920,6 +1956,14 @@ mod tests {
         assert!(out.contains("◆ decision Todos live in SQLite"), "{out}");
         assert!(out.contains("worker-1 · t3 · main"), "{out}");
         assert!(out.contains(" Why: one file."), "{out}");
+    }
+
+    #[test]
+    fn memory_body_wraps() {
+        let w = wrap_words("aaa bbb ccc ddddddddddddd e", 7);
+        assert_eq!(w, ["aaa bbb", "ccc", "ddddddd", "dddddd", "e"]);
+        assert!(w.iter().all(|l| l.chars().count() <= 7));
+        assert_eq!(wrap_words("", 5), [""]);
     }
 
     #[test]
