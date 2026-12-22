@@ -1111,6 +1111,73 @@ fn bash_memory_write_caught_after_the_command() {
     assert!(reason(&o).contains("new.md"), "{}", reason(&o));
 }
 
+/// Another agent's `task_done` writes memory nodes through jonggrang while a
+/// read-only command runs (e.g. the lead's `sleep 90; … jonggrang task list`):
+/// not the command's change. A node jonggrang did not announce, or a write-
+/// shaped command, is still blamed.
+#[test]
+fn bash_not_blamed_for_concurrent_memory_writes() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join(".jonggrang/memory/nodes")).unwrap();
+    std::fs::write(root.join(".jonggrang/memory/nodes/01OLD.md"), "old\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("lead"), Some(Role::Lead), &root);
+    let cmd = "sleep 90; head -5 README.md; jonggrang task list";
+    let o = bash_pair(&root, &id, &l, &i, cmd, || {
+        // jonggrang's memory writer: new node files, then `memory.added`.
+        for n in ["01NEWA", "01NEWB"] {
+            std::fs::write(
+                root.join(format!(".jonggrang/memory/nodes/{n}.md")),
+                "---\nid: x\n---\n",
+            )
+            .unwrap();
+        }
+        l.emit(
+            "memory.added",
+            Some("t9"),
+            Some("w2"),
+            json!({"ids": ["01NEWA", "01NEWB"]}),
+        )
+        .unwrap();
+    });
+    assert!(!is_block(&o), "{o:?}");
+
+    // A node nobody announced is the command's.
+    let o = bash_pair(&root, &id, &l, &i, cmd, || {
+        std::fs::write(root.join(".jonggrang/memory/nodes/01FORGED.md"), "f\n").unwrap();
+    });
+    assert_eq!(o.policy, Some("bash-guard"), "{o:?}");
+    let r = reason(&o);
+    assert!(r.contains("01FORGED.md") && !r.contains("01NEWA"), "{r}");
+
+    // Rewriting an announced node is not jonggrang's doing (it never rewrites).
+    let o = bash_pair(&root, &id, &l, &i, cmd, || {
+        std::fs::write(root.join(".jonggrang/memory/nodes/01NEWA.md"), "changed!\n").unwrap();
+    });
+    assert_eq!(o.policy, Some("bash-guard"), "{o:?}");
+    assert!(reason(&o).contains("01NEWA.md"), "{}", reason(&o));
+
+    // A write-shaped command aimed at memory is still blocked up front.
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Bash",
+            json!({"command": "echo x > .jonggrang/memory/nodes/a.md"}),
+            &root,
+        ),
+        &id,
+        &l,
+        &i,
+    );
+    assert_eq!(o.policy, Some("bash-guard"), "{o:?}");
+    assert!(reason(&o).contains("MEMORY GUARD"), "{}", reason(&o));
+}
+
 // ───────────────────────── render ─────────────────────────
 
 #[test]

@@ -236,8 +236,23 @@ impl Ledger for FakeLedger {
         ));
         Ok(ev.len() as i64)
     }
-    fn events_since(&self, _: i64) -> Result<Vec<Event>> {
-        unimplemented!()
+    fn events_since(&self, seq: i64) -> Result<Vec<Event>> {
+        self.call("events_since")?;
+        Ok(self
+            .events
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, task, agent, data))| Event {
+                seq: i as i64 + 1,
+                at: 0,
+                kind: kind.clone(),
+                task_id: task.clone(),
+                agent: agent.clone(),
+                data: data.clone(),
+            })
+            .filter(|e| e.seq > seq)
+            .collect())
     }
     fn mem_context(&self, paths: &[String], _: usize) -> Result<Option<String>> {
         self.call("mem_context")?;

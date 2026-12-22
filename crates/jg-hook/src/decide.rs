@@ -310,6 +310,80 @@ fn overlap_task(msg: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
+/// The memory changes a Bash command is blamed for. Another agent's
+/// `task_done` / `mem_add` may write nodes while a command runs (e.g. a
+/// lead's `sleep 90; jonggrang task list`): a node file that appeared
+/// (not modified, not removed) and whose id jonggrang's memory writer
+/// announced in a `memory.added` event is jonggrang's, as are the
+/// directories that then changed. A command with a write-shaped token
+/// aimed at memory is blamed for everything.
+fn memory_blame(
+    st: &mut St,
+    command: &str,
+    root: &Path,
+    hits: Vec<(String, crate::bashwatch::Change)>,
+) -> Vec<String> {
+    use crate::bashwatch::Change;
+    if hits.is_empty() {
+        return vec![];
+    }
+    let all = || hits.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    if crate::bashwatch::memory_write(command, &st.base(), root).is_some() {
+        return all();
+    }
+    let candidate = |(p, how): &(String, Change)| {
+        *how == Change::Added && crate::bashwatch::memory_node_id(p).is_some()
+    };
+    if !hits.iter().any(candidate) {
+        return all();
+    }
+    let written: std::collections::HashSet<String> = match st.ledger.events_since(0) {
+        Ok(evs) => evs
+            .into_iter()
+            .filter(|e| e.kind == "memory.added")
+            .flat_map(|e| {
+                e.data["ids"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect(),
+        Err(e) => {
+            st.note("memory-guard events", e);
+            return all();
+        }
+    };
+    let is_jonggrangs = |h: &(String, Change)| {
+        candidate(h)
+            && crate::bashwatch::memory_node_id(&h.0).is_some_and(|id| written.contains(id))
+    };
+    let legit: Vec<&String> = hits
+        .iter()
+        .filter(|h| is_jonggrangs(h))
+        .map(|(p, _)| p)
+        .collect();
+    hits.iter()
+        .filter(|h| {
+            if is_jonggrangs(h) {
+                return false;
+            }
+            // A directory still there whose change is a jonggrang node
+            // appearing inside it (its mtime moved).
+            let dir = &h.0;
+            let is_dir = h.1 != Change::Removed && root.join(dir).is_dir();
+            !(is_dir
+                && legit
+                    .iter()
+                    .any(|p| p.starts_with(&format!("{}/", dir.trim_end_matches('/')))))
+        })
+        .map(|(p, _)| p.clone())
+        .collect()
+}
+
 fn memory_bash_reason(path: &str) -> String {
     format!(
         "MEMORY GUARD: '{path}' is project memory; do not change it from Bash (redirect, tee, cp, mv, sed -i, rm, or any other write). Record learnings with `task_done` (its `learnings` argument) or `mem_add`; to change a node, add a new one that `supersedes` it. Reading memory is fine."
@@ -622,10 +696,11 @@ fn post_tool(st: &mut St) -> Block {
 /// Changes the command does not name are most likely the holder's own
 /// concurrent edits: only `lease.suspect` is emitted.
 /// A change under `.jonggrang/memory` is never captured: memory is written
-/// only by `mem_add` / `task_done` learnings.
+/// only by `mem_add` / `task_done` learnings. It is blamed on the command
+/// unless jonggrang wrote it meanwhile (see [`memory_blame`]).
 fn bash_guard(st: &mut St, agent: &str) -> Block {
     let root = st.ledger.root().to_path_buf();
-    let changed = match crate::bashwatch::changed_since_pre(&root, agent, &bash_key(st.input)) {
+    let changed = match crate::bashwatch::changes_since_pre(&root, agent, &bash_key(st.input)) {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => {
@@ -647,16 +722,16 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
     let tid = task.as_ref().map(|t| t.id.clone());
     let mut violations: Vec<(String, Lease)> = Vec::new();
     let mut untracked: Vec<String> = Vec::new();
-    let mut memory_hits: Vec<String> = Vec::new();
+    let mut memory_hits: Vec<(String, crate::bashwatch::Change)> = Vec::new();
     let mut captured = false;
-    for path in changed {
+    for (path, how) in changed {
         // Build output (bytecode, deps, dist dirs) appears as a side effect
         // of running tests or gates: never a task's change.
         if crate::bashwatch::is_build_artifact(&path) {
             continue;
         }
         if crate::bashwatch::is_memory_path(&path) {
-            memory_hits.push(path);
+            memory_hits.push((path, how));
             continue;
         }
         let named = crate::bashwatch::mentions(&command, &path);
@@ -716,6 +791,7 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
             }
         }
     }
+    let memory_hits = memory_blame(st, &command, &root, memory_hits);
     if !memory_hits.is_empty() {
         let list = memory_hits.join(", ");
         return Some((

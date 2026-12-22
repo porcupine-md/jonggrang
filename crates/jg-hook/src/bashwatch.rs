@@ -169,14 +169,26 @@ pub fn save_pre(root: &Path, agent: &str, key: &str) -> std::io::Result<()> {
     std::fs::write(file(root, agent, key), body)
 }
 
+/// How a path changed between the pre and post snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Not in the pre snapshot (a new untracked file, or newly dirty).
+    Added,
+    /// In both, with a different status, size or mtime.
+    Modified,
+    /// In the pre snapshot only (reported for project memory only: other
+    /// paths leave `git status` when they are restored).
+    Removed,
+}
+
 /// post_tool: paths that changed since the pre snapshot for (agent, key),
-/// sorted. None when there is no pre snapshot (or no git). The snapshot file
-/// is consumed.
-pub fn changed_since_pre(
+/// sorted, with how each changed. None when there is no pre snapshot (or no
+/// git). The snapshot file is consumed.
+pub fn changes_since_pre(
     root: &Path,
     agent: &str,
     key: &str,
-) -> std::io::Result<Option<Vec<String>>> {
+) -> std::io::Result<Option<Vec<(String, Change)>>> {
     let f = file(root, agent, key);
     let pre: Snap = match std::fs::read(&f) {
         Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
@@ -187,22 +199,33 @@ pub fn changed_since_pre(
     let Some(post) = snapshot(root) else {
         return Ok(None);
     };
-    let mut changed: Vec<String> = Vec::new();
+    let mut changed: Vec<(String, Change)> = Vec::new();
     for (p, v) in &post {
-        if pre.get(p) != Some(v) {
-            changed.push(p.clone());
+        match pre.get(p) {
+            None => changed.push((p.clone(), Change::Added)),
+            Some(old) if old != v => changed.push((p.clone(), Change::Modified)),
+            Some(_) => {}
         }
     }
     // A deleted untracked memory file disappears from the snapshot entirely
     // (git status never shows it as deleted). Still report it.
     for p in pre.keys() {
         if is_memory_path(p) && !post.contains_key(p) {
-            changed.push(p.clone());
+            changed.push((p.clone(), Change::Removed));
         }
     }
-    changed.sort();
-    changed.dedup();
+    changed.sort_by(|a, b| a.0.cmp(&b.0));
+    changed.dedup_by(|a, b| a.0 == b.0);
     Ok(Some(changed))
+}
+
+/// The node id of a root-relative `.jonggrang/memory/nodes/<id>.md` path.
+pub fn memory_node_id(path: &str) -> Option<&str> {
+    let name = path
+        .trim_matches('/')
+        .strip_prefix(".jonggrang/memory/nodes/")?;
+    let id = name.strip_suffix(".md")?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
 /// `Some(root-relative path)` when `command` would create, modify or remove
