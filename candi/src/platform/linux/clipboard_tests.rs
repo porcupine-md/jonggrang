@@ -143,6 +143,10 @@ impl Drop for ForkingHelper {
 
 #[test]
 fn clipboard_forking_wl_copy_preserves_successful_owner() {
+    // PATH is swapped by config env tests; hold their lock so cat/sleep/printf resolve.
+    let _env = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let helper = ForkingHelper::new(
         "cat >/dev/null\nsleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\" > \"$OWNER_PID\"\nexit 0",
     );
@@ -157,7 +161,7 @@ fn clipboard_forking_wl_copy_preserves_successful_owner() {
     let owner = helper.owner_pid();
     assert!(result.is_ok(), "forking helper must succeed: {result:?}");
     assert!(
-        elapsed < Duration::from_secs(2),
+        elapsed < clipboard::TIMEOUT,
         "must not wait on the owner: {elapsed:?}"
     );
     let stat = std::fs::read_to_string(format!("/proc/{owner}/stat")).expect("owner must survive");
@@ -193,13 +197,16 @@ fn clipboard_large_image_round_trip() {
 
 #[test]
 fn clipboard_failed_wrapper_kills_descendants() {
+    let _env = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let helper = ForkingHelper::new("sleep 30 &\nprintf '%s' \"$!\" > \"$OWNER_PID\"\nexit 7");
     let started = Instant::now();
     let result = clipboard::run(helper.command(), None, 16, started + clipboard::TIMEOUT);
     let owner = helper.owner_pid();
     assert!(result.is_err(), "failed wrapper must fail");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < clipboard::TIMEOUT,
         "failure must not wait for inherited stdout"
     );
     // A container's init may leave the killed descendant as a zombie.

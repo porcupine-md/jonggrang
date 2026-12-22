@@ -41,6 +41,8 @@ Add the global `--json` flag for machine output.
 | `jonggrang task add --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi] [--role worker]` | Add one task |
 | `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
+| `jonggrang agent hide <agent>` / `agent show <agent>` or `--all` | Park or restore a pane. The agent stays live: same task, leases and messages |
+| `jonggrang agent list` | Agents, with `hidden` on a parked pane |
 
 Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or
 `runtime` from inside an agent: they are for the human's terminal.

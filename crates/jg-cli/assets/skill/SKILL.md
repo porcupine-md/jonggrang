@@ -103,6 +103,7 @@ finish it (`task_done`), wait (`task_wait`) or block it (`task_block`).
   renamed agent still gets mail at its old name; use the new one. `*` = all.
 - `jonggrang` broadcasts team changes (`… joined as worker (pi)`, `… left;
   its task tN is back in the queue`, `<old> is now <new>`): follow renames.
+  A hidden agent's pane is only parked: it is live and gets messages.
 - Send one message per ask or fact, self-contained: path, symbol, what you
   need, and what you will do meanwhile. Example: "t3 needs `get(id)` in
   todo/store.py (your t1). I'm waiting on t1 (task_wait); ping me if you won't

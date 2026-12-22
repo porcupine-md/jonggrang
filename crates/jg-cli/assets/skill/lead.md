@@ -74,6 +74,10 @@ You start alone. Plan first, then size the team to the work:
   held goes back to the queue.
 - `agent_rename {agent, name}` / `jonggrang agent rename <agent> <new>` to give
   an agent a clearer name. Old names keep working as aliases.
+- `jonggrang agent hide <agent>` / `jonggrang agent show <agent>|--all` to
+  declutter a tab. Hiding only parks the pane on a background `hidden` tab:
+  the agent keeps running, keeps its task and leases, gets messages and still
+  counts toward `max_agents`. Stop it instead when it has nothing to do.
 
 Every change is broadcast to all agents. Agents are identified by a stable id
 (`a1`, `a2`, …) and a current name; tools accept either (or a former name).

@@ -480,6 +480,24 @@ max_agents`). The lead starts alone and its kickoff tells it to add workers
 sized to the parallel work, up to `max_agents`, and to stop idle ones when the
 queue is empty.
 
+Hidden agents. `jonggrang agent hide <agent>` moves the agent's pane to a
+background `hidden` tab in the session workspace (created on demand) and
+re-lays out the team tab without it; `agent show <agent>|--all` moves it back
+to the team tab it came from and re-lays that tab out. The pane id and the
+process survive, so a hidden agent is still live: it keeps its task and
+leases, receives link messages, counts toward `max_agents`, and the board's
+nudge and reclaim rules treat it like any other agent. The ledger records
+only the origin tab (`meta agent.hidden.<id>` → tab; `hidden_agents()` lists
+them), `agent list` marks them `hidden`, and the board shows such agents as
+`hidden` (`h` toggles, `o` opens the agent menu). The lead may hide and show
+agents with the CLI. In candi,
+`ctrl+b i` hides the focused agent pane, `ctrl+b I` opens a picker of hidden
+agents to show, and the pane menu (right-click, `ctrl+b m`, `shift+F10` or
+Menu) has "Hide agent pane" and "Hidden agents ▸". The client finds hidden
+agents from its snapshot: agents in a tab labeled `hidden` whose pane is in the
+same project. Every command runs the jonggrang binary (`current_exe`), so
+candi itself stores no jonggrang state.
+
 ## Files
 
 `jonggrang files` is a file viewer built into the `jonggrang` binary
