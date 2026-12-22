@@ -330,6 +330,14 @@ impl Engine {
         let mut pending = HashSet::new();
         for a in agents.iter().filter(|a| a.status != "starting") {
             if !kickoff_pending(p, &a.name) {
+                // Delivered elsewhere (by `up` or another board): retire our notice.
+                if self
+                    .failures
+                    .remove(&format!("kickoff:{}", a.name))
+                    .is_some()
+                {
+                    self.note(format!("kickoff to {} delivered", a.name));
+                }
                 continue;
             }
             if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
@@ -338,10 +346,19 @@ impl Engine {
             }
             match deliver_kickoff(p, h, a, Duration::ZERO) {
                 Kickoff::Sent => {
+                    self.failures.remove(&format!("kickoff:{}", a.name));
                     live.insert(a.name.clone(), "working".into());
                     self.note(format!("kickoff sent to {}", a.name));
                 }
-                Kickoff::NotPending => {}
+                Kickoff::NotPending => {
+                    if self
+                        .failures
+                        .remove(&format!("kickoff:{}", a.name))
+                        .is_some()
+                    {
+                        self.note(format!("kickoff to {} delivered", a.name));
+                    }
+                }
                 Kickoff::Failed(e) => {
                     pending.insert(a.name.clone());
                     self.note_failure(

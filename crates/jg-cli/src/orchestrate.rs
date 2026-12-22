@@ -744,10 +744,17 @@ fn summary(p: &Project, s: &board::Snapshot, json: bool) {
     }
 }
 
-/// HH:MM:SS (UTC).
+/// HH:MM:SS in local time (UTC if the local zone can't be read).
 pub fn clock(at: i64) -> String {
-    let s = at.rem_euclid(86_400);
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    let t: libc::time_t = at as libc::time_t;
+    // SAFETY: localtime_r only writes into the tm we own.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // Tests (board snapshots) stay zone-independent.
+    if cfg!(test) || unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        let s = at.rem_euclid(86_400);
+        return format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+    }
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 #[cfg(test)]
