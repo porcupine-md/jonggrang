@@ -1,0 +1,270 @@
+{
+  "id": "gruvbox",
+  "name": "Gruvbox",
+  "version": "1.1.0",
+  "description": "Gruvbox Dark and Light. Palette from https://github.com/morhetz/gruvbox",
+  "themes": [
+    {
+      "id": "gruvbox",
+      "name": "Gruvbox Dark",
+      "ui": {
+        "bg": "#282828",
+        "panelBg": "#32302f",
+        "barBg": "#1d2021",
+        "statusBg": "#458588",
+        "statusFg": "#fbf1c7",
+        "text": "#ebdbb2",
+        "dim": "#a89984",
+        "faint": "#7c6f64",
+        "accent": "#83a598",
+        "activeTabFg": "#fbf1c7",
+        "inactiveTabFg": "#928374",
+        "treeSelectedBg": "#504945",
+        "treeFocusBg": "#3c3836",
+        "dirty": "#fabd2f",
+        "error": "#fb4934",
+        "folder": "#ebdbb2",
+        "cursor": "#ebdbb2",
+        "scrollbar": "#665c54",
+        "gutter": "#7c6f64",
+        "currentLine": "#32302f",
+        "indentGuide": "#343330",
+        "gitAdded": "#b8bb26",
+        "gitModified": "#fabd2f",
+        "gitDeleted": "#fb4934"
+      },
+      "syntax": {
+        "comment": {
+          "fg": "#928374",
+          "italic": true
+        },
+        "keyword": {
+          "fg": "#fb4934"
+        },
+        "string": {
+          "fg": "#b8bb26"
+        },
+        "number": {
+          "fg": "#d3869b"
+        },
+        "boolean": {
+          "fg": "#d3869b"
+        },
+        "constant": {
+          "fg": "#d3869b"
+        },
+        "function": {
+          "fg": "#b8bb26"
+        },
+        "constructor": {
+          "fg": "#fabd2f"
+        },
+        "type": {
+          "fg": "#fabd2f"
+        },
+        "namespace": {
+          "fg": "#83a598"
+        },
+        "variable": {
+          "fg": "#ebdbb2"
+        },
+        "variable.builtin": {
+          "fg": "#d3869b"
+        },
+        "variable.member": {
+          "fg": "#83a598"
+        },
+        "property": {
+          "fg": "#83a598"
+        },
+        "attribute": {
+          "fg": "#8ec07c"
+        },
+        "tag": {
+          "fg": "#8ec07c"
+        },
+        "operator": {
+          "fg": "#8ec07c"
+        },
+        "punctuation": {
+          "fg": "#a89984"
+        },
+        "punctuation.special": {
+          "fg": "#fe8019"
+        },
+        "label": {
+          "fg": "#fe8019"
+        },
+        "escape": {
+          "fg": "#fe8019"
+        },
+        "embedded": {
+          "fg": "#ebdbb2"
+        },
+        "error": {
+          "fg": "#fb4934"
+        },
+        "markup.heading": {
+          "fg": "#b8bb26",
+          "bold": true
+        },
+        "markup.strong": {
+          "fg": "#ebdbb2",
+          "bold": true
+        },
+        "markup.italic": {
+          "fg": "#ebdbb2",
+          "italic": true
+        },
+        "markup.raw": {
+          "fg": "#b8bb26"
+        },
+        "markup.link": {
+          "fg": "#b8bb26"
+        },
+        "markup.link.url": {
+          "fg": "#b8bb26",
+          "underline": true
+        },
+        "markup.list": {
+          "fg": "#fb4934"
+        },
+        "markup.quote": {
+          "fg": "#928374",
+          "italic": true
+        }
+      }
+    },
+    {
+      "id": "gruvbox-light",
+      "name": "Gruvbox Light",
+      "ui": {
+        "bg": "#fbf1c7",
+        "panelBg": "#f2e5bc",
+        "barBg": "#ebdbb2",
+        "statusBg": "#076678",
+        "statusFg": "#fbf1c7",
+        "text": "#3c3836",
+        "dim": "#7c6f64",
+        "faint": "#a89984",
+        "accent": "#076678",
+        "activeTabFg": "#282828",
+        "inactiveTabFg": "#928374",
+        "treeSelectedBg": "#d5c4a1",
+        "treeFocusBg": "#ebdbb2",
+        "dirty": "#b57614",
+        "error": "#9d0006",
+        "folder": "#3c3836",
+        "cursor": "#3c3836",
+        "scrollbar": "#bdae93",
+        "gutter": "#a89984",
+        "currentLine": "#f2e5bc",
+        "indentGuide": "#f5e9bf",
+        "gitAdded": "#79740e",
+        "gitModified": "#b57614",
+        "gitDeleted": "#9d0006"
+      },
+      "syntax": {
+        "comment": {
+          "fg": "#928374",
+          "italic": true
+        },
+        "keyword": {
+          "fg": "#9d0006"
+        },
+        "string": {
+          "fg": "#79740e"
+        },
+        "number": {
+          "fg": "#8f3f71"
+        },
+        "boolean": {
+          "fg": "#8f3f71"
+        },
+        "constant": {
+          "fg": "#8f3f71"
+        },
+        "function": {
+          "fg": "#79740e"
+        },
+        "constructor": {
+          "fg": "#b57614"
+        },
+        "type": {
+          "fg": "#b57614"
+        },
+        "namespace": {
+          "fg": "#076678"
+        },
+        "variable": {
+          "fg": "#3c3836"
+        },
+        "variable.builtin": {
+          "fg": "#8f3f71"
+        },
+        "variable.member": {
+          "fg": "#076678"
+        },
+        "property": {
+          "fg": "#076678"
+        },
+        "attribute": {
+          "fg": "#427b58"
+        },
+        "tag": {
+          "fg": "#427b58"
+        },
+        "operator": {
+          "fg": "#427b58"
+        },
+        "punctuation": {
+          "fg": "#7c6f64"
+        },
+        "punctuation.special": {
+          "fg": "#af3a03"
+        },
+        "label": {
+          "fg": "#af3a03"
+        },
+        "escape": {
+          "fg": "#af3a03"
+        },
+        "embedded": {
+          "fg": "#3c3836"
+        },
+        "error": {
+          "fg": "#9d0006"
+        },
+        "markup.heading": {
+          "fg": "#79740e",
+          "bold": true
+        },
+        "markup.strong": {
+          "fg": "#3c3836",
+          "bold": true
+        },
+        "markup.italic": {
+          "fg": "#3c3836",
+          "italic": true
+        },
+        "markup.raw": {
+          "fg": "#79740e"
+        },
+        "markup.link": {
+          "fg": "#79740e"
+        },
+        "markup.link.url": {
+          "fg": "#79740e",
+          "underline": true
+        },
+        "markup.list": {
+          "fg": "#9d0006"
+        },
+        "markup.quote": {
+          "fg": "#928374",
+          "italic": true
+        }
+      }
+    }
+  ]
+}
