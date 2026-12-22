@@ -1,0 +1,444 @@
+//! `task *`, `lease list`, `diff`, `agent register`.
+use crate::project::{agent_required, Project};
+use crate::style::*;
+use crate::TaskCmd;
+use anyhow::{bail, Context};
+use clap::Args;
+use jg_proto::*;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::io::IsTerminal;
+
+#[derive(Args)]
+pub struct AddArgs {
+    #[arg(long)]
+    pub title: String,
+    #[arg(long, default_value = "")]
+    pub goal: String,
+    /// Lease globs, comma separated.
+    #[arg(long, value_delimiter = ',')]
+    pub paths: Vec<String>,
+    /// Dependency task ids, comma separated.
+    #[arg(long, value_delimiter = ',')]
+    pub deps: Vec<String>,
+    /// Route to an agent kind: claude | pi.
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Gate command run from the project root by `task done`.
+    #[arg(long)]
+    pub accept: Option<String>,
+    /// lead | worker | reviewer.
+    #[arg(long, default_value = "worker")]
+    pub role: String,
+    /// Explicit id (default: t<N>).
+    #[arg(long)]
+    pub id: Option<String>,
+}
+
+pub fn print_json(v: &impl serde::Serialize) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(v).unwrap_or_else(|_| "null".into())
+    );
+}
+
+pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
+    let l = &p.ledger;
+    match cmd {
+        TaskCmd::Import { plan } => {
+            let text = std::fs::read_to_string(&plan)
+                .with_context(|| format!("read {}", plan.display()))?;
+            let tasks = jg_core::parse_plan(&text)?;
+            let mut added = Vec::new();
+            let mut skipped = Vec::new();
+            for t in tasks {
+                if let Some(id) = &t.id {
+                    if l.get_task(id).is_ok() {
+                        skipped.push(id.clone());
+                        continue;
+                    }
+                }
+                added.push(l.add_task(t)?);
+            }
+            if json {
+                print_json(&json!({"added": added, "skipped": skipped}));
+            } else {
+                for t in &added {
+                    println!("{} {}  {}", green("+"), bold(&t.id), t.title);
+                }
+                for id in &skipped {
+                    println!("{} {}  {}", dim("="), bold(id), dim("already on the board"));
+                }
+                println!(
+                    "{}",
+                    dim(&format!(
+                        "imported {} task(s) from {}",
+                        added.len(),
+                        plan.display()
+                    ))
+                );
+            }
+            Ok(0)
+        }
+        TaskCmd::Add(a) => {
+            let role = Role::parse(&a.role).context("--role must be lead, worker or reviewer")?;
+            let t = l.add_task(NewTask {
+                id: a.id,
+                title: a.title,
+                goal: a.goal,
+                role,
+                paths: a.paths,
+                deps: a.deps,
+                agent: a.agent,
+                graph: None,
+                accept: a.accept,
+                preview: None,
+            })?;
+            if json {
+                print_json(&t);
+            } else {
+                println!("{} {}  {}", green("+"), bold(&t.id), t.title);
+            }
+            Ok(0)
+        }
+        TaskCmd::List { status } => {
+            let st = match status {
+                Some(s) => Some(TaskStatus::parse(&s).with_context(|| {
+                    format!("unknown status {s:?}: queued, claimed, running, review, blocked, done")
+                })?),
+                None => None,
+            };
+            let tasks = l.list_tasks(st)?;
+            let ready: HashSet<String> = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
+            if json {
+                let v: Vec<Value> = tasks
+                    .iter()
+                    .map(|t| with_ready(t, ready.contains(&t.id)))
+                    .collect();
+                print_json(&v);
+            } else if tasks.is_empty() {
+                println!("{}", dim("no tasks"));
+            } else {
+                for t in &tasks {
+                    println!("{}", task_line(t, ready.contains(&t.id)));
+                }
+            }
+            Ok(0)
+        }
+        TaskCmd::Get { id } => {
+            let t = l.get_task(&id)?;
+            let ready = l.ready_tasks()?.iter().any(|r| r.id == t.id);
+            if json {
+                print_json(&with_ready(&t, ready));
+            } else {
+                print_task(&t, ready, &l.touched(&t.id).unwrap_or_default());
+            }
+            Ok(0)
+        }
+        TaskCmd::Next { who } => {
+            let me = agent_required(who.agent)?;
+            if let Some(t) = l.current_task(&me)? {
+                if json {
+                    print_json(&t);
+                } else {
+                    println!(
+                        "{} {} already has {}; finish it first",
+                        yellow("!"),
+                        me,
+                        bold(&t.id)
+                    );
+                    print_task(&t, false, &[]);
+                }
+                return Ok(0);
+            }
+            match l.next_task(&me)? {
+                Some(t) => {
+                    if json {
+                        print_json(&t);
+                    } else {
+                        println!("{} {} claimed {}", green("✔"), me, bold(&t.id));
+                        print_task(&t, false, &[]);
+                    }
+                }
+                None => {
+                    if json {
+                        println!("null");
+                    } else {
+                        println!("{}", dim("no task ready for you"));
+                    }
+                }
+            }
+            Ok(0)
+        }
+        TaskCmd::Current { who } => {
+            let me = agent_required(who.agent)?;
+            match l.current_task(&me)? {
+                Some(t) if json => print_json(&t),
+                Some(t) => print_task(&t, false, &l.touched(&t.id).unwrap_or_default()),
+                None if json => println!("null"),
+                None => println!("{}", dim(&format!("{me} has no current task"))),
+            }
+            Ok(0)
+        }
+        TaskCmd::Done { id, who } => done(p, id, who.agent, json),
+        TaskCmd::Block { reason, who } => {
+            let me = agent_required(who.agent)?;
+            if reason.trim().is_empty() {
+                bail!("a reason is required");
+            }
+            let cur = l
+                .current_task(&me)?
+                .with_context(|| format!("{me} has no current task"))?;
+            let t = l.set_status(&cur.id, TaskStatus::Blocked, Some(&reason))?;
+            if json {
+                print_json(&t);
+            } else {
+                println!(
+                    "{} {} blocked: {}  {}",
+                    red("■"),
+                    bold(&t.id),
+                    reason,
+                    dim("(leases released)")
+                );
+            }
+            Ok(0)
+        }
+        TaskCmd::Retry { id } => {
+            let t = l.retry(&id)?;
+            if json {
+                print_json(&t);
+            } else {
+                println!("{} {} queued again", cyan("↺"), bold(&t.id));
+            }
+            Ok(0)
+        }
+    }
+}
+
+/// `task done`: refused while the agent has unread link messages (the batch
+/// is shown and acknowledged); exit 1 when the gate fails.
+fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> anyhow::Result<i32> {
+    let l = &p.ledger;
+    let me = agent_required(agent)?;
+    let id = match id {
+        Some(id) => id,
+        None => {
+            l.current_task(&me)?
+                .with_context(|| format!("{me} has no current task"))?
+                .id
+        }
+    };
+    if let Some(batch) = jg_link::take_batch(
+        &p.inbox,
+        &me,
+        jg_link::BATCH_MAX_MSGS,
+        jg_link::BATCH_MAX_CHARS,
+    )? {
+        let msg = "task done refused: you had unread link messages (now marked read). \
+                   Act on them, then run task done again.";
+        if json {
+            print_json(&json!({"refused": msg, "task": id, "messages": batch}));
+        } else {
+            println!("{} {msg}\n\n{batch}", red("✗"));
+        }
+        return Ok(1);
+    }
+    if !json {
+        let t = l.get_task(&id)?;
+        if let Some(a) = &t.accept {
+            eprintln!("{} {} gate: {}", dim("…"), bold(&id), dim(a));
+        }
+    }
+    let (t, gate) = l.finish(&id, &me)?;
+    if json {
+        print_json(&json!({"task": t, "gate": gate}));
+    } else if gate.passed {
+        let commit = t
+            .note
+            .as_deref()
+            .map(|c| format!("  commit {}", cyan(c)))
+            .unwrap_or_default();
+        println!(
+            "{} {} done{commit}  {}",
+            green("✔"),
+            bold(&t.id),
+            dim("(leases released)")
+        );
+    } else {
+        println!(
+            "{} {} gate failed: task is now {}\n{}",
+            red("✗"),
+            bold(&t.id),
+            red(t.status.as_str()),
+            tail(&gate.output, 40)
+        );
+    }
+    Ok(if gate.passed { 0 } else { 1 })
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.trim_end().lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+fn with_ready(t: &Task, ready: bool) -> Value {
+    let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.insert("ready".into(), json!(ready));
+    }
+    v
+}
+
+fn task_line(t: &Task, ready: bool) -> String {
+    let icon = status_color(t.status, status_icon(t.status));
+    let st = status_color(t.status, &format!("{:<8}", t.status.as_str()));
+    let who = t
+        .assignee
+        .as_deref()
+        .map(magenta)
+        .unwrap_or_else(|| dim("—"));
+    let extra = if t.status == TaskStatus::Queued {
+        if ready {
+            cyan("ready")
+        } else {
+            dim(&format!("waits {}", t.deps.join(",")))
+        }
+    } else {
+        String::new()
+    };
+    format!(
+        "{icon} {} {st} {}  {}  {extra}",
+        bold(&pad(&t.id, 4)),
+        pad(&trunc(&t.title, 34), 34),
+        pad(&who, 10)
+    )
+}
+
+fn print_task(t: &Task, ready: bool, touched: &[Touched]) {
+    println!("{}", task_line(t, ready));
+    let kv = |k: &str, v: String| println!("    {} {v}", dim(&format!("{k:<8}")));
+    if !t.goal.trim().is_empty() {
+        kv("goal", t.goal.trim().to_string());
+    }
+    if !t.paths.is_empty() {
+        kv("paths", t.paths.join("  "));
+    }
+    if !t.deps.is_empty() {
+        kv("deps", t.deps.join(", "));
+    }
+    if let Some(a) = &t.agent {
+        kv("route", a.clone());
+    }
+    if t.role != Role::Worker {
+        kv("role", t.role.as_str().into());
+    }
+    if let Some(a) = &t.accept {
+        kv("gate", a.clone());
+    }
+    if let Some(n) = &t.note {
+        kv("note", tail(n, 6));
+    }
+    if !touched.is_empty() {
+        kv(
+            "touched",
+            touched
+                .iter()
+                .map(|x| x.path.as_str())
+                .collect::<Vec<_>>()
+                .join("  "),
+        );
+    }
+}
+
+pub fn lease_list(p: &Project, json: bool) -> anyhow::Result<i32> {
+    let leases = p.ledger.leases()?;
+    if json {
+        print_json(&leases);
+    } else if leases.is_empty() {
+        println!("{}", dim("no leases held"));
+    } else {
+        let w = leases
+            .iter()
+            .map(|l| l.glob.chars().count())
+            .max()
+            .unwrap_or(0);
+        for l in &leases {
+            println!(
+                "{}  {}  {}  {}",
+                pad(&l.glob, w),
+                bold(&pad(&l.task_id, 4)),
+                magenta(&pad(&l.holder, 10)),
+                dim(&ago(l.acquired_at))
+            );
+        }
+    }
+    Ok(0)
+}
+
+pub fn diff(p: &Project, id: &str, json: bool) -> anyhow::Result<i32> {
+    let d = jg_core::task_diff(&p.ledger, id)?;
+    if json {
+        print_json(&json!({"task": id, "diff": d}));
+        return Ok(0);
+    }
+    if d.is_empty() {
+        println!("{}", dim(&format!("{id}: no changes")));
+        return Ok(0);
+    }
+    let color = color_on() && std::io::stdout().is_terminal();
+    for line in d.lines() {
+        if !color {
+            println!("{line}");
+        } else if line.starts_with("+++") || line.starts_with("---") {
+            println!("{}", bold(line));
+        } else if line.starts_with('+') {
+            println!("{}", green(line));
+        } else if line.starts_with('-') {
+            println!("{}", red(line));
+        } else if line.starts_with("@@") {
+            println!("{}", cyan(line));
+        } else {
+            println!("{line}");
+        }
+    }
+    Ok(0)
+}
+
+pub fn register(
+    p: &Project,
+    name: String,
+    role: &str,
+    kind: String,
+    pane: Option<String>,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let role = Role::parse(role).context("--role must be lead, worker or reviewer")?;
+    let info = AgentInfo {
+        name,
+        role,
+        kind,
+        pane_id: pane,
+        status: "idle".into(),
+        context_used: None,
+        last_seen: now(),
+    };
+    p.ledger.register_agent(info.clone())?;
+    p.ledger.emit(
+        "agent.registered",
+        None,
+        Some(&info.name),
+        json!({"role": role.as_str(), "kind": info.kind}),
+    )?;
+    if json {
+        print_json(&info);
+    } else {
+        println!(
+            "{} registered {} ({}, {})",
+            green("✔"),
+            bold(&info.name),
+            info.kind,
+            role.as_str()
+        );
+    }
+    Ok(0)
+}

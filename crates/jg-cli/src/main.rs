@@ -1,3 +1,229 @@
+//! `jonggrang`: the one binary. Wires jg-core (board, leases), jg-link (bus),
+//! jg-hook (policies), jg-runtime (herdr) and jg-mcp (agent tools).
+//!
+//! Every read/act command takes `--json` for machine output. Errors print
+//! `error: ...` on stderr and exit 1.
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+mod board;
+mod hook;
+mod link;
+mod orchestrate;
+mod project;
+mod setup;
+mod style;
+mod task;
+
+#[derive(Parser)]
+#[command(
+    name = "jonggrang",
+    version,
+    about = "Many coding agents, one checkout: tasks, file leases, a link bus and guardrail hooks."
+)]
+struct Cli {
+    /// Project root (default: $JG_ROOT, else the nearest ancestor with
+    /// `.jonggrang/`, else the git toplevel, else the current directory).
+    #[arg(long, global = true, value_name = "DIR")]
+    root: Option<PathBuf>,
+    /// Machine-readable JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+/// `--agent <name>`: who is acting (default $JG_AGENT).
+#[derive(Args, Clone, Default)]
+pub struct AgentArg {
+    /// Agent name (default: $JG_AGENT).
+    #[arg(long = "agent", value_name = "NAME")]
+    pub agent: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create .jonggrang/, git-ignore it and install hooks + MCP for agent kinds.
+    Init {
+        /// Agent kinds to wire up.
+        #[arg(long, value_delimiter = ',', default_value = "claude,pi")]
+        agents: Vec<String>,
+    },
+    /// The task board.
+    #[command(subcommand)]
+    Task(TaskCmd),
+    /// File leases.
+    #[command(subcommand)]
+    Lease(LeaseCmd),
+    /// Diff of everything a task touched (base -> current file).
+    Diff { task: String },
+    /// The link bus: messages between agents.
+    #[command(subcommand)]
+    Link(LinkCmd),
+    /// Event log as NDJSON.
+    Events {
+        /// Only events with seq > N.
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+        /// Keep streaming new events.
+        #[arg(long, short)]
+        follow: bool,
+    },
+    /// The board: tasks, agents, leases, recent events.
+    Status {
+        /// Redraw every second until Ctrl-C.
+        #[arg(long, short)]
+        watch: bool,
+    },
+    /// Hook entry point for agents: native JSON on stdin, decision on stdout.
+    Hook {
+        /// pre_tool | post_tool | prompt_submit | stop | session_start
+        event: String,
+        /// Agent kind: claude | pi.
+        #[arg(long = "agent", value_name = "KIND")]
+        kind: String,
+    },
+    /// MCP server on stdin/stdout (task_*, lease_*, link_* tools).
+    Mcp {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Start the team in a herdr workspace.
+    Up(orchestrate::UpArgs),
+    /// Orchestrator loop: board + nudge idle workers + deliver messages.
+    Watch {
+        /// Seconds between rounds.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
+    /// Check herdr, agent CLIs, hooks and the database.
+    Doctor,
+    /// Agent registry (for scripts and tests).
+    #[command(subcommand, hide = true)]
+    Agent(AgentCmd),
+}
+
+#[derive(Subcommand)]
+pub enum TaskCmd {
+    /// Import tasks from a plan YAML file.
+    Import { plan: PathBuf },
+    /// Add one task.
+    Add(task::AddArgs),
+    /// List tasks.
+    List {
+        /// queued | claimed | running | review | blocked | done
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show one task.
+    Get { id: String },
+    /// Claim the next ready task for the agent (acquires its leases).
+    Next {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// The agent's current (claimed/running) task.
+    Current {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Finish a task: run its gate; pass -> done + commit, fail -> review.
+    Done {
+        /// Task id (default: the agent's current task).
+        id: Option<String>,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Block the agent's current task with a reason (releases its leases).
+    Block {
+        #[arg(allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Put a review/blocked task back in the queue.
+    Retry { id: String },
+}
+
+#[derive(Subcommand)]
+pub enum LeaseCmd {
+    /// Who holds which glob.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum LinkCmd {
+    /// Send a message (from --agent / $JG_AGENT, else "human").
+    Send {
+        to: String,
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true, trailing_var_arg = true)]
+        message: Vec<String>,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Read (and acknowledge) the next batch of unread messages.
+    Inbox {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Agents with status, current task and context use.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Register (or update) an agent in the ledger.
+    Register {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long, default_value = "claude")]
+        kind: String,
+        #[arg(long)]
+        pane: Option<String>,
+    },
+}
+
 fn main() {
-    println!("jonggrang v2 (wiring pending)");
+    let cli = Cli::parse();
+    // `hook` handles its own errors: it must never fail closed by accident.
+    if let Cmd::Hook { event, kind } = &cli.cmd {
+        std::process::exit(hook::run(event, kind));
+    }
+    style::init(cli.json);
+    let code = match dispatch(cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{} {e:#}", style::red(&style::bold("error:")));
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+/// Exit code on success paths; `Err` prints and exits 1.
+fn dispatch(cli: Cli) -> anyhow::Result<i32> {
+    let root = project::resolve_root(cli.root.as_deref());
+    let json = cli.json;
+    match cli.cmd {
+        Cmd::Init { agents } => setup::init(&root, &agents, json),
+        Cmd::Doctor => setup::doctor(&root, json),
+        Cmd::Task(c) => task::run(&project::open(&root)?, c, json),
+        Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
+        Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
+        Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
+        Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
+        Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
+        Cmd::Mcp { who } => link::mcp(&root, who.agent),
+        Cmd::Up(a) => orchestrate::up(&project::open(&root)?, a, json),
+        Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
+        Cmd::Agent(AgentCmd::Register {
+            name,
+            role,
+            kind,
+            pane,
+        }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
+        Cmd::Hook { .. } => unreachable!("handled in main"),
+    }
 }

@@ -294,6 +294,7 @@ dependencies = [
  "jg-mcp",
  "jg-proto",
  "jg-runtime",
+ "libc",
  "serde",
  "serde_json",
  "serde_yaml",

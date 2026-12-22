@@ -1,0 +1,484 @@
+//! `status` (the board) and `events`.
+use crate::project::Project;
+use crate::style::*;
+use crate::task::print_json;
+use jg_proto::*;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::time::Duration;
+
+/// Board order: active work first, then trouble, then the queue, then done.
+fn rank(s: TaskStatus) -> u8 {
+    match s {
+        TaskStatus::Running => 0,
+        TaskStatus::Claimed => 1,
+        TaskStatus::Review => 2,
+        TaskStatus::Blocked => 3,
+        TaskStatus::Queued => 4,
+        TaskStatus::Done => 5,
+    }
+}
+
+pub struct Snapshot {
+    pub tasks: Vec<Task>,
+    pub ready: HashSet<String>,
+    pub agents: Vec<AgentInfo>,
+    pub leases: Vec<Lease>,
+    pub events: Vec<Event>,
+}
+
+pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
+    let l = &p.ledger;
+    let mut tasks = l.list_tasks(None)?;
+    tasks.sort_by_key(|t| (rank(t.status), t.created_at, natural(&t.id)));
+    let ready = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
+    let events = recent_events(p, n_events)?;
+    Ok(Snapshot {
+        tasks,
+        ready,
+        agents: l.list_agents()?,
+        leases: l.leases()?,
+        events,
+    })
+}
+
+/// Sort key for ids like t2 < t10.
+fn natural(id: &str) -> (String, u64) {
+    let digits: String = id
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let n = digits
+        .chars()
+        .rev()
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0);
+    (id[..id.len() - digits.len()].to_string(), n)
+}
+
+fn recent_events(p: &Project, n: usize) -> anyhow::Result<Vec<Event>> {
+    let ev = p.ledger.events_since(0)?;
+    Ok(ev[ev.len().saturating_sub(n)..].to_vec())
+}
+
+pub fn status(p: &Project, watch: bool, json: bool) -> anyhow::Result<i32> {
+    if json {
+        let s = snapshot(p, 8)?;
+        print_json(&snapshot_json(p, &s));
+        return Ok(0);
+    }
+    if !watch {
+        print!("{}", render(p, &snapshot(p, 8)?, None));
+        return Ok(0);
+    }
+    loop {
+        let frame = render(p, &snapshot(p, 8)?, None);
+        let mut o = std::io::stdout();
+        let _ = write!(
+            o,
+            "\x1b[H\x1b[2J{frame}{}",
+            dim("  watching · Ctrl-C to quit\n")
+        );
+        let _ = o.flush();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+pub fn counts(tasks: &[Task]) -> HashMap<TaskStatus, usize> {
+    let mut c = HashMap::new();
+    for t in tasks {
+        *c.entry(t.status).or_insert(0) += 1;
+    }
+    c
+}
+
+pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
+    let c = counts(&s.tasks);
+    let counts: serde_json::Map<String, Value> = [
+        TaskStatus::Queued,
+        TaskStatus::Claimed,
+        TaskStatus::Running,
+        TaskStatus::Review,
+        TaskStatus::Blocked,
+        TaskStatus::Done,
+    ]
+    .iter()
+    .map(|st| {
+        (
+            st.as_str().to_string(),
+            json!(c.get(st).copied().unwrap_or(0)),
+        )
+    })
+    .collect();
+    let tasks: Vec<Value> = s
+        .tasks
+        .iter()
+        .map(|t| {
+            let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+            v["ready"] = json!(s.ready.contains(&t.id));
+            v
+        })
+        .collect();
+    json!({
+        "project": p.name(),
+        "root": p.root,
+        "counts": counts,
+        "tasks": tasks,
+        "agents": s.agents,
+        "leases": s.leases,
+        "events": s.events,
+    })
+}
+
+/// The board as text. `live` overrides agent statuses (from herdr).
+pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>) -> String {
+    let w = term_width().clamp(60, 160);
+    let mut o = String::new();
+    let c = counts(&s.tasks);
+    let n = |st| c.get(&st).copied().unwrap_or(0);
+
+    // ── header
+    let active = n(TaskStatus::Running) + n(TaskStatus::Claimed);
+    let trouble = n(TaskStatus::Review) + n(TaskStatus::Blocked);
+    let mut parts = vec![format!("{} tasks", bold(&s.tasks.len().to_string()))];
+    if n(TaskStatus::Done) > 0 {
+        parts.push(green(&format!("✔ {} done", n(TaskStatus::Done))));
+    }
+    if active > 0 {
+        parts.push(yellow(&format!("● {active} active")));
+    }
+    if trouble > 0 {
+        parts.push(red(&format!("◆ {trouble} need attention")));
+    }
+    if n(TaskStatus::Queued) > 0 {
+        parts.push(dim(&format!("○ {} queued", n(TaskStatus::Queued))));
+    }
+    let total = s.tasks.len().max(1);
+    let progress = progress_bar(n(TaskStatus::Done), total, 20);
+    o.push('\n');
+    o.push_str(&format!(
+        " {} {}  {}\n",
+        badge(" JONGGRANG "),
+        bold(&p.name()),
+        dim(&p.root.display().to_string())
+    ));
+    o.push_str(&format!(" {}  {}\n", progress, parts.join(&dim("  ·  "))));
+
+    // ── tasks
+    section(&mut o, "TASKS", w);
+    if s.tasks.is_empty() {
+        o.push_str(&format!(
+            "   {}\n",
+            dim("no tasks yet: jonggrang task import <plan.yaml>")
+        ));
+    }
+    let status_of: HashMap<&str, TaskStatus> =
+        s.tasks.iter().map(|t| (t.id.as_str(), t.status)).collect();
+    let id_w = s.tasks.iter().map(|t| t.id.len()).max().unwrap_or(2).max(2);
+    let title_w = s
+        .tasks
+        .iter()
+        .map(|t| t.title.chars().count())
+        .max()
+        .unwrap_or(10)
+        .clamp(10, (w / 4).clamp(16, 36));
+    let deps_w = s
+        .tasks
+        .iter()
+        .map(|t| {
+            if t.deps.is_empty() {
+                0
+            } else {
+                2 + t.deps.join(" ").len()
+            }
+        })
+        .max()
+        .unwrap_or(0)
+        .min(16);
+    for t in &s.tasks {
+        let icon = status_color(t.status, status_icon(t.status));
+        let state = if t.status == TaskStatus::Queued && s.ready.contains(&t.id) {
+            cyan("ready")
+        } else {
+            status_color(t.status, t.status.as_str())
+        };
+        let who = match &t.assignee {
+            Some(a) => magenta(a),
+            None => dim("—"),
+        };
+        let deps = if t.deps.is_empty() {
+            String::new()
+        } else {
+            let ds: Vec<String> = t
+                .deps
+                .iter()
+                .map(|d| match status_of.get(d.as_str()) {
+                    Some(TaskStatus::Done) => green(d),
+                    Some(st) if st.is_active() => yellow(d),
+                    _ => dim(d),
+                })
+                .collect();
+            format!("{} {}", dim("⤷"), ds.join(" "))
+        };
+        let fixed = 3 + id_w + 2 + title_w + 2 + 8 + 2 + 10 + 2 + deps_w + 2;
+        let globs_w = w.saturating_sub(fixed).max(10);
+        let globs = if t.status == TaskStatus::Done {
+            t.note
+                .as_deref()
+                .filter(|n| !n.is_empty() && !n.contains('\n') && n.len() <= 12)
+                .map(|c| dim(&format!("commit {c}")))
+                .unwrap_or_default()
+        } else {
+            fit_list(&t.paths, globs_w)
+        };
+        o.push_str(&format!(
+            "  {} {}  {}  {}  {}  {}  {}\n",
+            icon,
+            bold(&pad(&t.id, id_w)),
+            pad(&trunc(&t.title, title_w), title_w),
+            pad(&state, 8),
+            pad(&who, 10),
+            pad(&deps, deps_w),
+            globs
+        ));
+        if matches!(t.status, TaskStatus::Review | TaskStatus::Blocked) {
+            if let Some(note) = &t.note {
+                let line = note.trim().lines().rev().find(|l| !l.trim().is_empty());
+                if let Some(line) = line {
+                    o.push_str(&format!(
+                        "  {}  {}\n",
+                        " ".repeat(id_w + 2),
+                        red(&trunc(
+                            &format!("↳ {}", line.trim()),
+                            w.saturating_sub(id_w + 6)
+                        ))
+                    ));
+                }
+            }
+        }
+    }
+
+    // ── agents
+    section(&mut o, "AGENTS", w);
+    if s.agents.is_empty() {
+        o.push_str(&format!("   {}\n", dim("no agents: jonggrang up")));
+    } else {
+        let current: HashMap<&str, &str> = s
+            .tasks
+            .iter()
+            .filter(|t| t.status.is_active())
+            .filter_map(|t| t.assignee.as_deref().map(|a| (a, t.id.as_str())))
+            .collect();
+        let name_w = s
+            .agents
+            .iter()
+            .map(|a| a.name.len())
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        o.push_str(&format!(
+            "   {}\n",
+            dim(&format!(
+                "{}  {:<6}  {:<8}  {:<8}  {:<5}  {:<16}  seen",
+                pad("name", name_w),
+                "kind",
+                "role",
+                "status",
+                "task",
+                "context"
+            ))
+        ));
+        for a in &s.agents {
+            let st = live
+                .and_then(|m| m.get(&a.name))
+                .cloned()
+                .unwrap_or_else(|| a.status.clone());
+            let kind = match a.kind.as_str() {
+                "claude" => blue(&a.kind),
+                "pi" => magenta(&a.kind),
+                k => k.to_string(),
+            };
+            let task = current
+                .get(a.name.as_str())
+                .map(|t| bold(t))
+                .unwrap_or_else(|| dim("—"));
+            o.push_str(&format!(
+                "   {}  {}  {}  {}  {}  {}  {}\n",
+                bold(&pad(&a.name, name_w)),
+                pad(&kind, 6),
+                pad(&dim(a.role.as_str()), 8),
+                pad(&agent_status(&st), 8),
+                pad(&task, 5),
+                pad(&meter(a.context_used, 10), 16),
+                dim(&ago(a.last_seen))
+            ));
+        }
+    }
+
+    // ── leases
+    if !s.leases.is_empty() {
+        section(&mut o, "LEASES", w);
+        // One line per task: holder, then its globs (wrapped).
+        let mut by_task: Vec<(&str, &str, Vec<String>)> = Vec::new();
+        for l in &s.leases {
+            match by_task.iter_mut().find(|(t, _, _)| *t == l.task_id) {
+                Some(e) => e.2.push(l.glob.clone()),
+                None => by_task.push((&l.task_id, &l.holder, vec![l.glob.clone()])),
+            }
+        }
+        let hw = by_task.iter().map(|b| b.1.len()).max().unwrap_or(0);
+        let room = w.saturating_sub(3 + id_w + 2 + hw + 2 + 1).max(16);
+        for (task, holder, globs) in &by_task {
+            let mut lines: Vec<String> = vec![String::new()];
+            for g in globs {
+                let cur = lines.last_mut().expect("non-empty");
+                if !cur.is_empty() && cur.chars().count() + 2 + g.chars().count() > room {
+                    lines.push(g.clone());
+                } else {
+                    if !cur.is_empty() {
+                        cur.push_str("  ");
+                    }
+                    cur.push_str(g);
+                }
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let head = if i == 0 {
+                    format!("{}  {}", bold(&pad(task, id_w)), magenta(&pad(holder, hw)))
+                } else {
+                    " ".repeat(id_w + 2 + hw)
+                };
+                o.push_str(&format!("   {head}  {line}\n"));
+            }
+        }
+    }
+
+    // ── events
+    if !s.events.is_empty() {
+        section(&mut o, "RECENT", w);
+        for e in &s.events {
+            o.push_str(&format!("   {}\n", event_line(e, w.saturating_sub(4))));
+        }
+    }
+    o.push('\n');
+    o
+}
+
+/// As many items as fit in `w` columns, then `+N`.
+fn fit_list(items: &[String], w: usize) -> String {
+    let mut out = String::new();
+    for (i, it) in items.iter().enumerate() {
+        let more = items.len() - i - 1;
+        let suffix = if more > 0 {
+            format!(" +{more}")
+        } else {
+            String::new()
+        };
+        let sep = if out.is_empty() { "" } else { "  " };
+        if width(&out) + sep.len() + it.chars().count() + suffix.len() > w {
+            let rest = items.len() - i;
+            if out.is_empty() {
+                return dim(&trunc(it, w));
+            }
+            return format!("{}{}", dim(&out), dim(&format!(" +{rest}")));
+        }
+        out.push_str(sep);
+        out.push_str(it);
+    }
+    dim(&out)
+}
+
+fn section(o: &mut String, title: &str, w: usize) {
+    let rule = "─".repeat(w.saturating_sub(title.len() + 5).min(100));
+    o.push_str(&format!("\n {} {}\n", bold(title), dim(&rule)));
+}
+
+fn progress_bar(done: usize, total: usize, cells: usize) -> String {
+    let full = (done * cells + total / 2) / total;
+    format!(
+        "{}{} {}",
+        green(&"█".repeat(full)),
+        dim(&"░".repeat(cells - full.min(cells))),
+        dim(&format!("{done}/{total}"))
+    )
+}
+
+fn event_line(e: &Event, w: usize) -> String {
+    let kind = if e.kind.ends_with(".done") || e.kind.ends_with(".delivered") {
+        green(&e.kind)
+    } else if e.kind.contains("blocked") || e.kind.contains("review") || e.kind.contains("fail") {
+        red(&e.kind)
+    } else if e.kind.starts_with("link.") {
+        cyan(&e.kind)
+    } else if e.kind.contains("claimed") || e.kind.contains("running") {
+        yellow(&e.kind)
+    } else {
+        e.kind.clone()
+    };
+    let detail = event_detail(&e.data);
+    let who = [e.task_id.as_deref(), e.agent.as_deref()]
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let head = format!(
+        "{}  {}  {}",
+        dim(&format!("{:>4}", ago(e.at))),
+        pad(&kind, 16),
+        pad(&magenta(&who), 14)
+    );
+    let room = w.saturating_sub(width(&head) + 2);
+    format!("{head}  {}", dim(&trunc(&detail, room)))
+}
+
+fn event_detail(d: &Value) -> String {
+    let Value::Object(m) = d else {
+        return String::new();
+    };
+    m.iter()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| {
+            let s = match v {
+                Value::String(s) => s.lines().next().unwrap_or("").to_string(),
+                Value::Array(a) => a
+                    .iter()
+                    .map(|x| {
+                        x.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| x.to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+                other => other.to_string(),
+            };
+            if k == "to" {
+                format!("→ {s}")
+            } else {
+                format!("{k}={s}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// `events`: NDJSON, optionally following.
+pub fn events(p: &Project, since: i64, follow: bool) -> anyhow::Result<i32> {
+    let mut last = since;
+    let mut out = std::io::stdout();
+    loop {
+        for e in p.ledger.events_since(last)? {
+            last = last.max(e.seq);
+            if writeln!(out, "{}", serde_json::to_string(&e)?).is_err() {
+                return Ok(0); // reader went away
+            }
+        }
+        let _ = out.flush();
+        if !follow {
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}

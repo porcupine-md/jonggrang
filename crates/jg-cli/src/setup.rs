@@ -1,0 +1,240 @@
+//! `init` and `doctor`.
+use crate::style::*;
+use crate::task::print_json;
+use anyhow::{bail, Context};
+use jg_proto::Ledger;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+pub const KINDS: &[&str] = &["claude", "pi"];
+
+/// This binary, canonicalized: what hooks and MCP configs point at.
+pub fn self_bin() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe().context("locate jonggrang binary")?;
+    Ok(exe.canonicalize().unwrap_or(exe))
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .map(|r| r.display().to_string())
+        .unwrap_or_else(|_| p.display().to_string())
+}
+
+/// Append `.jonggrang/` to `<root>/.gitignore` unless an equivalent line exists.
+/// Returns true when the file changed.
+fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
+    let p = root.join(".gitignore");
+    let cur = match std::fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
+    };
+    let present = cur.lines().any(|l| {
+        matches!(
+            l.trim(),
+            ".jonggrang" | ".jonggrang/" | "/.jonggrang" | "/.jonggrang/"
+        )
+    });
+    if present {
+        return Ok(false);
+    }
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(".jonggrang/\n");
+    std::fs::write(&p, next).with_context(|| format!("write {}", p.display()))?;
+    Ok(true)
+}
+
+pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
+    let kinds: Vec<String> = agents
+        .iter()
+        .map(|k| k.trim().to_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if let Some(bad) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
+        bail!("unknown agent kind {bad:?}: use claude and/or pi");
+    }
+    std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+    let fresh = !crate::project::is_initialised(root);
+    let p = crate::project::open_unchecked(root)?;
+    let mut written = vec![jg_core::db_path(root)];
+    let gi = ensure_gitignore(root)?;
+    if gi {
+        written.push(root.join(".gitignore"));
+    }
+    let bin = self_bin()?;
+    for k in &kinds {
+        written.extend(jg_hook::install(k, root, &bin)?);
+    }
+    if fresh {
+        let _ = p
+            .ledger
+            .emit("project.init", None, None, json!({"agents": kinds}));
+    }
+    if json {
+        print_json(&json!({
+            "root": root,
+            "bin": bin,
+            "agents": kinds,
+            "created": fresh,
+            "written": written,
+        }));
+        return Ok(0);
+    }
+    println!(
+        "{} {} jonggrang in {}",
+        green("✔"),
+        if fresh { "initialised" } else { "refreshed" },
+        bold(&root.display().to_string())
+    );
+    for w in &written {
+        let note = if w.ends_with("state.db") {
+            "board, leases, link bus"
+        } else if w.ends_with(".gitignore") {
+            "ignores .jonggrang/"
+        } else if w.ends_with("settings.json") {
+            "claude hooks"
+        } else if w.ends_with(".mcp.json") {
+            "claude MCP server"
+        } else if w.ends_with("jonggrang.ts") {
+            "pi extension (hooks + tools)"
+        } else {
+            ""
+        };
+        println!("  {} {}  {}", dim("•"), pad(&rel(root, w), 32), dim(note));
+    }
+    println!("  {} {}", dim("bin"), dim(&bin.display().to_string()));
+    println!(
+        "\n  next: {}  then  {}",
+        cyan("jonggrang task import plan.yaml"),
+        cyan("jonggrang up")
+    );
+    Ok(0)
+}
+
+fn on_path(cmd: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|p| p.is_file())
+}
+
+pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
+    let mut checks: Vec<(String, bool, String)> = Vec::new();
+    let mut add = |name: &str, ok: bool, detail: String| checks.push((name.into(), ok, detail));
+
+    match jg_runtime::Herdr::connect() {
+        Ok(h) => match h.ping() {
+            Ok(()) => add(
+                "herdr",
+                true,
+                format!("socket {}", h.socket_path().display()),
+            ),
+            Err(e) => add("herdr", false, e.to_string()),
+        },
+        Err(e) => add("herdr", false, e.to_string()),
+    }
+    for k in KINDS {
+        match on_path(k) {
+            Some(p) => add(&format!("{k} on PATH"), true, p.display().to_string()),
+            None => add(&format!("{k} on PATH"), false, "not found".into()),
+        }
+    }
+    let db = jg_core::db_path(root);
+    if db.is_file() {
+        match crate::project::open(root) {
+            Ok(p) => match p.ledger.list_tasks(None) {
+                Ok(t) => add(
+                    "database",
+                    true,
+                    format!("{} ({} tasks)", rel(root, &db), t.len()),
+                ),
+                Err(e) => add("database", false, e.to_string()),
+            },
+            Err(e) => add("database", false, format!("{e:#}")),
+        }
+    } else {
+        add("database", false, "missing: run `jonggrang init`".into());
+    }
+    let bin = self_bin().ok();
+    let settings = root.join(".claude/settings.json");
+    let claude_ok = std::fs::read_to_string(&settings)
+        .map(|s| s.contains(" hook pre_tool --agent claude"))
+        .unwrap_or(false);
+    add(
+        "claude hooks",
+        claude_ok,
+        if claude_ok {
+            rel(root, &settings)
+        } else {
+            "not installed: jonggrang init --agents claude".into()
+        },
+    );
+    let mcp_ok = std::fs::read_to_string(root.join(".mcp.json"))
+        .map(|s| s.contains("jonggrang"))
+        .unwrap_or(false);
+    add(
+        "claude MCP",
+        mcp_ok,
+        if mcp_ok {
+            ".mcp.json".into()
+        } else {
+            "not installed".into()
+        },
+    );
+    let ext = root.join(".pi/extensions/jonggrang.ts");
+    let pi_ok = ext.is_file();
+    add(
+        "pi extension",
+        pi_ok,
+        if pi_ok {
+            rel(root, &ext)
+        } else {
+            "not installed: jonggrang init --agents pi".into()
+        },
+    );
+    if let Some(b) = &bin {
+        let s = std::fs::read_to_string(&settings).unwrap_or_default()
+            + &std::fs::read_to_string(&ext).unwrap_or_default();
+        let b = b.display().to_string();
+        if (claude_ok || pi_ok) && !s.contains(&b) {
+            add(
+                "hook binary",
+                false,
+                format!("hooks point at another jonggrang binary; re-run init to use {b}"),
+            );
+        }
+    }
+    let gi = std::fs::read_to_string(root.join(".gitignore"))
+        .map(|s| {
+            s.lines()
+                .any(|l| l.trim().trim_matches('/') == ".jonggrang")
+        })
+        .unwrap_or(false);
+    add(
+        ".gitignore",
+        gi,
+        if gi {
+            ".jonggrang/ ignored".into()
+        } else {
+            ".jonggrang/ not ignored".into()
+        },
+    );
+
+    let all_ok = checks.iter().all(|c| c.1);
+    if json {
+        let v: Vec<_> = checks
+            .iter()
+            .map(|(n, ok, d)| json!({"check": n, "ok": ok, "detail": d}))
+            .collect();
+        print_json(&json!({"ok": all_ok, "checks": v}));
+    } else {
+        for (n, ok, d) in &checks {
+            let mark = if *ok { green("✔") } else { red("✗") };
+            println!(" {mark} {}  {}", pad(n, 14), dim(d));
+        }
+    }
+    Ok(if all_ok { 0 } else { 1 })
+}
