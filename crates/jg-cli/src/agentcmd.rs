@@ -1,5 +1,5 @@
-//! `jonggrang agent add|stop`: change a running team (the candi session
-//! `up` recorded in `.jonggrang/runtime.json`).
+//! `jonggrang agent add|stop|restart|forget|prune|hide|show`: change a
+//! running team (the candi session `up` recorded in `.jonggrang/runtime.json`).
 use crate::engine::{reclaim_reason, PaneLive, JONGGRANG};
 use crate::orchestrate::{self, Member};
 use crate::project::Project;
@@ -274,40 +274,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     };
     orchestrate::assign_ids(p, std::slice::from_mut(&mut m))?;
 
-    // Beside the tab's last agent pane, else the board (an empty tab).
-    let tid = tab_id(&r, p, &tab)?;
-    let panes = pane_tabs(&r)?;
-    let members = tab_members(p, &team, &panes, &tab.name)?;
-    let beside = members
-        .iter()
-        .rev()
-        .filter_map(|x| x.pane_id.clone())
-        .find(|x| panes.get(x) == Some(&tid))
-        .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
-        .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
-    let pane = orchestrate::spawn_member(p, &r.h, &m, &beside, r.session.as_deref())?;
-
-    // As `up`: register as starting, record the kickoff (the board delivers
-    // it once the agent is ready), start the harness.
-    let hname = orchestrate::candi_name(&r.h, &p.name(), &m.name);
-    p.ledger.register_agent(AgentInfo {
-        id: m.id.clone(),
-        name: m.name.clone(),
-        aliases: vec![],
-        role,
-        kind: m.kind.clone(),
-        pane_id: Some(pane.clone()),
-        status: "starting".into(),
-        context_used: None,
-        last_seen: now(),
-    })?;
-    let info = p.ledger.get_agent(&m.id)?;
-    let _ =
-        r.h.set_title(&pane, &crate::engine::pane_title(&info, None));
-    crate::engine::set_kickoff(p, &m.id, &orchestrate::kickoff_text(&m), &hname)?;
-    let args = orchestrate::agent_args(&m.kind, true);
-    orchestrate::start_when_shell_ready(&r.h, &pane, &hname, &m.kind, &args)
-        .with_context(|| format!("start {} in {pane}", m.name))?;
+    let (pane, hname) = launch(p, &r, &team, &tab, &m, &orchestrate::kickoff_text(&m))?;
     let _ = p.ledger.emit(
         "agent.added",
         None,
@@ -346,6 +313,210 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             } else {
                 ""
             }
+        );
+    }
+    Ok(0)
+}
+
+/// Spawn `m` in `tab` (beside the tab's last agent pane, else the board),
+/// then as `up`: register it as starting on that pane (same id: a restart
+/// keeps its name, aliases and tasks), record the kickoff (the board
+/// delivers it once the agent is ready) and start the harness. Returns the
+/// pane and the candi agent name.
+fn launch(
+    p: &Project,
+    r: &Running,
+    team: &Team,
+    tab: &TabSpec,
+    m: &Member,
+    kickoff: &str,
+) -> anyhow::Result<(String, String)> {
+    let tid = tab_id(r, p, tab)?;
+    let panes = pane_tabs(r)?;
+    let members = tab_members(p, team, &panes, &tab.name)?;
+    let beside = members
+        .iter()
+        .rev()
+        .filter_map(|x| x.pane_id.clone())
+        .find(|x| panes.get(x) == Some(&tid))
+        .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
+        .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
+    let pane = orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref())?;
+    let hname = orchestrate::candi_name(&r.h, &p.name(), &m.name);
+    p.ledger.register_agent(AgentInfo {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        aliases: vec![],
+        role: m.role,
+        kind: m.kind.clone(),
+        pane_id: Some(pane.clone()),
+        status: "starting".into(),
+        context_used: None,
+        last_seen: now(),
+    })?;
+    let info = p.ledger.get_agent(&m.id)?;
+    let task = p.ledger.current_task(&m.id)?;
+    let _ =
+        r.h.set_title(&pane, &crate::engine::pane_title(&info, task.as_ref()));
+    crate::engine::set_kickoff(p, &m.id, kickoff, &hname)?;
+    let args = orchestrate::agent_args(&m.kind, true);
+    orchestrate::start_when_shell_ready(&r.h, &pane, &hname, &m.kind, &args)
+        .with_context(|| format!("start {} in {pane}", m.name))?;
+    Ok((pane, hname))
+}
+
+#[derive(Args)]
+pub struct RestartArgs {
+    /// Agent name, id or former name.
+    pub agent: String,
+}
+
+/// Re-spawn a gone agent (stopped, or its pane died) with the same id,
+/// name, harness, role and home tab, and the same kickoff as `agent add`.
+/// A task it still holds stays its own (`task_next` hands it back).
+pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
+    let info = p
+        .ledger
+        .get_agent(&a.agent)
+        .with_context(|| format!("no agent {:?}", a.agent))?;
+    let r = running(p)?;
+    let panes = pane_tabs(&r)?;
+    if let Some(pane) = info.pane_id.as_deref().filter(|x| panes.contains_key(*x)) {
+        bail!(
+            "{}'s pane {pane} is alive: stop it first (`jonggrang agent stop {}`)",
+            info.name,
+            info.name
+        );
+    }
+    let team = Team::load_or_default(&p.root)?;
+    let tab = match home_tab(p, &team, &info).and_then(|t| team_tab_by_name(&team, &t)) {
+        Some(t) => t,
+        None => team_tab(&team, None)?.clone(),
+    };
+    // A stale hidden mark would keep the new pane out of its tab's layout.
+    let _ = p.ledger.unhide_agent(&info.id);
+    let m = Member {
+        id: info.id.clone(),
+        name: info.name.clone(),
+        role: info.role,
+        kind: info.kind.clone(),
+        tab: tab.name.clone(),
+    };
+    let kickoff = if m.role == Role::Lead {
+        orchestrate::kickoff_text_for(&m, team.max_agents)
+    } else {
+        orchestrate::kickoff_text(&m)
+    };
+    let (pane, hname) = launch(p, &r, &team, &tab, &m, &kickoff)?;
+    let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
+    let _ = p.ledger.emit(
+        "agent.restarted",
+        task.as_deref(),
+        Some(&info.id),
+        json!({"name": info.name, "role": info.role.as_str(), "harness": info.kind,
+               "tab": tab.name, "pane": pane, "candi_name": hname, "task": task}),
+    );
+    relayout(&r, p, &team, &tab, json);
+    let text = match &task {
+        Some(t) => format!(
+            "{} is back as {} ({}), still on task {t}",
+            info.name,
+            info.role.as_str(),
+            info.kind
+        ),
+        None => format!(
+            "{} is back as {} ({})",
+            info.name,
+            info.role.as_str(),
+            info.kind
+        ),
+    };
+    announce(p, &text);
+    if json {
+        print_json(
+            &json!({"id": info.id, "name": info.name, "role": info.role.as_str(),
+            "harness": info.kind, "tab": tab.name, "pane_id": pane, "task": task}),
+        );
+    } else {
+        println!("{} {text} in tab {}, pane {pane}", green("✔"), tab.name);
+    }
+    Ok(0)
+}
+
+#[derive(Args)]
+pub struct ForgetArgs {
+    /// Agent name, id or former name.
+    pub agent: String,
+}
+
+/// Remove a gone agent with no current task from the ledger: its name and
+/// aliases are free again (its id is never reused).
+pub fn forget(p: &Project, a: ForgetArgs, json: bool) -> anyhow::Result<i32> {
+    let info = p.ledger.forget_agent(&a.agent)?;
+    announce(p, &forgot_text(std::slice::from_ref(&info.name)));
+    if json {
+        print_json(&json!({"id": info.id, "name": info.name, "aliases": info.aliases}));
+    } else {
+        println!(
+            "{} forgot {} ({}); the name is free",
+            green("✔"),
+            bold(&info.name),
+            info.id
+        );
+    }
+    Ok(0)
+}
+
+fn forgot_text(names: &[String]) -> String {
+    format!(
+        "{} {} removed from the team (gone)",
+        names.join(", "),
+        if names.len() == 1 { "was" } else { "were" }
+    )
+}
+
+/// Forget every gone agent. One still holding a task is skipped.
+pub fn prune(p: &Project, json: bool) -> anyhow::Result<i32> {
+    let mut forgotten = Vec::new();
+    let mut skipped = Vec::new();
+    for info in p.ledger.list_agents()? {
+        if info.status != "gone" {
+            continue;
+        }
+        match p.ledger.forget_agent(&info.id) {
+            Ok(a) => forgotten.push(json!({"id": a.id, "name": a.name})),
+            Err(e) => {
+                skipped.push(json!({"id": info.id, "name": info.name, "reason": e.to_string()}))
+            }
+        }
+    }
+    let names: Vec<String> = forgotten
+        .iter()
+        .filter_map(|x| x["name"].as_str().map(str::to_string))
+        .collect();
+    if !names.is_empty() {
+        announce(p, &forgot_text(&names));
+    }
+    if json {
+        print_json(&json!({"forgotten": forgotten, "skipped": skipped}));
+        return Ok(0);
+    }
+    if forgotten.is_empty() && skipped.is_empty() {
+        println!("no gone agents");
+    }
+    for x in &forgotten {
+        println!(
+            "{} forgot {}",
+            green("✔"),
+            bold(x["name"].as_str().unwrap_or("?"))
+        );
+    }
+    for x in &skipped {
+        println!(
+            "{} kept {}: {}",
+            yellow("!"),
+            bold(x["name"].as_str().unwrap_or("?")),
+            x["reason"].as_str().unwrap_or("")
         );
     }
     Ok(0)
@@ -426,10 +597,32 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
 
 const HIDDEN_TAB: &str = "hidden";
 
-#[derive(Args)]
+/// One agent to hide (the board menu builds this).
 pub struct HideArgs {
     /// Agent name, id or former name.
     pub agent: String,
+}
+
+/// `jonggrang agent hide [<agent>] [--all]`.
+#[derive(Args)]
+pub struct HideCmd {
+    /// Agent name, id or former name. Omit with --all.
+    pub agent: Option<String>,
+    /// Hide every visible worker and reviewer (never the lead).
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// `agent hide`: one agent, or `--all`.
+pub fn hide_cmd(p: &Project, a: HideCmd, json: bool) -> anyhow::Result<i32> {
+    if a.all {
+        return hide_all(p, json);
+    }
+    let agent = a
+        .agent
+        .filter(|s| !s.is_empty())
+        .context("pass an agent, or --all")?;
+    hide(p, HideArgs { agent }, json)
 }
 
 #[derive(Args)]
@@ -443,12 +636,13 @@ pub struct ShowArgs {
 
 /// Move the agent's pane into the background `hidden` tab. The process keeps
 /// running and the pane id does not change. The team tab is laid out again
-/// without that pane.
+/// without that pane. `--all` hides every visible worker and reviewer.
 pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
+    let name = a.agent.as_str();
     let info = p
         .ledger
-        .get_agent(&a.agent)
-        .with_context(|| format!("no agent {:?}", a.agent))?;
+        .get_agent(name)
+        .with_context(|| format!("no agent {name:?}"))?;
     if p.ledger.hidden_origin(&info.id)?.is_some() {
         if json {
             print_json(&json!({"id": info.id, "name": info.name, "hidden": true}));
@@ -457,27 +651,13 @@ pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
         }
         return Ok(0);
     }
-    let pane = info
-        .pane_id
-        .clone()
-        .with_context(|| format!("{} has no pane to hide", info.name))?;
     let r = running(p)?;
     let team = Team::load_or_default(&p.root)?;
-    let origin =
-        home_tab(p, &team, &info).context("the team has no agents tab to restore a pane to")?;
-    let tab = team_tab_by_name(&team, &origin);
-    p.ledger.hide_agent(&info.id, &origin)?;
-    park_hidden(&r, &pane).with_context(|| format!("hide {}'s pane", info.name))?;
-    if let Some(tab) = &tab {
-        relayout(&r, p, &team, tab, json);
+    let (pane, origin) = hide_one(p, &r, &team, &info)?;
+    if let Some(tab) = team_tab_by_name(&team, &origin) {
+        relayout(&r, p, &team, &tab, json);
     }
     focus_away(&r, &origin, &pane);
-    let _ = p.ledger.emit(
-        "agent.hidden",
-        None,
-        Some(&info.id),
-        json!({"name": info.name, "tab": origin, "pane": pane}),
-    );
     if json {
         print_json(&json!({
             "id": info.id, "name": info.name, "pane_id": pane,
@@ -490,6 +670,82 @@ pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
             bold(&info.name),
             info.name
         );
+    }
+    Ok(0)
+}
+
+/// Mark `info` hidden and park its pane. Returns (pane, home tab). The
+/// caller lays the home tab out again.
+fn hide_one(
+    p: &Project,
+    r: &Running,
+    team: &Team,
+    info: &AgentInfo,
+) -> anyhow::Result<(String, String)> {
+    let pane = info
+        .pane_id
+        .clone()
+        .with_context(|| format!("{} has no pane to hide", info.name))?;
+    let origin =
+        home_tab(p, team, info).context("the team has no agents tab to restore a pane to")?;
+    p.ledger.hide_agent(&info.id, &origin)?;
+    park_hidden(r, &pane).with_context(|| format!("hide {}'s pane", info.name))?;
+    let _ = p.ledger.emit(
+        "agent.hidden",
+        None,
+        Some(&info.id),
+        json!({"name": info.name, "tab": origin, "pane": pane}),
+    );
+    Ok((pane, origin))
+}
+
+/// Hide every worker and reviewer that is not gone, not hidden and has a
+/// live pane; each tab left is laid out once.
+fn hide_all(p: &Project, json: bool) -> anyhow::Result<i32> {
+    let hidden: std::collections::HashSet<String> = p
+        .ledger
+        .hidden_agents()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let r = running(p)?;
+    let panes = pane_tabs(&r)?;
+    let who: Vec<AgentInfo> = p
+        .ledger
+        .list_agents()?
+        .into_iter()
+        .filter(|a| a.role != Role::Lead && a.status != "gone" && !hidden.contains(&a.id))
+        .filter(|a| a.pane_id.as_ref().is_some_and(|x| panes.contains_key(x)))
+        .collect();
+    let team = Team::load_or_default(&p.root)?;
+    let mut rows = Vec::new();
+    let mut tabs: Vec<String> = Vec::new();
+    for info in &who {
+        let (pane, origin) = hide_one(p, &r, &team, info)?;
+        if !tabs.contains(&origin) {
+            tabs.push(origin.clone());
+        }
+        rows.push(json!({"id": info.id, "name": info.name, "tab": origin, "pane_id": pane}));
+    }
+    for t in &tabs {
+        if let Some(tab) = team_tab_by_name(&team, t) {
+            relayout(&r, p, &team, &tab, json);
+        }
+        focus_away(&r, t, "");
+    }
+    if json {
+        print_json(&json!({"hidden": rows}));
+    } else if rows.is_empty() {
+        println!("no visible workers or reviewers");
+    } else {
+        for row in &rows {
+            println!(
+                "{} {} hidden (pane {})",
+                green("✔"),
+                bold(row["name"].as_str().unwrap_or("?")),
+                row["pane_id"].as_str().unwrap_or("?")
+            );
+        }
     }
     Ok(0)
 }

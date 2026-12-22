@@ -366,7 +366,8 @@ pub(crate) fn tx_new_agent_id(tx: &Transaction) -> Result<String> {
         .filter(|a| is_agent_id_shaped(&a.id))
         .filter_map(|a| a.id[1..].parse::<u64>().ok())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(agents::tx_id_hwm(tx)?);
     Ok(format!("a{}", n + 1))
 }
 

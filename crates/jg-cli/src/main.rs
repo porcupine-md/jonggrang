@@ -286,8 +286,16 @@ pub enum AgentCmd {
     Add(agentcmd::AddArgs),
     /// Stop a running agent: close its pane, put its task back in the queue.
     Stop(agentcmd::StopArgs),
+    /// Re-spawn a gone agent with the same id, name, harness, role and home
+    /// tab; a task it still holds stays its own.
+    Restart(agentcmd::RestartArgs),
+    /// Remove a gone agent with no current task from the ledger, freeing its
+    /// name and aliases.
+    Forget(agentcmd::ForgetArgs),
+    /// Forget every gone agent (ones still holding a task are kept).
+    Prune,
     /// Move an agent's pane to the background `hidden` tab. The agent keeps running.
-    Hide(agentcmd::HideArgs),
+    Hide(agentcmd::HideCmd),
     /// Bring a hidden agent's pane back to its team tab.
     Show(agentcmd::ShowArgs),
     /// Registered agents, with a marker for hidden panes.
@@ -411,7 +419,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
         Cmd::Agent(AgentCmd::Add(a)) => agentcmd::add(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::Stop(a)) => agentcmd::stop(&project::open(&root)?, a, json),
-        Cmd::Agent(AgentCmd::Hide(a)) => agentcmd::hide(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Hide(a)) => agentcmd::hide_cmd(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Restart(a)) => agentcmd::restart(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Forget(a)) => agentcmd::forget(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Prune) => agentcmd::prune(&project::open(&root)?, json),
         Cmd::Agent(AgentCmd::Show(a)) => agentcmd::show(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::List) => agentcmd::list(&project::open(&root)?, json),
         Cmd::Agent(AgentCmd::Rename {

@@ -553,3 +553,146 @@ fn layout_and_show_gather_scattered_panes_into_the_home_tab() {
     assert_eq!(shown["shown"][0]["tab"], "team", "{shown}");
     assert_eq!(p.fake.tab_of(&w2).as_deref(), Some("t1"));
 }
+
+/// `restart` re-spawns a gone agent with the same id, name, harness and
+/// role, and a task it still holds stays its own; it refuses while the pane
+/// is alive. `forget` frees the name of a gone agent with no task, so `add
+/// --name` works again; `prune` forgets every gone agent it can.
+#[test]
+fn restart_forget_and_prune_gone_agents() {
+    let p = team();
+    // Alive: restart refuses, forget refuses.
+    let o = p.run(None, &["agent", "restart", "worker-1"]);
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("is alive"),
+        "{o:?}"
+    );
+    let o = p.run(None, &["agent", "forget", "worker-1"]);
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("not gone"),
+        "{o:?}"
+    );
+
+    // worker-1's pane dies while it holds a task (no `stop`, so the task stays).
+    p.ok(None, &["task", "add", "--title", "x", "--paths", "src/**"]);
+    p.ok(Some("worker-1"), &["task", "next"]);
+    p.fake
+        .state
+        .lock()
+        .unwrap()
+        .panes
+        .retain(|(x, _)| x != "p2");
+    let v = p.json(None, &["--json", "agent", "restart", "worker-1"]);
+    assert_eq!(
+        (v["id"].as_str(), v["name"].as_str(), v["role"].as_str()),
+        (Some("a2"), Some("worker-1"), Some("worker")),
+        "{v}"
+    );
+    assert_eq!(v["task"], "t1");
+    assert_eq!(v["tab"], "team");
+    let pane = v["pane_id"].as_str().unwrap().to_string();
+    let split = p.fake.calls("pane.split").last().unwrap()["params"].clone();
+    assert_eq!(split["env"]["JG_AGENT"], "a2");
+    let start = p.fake.calls("agent.start").last().unwrap()["params"].clone();
+    assert_eq!(start["pane_id"], pane.as_str());
+    assert_eq!(start["kind"], "claude");
+    let t = p.json(None, &["task", "get", "t1", "--json"]);
+    assert_eq!(t["assignee"], "worker-1");
+    assert!(p
+        .inbox("lead")
+        .contains("worker-1 is back as worker (claude), still on task t1"));
+    let ev = p.ok(None, &["events"]);
+    assert!(ev.contains("agent.restarted"), "{ev}");
+
+    // Stopped (task requeued): forget it, and its name is free again.
+    p.ok(None, &["agent", "stop", "worker-1"]);
+    let v = p.json(None, &["--json", "agent", "forget", "worker-1"]);
+    assert_eq!(v["id"], "a2");
+    assert!(p
+        .inbox("lead")
+        .contains("worker-1 was removed from the team (gone)"));
+    assert!(!p.ok(None, &["agent", "list"]).contains("worker-1"));
+    let v = p.json(
+        None,
+        &[
+            "--json",
+            "agent",
+            "add",
+            "--name",
+            "worker-1",
+            "--harness",
+            "pi",
+        ],
+    );
+    assert_eq!(v["name"], "worker-1");
+    assert_eq!(v["id"], "a3", "a forgotten id is never reused: {v}");
+
+    // prune: two gone agents, one still holding a task (kept).
+    p.ok(None, &["agent", "register", "--name", "old-1"]);
+    p.ok(None, &["agent", "register", "--name", "old-2"]);
+    p.ok(None, &["task", "add", "--title", "y", "--paths", "lib/**"]);
+    p.ok(Some("old-2"), &["task", "next"]);
+    for who in ["old-1", "old-2"] {
+        p.ok(None, &["agent", "stop", who]);
+    }
+    // old-2's task went back to the queue on stop; claim it again as old-2
+    // to model a gone agent that still holds one.
+    p.ok(Some("old-2"), &["task", "next"]);
+    let v = p.json(None, &["--json", "agent", "prune"]);
+    let names = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names("forgotten"), ["old-1"], "{v}");
+    assert_eq!(names("skipped"), ["old-2"], "{v}");
+    let why = v["skipped"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("still holds task"), "{why}");
+}
+
+#[test]
+fn hide_all_hides_every_visible_worker_but_never_the_lead() {
+    let p = team();
+    let w2 = p.json(
+        None,
+        &[
+            "--json",
+            "agent",
+            "add",
+            "--name",
+            "worker-2",
+            "--harness",
+            "pi",
+        ],
+    )["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    p.ok(None, &["agent", "hide", "worker-2"]);
+    let v = p.json(None, &["--json", "agent", "hide", "--all"]);
+    let hidden: Vec<&str> = v["hidden"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(hidden, ["worker-1"], "already hidden worker-2 skipped: {v}");
+    for pane in ["p2", w2.as_str()] {
+        let tab = p.fake.tab_of(pane).unwrap();
+        assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("hidden"), "{pane}");
+    }
+    let lead_tab = p.fake.tab_of("p1").unwrap();
+    assert_eq!(p.fake.tab_label(&lead_tab).as_deref(), Some("team"));
+    // Nothing left to hide; neither an agent nor --all refuses.
+    let v = p.json(None, &["--json", "agent", "hide", "--all"]);
+    assert_eq!(v["hidden"], json!([]));
+    assert!(!p.run(None, &["agent", "hide"]).status.success());
+    // show --all mirrors it.
+    p.ok(None, &["agent", "show", "--all"]);
+    for pane in ["p2", w2.as_str()] {
+        let tab = p.fake.tab_of(pane).unwrap();
+        assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("team"), "{pane}");
+    }
+}
