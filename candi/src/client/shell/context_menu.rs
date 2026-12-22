@@ -54,6 +54,7 @@ impl ClientContextMenuOverlay {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
+                jonggrang,
                 ..
             } => {
                 let mut items = vec![item("Rename pane", Action::RenamePane)];
@@ -77,6 +78,15 @@ impl ClientContextMenuOverlay {
                     ),
                     item("Close pane", Action::ClosePane),
                 ]);
+                if let Some(jonggrang) = jonggrang {
+                    items.push(item("Show board", Action::ShowBoard));
+                    if jonggrang.agent.is_some() {
+                        items.push(item("Rename agent…", Action::RenameAgent));
+                        items.push(item("Stop agent", Action::StopAgent));
+                    }
+                    items.push(item("Add worker (claude)", Action::AddWorkerClaude));
+                    items.push(item("Add worker (pi)", Action::AddWorkerPi));
+                }
                 items
             }
         }
@@ -153,6 +163,7 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
+        let jonggrang = super::jonggrang::pane_context(snapshot, &pane_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -160,6 +171,7 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
+                jonggrang,
             },
             x,
             y,
@@ -206,15 +218,31 @@ impl ClientShellState {
                 workspace_id,
                 source_pane_id,
                 right_click_passthrough,
+                jonggrang,
                 ..
-            } => self.activate_pane_context_action(
-                pane_id,
-                workspace_id,
-                source_pane_id,
-                right_click_passthrough,
-                action,
-                outcome,
-            ),
+            } => {
+                if let Some(jonggrang) = jonggrang.filter(|_| {
+                    matches!(
+                        action,
+                        ClientContextMenuAction::ShowBoard
+                            | ClientContextMenuAction::RenameAgent
+                            | ClientContextMenuAction::StopAgent
+                            | ClientContextMenuAction::AddWorkerClaude
+                            | ClientContextMenuAction::AddWorkerPi
+                    )
+                }) {
+                    self.activate_jonggrang_context_action(pane_id, jonggrang, action, outcome);
+                } else {
+                    self.activate_pane_context_action(
+                        pane_id,
+                        workspace_id,
+                        source_pane_id,
+                        right_click_passthrough,
+                        action,
+                        outcome,
+                    )
+                }
+            }
         }
         outcome.repaint = true;
     }
@@ -448,6 +476,56 @@ impl ClientShellState {
                 outcome,
             ),
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
+            _ => {}
+        }
+    }
+
+    fn activate_jonggrang_context_action(
+        &mut self,
+        pane_id: String,
+        jonggrang: super::jonggrang::JonggrangPane,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        let add_worker = |harness: &str| {
+            ["agent", "add", "--role", "worker", "--harness", harness]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        match action {
+            ClientContextMenuAction::ShowBoard => self.show_board(Some(pane_id), outcome),
+            ClientContextMenuAction::RenameAgent => {
+                if let Some(name) = jonggrang.agent {
+                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                        title: "rename agent",
+                        input: TextEditor::new(&name, false),
+                        target: ClientRenameTarget::Agent {
+                            root: jonggrang.root,
+                            name,
+                        },
+                    }));
+                }
+            }
+            ClientContextMenuAction::StopAgent => {
+                if let Some(name) = jonggrang.agent.clone() {
+                    self.overlay = Some(ClientShellOverlay::ConfirmClose(
+                        ClientConfirmCloseOverlay {
+                            workspace_id: String::new(),
+                            close_group: false,
+                            tab_target: None,
+                            title: format!("Stop agent {name}?"),
+                            detail: "Closes its pane; its task goes back to the queue.".to_owned(),
+                            stop_agent: Some(jonggrang),
+                        },
+                    ));
+                }
+            }
+            ClientContextMenuAction::AddWorkerClaude => {
+                self.run_jonggrang(jonggrang.root, add_worker("claude"), outcome)
+            }
+            ClientContextMenuAction::AddWorkerPi => {
+                self.run_jonggrang(jonggrang.root, add_worker("pi"), outcome)
+            }
             _ => {}
         }
     }

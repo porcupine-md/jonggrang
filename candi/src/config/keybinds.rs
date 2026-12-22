@@ -369,6 +369,7 @@ pub struct Keybinds {
     pub previous_agent: ActionKeybinds,
     pub next_agent: ActionKeybinds,
     pub next_blocked_agent: ActionKeybinds,
+    pub show_board: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -553,6 +554,7 @@ impl Config {
             previous_agent: empty_action!(),
             next_agent: empty_action!(),
             next_blocked_agent: empty_action!(),
+            show_board: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -687,6 +689,7 @@ impl Config {
             apply_action!(keybinds.previous_agent, previous_agent, source);
             apply_action!(keybinds.next_agent, next_agent, source);
             apply_action!(keybinds.next_blocked_agent, next_blocked_agent, source);
+            apply_action!(keybinds.show_board, show_board, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,
@@ -2370,7 +2373,9 @@ switch_tab = "prefix+?"
         let config = Config::default();
         let diagnostics = config.collect_diagnostics();
         assert!(
-            !diagnostics.iter().any(|diag| diag.contains("next_blocked_agent")),
+            !diagnostics
+                .iter()
+                .any(|diag| diag.contains("next_blocked_agent")),
             "{diagnostics:?}"
         );
         let kb = config.keybinds();
@@ -2394,6 +2399,53 @@ switch_tab = "prefix+?"
         assert!(!kb
             .toggle_sidebar
             .matches_prefix(&KeyEvent::new(KeyCode::Char('B'), KeyModifiers::empty())));
+    }
+
+    #[test]
+    fn default_keybind_show_board_is_prefix_a_and_conflict_free() {
+        let config = Config::default();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            !diagnostics.iter().any(|diag| diag.contains("show_board")),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.show_board),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('a'),
+                KeyModifiers::empty()
+            ))]
+        );
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty());
+        assert!(kb.show_board.matches_prefix(&a));
+        // No other default prefix binding answers to `a`.
+        for (name, other) in [
+            ("toggle_sidebar", &kb.toggle_sidebar),
+            ("next_blocked_agent", &kb.next_blocked_agent),
+            ("new_tab", &kb.new_tab),
+            ("help", &kb.help),
+        ] {
+            assert!(!other.matches_prefix(&a), "{name} also matches prefix+a");
+        }
+    }
+
+    #[test]
+    fn show_board_can_be_rebound_and_unbound() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+show_board = "prefix+shift+o"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        assert!(kb
+            .show_board
+            .matches_prefix(&KeyEvent::new(KeyCode::Char('O'), KeyModifiers::empty())));
+        assert!(!kb
+            .show_board
+            .matches_prefix(&KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty())));
     }
 
     #[test]

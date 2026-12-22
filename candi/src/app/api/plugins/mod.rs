@@ -1091,6 +1091,10 @@ platforms = ["linux", "macos", "windows"]
 
     #[test]
     fn plugin_link_seeds_stable_config_dir_from_legacy_unhashed_dir() {
+        // Reads config_dir(), i.e. XDG_CONFIG_HOME, which other tests set under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut app = test_app();
         let root = unique_temp_path("plugin-link-legacy-config");
         let config_dir = super::env::plugin_config_dir("example.legacy-config");
@@ -2031,7 +2035,12 @@ command = ["sh", "-c", "printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \"$PWD\" \
 
     #[cfg(unix)]
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn plugin_pane_open_injects_plugin_paths_and_protects_overrides() {
+        // Reads config_dir(), i.e. XDG_CONFIG_HOME, which other tests set under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("plugin-path-env")];
         app.state.ensure_test_terminals();
@@ -2629,7 +2638,9 @@ command = ["sh", "-c", "printf %s ${{CANDI_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn non_cli_plugin_consumers_refresh_global_enabled_state() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
         let base = unique_temp_path("plugin-global-refresh");
         std::env::set_var("XDG_CONFIG_HOME", &base);
@@ -2723,7 +2734,9 @@ command = ["sh", "-c", "printf %s ${{CANDI_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn running_plugin_command_keeps_its_files_after_app_teardown() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let base = unique_temp_path("plugin-worker-lease");
         let previous_config = std::env::var_os("XDG_CONFIG_HOME");
         let previous_state = std::env::var_os("XDG_STATE_HOME");
@@ -2890,6 +2903,10 @@ command = ["sh", "-c", "printf '%s' \"$CANDI_PLUGIN_ACTION_ID\""]
     #[cfg(unix)]
     #[test]
     fn manifest_action_invoke_injects_plugin_paths() {
+        // Reads config_dir(), i.e. XDG_CONFIG_HOME, which other tests set under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut app = test_app();
         let root = unique_temp_path("plugin-action-path-env");
         write_manifest_content(

@@ -257,6 +257,11 @@ pub(crate) enum ClientShellAction {
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
+    /// Run the jonggrang CLI (`current_exe`) detached in `cwd`.
+    RunJonggrang {
+        cwd: String,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Default)]
@@ -317,6 +322,11 @@ pub(super) enum ClientRenameTarget {
     },
     Pane {
         pane_id: String,
+    },
+    /// `jonggrang agent rename <name> <new>`, run in the project root.
+    Agent {
+        root: String,
+        name: String,
     },
 }
 
@@ -529,6 +539,11 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    ShowBoard,
+    RenameAgent,
+    StopAgent,
+    AddWorkerClaude,
+    AddWorkerPi,
 }
 
 #[derive(Debug)]
@@ -551,6 +566,8 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+        /// Set when the pane is inside a jonggrang project.
+        jonggrang: Option<super::jonggrang::JonggrangPane>,
     },
 }
 
@@ -581,6 +598,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
     pub(super) title: String,
     pub(super) detail: String,
+    /// Confirming runs `jonggrang agent stop` instead of closing anything.
+    pub(super) stop_agent: Option<super::jonggrang::JonggrangPane>,
 }
 
 #[derive(Debug)]
@@ -629,6 +648,8 @@ pub(super) enum PendingEndpointKind {
     },
     ReleaseNotesDismiss,
     PopupCommand,
+    /// jonggrang "show board" split: label the new pane and start the board.
+    BoardSplit,
     ReloadConfig,
     IntegrationList,
     IntegrationInstall,

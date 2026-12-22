@@ -23,6 +23,7 @@ mod hint_bar;
 use hint_bar::HINT_BAR_MIN_ROWS;
 mod input;
 mod input_source;
+mod jonggrang;
 mod link_hover;
 mod mobile;
 mod mouse;

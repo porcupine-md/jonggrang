@@ -1064,6 +1064,10 @@ pub struct ClientShellPane {
     pub workspace_id: String,
     pub tab_id: String,
     pub label: Option<String>,
+    /// Integration-reported title (jonggrang titles its board pane "board").
+    /// Optional on the wire: older endpoints omit it.
+    #[serde(default)]
+    pub title: Option<String>,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
     pub focused: bool,
@@ -2850,6 +2854,7 @@ mod tests {
                 workspace_id: "w1".into(),
                 tab_id: "w1:t1".into(),
                 label: None,
+                title: None,
                 cwd: Some("/repo".into()),
                 foreground_cwd: Some("/repo".into()),
                 focused: true,

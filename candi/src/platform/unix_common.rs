@@ -309,6 +309,13 @@ pub(super) fn read_terminal_grid_size() -> std::io::Result<(u16, u16)> {
 }
 
 fn set_sigpipe_disposition(handler: libc::sighandler_t) {
+    // The disposition is process-wide: in the unit-test binary a CLI-output
+    // test would leave SIGPIPE at SIG_DFL and a later socket write by another
+    // test would kill the whole run with signal 13.
+    if cfg!(test) {
+        let _ = handler;
+        return;
+    }
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = handler;
     unsafe {

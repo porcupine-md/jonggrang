@@ -62,6 +62,10 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::ShowBoard {
+                    self.show_board(None, outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;
@@ -628,6 +632,7 @@ impl ClientShellState {
                     }
                 };
             }
+            PendingEndpointKind::BoardSplit => return self.complete_board_split(result),
             PendingEndpointKind::PaneScroll { pane_id, serial } => {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
@@ -944,10 +949,7 @@ impl ClientShellState {
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    let index = agents
-                        .iter()
-                        .position(|id| id == &pane_id)
-                        .unwrap_or(0);
+                    let index = agents.iter().position(|id| id == &pane_id).unwrap_or(0);
                     self.agent_scroll = index.min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))

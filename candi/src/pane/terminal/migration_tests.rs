@@ -118,6 +118,10 @@ impl Harness {
 #[cfg(target_os = "linux")]
 #[test]
 fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
+    // Spawns bash through PATH, which env-mutating tests swap under this lock.
+    let _env = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // A zero PID would bypass the former process-specific filter entirely.
     // Use the real foreground-job lookup, with cleanup even on assertion failure.
     struct ChildGuard(Box<dyn portable_pty::Child + Send + Sync>);

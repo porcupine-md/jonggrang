@@ -186,6 +186,7 @@ pub(super) fn prefix_hints(keybinds: &LiveKeybindConfig) -> Vec<KeyHint> {
         single(&k.help, "keys", 3),
         single(&k.detach, "detach", 6),
         single(&k.next_blocked_agent, "blocked", 4),
+        single(&k.show_board, "board", 4),
     ];
     hints.extend(entries.into_iter().flatten());
     hints.push(KeyHint {
@@ -805,6 +806,7 @@ mod tests {
                 "? keys",
                 "q detach",
                 "B blocked",
+                "a board",
                 "esc cancel",
             ]
         );

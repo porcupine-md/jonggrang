@@ -5005,7 +5005,9 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
             count > 0
         })
     }
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 2]);
     impl Drop for RestoreEnv {
         fn drop(&mut self) {

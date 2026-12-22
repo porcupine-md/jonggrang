@@ -1,10 +1,11 @@
 use super::*;
 use std::ffi::OsString;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 fn env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    // One process-wide env lock: tests under different locks raced on
+    // PATH, HOME and XDG_* (see config::test_config_env_lock).
+    crate::config::test_config_env_lock()
 }
 
 #[test]
@@ -202,7 +203,9 @@ fn windows_virtual_terminal_input_mode_sets_only_vti_bit() {
 
 #[test]
 fn windows_win32_input_mode_defaults_to_win32_and_honors_probe() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _removed =
         EnvVarsRemovedGuard::new(&["CANDI_WINDOWS_INPUT_PROBE", "SSH_CONNECTION", "SSH_TTY"]);
 
@@ -250,7 +253,9 @@ impl Drop for EnvVarsRemovedGuard {
 
 #[test]
 fn remote_client_uses_extended_handshake_timeout() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _remote = EnvVarGuard::set(crate::remote::REMOTE_KEYBINDINGS_ENV_VAR, "local");
 
     assert_eq!(handshake_read_timeout(), REMOTE_HANDSHAKE_READ_TIMEOUT);
@@ -266,7 +271,9 @@ fn host_cursor_policy_auto_uses_platform_default() {
 
 #[test]
 fn host_cursor_policy_native_and_drawn_override_auto_detection() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _env = EnvVarGuard::set("TERM_PROGRAM", "WezTerm");
 
     assert!(!should_draw_host_cursor(
@@ -655,7 +662,9 @@ fn client_error_display_server_shutdown_no_reason() {
 
 #[test]
 fn client_error_display_detached_default_session_reattach_hint() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _env = EnvVarsRemovedGuard::new(&[
         crate::remote::REATTACH_COMMAND_ENV_VAR,
         crate::session::SESSION_ENV_VAR,
@@ -672,7 +681,9 @@ fn client_error_display_detached_default_session_reattach_hint() {
 
 #[test]
 fn client_error_display_detached_named_session_reattach_hint() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _remote_env = EnvVarsRemovedGuard::new(&[crate::remote::REATTACH_COMMAND_ENV_VAR]);
     let _session_env = EnvVarGuard::set(crate::session::SESSION_ENV_VAR, "work");
     let err = ClientError::ServerShutdown {
@@ -687,7 +698,9 @@ fn client_error_display_detached_named_session_reattach_hint() {
 
 #[test]
 fn client_error_display_detached_remote_reattach_hint_takes_precedence() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _remote_env = EnvVarGuard::set(
         crate::remote::REATTACH_COMMAND_ENV_VAR,
         "candi --remote host --session work",
@@ -705,7 +718,9 @@ fn client_error_display_detached_remote_reattach_hint_takes_precedence() {
 
 #[test]
 fn client_error_display_connection_lost() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _env = EnvVarsRemovedGuard::new(&[crate::remote::REATTACH_COMMAND_ENV_VAR]);
     let err = ClientError::ConnectionLost(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"));
     let msg = err.to_string();
@@ -717,7 +732,9 @@ fn client_error_display_connection_lost() {
 
 #[test]
 fn client_error_display_remote_connection_lost_has_reattach_hint() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _remote_env = EnvVarGuard::set(
         crate::remote::REATTACH_COMMAND_ENV_VAR,
         "candi --remote host --session work",
@@ -761,7 +778,9 @@ fn sound_from_notify_message_rejects_unknown_payloads() {
 
 #[test]
 fn reload_local_client_config_refreshes_local_client_presentation_state() {
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = std::env::temp_dir().join(format!(
         "candi-client-config-reload-{}-{}.toml",
         std::process::id(),
@@ -799,7 +818,9 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
 
 #[test]
 fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = std::env::temp_dir().join(format!(
         "candi-client-invalid-ui-reload-{}-{}.toml",
         std::process::id(),

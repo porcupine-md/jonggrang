@@ -386,6 +386,9 @@ pub struct KeysConfig {
     /// Focus the next agent whose status is blocked, cycling. Default: "prefix+shift+b"
     /// (`B` after the prefix). `prefix+b` is the sidebar toggle, so this is the shifted key.
     pub next_blocked_agent: BindingConfig,
+    /// Show the jonggrang board: focus the pane labeled `board`, or split one off
+    /// the focused pane. Default: "prefix+a".
+    pub show_board: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Candi session. Default: "ctrl+v".
@@ -525,6 +528,8 @@ pub(crate) struct KeysConfigOverlay {
     next_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_blocked_agent: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_board: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -673,6 +678,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(previous_agent);
         apply_field!(next_agent);
         apply_field!(next_blocked_agent);
+        apply_field!(show_board);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -779,6 +785,7 @@ impl KeysConfig {
         copy_effective_action_field!(previous_agent, keybinds.previous_agent);
         copy_effective_action_field!(next_agent, keybinds.next_agent);
         copy_effective_action_field!(next_blocked_agent, keybinds.next_blocked_agent);
+        copy_effective_action_field!(show_board, keybinds.show_board);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1154,6 +1161,7 @@ impl Default for KeysConfig {
             previous_agent: BindingConfig::empty(),
             next_agent: BindingConfig::empty(),
             next_blocked_agent: BindingConfig::one("prefix+shift+b"),
+            show_board: BindingConfig::one("prefix+a"),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),

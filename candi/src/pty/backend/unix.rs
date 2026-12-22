@@ -65,26 +65,34 @@ mod tests {
         targets
     }
 
-    fn parent_pty_fd_count() -> usize {
-        parent_pty_fd_targets().len()
+    /// `/dev/pts/N` of the pty whose master is `master`.
+    fn slave_path(master: &OwnedFd) -> String {
+        use std::os::fd::AsRawFd;
+        let mut buf = [0 as libc::c_char; 128];
+        let rc = unsafe { libc::ptsname_r(master.as_raw_fd(), buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(rc, 0, "ptsname_r");
+        unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
     fn portable_pty_setup_leaves_one_parent_pty_fd() {
         let _guard = pty_fd_test_lock().lock().expect("pty fd test lock");
-        let before = parent_pty_fd_count();
         let mut cmd = CommandBuilder::new("/bin/cat");
         cmd.env(crate::CANDI_ENV_VAR, crate::CANDI_ENV_VALUE);
 
         let mut spawned =
             spawn_with_portable_pty(24, 80, cmd).expect("portable pty setup succeeds");
-        let after_spawn = parent_pty_fd_count();
+        // Other tests open ptys concurrently, so a before/after count of every
+        // pty fd races. Check this pty only: the parent keeps no slave fd.
+        let slave = slave_path(&spawned.master_fd);
+        let targets = parent_pty_fd_targets();
 
-        assert_eq!(
-            after_spawn,
-            before + 1,
-            "portable-pty setup should leave only the Candi-owned master fd in the parent: {:?}",
-            parent_pty_fd_targets()
+        assert!(
+            !targets.contains(&slave),
+            "portable-pty setup should leave only the Candi-owned master fd in the parent, \
+             but {slave} is open: {targets:?}"
         );
 
         let _ = spawned.child.kill();

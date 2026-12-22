@@ -288,6 +288,21 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// Wait until nothing listens on `path` any more. A child forked by a
+    /// concurrent test holds every open fd until it execs, so a listener this
+    /// test just dropped can still accept for a moment.
+    fn wait_until_closed(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::os::unix::net::UnixStream::connect(path).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "{} still accepts",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn closed_agent_listener_does_not_block_a_live_replacement() {
         let directory =
@@ -309,6 +324,7 @@ mod tests {
         let lease_b = registry.register(b.clone()).unwrap();
         assert_eq!(fs::read_link(&stable).unwrap(), a);
         drop(listener_a);
+        wait_until_closed(&a);
         assert!(fs::metadata(&a).unwrap().file_type().is_socket());
         // Periodic checks do not probe an unchanged socket file.
         lease_b.refresh_at(Instant::now() + CHECK_INTERVAL).unwrap();
@@ -362,6 +378,7 @@ mod tests {
         let b = directory.join("b");
         let stale = UnixListener::bind(&a).unwrap();
         drop(stale);
+        wait_until_closed(&a);
         let listener_b = UnixListener::bind(&b).unwrap();
         let registry = SshAgentRegistry::new(stable.clone(), Some(a.clone())).unwrap();
         let lease = registry.register(b.clone()).unwrap();

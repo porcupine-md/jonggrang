@@ -667,7 +667,12 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "current_thread")]
+    #[allow(clippy::await_holding_lock)]
     async fn reload_aborts_an_in_flight_command_task_and_its_descendants() {
+        // Spawns sh through PATH, which env-mutating tests swap under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let descendant_started = unique_temp_path("descendant-started");
         let survived = unique_temp_path("survived");
         let command = format!(
@@ -685,7 +690,8 @@ mod tests {
             " ",
         );
         app.handle_tab_bar_status_tasks(std::time::Instant::now());
-        for _ in 0..50 {
+        // Generous under a loaded parallel test run.
+        for _ in 0..500 {
             if descendant_started.exists() {
                 break;
             }

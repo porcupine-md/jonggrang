@@ -1,0 +1,411 @@
+//! jonggrang integration: "show board" (prefix+a and the pane menu) and the
+//! agent items of the pane context menu.
+
+use super::*;
+use crate::api::schema::Method;
+
+/// A temp directory holding `.jonggrang/`, removed on drop.
+struct Project(std::path::PathBuf);
+
+impl Project {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "candi-jg-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(dir.join(".jonggrang")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        Self(dir)
+    }
+
+    fn root(&self) -> String {
+        self.0.display().to_string()
+    }
+
+    fn sub(&self) -> String {
+        self.0.join("src").display().to_string()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pane(pane_id: &str, tab_id: &str, cwd: &str) -> ClientShellPane {
+    ClientShellPane {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: tab_id.into(),
+        label: None,
+        title: None,
+        cwd: Some(cwd.into()),
+        foreground_cwd: Some(cwd.into()),
+        focused: false,
+        right_click_passthrough: false,
+    }
+}
+
+fn agent(pane_id: &str, name: &str) -> crate::protocol::ClientShellAgent {
+    crate::protocol::ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some(name.into()),
+        display_agent: None,
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    }
+}
+
+/// The focused pane_1 runs agent worker-1 with its cwd in `cwd`.
+fn project_snapshot(cwd: &str) -> ClientShellSnapshot {
+    let mut snap = snapshot();
+    let mut focused = pane("pane_1", "tab_1", cwd);
+    focused.focused = true;
+    snap.panes = vec![focused];
+    snap.agents = vec![agent("pane_1", "worker-1")];
+    snap
+}
+
+fn state_with(snap: ClientShellSnapshot) -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snap));
+    state.set_pane_surface(surface());
+    state
+}
+
+fn endpoint_methods(outcome: &ClientShellInput) -> Vec<Method> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => Some(request.method.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_jonggrang(outcome: &ClientShellInput) -> Vec<(String, Vec<String>)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::RunJonggrang { cwd, args } => Some((cwd.clone(), args.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn press_show_board(state: &mut ClientShellState) -> ClientShellInput {
+    state.handle_input_bytes(&[0x02]);
+    state.handle_input_bytes(b"a")
+}
+
+#[test]
+fn resolve_board_focuses_an_existing_board_or_creates_one() {
+    use super::super::jonggrang::{resolve_board, BoardResolution};
+    let project = Project::new("resolve");
+    let mut snap = project_snapshot(&project.sub());
+
+    // No board yet: split the given pane, in the project root.
+    assert_eq!(
+        resolve_board(&snap, "pane_1"),
+        BoardResolution::Create {
+            workspace_id: "ws_1".into(),
+            target_pane_id: "pane_1".into(),
+            root: project.root(),
+        }
+    );
+
+    // A pane titled "board" by jonggrang, in another tab: focus it.
+    let mut titled = pane("pane_9", "tab_2", &project.root());
+    titled.title = Some("board".into());
+    snap.panes.push(titled);
+    assert_eq!(
+        resolve_board(&snap, "pane_1"),
+        BoardResolution::Focus {
+            pane_id: "pane_9".into()
+        }
+    );
+
+    // A pane labeled "board" works too; one in the same workspace wins.
+    let mut other_ws = pane("pane_7", "tab_3", "/elsewhere");
+    other_ws.workspace_id = "ws_2".into();
+    other_ws.label = Some("board".into());
+    snap.panes.insert(0, other_ws);
+    assert_eq!(
+        resolve_board(&snap, "pane_1"),
+        BoardResolution::Focus {
+            pane_id: "pane_9".into()
+        }
+    );
+
+    // Outside a project there is nothing to show.
+    let outside = project_snapshot("/");
+    assert_eq!(
+        resolve_board(&outside, "pane_1"),
+        BoardResolution::NotProject
+    );
+    assert_eq!(resolve_board(&snap, "missing"), BoardResolution::NotProject);
+}
+
+#[test]
+fn show_board_key_splits_right_then_labels_and_starts_the_board() {
+    let project = Project::new("create");
+    let mut state = state_with(project_snapshot(&project.sub()));
+
+    let outcome = press_show_board(&mut state);
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("expected one split request, got {:?}", outcome.actions);
+    };
+    let Method::PaneSplit(params) = &request.method else {
+        panic!("expected pane.split, got {:?}", request.method);
+    };
+    assert_eq!(params.target_pane_id.as_deref(), Some("pane_1"));
+    assert_eq!(params.direction, crate::api::schema::SplitDirection::Right);
+    assert_eq!(params.ratio, Some(0.64));
+    assert_eq!(params.cwd.as_deref(), Some(project.root().as_str()));
+    assert!(params.focus);
+
+    let new_pane: crate::api::schema::PaneInfo = serde_json::from_value(serde_json::json!({
+        "pane_id": "pane_5",
+        "terminal_id": "term_5",
+        "workspace_id": "ws_1",
+        "tab_id": "tab_1",
+        "focused": true,
+        "agent_status": "idle",
+        "revision": 1,
+    }))
+    .unwrap();
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::PaneInfo { pane: new_pane }),
+    );
+    let methods = actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => Some(request.method.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        methods.iter().any(|method| matches!(
+            method,
+            Method::PaneRename(params)
+                if params.pane_id == "pane_5" && params.label.as_deref() == Some("board")
+        )),
+        "{methods:?}"
+    );
+    assert!(
+        methods.iter().any(|method| matches!(
+            method,
+            Method::PaneSendInput(params)
+                if params.pane_id == "pane_5"
+                    && params.text.ends_with(" board")
+                    && params.keys == ["Enter"]
+        )),
+        "{methods:?}"
+    );
+}
+
+#[test]
+fn show_board_key_focuses_an_existing_board() {
+    let project = Project::new("focus");
+    let mut snap = project_snapshot(&project.sub());
+    let mut board = pane("pane_3", "tab_2", &project.root());
+    board.label = Some("board".into());
+    snap.panes.push(board);
+    let mut state = state_with(snap);
+
+    let outcome = press_show_board(&mut state);
+    assert_eq!(
+        endpoint_methods(&outcome),
+        vec![Method::PaneFocus(crate::api::schema::PaneTarget {
+            pane_id: "pane_3".into()
+        })]
+    );
+}
+
+#[test]
+fn show_board_key_outside_a_project_shows_a_notice() {
+    let mut state = state_with(project_snapshot("/"));
+    let outcome = press_show_board(&mut state);
+    assert!(
+        endpoint_methods(&outcome).is_empty(),
+        "{:?}",
+        outcome.actions
+    );
+    let notice = state
+        .visible_endpoint_notice
+        .as_ref()
+        .expect("notice for a pane outside a jonggrang project");
+    assert!(notice.body.contains(".jonggrang"), "{}", notice.body);
+}
+
+fn menu_labels(state: &mut ClientShellState, pane_id: &str) -> Vec<&'static str> {
+    state.open_pane_context_menu(pane_id.into(), 5, 5);
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => {
+            menu.items().iter().map(|item| item.label).collect()
+        }
+        _ => panic!("pane context menu"),
+    }
+}
+
+fn activate(state: &mut ClientShellState, pane_id: &str, label: &str) -> ClientShellInput {
+    let labels = menu_labels(state, pane_id);
+    let index = labels
+        .iter()
+        .position(|candidate| *candidate == label)
+        .unwrap_or_else(|| panic!("{label} not in {labels:?}"));
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(index, &mut outcome);
+    outcome
+}
+
+const JONGGRANG_ITEMS: [&str; 5] = [
+    "Show board",
+    "Rename agent…",
+    "Stop agent",
+    "Add worker (claude)",
+    "Add worker (pi)",
+];
+
+#[test]
+fn pane_menu_hides_jonggrang_items_outside_a_project() {
+    let mut state = state_with(project_snapshot("/"));
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(labels.contains(&"Split right"), "{labels:?}");
+    for item in JONGGRANG_ITEMS {
+        assert!(!labels.contains(&item), "{item} shown outside a project");
+    }
+}
+
+#[test]
+fn pane_menu_shows_jonggrang_items_in_a_project() {
+    let project = Project::new("menu");
+    let mut snap = project_snapshot(&project.sub());
+    snap.panes.push(pane("pane_2", "tab_1", &project.root()));
+    let mut state = state_with(snap);
+
+    let labels = menu_labels(&mut state, "pane_1");
+    for item in JONGGRANG_ITEMS {
+        assert!(labels.contains(&item), "{item} missing: {labels:?}");
+    }
+    // A plain shell pane in the project: no agent items.
+    let labels = menu_labels(&mut state, "pane_2");
+    assert!(labels.contains(&"Show board"), "{labels:?}");
+    assert!(labels.contains(&"Add worker (pi)"), "{labels:?}");
+    assert!(!labels.contains(&"Rename agent…"), "{labels:?}");
+    assert!(!labels.contains(&"Stop agent"), "{labels:?}");
+}
+
+#[test]
+fn pane_menu_show_board_resolves_like_the_key() {
+    let project = Project::new("menu-board");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let outcome = activate(&mut state, "pane_1", "Show board");
+    assert!(matches!(
+        &endpoint_methods(&outcome)[..],
+        [Method::PaneSplit(params)] if params.target_pane_id.as_deref() == Some("pane_1")
+    ));
+}
+
+#[test]
+fn pane_menu_add_worker_runs_jonggrang_agent_add() {
+    let project = Project::new("add");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let outcome = activate(&mut state, "pane_1", "Add worker (pi)");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            project.root(),
+            ["agent", "add", "--role", "worker", "--harness", "pi"]
+                .map(str::to_owned)
+                .to_vec()
+        )]
+    );
+    let outcome = activate(&mut state, "pane_1", "Add worker (claude)");
+    assert_eq!(run_jonggrang(&outcome)[0].1.last().unwrap(), "claude");
+}
+
+#[test]
+fn pane_menu_stop_agent_confirms_first() {
+    let project = Project::new("stop");
+    let mut state = state_with(project_snapshot(&project.sub()));
+
+    let outcome = activate(&mut state, "pane_1", "Stop agent");
+    assert!(
+        run_jonggrang(&outcome).is_empty(),
+        "stop must confirm first"
+    );
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            stop_agent: Some(_),
+            ref title,
+            ..
+        })) if title.contains("worker-1")
+    ));
+    // Esc cancels without running anything.
+    let cancel = state.handle_input_bytes(b"\x1b");
+    assert!(run_jonggrang(&cancel).is_empty());
+    assert!(state.overlay.is_none());
+
+    activate(&mut state, "pane_1", "Stop agent");
+    let confirm = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        run_jonggrang(&confirm),
+        vec![(
+            project.root(),
+            vec!["agent".to_owned(), "stop".into(), "worker-1".into()]
+        )]
+    );
+    assert!(
+        endpoint_methods(&confirm).is_empty(),
+        "no pane close request"
+    );
+}
+
+#[test]
+fn pane_menu_rename_agent_runs_jonggrang_agent_rename() {
+    let project = Project::new("rename");
+    let mut state = state_with(project_snapshot(&project.sub()));
+
+    activate(&mut state, "pane_1", "Rename agent…");
+    let Some(ClientShellOverlay::Rename(rename)) = state.overlay.as_mut() else {
+        panic!("rename overlay");
+    };
+    assert_eq!(rename.input.as_str(), "worker-1");
+    rename.input = TextEditor::new("scout", false);
+    let save = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        run_jonggrang(&save),
+        vec![(
+            project.root(),
+            vec![
+                "agent".to_owned(),
+                "rename".into(),
+                "worker-1".into(),
+                "scout".into()
+            ]
+        )]
+    );
+
+    // Unchanged name: nothing runs.
+    activate(&mut state, "pane_1", "Rename agent…");
+    let save = state.handle_input_bytes(b"\r");
+    assert!(run_jonggrang(&save).is_empty());
+}

@@ -516,8 +516,27 @@ mod tests {
 
     fn recover_for_test(parent: &Path, now: SystemTime) -> usize {
         let lock = open_private_directory(parent).unwrap();
-        lock_directory(&lock).unwrap();
+        lock_with_retry(&lock);
         recover_generations(parent, now).unwrap()
+    }
+
+    /// Each test's parent is private (a unique scratch root), but a child
+    /// forked by a concurrent test inherits every open descriptor, including
+    /// one carrying this flock, until it execs. Wait out that short window
+    /// instead of failing on EWOULDBLOCK.
+    fn lock_with_retry(file: &fs::File) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match lock_directory(file) {
+                Ok(()) => return,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("lock image parent: {error}"),
+            }
+        }
     }
 
     #[test]
@@ -550,7 +569,7 @@ mod tests {
         assert!(create_generation(root, now).is_err());
         let parent = generations[0].path.parent().unwrap().to_owned();
         let lock = open_private_directory(&parent).unwrap();
-        lock_directory(&lock).unwrap();
+        lock_with_retry(&lock);
         assert!(create_generation(root, now).is_err());
         drop(lock);
         drop(generations); // Empty abandoned generations, as after an early crash.

@@ -348,6 +348,7 @@ pub(crate) fn keybind_help_groups(
         "next / previous agent",
     );
     help.action(AGENTS, &k.next_blocked_agent, "next blocked agent");
+    help.action(AGENTS, &k.show_board, "show jonggrang board");
     help.indexed(AGENTS, &k.focus_agent, "focus agent 1-9");
     help.action(AGENTS, &k.goto, "find agent, pane or workspace");
     help.action(AGENTS, &k.open_notification_target, "jump to notification");
@@ -598,6 +599,7 @@ mod tests {
         assert!(panes.contains(&entry("H J K L", "swap pane ← ↓ ↑ →")));
         assert!(groups[1].2.contains(&entry("n / p", "next / previous tab")));
         assert!(groups[3].2.contains(&entry("B", "next blocked agent")));
+        assert!(groups[3].2.contains(&entry("a", "show jonggrang board")));
         let direct_agents = &groups[6].2;
         assert_eq!(direct_agents[0], entry("alt+n", "next agent"));
     }

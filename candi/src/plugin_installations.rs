@@ -243,7 +243,9 @@ mod tests {
     use super::*;
 
     fn with_config(test: impl FnOnce()) {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!(
             "candi-plugin-cleanup-{}-{}",
             std::process::id(),

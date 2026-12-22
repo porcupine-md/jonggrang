@@ -802,6 +802,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn live_pane_process_group_rejects_processes_outside_the_pane_session() {
+        // Spawns through PATH, which env-mutating tests swap under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         use std::os::unix::process::CommandExt;
 
         let mut detached = std::process::Command::new("sleep");
@@ -836,6 +840,10 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn live_pane_process_group_follows_the_agent_process_not_its_job() {
+        // Spawns through PATH, which env-mutating tests swap under this lock.
+        let _env = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         use std::os::unix::process::CommandExt;
 
         let shell_pid = std::process::id();

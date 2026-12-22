@@ -56,6 +56,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             workspace_id: "ws_1".into(),
             tab_id: "tab_1".into(),
             label: None,
+            title: None,
             cwd: Some("/repo".into()),
             foreground_cwd: Some("/repo".into()),
             focused: true,
@@ -257,6 +258,7 @@ mod hint_bar;
 mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
+mod jonggrang_board;
 mod keybindings_settings;
 mod link_hover;
 mod mobile;
