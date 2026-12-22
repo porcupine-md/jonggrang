@@ -1,5 +1,5 @@
 //! `jonggrang`: the one binary. Wires jg-core (board, leases), jg-link (bus),
-//! jg-hook (policies), jg-runtime (herdr) and jg-mcp (agent tools).
+//! jg-hook (policies), jg-runtime (candi) and jg-mcp (agent tools).
 //!
 //! Every read/act command takes `--json` for machine output. Errors print
 //! `error: ...` on stderr and exit 1.
@@ -88,7 +88,7 @@ enum Cmd {
         #[command(flatten)]
         who: AgentArg,
     },
-    /// Start the team in a herdr workspace.
+    /// Start the team in a candi workspace.
     Up(orchestrate::UpArgs),
     /// Orchestrator loop: board + nudge idle workers + deliver messages.
     Watch {
@@ -96,7 +96,7 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
-    /// Check herdr, agent CLIs, hooks and the database.
+    /// Check candi, agent CLIs, hooks and the database.
     Doctor,
     /// Agent registry (for scripts and tests).
     #[command(subcommand, hide = true)]

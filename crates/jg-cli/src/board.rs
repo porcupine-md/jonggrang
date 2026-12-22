@@ -133,7 +133,7 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
     })
 }
 
-/// The board as text. `live` overrides agent statuses (from herdr).
+/// The board as text. `live` overrides agent statuses (from candi).
 pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>) -> String {
     let w = term_width().clamp(60, 160);
     let mut o = String::new();

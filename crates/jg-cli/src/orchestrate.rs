@@ -1,4 +1,4 @@
-//! `up` (start the team in herdr) and `watch` (the orchestrator loop).
+//! `up` (start the team in candi) and `watch` (the orchestrator loop).
 use crate::board;
 use crate::link::deliver_pending;
 use crate::project::Project;
@@ -7,7 +7,7 @@ use crate::task::print_json;
 use anyhow::{bail, Context};
 use clap::Args;
 use jg_proto::*;
-use jg_runtime::Herdr;
+use jg_runtime::Candi;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
@@ -21,7 +21,7 @@ pub struct UpArgs {
     /// Worker kinds, comma separated (worker-1, worker-2, ...).
     #[arg(long, value_delimiter = ',', default_value = "claude,pi")]
     pub workers: Vec<String>,
-    /// herdr session name (default: $HERDR_SESSION, else the default session).
+    /// candi session name (default: $CANDI_SESSION, else the default session).
     #[arg(long)]
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
@@ -162,7 +162,7 @@ fn agent_exited(text: &str) -> bool {
 
 /// (status, interactive_ready) from `agent.get`; ready defaults to true for
 /// servers that do not report it.
-fn managed_state(h: &Herdr, pane: &str) -> (String, bool) {
+fn managed_state(h: &Candi, pane: &str) -> (String, bool) {
     match h.call("agent.get", json!({"target": pane})) {
         Ok(v) => {
             let a = &v["agent"];
@@ -178,11 +178,11 @@ fn managed_state(h: &Herdr, pane: &str) -> (String, bool) {
 
 /// Wait until the agent in `pane` is idle, answering first-run dialogs.
 /// Returns the last status seen.
-/// herdr only starts an agent in a pane whose shell is the sole foreground
+/// candi only starts an agent in a pane whose shell is the sole foreground
 /// process. A freshly created pane is still running the shell's startup
 /// files, so `agent_pane_busy` is expected for a few seconds: retry for 30s.
 fn start_when_shell_ready(
-    h: &Herdr,
+    h: &Candi,
     pane: &str,
     name: &str,
     kind: &str,
@@ -199,13 +199,13 @@ fn start_when_shell_ready(
     }
 }
 
-fn settle(h: &Herdr, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
+fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
     let mut status = "unknown".to_string();
     while start.elapsed() < timeout {
         let (st, ready) = managed_state(h, pane);
-        // herdr accepts prompts only once the managed start has finished
+        // candi accepts prompts only once the managed start has finished
         // (`interactive_ready`); before that "idle" may be the shell.
         status = if st == "idle" && !ready {
             "starting".into()
@@ -263,10 +263,10 @@ fn pane_spec(
     env.insert("JG_ROLE".into(), m.role.as_str().into());
     env.insert("JG_KIND".into(), m.kind.clone());
     if let Some(s) = session {
-        env.insert("HERDR_SESSION".into(), s.into());
+        env.insert("CANDI_SESSION".into(), s.into());
     }
     if let Some(sock) = socket {
-        env.insert("HERDR_SOCKET_PATH".into(), sock.display().to_string());
+        env.insert("CANDI_SOCKET_PATH".into(), sock.display().to_string());
     }
     PaneSpec {
         cwd: p.root.clone(),
@@ -274,9 +274,9 @@ fn pane_spec(
     }
 }
 
-/// herdr agent names are unique per session: use ours, or prefix with the
+/// candi agent names are unique per session: use ours, or prefix with the
 /// project when it is taken.
-fn herdr_name(h: &Herdr, project: &str, name: &str) -> String {
+fn candi_name(h: &Candi, project: &str, name: &str) -> String {
     let taken = |n: &str| h.call("agent.get", json!({"target": n})).is_ok();
     if !taken(name) {
         return name.to_string();
@@ -297,16 +297,16 @@ fn herdr_name(h: &Herdr, project: &str, name: &str) -> String {
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let team = plan_team(&a.lead, &a.workers)?;
     let session = a.session.clone().or_else(|| {
-        std::env::var("HERDR_SESSION")
+        std::env::var("CANDI_SESSION")
             .ok()
             .filter(|s| !s.is_empty())
     });
-    // An explicit session wins over an inherited HERDR_SOCKET_PATH: when
-    // jonggrang itself runs inside a herdr pane, that variable points at the
+    // An explicit session wins over an inherited CANDI_SOCKET_PATH: when
+    // jonggrang itself runs inside a candi pane, that variable points at the
     // user's own session, and the team must not land there.
     let h = match &session {
-        Some(s) => Herdr::for_session(s).with_context(|| format!("herdr session `{s}`"))?,
-        None => Herdr::connect().context("herdr")?,
+        Some(s) => Candi::for_session(s).with_context(|| format!("candi session `{s}`"))?,
+        None => Candi::connect().context("candi")?,
     };
     std::fs::write(
         crate::link::runtime_file(&p.root),
@@ -344,7 +344,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             context_used: None,
             last_seen: now(),
         })?;
-        let hname = herdr_name(&h, &project, &m.name);
+        let hname = candi_name(&h, &project, &m.name);
         let args = agent_args(&m.kind, !a.ask);
         if !json {
             println!(
@@ -419,13 +419,13 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
         ready.push(
             json!({"name": m.name, "kind": m.kind, "role": m.role.as_str(),
-            "pane_id": pane, "herdr_name": started[ready.len()], "status": st, "kickoff": kicked}),
+            "pane_id": pane, "candi_name": started[ready.len()], "status": st, "kickoff": kicked}),
         );
     }
 
     let attach = match &session {
-        Some(s) => format!("herdr session attach {s}"),
-        None => "herdr".to_string(),
+        Some(s) => format!("candi session attach {s}"),
+        None => "candi".to_string(),
     };
     if json {
         print_json(&json!({"workspace": ws, "label": label, "session": session,
@@ -465,7 +465,7 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
         }
     };
     loop {
-        let h = crate::link::herdr_at(&p.root);
+        let h = crate::link::candi_at(&p.root);
         let agents = p.ledger.list_agents()?;
         let mut live: HashMap<String, String> = HashMap::new();
         if let Some(h) = &h {
@@ -537,15 +537,15 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
                     frame.push_str(&format!("   {l}\n"));
                 }
             }
-            let herdr_note = if h.is_some() {
+            let candi_note = if h.is_some() {
                 String::new()
             } else {
-                format!("  {}", yellow("herdr not reachable: board only"))
+                format!("  {}", yellow("candi not reachable: board only"))
             };
             let mut o = std::io::stdout();
             let _ = writeln!(
                 o,
-                "\x1b[H\x1b[2J{frame}{}{herdr_note}",
+                "\x1b[H\x1b[2J{frame}{}{candi_note}",
                 dim("  watching · Ctrl-C to stop")
             );
             let _ = o.flush();

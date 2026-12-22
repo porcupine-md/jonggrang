@@ -4,13 +4,13 @@ Status legend: ⬜ not started · 🟨 in progress · ✅ done
 
 | # | Milestone | Content | Try it |
 |---|---|---|---|
-| M0 | Foundation | Cargo workspace, herdr fork, `jg-proto` contract, `jg-runtime` herdr client | `jonggrang up` opens lead + workers in herdr panes |
+| M0 | Foundation | Cargo workspace, herdr fork rebranded as `candi`, `jg-proto` contract, `jg-runtime` candi client | `jonggrang up` opens lead + workers in candi panes |
 | M1 | Board | `jg-core` ledger, task import (YAML), `task list/get/next/done/retry`, leases | Board shows tasks, `next` claims + leases |
 | M2 | Guardrails | `jg-hook`: v1 policies + lease-guard + change-capture, Claude + Pi adapters, installers | Two workers edit one repo without worktrees |
 | M3 | Link | `jg-link` + `jg-mcp`: `link_send`, `link_inbox`, inbox-inject, stop-gate | Worker A asks worker B across panes |
 | M4 | Done means done | Gate runner, context gate, commit per task, barrier test | `jonggrang work` end to end |
 | M5 | Preview | `jonggrang diff <task>`, anoa + pen.dev attached to tasks | Review a task's change and its page |
-| M6 | TUI | Board, diff and druk-style file preview inside herdr | TUI |
+| M6 | TUI | Board, diff and druk-style file preview inside candi | TUI |
 | later | | Codex/opencode adapters, task split/handoff, lease request negotiation, automations, bot reviewer, tunnels | |
 
 ## Build order used for v2.0 (parallel)
@@ -20,7 +20,7 @@ coordinator: docs + jg-proto (contract) + crate stubs
    ├─ agent A: jg-core      (ledger, leases, changeset, gate, diff)
    ├─ agent B: jg-link      (inbox)
    ├─ agent C: jg-hook      (policies + claude/pi adapters + installers)
-   ├─ agent D: jg-runtime   (herdr client)
+   ├─ agent D: jg-runtime   (candi client)
    └─ agent E: jg-mcp       (MCP stdio server)
 then
    └─ agent F: jg-cli       (wiring + `up` + e2e)

@@ -1,23 +1,23 @@
-//! `link *`, live delivery through herdr, and `mcp`.
+//! `link *`, live delivery through candi, and `mcp`.
 use crate::project::{agent_opt, agent_required, Project};
 use crate::style::*;
 use crate::task::print_json;
 use crate::LinkCmd;
 use jg_proto::*;
-use jg_runtime::Herdr;
+use jg_runtime::Candi;
 use serde_json::{json, Value};
 
-/// The herdr this project's team runs in, if a server is listening: the
+/// The candi this project's team runs in, if a server is listening: the
 /// socket `up` recorded in `.jonggrang/runtime.json`, else the usual
 /// resolution. Never silently falls back from a recorded socket to another
 /// session.
-pub fn herdr_at(root: &std::path::Path) -> Option<Herdr> {
+pub fn candi_at(root: &std::path::Path) -> Option<Candi> {
     match recorded_socket(root) {
         Some(sock) => {
-            let h = Herdr::with_socket(sock);
+            let h = Candi::with_socket(sock);
             h.ping().ok().map(|_| h)
         }
-        None => Herdr::connect().ok(),
+        None => Candi::connect().ok(),
     }
 }
 
@@ -30,12 +30,12 @@ fn recorded_socket(root: &std::path::Path) -> Option<std::path::PathBuf> {
     v.get("socket")?.as_str().map(std::path::PathBuf::from)
 }
 
-/// Deliver `agent`'s pending messages now, if herdr knows it and it is idle:
+/// Deliver `agent`'s pending messages now, if candi knows it and it is idle:
 /// takes the next pi-link batch (acked exactly once) and prompts its pane.
 /// `Ok(false)` = nothing delivered (not idle, no pane, nothing unread); the
 /// messages then stay unread for the hooks to inject later.
 pub fn deliver_pending(
-    h: &Herdr,
+    h: &Candi,
     ledger: &dyn Ledger,
     inbox: &dyn Inbox,
     agent: &str,
@@ -107,7 +107,7 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                 Some(&from),
                 json!({"to": to, "message_id": msg.id}),
             );
-            let delivered = herdr_at(&p.root)
+            let delivered = candi_at(&p.root)
                 .map(|h| deliver_pending(&h, &p.ledger, &p.inbox, &to).unwrap_or(false))
                 .unwrap_or(false);
             if json {
@@ -228,7 +228,7 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
     }
     let p = crate::project::open(root)?;
     let deliver = |to: &str, _text: &str| -> Result<()> {
-        let h = herdr_at(&p.root).ok_or_else(|| Error::Other("herdr not reachable".into()))?;
+        let h = candi_at(&p.root).ok_or_else(|| Error::Other("candi not reachable".into()))?;
         if deliver_pending(&h, &p.ledger, &p.inbox, to)? {
             Ok(())
         } else {

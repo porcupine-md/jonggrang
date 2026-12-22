@@ -1,4 +1,10 @@
-//! herdr socket client. See ARCHITECTURE.md and `herdr api schema --json`.
+//! candi socket client. See ARCHITECTURE.md and `candi api schema --json`.
+//!
+//! candi is Jonggrang's fork of herdr (`herdr/` in this repository). The wire
+//! protocol is herdr's, unchanged; only names and paths differ. This client
+//! never reads `HERDR_*` variables and never resolves herdr's socket, so an
+//! inherited `HERDR_SOCKET_PATH` (e.g. when running inside a herdr pane) can
+//! not make it talk to herdr.
 //!
 //! Protocol: newline-delimited JSON over a Unix socket. One connection per
 //! call: write `{"id","method","params"}\n`, read lines until the response with
@@ -6,10 +12,10 @@
 //!
 //! Live test (needs a running named session; never the default one):
 //! ```text
-//! herdr --session jgtest-rt server &          # headless server, no client needed
-//! HERDR_SOCKET_PATH=~/.config/herdr/sessions/jgtest-rt/herdr.sock \
-//!   cargo test -p jg-runtime -- --ignored --nocapture
-//! herdr session stop jgtest-rt
+//! setsid nohup candi --session jgtest-rt server >/dev/null 2>&1 &   # headless server
+//! CANDI_SOCKET_PATH=~/.config/candi/sessions/jgtest-rt/candi.sock \
+//!   cargo test -p jg-runtime -- --ignored --nocapture live_candi
+//! candi --session jgtest-rt server stop && candi session delete jgtest-rt
 //! ```
 use jg_proto::*;
 use serde_json::{json, Value};
@@ -23,16 +29,20 @@ use std::time::Duration;
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Added to a call's own `timeout_ms` before giving up on the socket.
 const TIMEOUT_MARGIN: Duration = Duration::from_secs(15);
-/// Startup timeout passed to `agent.start` (herdr accepts 3001..=300000).
+/// Startup timeout passed to `agent.start` (candi accepts 3001..=300000).
 const AGENT_START_TIMEOUT_MS: u64 = 60_000;
 
 const STATUSES: [&str; 5] = ["idle", "working", "blocked", "done", "unknown"];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-pub struct Herdr {
+pub struct Candi {
     pub socket: PathBuf,
 }
+
+/// Old name from when Jonggrang drove an installed herdr. Use [`Candi`].
+#[deprecated(note = "renamed to `Candi`: jg-runtime now targets candi, the Jonggrang fork of herdr")]
+pub type Herdr = Candi;
 
 /// Failure of one call, before it is flattened into `jg_proto::Error`.
 #[derive(Debug)]
@@ -53,25 +63,25 @@ impl CallError {
     fn into_error(self, method: &str) -> Error {
         match self {
             CallError::Api { code, message } => {
-                Error::Other(format!("herdr {method}: {code}: {message}"))
+                Error::Other(format!("candi {method}: {code}: {message}"))
             }
-            CallError::Transport(m) => Error::Other(format!("herdr {method}: {m}")),
+            CallError::Transport(m) => Error::Other(format!("candi {method}: {m}")),
         }
     }
 }
 
-/// herdr's config dir: `$XDG_CONFIG_HOME/herdr`, else `$HOME/.config/herdr`
-/// (herdr/src/config/io.rs `config_dir`).
+/// candi's config dir: `$XDG_CONFIG_HOME/candi`, else `$HOME/.config/candi`
+/// (candi/src/config/io.rs `config_dir`).
 fn config_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if let Some(x) = env("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(x).join("herdr"));
+        return Some(PathBuf::from(x).join("candi"));
     }
     env("HOME")
         .filter(|s| !s.is_empty())
-        .map(|h| PathBuf::from(h).join(".config/herdr"))
+        .map(|h| PathBuf::from(h).join(".config/candi"))
 }
 
-/// Same rules as herdr/src/session.rs `validate_name`.
+/// Same rules as candi/src/session.rs `validate_name`.
 fn valid_session_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -82,19 +92,19 @@ fn valid_session_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Socket resolution, mirroring herdr's `active_api_socket_path`:
-/// HERDR_SOCKET_PATH, else HERDR_SESSION (`<config>/sessions/<name>/herdr.sock`;
-/// "default" means the default session), else `<config>/herdr.sock`.
+/// Socket resolution, mirroring candi's `active_api_socket_path`:
+/// CANDI_SOCKET_PATH, else CANDI_SESSION (`<config>/sessions/<name>/candi.sock`;
+/// "default" means the default session), else `<config>/candi.sock`.
 fn resolve_socket(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(p) = env("HERDR_SOCKET_PATH").filter(|s| !s.is_empty()) {
+    if let Some(p) = env("CANDI_SOCKET_PATH").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(p));
     }
     let dir = config_dir(env)?;
-    match env("HERDR_SESSION") {
+    match env("CANDI_SESSION") {
         Some(name) if name != "default" && valid_session_name(&name) => {
-            Some(dir.join("sessions").join(name).join("herdr.sock"))
+            Some(dir.join("sessions").join(name).join("candi.sock"))
         }
-        _ => Some(dir.join("herdr.sock")),
+        _ => Some(dir.join("candi.sock")),
     }
 }
 
@@ -109,13 +119,13 @@ fn get_str<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
 fn require_str(v: &Value, path: &[&str], method: &str) -> Result<String> {
     get_str(v, path).map(str::to_string).ok_or_else(|| {
         Error::Other(format!(
-            "herdr {method}: response missing {}: {v}",
+            "candi {method}: response missing {}: {v}",
             path.join(".")
         ))
     })
 }
 
-/// Map herdr's AgentStatus to the contract's strings.
+/// Map candi's AgentStatus to the contract's strings.
 fn normalize_status(s: Option<&str>) -> String {
     match s {
         Some(s) if STATUSES.contains(&s) => s.to_string(),
@@ -127,22 +137,37 @@ fn env_json(p: &PaneSpec) -> Value {
     json!(p.env)
 }
 
-impl Herdr {
-    /// Resolve the socket: HERDR_SOCKET_PATH, else HERDR_SESSION
-    /// (~/.config/herdr/sessions/<name>/herdr.sock), else ~/.config/herdr/herdr.sock.
+impl Candi {
+    /// Resolve the socket: CANDI_SOCKET_PATH, else CANDI_SESSION
+    /// (~/.config/candi/sessions/<name>/candi.sock), else ~/.config/candi/candi.sock.
     /// Fails when no server is listening there.
     pub fn connect() -> Result<Self> {
         let env = |k: &str| std::env::var(k).ok();
         let socket = resolve_socket(&env)
-            .ok_or_else(|| Error::Other("cannot locate herdr socket: HOME is not set".into()))?;
-        let h = Herdr::with_socket(socket);
+            .ok_or_else(|| Error::Other("cannot locate candi socket: HOME is not set".into()))?;
+        let h = Candi::with_socket(socket);
+        h.check_running()?;
+        Ok(h)
+    }
+
+    /// Connect to a named session, ignoring an inherited CANDI_SOCKET_PATH
+    /// (set when this process itself runs inside some candi pane).
+    pub fn for_session(name: &str) -> Result<Self> {
+        let env = |k: &str| match k {
+            "CANDI_SOCKET_PATH" => None,
+            "CANDI_SESSION" => Some(name.to_string()),
+            _ => std::env::var(k).ok(),
+        };
+        let socket = resolve_socket(&env)
+            .ok_or_else(|| Error::Other("cannot locate candi socket: HOME is not set".into()))?;
+        let h = Candi::with_socket(socket);
         h.check_running()?;
         Ok(h)
     }
 
     /// Use an explicit socket path. Does not connect.
     pub fn with_socket(path: impl Into<PathBuf>) -> Self {
-        Herdr {
+        Candi {
             socket: path.into(),
         }
     }
@@ -150,7 +175,7 @@ impl Herdr {
     fn check_running(&self) -> Result<()> {
         UnixStream::connect(&self.socket).map(|_| ()).map_err(|e| {
             Error::Other(format!(
-                "herdr is not running: start it with `herdr` (socket {}: {e})",
+                "candi is not running: start it with `candi` (socket {}: {e})",
                 self.socket.display()
             ))
         })
@@ -175,7 +200,7 @@ impl Herdr {
         let read_timeout = read_timeout_for(&params);
         let mut stream = UnixStream::connect(&self.socket).map_err(|e| {
             CallError::Transport(format!(
-                "herdr is not running: start it with `herdr` (socket {}: {e})",
+                "candi is not running: start it with `candi` (socket {}: {e})",
                 self.socket.display()
             ))
         })?;
@@ -271,7 +296,7 @@ fn read_timeout_for(params: &Value) -> Option<Duration> {
     }
 }
 
-impl Runtime for Herdr {
+impl Runtime for Candi {
     fn create_workspace(&self, label: &str, pane: &PaneSpec) -> Result<(String, String)> {
         const M: &str = "workspace.create";
         let r = self.call(
@@ -294,7 +319,7 @@ impl Runtime for Herdr {
             .and_then(Value::as_array)
             .and_then(|a| a.first())
             .and_then(|p| get_str(p, &["pane_id"]))
-            .ok_or_else(|| Error::Other(format!("herdr {M}: workspace {ws} has no panes")))?;
+            .ok_or_else(|| Error::Other(format!("candi {M}: workspace {ws} has no panes")))?;
         Ok((ws, pane_id.to_string()))
     }
 
@@ -350,7 +375,7 @@ impl Runtime for Herdr {
         }
     }
 
-    /// `agent.wait`. On herdr's `timeout` error, returns the current status
+    /// `agent.wait`. On candi's `timeout` error, returns the current status
     /// instead of failing; callers compare it against `until`.
     fn wait(&self, target: &str, until: &[&str], timeout_ms: u64) -> Result<String> {
         const M: &str = "agent.wait";

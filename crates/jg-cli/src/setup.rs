@@ -125,16 +125,16 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     let mut checks: Vec<(String, bool, String)> = Vec::new();
     let mut add = |name: &str, ok: bool, detail: String| checks.push((name.into(), ok, detail));
 
-    match jg_runtime::Herdr::connect() {
+    match jg_runtime::Candi::connect() {
         Ok(h) => match h.ping() {
             Ok(()) => add(
-                "herdr",
+                "candi",
                 true,
                 format!("socket {}", h.socket_path().display()),
             ),
-            Err(e) => add("herdr", false, e.to_string()),
+            Err(e) => add("candi", false, e.to_string()),
         },
-        Err(e) => add("herdr", false, e.to_string()),
+        Err(e) => add("candi", false, e.to_string()),
     }
     for k in KINDS {
         match on_path(k) {

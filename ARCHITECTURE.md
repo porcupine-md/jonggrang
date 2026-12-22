@@ -1,6 +1,6 @@
 # Jonggrang v2 — Architecture
 
-> herdr (runtime) + luvus (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
+> candi (runtime, our rebranded fork of herdr) + luvus (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
 > No worktrees. One Rust binary.
 
 ## What it is
@@ -10,7 +10,7 @@ opencode later) work **in the same checkout at the same time** without stepping
 on each other, talk to each other across terminals, and prove that their task
 is really finished before it counts as done.
 
-It does not wrap or host agents. Every agent runs natively in a herdr pane.
+It does not wrap or host agents. Every agent runs natively in a candi pane.
 Jonggrang owns four things:
 
 1. **The board**: tasks, dependencies, who is doing what.
@@ -22,16 +22,16 @@ Jonggrang owns four things:
 
 ```
                 ┌──────────── Surfaces ─────────────┐
-                │ CLI (now) │ TUI in herdr (later)  │
+                │ CLI (now) │ TUI in candi (later)  │
                 └──────────────┬────────────────────┘
                           jonggrang (one binary)
    ┌──────────┬──────────┬───────────┬───────────┬──────────┐
    │ jg-core  │ jg-core  │ jg-link   │ jg-core   │ jg-hook  │
    │ ledger   │ leases   │ inbox     │ changeset │ policy   │
    └──────────┴──────────┴───────────┴───────────┴──────────┘
-        │ jg-runtime (herdr socket)    │ jg-mcp (stdio MCP)
+        │ jg-runtime (candi socket)    │ jg-mcp (stdio MCP)
         ▼                              ▼
-   herdr panes:  [lead: claude]  [worker-1: claude]  [worker-2: pi]
+   candi panes:  [lead: claude]  [worker-1: claude]  [worker-2: pi]
         │ each agent's hooks call `jonggrang hook <event> --agent <kind>`
 ```
 
@@ -41,10 +41,10 @@ Jonggrang owns four things:
 | `jg-core` | SQLite ledger: tasks, state machine, `next`, leases, heartbeats, changeset snapshots, events, agent registry, gate runner, diffs. |
 | `jg-link` | Link bus: send, inbox, ack, batch formatting (pi-link compatible wording). |
 | `jg-hook` | Normalises Claude/Pi hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format. Installers for Claude and Pi. |
-| `jg-runtime` | Typed client for the herdr socket API (NDJSON over a Unix socket). |
+| `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
 | `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*` tools for agents. |
 | `jg-cli` | The `jonggrang` binary. Wires everything. |
-| `herdr/` | Local fork of herdr (Apache-2.0). Not modified yet; v2 talks to the installed herdr over its socket. Patches go here only when the API is not enough. |
+| `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: binary `candi`, config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. |
 
 ## State
 
@@ -54,7 +54,7 @@ is git-ignored in the target project.
 
 ## Identity
 
-`jonggrang up` starts each agent in a herdr pane with:
+`jonggrang up` starts each agent in a candi pane with:
 
 | Env | Meaning |
 |---|---|
@@ -62,7 +62,7 @@ is git-ignored in the target project.
 | `JG_AGENT` | Agent name, unique per project, e.g. `worker-1`. Group form `name@group` is allowed. |
 | `JG_ROLE` | `lead`, `worker` or `reviewer`. |
 | `JG_KIND` | `claude` or `pi`. |
-| `HERDR_PANE_ID` | Set by herdr. |
+| `CANDI_PANE_ID` | Set by candi. |
 
 Hooks and the MCP server read these. An agent's **current task** is the task in
 state `claimed`/`running` whose assignee is `JG_AGENT`.
@@ -185,7 +185,7 @@ Full test suites run at a **barrier**: when no lease is held.
   but warns "no such agent yet".
 - Durable: messages stay unread until acknowledged.
 - Delivery:
-  - target agent idle in herdr → `agent.prompt` with the batch;
+  - target agent idle in candi → `agent.prompt` with the batch;
   - target busy → the `inbox-inject` policy adds the batch as extra context on
     its next tool call;
   - target trying to stop → the `stop` policy blocks the stop and shows the batch.
@@ -218,7 +218,7 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 ## Surfaces
 
 - **CLI** first. Every TUI action will call the same functions as the CLI.
-- **TUI** later, inside herdr (plugin pane): board, per-task diff, file preview
+- **TUI** later, inside candi (plugin pane): board, per-task diff, file preview
   in the style of druk (preview tabs, inline/split diff, review notes that
   become link messages).
 - **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,

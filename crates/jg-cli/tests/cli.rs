@@ -1,4 +1,4 @@
-//! End-to-end tests of the `jonggrang` binary: temp git projects, no herdr,
+//! End-to-end tests of the `jonggrang` binary: temp git projects, no candi,
 //! no real agents.
 use serde_json::{json, Value};
 use std::io::Write;
@@ -53,13 +53,13 @@ impl Proj {
         c.args(args)
             .current_dir(self.root())
             .env("JG_ROOT", self.root())
-            .env("HERDR_SOCKET_PATH", self.root().join("no-herdr.sock"))
+            .env("CANDI_SOCKET_PATH", self.root().join("no-candi.sock"))
             .env("NO_COLOR", "1")
             .env_remove("JG_AGENT")
             .env_remove("JG_ROLE")
             .env_remove("JG_KIND")
-            .env_remove("HERDR_SESSION")
-            .env_remove("HERDR_PANE_ID")
+            .env_remove("CANDI_SESSION")
+            .env_remove("CANDI_PANE_ID")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

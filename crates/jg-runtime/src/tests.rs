@@ -8,11 +8,11 @@ use std::thread;
 /// One canned reply per connection: `reply(request) -> lines to write`.
 type Responder = Box<dyn Fn(&Value) -> Vec<String> + Send>;
 
-/// Fake herdr: answers `responders.len()` connections in order, sends every
+/// Fake candi: answers `responders.len()` connections in order, sends every
 /// received request back through the channel.
-fn fake_server(responders: Vec<Responder>) -> (tempfile::TempDir, Herdr, mpsc::Receiver<Value>) {
+fn fake_server(responders: Vec<Responder>) -> (tempfile::TempDir, Candi, mpsc::Receiver<Value>) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("herdr.sock");
+    let path = dir.path().join("candi.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -30,7 +30,7 @@ fn fake_server(responders: Vec<Responder>) -> (tempfile::TempDir, Herdr, mpsc::R
             tx.send(req).unwrap();
         }
     });
-    let h = Herdr::with_socket(path);
+    let h = Candi::with_socket(path);
     (dir, h, rx)
 }
 
@@ -70,45 +70,68 @@ fn resolve_socket_order() {
         }
     };
     let e = env(&[
-        ("HERDR_SOCKET_PATH", "/x/s.sock"),
-        ("HERDR_SESSION", "work"),
+        ("CANDI_SOCKET_PATH", "/x/s.sock"),
+        ("CANDI_SESSION", "work"),
         ("HOME", "/h"),
     ]);
     assert_eq!(resolve_socket(&e), Some(PathBuf::from("/x/s.sock")));
-    let e = env(&[("HERDR_SESSION", "work"), ("HOME", "/h")]);
+    let e = env(&[("CANDI_SESSION", "work"), ("HOME", "/h")]);
     assert_eq!(
         resolve_socket(&e),
-        Some(PathBuf::from("/h/.config/herdr/sessions/work/herdr.sock"))
+        Some(PathBuf::from("/h/.config/candi/sessions/work/candi.sock"))
     );
-    let e = env(&[("HERDR_SESSION", "default"), ("HOME", "/h")]);
+    let e = env(&[("CANDI_SESSION", "default"), ("HOME", "/h")]);
     assert_eq!(
         resolve_socket(&e),
-        Some(PathBuf::from("/h/.config/herdr/herdr.sock"))
+        Some(PathBuf::from("/h/.config/candi/candi.sock"))
     );
-    let e = env(&[("HERDR_SESSION", "bad/name"), ("HOME", "/h")]);
+    let e = env(&[("CANDI_SESSION", "bad/name"), ("HOME", "/h")]);
     assert_eq!(
         resolve_socket(&e),
-        Some(PathBuf::from("/h/.config/herdr/herdr.sock"))
+        Some(PathBuf::from("/h/.config/candi/candi.sock"))
     );
     let e = env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")]);
     assert_eq!(
         resolve_socket(&e),
-        Some(PathBuf::from("/xdg/herdr/herdr.sock"))
+        Some(PathBuf::from("/xdg/candi/candi.sock"))
     );
     assert_eq!(resolve_socket(&env(&[])), None);
 }
 
 #[test]
+fn resolve_socket_ignores_upstream_herdr_env() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    // An inherited herdr socket/session (running inside a herdr pane) must not
+    // redirect the client to herdr.
+    let e = env(&[
+        ("HERDR_SOCKET_PATH", "/h/.config/herdr/herdr.sock"),
+        ("HERDR_SESSION", "work"),
+        ("HOME", "/h"),
+    ]);
+    assert_eq!(
+        resolve_socket(&e),
+        Some(PathBuf::from("/h/.config/candi/candi.sock"))
+    );
+}
+
+#[test]
 fn not_running_is_clear() {
     let dir = tempfile::tempdir().unwrap();
-    let h = Herdr::with_socket(dir.path().join("nope.sock"));
+    let h = Candi::with_socket(dir.path().join("nope.sock"));
     let e = h.ping().unwrap_err().to_string();
     assert!(
-        e.contains("herdr is not running: start it with `herdr`"),
+        e.contains("candi is not running: start it with `candi`"),
         "{e}"
     );
     let e = h.check_running().unwrap_err().to_string();
-    assert!(e.starts_with("herdr is not running"), "{e}");
+    assert!(e.starts_with("candi is not running"), "{e}");
 }
 
 #[test]
@@ -132,7 +155,7 @@ fn error_response_maps_to_other() {
         .call("pane.get", json!({ "pane_id": "w9-p1" }))
         .unwrap_err();
     match e {
-        Error::Other(m) => assert_eq!(m, "herdr pane.get: pane_not_found: pane w9-p1 not found"),
+        Error::Other(m) => assert_eq!(m, "candi pane.get: pane_not_found: pane w9-p1 not found"),
         other => panic!("{other:?}"),
     }
 }
@@ -330,23 +353,27 @@ fn read_timeouts() {
     );
 }
 
-/// Live test against a real, named, headless herdr session. Never the default.
+/// Live test against a real, named, headless candi session. Never the default.
 ///
 /// ```text
-/// herdr --session jgtest-rt server &
-/// HERDR_SOCKET_PATH=$HOME/.config/herdr/sessions/jgtest-rt/herdr.sock \
-///   cargo test -p jg-runtime -- --ignored --nocapture live_herdr
-/// herdr session stop jgtest-rt
+/// setsid nohup candi --session jgtest-rt server >/dev/null 2>&1 &
+/// CANDI_SOCKET_PATH=$HOME/.config/candi/sessions/jgtest-rt/candi.sock \
+///   cargo test -p jg-runtime -- --ignored --nocapture live_candi
+/// candi --session jgtest-rt server stop && candi session delete jgtest-rt
 /// ```
 #[test]
 #[ignore]
-fn live_herdr() {
-    let sock = std::env::var("HERDR_SOCKET_PATH").expect("set HERDR_SOCKET_PATH");
+fn live_candi() {
+    let sock = std::env::var("CANDI_SOCKET_PATH").expect("set CANDI_SOCKET_PATH");
     assert!(
         sock.contains("/sessions/"),
         "refusing to run against a non-named session: {sock}"
     );
-    let h = Herdr::connect().expect("connect");
+    assert!(
+        sock.contains("candi") && !sock.contains("herdr"),
+        "refusing to run against a non-candi socket: {sock}"
+    );
+    let h = Candi::connect().expect("connect");
     h.ping().unwrap();
     println!("ping ok via {}", h.socket.display());
 
