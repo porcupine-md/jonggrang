@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["herdr"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+jg-proto = { path = "crates/jg-proto" }
+jg-core = { path = "crates/jg-core" }
+jg-link = { path = "crates/jg-link" }
+jg-hook = { path = "crates/jg-hook" }
+jg-runtime = { path = "crates/jg-runtime" }
+jg-mcp = { path = "crates/jg-mcp" }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
+globset = "0.4"
+similar = "2"
+regex = "1"
+clap = { version = "4.5", features = ["derive"] }
+tempfile = "3"

@@ -1,0 +1,25 @@
+[package]
+name = "jg-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jonggrang"
+path = "src/main.rs"
+
+[dependencies]
+jg-proto.workspace = true
+jg-core.workspace = true
+jg-link.workspace = true
+jg-hook.workspace = true
+jg-runtime.workspace = true
+jg-mcp.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

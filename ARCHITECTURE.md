@@ -1,0 +1,171 @@
+# Jonggrang v2 — Architecture
+
+> herdr (runtime) + luvus (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
+> No worktrees. One Rust binary.
+
+## What it is
+
+Jonggrang v2 lets many coding agents (Claude Code and Pi first; Codex and
+opencode later) work **in the same checkout at the same time** without stepping
+on each other, talk to each other across terminals, and prove that their task
+is really finished before it counts as done.
+
+It does not wrap or host agents. Every agent runs natively in a herdr pane.
+Jonggrang owns four things:
+
+1. **The board**: tasks, dependencies, who is doing what.
+2. **Leases**: which task may touch which files. Enforced by hooks.
+3. **The link bus**: durable messages between agents.
+4. **Policy**: the v1 guardrail hooks, ported to one binary.
+
+## Layers
+
+```
+                ┌──────────── Surfaces ─────────────┐
+                │ CLI (now) │ TUI in herdr (later)  │
+                └──────────────┬────────────────────┘
+                          jonggrang (one binary)
+   ┌──────────┬──────────┬───────────┬───────────┬──────────┐
+   │ jg-core  │ jg-core  │ jg-link   │ jg-core   │ jg-hook  │
+   │ ledger   │ leases   │ inbox     │ changeset │ policy   │
+   └──────────┴──────────┴───────────┴───────────┴──────────┘
+        │ jg-runtime (herdr socket)    │ jg-mcp (stdio MCP)
+        ▼                              ▼
+   herdr panes:  [lead: claude]  [worker-1: claude]  [worker-2: pi]
+        │ each agent's hooks call `jonggrang hook <event> --agent <kind>`
+```
+
+| Crate | Owns |
+|---|---|
+| `jg-proto` | Shared types and traits. The contract every other crate codes against. |
+| `jg-core` | SQLite ledger: tasks, state machine, `next`, leases, heartbeats, changeset snapshots, events, agent registry, gate runner, diffs. |
+| `jg-link` | Link bus: send, inbox, ack, batch formatting (pi-link compatible wording). |
+| `jg-hook` | Normalises Claude/Pi hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format. Installers for Claude and Pi. |
+| `jg-runtime` | Typed client for the herdr socket API (NDJSON over a Unix socket). |
+| `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*` tools for agents. |
+| `jg-cli` | The `jonggrang` binary. Wires everything. |
+| `herdr/` | Local fork of herdr (Apache-2.0). Not modified yet; v2 talks to the installed herdr over its socket. Patches go here only when the API is not enough. |
+
+## State
+
+Everything lives in `<project>/.jonggrang/state.db` (SQLite, WAL). Hooks run as
+short-lived processes, so the database is the only shared memory. `.jonggrang/`
+is git-ignored in the target project.
+
+## Identity
+
+`jonggrang up` starts each agent in a herdr pane with:
+
+| Env | Meaning |
+|---|---|
+| `JG_ROOT` | Project root (where `.jonggrang/` lives). |
+| `JG_AGENT` | Agent name, unique per project, e.g. `worker-1`. Group form `name@group` is allowed. |
+| `JG_ROLE` | `lead`, `worker` or `reviewer`. |
+| `JG_KIND` | `claude` or `pi`. |
+| `HERDR_PANE_ID` | Set by herdr. |
+
+Hooks and the MCP server read these. An agent's **current task** is the task in
+state `claimed`/`running` whose assignee is `JG_AGENT`.
+
+## Task
+
+```yaml
+id: t3
+title: POST /todos
+role: worker            # lead (may not edit files), worker, reviewer
+goal: "Endpoint POST /todos with validation"
+paths: ["src/todos/**", "test/todos/**"]   # lease globs
+deps: [t1]
+agent: claude           # optional routing: claude | pi
+graph:                  # optional, from OPT_GRAPH_PROTOCOL
+  nodes: [createTodo, validateTodo, TodoRepo.insert]
+  edges: ["createTodo -> validateTodo", "createTodo -> TodoRepo.insert"]
+accept: "npm test -- todos"                # the gate
+preview: { browser: "/todos", design: "designs/todo.pen" }
+```
+
+Lifecycle (from luvus, minus merging):
+
+```
+queued ──next──▶ claimed ──first edit──▶ running ──done──▶ gate ✅ ──▶ done
+   ▲                                           │             gate ❌ ──▶ review
+   └────────────── retry ◀── blocked ◀─────────┘ (lease conflict / human)
+```
+
+A task is **ready** when it is `queued` and every dependency is `done`.
+`next` picks the oldest ready task the agent may take (role and `agent` match)
+whose path globs do not overlap a lease held by another task, then claims it
+and acquires its leases **in one transaction**.
+
+`done` is refused when:
+- the gate (`accept`) fails, or
+- the agent's last reported context use is above 0.85 (compact first), or
+- the agent has unread link messages.
+
+## Leases instead of worktrees
+
+1. A task's `paths` are leased when it is claimed.
+2. The `lease-guard` policy runs before every Edit/Write. Editing a path leased
+   by another task is blocked with a message that names the owner and tells the
+   agent to `link_send` them or request the lease.
+3. Editing a path that no task leases is allowed only if the agent's own task
+   can extend its lease to it without conflict (auto-extend), so unplanned
+   files are still tracked.
+4. Leases are released on `done`, `review`, `blocked` or `retry`.
+
+## Changesets without worktrees
+
+Before the first Edit/Write of a path by a task, the `change-capture` policy
+stores the file's current content (or "absent") as that task's base for that
+path. `jonggrang diff <task>` is the diff from each base to the current file.
+`done` commits only the task's touched paths: `git commit -- <paths>`.
+
+Full test suites run at a **barrier**: when no lease is held.
+
+## Link bus
+
+- `link_send(to, body)`, `link_inbox()`, `link_list()` via MCP and CLI.
+- Durable: messages stay unread until acknowledged.
+- Delivery:
+  - target agent idle in herdr → `agent.prompt` with the batch;
+  - target busy → the `inbox-inject` policy adds the batch as extra context on
+    its next tool call;
+  - target trying to stop → the `stop` policy blocks the stop and shows the batch.
+- Batch wording follows pi-link: `[Link: N message(s) received]` then
+  `From "name":` blocks.
+
+## Hooks
+
+One entry point: `jonggrang hook <event> --agent <claude|pi>`. Input is the
+agent's native JSON on stdin. Output is the agent's native decision format.
+
+Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
+`session_start`.
+
+| Policy | Event | From |
+|---|---|---|
+| `block-secret-commands` | pre_tool (Bash) | v1 |
+| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob) | v1 |
+| `sanitize-output` | post_tool | v1 |
+| `commit-convention` | pre_tool (Bash git commit) | v1 |
+| `agent-first` (lead may not edit) | pre_tool (Edit/Write) | v1 |
+| `context-gate` | pre_tool (Task / spawn) and `done` | v1 compaction-gate |
+| `lease-guard` | pre_tool (Edit/Write) | new |
+| `change-capture` | pre_tool (Edit/Write) | new |
+| `inbox-inject` | post_tool, prompt_submit | new |
+| `stop-gate` | stop: unread messages, running task not finished, scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
+| `report-state` | all: heartbeat to ledger | new |
+
+## Surfaces
+
+- **CLI** first. Every TUI action will call the same functions as the CLI.
+- **TUI** later, inside herdr (plugin pane): board, per-task diff, file preview
+  in the style of druk (preview tabs, inline/split diff, review notes that
+  become link messages).
+- **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
+  `.pen` files) are attached per task through `preview`.
+
+## Not in scope yet
+
+Device tunnels, bot reviewer, web dashboard, Codex/opencode adapters,
+automations.

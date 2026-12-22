@@ -1,0 +1,445 @@
+//! Shared contract for every jonggrang crate.
+//!
+//! Types and traits only. No I/O. Every other crate codes against this file,
+//! so a change here is a change to the contract: coordinate before editing.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type TaskId = String;
+pub type AgentName = String;
+
+/// Context use above this fraction blocks `done` and agent spawning.
+pub const CONTEXT_LIMIT: f32 = 0.85;
+
+// ───────────────────────────── errors ─────────────────────────────
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("refused: {0}")]
+    Refused(String),
+    #[error("invalid: {0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+// ───────────────────────────── tasks ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Lead,
+    Worker,
+    Reviewer,
+}
+
+impl Role {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Role::Lead => "lead",
+            Role::Worker => "worker",
+            Role::Reviewer => "reviewer",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "lead" => Some(Role::Lead),
+            "worker" => Some(Role::Worker),
+            "reviewer" => Some(Role::Reviewer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    Claimed,
+    Running,
+    Review,
+    Blocked,
+    Done,
+}
+
+impl TaskStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaskStatus::Queued => "queued",
+            TaskStatus::Claimed => "claimed",
+            TaskStatus::Running => "running",
+            TaskStatus::Review => "review",
+            TaskStatus::Blocked => "blocked",
+            TaskStatus::Done => "done",
+        }
+    }
+    pub fn parse(s: &str) -> Option<TaskStatus> {
+        Some(match s {
+            "queued" => TaskStatus::Queued,
+            "claimed" => TaskStatus::Claimed,
+            "running" => TaskStatus::Running,
+            "review" => TaskStatus::Review,
+            "blocked" => TaskStatus::Blocked,
+            "done" => TaskStatus::Done,
+            _ => return None,
+        })
+    }
+    /// Claimed or running: the task holds leases and an assignee.
+    pub fn is_active(&self) -> bool {
+        matches!(self, TaskStatus::Claimed | TaskStatus::Running)
+    }
+}
+
+/// Optional call graph from OPT_GRAPH_PROTOCOL: what the task must implement.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Graph {
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// "a -> b" strings.
+    #[serde(default)]
+    pub edges: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
+}
+
+/// What a plan file or `task add` provides. This is also the YAML task format:
+/// a plan file is either a list of `NewTask` or `{ tasks: [NewTask] }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewTask {
+    /// Optional; the ledger assigns `t<N>` when absent.
+    #[serde(default)]
+    pub id: Option<TaskId>,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default = "default_role")]
+    pub role: Role,
+    /// Lease globs, relative to the project root.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub deps: Vec<TaskId>,
+    /// Route to an agent kind: "claude" | "pi". None = any.
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub graph: Option<Graph>,
+    /// Gate command run from the project root. None = no gate.
+    #[serde(default)]
+    pub accept: Option<String>,
+    #[serde(default)]
+    pub preview: Option<Preview>,
+}
+
+fn default_role() -> Role {
+    Role::Worker
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    pub goal: String,
+    pub role: Role,
+    pub paths: Vec<String>,
+    pub deps: Vec<TaskId>,
+    pub agent: Option<String>,
+    pub graph: Option<Graph>,
+    pub accept: Option<String>,
+    pub preview: Option<Preview>,
+    pub status: TaskStatus,
+    pub assignee: Option<AgentName>,
+    /// Last status note (gate output tail, block reason, ...).
+    pub note: Option<String>,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+// ───────────────────────────── leases ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lease {
+    pub glob: String,
+    pub task_id: TaskId,
+    pub holder: AgentName,
+    pub acquired_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LeaseCheck {
+    /// The path is covered by a lease of this task.
+    Own,
+    /// The path is covered by a lease of another task.
+    Other(Lease),
+    /// No lease covers the path.
+    Free,
+}
+
+// ───────────────────────────── agents ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub name: AgentName,
+    pub role: Role,
+    /// "claude" | "pi"
+    pub kind: String,
+    pub pane_id: Option<String>,
+    /// "idle" | "working" | "blocked" | "done" | "unknown"
+    pub status: String,
+    pub context_used: Option<f32>,
+    pub last_seen: i64,
+}
+
+// ───────────────────────────── changeset ─────────────────────────────
+
+/// A path a task touched, with its content before the task's first edit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Touched {
+    /// Relative to the project root.
+    pub path: String,
+    /// None = the file did not exist before the task touched it.
+    pub base: Option<String>,
+}
+
+// ───────────────────────────── events ─────────────────────────────
+
+/// Append-only log; streamed by `jonggrang events` as NDJSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: i64,
+    pub at: i64,
+    /// e.g. "task.added", "task.claimed", "task.done", "lease.blocked",
+    /// "link.sent", "hook.blocked".
+    pub kind: String,
+    pub task_id: Option<TaskId>,
+    pub agent: Option<AgentName>,
+    pub data: serde_json::Value,
+}
+
+// ───────────────────────────── ledger ─────────────────────────────
+
+/// Result of `Ledger::finish`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateResult {
+    pub passed: bool,
+    /// Last ~4 KiB of combined output.
+    pub output: String,
+}
+
+/// The board, leases, changesets, agents and events. Implemented by
+/// `jg_core::SqliteLedger`. Every method is one transaction; many processes
+/// (hooks, MCP server, CLI) use the same database at once.
+pub trait Ledger {
+    /// Project root this ledger belongs to.
+    fn root(&self) -> &std::path::Path;
+
+    // tasks
+    fn add_task(&self, t: NewTask) -> Result<Task>;
+    fn get_task(&self, id: &str) -> Result<Task>;
+    fn list_tasks(&self, status: Option<TaskStatus>) -> Result<Vec<Task>>;
+    /// Queued tasks whose deps are all done.
+    fn ready_tasks(&self) -> Result<Vec<Task>>;
+    /// The claimed/running task assigned to `agent`, if any.
+    fn current_task(&self, agent: &str) -> Result<Option<Task>>;
+    /// Claim the oldest ready task this agent may take (role matches the
+    /// agent's registered role; `agent` routing matches its kind) whose globs
+    /// do not overlap another task's lease. Acquires the task's leases in the
+    /// same transaction. Refused if the agent already has a current task.
+    fn next_task(&self, agent: &str) -> Result<Option<Task>>;
+    /// Claimed -> running. No-op when already running.
+    fn mark_running(&self, id: &str) -> Result<Task>;
+    /// Set status + note. Leaving an active state releases the task's leases.
+    fn set_status(&self, id: &str, status: TaskStatus, note: Option<&str>) -> Result<Task>;
+    /// The `done` path: refuse if the assignee's context_used > CONTEXT_LIMIT;
+    /// otherwise run the gate (if any). Pass -> done (leases released).
+    /// Fail -> review with the output tail as note (leases released).
+    fn finish(&self, id: &str, agent: &str) -> Result<(Task, GateResult)>;
+    /// review/blocked -> queued, clears assignee.
+    fn retry(&self, id: &str) -> Result<Task>;
+
+    // leases
+    fn leases(&self) -> Result<Vec<Lease>>;
+    /// Who covers `path` (relative to root), from the point of view of `task_id`.
+    fn check_path(&self, task_id: Option<&str>, path: &str) -> Result<LeaseCheck>;
+    /// Add a lease glob to an active task. Conflict if it overlaps another
+    /// task's lease.
+    fn extend_lease(&self, task_id: &str, glob: &str) -> Result<Lease>;
+
+    // changeset
+    /// Record `base` as the task's pre-edit content for `path`, only on the
+    /// task's first touch of that path. Later calls are no-ops.
+    fn record_base(&self, task_id: &str, path: &str, base: Option<String>) -> Result<()>;
+    fn touched(&self, task_id: &str) -> Result<Vec<Touched>>;
+
+    // agents
+    fn register_agent(&self, info: AgentInfo) -> Result<()>;
+    fn get_agent(&self, name: &str) -> Result<AgentInfo>;
+    fn list_agents(&self) -> Result<Vec<AgentInfo>>;
+    /// Update status and/or context use; also bumps last_seen.
+    fn heartbeat(&self, name: &str, status: Option<&str>, context_used: Option<f32>) -> Result<()>;
+
+    // events
+    fn emit(
+        &self,
+        kind: &str,
+        task_id: Option<&str>,
+        agent: Option<&str>,
+        data: serde_json::Value,
+    ) -> Result<i64>;
+    fn events_since(&self, seq: i64) -> Result<Vec<Event>>;
+}
+
+// ───────────────────────────── link bus ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub from: AgentName,
+    pub to: AgentName,
+    pub body: String,
+    pub at: i64,
+    pub read: bool,
+}
+
+/// Durable inbox. Implemented by `jg_link::SqliteInbox` on the same
+/// `.jonggrang/state.db`.
+pub trait Inbox {
+    fn send(&self, from: &str, to: &str, body: &str) -> Result<Message>;
+    /// Unread messages for `to`, oldest first.
+    fn unread(&self, to: &str) -> Result<Vec<Message>>;
+    fn ack(&self, ids: &[i64]) -> Result<()>;
+    /// All messages to or from `agent`, newest last, at most `limit`.
+    fn history(&self, agent: &str, limit: usize) -> Result<Vec<Message>>;
+}
+
+/// pi-link compatible batch text. Shared so hooks, MCP and runtime delivery
+/// all render the same thing.
+pub fn format_batch(msgs: &[Message]) -> String {
+    let mut s = format!("[Link: {} message(s) received]\n", msgs.len());
+    for m in msgs {
+        s.push_str(&format!("\nFrom \"{}\":\n{}\n", m.from, m.body));
+    }
+    s
+}
+
+// ───────────────────────────── hooks ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    PreTool,
+    PostTool,
+    PromptSubmit,
+    Stop,
+    SessionStart,
+}
+
+impl HookEvent {
+    pub fn parse(s: &str) -> Option<HookEvent> {
+        Some(match s {
+            "pre_tool" => HookEvent::PreTool,
+            "post_tool" => HookEvent::PostTool,
+            "prompt_submit" => HookEvent::PromptSubmit,
+            "stop" => HookEvent::Stop,
+            "session_start" => HookEvent::SessionStart,
+            _ => return None,
+        })
+    }
+}
+
+/// Tool families after normalisation. Claude `Edit|MultiEdit|Write|NotebookEdit`
+/// and Pi `edit|write` map to Edit/Write; Claude `Task|Agent` map to Spawn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Read,
+    Edit,
+    Write,
+    Bash,
+    Grep,
+    Glob,
+    Spawn,
+    Other(String),
+}
+
+/// Agent-neutral hook input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HookInput {
+    pub event: HookEvent,
+    /// "claude" | "pi"
+    pub kind: String,
+    pub tool: Option<Tool>,
+    /// Absolute or root-relative path the tool targets.
+    pub file_path: Option<String>,
+    /// Glob/pattern argument (Grep/Glob).
+    pub pattern: Option<String>,
+    /// Bash command.
+    pub command: Option<String>,
+    /// Tool output (post_tool).
+    pub output: Option<String>,
+    /// User prompt (prompt_submit).
+    pub prompt: Option<String>,
+    pub cwd: Option<String>,
+    pub session_id: Option<String>,
+    /// The raw native payload, for adapter-specific needs.
+    pub raw: serde_json::Value,
+}
+
+/// Who is calling, from env (JG_AGENT, JG_ROLE, JG_KIND, JG_ROOT).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Identity {
+    pub agent: Option<AgentName>,
+    pub role: Option<Role>,
+    pub root: std::path::PathBuf,
+}
+
+/// What policies decided, merged across policies: the first Block wins;
+/// otherwise all context strings are joined.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum HookDecision {
+    Allow { context: Option<String> },
+    Block { reason: String },
+}
+
+// ───────────────────────────── runtime ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneSpec {
+    pub cwd: std::path::PathBuf,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The terminal runtime (herdr). Implemented by `jg_runtime::Herdr`.
+pub trait Runtime {
+    /// Create a workspace whose first pane runs in `pane.cwd` with `pane.env`.
+    /// Returns (workspace_id, first pane_id).
+    fn create_workspace(&self, label: &str, pane: &PaneSpec) -> Result<(String, String)>;
+    /// Split `target` pane; returns the new pane id. `direction`: "right" | "down".
+    fn split(&self, target: &str, direction: &str, pane: &PaneSpec) -> Result<String>;
+    /// Start an agent kind ("claude" | "pi") in an existing pane.
+    fn start_agent(&self, pane_id: &str, name: &str, kind: &str, args: &[String]) -> Result<()>;
+    /// Submit a prompt to an agent (by pane id or agent name).
+    fn prompt(&self, target: &str, text: &str) -> Result<()>;
+    /// "idle" | "working" | "blocked" | "done" | "unknown".
+    fn agent_status(&self, target: &str) -> Result<String>;
+    /// Block until the agent reaches one of `until`, or timeout. Returns the state.
+    fn wait(&self, target: &str, until: &[&str], timeout_ms: u64) -> Result<String>;
+    /// Recent terminal text of a pane.
+    fn read(&self, target: &str, lines: usize) -> Result<String>;
+    fn notify(&self, title: &str, body: &str) -> Result<()>;
+}
