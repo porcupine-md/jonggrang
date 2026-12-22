@@ -20,7 +20,22 @@ fn rel(root: &Path, p: &Path) -> String {
         .unwrap_or_else(|_| p.display().to_string())
 }
 
-/// Append `.jonggrang/` to `<root>/.gitignore` unless an equivalent line exists.
+/// Lines `init` makes sure are git-ignored: jonggrang's own state, and the
+/// bytecode Python gates leave behind (otherwise every gate run leaves
+/// untracked `__pycache__/` folders in the worktree).
+const IGNORED: &[(&str, &[&str])] = &[
+    (
+        ".jonggrang/",
+        &[".jonggrang", ".jonggrang/", "/.jonggrang", "/.jonggrang/"],
+    ),
+    (
+        "__pycache__/",
+        &["__pycache__", "__pycache__/", "**/__pycache__/"],
+    ),
+    ("*.pyc", &["*.pyc", "*.py[cod]", "*.py[co]"]),
+];
+
+/// Append the [`IGNORED`] lines missing from `<root>/.gitignore`.
 /// Returns true when the file changed.
 fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
     let p = root.join(".gitignore");
@@ -29,20 +44,22 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
     };
-    let present = cur.lines().any(|l| {
-        matches!(
-            l.trim(),
-            ".jonggrang" | ".jonggrang/" | "/.jonggrang" | "/.jonggrang/"
-        )
-    });
-    if present {
+    let missing: Vec<&str> = IGNORED
+        .iter()
+        .filter(|(_, alts)| !cur.lines().any(|l| alts.contains(&l.trim())))
+        .map(|(line, _)| *line)
+        .collect();
+    if missing.is_empty() {
         return Ok(false);
     }
     let mut next = cur;
     if !next.is_empty() && !next.ends_with('\n') {
         next.push('\n');
     }
-    next.push_str(".jonggrang/\n");
+    for line in missing {
+        next.push_str(line);
+        next.push('\n');
+    }
     std::fs::write(&p, next).with_context(|| format!("write {}", p.display()))?;
     Ok(true)
 }
@@ -93,7 +110,7 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
         let note = if w.ends_with("state.db") {
             "board, leases, link bus"
         } else if w.ends_with(".gitignore") {
-            "ignores .jonggrang/"
+            "ignores .jonggrang/ and Python bytecode"
         } else if w.ends_with("settings.json") {
             "claude hooks"
         } else if w.ends_with(".mcp.json") {

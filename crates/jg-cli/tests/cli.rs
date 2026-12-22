@@ -162,7 +162,7 @@ fn init_writes_wiring_and_is_idempotent() {
     assert_eq!(mcp["mcpServers"]["jonggrang"]["args"], json!(["mcp"]));
     let ext = p.read(".pi/extensions/jonggrang.ts");
     assert!(ext.contains("registerTool") && !ext.contains("__JONGGRANG_BIN__"));
-    assert_eq!(p.read(".gitignore"), "target/\n.jonggrang/\n");
+    assert_eq!(p.read(".gitignore"), "target/\n.jonggrang/\n__pycache__/\n*.pyc\n");
 
     let snapshot = |p: &Proj| {
         (
