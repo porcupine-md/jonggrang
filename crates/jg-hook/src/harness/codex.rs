@@ -40,6 +40,42 @@ fn launch_args(yolo: bool) -> &'static [&'static str] {
     }
 }
 
+/// `-c` args that mark `root` (and the git repository holding it, which
+/// is the key Codex looks up first) trusted for this run only, so an
+/// unattended agent never stops at the "trust this directory" dialog.
+/// Nothing is written to `~/.codex/config.toml`.
+///
+/// The explicit approval/sandbox flags in [`launch_args`] do not make the
+/// directory trusted. An untrusted project keeps its `.codex/` layers
+/// (our hooks and MCP server) disabled. Codex merges `-c` overrides before
+/// it decides trust, so an override here counts as a saved decision.
+///
+/// The override is one `projects=<inline table>` value, not
+/// `projects."<path>".trust_level=…`. Codex splits `-c` keys on every `.`,
+/// so a quoted path key (or a path with a dot in it) would break.
+///
+/// Trusting a folder lets its hooks and MCP servers run. Pass these only
+/// when the human allowed that (`up` without `--ask`, i.e. `trust`).
+///
+/// Not wired in yet: `Spec::launch_args` has no root, so the launcher in
+/// `jg-cli` (orchestrate) must append these args itself.
+#[allow(dead_code)]
+pub fn trust_args(root: &Path) -> Vec<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut keys = vec![root.display().to_string()];
+    if let Some(repo) = root.ancestors().find(|d| d.join(".git").exists()) {
+        let r = repo.display().to_string();
+        if !keys.contains(&r) {
+            keys.push(r);
+        }
+    }
+    let entries: Vec<String> = keys
+        .iter()
+        .map(|k| format!("{}={{trust_level=\"trusted\"}}", toml_str(k)))
+        .collect();
+    vec!["-c".into(), format!("projects={{{}}}", entries.join(","))]
+}
+
 pub const SPEC: Spec = Spec {
     name: "codex",
     available: true,
@@ -437,6 +473,46 @@ mod tests {
         assert_eq!(shell_command(&json!({"cmd": "pwd"})).as_deref(), Some("pwd"));
         assert_eq!(quote("src/a b.rs"), "'src/a b.rs'");
         assert_eq!(quote("src/it's"), r"'src/it'\''s'");
+    }
+
+    #[test]
+    fn codex_trust_args_cover_root_and_repo() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = std::fs::canonicalize(d.path()).unwrap().join("my.repo");
+        let sub = repo.join("sub \"dir\"");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        // Root is the repo: one entry.
+        let a = trust_args(&repo);
+        assert_eq!(a.len(), 2, "{a:?}");
+        assert_eq!(a[0], "-c");
+        assert_eq!(
+            a[1],
+            format!("projects={{{}={{trust_level=\"trusted\"}}}}", toml_str(&repo.display().to_string()))
+        );
+        // A single `-c` key (`projects`): Codex splits keys on `.`, and the
+        // path has a dot in it.
+        let (key, value) = a[1].split_once('=').unwrap();
+        assert_eq!(key, "projects");
+        assert!(value.starts_with('{') && value.ends_with('}'), "{value}");
+
+        // Root inside the repo: the root and the repo, quotes escaped.
+        let b = trust_args(&sub);
+        let root_key = toml_str(&sub.display().to_string());
+        assert!(root_key.contains("\\\""), "{root_key}");
+        assert_eq!(
+            b[1],
+            format!(
+                "projects={{{root_key}={{trust_level=\"trusted\"}},{}={{trust_level=\"trusted\"}}}}",
+                toml_str(&repo.display().to_string())
+            )
+        );
+
+        // Not a launch arg by itself: launch_args stays root-free.
+        for yolo in [true, false] {
+            assert!(!launch_args(yolo).contains(&"-c"));
+        }
     }
 
     #[test]
