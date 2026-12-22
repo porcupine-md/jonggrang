@@ -11,7 +11,7 @@ Usage: druk [path]
 
   path            file or directory to open (default: the current directory)
   diffs           open on the uncommitted changes, sidebar hidden
-  update          upgrade druk itself, however it was installed
+  update          (jonggrang fork) explains how this druk is updated
 
 Options:
   -h, --help      show this help

@@ -913,8 +913,72 @@ fn session_start_registers_and_orients() {
         &l,
         &i,
     );
-    assert!(context(&o).unwrap().contains("Current task: t7"));
+    let c = context(&o).unwrap();
+    assert!(c.contains("Current task: t7"), "{c}");
+    // The claimed task's paths bring their project memory along.
+    assert!(c.contains("Project memory for these paths (fake)"), "{c}");
+    assert!(c.contains("learnings"), "{c}");
     assert_eq!(l.count("register_agent"), 1);
+}
+
+// ───────────────────────── memory-guard ─────────────────────────
+
+#[test]
+fn memory_dir_is_not_editable_directly() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    l.tasks
+        .borrow_mut()
+        .push(task("t1", Some("w1"), TaskStatus::Running, &["**"]));
+    let i = FakeInbox::default();
+    for (role, agent) in [(Role::Worker, "w1"), (Role::Lead, "lead")] {
+        let id = ident(Some(agent), Some(role), &root);
+        for (tool, path) in [
+            ("Write", root.join(".jonggrang/memory/nodes/01X.md")),
+            ("Edit", root.join(".jonggrang/memory/nodes/01X.md")),
+            ("Write", root.join("src/../.jonggrang/memory/x.md")),
+        ] {
+            let o = decide_raw(
+                "claude",
+                HookEvent::PreTool,
+                &claude(tool, json!({"file_path": path}), &root),
+                &id,
+                &l,
+                &i,
+            );
+            assert_eq!(o.policy, Some("memory-guard"), "{role:?} {tool} {path:?}");
+            assert!(reason(&o).contains("mem_add"));
+        }
+    }
+    // Reading memory is fine; the lead still edits other .jonggrang/ files.
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Read",
+            json!({"file_path": root.join(".jonggrang/memory/nodes/01X.md")}),
+            &root,
+        ),
+        &id,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o));
+    let lead = ident(Some("lead"), Some(Role::Lead), &root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Write",
+            json!({"file_path": root.join(".jonggrang/plan.yaml")}),
+            &root,
+        ),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!is_block(&o), "{o:?}");
 }
 
 // ───────────────────────── render ─────────────────────────

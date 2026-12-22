@@ -185,7 +185,56 @@ export default function (pi: ExtensionAPI) {
   const none = Type.Object({});
   cliTool("task_next", "Task: next", "Claim the next ready jonggrang task for this agent (acquires its file leases). Returns the task as JSON, or null when nothing is ready.", none, () => ["task", "next", "--json"]);
   cliTool("task_current", "Task: current", "Show this agent's current jonggrang task as JSON.", none, () => ["task", "current", "--json"]);
-  cliTool("task_done", "Task: done", "Finish the current task: runs its gate. Pass -> done; fail -> review with the gate output.", none, () => ["task", "done", "--json"]);
+  const learning = Type.Object({
+    kind: Type.String({ description: "decision | gotcha | convention | fact | module (retracted + supersedes withdraws a node)" }),
+    title: Type.String({ description: "One line, at most 120 characters" }),
+    body: Type.String({ description: "Short text and why" }),
+    about: Type.Optional(Type.Array(Type.String(), { description: "Paths or globs this is about, e.g. src/todos/**" })),
+    links: Type.Optional(Type.Array(Type.String(), { description: "Ids of related memory nodes" })),
+    supersedes: Type.Optional(Type.Array(Type.String(), { description: "Ids of nodes this one replaces" })),
+  });
+  const refs = (flag: string, xs: any) => (Array.isArray(xs) ? xs : []).map((x: any) => `--${flag}=${String(x)}`);
+  cliTool(
+    "task_done",
+    "Task: done",
+    "Finish the current task: runs its gate. Pass -> done; fail -> review with the gate output. Pass learnings (decisions, gotchas, conventions others must know; not a diary): they go to project memory and are committed with the task.",
+    Type.Object({ learnings: Type.Optional(Type.Array(learning, { maxItems: 5, description: "At most 5 learnings for later tasks" })) }),
+    (p) => ["task", "done", "--json", ...(Array.isArray(p.learnings) && p.learnings.length ? [`--learnings=${JSON.stringify(p.learnings)}`] : [])],
+  );
+  cliTool(
+    "mem_search",
+    "Memory: search",
+    "Search project memory (what earlier tasks learned) by text and/or path; returns current nodes plus linked ones, as JSON.",
+    Type.Object({
+      query: Type.Optional(Type.String({ description: "Words to search for" })),
+      path: Type.Optional(Type.String({ description: "File path or glob the nodes should be about" })),
+      limit: Type.Optional(Type.Number({ description: "Most matches (default 10)" })),
+    }),
+    (p) => [
+      "memory", "search", "--json",
+      ...(p.path ? [`--path=${String(p.path)}`] : []),
+      ...(p.limit ? [`--limit=${String(p.limit)}`] : []),
+      ...(p.query ? ["--", String(p.query)] : []),
+    ],
+  );
+  cliTool(
+    "mem_get",
+    "Memory: get",
+    "Show one project memory node with its links and older versions, as JSON.",
+    Type.Object({ id: Type.String({ description: "Node id (ULID) or a unique prefix" }) }),
+    (p) => ["memory", "show", "--json", "--", String(p.id ?? "")],
+  );
+  cliTool(
+    "mem_add",
+    "Memory: add",
+    "Record one learning in project memory now; it is committed with your current task. Prefer passing learnings to jg_task_done.",
+    learning,
+    (p) => [
+      "memory", "add", "--json",
+      `--kind=${String(p.kind ?? "")}`, `--title=${String(p.title ?? "")}`, `--body=${String(p.body ?? "")}`,
+      ...refs("about", p.about), ...refs("link", p.links), ...refs("supersedes", p.supersedes),
+    ],
+  );
   cliTool(
     "task_block",
     "Task: block",

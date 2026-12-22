@@ -162,7 +162,10 @@ fn init_writes_wiring_and_is_idempotent() {
     assert_eq!(mcp["mcpServers"]["jonggrang"]["args"], json!(["mcp"]));
     let ext = p.read(".pi/extensions/jonggrang.ts");
     assert!(ext.contains("registerTool") && !ext.contains("__JONGGRANG_BIN__"));
-    assert_eq!(p.read(".gitignore"), "target/\n.jonggrang/\n__pycache__/\n*.pyc\n");
+    assert_eq!(
+        p.read(".gitignore"),
+        "target/\n/.jonggrang/*\n!/.jonggrang/memory/\n__pycache__/\n*.pyc\n"
+    );
 
     let snapshot = |p: &Proj| {
         (
@@ -510,7 +513,7 @@ fn secret_command_blocked() {
 // 8 ─────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn mcp_lists_thirteen_tools() {
+fn mcp_lists_sixteen_tools() {
     let p = Proj::demo();
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
@@ -529,7 +532,7 @@ fn mcp_lists_thirteen_tools() {
         .collect();
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "jonggrang");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 16);
     let text = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("Claimed task t1"), "{text}");
 }
@@ -639,4 +642,281 @@ fn done_by_non_assignee_keeps_inbox() {
     assert!(!stdout(&o).contains("gate"));
     let inbox = p.json(Some("worker-2"), &["link", "inbox", "--json"]);
     assert!(inbox["batch"].as_str().unwrap().contains("keep me"));
+}
+
+// project memory ─────────────────────────────────────────────────────────────
+
+#[test]
+fn init_migrates_old_jonggrang_ignore_rule() {
+    let p = Proj::new();
+    p.write(
+        ".gitignore",
+        "target/\n.jonggrang/\nnode_modules/\n/.jonggrang\n",
+    );
+    p.ok(None, &["init"]);
+    assert_eq!(
+        p.read(".gitignore"),
+        "target/\n/.jonggrang/*\n!/.jonggrang/memory/\nnode_modules/\n__pycache__/\n*.pyc\n"
+    );
+    // Memory is visible to git, the rest of .jonggrang/ is not.
+    p.write(".jonggrang/memory/nodes/x.md", "x");
+    let st = String::from_utf8(git(p.root(), &["status", "--porcelain", "-uall"]).stdout).unwrap();
+    assert!(st.contains(".jonggrang/memory/nodes/x.md"), "{st}");
+    assert!(!st.contains("state.db"), "{st}");
+}
+
+impl Proj {
+    /// As `w1`: claim the next task, write `file` through the hooks (so it is
+    /// tracked), then `task done` with `learnings`. Returns the done JSON.
+    fn work(&self, file: &str, learnings: Value) -> Value {
+        self.json(Some("w1"), &["task", "next", "--json"]);
+        let abs = self.root().join(file);
+        let o = self.hook(
+            Some("w1"),
+            "pre_tool",
+            "claude",
+            &self.claude_pre("Write", json!({"file_path": abs})),
+        );
+        assert!(!stdout(&o).contains("deny"), "{}", stdout(&o));
+        self.write(file, "content\n");
+        self.json(
+            Some("w1"),
+            &[
+                "task",
+                "done",
+                "--json",
+                "--learnings",
+                &learnings.to_string(),
+            ],
+        )
+    }
+}
+
+#[test]
+fn memory_per_branch_merges_cleanly_and_reports_forks() {
+    let p = Proj::new();
+    let r = p.root();
+    p.ok(None, &["init"]);
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-q", "-m", "chore: jonggrang init"]);
+    p.ok(
+        None,
+        &["agent", "register", "--name", "w1", "--kind", "claude"],
+    );
+    p.ok(
+        None,
+        &[
+            "task", "add", "--id", "t0", "--title", "base", "--paths", "a/**",
+        ],
+    );
+    let d = p.work(
+        "a/base.txt",
+        json!([{"kind": "decision", "title": "Store todos as JSON", "body": "simple; why: no db yet", "about": ["a/**"]}]),
+    );
+    assert_eq!(d["task"]["status"], "done");
+    let x = d["memory"][0]["id"].as_str().unwrap().to_string();
+    // The node is in the task's commit, next to its code.
+    let files =
+        String::from_utf8(git(r, &["show", "--name-only", "--format=", "HEAD"]).stdout).unwrap();
+    assert!(
+        files.contains(&format!(".jonggrang/memory/nodes/{x}.md")),
+        "{files}"
+    );
+    assert!(files.contains("a/base.txt"), "{files}");
+
+    // Two branches each revise the same decision.
+    let main = String::from_utf8(git(r, &["symbolic-ref", "--short", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    git(r, &["branch", "feat"]);
+    p.ok(
+        None,
+        &[
+            "task",
+            "add",
+            "--id",
+            "t1",
+            "--title",
+            "main work",
+            "--paths",
+            "a/**",
+        ],
+    );
+    let d = p.work(
+        "a/main.txt",
+        json!([{"kind": "decision", "title": "Store todos in SQLite", "body": "why: queries", "about": ["a/**"], "supersedes": [x]}]),
+    );
+    let on_main = d["memory"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(d["memory"][0]["by"]["branch"], json!(main));
+
+    git(r, &["checkout", "-q", "feat"]);
+    // The feature branch does not see main's node: x is still current here.
+    let list = p.json(None, &["memory", "list", "--json"]);
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    p.ok(
+        None,
+        &[
+            "task",
+            "add",
+            "--id",
+            "t2",
+            "--title",
+            "feat work",
+            "--paths",
+            "b/**",
+        ],
+    );
+    let d = p.work(
+        "b/feat.txt",
+        json!([
+            {"kind": "decision", "title": "Store todos in Postgres", "body": "why: scale", "about": ["a/**"], "supersedes": [x]},
+            {"kind": "gotcha", "title": "b needs a restart", "body": "cache; why: config read once", "about": ["b/**"]}
+        ]),
+    );
+    assert_eq!(d["task"]["status"], "done", "{d}");
+    let on_feat = d["memory"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(d["memory"][0]["by"]["branch"], "feat");
+
+    git(r, &["checkout", "-q", &main]);
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(r)
+        .args(["merge", "--no-edit", "-q", "feat"])
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "merge: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    for id in [&x, &on_main, &on_feat] {
+        assert!(r.join(format!(".jonggrang/memory/nodes/{id}.md")).is_file());
+    }
+    let list = p.json(None, &["memory", "list", "--json"]);
+    let titles: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(
+        titles.contains(&"Store todos in SQLite") && titles.contains(&"Store todos in Postgres")
+    );
+
+    // Both revisions of x are current: a fork, shown by doctor (exit 1).
+    let o = p.run(None, &["memory", "doctor"], None);
+    assert_eq!(o.status.code(), Some(1));
+    let out = stdout(&o);
+    assert!(
+        out.contains("fork:") && out.contains("2 current versions"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(feat)") && out.contains(&format!("({main})")),
+        "{out}"
+    );
+    let v: Value =
+        serde_json::from_slice(&p.run(None, &["memory", "doctor", "--json"], None).stdout).unwrap();
+    assert_eq!(v["forks"][0][0], json!(x));
+
+    // Claiming a task on a/** brings both versions along.
+    p.ok(
+        None,
+        &[
+            "task", "add", "--id", "t3", "--title", "more a", "--paths", "a/**",
+        ],
+    );
+    let t = p.json(Some("w1"), &["task", "next", "--json"]);
+    let mem = t["memory"].as_str().unwrap();
+    assert!(mem.starts_with("Project memory for these paths"), "{mem}");
+    assert!(
+        mem.contains("Store todos in SQLite") && mem.contains("Store todos in Postgres"),
+        "{mem}"
+    );
+    assert!(!mem.contains("as JSON"), "superseded node shown: {mem}");
+    assert!(!mem.contains("b needs a restart"), "unrelated path: {mem}");
+
+    // Resolve the fork as a human; doctor is happy again.
+    let o = p.ok(
+        None,
+        &[
+            "memory",
+            "add",
+            "--kind",
+            "decision",
+            "--title",
+            "Store todos in SQLite, Postgres later",
+            "--body",
+            "merged both; why: ship first",
+            "--about",
+            "a/**",
+            "--supersedes",
+            &format!("{on_main},{on_feat}"),
+        ],
+    );
+    assert!(o.contains("commit it with your change"), "{o}");
+    p.ok(None, &["memory", "doctor"]);
+    let s = p.ok(None, &["memory", "search", "postgres"]);
+    assert!(s.contains("human · "), "{s}");
+    let s = p.json(None, &["memory", "search", "postgres", "--json"]);
+    assert_eq!(
+        s[0]["node"]["title"],
+        "Store todos in SQLite, Postgres later"
+    );
+    let show = p.ok(None, &["memory", "show", &on_feat]);
+    assert!(show.contains("superseded by"), "{show}");
+
+    // Agents cannot write memory files directly.
+    let o = p.hook(
+        Some("w1"),
+        "pre_tool",
+        "claude",
+        &p.claude_pre(
+            "Write",
+            json!({"file_path": r.join(format!(".jonggrang/memory/nodes/{x}.md"))}),
+        ),
+    );
+    assert!(stdout(&o).contains("MEMORY GUARD"), "{}", stdout(&o));
+}
+
+#[test]
+fn task_done_rejects_bad_learnings_and_keeps_the_task() {
+    let p = Proj::new();
+    p.ok(None, &["init"]);
+    p.ok(
+        None,
+        &["agent", "register", "--name", "w1", "--kind", "claude"],
+    );
+    p.ok(None, &["task", "add", "--title", "x", "--paths", "a/**"]);
+    p.ok(Some("w1"), &["task", "next"]);
+    for bad in [
+        json!([{"kind": "diary", "title": "t", "body": "b"}]),
+        json!([{"kind": "fact", "title": "key", "body": "AWS key AKIAABCDEFGHIJKLMNOP"}]),
+        json!((0..6)
+            .map(|i| json!({"kind": "fact", "title": format!("t{i}"), "body": "b"}))
+            .collect::<Vec<_>>()),
+    ] {
+        let o = p.run(
+            Some("w1"),
+            &["task", "done", "--learnings", &bad.to_string()],
+            None,
+        );
+        assert_eq!(o.status.code(), Some(1), "{bad}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("learnings"),
+            "{:?}",
+            o
+        );
+    }
+    let t = p.json(None, &["task", "get", "t1", "--json"]);
+    assert_eq!(t["status"], "claimed");
+    assert!(
+        !p.root().join(".jonggrang/memory/nodes").is_dir()
+            || std::fs::read_dir(p.root().join(".jonggrang/memory/nodes"))
+                .unwrap()
+                .count()
+                == 0
+    );
 }

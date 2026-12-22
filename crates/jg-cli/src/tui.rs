@@ -53,6 +53,17 @@ pub enum View {
     Links {
         scroll: usize,
     },
+    /// Project memory: current nodes, newest first (`m`).
+    Memory {
+        nodes: Vec<MemNode>,
+        sel: usize,
+    },
+    /// One memory node (⏎ in the memory view).
+    MemNode {
+        nodes: Vec<MemNode>,
+        sel: usize,
+        scroll: usize,
+    },
 }
 
 pub struct Ui {
@@ -179,10 +190,19 @@ const BOARD_HINTS: &[Hint] = &[
     ("j/k", "select", "sel"),
     ("⏎", "jump to worker", "jump"),
     ("d", "diff", "diff"),
+    ("f", "files", "files"),
+    ("D", "druk diffs", "diffs"),
     ("r", "retry", "retry"),
     ("b", "block", "block"),
     ("l", "links", "links"),
+    ("m", "memory", "mem"),
     ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
+const MEMORY_HINTS: &[Hint] = &[
+    ("j/k", "select", "sel"),
+    ("⏎", "show node", "show"),
+    ("m/Esc", "board", "board"),
     ("q", "quit", "quit"),
 ];
 const PAGER_HINTS: &[Hint] = &[
@@ -233,6 +253,12 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
             scroll,
         } => draw_diff(f, area, d, task, lines, *scroll),
         View::Links { scroll } => draw_links(f, area, d, *scroll),
+        View::Memory { nodes, sel } => draw_memory(f, area, d, nodes, *sel),
+        View::MemNode { nodes, sel, scroll } => {
+            if let Some(n) = nodes.get(*sel) {
+                draw_mem_node(f, area, n, *scroll)
+            }
+        }
         View::Board | View::Help => {
             draw_board(f, area, d, ui);
             if ui.view == View::Help {
@@ -909,9 +935,12 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("g / G", "first / last task"),
         ("⏎", "jump to the worker's pane"),
         ("d", "diff of the task"),
+        ("f", "the task's file in druk"),
+        ("D", "uncommitted changes in druk"),
         ("r", "retry (review/blocked → queued)"),
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
+        ("m", "project memory (⏎ shows a node)"),
         ("?", "this help"),
         ("q  Ctrl-C", "quit"),
     ];
@@ -1072,6 +1101,152 @@ fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
     pager(f, area, head, body, scroll);
 }
 
+fn mem_kind_color(kind: &str) -> Color {
+    match kind {
+        "decision" => Color::Cyan,
+        "gotcha" => Color::Yellow,
+        "convention" => Color::Blue,
+        "module" => Color::Magenta,
+        "fact" => Color::Green,
+        _ => Color::DarkGray,
+    }
+}
+
+/// MEMORY view: one line per current node: glyph, kind, title, about, by.
+fn draw_memory(f: &mut Frame, area: Rect, d: &Data, nodes: &[MemNode], sel: usize) {
+    let hint = hints(MEMORY_HINTS, area.width);
+    let [head, main, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(hint.len() as u16),
+    ])
+    .areas(area);
+    let title = Line::from(vec![
+        Span::styled(
+            " MEMORY ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        Span::styled(
+            format!("  {} current node(s), newest first", nodes.len()),
+            dim(),
+        ),
+    ]);
+    f.render_widget(Paragraph::new(title), head);
+    let w = area.width as usize;
+    let title_w = w.saturating_sub(52).clamp(12, 60);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    if nodes.is_empty() {
+        body.push(Line::styled(
+            " no project memory yet: agents add it with task_done learnings",
+            dim(),
+        ));
+    }
+    for (i, n) in nodes.iter().enumerate() {
+        let c = mem_kind_color(&n.kind);
+        let at = jg_core::memory::ulid_ms(&n.id)
+            .map(|ms| ago(d.now, (ms / 1000) as i64))
+            .unwrap_or_default();
+        let mut line = Line::from(vec![
+            Span::styled(
+                format!(" {} ", crate::memory::kind_glyph(&n.kind)),
+                Style::new().fg(c),
+            ),
+            Span::styled(padr(&n.kind, 11), Style::new().fg(c)),
+            Span::styled(
+                padr(&trunc(&n.title, title_w), title_w + 1),
+                Style::new().bold(),
+            ),
+            Span::raw(padr(&trunc(&n.about.join(" "), 18), 19)),
+            Span::styled(padr(&trunc(&crate::memory::by_text(&n.by), 16), 17), dim()),
+            Span::styled(at, dim()),
+        ]);
+        if i == sel {
+            line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+        }
+        body.push(line);
+    }
+    let h = main.height as usize;
+    let scroll = (sel + 1).saturating_sub(h.max(1));
+    f.render_widget(
+        Paragraph::new(body).scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        main,
+    );
+    f.render_widget(Paragraph::new(hint), foot);
+}
+
+fn draw_mem_node(f: &mut Frame, area: Rect, n: &MemNode, scroll: usize) {
+    let c = mem_kind_color(&n.kind);
+    let head = Line::from(vec![
+        Span::styled(
+            " MEMORY ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        ),
+        Span::styled(
+            format!(" {} {} ", crate::memory::kind_glyph(&n.kind), n.kind),
+            Style::new().fg(c),
+        ),
+        Span::styled(n.title.clone(), Style::new().bold()),
+    ]);
+    let kv = |k: &str, v: String| {
+        Line::from(vec![Span::styled(format!(" {k:<11}"), dim()), Span::raw(v)])
+    };
+    let mut body = vec![
+        kv("id", n.id.clone()),
+        kv("about", n.about.join("  ")),
+        kv("by", crate::memory::by_text(&n.by)),
+        kv("created", n.created.clone()),
+    ];
+    if !n.links.is_empty() {
+        body.push(kv("links", n.links.join("  ")));
+    }
+    if !n.supersedes.is_empty() {
+        body.push(kv("supersedes", n.supersedes.join("  ")));
+    }
+    body.push(Line::raw(""));
+    body.extend(n.body.lines().map(|l| Line::raw(format!(" {l}"))));
+    pager(f, area, head, body, scroll);
+}
+
+fn open_memory(p: &Project, ui: &mut Ui, sel: usize) {
+    match p.ledger.memory_graph() {
+        Ok(g) => {
+            let nodes: Vec<MemNode> = g.live().into_iter().cloned().collect();
+            let sel = sel.min(nodes.len().saturating_sub(1));
+            ui.view = View::Memory { nodes, sel };
+        }
+        Err(e) => ui.flash(format!("memory: {e}")),
+    }
+}
+
+/// Keys of the MEMORY list view.
+fn memory_key(p: &Project, ui: &mut Ui, k: KeyEvent) -> Flow {
+    let View::Memory { nodes, sel } = &mut ui.view else {
+        return Flow::Continue;
+    };
+    let n = nodes.len();
+    match k.code {
+        KeyCode::Char('q') => return Flow::Quit,
+        KeyCode::Esc | KeyCode::Char('m') | KeyCode::Backspace => ui.view = View::Board,
+        KeyCode::Char('j') | KeyCode::Down => *sel = (*sel + 1).min(n.saturating_sub(1)),
+        KeyCode::Char('k') | KeyCode::Up => *sel = sel.saturating_sub(1),
+        KeyCode::Char('g') | KeyCode::Home => *sel = 0,
+        KeyCode::Char('G') | KeyCode::End => *sel = n.saturating_sub(1),
+        KeyCode::Char('r') => {
+            let s = *sel;
+            open_memory(p, ui, s);
+        }
+        KeyCode::Enter if n > 0 => {
+            ui.view = View::MemNode {
+                nodes: std::mem::take(nodes),
+                sel: *sel,
+                scroll: 0,
+            }
+        }
+        _ => {}
+    }
+    Flow::Continue
+}
+
 // ───────────────────────────── loop ─────────────────────────────
 
 fn gather(
@@ -1121,7 +1296,9 @@ fn move_sel(d: &Data, ui: &mut Ui, to: impl FnOnce(usize, usize) -> usize) {
 
 fn scroll_of(view: &mut View) -> Option<&mut usize> {
     match view {
-        View::Diff { scroll, .. } | View::Links { scroll } => Some(scroll),
+        View::Diff { scroll, .. } | View::Links { scroll } | View::MemNode { scroll, .. } => {
+            Some(scroll)
+        }
         _ => None,
     }
 }
@@ -1134,7 +1311,22 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         ui.view = View::Board;
         return Flow::Continue;
     }
+    if matches!(ui.view, View::Memory { .. }) {
+        return memory_key(p, ui, k);
+    }
     let page = ui.page.max(1);
+    if let View::MemNode { nodes, sel, .. } = &mut ui.view {
+        if matches!(
+            k.code,
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h')
+        ) {
+            ui.view = View::Memory {
+                nodes: std::mem::take(nodes),
+                sel: *sel,
+            };
+            return Flow::Continue;
+        }
+    }
     if let Some(s) = scroll_of(&mut ui.view) {
         match k.code {
             KeyCode::Char('q') => return Flow::Quit,
@@ -1159,6 +1351,7 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         KeyCode::Char('g') | KeyCode::Home => move_sel(d, ui, |_, _| 0),
         KeyCode::Char('G') | KeyCode::End => move_sel(d, ui, |_, n| n - 1),
         KeyCode::Char('?') => ui.view = View::Help,
+        KeyCode::Char('m') => open_memory(p, ui, 0),
         KeyCode::Char('l') => {
             ui.view = View::Links {
                 scroll: usize::MAX / 2,
@@ -1178,6 +1371,22 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
                 }
             }
         }
+        KeyCode::Char('f') => {
+            let file = sel.as_ref().and_then(|t| {
+                let touched: Vec<String> = p
+                    .ledger
+                    .touched(&t.id)
+                    .map(|v| v.into_iter().map(|c| c.path).collect())
+                    .unwrap_or_default();
+                crate::files::task_file(&p.root, &touched, &t.paths)
+            });
+            ui.flash(crate::files::open_from_board(
+                &p.root,
+                file.as_deref(),
+                false,
+            ));
+        }
+        KeyCode::Char('D') => ui.flash(crate::files::open_from_board(&p.root, None, true)),
         KeyCode::Enter => match sel {
             Some(t) => ui.flash(jump(p, d, &t)),
             None => ui.flash("no task selected"),
@@ -1609,7 +1818,7 @@ mod tests {
         for want in [
             "╭", "t2 · GET /todos endpoint", "goal", "Implement GET /todos endpoint",
             "2 held", "touched", "src/t2/list.rs", "cargo test t2",
-            "j/k select · ⏎ jump to worker · d diff · r retry · b block · l links · ? help · q quit",
+            "j/k select · ⏎ jump to worker · d diff · f files · D druk diffs · r retry · b block · l links · m memory · ? help · q quit",
             "1 running", "1 attention",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
@@ -1650,6 +1859,59 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("+new") && out.contains("Esc back"), "{out}");
+    }
+
+    #[test]
+    fn memory_view_lists_nodes_and_shows_one() {
+        let d = data();
+        let node = |n: u64, kind: &str, title: &str| MemNode {
+            id: jg_core::memory::ulid_from(1_700_000_000_000 + n, n as u128),
+            kind: kind.into(),
+            title: title.into(),
+            about: vec!["src/todos/**".into()],
+            by: MemBy {
+                agent: Some("worker-1".into()),
+                task: Some("t3".into()),
+                branch: Some("main".into()),
+            },
+            created: "2026-12-22T00:00:00Z".into(),
+            body: "Use SQLite.\nWhy: one file.".into(),
+            ..Default::default()
+        };
+        let nodes = vec![
+            node(2, "gotcha", "IDs are strings"),
+            node(1, "decision", "Todos live in SQLite"),
+        ];
+        let ui = Ui {
+            view: View::Memory {
+                nodes: nodes.clone(),
+                sel: 1,
+            },
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 100, 8);
+        assert!(out.starts_with(" MEMORY   2 current node(s)"), "{out}");
+        assert!(out.contains("▲ gotcha     IDs are strings"), "{out}");
+        assert!(out.contains("◆ decision   Todos live in SQLite"), "{out}");
+        assert!(
+            out.contains("src/todos/**") && out.contains("worker-1 · t3"),
+            "{out}"
+        );
+        assert!(out.contains("⏎ show node"), "{out}");
+        let narrow = render(&d, &ui, 60, 8);
+        assert!(widest(&narrow) <= 60, "{narrow}");
+        let ui = Ui {
+            view: View::MemNode {
+                nodes,
+                sel: 1,
+                scroll: 0,
+            },
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 100, 12);
+        assert!(out.contains("◆ decision Todos live in SQLite"), "{out}");
+        assert!(out.contains("worker-1 · t3 · main"), "{out}");
+        assert!(out.contains(" Why: one file."), "{out}");
     }
 
     #[test]

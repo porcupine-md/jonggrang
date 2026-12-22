@@ -521,6 +521,37 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     out
 }
 
+/// Token shapes that `redact` does not rewrite but that must never be stored
+/// in committed text (project memory).
+static SECRET_SHAPES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    vec![
+        (re(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"), "GitHub token"),
+        (re(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b"), "GitHub token"),
+        (re(r"\bsk-[A-Za-z0-9_-]{20,}"), "API key (sk-...)"),
+        (re(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "Slack token"),
+        (re(r"\bAIza[0-9A-Za-z_-]{35}\b"), "Google API key"),
+        (
+            re_i(
+                r#"\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*['"]?[A-Za-z0-9/+_.~-]{12,}"#,
+            ),
+            "credential assignment",
+        ),
+    ]
+});
+
+/// What secret-looking content `text` contains, if any: the shapes
+/// [`redact`] rewrites plus common token formats. Used to refuse project
+/// memory that would commit a secret.
+pub fn looks_secret(text: &str) -> Option<&'static str> {
+    if matches!(redact(text), Cow::Owned(_)) {
+        return Some("secret (key, token or credential URL)");
+    }
+    SECRET_SHAPES
+        .iter()
+        .find(|(r, _)| r.is_match(text))
+        .map(|(_, what)| *what)
+}
+
 /// Warning context when the tool output contains secrets.
 pub fn sanitize_output(output: &str) -> Option<String> {
     match redact(output) {
@@ -578,6 +609,16 @@ mod tests {
         assert!(check_commit_convention(bad, cwd).is_some());
         let human = r#"git -C . commit -m "feat: x""#;
         assert!(check_commit_convention(human, cwd).is_none());
+    }
+
+    #[test]
+    fn secret_looking_text() {
+        assert!(looks_secret("use AKIAABCDEFGHIJKLMNOP for s3").is_some());
+        assert!(looks_secret("token ghp_abcdefghijklmnopqrstuvwxyz0123456789").is_some());
+        assert!(looks_secret("API_KEY=abcdef0123456789xyz").is_some());
+        assert!(looks_secret("postgres://u:hunter2@db/x").is_some());
+        assert!(looks_secret("the api key lives in the vault; read it at runtime").is_none());
+        assert!(looks_secret("password: see README").is_none());
     }
 
     #[test]

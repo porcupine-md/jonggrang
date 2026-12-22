@@ -31,4 +31,4 @@
                                                                                  │                                                         │
                                                                                  ╰─────────────────────────────────────────────────────────╯
  07:59:30 nudged worker-2 toward t3
- j/k select · ⏎ jump to worker · d diff · r retry · b block · l links · ? help · q quit
+ j/k select · ⏎ jump to worker · d diff · f files · D druk diffs · r retry · b block · l links · m memory · ? help · q quit

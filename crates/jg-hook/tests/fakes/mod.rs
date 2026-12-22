@@ -237,6 +237,13 @@ impl Ledger for FakeLedger {
     fn events_since(&self, _: i64) -> Result<Vec<Event>> {
         unimplemented!()
     }
+    fn mem_context(&self, paths: &[String], _: usize) -> Result<Option<String>> {
+        self.call("mem_context")?;
+        Ok(paths
+            .iter()
+            .any(|p| p.starts_with("a/"))
+            .then(|| "Project memory for these paths (fake)".into()))
+    }
 }
 
 #[derive(Default)]

@@ -14,19 +14,44 @@ pub fn self_bin() -> anyhow::Result<PathBuf> {
     Ok(exe.canonicalize().unwrap_or(exe))
 }
 
+/// What hooks, `.mcp.json` and the Pi extension call: the bare command
+/// `jonggrang` when it resolves on PATH to this very binary (so configs
+/// survive a reinstall and read cleanly), else this binary's absolute path.
+pub fn hook_bin() -> anyhow::Result<PathBuf> {
+    let me = self_bin()?;
+    Ok(bare_if_on_path(&me, on_path("jonggrang").as_deref()))
+}
+
+fn bare_if_on_path(me: &Path, on_path: Option<&Path>) -> PathBuf {
+    let same = on_path
+        .and_then(|p| p.canonicalize().ok())
+        .is_some_and(|p| p == me);
+    if same {
+        PathBuf::from("jonggrang")
+    } else {
+        me.to_path_buf()
+    }
+}
+
 fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .map(|r| r.display().to_string())
         .unwrap_or_else(|_| p.display().to_string())
 }
 
-/// Lines `init` makes sure are git-ignored: jonggrang's own state, and the
-/// bytecode Python gates leave behind (otherwise every gate run leaves
-/// untracked `__pycache__/` folders in the worktree).
+/// Lines `init` makes sure are git-ignored: jonggrang's own state except the
+/// project memory (`.jonggrang/memory/` is committed with the code, so each
+/// branch carries its own), and the bytecode Python gates leave behind
+/// (otherwise every gate run leaves untracked `__pycache__/` folders).
 const IGNORED: &[(&str, &[&str])] = &[
+    ("/.jonggrang/*", &["/.jonggrang/*", ".jonggrang/*"]),
     (
-        ".jonggrang/",
-        &[".jonggrang", ".jonggrang/", "/.jonggrang", "/.jonggrang/"],
+        "!/.jonggrang/memory/",
+        &[
+            "!/.jonggrang/memory/",
+            "!/.jonggrang/memory",
+            "!.jonggrang/memory/",
+        ],
     ),
     (
         "__pycache__/",
@@ -44,12 +69,38 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
     };
+    // Migrate the old whole-directory rule (it would hide the memory): the
+    // first such line becomes the two new ones, later copies are dropped.
+    const LEGACY: &[&str] = &[".jonggrang", ".jonggrang/", "/.jonggrang", "/.jonggrang/"];
+    let mut migrated = false;
+    let mut kept: Vec<String> = Vec::new();
+    for l in cur.lines() {
+        if LEGACY.contains(&l.trim()) {
+            if !migrated {
+                for (line, alts) in &IGNORED[..2] {
+                    if !cur.lines().any(|l| alts.contains(&l.trim())) {
+                        kept.push(line.to_string());
+                    }
+                }
+            }
+            migrated = true;
+        } else {
+            kept.push(l.to_string());
+        }
+    }
+    let cur = if migrated {
+        let mut s = kept.join("\n");
+        s.push('\n');
+        s
+    } else {
+        cur
+    };
     let missing: Vec<&str> = IGNORED
         .iter()
         .filter(|(_, alts)| !cur.lines().any(|l| alts.contains(&l.trim())))
         .map(|(line, _)| *line)
         .collect();
-    if missing.is_empty() {
+    if missing.is_empty() && !migrated {
         return Ok(false);
     }
     let mut next = cur;
@@ -64,6 +115,46 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// What `init` does, without printing: (created, files written, hook binary).
+fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBuf>, PathBuf)> {
+    std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+    let fresh = !crate::project::is_initialised(root);
+    let p = crate::project::open_unchecked(root)?;
+    let mut written = vec![jg_core::db_path(root)];
+    let gi = ensure_gitignore(root)?;
+    if gi {
+        written.push(root.join(".gitignore"));
+    }
+    let bin = hook_bin()?;
+    for k in kinds {
+        written.extend(jg_hook::install(k, root, &bin)?);
+    }
+    if fresh {
+        let _ = p
+            .ledger
+            .emit("project.init", None, None, json!({"agents": kinds}));
+    }
+    Ok((fresh, written, bin))
+}
+
+/// `jonggrang up` in a project that was never initialised: run `init` for
+/// every agent kind, saying so in one line (on stderr, so `--json` output
+/// stays clean).
+pub fn auto_init(root: &Path) -> anyhow::Result<()> {
+    if crate::project::is_initialised(root) {
+        return Ok(());
+    }
+    let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
+    apply_init(root, &kinds)?;
+    eprintln!(
+        "{} not initialised yet: ran `jonggrang init` in {} (hooks + MCP for {})",
+        cyan("▶"),
+        root.display(),
+        kinds.join(", ")
+    );
+    Ok(())
+}
+
 pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
     let kinds: Vec<String> = agents
         .iter()
@@ -73,23 +164,7 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
     if let Some(bad) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
         bail!("unknown agent kind {bad:?}: use claude and/or pi");
     }
-    std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
-    let fresh = !crate::project::is_initialised(root);
-    let p = crate::project::open_unchecked(root)?;
-    let mut written = vec![jg_core::db_path(root)];
-    let gi = ensure_gitignore(root)?;
-    if gi {
-        written.push(root.join(".gitignore"));
-    }
-    let bin = self_bin()?;
-    for k in &kinds {
-        written.extend(jg_hook::install(k, root, &bin)?);
-    }
-    if fresh {
-        let _ = p
-            .ledger
-            .emit("project.init", None, None, json!({"agents": kinds}));
-    }
+    let (fresh, written, bin) = apply_init(root, &kinds)?;
     if json {
         print_json(&json!({
             "root": root,
@@ -175,7 +250,7 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     } else {
         add("database", false, "missing: run `jonggrang init`".into());
     }
-    let bin = self_bin().ok();
+    let bin = hook_bin().ok();
     let settings = root.join(".claude/settings.json");
     let claude_ok = std::fs::read_to_string(&settings)
         .map(|s| s.contains(" hook pre_tool --agent claude"))
@@ -254,4 +329,28 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(if all_ok { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod hook_bin_tests {
+    use super::*;
+
+    #[test]
+    fn bare_only_when_path_resolves_to_self() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = dir.path().join("real/jonggrang");
+        std::fs::create_dir_all(me.parent().unwrap()).unwrap();
+        std::fs::write(&me, "").unwrap();
+        let me = me.canonicalize().unwrap();
+        let link = dir.path().join("jonggrang");
+        std::os::unix::fs::symlink(&me, &link).unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(
+            bare_if_on_path(&me, Some(&link)),
+            PathBuf::from("jonggrang")
+        );
+        assert_eq!(bare_if_on_path(&me, Some(&other)), me);
+        assert_eq!(bare_if_on_path(&me, None), me);
+    }
 }

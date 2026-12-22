@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 jg-proto.workspace = true
+jg-hook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

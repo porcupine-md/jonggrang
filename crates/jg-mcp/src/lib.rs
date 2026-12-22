@@ -183,7 +183,10 @@ impl Server<'_> {
              (lease_extend to add more, lease_list to see who holds what); use link_send to \
              coordinate with other agents (link_list shows them) and read replies with link_inbox; \
              call task_done when finished, which runs the task's gate command. If you are stuck, \
-             call task_block with a reason."
+             call task_block with a reason. Project memory: task_next shows what earlier tasks \
+             learned about your paths; mem_search / mem_get find more. When you finish, pass \
+             learnings to task_done: decisions, gotchas, conventions others must know — not a diary \
+             (mem_add records one mid-task). Memory is committed with your task's code."
         )
     }
 
@@ -217,6 +220,9 @@ impl Server<'_> {
             "link_inbox" => self.link_inbox(),
             "link_list" => self.link_list(),
             "heartbeat" => self.heartbeat(args),
+            "mem_search" => self.mem_search(args),
+            "mem_get" => self.mem_get(args),
+            "mem_add" => self.mem_add(args),
             _ => return None,
         })
     }
@@ -235,10 +241,11 @@ impl Server<'_> {
         }
         match self.ledger.next_task(me).map_err(fmt_err)? {
             Some(t) => Ok(format!(
-                "Claimed task {}.\n{}\n{}",
+                "Claimed task {}.\n{}\n{}{}",
                 t.id,
                 pretty(&task_json(&t)),
-                task_hint(&t)
+                task_hint(&t),
+                self.memory_for(&t)
             )),
             None => {
                 let queued = self
@@ -262,7 +269,12 @@ impl Server<'_> {
     fn task_current(&self) -> ToolOut {
         let me = self.me()?;
         match self.ledger.current_task(me).map_err(fmt_err)? {
-            Some(t) => Ok(format!("{}\n{}", pretty(&task_json(&t)), task_hint(&t))),
+            Some(t) => Ok(format!(
+                "{}\n{}{}",
+                pretty(&task_json(&t)),
+                task_hint(&t),
+                self.memory_for(&t)
+            )),
             None => Ok("no current task; call task_next to claim one".into()),
         }
     }
@@ -316,6 +328,7 @@ impl Server<'_> {
                 t.assignee.as_deref().unwrap_or("nobody")
             ));
         }
+        let learnings = learnings_arg(args)?;
         let unread = self.inbox.unread(me).map_err(fmt_err)?;
         if !unread.is_empty() {
             let ids: Vec<i64> = unread.iter().map(|m| m.id).collect();
@@ -326,18 +339,47 @@ impl Server<'_> {
                 format_batch(&unread)
             ));
         }
+        // Written (and recorded as touched) before finish, so the commit of
+        // the task's code includes them.
+        let nodes = if learnings.is_empty() {
+            vec![]
+        } else {
+            let by = MemBy {
+                agent: Some(me.to_string()),
+                task: Some(task_id.clone()),
+                branch: None,
+            };
+            self.ledger.mem_add(&by, &learnings).map_err(|e| {
+                format!("task_done refused: learnings: {e}. Fix them and call task_done again.")
+            })?
+        };
+        let mem = if nodes.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+            format!(
+                "\nRecorded {} memory node(s): {}.",
+                nodes.len(),
+                ids.join(", ")
+            )
+        };
         let (t, gate) = self.ledger.finish(&task_id, me).map_err(fmt_err)?;
         let has_gate = t.accept.is_some();
         if gate.passed {
             let what = if has_gate { "gate passed" } else { "no gate" };
             Ok(format!(
-                "{what}: task {} is now {}. Leases released; call task_next for more work.",
+                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}",
                 t.id,
                 t.status.as_str()
             ))
         } else {
+            let mem = if mem.is_empty() {
+                mem
+            } else {
+                format!("{mem} They stay with the task and are committed when it is done.")
+            };
             Err(format!(
-                "gate failed: task {} is now {} and its leases were released.\nGate output (tail):\n{}",
+                "gate failed: task {} is now {} and its leases were released.{mem}\nGate output (tail):\n{}",
                 t.id,
                 t.status.as_str(),
                 tail(&gate.output, 40, 2000)
@@ -533,6 +575,114 @@ impl Server<'_> {
     }
 }
 
+impl Server<'_> {
+    // ───────────── project memory ─────────────
+
+    /// "Project memory for these paths" block for a claimed task, or "".
+    fn memory_for(&self, t: &Task) -> String {
+        match self.ledger.mem_context(&t.paths, MEMORY_CONTEXT_CHARS) {
+            Ok(Some(m)) => format!("\n\n{m}"),
+            _ => String::new(),
+        }
+    }
+
+    fn mem_search(&self, args: &Map<String, Value>) -> ToolOut {
+        let query = opt_str(args, "query")?;
+        let path = opt_str(args, "path")?;
+        let limit = match args.get("limit") {
+            None | Some(Value::Null) => 10,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (1..=50).contains(n))
+                .ok_or("argument `limit` must be a number from 1 to 50")?
+                as usize,
+        };
+        let hits = self
+            .ledger
+            .mem_search(query.as_deref(), path.as_deref(), limit)
+            .map_err(fmt_err)?;
+        if hits.is_empty() {
+            return Ok("no memory nodes match".into());
+        }
+        let rows: Vec<Value> = hits
+            .iter()
+            .map(|h| {
+                let mut v = node_json(&h.node);
+                if let Some(via) = &h.via {
+                    v["linked_from"] = json!(via);
+                }
+                v
+            })
+            .collect();
+        Ok(pretty(&Value::Array(rows)))
+    }
+
+    fn mem_get(&self, args: &Map<String, Value>) -> ToolOut {
+        let id = req_str(args, "id")?;
+        let v = self.ledger.mem_get(&id).map_err(fmt_err)?;
+        let brief = |n: &MemNode| json!({"id": n.id, "kind": n.kind, "title": n.title});
+        let mut out = node_json(&v.node);
+        out["head"] = json!(v.head);
+        if !v.superseded_by.is_empty() {
+            out["superseded_by"] = json!(v.superseded_by);
+        }
+        if !v.chain.is_empty() {
+            out["older_versions"] = Value::Array(v.chain.iter().map(brief).collect());
+        }
+        if !v.links.is_empty() {
+            out["linked"] = Value::Array(v.links.iter().map(brief).collect());
+        }
+        Ok(pretty(&out))
+    }
+
+    fn mem_add(&self, args: &Map<String, Value>) -> ToolOut {
+        let me = self.me()?;
+        let cur = self.current(me)?;
+        let l: Learning = serde_json::from_value(Value::Object(args.clone()))
+            .map_err(|e| format!("mem_add: {e}"))?;
+        let by = MemBy {
+            agent: Some(me.to_string()),
+            task: Some(cur.id.clone()),
+            branch: None,
+        };
+        let n = self
+            .ledger
+            .mem_add(&by, std::slice::from_ref(&l))
+            .map_err(fmt_err)?;
+        let id = n.first().map(|n| n.id.as_str()).unwrap_or("?");
+        Ok(format!(
+            "recorded memory node {id}; it is committed with task {} when the task is done",
+            cur.id
+        ))
+    }
+}
+
+/// Size of the memory block attached when a task is claimed.
+pub const MEMORY_CONTEXT_CHARS: usize = 1500;
+
+/// A node as compact JSON (no empty lists).
+fn node_json(n: &MemNode) -> Value {
+    let mut v = serde_json::to_value(n).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.retain(|_, v| match v {
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => !o.is_empty(),
+            _ => true,
+        });
+    }
+    v
+}
+
+/// The optional `learnings` argument of `task_done`.
+fn learnings_arg(args: &Map<String, Value>) -> std::result::Result<Vec<Learning>, String> {
+    match args.get("learnings") {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(v @ Value::Array(_)) => serde_json::from_value(v.clone())
+            .map_err(|e| format!("argument `learnings`: {e}")),
+        Some(_) => Err("argument `learnings` must be a list of {kind, title, body, about?, links?, supersedes?}".into()),
+    }
+}
+
 // ───────────── helpers ─────────────
 
 fn fmt_err(e: Error) -> String {
@@ -672,7 +822,15 @@ pub fn tool_defs() -> Vec<Value> {
         tool(
             "task_done",
             "Finish a task: runs its gate command. Pass: task becomes done. Fail: task goes to review and the gate output is shown. Refused while you have unread link messages or your context use is too high.",
-            json!({"id": {"type": "string", "description": "Task id. Omit to finish your current task."}}),
+            json!({
+                "id": {"type": "string", "description": "Task id. Omit to finish your current task."},
+                "learnings": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": learning_schema(),
+                    "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
+                },
+            }),
             &[],
         ),
         tool(
@@ -729,6 +887,28 @@ pub fn tool_defs() -> Vec<Value> {
             &[],
         ),
         tool(
+            "mem_search",
+            "Search project memory (what earlier tasks learned): text query and/or a path; returns current nodes plus nodes linked to them.",
+            json!({
+                "query": {"type": "string", "description": "Words to search in titles and bodies."},
+                "path": {"type": "string", "description": "File path or glob; matches nodes whose `about` covers it."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most matches to return (default 10)."},
+            }),
+            &[],
+        ),
+        tool(
+            "mem_get",
+            "Show one project memory node with its links and older versions.",
+            json!({"id": {"type": "string", "description": "Node id (ULID) or a unique prefix."}}),
+            &["id"],
+        ),
+        tool(
+            "mem_add",
+            "Record one learning in project memory now (it is committed with your current task). Prefer passing learnings to task_done.",
+            learning_schema()["properties"].clone(),
+            &["kind", "title", "body"],
+        ),
+        tool(
             "heartbeat",
             "Report your state to the board.",
             json!({
@@ -742,3 +922,20 @@ pub fn tool_defs() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests;
+
+/// JSON schema of one learning (task_done `learnings` item, mem_add input).
+fn learning_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["fact", "decision", "convention", "gotcha", "module", "retracted"], "description": "decision / gotcha / convention / fact / module; retracted (with supersedes) withdraws a node."},
+            "title": {"type": "string", "description": "One line, at most 120 characters."},
+            "body": {"type": "string", "description": "Short text and why."},
+            "about": {"type": "array", "items": {"type": "string"}, "description": "Paths or globs this is about, e.g. [\"src/todos/**\"]. Agents claiming those paths will see it."},
+            "links": {"type": "array", "items": {"type": "string"}, "description": "Ids of related memory nodes."},
+            "supersedes": {"type": "array", "items": {"type": "string"}, "description": "Ids of nodes this one replaces (revisions are new nodes)."},
+        },
+        "required": ["kind", "title", "body"],
+        "additionalProperties": false,
+    })
+}

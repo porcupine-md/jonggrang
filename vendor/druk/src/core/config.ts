@@ -98,13 +98,15 @@ export interface Config {
 export const DEFAULTS: Config = {
   autoSaveOnBlur: true,
   breadcrumbs: true,
-  checkUpdates: true,
+  // jonggrang fork: upstream is archived, nothing to check against.
+  checkUpdates: false,
   cursorStyle: 'block',
   diffView: 'auto',
   diffWrap: false,
   disabledExtensions: [],
   extensionRegistry: MARKET_URL,
-  extensionUpdates: true,
+  // jonggrang fork: no background market calls; the Extensions panel still works on demand.
+  extensionUpdates: false,
   formatOnSave: false,
   formatters: {},
   gitPanelView: 'tree',

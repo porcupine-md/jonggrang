@@ -256,7 +256,8 @@ test('the wheel scrolls the page without moving the selection', async () => {
   expect(bottom).toContain('Settings')
 }, 20_000)
 
-test('the update check is switched off from the page', async () => {
+// jonggrang fork: checkUpdates defaults to off here, so the page switches it on.
+test('the update check is switched on from the page', async () => {
   const t = await launch(fixture(PROJECT), {}, { height: 21 })
   await runCommand(t, 'Settings')
   await press(t, (i) => i.typeText('/'))
@@ -264,6 +265,6 @@ test('the update check is switched off from the page', async () => {
   expect(t.captureCharFrame()).toContain('Check for a new druk at startup')
   await press(t, (i) => i.pressEnter())
   expect(JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')).checkUpdates).toBe(
-    false
+    true
   )
 })

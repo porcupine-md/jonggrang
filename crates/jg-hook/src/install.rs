@@ -58,9 +58,16 @@ fn obj<'a>(m: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Valu
     v.as_object_mut().expect("object")
 }
 
-/// Shell command Claude runs for `event`.
+/// Shell command Claude runs for `event`. `bin` is an absolute path (quoted)
+/// or the bare command `jonggrang` when that resolves to the same binary on
+/// PATH (see `jonggrang init`).
 pub fn claude_command(bin: &Path, event: &str) -> String {
-    format!("\"{}\" hook {event} --agent claude", bin.display())
+    let b = bin.display().to_string();
+    if bin.components().count() == 1 && !b.contains(char::is_whitespace) {
+        format!("{b} hook {event} --agent claude")
+    } else {
+        format!("\"{b}\" hook {event} --agent claude")
+    }
 }
 
 fn is_ours(cmd: &str, bin: &str) -> bool {
@@ -156,5 +163,24 @@ pub fn install(kind: &str, root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
         "claude" => install_claude(root, bin),
         "pi" => install_pi(root, bin),
         other => Err(Error::Invalid(format!("unknown agent kind: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_command_bare_or_quoted() {
+        assert_eq!(
+            claude_command(Path::new("jonggrang"), "stop"),
+            "jonggrang hook stop --agent claude"
+        );
+        assert_eq!(
+            claude_command(Path::new("/opt/my tools/jonggrang"), "stop"),
+            "\"/opt/my tools/jonggrang\" hook stop --agent claude"
+        );
+        assert!(pi_extension_source(Path::new("jonggrang"))
+            .contains("const BIN: string = \"jonggrang\";"));
     }
 }

@@ -720,6 +720,7 @@ name = "jg-core"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "jg-hook",
  "jg-proto",
  "rusqlite",
  "serde",

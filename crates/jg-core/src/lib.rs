@@ -8,6 +8,7 @@ use std::time::Duration;
 
 pub mod gate;
 pub mod glob;
+pub mod memory;
 
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
@@ -20,6 +21,8 @@ pub fn db_path(root: &Path) -> PathBuf {
 pub struct SqliteLedger {
     root: PathBuf,
     conn: Mutex<Connection>,
+    /// FTS5 is available for the memory index.
+    fts: bool,
 }
 
 const SCHEMA: &str = r#"
@@ -76,7 +79,19 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mem_nodes (
+    id TEXT PRIMARY KEY,
+    node TEXT NOT NULL
+);
 "#;
+
+/// Full-text index of the memory nodes (derived, rebuilt from the files).
+/// Optional: without FTS5 the search falls back to substring matching.
+const FTS_SCHEMA: &str =
+    "CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(id UNINDEXED, title, body, about);";
+
+/// `meta` key holding the signature of the indexed node-file listing.
+const MEM_SIG: &str = "mem_sig";
 
 const TASK_COLS: &str = "id, title, goal, role, paths, deps, agent, graph, accept, preview, \
                          status, assignee, note, created_at, updated_at";
@@ -475,9 +490,11 @@ impl SqliteLedger {
         if let Some(e) = last {
             return Err(Error::Other(format!("ledger schema: {e}")));
         }
+        let fts = conn.execute_batch(FTS_SCHEMA).is_ok();
         Ok(SqliteLedger {
             root: root.to_path_buf(),
             conn: Mutex::new(conn),
+            fts,
         })
     }
 
@@ -557,6 +574,112 @@ impl SqliteLedger {
             }
         }
         glob::normalize(path)
+    }
+}
+
+// ───────────────────────── project memory ─────────────────────────
+
+impl SqliteLedger {
+    /// The memory graph, from the index; the index is rebuilt first when the
+    /// node files changed (see [`SqliteLedger::mem_sync`]).
+    pub fn memory_graph(&self) -> Result<memory::Graph> {
+        self.mem_sync()?;
+        let nodes = self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT node FROM mem_nodes ORDER BY id")
+                .ctx("memory")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).ctx("memory")?;
+            let mut out = Vec::new();
+            for r in rows {
+                if let Ok(n) = serde_json::from_str::<MemNode>(&r.ctx("memory")?) {
+                    out.push(n);
+                }
+            }
+            Ok(out)
+        })?;
+        Ok(memory::Graph::new(nodes))
+    }
+
+    /// Rebuild the derived memory index when the listing of the node files
+    /// (names, sizes, mtimes) differs from the indexed one, e.g. after a
+    /// checkout, merge or a new node. Returns true when it rebuilt.
+    pub fn mem_sync(&self) -> Result<bool> {
+        let (sig, files) = memory::scan(&self.root);
+        if self.get_meta(MEM_SIG)?.as_deref() == Some(sig.as_str()) {
+            return Ok(false);
+        }
+        let (nodes, _bad) = memory::load_files(&files);
+        let fts = self.fts;
+        self.write(|tx| {
+            tx.execute("DELETE FROM mem_nodes", [])
+                .ctx("memory index")?;
+            if fts {
+                tx.execute("DELETE FROM mem_fts", []).ctx("memory index")?;
+            }
+            for n in &nodes {
+                tx.execute(
+                    "INSERT OR REPLACE INTO mem_nodes (id, node) VALUES (?1, ?2)",
+                    params![n.id, to_json(n)],
+                )
+                .ctx("memory index")?;
+                if fts {
+                    tx.execute(
+                        "INSERT INTO mem_fts (id, title, body, about) VALUES (?1, ?2, ?3, ?4)",
+                        params![n.id, n.title, n.body, n.about.join(" ")],
+                    )
+                    .ctx("memory index")?;
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![MEM_SIG, sig],
+            )
+            .ctx("memory index")?;
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Is the FTS5 index in use (else substring search)?
+    pub fn mem_fts(&self) -> bool {
+        self.fts
+    }
+
+    /// Ids of nodes matching a text query, best first: FTS5 (bm25, title
+    /// weighted) when available, else substring matching.
+    fn mem_text(&self, g: &memory::Graph, q: &str) -> Result<Vec<String>> {
+        let toks = memory::tokens(q);
+        if toks.is_empty() {
+            return Ok(vec![]);
+        }
+        if self.fts {
+            let m = toks
+                .iter()
+                .map(|t| format!("\"{t}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let r = self.read(|tx| {
+                let mut st = tx
+                    .prepare(
+                        "SELECT id FROM mem_fts WHERE mem_fts MATCH ?1 \
+                         ORDER BY bm25(mem_fts, 0.0, 4.0, 1.0, 2.0), id DESC",
+                    )
+                    .ctx("memory search")?;
+                let rows = st
+                    .query_map([&m], |r| r.get::<_, String>(0))
+                    .ctx("memory search")?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .ctx("memory search")
+            });
+            if let Ok(ids) = r {
+                return Ok(ids);
+            }
+        }
+        let all: Vec<&MemNode> = g.nodes.values().collect();
+        Ok(memory::substring_rank(&all, &toks)
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect())
     }
 }
 
@@ -1166,6 +1289,128 @@ impl Ledger for SqliteLedger {
         data: serde_json::Value,
     ) -> Result<i64> {
         self.write(|tx| tx_emit(tx, kind, task_id, agent, &data))
+    }
+
+    fn mem_add(&self, by: &MemBy, learnings: &[Learning]) -> Result<Vec<MemNode>> {
+        if learnings.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(t) = &by.task {
+            let task = self.get_task(t)?;
+            if !task.status.is_active() {
+                return Err(Error::Refused(format!(
+                    "task {t} is {}, not claimed/running: memory is committed with an active task",
+                    task.status.as_str()
+                )));
+            }
+        }
+        let g = self.memory_graph()?;
+        let ls = memory::validate_all(&g, learnings, &jg_hook::security::looks_secret)?;
+        let mut by = by.clone();
+        if by.branch.is_none() {
+            by.branch = memory::branch(&self.root);
+        }
+        let created = memory::rfc3339(now());
+        let mut out = Vec::with_capacity(ls.len());
+        let mut fresh = Vec::new();
+        for l in ls {
+            // Idempotent per task: `task_done` may be re-run after a refusal.
+            if let Some(t) = &by.task {
+                if let Some(n) = g.nodes.values().find(|n| {
+                    n.by.task.as_deref() == Some(t) && n.kind == l.kind && n.title == l.title
+                }) {
+                    out.push(n.clone());
+                    continue;
+                }
+            }
+            let n = MemNode {
+                id: memory::new_ulid(),
+                kind: l.kind,
+                title: l.title,
+                about: l.about,
+                links: l.links,
+                supersedes: l.supersedes,
+                by: by.clone(),
+                created: created.clone(),
+                body: l.body,
+            };
+            let rel = memory::write_node(&self.root, &n)?;
+            if let Some(t) = &by.task {
+                // Touched by the task: `finish` commits it with the task's code.
+                self.record_base(t, &rel, None)?;
+            }
+            fresh.push(n.id.clone());
+            out.push(n);
+        }
+        if !fresh.is_empty() {
+            self.emit(
+                "memory.added",
+                by.task.as_deref(),
+                by.agent.as_deref(),
+                json!({ "ids": fresh }),
+            )?;
+            self.mem_sync()?;
+        }
+        Ok(out)
+    }
+
+    fn mem_search(
+        &self,
+        query: Option<&str>,
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemHit>> {
+        let g = self.memory_graph()?;
+        let limit = limit.clamp(1, 50);
+        let live = g.live();
+        let live_ids: std::collections::HashSet<&str> =
+            live.iter().map(|n| n.id.as_str()).collect();
+        let mut ids: Vec<String> = match query.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => self.mem_text(&g, q)?,
+            None => live.iter().map(|n| n.id.clone()).collect(),
+        };
+        ids.retain(|i| live_ids.contains(i.as_str()));
+        if let Some(p) = path.map(str::trim).filter(|p| !p.is_empty()) {
+            ids.retain(|i| g.get(i).is_some_and(|n| memory::about_matches(&n.about, p)));
+        }
+        ids.truncate(limit);
+        let mut seen: std::collections::HashSet<String> = ids.iter().cloned().collect();
+        let mut out: Vec<MemHit> = ids
+            .iter()
+            .filter_map(|i| g.get(i))
+            .map(|n| MemHit {
+                node: n.clone(),
+                via: None,
+            })
+            .collect();
+        for i in &ids {
+            for nb in g.neighbours(i) {
+                if out.len() < 2 * limit && seen.insert(nb.id.clone()) {
+                    out.push(MemHit {
+                        node: nb.clone(),
+                        via: Some(i.clone()),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn mem_get(&self, id: &str) -> Result<MemView> {
+        let g = self.memory_graph()?;
+        let n = g.resolve(id)?;
+        Ok(MemView {
+            node: n.clone(),
+            head: g.is_head(&n.id),
+            superseded_by: g.superseded_by(&n.id).to_vec(),
+            chain: g.chain(&n.id).into_iter().cloned().collect(),
+            links: g.all_links(&n.id).into_iter().cloned().collect(),
+        })
+    }
+
+    fn mem_context(&self, paths: &[String], max_chars: usize) -> Result<Option<String>> {
+        let g = self.memory_graph()?;
+        Ok(memory::context_text(&g, paths, max_chars))
     }
 
     fn events_since(&self, seq: i64) -> Result<Vec<Event>> {

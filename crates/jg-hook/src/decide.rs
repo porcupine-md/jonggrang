@@ -5,6 +5,11 @@ use jg_proto::*;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+/// Project memory directory (root-relative); see jg_core::memory.
+const MEMORY_DIR: &str = ".jonggrang/memory";
+/// Size of the memory block in the session-start context.
+const MEMORY_CONTEXT_CHARS: usize = 1500;
+
 /// Inbox batch limits for inbox-inject and stop-gate.
 pub const BATCH_MAX_MSGS: usize = 20;
 pub const BATCH_MAX_CHARS: usize = 16_000;
@@ -194,6 +199,25 @@ fn pre_tool(st: &mut St) -> Block {
     } else {
         None
     };
+
+    // 4b. memory-guard: project memory changes only through the tools
+    // (task_done learnings / mem_add), which validate, never overwrite and
+    // commit the nodes with the task.
+    if let Some(path) = &target {
+        let in_mem = |r: Option<String>| {
+            r.is_some_and(|r| r == MEMORY_DIR || r.starts_with(&format!("{MEMORY_DIR}/")))
+        };
+        if in_mem(rel_to_root(path, &base, &st.id.root))
+            || in_mem(real_rel(path, &base, &st.id.root))
+        {
+            return Some((
+                "memory-guard",
+                format!(
+                    "MEMORY GUARD: '{path}' is project memory; do not edit it directly. Record learnings with `task_done` (its `learnings` argument) or `mem_add`; to change a node, add a new one that `supersedes` it."
+                ),
+            ));
+        }
+    }
 
     // 5. agent-first: the lead plans and delegates; it edits only .jonggrang/.
     if role == Role::Lead {
@@ -847,6 +871,14 @@ fn session_start(st: &mut St) -> Block {
                 o.push_str(&format!(" Gate: `{a}`."));
             }
             o.push('\n');
+            match st.ledger.mem_context(&t.paths, MEMORY_CONTEXT_CHARS) {
+                Ok(Some(m)) => {
+                    o.push_str(&m);
+                    o.push('\n');
+                }
+                Ok(None) => {}
+                Err(e) => st.note("session-start memory", e),
+            }
         }
         Ok(None) if role == Role::Lead => {
             o.push_str("You plan and delegate: add tasks for workers; do not edit project files yourself (only .jonggrang/).\n")
@@ -855,7 +887,7 @@ fn session_start(st: &mut St) -> Block {
         Err(e) => st.note("session-start", e),
     }
     o.push_str(
-        "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate), or `task_block` with a reason if you are stuck.",
+        "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate; pass `learnings` — decisions, gotchas, conventions others must know, not a diary — to record them in project memory), or `task_block` with a reason if you are stuck. `mem_search` / `mem_get` read project memory.",
     );
     st.contexts.push(o);
     if let Some(b) = pull_batch(st, &agent, "inbox-inject") {

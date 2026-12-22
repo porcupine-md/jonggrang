@@ -37,6 +37,9 @@ pub struct UpArgs {
     /// Do not send the kickoff prompts.
     #[arg(long)]
     pub no_kickoff: bool,
+    /// Do not open the second tab `files` (druk at the project root).
+    #[arg(long)]
+    pub no_files: bool,
     /// Seconds to wait for each agent to become idle.
     #[arg(long, default_value_t = 90, hide = true)]
     pub settle_secs: u64,
@@ -103,6 +106,9 @@ const TOOLS: &[&str] = &[
     "link_send",
     "link_inbox",
     "link_list",
+    "mem_search",
+    "mem_get",
+    "mem_add",
 ];
 
 pub fn kickoff_text(m: &Member) -> String {
@@ -113,7 +119,10 @@ pub fn kickoff_text(m: &Member) -> String {
         format!(
             "You are {}, a {} worker in a jonggrang team. Loop: call task_next; work only inside \
              your leased paths; coordinate with link_send / link_inbox; when the gate should pass \
-             call task_done; if it fails fix and call again; when task_next returns nothing, stop.",
+             call task_done; if it fails fix and call again; when task_next returns nothing, stop. \
+             task_next shows the project memory for your paths (mem_search / mem_get for more). \
+             When you finish, pass learnings to task_done: decisions, gotchas, conventions others \
+             must know — not a diary.",
             m.name, m.kind
         )
     };
@@ -471,6 +480,12 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
         eprintln!("  {} board pane: {e}", yellow("!"));
     }
+    // Second tab: druk at the project root, left in the background.
+    let files_pane = if a.no_files {
+        None
+    } else {
+        files_tab(&h, &ws, p, json)
+    };
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
         let args = agent_args(&m.kind, !a.ask);
         if !json {
@@ -578,7 +593,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     };
     if json {
         print_json(&json!({"workspace": ws, "label": label, "session": session,
-            "attach": attach, "board_pane": board, "agents": ready}));
+            "attach": attach, "board_pane": board, "files_pane": files_pane,
+            "agents": ready}));
     } else {
         println!("\n{} workspace {} ({})", green("✔"), bold(&ws), dim(&label));
         println!("  attach:  {}", cyan(&attach));
@@ -587,8 +603,47 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             bold(&board),
             dim("jonggrang board")
         );
+        if let Some(fp) = &files_pane {
+            println!(
+                "  files:   tab {} pane {} ({})",
+                bold(crate::files::FILES_TAB),
+                bold(fp),
+                dim("druk")
+            );
+        }
     }
     Ok(0)
+}
+
+/// Open the `files` tab (druk at the project root) without focusing it.
+/// A missing druk is a warning, not a failure: the team still starts.
+fn files_tab(h: &Candi, ws: &str, p: &Project, json: bool) -> Option<String> {
+    let druk = match crate::files::locate_druk() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("  {} files tab skipped: {e:#}", yellow("!"));
+            return None;
+        }
+    };
+    match crate::files::open_tab(h, ws, &p.root, &druk, None, false, &p.root, false) {
+        Ok(crate::files::Opened::Created { pane, .. }) => {
+            if !json {
+                println!(
+                    "{} {} druk    in tab {}  {}",
+                    cyan("▶"),
+                    bold(&pad("files", 9)),
+                    crate::files::FILES_TAB,
+                    dim(&druk.display().to_string())
+                );
+            }
+            Some(pane)
+        }
+        Ok(crate::files::Opened::Focused(_)) => None,
+        Err(e) => {
+            eprintln!("  {} files tab: {e:#}", yellow("!"));
+            None
+        }
+    }
 }
 
 /// The board pane: same project and candi socket, no agent identity.
@@ -823,5 +878,7 @@ mod tests {
             kind: "pi".into(),
         };
         assert!(!kickoff_text(&p).contains("mcp__"));
+        assert!(k.contains("mcp__jonggrang__mem_search") && k.contains("learnings to task_done"));
+        assert!(kickoff_text(&p).contains("jg_mem_add"));
     }
 }

@@ -42,7 +42,7 @@ Jonggrang owns four things:
 | `jg-link` | Link bus: send, inbox, ack, batch formatting (pi-link compatible wording). |
 | `jg-hook` | Normalises Claude/Pi hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format. Installers for Claude and Pi. |
 | `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
-| `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*` tools for agents. |
+| `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*`, `mem_*` tools for agents. |
 | `jg-cli` | The `jonggrang` binary. Wires everything. |
 | `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: binary `candi`, config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. |
 
@@ -50,7 +50,9 @@ Jonggrang owns four things:
 
 Everything lives in `<project>/.jonggrang/state.db` (SQLite, WAL). Hooks run as
 short-lived processes, so the database is the only shared memory. `.jonggrang/`
-is git-ignored in the target project.
+is git-ignored in the target project, except `.jonggrang/memory/` (see
+"Project memory"): `init` writes `/.jonggrang/*` + `!/.jonggrang/memory/`
+and migrates an old `.jonggrang/` line.
 
 ## Identity
 
@@ -211,12 +213,64 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
 | `agent-first` (lead may not edit) | pre_tool (Edit/Write) | v1 |
 | `context-gate` | pre_tool (Task / spawn) and `done` | v1 compaction-gate |
+| `memory-guard` | pre_tool (Edit/Write): `.jonggrang/memory/` is never edited directly (all roles); memory changes only through `task_done` learnings / `mem_add` | new |
 | `lease-guard` | pre_tool (Edit/Write) | new |
 | `change-capture` | pre_tool (Edit/Write) | new |
 | `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
 | `stop-gate` | stop: unread messages, running task not finished, scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
 | `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
+
+## Project memory
+
+What agents learn (decisions, gotchas, conventions, facts, module notes) is
+kept as a small graph **in files committed with the code**, so every branch
+carries its own memory and later tasks start from it.
+
+- **One node per file**: `.jonggrang/memory/nodes/<ULID>.md`, markdown with
+  YAML frontmatter: `id`, `kind` (fact | decision | convention | gotcha |
+  module | retracted), `title`, `about` (root-relative paths/globs), `links`
+  (ids), `supersedes` (ids), `by` {agent, task, branch}, `created` (RFC
+  3339); the body is short text + why.
+- **Append-only**: a node is never edited. A revision is a new node that
+  `supersedes` the old one; a tombstone is a `retracted` node superseding
+  it. *Heads* are nodes nobody supersedes; superseding a node that already
+  has a successor is refused (supersede the current version instead).
+- **Why this is conflict-free**: ULID file names are unique (time + 80
+  random bits), and existing files never change. Two branches that each
+  add nodes touch disjoint files, so `git merge` never conflicts on memory.
+  The one semantic conflict, both branches revising the same node, shows up
+  after the merge as a *fork* (one node, two or more heads on different
+  lines); `jonggrang memory doctor` lists forks (exit 1), dangling ids,
+  unparsable files and a git-ignored memory dir. A fork is resolved by a node
+  that supersedes all its heads.
+- **Writing**: `task_done` (MCP, Pi `jg_task_done`, `jonggrang task done
+  --learnings JSON|@file`) takes up to 5 learnings `{kind, title, body,
+  about?, links?, supersedes?}`. They are validated (kinds, one-line title ≤
+  120, body ≤ 2000, relative globs, ids exist, no double supersede, no
+  secret-looking text: `jg_hook::security::looks_secret`) all-or-nothing,
+  written, and recorded as touched by the task, so `finish` commits them in
+  **the same commit as the task's code**. Re-running `task_done` with the
+  same learnings does not duplicate them (same task + kind + title). If the
+  gate fails, the nodes stay with the task and are committed when it is
+  done. `mem_add` records one node mid-task (needs a current task); a human
+  uses `jonggrang memory add` (no task: commit it yourself). Agents cannot
+  Write/Edit memory files (`memory-guard`).
+- **Reading**: `mem_search {query?, path?, limit}` (text and/or `about`
+  overlapping the path, heads only, plus 1-hop linked nodes), `mem_get {id}`
+  (node, links, supersede chain, superseded_by; unique id prefixes work).
+  When a task is claimed (`task_next`, `task current`, `task next --json`
+  field `memory`, the session-start hook) the agent gets "Project memory for
+  these paths": heads whose `about` overlaps the task's lease globs, gotchas
+  first, plus their linked heads, at most ~1500 chars.
+- **Index**: derived, local, in `state.db` (`mem_nodes` + FTS5 `mem_fts`;
+  substring matching if FTS5 is unavailable). It is rebuilt whenever the
+  signature of the node-file listing (names, sizes, mtimes) changes, e.g.
+  after a checkout or merge.
+- **Surfaces**: `jonggrang memory list|show|search|doctor|add`; board key
+  `m` (MEMORY view, ⏎ shows a node). Memory files are invisible to
+  `bash-guard` (it skips `.jonggrang/`), so a tool write is never claimed by
+  another task.
 
 ## Surfaces
 
@@ -252,13 +306,56 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
   `link list` shows the same live statuses as the board (`gone` for a closed
   pane). `watch` exits when all tasks are done;
   `board` shows a "✔ all done" banner. Board keys: `j/k` select, `⏎` focus
-  the worker's pane, `d` diff, `r` retry, `b` block (tells the worker), `l`
-  links, `?` help, `q` quit; detail panel at ≥ 100 columns.
-- **TUI** later, inside candi (plugin pane): board, per-task diff, file preview
-  in the style of druk (preview tabs, inline/split diff, review notes that
-  become link messages).
+  the worker's pane, `d` diff, `f` the task's file in druk, `D` druk diffs,
+  `r` retry, `b` block (tells the worker), `l` links, `m` project memory, `?` help, `q` quit;
+  detail panel at ≥ 100 columns.
+- **Files**: druk in its own candi tab, see "Files (druk)".
+- **TUI** later, inside candi (plugin pane): board, per-task diff, review notes
+  that become link messages.
 - **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
   `.pen` files) are attached per task through `preview`.
+
+## Files (druk)
+
+The session's file manager is **druk**, a terminal code editor (file tree,
+tabs, search, git marks, `druk diffs`, review notes), forked into
+`vendor/druk/` from letstri/druk (MIT, upstream archived; see
+`vendor/druk/FORK.md`). Fork changes are marked `jonggrang fork:`: no update
+checks or background extension-market calls by default, `druk update` only
+says it is updated with jonggrang, and `DRUK_ROOT` keeps the tree at the
+project root when a file inside it is opened. Name and config dir
+(`~/.config/druk`) are unchanged.
+
+- **Build**: `scripts/install.sh` (bun: `bun install` + `bun run build` in
+  `vendor/druk`, a self-contained binary copied to `target/druk/druk`, then
+  `$PREFIX/bin/druk`; the same script installs `jonggrang` and `candi`).
+- **Located** as `$JG_DRUK`, else `druk` next to the `jonggrang` binary, else
+  on `PATH`; otherwise an error with the install hint.
+- **`jonggrang files [path] [--diffs] [--here]`**: inside the jonggrang candi
+  session (`CANDI_PANE_ID` set, `.jonggrang/runtime.json` names a live
+  workspace on the same socket) it works with tabs of the team's workspace
+  (`tab.list` / `tab.focus` / `tab.create`, then `exec env DRUK_ROOT=<root>
+  druk …` in the new tab's pane, so quitting druk closes the tab): no path →
+  focus the `files` tab (or create it); a path → always a new tab
+  `files:<name>`; `--diffs` → focus or create `diffs` running `druk diffs`.
+  Anywhere else (or with `--here`) it execs druk in the current terminal. It
+  needs no initialised project.
+- **`jonggrang up`** opens a second tab `files` with druk at the project root,
+  unfocused, so the agents tab stays in front (`--no-files` skips it; a
+  missing druk is a warning).
+- **Board**: `f` opens the selected task's first touched file that still
+  exists, else the literal prefix of its first lease glob (`src/todos/**` →
+  `src/todos`), else the `files` tab; `D` opens `diffs`. Both only work inside
+  the session (the board never takes over its own terminal) and report in the
+  flash line.
+
+## Init
+
+`jonggrang init` writes hooks (`.claude/settings.json`), `.mcp.json` and the Pi
+extension. They call the bare command `jonggrang` when `jonggrang` on `PATH`
+resolves (canonical path) to the binary running `init`, else its absolute
+path. `jonggrang up` runs `init` (all agent kinds) first when the project has
+no `.jonggrang/state.db`, saying so in one line on stderr.
 
 ## Not in scope yet
 

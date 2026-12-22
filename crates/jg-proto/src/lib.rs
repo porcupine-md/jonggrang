@@ -235,6 +235,90 @@ pub struct Event {
     pub data: serde_json::Value,
 }
 
+// ───────────────────────────── project memory ─────────────────────────────
+
+/// Kinds an agent may record. `retracted` (a tombstone) is also accepted, but
+/// only together with `supersedes`.
+pub const MEMORY_KINDS: &[&str] = &["fact", "decision", "convention", "gotcha", "module"];
+/// Tombstone kind: a node of this kind retracts the nodes it supersedes.
+pub const MEMORY_RETRACTED: &str = "retracted";
+/// Most learnings one `task_done` / `mem_add` call may record.
+pub const MAX_LEARNINGS: usize = 5;
+
+/// What an agent passes to `task_done` / `mem_add`. Becomes a [`MemNode`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Learning {
+    /// fact | decision | convention | gotcha | module | retracted
+    pub kind: String,
+    pub title: String,
+    /// Short text and why.
+    pub body: String,
+    /// Root-relative paths or globs the node is about.
+    #[serde(default)]
+    pub about: Vec<String>,
+    /// Ids of related nodes.
+    #[serde(default)]
+    pub links: Vec<String>,
+    /// Ids of nodes this one replaces (append-only revision).
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+}
+
+/// Who wrote a memory node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemBy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// One node of the project memory graph: `.jonggrang/memory/nodes/<id>.md`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemNode {
+    /// ULID (26 chars, Crockford base32): sortable by creation time.
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub about: Vec<String>,
+    #[serde(default)]
+    pub links: Vec<String>,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+    #[serde(default)]
+    pub by: MemBy,
+    /// RFC 3339 UTC.
+    pub created: String,
+    pub body: String,
+}
+
+/// A search hit: a matching node, or a 1-hop neighbour of one (`via`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemHit {
+    pub node: MemNode,
+    /// The matching node this neighbour is linked to/from; None for a match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+}
+
+/// A node with its neighbourhood (`mem_get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemView {
+    pub node: MemNode,
+    /// Not superseded by any node.
+    pub head: bool,
+    /// Nodes that supersede this one (two or more heads = a fork).
+    pub superseded_by: Vec<String>,
+    /// Older versions this node replaces, transitively, newest first.
+    pub chain: Vec<MemNode>,
+    /// Nodes this one links to and nodes linking to it.
+    pub links: Vec<MemNode>,
+}
+
 // ───────────────────────────── ledger ─────────────────────────────
 
 /// Result of `Ledger::finish`.
@@ -314,6 +398,38 @@ pub trait Ledger {
         data: serde_json::Value,
     ) -> Result<i64>;
     fn events_since(&self, seq: i64) -> Result<Vec<Event>>;
+
+    // project memory (files under `.jonggrang/memory/nodes/`, committed with
+    // the code). The defaults are for fakes: no memory.
+    /// Validate and write `learnings` as new nodes (all or nothing). With
+    /// `by.task`, the files are recorded as touched by that task, so `finish`
+    /// commits them with the task's code; re-adding a node with the same task,
+    /// kind and title returns the existing node.
+    fn mem_add(&self, by: &MemBy, learnings: &[Learning]) -> Result<Vec<MemNode>> {
+        let _ = (by, learnings);
+        Err(Error::Other("project memory is not available".into()))
+    }
+    /// Head nodes matching `query` (text) and/or `path` (`about` overlaps it),
+    /// best first, at most `limit`, then their 1-hop neighbours.
+    fn mem_search(
+        &self,
+        query: Option<&str>,
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemHit>> {
+        let _ = (query, path, limit);
+        Ok(vec![])
+    }
+    /// One node by id (or unique id prefix) with links and supersede chain.
+    fn mem_get(&self, id: &str) -> Result<MemView> {
+        Err(Error::NotFound(format!("memory node {id}")))
+    }
+    /// Compact "Project memory for these paths" text for an agent claiming a
+    /// task with these lease globs; None when nothing matches.
+    fn mem_context(&self, paths: &[String], max_chars: usize) -> Result<Option<String>> {
+        let _ = (paths, max_chars);
+        Ok(None)
+    }
 }
 
 // ───────────────────────────── link bus ─────────────────────────────

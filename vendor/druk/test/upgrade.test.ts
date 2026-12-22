@@ -110,7 +110,8 @@ describe('running it', () => {
 describe('the help', () => {
   test('lists update as a command', () => {
     expect(HELP).toContain('druk update')
-    expect(HELP).toContain('upgrade druk itself')
+    // jonggrang fork: `update` only explains how this fork is updated.
+    expect(HELP).toContain('(jonggrang fork)')
   })
 })
 

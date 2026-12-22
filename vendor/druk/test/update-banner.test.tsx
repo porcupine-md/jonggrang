@@ -39,7 +39,8 @@ describe('update banner', () => {
     mockRegistry('99.0.0')
     const t = await launch(
       fixture({ 'a.ts': 'const a = 1\n' }),
-      {},
+      // jonggrang fork: checkUpdates defaults to off, so these tests switch it on.
+      { checkUpdates: true },
       {},
       { checkUpdates: true }
     )
@@ -54,7 +55,8 @@ describe('update banner', () => {
     mockRegistry('99.0.0')
     const t = await launch(
       fixture({ 'a.ts': 'const a = 1\n' }),
-      {},
+      // jonggrang fork: checkUpdates defaults to off, so these tests switch it on.
+      { checkUpdates: true },
       {},
       { checkUpdates: true }
     )
@@ -68,7 +70,7 @@ describe('update banner', () => {
     mockRegistry('99.0.0')
     const t = await launch(
       fixture({ 'a.ts': 'const a = 1\n' }),
-      { skipUpdate: '99.0.0' },
+      { checkUpdates: true, skipUpdate: '99.0.0' },
       {},
       { checkUpdates: true }
     )
@@ -151,8 +153,9 @@ describe('checkUpdates in config.json', () => {
     expect(loadConfig().checkUpdates).toBe(false)
   })
 
-  test('a value that is not a boolean falls back to checking', () => {
+  // jonggrang fork: the default is off, so a bad value falls back to not checking.
+  test('a value that is not a boolean falls back to the default', () => {
     write({ checkUpdates: 'no' })
-    expect(loadConfig().checkUpdates).toBe(true)
+    expect(loadConfig().checkUpdates).toBe(false)
   })
 })

@@ -785,3 +785,185 @@ fn meta_take_is_once() {
     assert_eq!(l2.take_meta("kickoff:w1").unwrap(), None);
     assert_eq!(l.get_meta("kickoff:w1").unwrap(), None);
 }
+
+// ───────────────────────── project memory ─────────────────────────
+
+fn learning(kind: &str, title: &str, about: &[&str]) -> Learning {
+    Learning {
+        kind: kind.into(),
+        title: title.into(),
+        body: format!("{title}. Why: it matters."),
+        about: about.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn git_repo() -> (tempfile::TempDir, SqliteLedger) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(
+        root.join(".gitignore"),
+        "/.jonggrang/*\n!/.jonggrang/memory/\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    );
+    let l = SqliteLedger::open(root).unwrap();
+    (d, l)
+}
+
+#[test]
+fn memory_add_is_committed_with_the_task() {
+    let (d, l) = git_repo();
+    let root = d.path();
+    agent(&l, "w1", Role::Worker, "claude");
+    let a = l.add_task(nt("todo store", &["src/**"])).unwrap();
+    l.next_task("w1").unwrap();
+    l.record_base(&a.id, "src/a.rs", None).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "fn a() {}\n").unwrap();
+    let by = MemBy {
+        agent: Some("w1".into()),
+        task: Some(a.id.clone()),
+        branch: None,
+    };
+    let ls = vec![
+        learning("decision", "Todos live in SQLite", &["src/**"]),
+        learning("gotcha", "IDs are strings", &["src/a.rs"]),
+    ];
+    let nodes = l.mem_add(&by, &ls).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes.iter().all(|n| n.by.task.as_deref() == Some("t1")));
+    assert_eq!(
+        nodes[0].by.branch.as_deref(),
+        memory::branch(root).as_deref()
+    );
+    // Re-running (e.g. task_done refused first) does not duplicate.
+    let again = l.mem_add(&by, &ls).unwrap();
+    assert_eq!(again, nodes);
+    assert_eq!(memory::scan(root).1.len(), 2);
+    // Secret-looking content is refused, nothing written.
+    let mut bad = learning("fact", "creds", &[]);
+    bad.body = "use AKIAABCDEFGHIJKLMNOP".into();
+    assert!(matches!(l.mem_add(&by, &[bad]), Err(Error::Refused(_))));
+    assert_eq!(memory::scan(root).1.len(), 2);
+
+    let (t, g) = l.finish(&a.id, "w1").unwrap();
+    assert!(g.passed);
+    assert_eq!(t.status, TaskStatus::Done);
+    let mut files: Vec<String> = git(root, &["show", "--name-only", "--format=", "HEAD"])
+        .lines()
+        .map(String::from)
+        .collect();
+    files.sort();
+    let mut want: Vec<String> = nodes.iter().map(|n| memory::node_rel(&n.id)).collect();
+    want.push("src/a.rs".into());
+    want.sort();
+    assert_eq!(files, want);
+    // Not active any more: refused.
+    assert!(matches!(
+        l.mem_add(&by, &[learning("fact", "late", &[])]),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
+fn memory_index_rebuilds_and_searches() {
+    let (d, l) = setup();
+    let root = d.path();
+    let human = MemBy::default();
+    let a = l
+        .mem_add(
+            &human,
+            &[learning(
+                "decision",
+                "Use SQLite for todos",
+                &["src/todos/**"],
+            )],
+        )
+        .unwrap()
+        .remove(0);
+    let mut lb = learning("gotcha", "Handler retries twice", &["src/api/**"]);
+    lb.links = vec![a.id.clone()];
+    let b = l.mem_add(&human, &[lb]).unwrap().remove(0);
+    assert!(!l.mem_sync().unwrap(), "index already current");
+
+    // Text search (FTS5 in the bundled SQLite), prefix match, ranking.
+    assert!(l.mem_fts());
+    let hits = l.mem_search(Some("sqlit"), None, 10).unwrap();
+    assert_eq!(hits[0].node.id, a.id);
+    assert!(hits[0].via.is_none());
+    // Neighbour of a hit comes along.
+    assert!(hits
+        .iter()
+        .any(|h| h.node.id == b.id && h.via.as_deref() == Some(&a.id)));
+    // Path search.
+    let hits = l.mem_search(None, Some("src/api/x.rs"), 10).unwrap();
+    assert_eq!(hits[0].node.id, b.id);
+    assert_eq!(hits.len(), 2);
+    assert!(l
+        .mem_search(Some("nothing-like-this"), None, 10)
+        .unwrap()
+        .is_empty());
+
+    // A file added behind the ledger's back (e.g. by `git merge`) is indexed.
+    let ext = MemNode {
+        id: memory::new_ulid(),
+        kind: "convention".into(),
+        title: "Errors use thiserror".into(),
+        about: vec!["src/**".into()],
+        created: memory::rfc3339(0),
+        body: "Always.".into(),
+        ..Default::default()
+    };
+    memory::write_node(root, &ext).unwrap();
+    let hits = l.mem_search(Some("thiserror"), None, 10).unwrap();
+    assert_eq!(hits[0].node.id, ext.id);
+    assert!(!l.mem_sync().unwrap());
+
+    // Supersede: old node leaves search, get shows the chain.
+    let mut lc = learning("decision", "Use Postgres for todos", &["src/todos/**"]);
+    lc.supersedes = vec![a.id[..20].to_string()];
+    let c = l.mem_add(&human, &[lc]).unwrap().remove(0);
+    let hits = l.mem_search(Some("todos"), None, 10).unwrap();
+    assert!(hits.iter().all(|h| h.node.id != a.id));
+    let v = l.mem_get(&c.id).unwrap();
+    assert!(v.head);
+    assert_eq!(v.chain[0].id, a.id);
+    let v = l.mem_get(&a.id.to_lowercase()).unwrap();
+    assert!(!v.head);
+    assert_eq!(v.superseded_by, vec![c.id.clone()]);
+    assert!(v.links.iter().any(|n| n.id == b.id));
+
+    // Claim context: lease globs pick matching heads + neighbours.
+    let ctx = l
+        .mem_context(&["src/api/**".into()], memory::CONTEXT_CHARS)
+        .unwrap()
+        .unwrap();
+    assert!(ctx.contains("Handler retries twice"), "{ctx}");
+    assert!(ctx.contains("Errors use thiserror"), "{ctx}");
+    assert!(ctx.contains("↳ linked decision: Use Postgres"), "{ctx}");
+    assert!(!ctx.contains("Use SQLite"), "superseded: {ctx}");
+    assert!(ctx.chars().count() <= memory::CONTEXT_CHARS);
+    assert!(l.mem_context(&["web/**".into()], 1500).unwrap().is_none());
+
+    // Deleting a file (e.g. checkout of another branch) drops it from the index.
+    std::fs::remove_file(root.join(memory::node_rel(&ext.id))).unwrap();
+    assert!(l
+        .mem_search(Some("thiserror"), None, 10)
+        .unwrap()
+        .is_empty());
+}

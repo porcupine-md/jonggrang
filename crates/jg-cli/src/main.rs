@@ -10,8 +10,10 @@ mod board;
 mod engine;
 #[cfg(test)]
 mod fakecandi;
+mod files;
 mod hook;
 mod link;
+mod memory;
 mod orchestrate;
 mod project;
 mod setup;
@@ -61,6 +63,9 @@ enum Cmd {
     Lease(LeaseCmd),
     /// Diff of everything a task touched (base -> current file).
     Diff { task: String },
+    /// Project memory: what agents learned, committed with the code.
+    #[command(subcommand)]
+    Memory(memory::MemoryCmd),
     /// The link bus: messages between agents.
     #[command(subcommand)]
     Link(LinkCmd),
@@ -108,6 +113,9 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
+    /// Open druk (file manager / editor): in a `files` tab of the jonggrang
+    /// candi session when run inside it, else in this terminal.
+    Files(files::FilesArgs),
     /// Check candi, agent CLIs, hooks and the database.
     Doctor,
     /// Agent registry (for scripts and tests).
@@ -143,6 +151,10 @@ pub enum TaskCmd {
     Done {
         /// Task id (default: the agent's current task).
         id: Option<String>,
+        /// Learnings for project memory: a JSON list of {kind, title, body,
+        /// about?, links?, supersedes?}, or @FILE. Committed with the task.
+        #[arg(long, value_name = "JSON")]
+        learnings: Option<String>,
         #[command(flatten)]
         who: AgentArg,
     },
@@ -225,11 +237,16 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Task(c) => task::run(&project::open(&root)?, c, json),
         Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
+        Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
         Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
         Cmd::Mcp { who } => link::mcp(&root, who.agent),
-        Cmd::Up(a) => orchestrate::up(&project::open(&root)?, a, json),
+        Cmd::Up(a) => {
+            setup::auto_init(&root)?;
+            orchestrate::up(&project::open(&root)?, a, json)
+        }
+        Cmd::Files(a) => files::run(&root, a, json),
         Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
         Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
         Cmd::Agent(AgentCmd::Register {

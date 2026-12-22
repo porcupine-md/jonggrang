@@ -162,10 +162,11 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             match l.next_task(&me)? {
                 Some(t) => {
                     if json {
-                        print_json(&t);
+                        print_json(&with_memory(p, &t));
                     } else {
                         println!("{} {} claimed {}", green("✔"), me, bold(&t.id));
                         print_task(&t, false, &[]);
+                        print_memory(p, &t);
                     }
                 }
                 None => {
@@ -181,14 +182,17 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
         TaskCmd::Current { who } => {
             let me = agent_required(who.agent)?;
             match l.current_task(&me)? {
-                Some(t) if json => print_json(&t),
-                Some(t) => print_task(&t, false, &l.touched(&t.id).unwrap_or_default()),
+                Some(t) if json => print_json(&with_memory(p, &t)),
+                Some(t) => {
+                    print_task(&t, false, &l.touched(&t.id).unwrap_or_default());
+                    print_memory(p, &t);
+                }
                 None if json => println!("null"),
                 None => println!("{}", dim(&format!("{me} has no current task"))),
             }
             Ok(0)
         }
-        TaskCmd::Done { id, who } => done(p, id, who.agent, json),
+        TaskCmd::Done { id, learnings, who } => done(p, id, learnings, who.agent, json),
         TaskCmd::Block { reason, who } => {
             let me = agent_required(who.agent)?;
             if reason.trim().is_empty() {
@@ -225,9 +229,16 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
 
 /// `task done`: refused while the agent has unread link messages (the batch
 /// is shown and acknowledged); exit 1 when the gate fails.
-fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> anyhow::Result<i32> {
+fn done(
+    p: &Project,
+    id: Option<String>,
+    learnings: Option<String>,
+    agent: Option<String>,
+    json: bool,
+) -> anyhow::Result<i32> {
     let l = &p.ledger;
     let me = agent_required(agent)?;
+    let learnings = parse_learnings(learnings.as_deref())?;
     let id = match id {
         Some(id) => id,
         None => {
@@ -262,14 +273,36 @@ fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> a
         }
         return Ok(1);
     }
+    // Written (and recorded as touched) before finish, so the task's commit
+    // includes them.
+    let nodes = if learnings.is_empty() {
+        vec![]
+    } else {
+        let by = MemBy {
+            agent: Some(me.clone()),
+            task: Some(id.clone()),
+            branch: None,
+        };
+        l.mem_add(&by, &learnings)
+            .context("learnings refused; nothing was finished")?
+    };
     if !json {
+        for n in &nodes {
+            println!(
+                "{} {} {}  {}",
+                green("+"),
+                crate::memory::kind_glyph(&n.kind),
+                bold(&n.title),
+                dim(&format!("memory {}", n.id))
+            );
+        }
         if let Some(a) = &t.accept {
             eprintln!("{} {} gate: {}", dim("…"), bold(&id), dim(a));
         }
     }
     let (t, gate) = l.finish(&id, &me)?;
     if json {
-        print_json(&json!({"task": t, "gate": gate}));
+        print_json(&json!({"task": t, "gate": gate, "memory": nodes}));
     } else if gate.passed {
         let commit = t
             .note
@@ -292,6 +325,44 @@ fn done(p: &Project, id: Option<String>, agent: Option<String>, json: bool) -> a
         );
     }
     Ok(if gate.passed { 0 } else { 1 })
+}
+
+/// `--learnings`: a JSON list, or `@FILE` holding one.
+fn parse_learnings(arg: Option<&str>) -> anyhow::Result<Vec<Learning>> {
+    let Some(a) = arg.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let text = match a.strip_prefix('@') {
+        Some(f) => std::fs::read_to_string(f).with_context(|| format!("read {f}"))?,
+        None => a.to_string(),
+    };
+    serde_json::from_str(&text).context(
+        "--learnings must be a JSON list of {kind, title, body, about?, links?, supersedes?}",
+    )
+}
+
+/// Task JSON plus its project memory (`memory`, when any matches).
+fn with_memory(p: &Project, t: &Task) -> Value {
+    let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+    if let Ok(Some(m)) = p
+        .ledger
+        .mem_context(&t.paths, jg_core::memory::CONTEXT_CHARS)
+    {
+        v["memory"] = json!(m);
+    }
+    v
+}
+
+fn print_memory(p: &Project, t: &Task) {
+    if let Ok(Some(m)) = p
+        .ledger
+        .mem_context(&t.paths, jg_core::memory::CONTEXT_CHARS)
+    {
+        println!();
+        for line in m.lines() {
+            println!("    {}", dim(line));
+        }
+    }
 }
 
 fn tail(s: &str, n: usize) -> String {

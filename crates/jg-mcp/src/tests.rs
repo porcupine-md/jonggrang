@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 // ───────────── fakes ─────────────
 
 type Beat = (String, Option<String>, Option<f32>);
+/// (by, learnings, task status at the time) of one mem_add call.
+type MemCall = (MemBy, Vec<Learning>, Option<TaskStatus>);
 
 #[derive(Default)]
 struct FakeLedger {
@@ -15,6 +17,8 @@ struct FakeLedger {
     events: RefCell<Vec<(String, Option<String>, Value)>>,
     heartbeats: RefCell<Vec<Beat>>,
     gate_passes: Cell<bool>,
+    /// (by, learnings, task status at the time) per mem_add call.
+    mem_added: RefCell<Vec<MemCall>>,
 }
 
 fn task(id: &str, status: TaskStatus) -> Task {
@@ -232,6 +236,74 @@ impl Ledger for FakeLedger {
     }
     fn events_since(&self, _: i64) -> Result<Vec<Event>> {
         Ok(vec![])
+    }
+    fn mem_add(&self, by: &MemBy, ls: &[Learning]) -> Result<Vec<MemNode>> {
+        if ls.iter().any(|l| l.kind == "diary") {
+            return Err(Error::Invalid("kind \"diary\" is not allowed".into()));
+        }
+        let st = by
+            .task
+            .as_deref()
+            .and_then(|t| self.get_task(t).ok())
+            .map(|t| t.status);
+        self.mem_added
+            .borrow_mut()
+            .push((by.clone(), ls.to_vec(), st));
+        Ok(ls
+            .iter()
+            .enumerate()
+            .map(|(i, l)| MemNode {
+                id: format!("01MEM{i}"),
+                kind: l.kind.clone(),
+                title: l.title.clone(),
+                body: l.body.clone(),
+                by: by.clone(),
+                ..Default::default()
+            })
+            .collect())
+    }
+    fn mem_search(&self, q: Option<&str>, p: Option<&str>, limit: usize) -> Result<Vec<MemHit>> {
+        let n = |id: &str, title: &str| MemNode {
+            id: id.into(),
+            kind: "gotcha".into(),
+            title: title.into(),
+            about: vec![p.unwrap_or("src/**").into()],
+            ..Default::default()
+        };
+        Ok(vec![
+            MemHit {
+                node: n("01A", &format!("hit for {:?} limit {limit}", q)),
+                via: None,
+            },
+            MemHit {
+                node: n("01B", "neighbour"),
+                via: Some("01A".into()),
+            },
+        ])
+    }
+    fn mem_get(&self, id: &str) -> Result<MemView> {
+        if id != "01A" {
+            return Err(Error::NotFound(format!("memory node {id}")));
+        }
+        let n = |id: &str| MemNode {
+            id: id.into(),
+            kind: "decision".into(),
+            title: format!("node {id}"),
+            ..Default::default()
+        };
+        Ok(MemView {
+            node: n("01A"),
+            head: true,
+            superseded_by: vec![],
+            chain: vec![n("019")],
+            links: vec![n("01B")],
+        })
+    }
+    fn mem_context(&self, paths: &[String], _max: usize) -> Result<Option<String>> {
+        Ok(paths
+            .iter()
+            .any(|p| p.starts_with("src/t1"))
+            .then(|| "Project memory for these paths (fake): - gotcha: careful".into()))
     }
 }
 
@@ -490,6 +562,9 @@ const ALL_TOOLS: &[&str] = &[
     "link_send",
     "link_inbox",
     "link_list",
+    "mem_search",
+    "mem_get",
+    "mem_add",
     "heartbeat",
 ];
 
@@ -990,4 +1065,113 @@ fn link_send_unknown_agent_warns() {
         &i,
     );
     assert!(!t.contains("no such agent"), "{t}");
+}
+
+// ───────────── project memory ─────────────
+
+#[test]
+fn task_next_attaches_project_memory() {
+    let l = FakeLedger::with_tasks(vec![task("t1", TaskStatus::Queued)]);
+    let i = FakeInbox::default();
+    let (t, err) = call("task_next", json!({}), &worker(), &l, &i);
+    assert!(!err, "{t}");
+    assert!(t.contains("Project memory for these paths (fake)"), "{t}");
+    let (t, _) = call("task_current", json!({}), &worker(), &l, &i);
+    assert!(t.contains("Project memory for these paths"), "{t}");
+}
+
+#[test]
+fn task_done_records_learnings_before_finishing() {
+    let l = running_for("worker-1");
+    let i = FakeInbox::default();
+    let learnings = json!([
+        {"kind": "decision", "title": "Use SQLite", "body": "one file", "about": ["src/t1/**"]},
+        {"kind": "gotcha", "title": "IDs are strings", "body": "not ints"},
+    ]);
+    let (t, err) = call(
+        "task_done",
+        json!({"learnings": learnings}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    assert!(t.contains("Recorded 2 memory node(s)"), "{t}");
+    let added = l.mem_added.borrow();
+    assert_eq!(added.len(), 1);
+    let (by, ls, status) = &added[0];
+    assert_eq!(by.task.as_deref(), Some("t1"));
+    assert_eq!(by.agent.as_deref(), Some("worker-1"));
+    assert_eq!(ls[0].about, vec!["src/t1/**"]);
+    // Written while the task was still running, i.e. before the commit.
+    assert_eq!(*status, Some(TaskStatus::Running));
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Done);
+}
+
+#[test]
+fn task_done_bad_learnings_refuse_without_finishing() {
+    let i = FakeInbox::default();
+    for bad in [
+        json!("not a list"),
+        json!([{"kind": "fact", "title": "x"}]),
+        json!([{"kind": "fact", "title": "x", "body": "y", "extra": 1}]),
+        json!([{"kind": "diary", "title": "x", "body": "y"}]),
+    ] {
+        let l = running_for("worker-1");
+        let (t, err) = call("task_done", json!({"learnings": bad}), &worker(), &l, &i);
+        assert!(err, "{bad}: {t}");
+        assert!(t.contains("learnings"), "{t}");
+        assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
+    }
+}
+
+#[test]
+fn mem_tools() {
+    let l = running_for("worker-1");
+    let i = FakeInbox::default();
+    let w = worker();
+    let (t, err) = call(
+        "mem_search",
+        json!({"query": "sqlite", "path": "src/a.rs", "limit": 3}),
+        &w,
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v[0]["id"], "01A");
+    assert!(v[0]["title"].as_str().unwrap().contains("limit 3"));
+    assert_eq!(v[1]["linked_from"], "01A");
+    let (t, err) = call("mem_search", json!({"limit": 0}), &w, &l, &i);
+    assert!(err && t.contains("limit"), "{t}");
+
+    let (t, err) = call("mem_get", json!({"id": "01A"}), &w, &l, &i);
+    assert!(!err, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["head"], true);
+    assert_eq!(v["older_versions"][0]["id"], "019");
+    assert_eq!(v["linked"][0]["id"], "01B");
+    let (t, err) = call("mem_get", json!({"id": "nope"}), &w, &l, &i);
+    assert!(err && t.contains("not found"), "{t}");
+
+    let (t, err) = call(
+        "mem_add",
+        json!({"kind": "convention", "title": "Errors via thiserror", "body": "always"}),
+        &w,
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    assert!(t.contains("committed with task t1"), "{t}");
+    assert_eq!(l.mem_added.borrow()[0].0.task.as_deref(), Some("t1"));
+    // No current task: refused.
+    let other = ident(Some("worker-9"), Some(Role::Worker));
+    let (t, err) = call(
+        "mem_add",
+        json!({"kind": "fact", "title": "x", "body": "y"}),
+        &other,
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("no current task"), "{t}");
 }
