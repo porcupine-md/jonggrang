@@ -903,6 +903,64 @@ fn task_add_lead_only() {
     assert!(err && t.contains("list of strings"));
 }
 
+#[test]
+fn task_add_takes_an_explicit_id() {
+    // The real ledger: it validates ids and refuses duplicates, as `task add --id`.
+    let d = tempfile::tempdir().unwrap();
+    let l = jg_core::SqliteLedger::open(d.path()).unwrap();
+    let i = FakeInbox::default();
+    let lead = ident(Some("lead"), Some(Role::Lead));
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "hidden-show", "title": "Show hidden agents"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err && t.starts_with("added task hidden-show"), "{t}");
+    assert_eq!(
+        l.get_task("hidden-show").unwrap().title,
+        "Show hidden agents"
+    );
+
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "hidden-show", "title": "again"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("task hidden-show already exists"), "{t}");
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "-bad id", "title": "x"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("is invalid"), "{t}");
+
+    // Omitted (or blank): the next t<N>.
+    for args in [
+        json!({"title": "plain"}),
+        json!({"id": " ", "title": "blank"}),
+    ] {
+        let (t, err) = call("task_add", args, &lead, &l, &i);
+        assert!(!err, "{t}");
+        let id = t
+            .strip_prefix("added task ")
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        assert!(
+            id.starts_with('t') && id[1..].chars().all(|c| c.is_ascii_digit()),
+            "{t}"
+        );
+    }
+    assert_eq!(l.list_tasks(None).unwrap().len(), 3);
+}
+
 // ───────────── leases ─────────────
 
 #[test]

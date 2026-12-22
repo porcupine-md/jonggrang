@@ -137,10 +137,11 @@ it against the goal, then `review_approve {task}` (it becomes `done`) or
 ## Lead (`JG_ROLE=lead`)
 
 Plan and delegate; you may edit only `.jonggrang/` files. Add tasks with
-`task_add {title, goal, paths, deps, accept, agent?, role?}`. Pi leads use
-`jonggrang task add --title … --paths a,b --deps t1 --accept "…"`, or write
-`.jonggrang/plan.yaml` and run `jonggrang task import .jonggrang/plan.yaml`.
-Give tasks disjoint `paths`, a real gate in `accept`, and `deps` for order.
+`task_add {id, title, goal, paths, deps, accept, agent?, role?}`. Pi leads use
+`jonggrang task add --id … --title … --paths a,b --deps … --accept "…"`, or
+write `.jonggrang/plan.yaml` and run `jonggrang task import .jonggrang/plan.yaml`.
+Give every task a short kebab-case `id` (`hidden-show`, not the default `t<N>`),
+disjoint `paths`, a real gate in `accept`, and `deps` for order.
 React to `[jonggrang] board update` messages. Size the team with `agent_add` /
 `agent_stop`, or let the board do it: an `autoscale:` block in `jonggrang.yaml`
 adds workers (its `harnesses` in turn, never past `max_agents`) while ready

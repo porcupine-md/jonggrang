@@ -38,7 +38,7 @@ Add the global `--json` flag for machine output.
 
 | Command | Use |
 |---|---|
-| `jonggrang task add --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi] [--role worker]` | Add one task |
+| `jonggrang task add [--id short-name] --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi] [--role worker]` | Add one task |
 | `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
 | `jonggrang agent hide <agent>` / `agent show <agent>` or `--all` | Park or restore a pane. The agent stays live: same task, leases and messages |

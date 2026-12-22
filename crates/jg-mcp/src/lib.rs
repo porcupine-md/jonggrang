@@ -304,7 +304,8 @@ impl Server<'_> {
             }
         };
         let lead = if self.id.role == Some(Role::Lead) {
-            " As lead you plan with task_add, size the team with agent_add / agent_stop (or an \
+            " As lead you plan with task_add (give every task a short descriptive kebab-case id, \
+             e.g. id: \"sidebar-menu\", not the default t<N>), size the team with agent_add / agent_stop (or an \
              autoscale: block in jonggrang.yaml; agent_add restarts a gone worker of that role \
              and harness holding no task before adding a new one, fresh: true forces new), \
              restart or forget dead agents with agent_restart / agent_forget, and do not edit \
@@ -655,8 +656,9 @@ impl Server<'_> {
                 .ok_or_else(|| format!("invalid role `{r}`; use lead, worker or reviewer"))?,
             None => Role::Worker,
         };
+        let id = opt_str(args, "id")?.filter(|s| !s.trim().is_empty());
         let nt = NewTask {
-            id: None,
+            id,
             title,
             goal: opt_str(args, "goal")?.unwrap_or_default(),
             role,
@@ -1146,6 +1148,7 @@ fn core_tool_defs() -> Vec<Value> {
             "task_add",
             "Add a task to the board. Lead only.",
             json!({
+                "id": {"type": "string", "description": "Task id: a short descriptive kebab-case name, e.g. \"hidden-show\" (letters, digits, `-`, `_`, `.`; starts with a letter or digit). Refused if a task already has it. Omit for the next t<N>."},
                 "title": {"type": "string", "description": "Short task title."},
                 "goal": {"type": "string", "description": "What must be true when the task is done."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "File globs the task may edit, relative to the project root, e.g. [\"src/todos/**\"]."},

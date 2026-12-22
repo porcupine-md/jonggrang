@@ -28,8 +28,12 @@ files**. Each task needs:
 
 How to add tasks:
 
-- Claude: call `task_add {title, goal, paths, deps, accept, agent, role}` once
-  per task.
+- Claude: call `task_add {id, title, goal, paths, deps, accept, agent, role}`
+  once per task.
+- Give every task a short, descriptive kebab-case `id` (`hidden-show`,
+  `sidebar-menu`): deps, commits (`hidden-show: …`), messages and the board
+  read far better than `t7`. Omitted, it is the next `t<N>`; a duplicate id
+  is refused. The same goes for `--id` and `id:` in a plan.
 - Pi, or many tasks at once: write `.jonggrang/plan.yaml` and run
   `jonggrang task import .jonggrang/plan.yaml`. The plan is validated as a
   whole: ids unique, deps known, no cycles, relative globs. A bad plan adds
@@ -37,20 +41,20 @@ How to add tasks:
 
 ```yaml
 tasks:
-  - id: t1
+  - id: todo-store
     title: Todo store
     goal: Create todo/store.py with class Store ... (todo/__init__.py is yours)
     paths: ["todo/__init__.py", "todo/store.py", "tests/test_store.py"]
     accept: python3 -m unittest tests.test_store -v
-  - id: t2
+  - id: todo-cli
     title: Todo CLI
     goal: ...
     paths: ["todo/cli.py", "tests/test_cli.py"]
-    deps: [t1]
+    deps: [todo-store]
     accept: python3 -m unittest discover -s tests -v
 ```
 
-Or one at a time: `jonggrang task add --title … --paths a,b --deps t1 --accept "…"`.
+Or one at a time: `jonggrang task add --id todo-cli --title … --paths a,b --deps todo-store --accept "…"`.
 
 ## Sizing the team
 
