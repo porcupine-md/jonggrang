@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 
 #[derive(Args)]
 pub struct UpArgs {
-    /// Lead agent kind: claude | pi | none.
-    #[arg(long, default_value = "claude")]
-    pub lead: String,
-    /// Worker kinds, comma separated (worker-1, worker-2, ...).
-    #[arg(long, value_delimiter = ',', default_value = "claude,pi")]
-    pub workers: Vec<String>,
+    /// Lead agent kind: claude | pi | none. With --workers, replaces the
+    /// agents of jonggrang.yaml (default team: lead claude).
+    #[arg(long)]
+    pub lead: Option<String>,
+    /// Worker kinds, comma separated (worker-1, worker-2, ...). Replaces the
+    /// agents of jonggrang.yaml (default team: claude,pi).
+    #[arg(long, value_delimiter = ',')]
+    pub workers: Option<Vec<String>>,
     /// candi session name (default: $CANDI_SESSION, else `jonggrang`). Its
     /// server is started when none is running.
     #[arg(long)]
@@ -38,9 +40,12 @@ pub struct UpArgs {
     /// Do not send the kickoff prompts.
     #[arg(long)]
     pub no_kickoff: bool,
-    /// Do not open the second tab `files` (the file viewer at the project root).
+    /// Do not open the `files` tab (the file viewer at the project root).
     #[arg(long)]
     pub no_files: bool,
+    /// Print the team `up` would start (jonggrang.yaml plus flags) and exit.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Seconds to wait for each agent to become idle.
     #[arg(long, default_value_t = 90, hide = true)]
     pub settle_secs: u64,
@@ -53,7 +58,22 @@ pub struct Member {
     /// Display name (lead, worker-1, …).
     pub name: String,
     pub role: Role,
+    /// Harness: claude | pi.
     pub kind: String,
+    /// The agents tab it runs in (jonggrang.yaml `tab`).
+    pub tab: String,
+}
+
+impl Member {
+    pub fn from_spec(a: &crate::team::AgentSpec) -> Member {
+        Member {
+            id: String::new(),
+            name: a.name.clone(),
+            role: a.role(),
+            kind: a.harness.clone(),
+            tab: a.tab.clone(),
+        }
+    }
 }
 
 /// lead (unless none), then worker-1.. in order.
@@ -73,6 +93,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
             name: "lead".into(),
             role: Role::Lead,
             kind: check(lead)?,
+            tab: crate::team::DEFAULT_TAB.into(),
         });
     }
     for (i, k) in workers.iter().filter(|k| !k.trim().is_empty()).enumerate() {
@@ -81,6 +102,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
             name: format!("worker-{}", i + 1),
             role: Role::Worker,
             kind: check(k)?,
+            tab: crate::team::DEFAULT_TAB.into(),
         });
     }
     if team.is_empty() {
@@ -379,81 +401,193 @@ fn candi_name(h: &Candi, project: &str, name: &str) -> String {
     n.chars().take(32).collect()
 }
 
-/// A pane in the `up` layout: a team member (index into the team) or the
-/// board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Slot {
-    Member(usize),
-    Board,
+/// A tab `up` built: its member panes (team order) and the board pane
+/// when the tab holds the board.
+pub struct BuiltTab {
+    pub members: Vec<(usize, String)>,
+    pub board: Option<String>,
 }
 
-/// One `pane.split`: split `target` in `dir`; `target` keeps `ratio` of the
-/// space and `new` gets the rest.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SplitStep {
-    pub target: Slot,
-    pub dir: &'static str,
-    pub ratio: f32,
-    pub new: Slot,
+/// Create the panes of one agents tab: `members` (indices into `team`, in
+/// order) split per the tab's preset from `root` (the tab's first pane,
+/// already running member 0's spec, or the board's when it has no members),
+/// plus the board when `tab.board` asks for it.
+fn build_tab_panes(
+    h: &Candi,
+    tab: &crate::team::TabSpec,
+    root: String,
+    members: &[usize],
+    specs: &[PaneSpec],
+    board_spec: &PaneSpec,
+) -> anyhow::Result<BuiltTab> {
+    use jg_runtime::layout::Slot;
+    let mut pane_of: HashMap<Slot, String> = HashMap::new();
+    if members.is_empty() {
+        // Board-only tab: the root pane is the board.
+        return Ok(BuiltTab {
+            members: vec![],
+            board: Some(root),
+        });
+    }
+    pane_of.insert(Slot::Member(0), root);
+    for st in jg_runtime::layout::plan(tab.layout, members.len(), tab.board) {
+        let target = pane_of[&st.target].clone();
+        let spec = match st.new {
+            Slot::Member(i) => &specs[members[i]],
+            Slot::Board => board_spec,
+        };
+        let id = h
+            .split_ratio(&target, st.dir, spec, st.ratio)
+            .with_context(|| format!("split {target} {} in tab {}", st.dir, tab.name))?;
+        pane_of.insert(st.new, id);
+    }
+    Ok(BuiltTab {
+        members: members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (*m, pane_of[&Slot::Member(i)].clone()))
+            .collect(),
+        board: pane_of.get(&Slot::Board).cloned(),
+    })
 }
 
-/// Share of the width the agent column keeps; the board gets the rest.
-pub const AGENTS_RATIO: f32 = 0.64;
-/// Share of the agent column's height the lead keeps above the workers.
-pub const LEAD_RATIO: f32 = 0.34;
+/// `tab.create` with the first pane's env (`JG_AGENT` etc.). Returns
+/// `(tab_id, root_pane_id)`.
+fn tab_with_env(
+    h: &Candi,
+    ws: &str,
+    label: &str,
+    spec: &PaneSpec,
+) -> anyhow::Result<(String, String)> {
+    let env: serde_json::Map<String, serde_json::Value> = spec
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    let r = h.call(
+        "tab.create",
+        json!({"workspace_id": ws, "label": label, "cwd": spec.cwd.to_string_lossy(),
+               "env": env, "focus": false}),
+    )?;
+    let tab = r["tab"]["tab_id"]
+        .as_str()
+        .context("tab.create: no tab id")?
+        .to_string();
+    let pane = r["root_pane"]["pane_id"]
+        .as_str()
+        .context("tab.create: no root pane")?
+        .to_string();
+    Ok((tab, pane))
+}
 
-/// The splits that turn member 0's pane into the full layout:
-///
-/// ```text
-/// ┌──────── lead ────────┬───────┐
-/// ├─ worker-1 ┬ worker-2 ┤ board │   workers stacked when ≤ 2,
-/// ├─ worker-3 ┴──────────┤       │   two per row when ≥ 3
-/// └──────────────────────┴───────┘
-/// ```
-/// Members are numbered as in [`plan_team`]: lead first when present.
-pub fn plan_layout(has_lead: bool, workers: usize) -> Vec<SplitStep> {
-    let mut steps = vec![SplitStep {
-        target: Slot::Member(0),
-        dir: "right",
-        ratio: AGENTS_RATIO,
-        new: Slot::Board,
-    }];
-    let off = usize::from(has_lead);
-    if workers == 0 {
-        return steps;
+/// Add `m`'s pane to an existing tab: split `beside` (a pane of that tab)
+/// to the right with the member's env. Returns the new pane. The caller
+/// registers and starts the agent (see `up`), and may re-run
+/// [`apply_tab_layout`] to restore the tab's preset.
+#[allow(dead_code)] // used by `agent add` (task agent-add)
+pub fn spawn_member(
+    p: &Project,
+    h: &Candi,
+    m: &Member,
+    beside: &str,
+    session: Option<&str>,
+) -> anyhow::Result<String> {
+    let spec = pane_spec(p, m, session, Some(h.socket_path()));
+    h.split_ratio(beside, "right", &spec, 0.5)
+        .with_context(|| format!("add a pane for {} beside {beside}", m.name))
+}
+
+/// Re-arrange a tab's existing panes into `tab`'s preset: `members` (team
+/// order; the first stays put) and the `board` pane. Every other pane is
+/// parked in a tab of its own, then moved back next to its planned target,
+/// so each split sees the space the plan expects.
+#[allow(dead_code)] // used by `jonggrang layout` (task relayout)
+pub fn apply_tab_layout(
+    h: &Candi,
+    ws: &str,
+    tab_id: &str,
+    tab: &crate::team::TabSpec,
+    members: &[String],
+    board: Option<&str>,
+) -> anyhow::Result<()> {
+    use jg_runtime::layout::{Board, Slot};
+    if members.is_empty() {
+        return Ok(());
     }
-    let w = |i: usize| Slot::Member(off + i);
-    if has_lead {
-        steps.push(SplitStep {
-            target: Slot::Member(0),
-            dir: "down",
-            ratio: LEAD_RATIO,
-            new: w(0),
-        });
+    let board_at = if board.is_some() {
+        tab.board
+    } else {
+        Board::None
+    };
+    let pane = |s: Slot| -> Option<&str> {
+        match s {
+            Slot::Member(i) => members.get(i).map(String::as_str),
+            Slot::Board => board,
+        }
+    };
+    for p in members.iter().skip(1).map(String::as_str).chain(board) {
+        h.new_tab(p, Some(ws), Some("jonggrang-relayout"))?;
     }
-    let per_row = if workers <= 2 { 1 } else { 2 };
-    let rows = workers.div_ceil(per_row);
-    // Rows top to bottom: each split keeps 1/(rows left) for the row above.
-    for r in 1..rows {
-        steps.push(SplitStep {
-            target: w((r - 1) * per_row),
-            dir: "down",
-            ratio: 1.0 / (rows - r + 1) as f32,
-            new: w(r * per_row),
-        });
+    for st in jg_runtime::layout::plan(tab.layout, members.len(), board_at) {
+        let (Some(new), Some(target)) = (pane(st.new), pane(st.target)) else {
+            continue;
+        };
+        h.move_pane(new, tab_id, st.dir, target, st.ratio)?;
     }
-    for r in 0..rows {
-        let head = r * per_row;
-        if per_row == 2 && head + 1 < workers {
-            steps.push(SplitStep {
-                target: w(head),
-                dir: "right",
-                ratio: 0.5,
-                new: w(head + 1),
-            });
+    Ok(())
+}
+
+/// Create the workspace and every agents tab of `spec` (in file order):
+/// the first tab with members (or the board) opens the workspace, later
+/// ones are new tabs labelled with their name. Returns the workspace, each
+/// member's pane (team order) and the board pane.
+pub fn build_agent_tabs(
+    h: &Candi,
+    spec: &crate::team::Team,
+    team: &[Member],
+    specs: &[PaneSpec],
+    board_spec: &PaneSpec,
+    label: &str,
+) -> anyhow::Result<(String, Vec<String>, String)> {
+    use crate::team::TabKind;
+    let mut ws: Option<String> = None;
+    let mut panes: Vec<Option<String>> = vec![None; team.len()];
+    let mut board = None;
+    for tab in spec.tabs.iter().filter(|t| t.kind == TabKind::Agents) {
+        let members: Vec<usize> = (0..team.len())
+            .filter(|&i| team[i].tab == tab.name)
+            .collect();
+        let has_board = tab.board != jg_runtime::layout::Board::None;
+        if members.is_empty() && !has_board {
+            continue;
+        }
+        let first = members.first().map_or(board_spec, |&i| &specs[i]);
+        let root = match &ws {
+            None => {
+                let (w, root) = h.create_workspace(label, first)?;
+                if let Some(t) = h.tab_list(Some(&w)).ok().and_then(|t| t.into_iter().next()) {
+                    let _ = h.call("tab.rename", json!({"tab_id": t.tab_id, "label": tab.name}));
+                }
+                ws = Some(w);
+                root
+            }
+            Some(w) => tab_with_env(h, w, &tab.name, first)?.1,
+        };
+        let built = build_tab_panes(h, tab, root, &members, specs, board_spec)?;
+        for (i, pane) in built.members {
+            panes[i] = Some(pane);
+        }
+        if built.board.is_some() {
+            board = built.board;
         }
     }
-    steps
+    let ws = ws.context("the team has no agents tab to start")?;
+    let panes = panes
+        .into_iter()
+        .zip(team)
+        .map(|(p, m)| p.with_context(|| format!("no pane was made for {}", m.name)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok((ws, panes, board.context("the team has no board pane")?))
 }
 
 /// Shell-quote one word for `sh`.
@@ -469,7 +603,20 @@ fn sh_quote(s: &str) -> String {
 }
 
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
-    let mut team = plan_team(&a.lead, &a.workers)?;
+    let mut spec = crate::team::Team::load_or_default(&p.root)?
+        .with_agents_from_flags(a.lead.as_deref(), a.workers.as_deref())?;
+    if a.no_files {
+        spec = spec.without_files();
+    }
+    if a.dry_run {
+        if json {
+            print_json(&spec);
+        } else {
+            print!("{}", serde_yaml::to_string(&spec)?);
+        }
+        return Ok(0);
+    }
+    let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
     let name = a
         .session
         .clone()
@@ -496,31 +643,12 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let label = format!("jonggrang:{project}");
 
     assign_ids(p, &mut team)?;
-    // Workspace: member 0 in the root pane, then the planned splits.
     let specs: Vec<PaneSpec> = team
         .iter()
         .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
         .collect();
     let board_spec = board_spec(p, session.as_deref(), h.socket_path());
-    let (ws, first) = h.create_workspace(&label, &specs[0])?;
-    let mut pane_of: HashMap<Slot, String> = HashMap::from([(Slot::Member(0), first)]);
-    let has_lead = team.first().is_some_and(|m| m.role == Role::Lead);
-    let n_workers = team.len() - usize::from(has_lead);
-    for st in plan_layout(has_lead, n_workers) {
-        let target = pane_of[&st.target].clone();
-        let spec = match st.new {
-            Slot::Member(i) => &specs[i],
-            Slot::Board => &board_spec,
-        };
-        let id = h
-            .split_ratio(&target, st.dir, spec, st.ratio)
-            .with_context(|| format!("split {target} {}", st.dir))?;
-        pane_of.insert(st.new, id);
-    }
-    let panes: Vec<String> = (0..team.len())
-        .map(|i| pane_of[&Slot::Member(i)].clone())
-        .collect();
-    let board = pane_of[&Slot::Board].clone();
+    let (ws, panes, board) = build_agent_tabs(&h, &spec, &team, &specs, &board_spec, &label)?;
     std::fs::write(
         crate::link::runtime_file(&p.root),
         serde_json::to_string_pretty(&json!({
@@ -566,12 +694,19 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
         eprintln!("  {} board pane: {e}", yellow("!"));
     }
-    // Second tab: the file viewer at the project root, left in the background.
-    let files_pane = if a.no_files {
-        None
-    } else {
-        files_tab(&h, &ws, p, json)
-    };
+    // Viewer tabs (files, git) from the team, left in the background.
+    let mut files_pane = None;
+    for t in &spec.tabs {
+        let view = match t.kind {
+            crate::team::TabKind::Files => crate::files::View::Files,
+            crate::team::TabKind::Git => crate::files::View::Git,
+            crate::team::TabKind::Agents => continue,
+        };
+        let pane = files_tab(&h, &ws, p, json, view);
+        if view == crate::files::View::Files {
+            files_pane = files_pane.or(pane);
+        }
+    }
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
         let args = agent_args(&m.kind, !a.ask);
         if !json {
@@ -704,24 +839,34 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
 
 /// Open the `files` tab (the file viewer at the project root) without
 /// focusing it. A failure is a warning: the team still starts.
-fn files_tab(h: &Candi, ws: &str, p: &Project, json: bool) -> Option<String> {
+fn files_tab(
+    h: &Candi,
+    ws: &str,
+    p: &Project,
+    json: bool,
+    view: crate::files::View,
+) -> Option<String> {
     let exe = crate::files::self_exe();
-    match crate::files::open_tab(h, ws, &p.root, &exe, None, false, &p.root, false) {
+    let what = if view == crate::files::View::Git {
+        "git"
+    } else {
+        "files"
+    };
+    match crate::files::open_view_tab(h, ws, &p.root, &exe, None, view, &p.root, false) {
         Ok(crate::files::Opened::Created { pane, .. }) => {
             if !json {
                 println!(
-                    "{} {} viewer in tab {}  {}",
+                    "{} {} viewer in tab {what}  {}",
                     cyan("▶"),
-                    bold(&pad("files", 9)),
-                    crate::files::FILES_TAB,
-                    dim("jonggrang files")
+                    bold(&pad(what, 9)),
+                    dim(&format!("jonggrang {what}"))
                 );
             }
             Some(pane)
         }
         Ok(crate::files::Opened::Focused(_)) => None,
         Err(e) => {
-            eprintln!("  {} files tab: {e:#}", yellow("!"));
+            eprintln!("  {} {what} tab: {e:#}", yellow("!"));
             None
         }
     }
@@ -865,68 +1010,176 @@ mod tests {
         assert!(skill_system_prompt("jonggrang skill").contains("run `jonggrang skill`"));
     }
 
-    fn steps(has_lead: bool, workers: usize) -> Vec<(Slot, &'static str, Slot)> {
-        plan_layout(has_lead, workers)
+    #[test]
+    fn default_layout_is_todays() {
+        use jg_runtime::layout::{plan, Board, Preset, Slot::*};
+        // The default team's tab (main-top, board right) keeps today's
+        // splits: board first, lead on top, workers stacked below.
+        let steps: Vec<_> = plan(Preset::MainTop, 3, Board::Right)
             .into_iter()
             .map(|s| (s.target, s.dir, s.new))
-            .collect()
-    }
-
-    #[test]
-    fn layout_plans() {
-        use Slot::*;
-        // Board always first, to the right of member 0, 36% wide.
-        let p = plan_layout(true, 2);
-        assert_eq!(p[0].new, Board);
-        assert!((p[0].ratio - 0.64).abs() < 1e-6);
-        // lead + 2 workers: lead on top, workers stacked below.
+            .collect();
         assert_eq!(
-            steps(true, 2),
+            steps,
             [
                 (Member(0), "right", Board),
                 (Member(0), "down", Member(1)),
                 (Member(1), "down", Member(2)),
             ]
         );
-        // No lead, one worker: just the board.
-        assert_eq!(steps(false, 1), [(Member(0), "right", Board)]);
-        // lead + 4 workers: 2×2 grid under the lead.
-        assert_eq!(
-            steps(true, 4),
-            [
-                (Member(0), "right", Board),
-                (Member(0), "down", Member(1)),
-                (Member(1), "down", Member(3)),
-                (Member(1), "right", Member(2)),
-                (Member(3), "right", Member(4)),
-            ]
-        );
-        // 3 workers, no lead: two on top, one full-width below.
-        assert_eq!(
-            steps(false, 3),
-            [
-                (Member(0), "right", Board),
-                (Member(0), "down", Member(2)),
-                (Member(0), "right", Member(1)),
-            ]
-        );
-        // 6 workers: three equal rows (1/3, then 1/2 of the rest).
-        let p = plan_layout(false, 6);
-        let downs: Vec<f32> = p
-            .iter()
-            .filter(|s| s.dir == "down")
-            .map(|s| s.ratio)
-            .collect();
-        assert_eq!(downs.len(), 2);
-        assert!((downs[0] - 1.0 / 3.0).abs() < 1e-6 && (downs[1] - 0.5).abs() < 1e-6);
-        // Every member gets exactly one pane.
-        for (lead, n) in [(true, 1), (true, 3), (false, 5), (true, 7)] {
-            let mut made: Vec<Slot> = plan_layout(lead, n).into_iter().map(|s| s.new).collect();
-            made.push(Member(0));
-            assert_eq!(made.len(), usize::from(lead) + n + 1, "{lead} {n}");
-        }
         assert_eq!(sh_quote("/usr/bin/jonggrang"), "/usr/bin/jonggrang");
         assert_eq!(sh_quote("/a b/it's"), r"'/a b/it'\''s'");
+    }
+
+    /// A fake candi that hands out pane ids p2, p3, … and tab ids t2, ….
+    fn fake_layout_candi(dir: &std::path::Path) -> crate::fakecandi::FakeCandi {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(1);
+        crate::fakecandi::FakeCandi::start(dir, move |method, _params| {
+            let n = next.fetch_add(1, Ordering::SeqCst);
+            Ok(match method {
+                "workspace.create" => json!({"workspace": {"workspace_id": "w1"},
+                                             "root_pane": {"pane_id": "p1"}}),
+                "pane.split" => json!({"pane": {"pane_id": format!("p{}", n + 1)}}),
+                "tab.list" => {
+                    json!({"tabs": [{"tab_id": "t1", "workspace_id": "w1", "label": "1"}]})
+                }
+                "tab.create" => json!({"tab": {"tab_id": format!("t{}", n + 1)},
+                                       "root_pane": {"pane_id": format!("p{}", n + 1)}}),
+                "pane.move" => json!({"created_tab": {"tab_id": format!("t{}", n + 1)}}),
+                _ => json!({"type": "ok"}),
+            })
+        })
+    }
+
+    fn spec_for(m: &Member) -> PaneSpec {
+        PaneSpec {
+            cwd: "/proj".into(),
+            env: BTreeMap::from([("JG_AGENT".to_string(), m.id.clone())]),
+        }
+    }
+
+    /// `up` builds every agents tab from jonggrang.yaml: the first opens the
+    /// workspace (renamed to its tab name), later ones are new tabs whose
+    /// first pane already carries its agent's JG_AGENT; panes follow the
+    /// tab's preset and the board lands where the file says.
+    #[test]
+    fn up_builds_tabs_and_panes_from_the_team_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let spec = crate::team::Team::parse(
+            "tabs:
+  - name: core
+    layout: main-top
+    board: right
+  - name: side
+    layout: columns
+  - name: files
+    kind: files
+agents:
+  - {name: lead, role: lead, harness: claude, tab: core}
+  - {name: w2, harness: pi, tab: side}
+  - {name: w1, harness: claude, tab: core}
+  - {name: w3, harness: claude, tab: side}
+",
+        )
+        .unwrap();
+        let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
+        for (i, m) in team.iter_mut().enumerate() {
+            m.id = format!("a{}", i + 1);
+        }
+        let specs: Vec<PaneSpec> = team.iter().map(spec_for).collect();
+        let board_spec = PaneSpec {
+            cwd: "/proj".into(),
+            env: BTreeMap::new(),
+        };
+        let (ws, panes, board) =
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+        assert_eq!(ws, "w1");
+        // lead in the workspace root, w2 in the side tab's root.
+        let created = c.calls("workspace.create");
+        assert_eq!(created[0]["params"]["env"]["JG_AGENT"], "a1");
+        let tabs = c.calls("tab.create");
+        assert_eq!(tabs.len(), 1, "files is not an agents tab");
+        assert_eq!(tabs[0]["params"]["label"], "side");
+        assert_eq!(tabs[0]["params"]["env"]["JG_AGENT"], "a2");
+        assert_eq!(c.calls("tab.rename")[0]["params"]["label"], "core");
+        // core: board right of the lead, then w1 below; side: w3 right of w2.
+        let splits: Vec<(String, String, String)> = c
+            .calls("pane.split")
+            .iter()
+            .map(|r| {
+                let p = &r["params"];
+                (
+                    p["target_pane_id"].as_str().unwrap().to_string(),
+                    p["direction"].as_str().unwrap().to_string(),
+                    p["env"]["JG_AGENT"].as_str().unwrap_or("board").to_string(),
+                )
+            })
+            .collect();
+        let tab2_root = panes[1].clone();
+        assert_eq!(
+            splits,
+            [
+                ("p1".into(), "right".into(), "board".into()),
+                ("p1".into(), "down".into(), "a3".into()),
+                (tab2_root.clone(), "right".into(), "a4".into()),
+            ]
+        );
+        assert_eq!(panes[0], "p1");
+        // Four member panes and the board, all distinct.
+        let mut all: Vec<&String> = panes.iter().chain([&board]).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 5, "{panes:?} {board}");
+    }
+
+    /// `apply_tab_layout` parks every pane but the first, then moves each
+    /// back beside its planned target (one move per split of the preset).
+    #[test]
+    fn apply_tab_layout_moves_panes_into_the_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let tab = crate::team::TabSpec {
+            name: "team".into(),
+            layout: jg_runtime::layout::Preset::Rows,
+            board: jg_runtime::layout::Board::Bottom,
+            kind: crate::team::TabKind::Agents,
+        };
+        let members = ["p1".to_string(), "p2".into(), "p3".into()];
+        apply_tab_layout(&h, "w1", "t1", &tab, &members, Some("p9")).unwrap();
+        let moves = c.calls("pane.move");
+        let parked: Vec<&str> = moves
+            .iter()
+            .filter(|m| m["params"]["destination"]["type"] == "new_tab")
+            .map(|m| m["params"]["pane_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(parked, ["p2", "p3", "p9"]);
+        let placed: Vec<(&str, &str, &str)> = moves
+            .iter()
+            .filter(|m| m["params"]["destination"]["type"] == "tab")
+            .map(|m| {
+                let d = &m["params"]["destination"];
+                (
+                    m["params"]["pane_id"].as_str().unwrap(),
+                    d["split"].as_str().unwrap(),
+                    d["target_pane_id"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let want: Vec<(&str, &str, &str)> = jg_runtime::layout::plan(tab.layout, 3, tab.board)
+            .iter()
+            .map(|s| {
+                let id = |x: jg_runtime::layout::Slot| match x {
+                    jg_runtime::layout::Slot::Member(i) => members[i].as_str(),
+                    jg_runtime::layout::Slot::Board => "p9",
+                };
+                (id(s.new), s.dir, id(s.target))
+            })
+            .collect();
+        assert_eq!(placed, want);
     }
 
     #[test]
@@ -973,6 +1226,7 @@ mod tests {
             name: "worker-1".into(),
             role: Role::Worker,
             kind: "claude".into(),
+            tab: "team".into(),
         };
         let k = kickoff_text(&w);
         assert!(k.starts_with("You are worker-1, a claude worker in a jonggrang team."));
@@ -982,6 +1236,7 @@ mod tests {
             name: "worker-2".into(),
             role: Role::Worker,
             kind: "pi".into(),
+            tab: "team".into(),
         };
         assert!(!kickoff_text(&p).contains("mcp__"));
         assert!(k.contains("mcp__jonggrang__mem_search") && k.contains("learnings to task_done"));

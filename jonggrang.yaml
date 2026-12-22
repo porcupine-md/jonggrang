@@ -1,0 +1,35 @@
+# jonggrang team: what `jonggrang up` starts. Commit this file.
+#
+# tabs: one per candi tab, in order.
+#   name:   unique; lowercase letters, digits and '-'
+#   kind:   agents (default) | files (file viewer) | git (git view)
+#   layout: rows | columns | grid | main-top | main-left (agents tabs)
+#   board:  right | bottom | none; exactly one tab has the board
+# agents: one per agent pane.
+#   name:    display name, unique (lowercase letters, digits, '-')
+#   role:    lead | worker | reviewer; at most one lead
+#   harness: claude | pi
+#   tab:     an agents tab above
+#
+# `jonggrang up --lead K --workers K1,K2` overrides the agents.
+tabs:
+  - name: team
+    layout: main-top
+    board: right
+  - name: files
+    kind: files
+  - name: git
+    kind: git
+agents:
+  - name: lead
+    role: lead
+    harness: claude
+    tab: team
+  - name: worker-1
+    role: worker
+    harness: claude
+    tab: team
+  - name: worker-2
+    role: worker
+    harness: pi
+    tab: team

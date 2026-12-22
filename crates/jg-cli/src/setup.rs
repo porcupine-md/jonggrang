@@ -105,6 +105,13 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
     if gi {
         written.push(root.join(".gitignore"));
     }
+    // The team file (`up` reads it): a commented example, never overwritten.
+    let team = crate::team::path(root);
+    if !team.exists() {
+        std::fs::write(&team, crate::team::EXAMPLE)
+            .with_context(|| format!("write {}", team.display()))?;
+        written.push(team);
+    }
     let bin = hook_bin()?;
     for k in kinds {
         written.extend(jg_hook::install(k, root, &bin)?);
@@ -170,6 +177,8 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             "claude hooks"
         } else if w.ends_with(".mcp.json") {
             "claude MCP server"
+        } else if w.ends_with(crate::team::TEAM_FILE) {
+            "team for `up` (edit and commit it)"
         } else if w.ends_with("jonggrang.ts") {
             "pi extension (hooks + tools)"
         } else {
