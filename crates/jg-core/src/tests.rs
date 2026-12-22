@@ -452,6 +452,11 @@ fn task_diff_output() {
     std::fs::write(root.join("same.txt"), "x\n").unwrap();
     l.record_base(&a.id, "same.txt", Some("x\n".into()))
         .unwrap();
+    std::fs::write(root.join("empty.py"), "").unwrap();
+    l.record_base(&a.id, "empty.py", None).unwrap();
+    l.record_base(&a.id, "gone-empty.txt", Some(String::new()))
+        .unwrap();
+    l.record_base(&a.id, "never.txt", None).unwrap();
     let diff = task_diff(&l, &a.id).unwrap();
     let expected = "\
 --- a/f.txt
@@ -462,14 +467,16 @@ fn task_diff_output() {
 -3
 +THREE
  4
---- a/new.txt
+--- /dev/null
 +++ b/new.txt
 @@ -0,0 +1 @@
 +hello
 --- a/del.txt
-+++ b/del.txt
++++ /dev/null
 @@ -1 +0,0 @@
 -bye
+new file empty.py (empty)
+deleted file gone-empty.txt (empty)
 ";
     assert_eq!(diff, expected);
     assert!(matches!(task_diff(&l, "nope"), Err(Error::NotFound(_))));
@@ -765,4 +772,16 @@ fn d9_duplicate_id_in_plan() {
     let e = l.add_tasks(vec![a.clone(), a]).unwrap_err().to_string();
     assert!(e.contains("more than once"), "{e}");
     assert!(l.list_tasks(None).unwrap().is_empty());
+}
+
+#[test]
+fn meta_take_is_once() {
+    let (_d, l) = setup();
+    assert_eq!(l.get_meta("kickoff:w1").unwrap(), None);
+    l.set_meta("kickoff:w1", "hi").unwrap();
+    assert_eq!(l.get_meta("kickoff:w1").unwrap().as_deref(), Some("hi"));
+    let l2 = SqliteLedger::open(l.root()).unwrap();
+    assert_eq!(l.take_meta("kickoff:w1").unwrap().as_deref(), Some("hi"));
+    assert_eq!(l2.take_meta("kickoff:w1").unwrap(), None);
+    assert_eq!(l.get_meta("kickoff:w1").unwrap(), None);
 }

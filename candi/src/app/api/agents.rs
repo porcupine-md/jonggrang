@@ -886,6 +886,89 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn started_agent_keeps_its_name_through_a_late_answered_startup_dialog() {
+        // `agent.start {name:"worker-1", kind:"claude"}` followed by Claude's
+        // first-run dialog, answered (Down, Enter) after the startup deadline.
+        // The name used to be dropped at the deadline, leaving an unnamed
+        // `claude` pane that `agent.get worker-1` / `agent.prompt worker-1`
+        // could no longer reach.
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let started = std::time::Instant::now() - Duration::from_secs(10);
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.begin_managed_agent(
+            "worker-1".into(),
+            Agent::Claude,
+            started,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+        );
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Working);
+        let (runtime, mut rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.state.insert_test_runtime(pane_id, runtime);
+
+        // Past the deadline, dialog still up: the name resolves, not ready yet.
+        let pending = app.handle_agent_get(
+            "req:pending".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        let pending: SuccessResponse = serde_json::from_str(&pending)
+            .unwrap_or_else(|_| panic!("name must survive the startup deadline: {pending}"));
+        let ResponseResult::AgentInfo { agent } = pending.result else {
+            panic!("expected agent info");
+        };
+        assert_eq!(agent.name.as_deref(), Some("worker-1"));
+        assert!(agent.launch_pending);
+
+        // The dialog is answered; Claude reaches its idle prompt.
+        let observed_at = std::time::Instant::now();
+        app.handle_internal_event(crate::events::AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Claude),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
+            observed_at,
+        });
+
+        let ready = app.handle_agent_get(
+            "req:ready".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        let ready: SuccessResponse = serde_json::from_str(&ready).unwrap();
+        let ResponseResult::AgentInfo { agent } = ready.result else {
+            panic!("expected agent info");
+        };
+        assert_eq!(agent.name.as_deref(), Some("worker-1"));
+        assert!(agent.interactive_ready);
+
+        let prompted = run_deferred_agent_prompt(
+            &mut app,
+            "req:prompt",
+            AgentPromptParams {
+                target: "worker-1".into(),
+                text: "hello".into(),
+                wait: None,
+            },
+        );
+        let prompted: SuccessResponse = serde_json::from_str(&prompted)
+            .unwrap_or_else(|_| panic!("prompt by name must work once idle: {prompted}"));
+        assert!(matches!(
+            prompted.result,
+            ResponseResult::AgentPrompted { .. }
+        ));
+        assert!(rx.try_recv().is_ok());
+    }
+
     #[test]
     fn agent_focus_marks_already_focused_done_agent_seen() {
         let mut app = app_with_agent();

@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 mod board;
 mod engine;
+#[cfg(test)]
+mod fakecandi;
 mod hook;
 mod link;
 mod orchestrate;

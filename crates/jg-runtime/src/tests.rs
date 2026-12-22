@@ -314,6 +314,85 @@ fn prompt_when_ready_waits_for_named_interactive_idle_agent() {
 }
 
 #[test]
+fn readiness_rules() {
+    let ready = |v: Value| readiness_of(&v["agent"]);
+    // Named managed agent: needs interactive_ready and no pending launch.
+    assert_eq!(ready(named("idle", true, false)), Readiness::Ready);
+    // Pi reports `done` when it waits for input.
+    assert_eq!(ready(named("done", true, false)), Readiness::Ready);
+    assert_eq!(
+        ready(named("idle", false, false)),
+        Readiness::Starting("starting".into())
+    );
+    assert_eq!(
+        ready(named("done", true, true)),
+        Readiness::Starting("starting".into())
+    );
+    assert_eq!(
+        ready(named("working", true, false)),
+        Readiness::Starting("working".into())
+    );
+    // Name dropped by candi (e.g. after Claude's trust dialog): the pane
+    // still hosts a detected agent, so idle/done is enough.
+    let mut lost = named("idle", false, false);
+    lost["agent"]["name"] = Value::Null;
+    lost["agent"]["agent"] = json!("claude");
+    assert_eq!(ready(lost.clone()), Readiness::Ready);
+    lost["agent"]["agent_status"] = json!("blocked");
+    assert_eq!(ready(lost), Readiness::Starting("blocked".into()));
+    // No name and no detected agent: not an agent yet.
+    assert_eq!(ready(agent("idle")), Readiness::Starting("starting".into()));
+    assert!(is_ready_status("done") && is_ready_status("idle") && !is_ready_status("working"));
+}
+
+/// The live failure: candi drops the name after Claude's trust dialog and
+/// Pi reports `done`. Readiness and the prompt go by pane id, so neither
+/// matters; `agent_not_found` while the pane is not yet an agent is retried.
+#[test]
+fn prompt_by_pane_id_survives_lost_name_and_done_status() {
+    let mut lost = named("done", false, false);
+    lost["agent"]["name"] = Value::Null;
+    lost["agent"]["agent"] = json!("pi");
+    let (_d, h, rx) = fake_server(vec![
+        err("agent_not_found", "agent target w2:p3 not found"),
+        ok(lost.clone()),
+        err(
+            "agent_not_ready",
+            "agent w2:p3 is not an active named agent",
+        ),
+        ok(lost),
+        ok(json!({ "type": "agent_prompted" })),
+        ok(named("idle", true, false)),
+    ]);
+    h.prompt_when_ready(
+        "w2:p3",
+        "kick",
+        Duration::from_secs(5),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    h.rename_agent("w2:p3", "worker-2").unwrap();
+    let reqs: Vec<Value> = rx.try_iter().collect();
+    let methods: Vec<&str> = reqs.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        methods,
+        [
+            "agent.get",
+            "agent.get",
+            "agent.prompt",
+            "agent.get",
+            "agent.prompt",
+            "agent.rename"
+        ]
+    );
+    for r in &reqs {
+        assert_eq!(r["params"]["target"], "w2:p3");
+    }
+    assert_eq!(reqs[4]["params"]["text"], "kick");
+    assert_eq!(reqs[5]["params"]["name"], "worker-2");
+}
+
+#[test]
 fn wait_ready_times_out_and_fails_on_other_errors() {
     let (_d, h, _rx) = fake_server(vec![
         ok(named("working", true, false)),

@@ -134,7 +134,7 @@ Use the kind requested by the user. Run `candi agent` to inspect the installed k
 candi agent start reviewer --kind codex --pane <returned-pane-id> -- <agent-args...>
 ```
 
-A successful `agent start` returns only after Candi detects the expected agent in the same pane and considers it ready for interactive input. If the agent is blocked during startup, the command returns `agent_not_ready` immediately but keeps the name available for `agent read` and `agent send-keys`. Wait until the agent becomes idle before prompting it. Startup defaults to a 30-second timeout.
+A successful `agent start` returns only after Candi detects the expected agent in the same pane and considers it ready for interactive input. If the agent is blocked during startup, the command returns `agent_not_ready` immediately but keeps the name available for `agent read` and `agent send-keys`. Wait until the agent becomes idle before prompting it. Startup defaults to a 30-second timeout. If the timeout passes while the started agent is still running (for example behind a first-run dialog nobody has answered yet), the command returns `timeout` but the name stays bound to that agent until it becomes ready or exits; only a launch whose agent never appeared releases the name.
 
 Submit work through the agent surface:
 

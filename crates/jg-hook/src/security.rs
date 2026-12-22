@@ -1,6 +1,7 @@
 //! Security policies ported from v1 (`hooks/claude/block-*.sh`,
 //! `commit-convention.sh`, `sanitize-output.sh`). They need no ledger and apply
-//! to every session, managed or not.
+//! to every session, managed or not; managed agents (`JG_AGENT` set) get the
+//! stricter `.env` rule (see [`check_sensitive_file_for`]).
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -140,8 +141,16 @@ fn unquote(t: &str) -> &str {
 /// command (`cat`, `less`, `head`, `grep`, `source`, ...) with a file argument,
 /// or any `< file` redirection, that `check_sensitive_file` would deny for the
 /// Read tool (same predicate, so `.env.example` and git-ignored `.env` rules
-/// match the Read tool exactly). `base` is the session cwd.
+/// match the Read tool exactly). `base` is the session cwd. Unmanaged rule;
+/// see [`check_secret_file_read_for`].
 pub fn check_secret_file_read(command: &str, base: &Path) -> Option<String> {
+    check_secret_file_read_for(command, base, false)
+}
+
+/// [`check_secret_file_read`]; with `managed` the `.env` rule is the managed
+/// one ([`check_sensitive_file_for`]), and a shell glob that can expand to an
+/// env file (`cat .env*`, `source .env.?`) is denied too.
+pub fn check_secret_file_read_for(command: &str, base: &Path, managed: bool) -> Option<String> {
     for seg in split_segments(command) {
         let toks: Vec<&str> = seg.split_whitespace().collect();
         let mut files: Vec<&str> = Vec::new();
@@ -184,7 +193,13 @@ pub fn check_secret_file_read(command: &str, base: &Path) -> Option<String> {
             }
         }
         for f in files {
-            if let Some(r) = check_sensitive_file(Some(f), None, base) {
+            if managed && env_glob(f) {
+                return Some(format!(
+                    "DENIED: '{seg}' reads a sensitive file via Bash. {}",
+                    env_denial(f)
+                ));
+            }
+            if let Some(r) = check_sensitive_file_for(Some(f), None, base, managed) {
                 return Some(format!(
                     "DENIED: '{seg}' reads a sensitive file via Bash. {r}"
                 ));
@@ -197,6 +212,22 @@ pub fn check_secret_file_read(command: &str, base: &Path) -> Option<String> {
 // ───────────────────────── block-sensitive-files ─────────────────────────
 
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| re_i(r"\.example$"));
+/// Env-file templates a managed agent may read: they hold no secrets.
+static ENV_TEMPLATE: LazyLock<Regex> = LazyLock::new(|| re_i(r"\.(example|sample|template)$"));
+/// A shell/file glob that can match an env file: `.env*`, `**/.env.?`, ...
+static ENV_GLOB: LazyLock<Regex> = LazyLock::new(|| re_i(r"(^|/)\.env[^/]*[*?\[]"));
+
+fn env_glob(g: &str) -> bool {
+    ENV_GLOB.is_match(g) && !ENV_TEMPLATE.is_match(g)
+}
+
+fn env_denial(path: &str) -> String {
+    format!(
+        "DENIED: '{path}' is blocked — env files hold secrets and must not enter a managed \
+         agent's context, even when git-ignored. Read .env.example (or ask the human) for \
+         the variable names."
+    )
+}
 static ENV_FILE: LazyLock<Regex> =
     LazyLock::new(|| re_i(r"(^|/)(\.env(\.[^/]+)?|orcinus(\.[^/]+)?)$"));
 /// (pattern, label) — v1 list. `identity` is narrowed to the SSH legacy key
@@ -257,8 +288,24 @@ fn git_ignored(path: &str, base: &Path) -> bool {
 
 /// `Some(reason)` when the tool targets a sensitive file. `path` is the file
 /// or directory argument, `glob` a file glob (Glob pattern / Grep glob);
-/// `base` resolves relative paths (the session cwd).
+/// `base` resolves relative paths (the session cwd). Unmanaged (v1) rule:
+/// see [`check_sensitive_file_for`].
 pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path) -> Option<String> {
+    check_sensitive_file_for(path, glob, base, false)
+}
+
+/// [`check_sensitive_file`] for a managed (`managed = true`) or unmanaged
+/// session. Env files (`.env`, `.env.*`):
+/// - unmanaged (v1): denied unless git-ignored (the risk is committing them);
+/// - managed: always denied, git-ignored or not (the risk is the secret
+///   entering the LLM's context), except `*.example`, `*.sample` and
+///   `*.template`; an env-matching glob (`.env*`) is denied too.
+pub fn check_sensitive_file_for(
+    path: Option<&str>,
+    glob: Option<&str>,
+    base: &Path,
+    managed: bool,
+) -> Option<String> {
     let path = path.filter(|s| !s.is_empty());
     let glob = glob.filter(|s| !s.is_empty());
     if let Some(path) = path {
@@ -274,7 +321,12 @@ pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path)
                     ));
                 }
             }
-            if candidates.iter().any(|c| ENV_FILE.is_match(c)) && !git_ignored(path, base) {
+            let env = candidates.iter().any(|c| ENV_FILE.is_match(c));
+            let template = candidates.iter().all(|c| ENV_TEMPLATE.is_match(c));
+            if managed && env && !template {
+                return Some(env_denial(path));
+            }
+            if env && !managed && !git_ignored(path, base) {
                 return Some(format!(
                     "DENIED: '{path}' is blocked — not in .gitignore. Add it to .gitignore before accessing it."
                 ));
@@ -282,6 +334,9 @@ pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path)
         }
     }
     if let Some(g) = glob {
+        if managed && (env_glob(g) || (ENV_FILE.is_match(g) && !ENV_TEMPLATE.is_match(g))) {
+            return Some(env_denial(g));
+        }
         if !EXAMPLE.is_match(g) {
             if let Some(pat) = sensitive_pattern(g) {
                 return Some(format!(

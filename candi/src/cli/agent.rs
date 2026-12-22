@@ -402,7 +402,9 @@ fn wait_for_named_agent(
     loop {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Let the server reconcile its matching startup deadline before
-            // returning so the pending name is immediately reusable.
+            // returning: a launch whose agent never appeared frees its name
+            // for reuse, while a started agent that is still running (e.g.
+            // behind a startup dialog) keeps it until it is ready or exits.
             let _ = resolve_agent_target_unchecked(name, "cli:agent:start:timeout");
             return Ok(Err(agent_wait_timeout()));
         }

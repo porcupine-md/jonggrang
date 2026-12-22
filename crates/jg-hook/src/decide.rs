@@ -124,15 +124,18 @@ fn emit_blocked(st: &mut St, policy: &str, reason: &str) {
 
 fn pre_tool(st: &mut St) -> Block {
     let base = st.base();
+    // Managed agents get the strict `.env` rule (never readable).
+    let managed = st.id.agent.is_some();
     // 1. block-sensitive-files
     if matches!(
         st.tool(),
         Some(Tool::Read | Tool::Edit | Tool::Write | Tool::Grep | Tool::Glob)
     ) {
-        if let Some(r) = security::check_sensitive_file(
+        if let Some(r) = security::check_sensitive_file_for(
             st.input.file_path.as_deref(),
             st.input.pattern.as_deref(),
             &base,
+            managed,
         ) {
             return Some(("block-sensitive-files", r));
         }
@@ -148,7 +151,7 @@ fn pre_tool(st: &mut St) -> Block {
             return Some(("block-secret-commands", r));
         }
         // 2b. block-secret-commands: reading a sensitive file through Bash
-        if let Some(r) = security::check_secret_file_read(cmd, &base) {
+        if let Some(r) = security::check_secret_file_read_for(cmd, &base, managed) {
             return Some(("block-secret-commands", r));
         }
         // 3. commit-convention

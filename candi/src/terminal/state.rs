@@ -74,7 +74,14 @@ enum ManagedAgentPhase {
         deadline: Instant,
         observed_expected: bool,
     },
+    /// The agent showed a startup dialog; the launch waits for it to be
+    /// answered, without a deadline.
     Blocked,
+    /// The startup deadline passed while the started agent was still running
+    /// but not ready yet (an unrecognized dialog, a slow first screen). The
+    /// name stays bound and the launch keeps waiting, without a deadline, for
+    /// the agent to become ready or to exit.
+    Waiting,
     Active,
 }
 
@@ -2339,7 +2346,9 @@ impl TerminalState {
         self.managed_agent.is_some_and(|managed| {
             matches!(
                 managed.phase,
-                ManagedAgentPhase::Pending { .. } | ManagedAgentPhase::Blocked
+                ManagedAgentPhase::Pending { .. }
+                    | ManagedAgentPhase::Blocked
+                    | ManagedAgentPhase::Waiting
             )
         })
     }
@@ -2388,18 +2397,26 @@ impl TerminalState {
             ManagedAgentPhase::Pending {
                 observed_expected, ..
             } => observed_expected || known_agent == Some(managed.kind),
-            ManagedAgentPhase::Blocked | ManagedAgentPhase::Active => false,
+            ManagedAgentPhase::Blocked | ManagedAgentPhase::Waiting | ManagedAgentPhase::Active => {
+                false
+            }
         };
-        let clear = process_exited
-            || known_agent.is_some_and(|agent| agent != managed.kind)
-            || matches!(managed.phase, ManagedAgentPhase::Pending { .. })
-                && observed_expected
-                && known_agent.is_none();
+        // Losing sight of the agent for a moment is not the agent leaving:
+        // the foreground process can change under it (a dialog's helper, a
+        // child that takes the terminal, a process-exit observation followed
+        // by the same agent again). An exit that really happened is released
+        // where it is confirmed (`set_detected_state_with_screen_signals_at`:
+        // a recorded exit with no agent detected any more), so only a
+        // different agent taking the pane releases the name here.
+        let clear = process_exited || known_agent.is_some_and(|agent| agent != managed.kind);
         if clear {
             self.clear_agent_name();
             return true;
         }
-        if managed.phase == ManagedAgentPhase::Blocked {
+        if matches!(
+            managed.phase,
+            ManagedAgentPhase::Blocked | ManagedAgentPhase::Waiting
+        ) {
             if known_agent == Some(managed.kind)
                 && (self.state == AgentState::Idle
                     || managed.kind == Agent::Codex
@@ -2429,7 +2446,18 @@ impl TerminalState {
                 return true;
             }
             if now >= deadline {
-                self.clear_agent_name();
+                // The started agent is still there (a dialog the detector does
+                // not recognize, or one the caller answers late): the name
+                // belongs to it for as long as it runs. Only a launch whose
+                // agent never showed up gives the name back.
+                if observed_expected && self.detected_agent == Some(managed.kind) {
+                    self.managed_agent = Some(ManagedAgent {
+                        kind: managed.kind,
+                        phase: ManagedAgentPhase::Waiting,
+                    });
+                } else {
+                    self.clear_agent_name();
+                }
                 return true;
             }
             if ready_after.is_none_or(|ready_after| now >= ready_after) {
@@ -2840,6 +2868,111 @@ mod tests {
         assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
         assert!(terminal.reconcile_managed_agent_at(now + Duration::from_secs(2), true));
         assert_eq!(terminal.agent_name, None);
+    }
+
+    #[test]
+    fn managed_agent_name_survives_startup_dialog_until_the_agent_exits() {
+        // `agent.start worker-1 --kind claude`: Claude shows a first-run dialog
+        // the detector does not read as blocked (here: working), the caller
+        // answers it after the startup deadline, and the foreground process
+        // flickers while Claude finishes starting. The name must stay bound
+        // to the live agent through all of it and the agent must become
+        // promptable once idle.
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.begin_managed_agent(
+            "worker-1".into(),
+            Agent::Claude,
+            now,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+        );
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Working);
+        terminal.reconcile_managed_agent_at(now + Duration::from_millis(200), false);
+        assert!(terminal.managed_agent_launch_pending());
+
+        // A transient probe miss while the launch is pending keeps the name.
+        terminal.set_detected_state(None, AgentState::Unknown);
+        terminal.reconcile_managed_agent_at(now + Duration::from_millis(300), false);
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Working);
+
+        // The startup deadline passes with the dialog still up.
+        assert!(terminal.reconcile_managed_agent_at(now + Duration::from_secs(2), false));
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        assert!(terminal.managed_agent_launch_pending());
+        assert!(!terminal.managed_agent_interactive_ready());
+        assert_eq!(terminal.next_managed_agent_deadline(), None);
+
+        // The dialog is answered: one false process-exit observation, then the
+        // same agent again, then its idle prompt.
+        let later = now + Duration::from_secs(3);
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            true,
+            later,
+        );
+        terminal.reconcile_managed_agent_at(later, false);
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            false,
+            later + Duration::from_millis(10),
+        );
+        assert!(terminal.reconcile_managed_agent_at(later + Duration::from_millis(10), false));
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        assert!(!terminal.managed_agent_launch_pending());
+        assert!(terminal.managed_agent_interactive_ready());
+
+        // The agent really exits: exit observed, then nothing in the pane.
+        let exit = later + Duration::from_secs(1);
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            true,
+            exit,
+        );
+        terminal.set_detected_state_with_screen_signals_at(
+            None,
+            AgentState::Unknown,
+            false,
+            false,
+            false,
+            false,
+            exit + Duration::from_millis(10),
+        );
+        terminal.reconcile_managed_agent_at(exit + Duration::from_millis(10), false);
+        assert_eq!(terminal.agent_name, None);
+        assert_eq!(terminal.managed_agent_kind(), None);
+    }
+
+    #[test]
+    fn managed_agent_that_never_appears_releases_its_name_at_the_deadline() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.begin_managed_agent(
+            "worker-1".into(),
+            Agent::Claude,
+            now,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+        );
+        terminal.reconcile_managed_agent_at(now + Duration::from_millis(500), false);
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        assert!(terminal.reconcile_managed_agent_at(now + Duration::from_secs(1), false));
+        assert_eq!(terminal.agent_name, None);
+        assert_eq!(terminal.managed_agent_kind(), None);
     }
 
     #[test]

@@ -44,21 +44,23 @@ pub fn board_pane(root: &std::path::Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Deliver `agent`'s pending messages now, if candi knows it and it is idle:
+/// Deliver `agent`'s pending messages now, if candi knows it and it is idle
+/// (or `done`, Pi's word for waiting):
 /// takes the next pi-link batch (acked exactly once) and prompts its pane.
 /// `Ok(false)` = nothing delivered (not idle, no pane, nothing unread); the
 /// messages then stay unread for the hooks to inject later.
-pub fn deliver_pending(
-    h: &Candi,
-    ledger: &dyn Ledger,
-    inbox: &dyn Inbox,
-    agent: &str,
-) -> Result<bool> {
+/// Never before the agent's kickoff: not while `up` is starting it, nor while
+/// its kickoff is still pending.
+pub fn deliver_pending(h: &Candi, p: &Project, agent: &str) -> Result<bool> {
+    let (ledger, inbox) = (&p.ledger, &p.inbox);
     let info = ledger.get_agent(agent)?;
+    if info.status == "starting" || crate::engine::kickoff_pending(p, agent) {
+        return Ok(false);
+    }
     let Some(pane) = info.pane_id.as_deref().filter(|p| !p.is_empty()) else {
         return Ok(false);
     };
-    if h.agent_status(pane)? != "idle" {
+    if !jg_runtime::is_ready_status(&h.agent_status(pane)?) {
         return Ok(false);
     }
     // Same selection as jg_link::take_batch, but keep the messages so a failed
@@ -122,7 +124,7 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                 json!({"to": to, "message_id": msg.id}),
             );
             let delivered = candi_at(&p.root)
-                .map(|h| deliver_pending(&h, &p.ledger, &p.inbox, &to).unwrap_or(false))
+                .map(|h| deliver_pending(&h, p, &to).unwrap_or(false))
                 .unwrap_or(false);
             if json {
                 print_json(
@@ -190,16 +192,34 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
 }
 
 /// One row per registered agent: name, role, kind, status, task, context.
+/// The status is candi's live one when candi is reachable, exactly as on the
+/// board (`gone` for a closed pane); otherwise the ledger's last report.
 pub fn agent_rows(p: &Project) -> anyhow::Result<Vec<Value>> {
+    let agents = p.ledger.list_agents()?;
+    let h = candi_at(&p.root);
+    let (live, _) = crate::engine::live_view(h.as_ref(), &agents);
+    Ok(rows_with_live(p, agents, &live))
+}
+
+/// [`agent_rows`] with candi's statuses given (`live` overrides the ledger).
+pub fn rows_with_live(
+    p: &Project,
+    agents: Vec<AgentInfo>,
+    live: &std::collections::HashMap<String, String>,
+) -> Vec<Value> {
     let me = agent_opt(None);
     let mut rows = Vec::new();
-    for a in p.ledger.list_agents()? {
+    for a in agents {
+        let status = live
+            .get(&a.name)
+            .cloned()
+            .unwrap_or_else(|| a.status.clone());
         let task = p.ledger.current_task(&a.name).ok().flatten().map(|t| t.id);
         let mut row = json!({
             "name": a.name,
             "role": a.role.as_str(),
             "kind": a.kind,
-            "status": a.status,
+            "status": status,
             "task": task,
             "context_used": a.context_used.map(|c| ((c as f64) * 100.0).round() / 100.0),
             "pane_id": a.pane_id,
@@ -210,7 +230,7 @@ pub fn agent_rows(p: &Project) -> anyhow::Result<Vec<Value>> {
         }
         rows.push(row);
     }
-    Ok(rows)
+    rows
 }
 
 /// `jonggrang mcp`: serve on stdio. Uses the real ledger when the project is
@@ -243,7 +263,7 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
     let p = crate::project::open(root)?;
     let deliver = |to: &str, _text: &str| -> Result<()> {
         let h = candi_at(&p.root).ok_or_else(|| Error::Other("candi not reachable".into()))?;
-        if deliver_pending(&h, &p.ledger, &p.inbox, to)? {
+        if deliver_pending(&h, &p, to)? {
             Ok(())
         } else {
             Err(Error::Other("not delivered now".into()))

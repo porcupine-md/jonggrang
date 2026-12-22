@@ -164,7 +164,10 @@ the check needs a git work tree.
 
 Before the first Edit/Write of a path by a task, the `change-capture` policy
 stores the file's current content (or "absent") as that task's base for that
-path. `jonggrang diff <task>` is the diff from each base to the current file.
+path. `jonggrang diff <task>` is the diff from each base to the current file
+(new files `--- /dev/null`, deleted files `+++ /dev/null`; a new or deleted
+empty file is listed as `new file <path> (empty)` / `deleted file <path>
+(empty)`).
 `done` commits only the task's touched paths: `git commit -- <paths>`.
 
 Commits are serialised per project with an exclusive `flock` on
@@ -202,8 +205,8 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 
 | Policy | Event | From |
 |---|---|---|
-| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files` | v1 + new |
-| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob) | v1 |
+| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`) | v1 + new |
+| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | v1 + new |
 | `sanitize-output` | post_tool | v1 |
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
 | `agent-first` (lead may not edit) | pre_tool (Edit/Write) | v1 |
@@ -223,17 +226,31 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
   workers up), a board pane on the right (36% wide) running `jonggrang board`
   with the same `JG_ROOT` and candi socket. Pane titles come from
   `pane.report_metadata` (source `jonggrang`): `worker-1 · claude · t1 Todo
-  store`, `board`. Kickoff prompts go by candi agent name once `agent.get
-  <name>` reports `interactive_ready` and idle (`agent_not_ready` is retried
-  for up to 60 s).
+  store`, `board`. Each agent's kickoff (role, loop, tool names) is stored
+  as pending in the ledger (`meta` key `kickoff:<agent>`) before the agent
+  starts. Agents are tracked by **pane id**, never by candi agent name
+  (candi may drop the name, e.g. after Claude's trust dialog): ready =
+  `agent.get <pane>` reports status `idle` or `done` (Pi says `done` when
+  waiting), no pending launch, and `interactive_ready` (or, when candi
+  dropped the managed name, a detected agent in the pane). Then `up`
+  re-asserts the name (`agent.rename`, failure ignored) and prompts by pane
+  id, retrying `agent_not_ready`/`agent_not_found` for up to 90 s. The
+  pending kickoff is taken atomically by whoever sends it; if `up` cannot,
+  it stays pending and the board/watch sends it as soon as the pane is ready,
+  before any link delivery or nudge. So it reaches every agent exactly once
+  (`agent.kickoff` event).
 - **`jonggrang board`** (ratatui) and **`jonggrang watch`** (plain text) run
   the same orchestrator round (`jg-cli/src/engine.rs`): live statuses from
   candi; reclaim (a claimed/running task whose assignee's pane is gone, or
   whose assignee has been silent for 10 min and is not seen working, goes back
   to `queued` with note `assignee <name> gone` and a `task.reclaimed` event);
-  deliver link messages to idle agents; nudge idle workers toward a ready task
-  once per task revision (`agent.nudged` events, so several boards do not
-  repeat it); keep pane titles current. `watch` exits when all tasks are done;
+  send pending kickoffs; deliver link messages to idle agents; nudge idle
+  workers toward a ready task once per task revision (`agent.nudged` events,
+  written only after candi accepted the prompt, so a refused nudge is retried
+  next round and several boards do not repeat it); keep pane titles current.
+  "Idle" means candi status `idle` or `done`; prompts go by pane id.
+  `link list` shows the same live statuses as the board (`gone` for a closed
+  pane). `watch` exits when all tasks are done;
   `board` shows a "✔ all done" banner. Board keys: `j/k` select, `⏎` focus
   the worker's pane, `d` diff, `r` retry, `b` block (tells the worker), `l`
   links, `?` help, `q` quit; detail panel at ≥ 100 columns.

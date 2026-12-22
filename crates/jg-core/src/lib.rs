@@ -481,6 +481,43 @@ impl SqliteLedger {
         })
     }
 
+    /// Store `value` under `key` in the `meta` table (replacing it).
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .ctx("set meta")?;
+            Ok(())
+        })
+    }
+
+    /// The value stored under `key`, if any.
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        self.read(|tx| {
+            tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+                .ctx("get meta")
+        })
+    }
+
+    /// Remove `key` and return its value, atomically: of several processes
+    /// taking the same key, exactly one gets `Some`.
+    pub fn take_meta(&self, key: &str) -> Result<Option<String>> {
+        self.write(|tx| {
+            let v: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+                .ctx("take meta")?;
+            if v.is_some() {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [key])
+                    .ctx("take meta")?;
+            }
+            Ok(v)
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -524,24 +561,40 @@ impl SqliteLedger {
 }
 
 /// Unified diff of every path the task touched: base -> current file.
+/// A new file (base "absent") has a `--- /dev/null` header, a deleted one
+/// `+++ /dev/null`; a new or deleted *empty* file has no hunk, so it gets a
+/// `new file <path> (empty)` / `deleted file <path> (empty)` line instead.
 pub fn task_diff(ledger: &dyn Ledger, task_id: &str) -> Result<String> {
     ledger.get_task(task_id)?;
     let mut out = String::new();
     for t in ledger.touched(task_id)? {
-        let base = t.base.unwrap_or_default();
         let cur = match std::fs::read(ledger.root().join(&t.path)) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(Error::Other(format!("read {}: {e}", t.path))),
         };
-        if base == cur {
-            continue;
-        }
+        let (old_name, new_name) = match (&t.base, &cur) {
+            (None, None) => continue,
+            (Some(b), Some(c)) if b == c => continue,
+            (None, Some(c)) if c.is_empty() => {
+                out.push_str(&format!("new file {} (empty)\n", t.path));
+                continue;
+            }
+            (Some(b), None) if b.is_empty() => {
+                out.push_str(&format!("deleted file {} (empty)\n", t.path));
+                continue;
+            }
+            (None, Some(_)) => ("/dev/null".to_string(), format!("b/{}", t.path)),
+            (Some(_), None) => (format!("a/{}", t.path), "/dev/null".to_string()),
+            (Some(_), Some(_)) => (format!("a/{}", t.path), format!("b/{}", t.path)),
+        };
+        let base = t.base.unwrap_or_default();
+        let cur = cur.unwrap_or_default();
         let diff = similar::TextDiff::from_lines(&base, &cur);
         let text = diff
             .unified_diff()
             .context_radius(3)
-            .header(&format!("a/{}", t.path), &format!("b/{}", t.path))
+            .header(&old_name, &new_name)
             .to_string();
         out.push_str(&text);
         if !out.ends_with('\n') {

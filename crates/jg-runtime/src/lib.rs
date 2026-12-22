@@ -279,39 +279,60 @@ impl Candi {
     }
 }
 
-/// What `agent.get <name>` says about a managed agent.
+/// What `agent.get <target>` says about a managed agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Readiness {
-    /// Bound to its name, interactive, idle: prompts will be accepted.
+    /// Interactive and waiting for input: prompts will be accepted.
     Ready,
-    /// Not there yet: the name is unbound / `agent_not_ready`, the managed
-    /// launch is pending, or it is not idle. Carries a short status.
+    /// Not there yet: no agent in the pane / `agent_not_ready`, the managed
+    /// launch is pending, or it is busy. Carries a short status.
     Starting(String),
 }
 
 /// Error codes that mean "the agent is still coming up": retry.
-const NOT_READY_CODES: [&str; 2] = ["agent_not_ready", "agent_not_found"];
+pub const NOT_READY_CODES: [&str; 2] = ["agent_not_ready", "agent_not_found"];
+
+/// Agent statuses that mean "waiting for input". Pi reports `done` (not
+/// `idle`) once it has finished a turn, and right after it starts.
+pub const READY_STATUSES: [&str; 2] = ["idle", "done"];
+
+/// Is `status` one of [`READY_STATUSES`]?
+pub fn is_ready_status(status: &str) -> bool {
+    READY_STATUSES.contains(&status)
+}
+
+/// Readiness from one `AgentInfo` object (`agent.get` result's `agent`).
+///
+/// Ready when the status is idle/done, the managed launch is not pending,
+/// and either candi says `interactive_ready`, or the managed identity is gone
+/// (no `name`) while candi still detects a known agent (`agent` label) in
+/// the pane: candi can drop a managed agent's name and launch state when the
+/// agent re-identifies itself (e.g. after Claude's trust dialog), and such an
+/// agent never reports `interactive_ready` again. A named agent that is not
+/// interactive is still starting.
+pub fn readiness_of(agent: &Value) -> Readiness {
+    let st = normalize_status(agent["agent_status"].as_str());
+    let interactive = agent["interactive_ready"].as_bool().unwrap_or(false);
+    let pending = agent["launch_pending"].as_bool().unwrap_or(false);
+    let unnamed_detected = agent["name"].as_str().is_none_or(str::is_empty)
+        && agent["agent"].as_str().is_some_and(|s| !s.is_empty());
+    if !is_ready_status(&st) {
+        Readiness::Starting(st)
+    } else if !pending && (interactive || unnamed_detected) {
+        Readiness::Ready
+    } else {
+        Readiness::Starting("starting".into())
+    }
+}
 
 impl Candi {
-    /// One `agent.get` by candi agent *name* (not pane id): `Ready` only when
-    /// the name is bound, `interactive_ready`, not `launch_pending` and idle.
+    /// One `agent.get`. `target` is best a pane id (stable: candi may drop
+    /// an agent's name), but a name works too. See [`readiness_of`].
     /// `agent_not_ready` / `agent_not_found` are `Starting`, other errors fail.
-    pub fn readiness(&self, name: &str) -> Result<Readiness> {
+    pub fn readiness(&self, target: &str) -> Result<Readiness> {
         const M: &str = "agent.get";
-        match self.request(M, json!({ "target": name })) {
-            Ok(r) => {
-                let a = &r["agent"];
-                let st = normalize_status(a["agent_status"].as_str());
-                let interactive = a["interactive_ready"].as_bool().unwrap_or(true);
-                let pending = a["launch_pending"].as_bool().unwrap_or(false);
-                if st == "idle" && interactive && !pending {
-                    Ok(Readiness::Ready)
-                } else if st == "idle" {
-                    Ok(Readiness::Starting("starting".into()))
-                } else {
-                    Ok(Readiness::Starting(st))
-                }
-            }
+        match self.request(M, json!({ "target": target })) {
+            Ok(r) => Ok(readiness_of(&r["agent"])),
             Err(e) if e.code().is_some_and(|c| NOT_READY_CODES.contains(&c)) => {
                 Ok(Readiness::Starting("starting".into()))
             }
@@ -320,16 +341,16 @@ impl Candi {
     }
 
     /// Poll [`Candi::readiness`] every `poll` until `Ready` or `timeout`.
-    pub fn wait_ready(&self, name: &str, timeout: Duration, poll: Duration) -> Result<()> {
+    pub fn wait_ready(&self, target: &str, timeout: Duration, poll: Duration) -> Result<()> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let last = match self.readiness(name)? {
+            let last = match self.readiness(target)? {
                 Readiness::Ready => return Ok(()),
                 Readiness::Starting(s) => s,
             };
             if std::time::Instant::now() >= deadline {
                 return Err(Error::Other(format!(
-                    "candi agent {name} not ready after {}s (last status: {last})",
+                    "candi agent {target} not ready after {}s (last status: {last})",
                     timeout.as_secs()
                 )));
             }
@@ -337,13 +358,13 @@ impl Candi {
         }
     }
 
-    /// Wait until the agent named `name` is ready, then `agent.prompt` it by
-    /// name. A prompt refused with `agent_not_ready` (the race right after
-    /// `agent.start`, or after a dialog) waits and retries, all within
-    /// `timeout`.
+    /// Wait until the agent at `target` (a pane id, preferably) is ready,
+    /// then `agent.prompt` it. A prompt refused with `agent_not_ready` /
+    /// `agent_not_found` (the race right after `agent.start`, or after a
+    /// dialog) waits and retries, all within `timeout`.
     pub fn prompt_when_ready(
         &self,
-        name: &str,
+        target: &str,
         text: &str,
         timeout: Duration,
         poll: Duration,
@@ -352,8 +373,8 @@ impl Candi {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            self.wait_ready(name, left, poll)?;
-            match self.request(M, json!({ "target": name, "text": text })) {
+            self.wait_ready(target, left, poll)?;
+            match self.request(M, json!({ "target": target, "text": text })) {
                 Ok(_) => return Ok(()),
                 Err(e)
                     if e.code().is_some_and(|c| NOT_READY_CODES.contains(&c))
@@ -364,6 +385,12 @@ impl Candi {
                 Err(e) => return Err(e.into_error(M)),
             }
         }
+    }
+
+    /// `agent.rename`: (re)bind candi agent name `name` to `target`.
+    pub fn rename_agent(&self, target: &str, name: &str) -> Result<()> {
+        self.call("agent.rename", json!({ "target": target, "name": name }))
+            .map(|_| ())
     }
 
     /// `pane.split` with the target keeping `ratio` (0.1..0.9) of the space.

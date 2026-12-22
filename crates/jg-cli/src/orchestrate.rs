@@ -1,6 +1,7 @@
 //! `up` (start the team in candi) and `watch` (the orchestrator loop).
 use crate::board;
 use crate::engine::Engine;
+use crate::engine::Kickoff;
 use crate::project::Project;
 use crate::style::*;
 use crate::task::print_json;
@@ -89,6 +90,10 @@ pub fn agent_args(kind: &str, yolo: bool) -> Vec<String> {
         _ => vec![],
     }
 }
+
+/// How long `up` keeps retrying a refused kickoff (`agent_not_ready` /
+/// `agent_not_found`) after the agent looked ready.
+const KICKOFF_WAIT: Duration = Duration::from_secs(90);
 
 const TOOLS: &[&str] = &[
     "task_next",
@@ -186,23 +191,18 @@ fn start_when_shell_ready(
 }
 
 /// Wait until the agent is ready for prompts, answering first-run dialogs
-/// in its pane. Readiness is asked by candi agent *name* (`hname`), not by
-/// pane: right after `agent.start` the pane can look idle (the shell) before
-/// candi has bound the name and finished the managed launch. Returns "idle"
-/// when ready, else the last status seen.
-fn settle(
-    h: &Candi,
-    pane: &str,
-    hname: &str,
-    name: &str,
-    timeout: Duration,
-    trust: bool,
-) -> String {
+/// in its pane. Readiness is asked by *pane id* (`agent.get <pane>`), which
+/// is stable: candi may drop the agent's name (e.g. after Claude's trust
+/// dialog). Ready = status idle or done (Pi) and interactive (see
+/// `jg_runtime::readiness_of`); right after `agent.start` the shell can look
+/// idle, but the managed launch is still pending then. Returns "idle" when
+/// ready, else the last status seen.
+fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
     let mut status = "unknown".to_string();
     while start.elapsed() < timeout {
-        status = match h.readiness(hname) {
+        status = match h.readiness(pane) {
             Ok(Readiness::Ready) => "idle".into(),
             Ok(Readiness::Starting(st)) => st,
             Err(_) => h.agent_status(pane).unwrap_or_else(|_| "unknown".into()),
@@ -441,8 +441,12 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
 
     // Register (status "starting": the board neither nudges nor delivers to
     // them until the kickoff is done), title, start.
+    let hnames: Vec<String> = team
+        .iter()
+        .map(|m| candi_name(&h, &project, &m.name))
+        .collect();
     let mut started = Vec::new();
-    for (m, pane) in team.iter().zip(&panes) {
+    for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
         let info = AgentInfo {
             name: m.name.clone(),
             role: m.role,
@@ -454,6 +458,11 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         };
         let _ = h.set_title(pane, &crate::engine::pane_title(&info, None));
         p.ledger.register_agent(info)?;
+        if a.no_kickoff {
+            p.ledger.take_meta(&crate::engine::kickoff_key(&m.name))?;
+        } else {
+            crate::engine::set_kickoff(p, &m.name, &kickoff_text(m), hname)?;
+        }
     }
     // The board runs while the team starts.
     let exe = std::env::current_exe()
@@ -462,8 +471,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if let Err(e) = h.run_in_pane(&board, &format!("exec {} board", sh_quote(&exe))) {
         eprintln!("  {} board pane: {e}", yellow("!"));
     }
-    for (m, pane) in team.iter().zip(&panes) {
-        let hname = candi_name(&h, &project, &m.name);
+    for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
         let args = agent_args(&m.kind, !a.ask);
         if !json {
             println!(
@@ -475,7 +483,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 dim(&format!("{} {}", m.kind, args.join(" ")))
             );
         }
-        start_when_shell_ready(&h, pane, &hname, &m.kind, &args)
+        start_when_shell_ready(&h, pane, hname, &m.kind, &args)
             .with_context(|| format!("start {} in {pane}", m.name))?;
         let _ = p.ledger.emit(
             "agent.started",
@@ -483,61 +491,75 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             Some(&m.name),
             json!({"kind": m.kind, "pane": pane, "workspace": ws, "candi_name": hname}),
         );
-        started.push(hname);
+        started.push(hname.clone());
     }
 
-    // Wait for each to be ready (answering dialogs), then kick off.
+    // Wait for each to be ready (answering dialogs), then kick off. The
+    // kickoff was recorded as pending at registration; whoever delivers it
+    // takes it, so if this fails the board delivers it later, once.
     let mut ready = Vec::new();
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&started) {
         let st = settle(
             &h,
             pane,
-            hname,
             &m.name,
             Duration::from_secs(a.settle_secs),
             !a.ask,
         );
         let mut kicked = false;
-        if st == "idle" && !a.no_kickoff {
-            // Again by name: the prompt is refused (`agent_not_ready`) until
-            // candi has bound the name; wait for it, up to 60s.
-            match h.prompt_when_ready(
-                hname,
-                &kickoff_text(m),
-                Duration::from_secs(60),
-                Duration::from_millis(500),
-            ) {
-                Ok(()) => kicked = true,
-                Err(e) => eprintln!("  {} {}: kickoff failed: {e}", yellow("!"), m.name),
+        let mut pending = false;
+        if st == "idle" {
+            // candi may have dropped the name on the way: put it back.
+            let _ = h.rename_agent(pane, hname);
+        }
+        if !a.no_kickoff {
+            let info = p.ledger.get_agent(&m.name)?;
+            if st == "idle" {
+                match crate::engine::deliver_kickoff(p, &h, &info, KICKOFF_WAIT) {
+                    Kickoff::Sent => kicked = true,
+                    Kickoff::NotPending => {}
+                    Kickoff::Failed(e) => {
+                        pending = true;
+                        eprintln!(
+                            "  {} {}: kickoff not sent yet ({e}); the board will deliver it \
+                             when the agent is ready",
+                            yellow("!"),
+                            m.name
+                        );
+                    }
+                }
+            } else {
+                pending = true;
             }
-        } else if st != "idle" {
+        }
+        if st != "idle" {
             eprintln!(
                 "  {} {} is {st} after {}s: check its pane{}",
                 yellow("!"),
                 m.name,
                 a.settle_secs,
-                if a.no_kickoff {
-                    ""
+                if pending {
+                    "; the board will send the kickoff when it is ready"
                 } else {
-                    "; no kickoff sent"
+                    ""
                 }
             );
         }
+        // Leaves "starting": from here on the board may deliver/nudge (and
+        // sends a pending kickoff first).
         let _ = p
             .ledger
             .heartbeat(&m.name, Some(if kicked { "working" } else { &st }), None);
         if !json {
             println!(
                 "{} {}  {}{}",
-                if st == "idle" {
-                    green("✔")
-                } else {
-                    yellow("!")
-                },
+                if kicked { green("✔") } else { yellow("!") },
                 bold(&pad(&m.name, 9)),
                 agent_status(&st),
                 if kicked {
                     dim("  kickoff sent")
+                } else if pending {
+                    dim("  kickoff pending (board delivers it)")
                 } else {
                     String::new()
                 }
@@ -545,7 +567,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
         ready.push(
             json!({"name": m.name, "kind": m.kind, "role": m.role.as_str(),
-            "pane_id": pane, "candi_name": hname, "status": st, "kickoff": kicked}),
+            "pane_id": pane, "candi_name": hname, "status": st, "kickoff": kicked,
+            "kickoff_pending": pending}),
         );
     }
 

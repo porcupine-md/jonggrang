@@ -6,9 +6,10 @@ use crate::link::deliver_pending;
 use crate::project::Project;
 use crate::style::now;
 use jg_proto::*;
-use jg_runtime::Candi;
+use jg_runtime::{is_ready_status, Candi, Readiness};
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 /// A claimed/running task whose assignee has been silent this long (and is
 /// not seen working in candi) goes back to the queue.
@@ -57,6 +58,37 @@ pub fn reclaim_reason(
     None
 }
 
+/// candi's view of each agent: its live status (only agents candi can tell
+/// about; `gone` when its pane is closed) and whether its pane exists. The
+/// board, `watch` and `link list` all use this, so they agree.
+pub fn live_view(
+    h: Option<&Candi>,
+    agents: &[AgentInfo],
+) -> (HashMap<String, String>, HashMap<String, PaneLive>) {
+    let mut live: HashMap<String, String> = HashMap::new();
+    let mut panes: HashMap<String, PaneLive> = HashMap::new();
+    for a in agents {
+        let state = match (h, a.pane_id.as_deref().filter(|s| !s.is_empty())) {
+            (Some(h), Some(pane)) => match h.pane_exists(pane) {
+                Ok(true) => {
+                    if let Ok(st) = h.agent_status(pane) {
+                        live.insert(a.name.clone(), st);
+                    }
+                    PaneLive::Alive
+                }
+                Ok(false) => {
+                    live.insert(a.name.clone(), "gone".into());
+                    PaneLive::Gone
+                }
+                Err(_) => PaneLive::Unknown,
+            },
+            _ => PaneLive::Unknown,
+        };
+        panes.insert(a.name.clone(), state);
+    }
+    (live, panes)
+}
+
 /// Title for an agent's pane: `worker-1 · claude · t1 Todo store`.
 pub fn pane_title(a: &AgentInfo, task: Option<&Task>) -> String {
     let mut s = format!("{} · {}", a.name, a.kind);
@@ -67,6 +99,101 @@ pub fn pane_title(a: &AgentInfo, task: Option<&Task>) -> String {
 }
 
 pub const BOARD_TITLE: &str = "board";
+
+/// `meta` key holding an agent's undelivered kickoff:
+/// `{"text": ..., "candi_name": ...}`. Set by `up` before the agent starts,
+/// taken (atomically) by whoever delivers it: `up` itself or, if that
+/// failed, the next board/watch round. So the kickoff reaches the agent
+/// exactly once.
+pub fn kickoff_key(agent: &str) -> String {
+    format!("kickoff:{agent}")
+}
+
+/// Record a kickoff to deliver to `agent` (`candi_name`: the name to
+/// re-assert in candi once it is ready).
+pub fn set_kickoff(p: &Project, agent: &str, text: &str, candi_name: &str) -> Result<()> {
+    p.ledger.set_meta(
+        &kickoff_key(agent),
+        &json!({"text": text, "candi_name": candi_name}).to_string(),
+    )
+}
+
+/// Is a kickoff still waiting for `agent`?
+pub fn kickoff_pending(p: &Project, agent: &str) -> bool {
+    p.ledger
+        .get_meta(&kickoff_key(agent))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kickoff {
+    /// Prompted now.
+    Sent,
+    /// Nothing pending (never set, or already delivered by someone else).
+    NotPending,
+    /// Not delivered; still pending. Carries the reason.
+    Failed(String),
+}
+
+/// Deliver `a`'s pending kickoff to its pane. Everything goes by pane id:
+/// candi may lose the agent's name. With `wait` zero this is one attempt
+/// that needs [`Readiness::Ready`] now (board rounds); otherwise it waits up
+/// to `wait`, retrying `agent_not_ready`/`agent_not_found` (`up`). After a
+/// successful prompt the candi name is re-asserted (`agent.rename`, failure
+/// ignored), `agent.kickoff` is emitted and the agent is marked working. A
+/// failed prompt puts the kickoff back for the next round.
+pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) -> Kickoff {
+    let Some(pane) = a.pane_id.as_deref().filter(|s| !s.is_empty()) else {
+        return Kickoff::Failed("no pane recorded".into());
+    };
+    if wait.is_zero() {
+        match h.readiness(pane) {
+            Ok(Readiness::Ready) => {}
+            Ok(Readiness::Starting(st)) => return Kickoff::Failed(format!("agent is {st}")),
+            Err(e) => return Kickoff::Failed(e.to_string()),
+        }
+    }
+    let key = kickoff_key(&a.name);
+    let raw = match p.ledger.take_meta(&key) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return Kickoff::NotPending,
+        Err(e) => return Kickoff::Failed(e.to_string()),
+    };
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let text = v["text"].as_str().unwrap_or_default().to_string();
+    let cname = v["candi_name"].as_str().unwrap_or(&a.name).to_string();
+    if text.is_empty() {
+        return Kickoff::NotPending;
+    }
+    let sent = if wait.is_zero() {
+        h.prompt(pane, &text)
+    } else {
+        h.prompt_when_ready(pane, &text, wait, Duration::from_millis(500))
+    };
+    match sent {
+        Ok(()) => {
+            let _ = h.rename_agent(pane, &cname);
+            let _ = p.ledger.heartbeat(&a.name, Some("working"), None);
+            let _ = p.ledger.emit(
+                "agent.kickoff",
+                None,
+                Some(&a.name),
+                json!({"pane": pane, "candi_name": cname}),
+            );
+            Kickoff::Sent
+        }
+        Err(e) => {
+            // Put it back; a concurrent `take` saw nothing, so this stays once.
+            let _ = p.ledger.set_meta(&key, &raw);
+            Kickoff::Failed(e.to_string())
+        }
+    }
+}
+
+/// What a nudge says.
+pub const NUDGE_TEXT: &str = "There is a ready task for you: call task_next.";
 
 /// Result of one round.
 pub struct Round {
@@ -86,6 +213,8 @@ pub struct Engine {
     seen_seq: i64,
     /// Last title set per pane.
     titles: HashMap<String, String>,
+    /// Last failure logged per key, so a retry every round logs once.
+    failures: HashMap<String, String>,
     /// (unix time, action) newest last.
     pub log: VecDeque<(i64, String)>,
     /// When true, also print each action as an NDJSON line (watch --json).
@@ -110,34 +239,27 @@ impl Engine {
         }
     }
 
+    /// Log a failure unless the same one was just logged for `key`.
+    fn note_failure(&mut self, key: &str, msg: String) {
+        if self.failures.get(key) != Some(&msg) {
+            self.failures.insert(key.to_string(), msg.clone());
+            self.note(msg);
+        }
+    }
+
     pub fn tick(&mut self, p: &Project) -> anyhow::Result<Round> {
         let h = crate::link::candi_at(&p.root);
         let agents = p.ledger.list_agents()?;
-        let mut live: HashMap<String, String> = HashMap::new();
-        let mut panes: HashMap<String, PaneLive> = HashMap::new();
-        for a in &agents {
-            let state = match (&h, a.pane_id.as_deref().filter(|s| !s.is_empty())) {
-                (Some(h), Some(pane)) => match h.pane_exists(pane) {
-                    Ok(true) => {
-                        if let Ok(st) = h.agent_status(pane) {
-                            live.insert(a.name.clone(), st);
-                        }
-                        PaneLive::Alive
-                    }
-                    Ok(false) => {
-                        live.insert(a.name.clone(), "gone".into());
-                        PaneLive::Gone
-                    }
-                    Err(_) => PaneLive::Unknown,
-                },
-                _ => PaneLive::Unknown,
-            };
-            panes.insert(a.name.clone(), state);
-        }
+        let (mut live, panes) = live_view(h.as_ref(), &agents);
 
         self.reclaim(p, &agents, &panes, &live)?;
 
         if let Some(h) = &h {
+            let pending = self.kickoff(p, h, &agents, &mut live);
+            let agents: Vec<AgentInfo> = agents
+                .into_iter()
+                .filter(|a| !pending.contains(&a.name))
+                .collect();
             self.deliver(p, h, &agents, &mut live);
             self.nudge(p, h, &agents, &mut live)?;
             self.titles(p, h, &agents, &panes);
@@ -184,6 +306,43 @@ impl Engine {
         Ok(())
     }
 
+    /// Deliver kickoffs `up` could not (agent not ready in time). Returns
+    /// the agents whose kickoff is still pending: they get no link delivery
+    /// or nudge before it, so the kickoff is the first thing they read.
+    fn kickoff(
+        &mut self,
+        p: &Project,
+        h: &Candi,
+        agents: &[AgentInfo],
+        live: &mut HashMap<String, String>,
+    ) -> HashSet<String> {
+        let mut pending = HashSet::new();
+        for a in agents.iter().filter(|a| a.status != "starting") {
+            if !kickoff_pending(p, &a.name) {
+                continue;
+            }
+            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
+                pending.insert(a.name.clone());
+                continue;
+            }
+            match deliver_kickoff(p, h, a, Duration::ZERO) {
+                Kickoff::Sent => {
+                    live.insert(a.name.clone(), "working".into());
+                    self.note(format!("kickoff sent to {}", a.name));
+                }
+                Kickoff::NotPending => {}
+                Kickoff::Failed(e) => {
+                    pending.insert(a.name.clone());
+                    self.note_failure(
+                        &format!("kickoff:{}", a.name),
+                        format!("kickoff to {} pending: {e}", a.name),
+                    );
+                }
+            }
+        }
+        pending
+    }
+
     fn deliver(
         &mut self,
         p: &Project,
@@ -192,10 +351,10 @@ impl Engine {
         live: &mut HashMap<String, String>,
     ) {
         for a in agents.iter().filter(|a| a.status != "starting") {
-            if live.get(&a.name).map(String::as_str) != Some("idle") {
+            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
                 continue;
             }
-            match deliver_pending(h, &p.ledger, &p.inbox, &a.name) {
+            match deliver_pending(h, p, &a.name) {
                 Ok(true) => {
                     live.insert(a.name.clone(), "working".into());
                     self.note(format!("delivered messages to {}", a.name));
@@ -230,7 +389,7 @@ impl Engine {
             .iter()
             .filter(|a| a.role != Role::Lead && a.status != "starting")
         {
-            if live.get(&a.name).map(String::as_str) != Some("idle") {
+            if !live.get(&a.name).is_some_and(|s| is_ready_status(s)) {
                 continue;
             }
             if p.ledger.current_task(&a.name)?.is_some() {
@@ -245,17 +404,19 @@ impl Engine {
                 continue;
             };
             offered.insert(t.id.clone());
-            if !self
-                .nudged
-                .insert((a.name.clone(), t.id.clone(), t.updated_at))
-            {
+            let key = (a.name.clone(), t.id.clone(), t.updated_at);
+            if self.nudged.contains(&key) {
                 continue;
             }
-            let Some(pane) = a.pane_id.as_deref() else {
+            let Some(pane) = a.pane_id.as_deref().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            match h.prompt(pane, "There is a ready task for you: call task_next.") {
+            // By pane id (candi may lose the name). Only a prompt candi
+            // accepted counts: a refused one (`agent_not_ready`, ...) is
+            // tried again next round.
+            match h.prompt(pane, NUDGE_TEXT) {
                 Ok(()) => {
+                    self.nudged.insert(key);
                     live.insert(a.name.clone(), "working".into());
                     let _ = p.ledger.emit(
                         "agent.nudged",
@@ -265,7 +426,10 @@ impl Engine {
                     );
                     self.note(format!("nudged {} toward {}", a.name, t.id));
                 }
-                Err(e) => self.note(format!("nudge {} failed: {e}", a.name)),
+                Err(e) => self.note_failure(
+                    &format!("nudge:{}", a.name),
+                    format!("nudge {} failed (retrying): {e}", a.name),
+                ),
             }
         }
         Ok(())
@@ -463,5 +627,202 @@ mod tests {
             .unwrap()
             .1
             .starts_with("reclaimed t1 from worker-1"));
+    }
+
+    fn ready_task(p: &Project) {
+        p.ledger
+            .add_task(NewTask {
+                id: Some("t1".into()),
+                title: "x".into(),
+                goal: String::new(),
+                role: Role::Worker,
+                paths: vec!["src/**".into()],
+                deps: vec![],
+                agent: None,
+                graph: None,
+                accept: None,
+                preview: None,
+            })
+            .unwrap();
+    }
+
+    fn live_agent(p: &Project, status: &str) {
+        let mut a = agent(now());
+        a.pane_id = Some("w1:p1".into());
+        a.status = status.into();
+        p.ledger.register_agent(a).unwrap();
+    }
+
+    use crate::fakecandi::{agent_info, FakeCandi, Reply};
+    use std::sync::{Arc, Mutex};
+
+    /// A pane that answers `agent.get` from `status` and `agent.prompt` from
+    /// the front of `prompts` (default ok).
+    fn candi_with(
+        dir: &std::path::Path,
+        status: Arc<Mutex<Value>>,
+        prompts: Arc<Mutex<Vec<Reply>>>,
+    ) -> FakeCandi {
+        FakeCandi::start(dir, move |method, _params| match method {
+            "agent.get" => Ok(status.lock().unwrap().clone()),
+            "agent.prompt" => {
+                let mut q = prompts.lock().unwrap();
+                if q.is_empty() {
+                    Ok(json!({"type": "agent_prompted"}))
+                } else {
+                    q.remove(0)
+                }
+            }
+            _ => Ok(json!({"type": "ok"})),
+        })
+    }
+
+    use serde_json::Value;
+
+    /// A refused nudge (`agent_not_ready`, as Pi right after start) is not
+    /// recorded: the next round tries again, and only the accepted prompt
+    /// emits `agent.nudged`. Pi's `done` counts as idle. By pane id.
+    #[test]
+    fn failed_nudge_is_retried_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        ready_task(&p);
+        live_agent(&p, "idle");
+        let status = Arc::new(Mutex::new(agent_info("w1:p1", "done", None, false)));
+        let prompts = Arc::new(Mutex::new(vec![Err((
+            "agent_not_ready",
+            "agent w1:p1 is not an active named agent".to_string(),
+        ))]));
+        let c = candi_with(dir.path(), status.clone(), prompts);
+        c.record_for(dir.path());
+        let nudges = |p: &Project| {
+            p.ledger
+                .events_since(0)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.kind == "agent.nudged")
+                .count()
+        };
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert_eq!(c.calls("agent.prompt").len(), 1);
+        assert_eq!(nudges(&p), 0, "a refused nudge must not count");
+        assert!(e
+            .log
+            .iter()
+            .any(|(_, l)| l.contains("nudge worker-1 failed")));
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["params"]["target"], "w1:p1");
+        assert_eq!(sent[1]["params"]["text"], NUDGE_TEXT);
+        assert_eq!(nudges(&p), 1);
+        // Once accepted, never again for this task revision (also not from
+        // a second board reading the events).
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        assert_eq!(c.calls("agent.prompt").len(), 2);
+    }
+
+    /// `up` could not kick an agent off: the board delivers the pending
+    /// kickoff once the pane is ready (even with the candi name lost),
+    /// before any nudge, re-asserts the name, and never sends it twice.
+    #[test]
+    fn pending_kickoff_is_delivered_once_by_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        ready_task(&p);
+        // `up` still starting it: the board leaves it alone.
+        live_agent(&p, "starting");
+        set_kickoff(&p, "worker-1", "You are worker-1 (kickoff)", "worker-1").unwrap();
+        let status = Arc::new(Mutex::new(agent_info("w1:p1", "idle", None, false)));
+        let prompts = Arc::new(Mutex::new(vec![]));
+        let c = candi_with(dir.path(), status.clone(), prompts.clone());
+        c.record_for(dir.path());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert!(c.calls("agent.prompt").is_empty());
+        // `up` gave up (agent was still working on startup).
+        p.ledger
+            .heartbeat("worker-1", Some("working"), None)
+            .unwrap();
+        *status.lock().unwrap() = agent_info("w1:p1", "working", Some("worker-1"), true);
+        e.tick(&p).unwrap();
+        assert!(
+            c.calls("agent.prompt").is_empty(),
+            "busy: no kickoff, no nudge"
+        );
+        // Ready, refused once (race), then accepted; name lost on the way.
+        *status.lock().unwrap() = agent_info("w1:p1", "idle", None, false);
+        prompts.lock().unwrap().push(Err((
+            "agent_not_ready",
+            "agent w1:p1 is not an active named agent".to_string(),
+        )));
+        e.tick(&p).unwrap();
+        assert_eq!(c.calls("agent.prompt").len(), 1);
+        assert!(
+            kickoff_pending(&p, "worker-1"),
+            "refused kickoff stays pending"
+        );
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["params"]["target"], "w1:p1");
+        assert_eq!(sent[1]["params"]["text"], "You are worker-1 (kickoff)");
+        assert!(!kickoff_pending(&p, "worker-1"));
+        let renames = c.calls("agent.rename");
+        assert_eq!(renames.len(), 1);
+        assert_eq!(
+            renames[0]["params"],
+            json!({"target": "w1:p1", "name": "worker-1"})
+        );
+        // Next round: the nudge, never the kickoff again.
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        let texts: Vec<String> = c
+            .calls("agent.prompt")
+            .iter()
+            .map(|r| r["params"]["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|t| t.contains("kickoff")).count(),
+            2,
+            "one refused + one delivered"
+        );
+        assert_eq!(texts.last().unwrap(), NUDGE_TEXT);
+        let ev = p.ledger.events_since(0).unwrap();
+        assert_eq!(ev.iter().filter(|e| e.kind == "agent.kickoff").count(), 1);
+    }
+
+    /// `link list` and the board share [`live_view`]: a closed pane is
+    /// `gone`, a live one shows candi's status, not the ledger's.
+    #[test]
+    fn link_rows_use_board_liveness() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        live_agent(&p, "working");
+        let mut lead = agent(now());
+        lead.name = "lead".into();
+        lead.role = Role::Lead;
+        lead.pane_id = Some("w1:p9".into());
+        lead.status = "working".into();
+        p.ledger.register_agent(lead).unwrap();
+        let c = FakeCandi::start(dir.path(), |method, params| match method {
+            "pane.get" if params["pane_id"] == "w1:p1" => {
+                Err(("pane_not_found", "pane w1:p1 not found".to_string()))
+            }
+            "agent.get" => Ok(agent_info("w1:p9", "idle", Some("lead"), true)),
+            _ => Ok(json!({"type": "ok"})),
+        });
+        c.record_for(dir.path());
+        let rows = crate::link::agent_rows(&p).unwrap();
+        let st = |n: &str| {
+            rows.iter().find(|r| r["name"] == n).unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(st("worker-1"), "gone");
+        assert_eq!(st("lead"), "idle");
     }
 }

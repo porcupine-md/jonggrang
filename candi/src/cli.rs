@@ -50,7 +50,7 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "    SKIP if a Candi skill is already in your context. Otherwise run: candi --skill\n",
     "  Help a human understand or set up Candi, or debug a problem with it:\n",
     "    candi is the Jonggrang v2 runtime, a local fork of herdr; read its README and NOTICE\n",
-    "    in the Jonggrang repository (herdr/ directory)",
+    "    in the Jonggrang repository (candi/ directory)",
 );
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {

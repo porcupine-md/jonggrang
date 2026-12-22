@@ -1394,6 +1394,109 @@ fn bash_reads_of_sensitive_files_blocked() {
     assert!(!is_block(&bash("cat .env")));
 }
 
+/// Managed agents never read env files, git-ignored or not (the secret
+/// would enter the LLM context); templates stay readable. Unmanaged
+/// sessions keep the v1 rule (git-ignored `.env` is readable).
+#[test]
+fn managed_agents_never_read_env_files() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".env\n.env.*\n!.env.example\n").unwrap();
+    for f in [".env", ".env.local", ".env.production"] {
+        std::fs::write(root.join(f), "API_KEY=sekret").unwrap();
+    }
+    for f in [".env.example", ".env.sample", ".env.template"] {
+        std::fs::write(root.join(f), "API_KEY=").unwrap();
+    }
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app/.env"), "API_KEY=sekret").unwrap();
+    std::os::unix::fs::symlink(root.join(".env"), root.join("notes.txt")).unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let managed = ident(Some("worker-1"), Some(Role::Worker), &root);
+    let human = ident(None, None, &root);
+    let run = |id: &Identity, tool: &str, input: Value| {
+        decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude(tool, input, &root),
+            id,
+            &l,
+            &i,
+        )
+    };
+    let denied_reads: &[(&str, Value)] = &[
+        ("Read", json!({"file_path": ".env"})),
+        ("Read", json!({"file_path": ".env.local"})),
+        ("Read", json!({"file_path": "app/.env"})),
+        ("Read", json!({"file_path": root.join(".env.production")})),
+        ("Read", json!({"file_path": "notes.txt"})), // symlink to .env
+        ("Grep", json!({"pattern": "KEY", "path": ".env"})),
+        (
+            "Grep",
+            json!({"pattern": "KEY", "path": ".", "glob": ".env*"}),
+        ),
+    ];
+    for (tool, input) in denied_reads {
+        let o = run(&managed, tool, input.clone());
+        assert_eq!(
+            o.policy,
+            Some("block-sensitive-files"),
+            "{tool} {input}: {o:?}"
+        );
+        assert!(reason(&o).contains("even when git-ignored"), "{o:?}");
+    }
+    for cmd in [
+        "cat .env",
+        "less .env.local",
+        "head -1 app/.env",
+        "tail .env",
+        "grep KEY .env",
+        "source .env",
+        ". ./.env",
+        "xargs < .env",
+        "export $(cat .env | xargs)",
+        "cat .env*",
+        "cat notes.txt",
+    ] {
+        let o = run(&managed, "Bash", json!({"command": cmd}));
+        assert_eq!(o.policy, Some("block-secret-commands"), "{cmd}: {o:?}");
+    }
+    // Templates are fine for everyone.
+    for f in [".env.example", ".env.sample", ".env.template"] {
+        assert!(
+            !is_block(&run(&managed, "Read", json!({"file_path": f}))),
+            "{f}"
+        );
+        let cmd = format!("cat {f}");
+        assert!(
+            !is_block(&run(&managed, "Bash", json!({"command": cmd}))),
+            "{f}"
+        );
+    }
+    assert!(!is_block(&run(
+        &managed,
+        "Bash",
+        json!({"command": "echo .env"})
+    )));
+    assert!(!is_block(&run(
+        &managed,
+        "Read",
+        json!({"file_path": "src/env.rs"})
+    )));
+    // Unmanaged: v1 rule, git-ignored .env is readable.
+    assert!(!is_block(&run(
+        &human,
+        "Read",
+        json!({"file_path": ".env"})
+    )));
+    assert!(!is_block(&run(
+        &human,
+        "Bash",
+        json!({"command": "cat .env"})
+    )));
+}
+
 fn bash_pair(
     root: &Path,
     id: &Identity,
