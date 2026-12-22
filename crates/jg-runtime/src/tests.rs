@@ -619,3 +619,89 @@ fn live_candi() {
     h.call("workspace.close", json!({ "workspace_id": ws }))
         .unwrap();
 }
+
+#[test]
+fn pane_move_tab_create_list_rename_close_shapes() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "pane_moved", "pane": { "pane_id": "p2" } })),
+        ok(json!({ "type": "pane_moved", "created_tab": { "tab_id": "w1:t9" } })),
+        ok(json!({
+            "type": "tab_created",
+            "tab": { "tab_id": "w1:t2", "label": "files" },
+            "root_pane": { "pane_id": "w1-p8" }
+        })),
+        ok(json!({
+            "type": "tab_list",
+            "tabs": [{
+                "tab_id": "w1:t1", "workspace_id": "w1", "label": "team",
+                "number": 1, "focused": true, "pane_count": 2, "agent_status": "idle"
+            }]
+        })),
+        ok(json!({ "type": "pane_renamed", "pane": { "pane_id": "p1" } })),
+        ok(json!({ "type": "pane_closed" })),
+    ]);
+    h.move_pane("p2", "w1:t1", "down", "p1", 0.5).unwrap();
+    assert_eq!(h.new_tab("p3", Some("w1"), Some("git")).unwrap(), "w1:t9");
+    assert_eq!(
+        h.tab_create(Some("w1"), Some("files"), Some("/tmp/proj"))
+            .unwrap(),
+        ("w1:t2".into(), "w1-p8".into())
+    );
+    assert_eq!(
+        h.tab_list(Some("w1")).unwrap(),
+        vec![TabSummary {
+            tab_id: "w1:t1".into(),
+            workspace_id: "w1".into(),
+            label: "team".into(),
+        }]
+    );
+    h.rename_pane("p1", "board").unwrap();
+    h.close_pane("p9").unwrap();
+
+    let mv = rx.recv().unwrap();
+    assert_eq!(mv["method"], "pane.move");
+    assert_eq!(
+        mv["params"],
+        json!({
+            "pane_id": "p2",
+            "focus": false,
+            "destination": {
+                "type": "tab",
+                "tab_id": "w1:t1",
+                "target_pane_id": "p1",
+                "split": "down",
+                "ratio": 0.5
+            }
+        })
+    );
+    let nt = rx.recv().unwrap();
+    assert_eq!(nt["method"], "pane.move");
+    assert_eq!(
+        nt["params"],
+        json!({
+            "pane_id": "p3",
+            "focus": false,
+            "destination": { "type": "new_tab", "workspace_id": "w1", "label": "git" }
+        })
+    );
+    let tc = rx.recv().unwrap();
+    assert_eq!(tc["method"], "tab.create");
+    assert_eq!(
+        tc["params"],
+        json!({ "focus": false, "workspace_id": "w1", "label": "files", "cwd": "/tmp/proj" })
+    );
+    let tl = rx.recv().unwrap();
+    assert_eq!(tl["method"], "tab.list");
+    assert_eq!(tl["params"], json!({ "workspace_id": "w1" }));
+    let rn = rx.recv().unwrap();
+    assert_eq!(rn["method"], "pane.rename");
+    assert_eq!(rn["params"], json!({ "pane_id": "p1", "label": "board" }));
+    let cl = rx.recv().unwrap();
+    assert_eq!(cl["method"], "pane.close");
+    assert_eq!(cl["params"], json!({ "pane_id": "p9" }));
+
+    assert!(matches!(
+        h.move_pane("p2", "t", "left", "p1", 0.5),
+        Err(Error::Invalid(_))
+    ));
+}

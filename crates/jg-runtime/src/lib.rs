@@ -17,6 +17,7 @@
 //!   cargo test -p jg-runtime -- --ignored --nocapture live_candi
 //! jonggrang runtime --session jgtest-rt server stop && jonggrang runtime session delete jgtest-rt
 //! ```
+pub mod layout;
 mod live;
 pub use live::{live_view, shown_status, PaneLive, PaneProbe};
 
@@ -451,6 +452,132 @@ impl Candi {
             Err(e) => Err(e.into_error("pane.get")),
         }
     }
+
+    /// `pane.move` into `tab_id`, splitting `target_pane_id` so it keeps
+    /// `ratio` and `pane_id` takes the `direction` side (`right` or `down`).
+    pub fn move_pane(
+        &self,
+        pane_id: &str,
+        tab_id: &str,
+        direction: &str,
+        target_pane_id: &str,
+        ratio: f32,
+    ) -> Result<()> {
+        if direction != "right" && direction != "down" {
+            return Err(Error::Invalid(format!(
+                "split direction must be right|down, got {direction:?}"
+            )));
+        }
+        self.call(
+            "pane.move",
+            json!({
+                "pane_id": pane_id,
+                "focus": false,
+                "destination": {
+                    "type": "tab",
+                    "tab_id": tab_id,
+                    "target_pane_id": target_pane_id,
+                    "split": direction,
+                    "ratio": ratio.clamp(0.1, 0.9),
+                },
+            }),
+        )
+        .map(|_| ())
+    }
+
+    /// `pane.move` with destination `new_tab`. Returns the created tab id.
+    pub fn new_tab(
+        &self,
+        pane_id: &str,
+        workspace_id: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<String> {
+        let mut destination = serde_json::Map::new();
+        destination.insert("type".into(), json!("new_tab"));
+        if let Some(id) = workspace_id {
+            destination.insert("workspace_id".into(), json!(id));
+        }
+        if let Some(label) = label {
+            destination.insert("label".into(), json!(label));
+        }
+        let r = self.call(
+            "pane.move",
+            json!({
+                "pane_id": pane_id,
+                "focus": false,
+                "destination": Value::Object(destination),
+            }),
+        )?;
+        require_str(&r, &["created_tab", "tab_id"], "pane.move")
+    }
+
+    /// `pane.close`.
+    pub fn close_pane(&self, pane_id: &str) -> Result<()> {
+        self.call("pane.close", json!({ "pane_id": pane_id }))
+            .map(|_| ())
+    }
+
+    /// `tab.create`. Returns `(tab_id, root_pane_id)`.
+    pub fn tab_create(
+        &self,
+        workspace_id: Option<&str>,
+        label: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<(String, String)> {
+        const M: &str = "tab.create";
+        let mut params = serde_json::Map::new();
+        params.insert("focus".into(), json!(false));
+        if let Some(id) = workspace_id {
+            params.insert("workspace_id".into(), json!(id));
+        }
+        if let Some(label) = label {
+            params.insert("label".into(), json!(label));
+        }
+        if let Some(cwd) = cwd {
+            params.insert("cwd".into(), json!(cwd));
+        }
+        let r = self.call(M, Value::Object(params))?;
+        Ok((
+            require_str(&r, &["tab", "tab_id"], M)?,
+            require_str(&r, &["root_pane", "pane_id"], M)?,
+        ))
+    }
+
+    /// `tab.list`, optionally limited to one workspace.
+    pub fn tab_list(&self, workspace_id: Option<&str>) -> Result<Vec<TabSummary>> {
+        let params = match workspace_id {
+            Some(id) => json!({ "workspace_id": id }),
+            None => json!({}),
+        };
+        let r = self.call("tab.list", params)?;
+        let tabs = r
+            .get("tabs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Error::Other(format!("candi tab.list: response missing tabs: {r}")))?;
+        tabs.iter()
+            .map(|t| {
+                Ok(TabSummary {
+                    tab_id: require_str(t, &["tab_id"], "tab.list")?,
+                    workspace_id: require_str(t, &["workspace_id"], "tab.list")?,
+                    label: get_str(t, &["label"]).unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// `pane.rename`.
+    pub fn rename_pane(&self, pane_id: &str, label: &str) -> Result<()> {
+        self.call("pane.rename", json!({ "pane_id": pane_id, "label": label }))
+            .map(|_| ())
+    }
+}
+
+/// One row of `tab.list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabSummary {
+    pub tab_id: String,
+    pub workspace_id: String,
+    pub label: String,
 }
 
 /// Socket read timeout: the call's own `timeout_ms` (top level or under
