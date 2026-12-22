@@ -205,6 +205,26 @@ and an editable, unique **name**. Old names stay as aliases, so any command
 or tool takes a name, a former name or an id. Output shows the current name.
 `jonggrang link send '*' …` messages everyone.
 
+### Global team config
+
+`jonggrang setup` creates or updates `~/.config/jonggrang/jonggrang.yaml`
+(`$XDG_CONFIG_HOME`), the team `up` uses in projects without their own file.
+On a terminal it asks: lead harness, `max_agents`, team tab layout, board
+position, files and git tabs, and starter workers (default none: the lead adds
+them). It shows the YAML before writing; an existing file can be kept, edited
+(answers prefilled from it) or overwritten.
+
+```bash
+jonggrang setup                                   # interactive
+jonggrang setup --lead pi --max-agents 4 --yes    # flags over the existing file, write
+jonggrang setup --layout grid --worker claude --worker pi --print   # show, write nothing
+```
+
+Flags: `--lead`, `--max-agents`, `--layout`, `--board`, `--no-files`,
+`--no-git`, `--worker <harness>` (repeat), `--yes`, `--print`. Without a
+terminal and without `--yes` it prints the YAML and writes nothing. The file
+is validated like `jonggrang.yaml` and written atomically.
+
 ### Files and git
 
 ```bash
@@ -295,6 +315,7 @@ its paths.
 | Command | What |
 |---|---|
 | `jonggrang init` | create `.jonggrang/`, hooks, MCP |
+| `jonggrang setup` | create or update the global team config |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |

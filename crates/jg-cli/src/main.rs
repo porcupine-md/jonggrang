@@ -12,6 +12,7 @@ mod engine;
 #[cfg(test)]
 mod fakecandi;
 mod files;
+mod globalsetup;
 mod hook;
 mod link;
 mod memory;
@@ -55,6 +56,9 @@ pub struct AgentArg {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create or update the global team config
+    /// (~/.config/jonggrang/jonggrang.yaml): asks on a terminal, else flags.
+    Setup(globalsetup::SetupArgs),
     /// Create .jonggrang/, git-ignore it and install hooks + MCP for agent kinds.
     Init {
         /// Agent kinds to wire up.
@@ -360,8 +364,13 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::Skill { topic, list } = &cli.cmd {
         return skill::run(topic.as_deref(), *list, json);
     }
+    let cmd = match cli.cmd {
+        Cmd::Setup(a) => return globalsetup::run(a, json),
+        c => c,
+    };
     let root = project::resolve_root(cli.root.as_deref());
-    match cli.cmd {
+    match cmd {
+        Cmd::Setup(_) => unreachable!("handled above"),
         Cmd::Init { agents } => setup::init(&root, &agents, json),
         Cmd::Doctor => setup::doctor(&root, json),
         Cmd::Task(c) => {
