@@ -49,6 +49,7 @@ no tool, run the `jonggrang …` CLI through bash.
 | show who leases what | `lease_list` | `jonggrang lease list` |
 | add a glob to my lease | `lease_extend` | edit the file (auto-extends) |
 | add a task (lead only) | `task_add` | `jonggrang task add …` |
+| rename an agent (lead) | `agent_rename` | `jg_agent_rename` |
 | report context use | `heartbeat` | automatic |
 
 For full parameters, run `jonggrang skill tools`.

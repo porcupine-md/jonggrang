@@ -267,9 +267,23 @@ impl Ledger for FakeLedger {
         self.agents
             .borrow()
             .iter()
-            .find(|a| a.name == name)
+            .find(|a| a.id == name || a.name == name || a.aliases.iter().any(|x| x == name))
             .cloned()
             .ok_or_else(|| Error::NotFound(name.into()))
+    }
+    fn rename_agent(&self, who: &str, new_name: &str) -> Result<AgentInfo> {
+        let mut agents = self.agents.borrow_mut();
+        let a = agents
+            .iter_mut()
+            .find(|a| a.id == who || a.name == who || a.aliases.iter().any(|x| x == who))
+            .ok_or_else(|| Error::NotFound(who.into()))?;
+        if a.name != new_name {
+            let old = std::mem::replace(&mut a.name, new_name.to_string());
+            if !a.aliases.contains(&old) {
+                a.aliases.push(old);
+            }
+        }
+        Ok(a.clone())
     }
     fn list_agents(&self) -> Result<Vec<AgentInfo>> {
         Ok(self.agents.borrow().clone())
@@ -609,6 +623,7 @@ const ALL_TOOLS: &[&str] = &[
     "task_block",
     "task_wait",
     "task_add",
+    "agent_rename",
     "lease_list",
     "lease_extend",
     "link_send",
@@ -1430,4 +1445,54 @@ fn task_wait_tool() {
         &i,
     );
     assert!(err && t.contains("no current task"), "{t}");
+}
+
+#[test]
+fn agent_rename_is_lead_only_and_tells_the_team() {
+    let l = FakeLedger::new();
+    for (n, r) in [("lead", Role::Lead), ("worker-1", Role::Worker)] {
+        l.register_agent(AgentInfo {
+            id: n.into(),
+            name: n.into(),
+            aliases: vec![],
+            role: r,
+            kind: "claude".into(),
+            pane_id: None,
+            status: "idle".into(),
+            context_used: None,
+            last_seen: 0,
+        })
+        .unwrap();
+    }
+    let i = FakeInbox::default();
+    let lead = ident(Some("lead"), Some(Role::Lead));
+    let (t, err) = call(
+        "agent_rename",
+        json!({"agent": "worker-1", "name": "w1b"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(err && t.contains("only the lead"), "{t}");
+    assert!(i.msgs.borrow().is_empty());
+    let (t, err) = call(
+        "agent_rename",
+        json!({"agent": "worker-1", "name": "w1b"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    let bodies: Vec<String> = i.msgs.borrow().iter().map(|m| m.body.clone()).collect();
+    assert!(
+        bodies.iter().any(|b| {
+            b.contains("worker-1 is now w1b") && b.contains("messages to worker-1 still arrive")
+        }),
+        "{bodies:?}"
+    );
+    assert!(
+        bodies.iter().any(|b| b.contains("You were renamed") && b.contains("w1b")),
+        "{bodies:?}"
+    );
+    assert_eq!(l.get_agent("worker-1").unwrap().name, "w1b");
 }

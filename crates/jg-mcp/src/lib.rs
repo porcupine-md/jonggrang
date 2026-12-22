@@ -24,6 +24,39 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
+/// Ledger rename plus the two announcements. `candi`, when the team is
+/// running, also renames the pane label and the candi agent name. The old
+/// name stays an alias (that is `Ledger::rename_agent`).
+pub fn rename_and_tell(
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+    from: &str,
+    who: &str,
+    new_name: &str,
+    candi: Option<&jg_runtime::Candi>,
+) -> Result<AgentInfo> {
+    let before = ledger.get_agent(who)?;
+    let old = before.name.clone();
+    let info = ledger.rename_agent(who, new_name)?;
+    if let (Some(h), Some(pane)) = (candi, info.pane_id.as_deref()) {
+        h.rename_agent(pane, &info.name)?;
+        h.rename_pane(pane, &info.name)?;
+    }
+    if old != info.name {
+        let team = format!(
+            "{old} is now {} (id {}); messages to {old} still arrive",
+            info.name, info.id
+        );
+        let _ = inbox.send(from, BROADCAST, &team);
+        let self_msg = format!(
+            "You were renamed: your name is now {} (id {} unchanged). Sign messages and refer to yourself as {}.",
+            info.name, info.id, info.name
+        );
+        inbox.send(from, &info.id, &self_msg)?;
+    }
+    Ok(info)
+}
+
 /// Serve until EOF on `input`, without runtime liveness (`link_list` shows
 /// the ledger's statuses).
 pub fn serve(
@@ -267,6 +300,7 @@ impl Server<'_> {
             "mem_search" => self.mem_search(args),
             "mem_get" => self.mem_get(args),
             "mem_add" => self.mem_add(args),
+            "agent_rename" => self.agent_rename(args),
             _ => return None,
         })
     }
@@ -502,6 +536,32 @@ impl Server<'_> {
                 ))
             }
         }
+    }
+
+    fn agent_rename(&self, args: &Map<String, Value>) -> ToolOut {
+        if self.id.role != Some(Role::Lead) {
+            return Err(
+                "agent_rename refused: only the lead may rename agents; link_send the lead to ask"
+                    .into(),
+            );
+        }
+        let who = req_str(args, "agent")?;
+        let name = req_str(args, "name")?;
+        let from = self.me()?.to_string();
+        let candi = jg_runtime::Candi::connect().ok();
+        let info = rename_and_tell(
+            self.ledger,
+            self.inbox,
+            &from,
+            &who,
+            &name,
+            candi.as_ref(),
+        )
+        .map_err(fmt_err)?;
+        Ok(format!(
+            "renamed to {} (id {}); the old name still resolves",
+            info.name, info.id
+        ))
     }
 
     fn task_add(&self, args: &Map<String, Value>) -> ToolOut {
@@ -1000,6 +1060,15 @@ pub fn tool_defs() -> Vec<Value> {
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
             }),
             &["title"],
+        ),
+        tool(
+            "agent_rename",
+            "Rename an agent. The old name stays an alias, so messages to it still arrive. Lead only. Tells the team and the renamed agent.",
+            json!({
+                "agent": {"type": "string", "description": "Agent id, current name or former name."},
+                "name": {"type": "string", "description": "New display name."}
+            }),
+            &["agent", "name"],
         ),
         tool(
             "lease_list",

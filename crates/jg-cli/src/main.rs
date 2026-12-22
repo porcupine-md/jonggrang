@@ -280,8 +280,14 @@ pub enum AgentCmd {
     Add(agentcmd::AddArgs),
     /// Stop a running agent: close its pane, put its task back in the queue.
     Stop(agentcmd::StopArgs),
-    /// Rename an agent; the old name stays as an alias (not implemented yet).
-    Rename { agent: String, new_name: String },
+    /// Rename an agent; the old name stays as an alias.
+    Rename {
+        agent: String,
+        new_name: String,
+        /// Also update the name in jonggrang.yaml.
+        #[arg(long)]
+        save: bool,
+    },
 }
 
 /// `jonggrang hook <event> --agent <kind>` with no other flags. Skips clap:
@@ -388,9 +394,11 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
         Cmd::Agent(AgentCmd::Add(a)) => agentcmd::add(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::Stop(a)) => agentcmd::stop(&project::open(&root)?, a, json),
-        Cmd::Agent(AgentCmd::Rename { agent, new_name }) => {
-            rename::run(&project::open(&root)?, &agent, &new_name, json)
-        }
+        Cmd::Agent(AgentCmd::Rename {
+            agent,
+            new_name,
+            save,
+        }) => rename::run_with(&project::open(&root)?, &agent, &new_name, save, json),
         Cmd::Layout {
             tab,
             preset,

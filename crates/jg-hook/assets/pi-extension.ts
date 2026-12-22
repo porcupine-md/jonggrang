@@ -283,6 +283,16 @@ export default function (pi: ExtensionAPI) {
     }),
     (p) => ["link", "send", String(p.to ?? ""), String(p.message ?? "")],
   );
+  cliTool(
+    "agent_rename",
+    "Agent: rename",
+    "Rename an agent (lead only). The old name stays an alias. Tells the team and the renamed agent.",
+    Type.Object({
+      agent: Type.String({ description: "Agent id, current name or former name" }),
+      name: Type.String({ description: "New display name" }),
+    }),
+    (p) => ["agent", "rename", String(p.agent ?? ""), String(p.name ?? ""), "--json"],
+  );
   cliTool("link_inbox", "Link: inbox", "Read (and acknowledge) unread link messages for this agent, as JSON.", none, () => ["link", "inbox", "--json"]);
   cliTool("link_list", "Link: list", "List jonggrang agents in this project, as JSON.", none, () => ["link", "list", "--json"]);
 }

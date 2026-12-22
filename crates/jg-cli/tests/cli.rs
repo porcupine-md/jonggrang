@@ -552,7 +552,7 @@ fn mcp_lists_all_tools() {
         .collect();
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "jonggrang");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 18);
     let text = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("Claimed task t1"), "{text}");
 }
