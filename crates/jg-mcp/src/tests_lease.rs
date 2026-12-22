@@ -189,3 +189,32 @@ fn request_refused_for_free_or_own_paths() {
     assert!(err && out.contains("no task leases"), "{out}");
     assert!(i.msgs.borrow().is_empty());
 }
+
+/// With a ledger whose root is not a jonggrang project (a fake's empty root
+/// resolves to the test's working directory, the crate dir), the tools
+/// refuse instead of creating `.jonggrang/state.db` there.
+#[test]
+fn no_state_db_outside_a_project() {
+    let l = FakeLedger::new();
+    let i = FakeInbox::default();
+    for (name, args) in [
+        ("lease_request", json!({"path": "src/c.rs", "reason": "x"})),
+        ("lease_release", json!({"glob": "src/c.rs"})),
+        ("lease_requests", json!({})),
+    ] {
+        let (out, err) = call(name, args, &as_agent("w1"), &l, &i);
+        assert!(
+            err && out.contains("not a jonggrang project"),
+            "{name}: {out}"
+        );
+    }
+    let stray = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".jonggrang");
+    assert!(!stray.exists(), "{} left behind", stray.display());
+    // Nor in a plain directory given as root.
+    let d = tempfile::tempdir().unwrap();
+    let mut l = FakeLedger::new();
+    l.root = d.path().to_path_buf();
+    let (out, err) = call("lease_requests", json!({}), &as_agent("w1"), &l, &i);
+    assert!(err && out.contains("not a jonggrang project"), "{out}");
+    assert!(!d.path().join(".jonggrang").exists());
+}

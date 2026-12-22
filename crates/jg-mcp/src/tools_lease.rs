@@ -51,8 +51,18 @@ pub(crate) fn call(srv: &Server, name: &str, args: &Map<String, Value>) -> Optio
     })
 }
 
+/// The SQLite ledger of the server's project. Refused when the root has no
+/// `.jonggrang/` directory: opening would create a fresh database there
+/// (e.g. in the test's working directory for a fake ledger's empty root).
 fn ledger(srv: &Server) -> Result<SqliteLedger, String> {
-    SqliteLedger::open(srv.ledger.root()).map_err(fmt_err)
+    let root = srv.ledger.root();
+    if root.as_os_str().is_empty() || !root.join(".jonggrang").is_dir() {
+        return Err(format!(
+            "not a jonggrang project: {:?} has no .jonggrang directory",
+            root
+        ));
+    }
+    SqliteLedger::open(root).map_err(fmt_err)
 }
 
 /// Store `body` for `to` (an agent id) and deliver it live when possible.
