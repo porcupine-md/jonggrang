@@ -257,7 +257,43 @@ pub enum AgentCmd {
     },
 }
 
+/// `jonggrang hook <event> --agent <kind>` with no other flags. Skips clap:
+/// the hook runs on every agent tool call, and parsing the full CLI is pure
+/// overhead there. `--help`, `--root`, `--json` and a missing argument fall
+/// through to clap.
+///
+/// With `-Wl,-z,pack-relative-relocs` (see `.cargo/config.toml`) this cut the
+/// avg of 200 `hook pre_tool --agent claude </dev/null` runs from 3.46 ms to
+/// 2.72 ms (RELR alone was 3.36 ms).
+fn hook_fast() -> Option<i32> {
+    let mut args = std::env::args();
+    let _argv0 = args.next();
+    if args.next().as_deref() != Some("hook") {
+        return None;
+    }
+    let mut event = None;
+    let mut kind = None;
+    while let Some(a) = args.next() {
+        if a == "--agent" {
+            kind = args.next();
+        } else if let Some(k) = a.strip_prefix("--agent=") {
+            kind = Some(k.to_string());
+        } else if a.starts_with('-') {
+            return None;
+        } else if event.is_none() {
+            event = Some(a);
+        } else {
+            return None;
+        }
+    }
+    Some(hook::run(&event?, &kind?))
+}
+
 fn main() {
+    // The common hook invocation never touches clap or the candi router.
+    if let Some(code) = hook_fast() {
+        std::process::exit(code);
+    }
     // `runtime …` (candi) and --version are routed before clap; the hook
     // path pays nothing for the embedded runtime.
     match runtime::route(&std::env::args_os().collect::<Vec<_>>()) {

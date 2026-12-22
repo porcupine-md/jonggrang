@@ -1,0 +1,14 @@
+# Release (and every other) link on Linux packs relative relocations
+# (`-Wl,-z,pack-relative-relocs`, DT_RELR). `jonggrang hook` is BIND_NOW and
+# runs on every agent tool call; relative relocs were ~47k (RELA 1.1 MiB).
+#
+# Measured 2026-12-22, interleaved avg of 200
+# `jonggrang hook pre_tool --agent claude </dev/null` (python subprocess):
+#   baseline (clap, no RELR):          3.46 ms
+#   pack-relative-relocs only:         3.36 ms
+#   RELR + hook fast path (skip clap): 2.72 ms
+#
+# Linux only. `scripts/install.sh` sets RUSTFLAGS (which replaces these
+# rustflags) when the linker rejects the flag, so an older ld still builds.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]

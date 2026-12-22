@@ -49,7 +49,49 @@ if has jonggrang; then
   CARGO="$(find_tool cargo "$HOME/.cargo/bin/cargo")" || die "cargo not found (install Rust: https://rustup.rs)"
 fi
 
+# `.cargo/config.toml` passes `-Wl,-z,pack-relative-relocs` on Linux.
+# Cargo ignores that when `RUSTFLAGS` is set, and an older ld rejects the
+# flag. Probe a throwaway link; on failure (or when the caller already set
+# `RUSTFLAGS`) make the env match what this linker can do.
+linker_has_relr() {
+  local cc tmp
+  cc="$(command -v cc 2>/dev/null || command -v gcc 2>/dev/null || true)"
+  [ -n "$cc" ] || return 1
+  tmp="$(mktemp)"
+  rm -f "$tmp"
+  if echo 'int main(void){return 0;}' | "$cc" -x c - -o "$tmp" -Wl,-z,pack-relative-relocs >/dev/null 2>&1; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+apply_relr_flags() {
+  [ "$(uname -s)" = Linux ] || return 0
+  local relr='-C link-arg=-Wl,-z,pack-relative-relocs'
+  if linker_has_relr; then
+    if [ -n "${RUSTFLAGS+x}" ]; then
+      case " $RUSTFLAGS " in
+        *pack-relative-relocs*) ;;
+        *) export RUSTFLAGS="$RUSTFLAGS $relr" ;;
+      esac
+    fi
+    return 0
+  fi
+  local out="" w
+  for w in ${RUSTFLAGS-}; do
+    case "$w" in
+      *pack-relative-relocs*) ;;
+      *) out="$out $w" ;;
+    esac
+  done
+  export RUSTFLAGS="${out# }"
+  say "linker has no -z pack-relative-relocs; building without it"
+}
+
 if has jonggrang; then
+  apply_relr_flags
   say "building jonggrang (cargo --release)"
   ( cd "$ROOT" && CARGO_TARGET_DIR="$ROOT/target" "$CARGO" build --release -p jg-cli )
   install_bin "$ROOT/target/release/jonggrang" jonggrang
