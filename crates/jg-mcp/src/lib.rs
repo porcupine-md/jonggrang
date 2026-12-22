@@ -11,6 +11,11 @@ use std::io::{BufRead, Write};
 /// Optional live delivery: when a message is sent to an idle agent, prompt it.
 pub type Deliver<'a> = &'a dyn Fn(&str, &str) -> Result<()>;
 
+/// Optional runtime access for liveness: called on each `link_list`, it
+/// returns the runtime (candi) when reachable, `None` otherwise. Asked per
+/// call because candi may start or stop while the server runs.
+pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
+
 /// Protocol versions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -19,7 +24,8 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-/// Serve until EOF on `input`.
+/// Serve until EOF on `input`, without runtime liveness (`link_list` shows
+/// the ledger's statuses).
 pub fn serve(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
@@ -28,11 +34,26 @@ pub fn serve(
     inbox: &dyn Inbox,
     deliver: Option<Deliver>,
 ) -> Result<()> {
+    serve_live(input, output, id, ledger, inbox, deliver, None)
+}
+
+/// [`serve`] with `probe`: `link_list` then reports candi's live status
+/// (`gone` for a closed pane), exactly like the board and `jonggrang link list`.
+pub fn serve_live(
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    id: &Identity,
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+    deliver: Option<Deliver>,
+    probe: Option<Probe>,
+) -> Result<()> {
     let server = Server {
         id,
         ledger,
         inbox,
         deliver,
+        probe,
     };
     let mut line = String::new();
     loop {
@@ -83,6 +104,7 @@ struct Server<'a> {
     ledger: &'a dyn Ledger,
     inbox: &'a dyn Inbox,
     deliver: Option<Deliver<'a>>,
+    probe: Option<Probe<'a>>,
 }
 
 impl Server<'_> {
@@ -571,6 +593,8 @@ impl Server<'_> {
         if agents.is_empty() {
             return Ok("no agents registered".into());
         }
+        let rt = self.probe.and_then(|p| p());
+        let (live, _) = jg_runtime::live_view(rt.as_deref(), &agents);
         let me = self.id.agent.as_deref();
         let mut rows = Vec::with_capacity(agents.len());
         for a in &agents {
@@ -584,7 +608,7 @@ impl Server<'_> {
                 "name": a.name,
                 "role": a.role.as_str(),
                 "kind": a.kind,
-                "status": a.status,
+                "status": jg_runtime::shown_status(a, &live),
                 "task": task,
                 "context_used": a.context_used.map(round2),
             });

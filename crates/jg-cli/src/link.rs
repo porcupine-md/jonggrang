@@ -210,10 +210,7 @@ pub fn rows_with_live(
     let me = agent_opt(None);
     let mut rows = Vec::new();
     for a in agents {
-        let status = live
-            .get(&a.name)
-            .cloned()
-            .unwrap_or_else(|| a.status.clone());
+        let status = jg_runtime::shown_status(&a, live);
         let task = p.ledger.current_task(&a.name).ok().flatten().map(|t| t.id);
         let mut row = json!({
             "name": a.name,
@@ -269,13 +266,15 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
             Err(Error::Other("not delivered now".into()))
         }
     };
-    jg_mcp::serve(
+    let probe = || candi_at(&p.root).map(|h| Box::new(h) as Box<dyn jg_runtime::PaneProbe>);
+    jg_mcp::serve_live(
         &mut input,
         &mut output,
         &id,
         &p.ledger,
         &p.inbox,
         Some(&deliver),
+        Some(&probe),
     )?;
     Ok(0)
 }

@@ -1018,6 +1018,90 @@ fn link_list_marks_me_and_tasks() {
     assert_eq!(t, "no agents registered");
 }
 
+/// Fake candi: pane `w:p1` is alive and idle, every other pane is closed.
+struct FakeProbe;
+impl jg_runtime::PaneProbe for FakeProbe {
+    fn probe_pane(&self, pane_id: &str) -> Result<bool> {
+        Ok(pane_id == "w:p1")
+    }
+    fn probe_status(&self, _: &str) -> Result<String> {
+        Ok("idle".into())
+    }
+}
+
+/// `link_list` statuses: (name, pane) agents all "working" in the ledger.
+fn listed_statuses(probe: Option<Probe>) -> Vec<(String, String)> {
+    let l = FakeLedger::new();
+    for (n, pane) in [
+        ("lead", Some("w:p1")),
+        ("worker-1", Some("w:p2")),
+        ("worker-2", None),
+    ] {
+        l.register_agent(AgentInfo {
+            name: n.into(),
+            role: Role::Worker,
+            kind: "claude".into(),
+            pane_id: pane.map(Into::into),
+            status: "working".into(),
+            context_used: None,
+            last_seen: 0,
+        })
+        .unwrap();
+    }
+    let input = format!("{}\n", call_msg("link_list", json!({})));
+    let mut inp = std::io::Cursor::new(input.into_bytes());
+    let mut out = Vec::new();
+    let i = FakeInbox::default();
+    serve_live(&mut inp, &mut out, &worker(), &l, &i, None, probe).unwrap();
+    let reply: Value = serde_json::from_slice(&out).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let rows: Value = serde_json::from_str(text).unwrap();
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap().to_string(),
+                r["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// A closed pane shows `gone`, a live one candi's status; no pane recorded
+/// keeps the ledger's status, as on the board.
+#[test]
+fn link_list_uses_runtime_liveness() {
+    let probe = || Some(Box::new(FakeProbe) as Box<dyn jg_runtime::PaneProbe>);
+    assert_eq!(
+        listed_statuses(Some(&probe)),
+        pairs(&[
+            ("lead", "idle"),
+            ("worker-1", "gone"),
+            ("worker-2", "working")
+        ])
+    );
+}
+
+/// candi unreachable (probe gives nothing) or no probe at all: ledger statuses.
+#[test]
+fn link_list_without_runtime_shows_ledger() {
+    let ledger_only = pairs(&[
+        ("lead", "working"),
+        ("worker-1", "working"),
+        ("worker-2", "working"),
+    ]);
+    let unreachable = || None;
+    assert_eq!(listed_statuses(Some(&unreachable)), ledger_only);
+    assert_eq!(listed_statuses(None), ledger_only);
+}
+
 #[test]
 fn heartbeat_validates_and_records() {
     let l = FakeLedger::new();

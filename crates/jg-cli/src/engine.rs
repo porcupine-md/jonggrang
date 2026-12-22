@@ -19,16 +19,7 @@ pub const STALE_SECS: i64 = 600;
 /// Engine log lines kept for display.
 const LOG_KEEP: usize = 30;
 
-/// What candi says about an agent's pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneLive {
-    /// `pane.get` answered.
-    Alive,
-    /// `pane.get` said `pane_not_found`.
-    Gone,
-    /// No pane recorded, or candi not reachable: cannot tell.
-    Unknown,
-}
+pub use jg_runtime::PaneLive;
 
 /// Why `t` should go back to the queue, if it should: its assignee is not
 /// registered, its pane is gone, or it has been silent for [`STALE_SECS`]
@@ -61,35 +52,13 @@ pub fn reclaim_reason(
     None
 }
 
-/// candi's view of each agent: its live status (only agents candi can tell
-/// about; `gone` when its pane is closed) and whether its pane exists. The
-/// board, `watch` and `link list` all use this, so they agree.
+/// candi's view of each agent (see [`jg_runtime::live_view`]). The board,
+/// `watch`, `link list` and the MCP `link_list` tool all use it, so they agree.
 pub fn live_view(
     h: Option<&Candi>,
     agents: &[AgentInfo],
 ) -> (HashMap<String, String>, HashMap<String, PaneLive>) {
-    let mut live: HashMap<String, String> = HashMap::new();
-    let mut panes: HashMap<String, PaneLive> = HashMap::new();
-    for a in agents {
-        let state = match (h, a.pane_id.as_deref().filter(|s| !s.is_empty())) {
-            (Some(h), Some(pane)) => match h.pane_exists(pane) {
-                Ok(true) => {
-                    if let Ok(st) = h.agent_status(pane) {
-                        live.insert(a.name.clone(), st);
-                    }
-                    PaneLive::Alive
-                }
-                Ok(false) => {
-                    live.insert(a.name.clone(), "gone".into());
-                    PaneLive::Gone
-                }
-                Err(_) => PaneLive::Unknown,
-            },
-            _ => PaneLive::Unknown,
-        };
-        panes.insert(a.name.clone(), state);
-    }
-    (live, panes)
+    jg_runtime::live_view(h.map(|h| h as &dyn jg_runtime::PaneProbe), agents)
 }
 
 /// Title for an agent's pane: `worker-1 · claude · t1 Todo store`.
