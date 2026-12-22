@@ -303,7 +303,7 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
 | `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
-| `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory | new |
+| `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory, the `jonggrang skill` pointer; an unmanaged session gets only the pointer | new |
 | `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
 
 ## Project memory
@@ -482,7 +482,41 @@ carries its own memory and later tasks start from it.
 extension. They call the bare command `jonggrang` when `jonggrang` on `PATH`
 resolves (canonical path) to the binary running `init`, else its absolute
 path. `jonggrang up` runs `init` (all agent kinds) first when the project has
-no `.jonggrang/state.db`, saying so in one line on stderr.
+no `.jonggrang/state.db`, saying so in one line on stderr. `.claude/settings.json`
+also gets `permissions.allow` `Bash(<bin> skill:*)` (an older rule for another
+binary path is replaced), so reading the skill never prompts, even with
+`up --ask`.
+
+## Agent skill
+
+The agents' playbook lives **only in the binary**: nothing is installed into
+the project (no `.claude/skills/`, no `.pi/skills/`). Sources:
+`crates/jg-cli/assets/skill/` (`SKILL.md` = the playbook, `hooks.md`,
+`cli.md`, `lead.md`, `memory.md`), embedded with `include_str!`; the `tools`
+topic is rendered at run time from `jg_mcp::tool_defs()` plus the `jg_` tools
+the Pi extension registers (parsed from its source), so it cannot drift.
+
+- `jonggrang skill` prints the playbook (mental model, tool names for Claude
+  and Pi side by side, work loop, situation → action table, messages, memory,
+  what never to do, lead summary, read-only CLI); with `JG_AGENT` set it
+  starts with a "you are X, use these tool names" line. `jonggrang skill
+  <topic>` (tools, hooks, cli, lead, memory) prints a reference; `--list`
+  lists topics; `--json` wraps them. It needs no project (handled before root
+  resolution), so it works from any cwd.
+- Delivery: `up` starts every agent with `--append-system-prompt "<one line:
+  you are in a jonggrang team; before anything else run `jonggrang skill` and
+  follow it; `jonggrang skill <topic>` for details>"` (Claude Code and Pi take
+  the same flag; candi shell-quotes each argument, the line has no control or
+  quote characters). The session-start hook context (managed and unmanaged
+  sessions), the kickoff and the MCP server instructions carry the same
+  one-line pointer (`jg_hook::skill_pointer`). The command is `jonggrang
+  skill`, or the absolute binary path when `jonggrang` on PATH is not this
+  binary.
+- Tests (`jg-cli/src/skill.rs`) fail when an MCP tool, one of its parameters
+  or a Pi `jg_` tool is missing from the playbook/tools topic, when a quoted
+  `jonggrang …` command no longer parses, when a block message quoted in
+  `hooks.md` no longer exists in the hook code, or when the text would trip
+  `sanitize-output`.
 
 ## Not in scope yet
 

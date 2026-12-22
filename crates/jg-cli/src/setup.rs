@@ -8,29 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub const KINDS: &[&str] = &["claude", "pi"];
 
-/// This binary, canonicalized: what hooks and MCP configs point at.
-pub fn self_bin() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe().context("locate jonggrang binary")?;
-    Ok(exe.canonicalize().unwrap_or(exe))
-}
-
-/// What hooks, `.mcp.json` and the Pi extension call: the bare command
-/// `jonggrang` when it resolves on PATH to this very binary (so configs
-/// survive a reinstall and read cleanly), else this binary's absolute path.
+/// See [`jg_hook::hook_bin`].
 pub fn hook_bin() -> anyhow::Result<PathBuf> {
-    let me = self_bin()?;
-    Ok(bare_if_on_path(&me, on_path("jonggrang").as_deref()))
-}
-
-fn bare_if_on_path(me: &Path, on_path: Option<&Path>) -> PathBuf {
-    let same = on_path
-        .and_then(|p| p.canonicalize().ok())
-        .is_some_and(|p| p == me);
-    if same {
-        PathBuf::from("jonggrang")
-    } else {
-        me.to_path_buf()
-    }
+    Ok(jg_hook::hook_bin()?)
 }
 
 fn rel(root: &Path, p: &Path) -> String {
@@ -206,12 +186,7 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-fn on_path(cmd: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(cmd))
-        .find(|p| p.is_file())
-}
+use jg_hook::on_path;
 
 pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     let mut checks: Vec<(String, bool, String)> = Vec::new();
@@ -329,28 +304,4 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(if all_ok { 0 } else { 1 })
-}
-
-#[cfg(test)]
-mod hook_bin_tests {
-    use super::*;
-
-    #[test]
-    fn bare_only_when_path_resolves_to_self() {
-        let dir = tempfile::tempdir().unwrap();
-        let me = dir.path().join("real/jonggrang");
-        std::fs::create_dir_all(me.parent().unwrap()).unwrap();
-        std::fs::write(&me, "").unwrap();
-        let me = me.canonicalize().unwrap();
-        let link = dir.path().join("jonggrang");
-        std::os::unix::fs::symlink(&me, &link).unwrap();
-        let other = dir.path().join("other");
-        std::fs::write(&other, "").unwrap();
-        assert_eq!(
-            bare_if_on_path(&me, Some(&link)),
-            PathBuf::from("jonggrang")
-        );
-        assert_eq!(bare_if_on_path(&me, Some(&other)), me);
-        assert_eq!(bare_if_on_path(&me, None), me);
-    }
 }

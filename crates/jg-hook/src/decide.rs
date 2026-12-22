@@ -843,8 +843,23 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The one-line pointer to the playbook (`jonggrang skill`).
+pub fn skill_pointer() -> String {
+    let cmd = crate::install::skill_command();
+    format!(
+        "Run `{cmd}` first and follow it (`{cmd} <topic>` for details, `{cmd} --list` for topics)."
+    )
+}
+
 fn session_start(st: &mut St) -> Block {
-    let agent = st.id.agent.clone()?;
+    let Some(agent) = st.id.agent.clone() else {
+        // Unmanaged session in a jonggrang project: just the pointer.
+        st.contexts.push(format!(
+            "[jonggrang] This project is coordinated by jonggrang (tasks, file leases, guardrail hooks). {}",
+            skill_pointer()
+        ));
+        return None;
+    };
     let role = st.id.role.unwrap_or(Role::Worker);
     match st.ledger.get_agent(&agent) {
         Ok(_) => {}
@@ -911,6 +926,8 @@ fn session_start(st: &mut St) -> Block {
         Ok(None) => o.push_str("You have no task yet: call `task_next` to claim one.\n"),
         Err(e) => st.note("session-start", e),
     }
+    o.push_str(&skill_pointer());
+    o.push('\n');
     let wait = st.wait_tool();
     o.push_str(&format!(
         "File leases are enforced by hooks: you may edit only paths your task leases (unleased files are auto-added to your lease; files leased by another task are blocked — coordinate with `link_send`). Edits without a task are blocked. If you need another task's work first, call `{wait}` {{on: \"tN\"}} (or {{path: \"...\"}}) and stop: you keep your task and leases and are woken when it is done. Messages from other agents arrive as `[Link: ...]` blocks; check `link_inbox`. When finished call `task_done` (runs the gate; pass `learnings` — decisions, gotchas, conventions others must know, not a diary — to record them in project memory), or `task_block` with a reason if you are stuck. `mem_search` / `mem_get` read project memory.",

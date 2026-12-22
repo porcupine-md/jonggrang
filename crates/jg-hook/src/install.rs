@@ -17,6 +17,58 @@ const CLAUDE_EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("SessionStart", "session_start", None),
 ];
 
+/// This binary, canonicalized.
+pub fn self_bin() -> Result<PathBuf> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Other(format!("locate jonggrang binary: {e}")))?;
+    Ok(exe.canonicalize().unwrap_or(exe))
+}
+
+/// What hooks, `.mcp.json`, the Pi extension and agent prompts call: the bare
+/// command `jonggrang` when it resolves on PATH to this very binary (so
+/// configs survive a reinstall and read cleanly), else its absolute path.
+pub fn hook_bin() -> Result<PathBuf> {
+    let me = self_bin()?;
+    Ok(bare_if_on_path(&me, on_path("jonggrang").as_deref()))
+}
+
+/// The first `cmd` on PATH.
+pub fn on_path(cmd: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|p| p.is_file())
+}
+
+/// `jonggrang` when `on_path` canonicalizes to `me`, else `me`.
+pub fn bare_if_on_path(me: &Path, on_path: Option<&Path>) -> PathBuf {
+    let same = on_path
+        .and_then(|p| p.canonicalize().ok())
+        .is_some_and(|p| p == me);
+    if same {
+        PathBuf::from("jonggrang")
+    } else {
+        me.to_path_buf()
+    }
+}
+
+/// The binary as a shell word: bare, or double-quoted when it has spaces.
+pub fn shell_word(bin: &Path) -> String {
+    let b = bin.display().to_string();
+    if b.contains(char::is_whitespace) {
+        format!("\"{b}\"")
+    } else {
+        b
+    }
+}
+
+/// The command an agent runs to read the jonggrang skill, e.g.
+/// `jonggrang skill`. Falls back to the bare name.
+pub fn skill_command() -> String {
+    let bin = hook_bin().unwrap_or_else(|_| PathBuf::from("jonggrang"));
+    format!("{} skill", shell_word(&bin))
+}
+
 fn io(e: std::io::Error, p: &Path) -> Error {
     Error::Other(format!("{}: {e}", p.display()))
 }
@@ -70,6 +122,12 @@ pub fn claude_command(bin: &Path, event: &str) -> String {
     }
 }
 
+/// Claude permission rule that lets agents read the skill without a prompt
+/// (matters with `jonggrang up --ask`).
+pub fn skill_permission(bin: &Path) -> String {
+    format!("Bash({} skill:*)", shell_word(bin))
+}
+
 fn is_ours(cmd: &str, bin: &str) -> bool {
     cmd.contains(" hook ") && (cmd.contains(bin) || cmd.contains("jonggrang"))
 }
@@ -119,6 +177,29 @@ fn install_claude(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
                 *v = json!([]);
             }
             v.as_array_mut().expect("array").push(Value::Object(group));
+        }
+    }
+    {
+        // `jonggrang skill` is read-only: never ask before running it. Rules
+        // for another binary path (an older init) are replaced.
+        let allow = obj(&mut settings, "permissions")
+            .entry("allow")
+            .or_insert_with(|| json!([]));
+        if !allow.is_array() {
+            *allow = json!([]);
+        }
+        let arr = allow.as_array_mut().expect("array");
+        let rule = skill_permission(bin);
+        arr.retain(|v| {
+            v.as_str().is_none_or(|s| {
+                s == rule
+                    || !(s.starts_with("Bash(")
+                        && s.ends_with(" skill:*)")
+                        && s.contains("jonggrang"))
+            })
+        });
+        if !arr.iter().any(|v| v == rule.as_str()) {
+            arr.push(json!(rule));
         }
     }
     let enabled = settings
@@ -180,7 +261,34 @@ mod tests {
             claude_command(Path::new("/opt/my tools/jonggrang"), "stop"),
             "\"/opt/my tools/jonggrang\" hook stop --agent claude"
         );
+        assert_eq!(
+            skill_permission(Path::new("jonggrang")),
+            "Bash(jonggrang skill:*)"
+        );
         assert!(pi_extension_source(Path::new("jonggrang"))
             .contains("const BIN: string = \"jonggrang\";"));
+    }
+
+    #[test]
+    fn bare_only_when_path_resolves_to_self() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = dir.path().join("real/jonggrang");
+        std::fs::create_dir_all(me.parent().unwrap()).unwrap();
+        std::fs::write(&me, "").unwrap();
+        let me = me.canonicalize().unwrap();
+        let link = dir.path().join("jonggrang");
+        std::os::unix::fs::symlink(&me, &link).unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(
+            bare_if_on_path(&me, Some(&link)),
+            PathBuf::from("jonggrang")
+        );
+        assert_eq!(bare_if_on_path(&me, Some(&other)), me);
+        assert_eq!(bare_if_on_path(&me, None), me);
+        assert_eq!(
+            shell_word(Path::new("/a b/jonggrang")),
+            "\"/a b/jonggrang\""
+        );
     }
 }

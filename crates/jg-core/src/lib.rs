@@ -1168,7 +1168,7 @@ impl Ledger for SqliteLedger {
         if gate.passed && gate::is_work_tree(&self.root) {
             let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
             if !paths.is_empty() {
-                let msg = format!("{}: {}", task.id, task.title);
+                let msg = task_commit_message(&task);
                 note = gate::commit_paths(&self.root, &paths, &msg).map_err(|e| {
                     let _ = self.emit(
                         "task.commit_failed",
@@ -1717,6 +1717,45 @@ impl Ledger for SqliteLedger {
             rows.collect::<rusqlite::Result<Vec<_>>>().ctx("events")
         })
     }
+}
+
+/// Co-author trailer on every commit jonggrang makes for a task (as in v1);
+/// override with `$JONGGRANG_COAUTHOR` ("name <email>").
+pub const DEFAULT_COAUTHOR: &str = "jonggrang-dev <koko@jonggrang.dev>";
+
+/// Commit message for a finished task: `<id>: <title>`, the goal as body, then
+/// trailers naming the task, the agent and the jonggrang co-author.
+pub fn task_commit_message(task: &Task) -> String {
+    let mut m = format!("{}: {}\n", task.id, task.title);
+    let goal = task.goal.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !goal.is_empty() {
+        m.push('\n');
+        let mut line = String::new();
+        for w in goal.split(' ') {
+            if !line.is_empty() && line.len() + 1 + w.len() > 72 {
+                m.push_str(&line);
+                m.push('\n');
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(w);
+        }
+        m.push_str(&line);
+        m.push('\n');
+    }
+    m.push_str(&format!("\nJonggrang-Task: {}\n", task.id));
+    if let Some(a) = &task.assignee {
+        m.push_str(&format!("Jonggrang-Agent: {a}\n"));
+    }
+    let co = std::env::var("JONGGRANG_COAUTHOR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_COAUTHOR.to_string());
+    m.push_str(&format!("Co-authored-by: {co}\n"));
+    m
 }
 
 #[cfg(test)]

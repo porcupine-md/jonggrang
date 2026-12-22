@@ -541,12 +541,14 @@ fn chip(text: String, bg: Color) -> Span<'static> {
 }
 
 /// The agent label of a commit: jonggrang task (`t3`) and who did it (the
-/// task's assignee, else the Co-authored-by names).
+/// task's assignee, else the `Jonggrang-Agent` trailer, else the
+/// Co-authored-by names).
 pub fn agent_label(c: &Commit, agents: &HashMap<String, String>) -> Option<String> {
     let who = c
         .task
         .as_ref()
         .and_then(|t| agents.get(t).cloned())
+        .or_else(|| c.agent.clone())
         .or_else(|| (!c.coauthors.is_empty()).then(|| c.coauthors.join(",")));
     match (&c.task, who) {
         (Some(t), Some(w)) => Some(format!("{t} {w}")),

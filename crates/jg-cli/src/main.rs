@@ -18,6 +18,7 @@ mod orchestrate;
 mod project;
 mod runtime;
 mod setup;
+mod skill;
 mod style;
 mod task;
 mod tui;
@@ -124,6 +125,15 @@ enum Cmd {
     Git(files::GitArgs),
     /// Check candi, agent CLIs, hooks and the database.
     Doctor,
+    /// The agents' playbook (read it first): how to work in a jonggrang
+    /// team. `skill <topic>` for details, `--list` for topics.
+    Skill {
+        /// tools | hooks | cli | lead | memory (default: the playbook).
+        topic: Option<String>,
+        /// List the topics.
+        #[arg(long)]
+        list: bool,
+    },
     /// Attach this terminal to the team's candi session (`--session`, else
     /// the one `up` recorded for this project, else `jonggrang`).
     Attach {
@@ -276,8 +286,12 @@ fn main() {
 
 /// Exit code on success paths; `Err` prints and exits 1.
 fn dispatch(cli: Cli) -> anyhow::Result<i32> {
-    let root = project::resolve_root(cli.root.as_deref());
     let json = cli.json;
+    // Needs no project: works anywhere, for anyone.
+    if let Cmd::Skill { topic, list } = &cli.cmd {
+        return skill::run(topic.as_deref(), *list, json);
+    }
+    let root = project::resolve_root(cli.root.as_deref());
     match cli.cmd {
         Cmd::Init { agents } => setup::init(&root, &agents, json),
         Cmd::Doctor => setup::doctor(&root, json),
@@ -311,6 +325,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
         Cmd::Attach { session } => runtime::attach(&root, session),
         Cmd::Hook { .. } => unreachable!("handled in main"),
+        Cmd::Skill { .. } => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(

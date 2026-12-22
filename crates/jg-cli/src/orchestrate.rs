@@ -83,16 +83,46 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
     Ok(team)
 }
 
-/// CLI args for each agent kind.
+/// CLI args for each agent kind: permissions/trust, plus the appended
+/// system prompt pointing at the skill (see [`skill_system_prompt`]).
 pub fn agent_args(kind: &str, yolo: bool) -> Vec<String> {
-    match kind {
+    let mut args: Vec<String> = match kind {
         "claude" if yolo => vec!["--dangerously-skip-permissions".into()],
         "claude" => vec!["--permission-mode".into(), "acceptEdits".into()],
         // --approve trusts project-local files, so pi loads
         // .pi/extensions/jonggrang.ts without asking.
         "pi" => vec!["--approve".into()],
-        _ => vec![],
+        _ => return vec![],
+    };
+    // Both Claude Code and Pi take `--append-system-prompt <text>`. candi
+    // shell-quotes each argument; it must stay one line (no control chars).
+    args.push("--append-system-prompt".into());
+    args.push(skill_system_prompt(&jg_hook::skill_command()));
+    args
+}
+
+/// `args` for display: the appended system prompt as `…`.
+fn shown_args(args: &[String]) -> String {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        out.push(a.as_str());
+        if a == "--append-system-prompt" {
+            it.next();
+            out.push("…");
+        }
     }
+    out.join(" ")
+}
+
+/// The short instruction appended to every managed agent's system prompt:
+/// read the playbook before anything else. One line, no quotes.
+pub fn skill_system_prompt(cmd: &str) -> String {
+    format!(
+        "You are an agent in a jonggrang team: several coding agents share this one checkout, \
+         coordinated by tasks, file leases, a gate and messages. Before anything else, run `{cmd}` \
+         in the shell and follow it; `{cmd} <topic>` gives details (`{cmd} --list` lists topics)."
+    )
 }
 
 /// How long `up` keeps retrying a refused kickoff (`agent_not_ready` /
@@ -114,6 +144,7 @@ const TOOLS: &[&str] = &[
 ];
 
 pub fn kickoff_text(m: &Member) -> String {
+    let pointer = jg_hook::skill_pointer();
     let base = if m.role == Role::Lead {
         "You are the lead. Plan with task_add; never edit code; watch with `jonggrang status`. \
          You get `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
@@ -122,8 +153,9 @@ pub fn kickoff_text(m: &Member) -> String {
     } else {
         format!(
             "You are {}, a {} worker in a jonggrang team. Loop: call task_next; work only inside \
-             your leased paths; coordinate with link_send / link_inbox; when the gate should pass \
-             call task_done; if it fails fix and call again; when task_next returns nothing, stop. \
+             your leased paths; coordinate with link_send / link_inbox; run the task's gate \
+             command yourself until it passes, then call task_done (a failed gate there moves the \
+             task to review and releases its leases); when task_next returns nothing, stop. \
              If you need another task's work first (its files are leased), call task_wait \
              {{on: \"tN\"}} (or {{path: ...}}) with a reason and end your turn: you keep your task \
              and are woken with a `▶ resume` prompt when it is done. \
@@ -133,6 +165,7 @@ pub fn kickoff_text(m: &Member) -> String {
             m.name, m.kind
         )
     };
+    let base = format!("{base} {pointer}");
     if m.kind == "claude" {
         let mut names: Vec<String> = TOOLS
             .iter()
@@ -512,7 +545,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 bold(&pad(&m.name, 9)),
                 pad(&m.kind, 6),
                 pane,
-                dim(&format!("{} {}", m.kind, args.join(" ")))
+                dim(&format!("{} {}", m.kind, shown_args(&args)))
             );
         }
         start_when_shell_ready(&h, pane, hname, &m.kind, &args)
@@ -769,15 +802,31 @@ mod tests {
         assert_eq!(t[0].role, Role::Lead);
         assert!(plan_team("none", &[]).is_err());
         assert!(plan_team("codex", &[]).is_err());
+        let sp = skill_system_prompt(&jg_hook::skill_command());
         assert_eq!(
             agent_args("claude", false),
-            ["--permission-mode", "acceptEdits"]
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--append-system-prompt",
+                sp.as_str()
+            ]
         );
         assert_eq!(
             agent_args("claude", true),
-            ["--dangerously-skip-permissions"]
+            [
+                "--dangerously-skip-permissions",
+                "--append-system-prompt",
+                &sp
+            ]
         );
-        assert_eq!(agent_args("pi", false), ["--approve"]);
+        assert_eq!(
+            agent_args("pi", false),
+            ["--approve", "--append-system-prompt", &sp]
+        );
+        // One line, nothing candi refuses, no quote characters.
+        assert!(!sp.chars().any(char::is_control) && !sp.contains(['\'', '"']));
+        assert!(skill_system_prompt("jonggrang skill").contains("run `jonggrang skill`"));
     }
 
     fn steps(has_lead: bool, workers: usize) -> Vec<(Slot, &'static str, Slot)> {

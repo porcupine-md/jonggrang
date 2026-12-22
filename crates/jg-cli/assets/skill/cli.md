@@ -1,0 +1,46 @@
+# jonggrang CLI for agents
+
+The CLI finds the project from `$JG_ROOT` (set in every team pane), so it
+works from any cwd. Acting commands use `$JG_AGENT` as "me" (or `--agent NAME`).
+Add the global `--json` flag for machine output.
+
+## Read state (always safe)
+
+| Command | Shows |
+|---|---|
+| `jonggrang status --json` | The board: tasks (status, assignee, waits), agents, leases, deadlocks, recent events |
+| `jonggrang task list` / `jonggrang task list --status queued` | Tasks; statuses: queued, claimed, running, waiting, review, blocked, done |
+| `jonggrang task get tN` | One task: goal, paths, deps, gate, note (gate output after a failure, commit after done) |
+| `jonggrang task current` | My current task |
+| `jonggrang diff tN` | Everything task tN changed (base → current file) |
+| `jonggrang lease list` | Which task/agent holds which glob |
+| `jonggrang link list` | Agents: role, kind, live status, current task, context use |
+| `jonggrang memory search <words> --path <glob>` | Project memory matches (current nodes and their links) |
+| `jonggrang memory list --path <glob>` / `jonggrang memory show <id>` | Memory nodes |
+| `jonggrang memory doctor` | Forks, dangling links, broken node files |
+| `jonggrang events --since N` | Event log as NDJSON (`task.done`, `hook.blocked`, `lease.violation`, …) |
+| `jonggrang doctor` | Hooks, MCP, database, candi health |
+| `jonggrang skill [topic]` | This playbook (`jonggrang skill --list`) |
+
+## Act (prefer your tools; these are the same operations)
+
+| Command | Tool equivalent |
+|---|---|
+| `jonggrang task next` | `task_next` / `jg_task_next` |
+| `jonggrang task done [tN] --learnings '[{"kind":"gotcha","title":"…","body":"…","about":["src/x/**"]}]'` (or `--learnings @file.json`) | `task_done` |
+| `jonggrang task block "reason"` | `task_block` |
+| `jonggrang task wait --on tN --reason "…"` / `--path src/x.rs` | `task_wait` |
+| `jonggrang link send worker-2 "message"` | `link_send` |
+| `jonggrang link inbox` | `link_inbox` |
+| `jonggrang memory add --kind convention --title "…" --body "…" --about "src/**"` | `mem_add` (belongs to your current task) |
+
+## Lead or human only
+
+| Command | Use |
+|---|---|
+| `jonggrang task add --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi] [--role worker]` | Add one task |
+| `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
+| `jonggrang task retry tN` | Put a review/blocked task back in the queue |
+
+Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or
+`runtime` from inside an agent: they are for the human's terminal.

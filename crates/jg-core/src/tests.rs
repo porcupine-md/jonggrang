@@ -418,6 +418,16 @@ fn finish_commits_only_touched_paths() {
     assert!(git(root, &["rev-parse", "--short", "HEAD"]).trim() == sha);
     let msg = git(root, &["log", "-1", "--format=%s"]);
     assert_eq!(msg.trim(), format!("{}: edit things", a.id));
+    let trailers = git(root, &["log", "-1", "--format=%(trailers:only,unfold)"]);
+    assert!(
+        trailers.contains(&format!("Jonggrang-Task: {}", a.id)),
+        "{trailers}"
+    );
+    assert!(trailers.contains("Jonggrang-Agent: w1"), "{trailers}");
+    assert!(
+        trailers.contains("Co-authored-by: jonggrang-dev <koko@jonggrang.dev>"),
+        "{trailers}"
+    );
     let mut files: Vec<String> = git(root, &["show", "--name-only", "--format=", "HEAD"])
         .lines()
         .map(String::from)
@@ -1119,4 +1129,23 @@ fn cas_meta_and_resume_with() {
         .resume_with("t2", "again", Some(("wake:x", "no")))
         .is_err());
     assert!(l.get_meta("wake:x").unwrap().is_none());
+}
+
+#[test]
+fn task_commit_message_wraps_goal_and_adds_trailers() {
+    let (_d, l) = setup();
+    agent(&l, "worker-1", Role::Worker, "claude");
+    let mut n = nt("Todo store", &["a/**"]);
+    n.id = Some("t9".into());
+    n.goal = "word ".repeat(40);
+    l.add_task(n).unwrap();
+    let t = l.next_task("worker-1").unwrap().unwrap();
+    let m = crate::task_commit_message(&t);
+    let lines: Vec<&str> = m.lines().collect();
+    assert_eq!(lines[0], "t9: Todo store");
+    assert_eq!(lines[1], "");
+    assert!(lines.iter().all(|l| l.len() <= 72), "{m}");
+    assert!(m.ends_with(
+        "\nJonggrang-Task: t9\nJonggrang-Agent: worker-1\nCo-authored-by: jonggrang-dev <koko@jonggrang.dev>\n"
+    ), "{m}");
 }

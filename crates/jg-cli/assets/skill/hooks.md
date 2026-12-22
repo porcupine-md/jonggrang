@@ -1,0 +1,60 @@
+# jonggrang hooks: every policy and its message
+
+Every Claude/Pi tool call goes through `jonggrang hook <event>`. Policies run in
+order and the first block wins. The messages below start with the exact text
+you will see, so you can recognise them.
+
+## Before a tool runs (pre_tool)
+
+| Policy | Applies to | Message starts with | What to do |
+|---|---|---|---|
+| block-sensitive-files | Read/Edit/Write/Grep/Glob on `.env`, `.env.*`, keys (`.pem`, `.key`, `id_rsa`, `credentials`, `.ssh/`, …) | `DENIED: '<path>' is blocked — env files hold secrets` / `DENIED: Access to '<path>' is blocked — sensitive file` | Don't retry. Read `.env.example`, `.env.sample` or `.env.template` for names, or ask the human. |
+| block-secret-commands | Bash: `env`, `printenv`, bare `set`/`export`, `export X=literal`, `aws configure list`, `gh auth token`, `kubectl config view` (without `--minify`), `echo $…TOKEN`, readers (`cat`, `grep`, `source`, `<`, …) of sensitive files or `.env*` globs | `DENIED: '<segment>' …` | Don't retry another way. Do the job without the secret. |
+| commit-convention | Bash `git commit` whose message has a `Co-authored-by:` trailer | `COMMIT CONVENTION: agent commit is missing required structured field(s)` | You should not be committing (task_done commits). If a human asked you to, include `Context:`, `What:`, `Why:`, `Tradeoff:`, `Caveats:` lines. |
+| no-worktree | Bash `git worktree add` | ``BLOCKED: `git worktree add` is not used here`` | Edit in this checkout; leases protect your files. |
+| memory-guard | Edit/Write under `.jonggrang/memory/` (all roles) | `MEMORY GUARD: '<path>' is project memory` | Use `task_done` learnings or `mem_add`; to revise a node, `supersedes` it. |
+| agent-first | the lead editing anything outside `.jonggrang/` | `AGENT-FIRST: the lead may not edit '<path>'` | Add a task for a worker. |
+| context-gate | spawning sub-agents above 85% context | `CONTEXT GATE: context is N% full` | Compact first. |
+| lease-guard | Edit/Write by a worker or reviewer | `LEASE GUARD: you have no current task, so you may not edit` | Call `task_next` first. |
+| lease-guard | same | `LEASE GUARD: '<path>' is leased by task tN (held by A). Do not edit it.` | `link_send` A, stay in your paths, or call `task_wait {on: "tN"}` and stop. |
+| lease-guard | same | `LEASE GUARD: could not extend task tN's lease to '<path>'` | Someone else leases an overlapping glob: coordinate via `link_send`. |
+| change-capture | your allowed edits | (silent) | Records the file's base for `jonggrang diff tN` and the commit, and marks your task `running`. |
+
+## After a tool ran (post_tool)
+
+| Policy | Message starts with | What to do |
+|---|---|---|
+| bash-guard | `LEASE VIOLATION: your Bash command modified file(s) leased by other tasks:` | Undo exactly your change by hand. Never `git checkout`/`git restore` (the holder may have uncommitted work). Then `link_send` the holder or call `task_wait`. |
+| bash-guard | `[jonggrang] Your Bash command changed … without a current task` | Claim a task before changing project files. |
+| sanitize-output | `⚠ SECRET LEAK DETECTED in tool output` | Never repeat, write or commit the value. Tell the human. |
+| inbox-inject | `[Link: N message(s) received]` then `From "name":` blocks | Act on the messages. They are already marked read. |
+
+How bash-guard works: it diffs `git status` before and after each Bash command.
+Changed paths in your lease, or free paths the command names, become part of
+your task. A free path the command does not name (a side effect) is ignored and
+will not be committed. Git-ignored files are invisible to it.
+
+## When you try to stop (stop)
+
+| Message starts with | Meaning |
+|---|---|
+| `You have unread messages. Read them and act on them before stopping.` | Act on the batch shown, then stop. |
+| `STOP GATE: task tN ("…") is not finished` | Call `task_done`, `task_wait` (a waiting task may stop) or `task_block`. |
+| `OUTPUT GATE: new untracked .md file(s) outside approved locations:` | Move the notes under `.jonggrang/` or `docs/`, or delete them. These stay allowed: `README*`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, anything under a `docs/` directory, `.claude/` or `.pi/`, and files your task's `paths` plan. |
+
+## Session start
+
+It registers you, then prints `[jonggrang] You are agent "<name>" with role …`
+with your current task, its leases, gate and memory, plus any unread messages.
+
+## Refusals from the task tools (not hooks)
+
+- `task_done refused: you had unread messages (now marked read)`: act on them,
+  then call `task_done` again.
+- `context N% > 85%: compact first`: compact, then call `task_done` again.
+- `gate failed: task tN is now review and its leases were released.` The gate
+  output tail follows. The task is no longer yours: report it to the lead.
+- `task tN: gate passed but the commit failed; … Run task done again.` The
+  task keeps its leases. Run `task_done` again.
+- `task_add refused: only the lead may add tasks`: `link_send` the lead a
+  proposal instead.

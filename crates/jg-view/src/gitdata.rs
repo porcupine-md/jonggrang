@@ -234,6 +234,8 @@ pub struct Commit {
     pub subject: String,
     /// `Co-authored-by:` names (no emails).
     pub coauthors: Vec<String>,
+    /// `Jonggrang-Agent:` trailer of a jonggrang task commit.
+    pub agent: Option<String>,
     /// jonggrang task id from a `tN: title` subject.
     pub task: Option<String>,
 }
@@ -248,7 +250,7 @@ pub struct LogRow {
 
 /// The `--format` [`parse_log`] reads (after the graph prefix).
 pub const LOG_FORMAT: &str =
-    "--format=\x1f%H\x1f%h\x1f%D\x1f%an\x1f%s\x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1e)";
+    "--format=\x1f%H\x1f%h\x1f%D\x1f%an\x1f%s\x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1e)\x1f%(trailers:key=Jonggrang-Task,valueonly,separator=%x1e)\x1f%(trailers:key=Jonggrang-Agent,valueonly,separator=%x1e)";
 
 /// A jonggrang task commit subject is `<task id>: <title>`, ids `t1`, `t12`…
 pub fn task_of(subject: &str) -> Option<String> {
@@ -300,6 +302,11 @@ pub fn parse_log(out: &str) -> Vec<LogRow> {
                     .map(|s| s.split('<').next().unwrap_or("").trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+                let first = |i: usize| {
+                    let v = get(i);
+                    let v = v.split('\x1e').next().unwrap_or("").trim().to_string();
+                    (!v.is_empty()).then_some(v)
+                };
                 LogRow {
                     graph: graph.trim_end().to_string(),
                     commit: Some(Commit {
@@ -307,7 +314,8 @@ pub fn parse_log(out: &str) -> Vec<LogRow> {
                         short: get(1),
                         refs: parse_refs(&get(2)),
                         author: get(3),
-                        task: task_of(&subject),
+                        task: first(6).or_else(|| task_of(&subject)),
+                        agent: first(7),
                         subject,
                         coauthors,
                     }),
@@ -620,6 +628,18 @@ u UU N... 100644 100644 100644 100644 a b c conf.rs\0\
         assert_eq!(p(&s.untracked), ["notes/todo.md"]);
         let d = parse_status_v2(b"# branch.oid (initial)\0# branch.head (detached)\0");
         assert_eq!(d.head, Head::default());
+    }
+
+    #[test]
+    fn log_reads_jonggrang_trailers() {
+        let out = "* \x1fabc\x1fab\x1f\x1fAda\x1freadme: README\x1fjonggrang-dev <koko@jonggrang.dev>\x1freadme\x1fworker-2\n";
+        let c = parse_log(out)[0].commit.clone().unwrap();
+        assert_eq!(c.task.as_deref(), Some("readme"));
+        assert_eq!(c.agent.as_deref(), Some("worker-2"));
+        assert_eq!(
+            crate::gitdraw::agent_label(&c, &Default::default()).as_deref(),
+            Some("readme worker-2")
+        );
     }
 
     #[test]

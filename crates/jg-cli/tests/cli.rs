@@ -967,3 +967,48 @@ fn task_wait_from_the_cli() {
     );
     assert!(stdout(&o).contains("not waiting"), "{}", stdout(&o));
 }
+
+#[test]
+fn skill_prints_anywhere_and_init_allows_it() {
+    // No project at all: `skill` still works (it needs no root).
+    let empty = tempfile::tempdir().unwrap();
+    let o = Command::new(BIN)
+        .args(["skill"])
+        .current_dir(empty.path())
+        .env("JG_ROOT", empty.path().join("nope"))
+        .env("JG_AGENT", "worker-2")
+        .env("JG_KIND", "pi")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let s = stdout(&o);
+    assert!(s.contains("You are `worker-2`") && s.contains("use the `jg_` tool names"));
+    assert!(s.contains("`jg_task_wait`") && s.contains("`task_wait`"));
+    let o = Command::new(BIN)
+        .args(["skill", "--list"])
+        .current_dir(empty.path())
+        .output()
+        .unwrap();
+    assert!(stdout(&o).contains("jonggrang skill hooks"));
+
+    // init never installs skill files, but lets Claude run `skill` unprompted.
+    let p = Proj::new();
+    p.ok(None, &["init"]);
+    assert!(!p.root().join(".claude/skills").exists());
+    assert!(!p.root().join(".pi/skills").exists());
+    let settings: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
+    let allow = settings["permissions"]["allow"].as_array().unwrap();
+    assert_eq!(allow.len(), 1, "{allow:?}");
+    assert!(allow[0].as_str().unwrap().ends_with(" skill:*)"));
+    p.ok(None, &["init"]);
+    let again: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
+    assert_eq!(again["permissions"], settings["permissions"]);
+
+    // The session-start hook points at the skill, managed or not.
+    let payload =
+        json!({"session_id":"s1","hook_event_name":"SessionStart","cwd":p.root()}).to_string();
+    let un = stdout(&p.hook(None, "session_start", "claude", &payload));
+    assert!(un.contains("skill` first and follow it"), "{un}");
+    let man = stdout(&p.hook(Some("worker-1"), "session_start", "claude", &payload));
+    assert!(man.contains("skill` first and follow it"), "{man}");
+}

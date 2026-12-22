@@ -1183,6 +1183,7 @@ dependencies = [
 name = "jg-mcp"
 version = "0.1.0"
 dependencies = [
+ "jg-hook",
  "jg-proto",
  "serde",
  "serde_json",

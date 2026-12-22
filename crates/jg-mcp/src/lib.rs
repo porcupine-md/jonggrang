@@ -178,18 +178,20 @@ impl Server<'_> {
             ""
         };
         format!(
-            "Jonggrang coordinates several coding agents sharing one checkout. {who}{lead} \
+            "Jonggrang coordinates several coding agents sharing one checkout. {who}{lead} {} \
              Workflow: call task_next to claim a task; edit only files inside its leased paths \
              (lease_extend to add more, lease_list to see who holds what); use link_send to \
              coordinate with other agents (link_list shows them) and read replies with link_inbox; \
-             call task_done when finished, which runs the task's gate command. If you are stuck, \
+             call task_done when finished, which runs the task's gate command (run the gate yourself \
+             first: a failed gate moves the task to review and releases its leases). If you are stuck, \
              call task_block with a reason. If you need another task's work first (its files are \
              leased), call task_wait {{on: \"tN\"}} (or {{path: \"...\"}}) with a reason and end your \
              turn: you keep your task and leases and are woken with a `▶ resume` prompt when it is \
              done. Project memory: task_next shows what earlier tasks \
              learned about your paths; mem_search / mem_get find more. When you finish, pass \
              learnings to task_done: decisions, gotchas, conventions others must know — not a diary \
-             (mem_add records one mid-task). Memory is committed with your task's code."
+             (mem_add records one mid-task). Memory is committed with your task's code.",
+            jg_hook::skill_pointer()
         )
     }
 
