@@ -222,14 +222,16 @@ mod tests {
         let from_specs: Vec<_> = ALL.iter().filter(|s| s.available).map(|s| s.name).collect();
         assert_eq!(from_specs, KINDS);
         assert!(KINDS.contains(&"claude") && KINDS.contains(&"pi"));
-        assert!(!KINDS.contains(&"codex") && !KINDS.contains(&"opencode"));
+        for s in ALL {
+            assert_eq!(require(s.name).is_ok(), s.available, "{}", s.name);
+        }
     }
 
+    /// Every spec still marked `available: false` is a stub.
     #[test]
     fn stubs_say_not_supported_yet() {
-        for name in ["codex", "opencode"] {
-            let s = get(name).expect(name);
-            assert!(!s.available, "{name}");
+        for s in ALL.iter().filter(|s| !s.available) {
+            let name = s.name;
             let err = require(name).unwrap_err().to_string();
             assert!(err.contains("not supported yet"), "{err}");
             let err = (s.normalize)(&Value::Null, &mut empty_input()).unwrap_err();

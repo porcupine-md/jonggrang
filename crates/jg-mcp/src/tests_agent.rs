@@ -120,7 +120,7 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         ("agent_forget", json!({"all": "yes"}), "true or false"),
         ("agent_add", json!({"save": 1}), "true or false"),
         ("agent_add", json!({"fresh": "y"}), "true or false"),
-        ("agent_add", json!({"harness": "codex"}), "claude or pi"),
+        ("agent_add", json!({"harness": "nosuch"}), "claude, pi"),
         ("agent_restart", json!({}), "agent"),
     ] {
         let (t, err) = call(tool, args, &lead, &l, &i);

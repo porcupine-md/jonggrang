@@ -1420,7 +1420,7 @@ fn install_pi_writes_extension() {
     ] {
         assert!(ts.contains(needle), "missing {needle}");
     }
-    assert!(install("codex", &root, bin).is_err());
+    assert!(install("nosuch", &root, bin).is_err());
 }
 
 // ───────────────────────── identity ─────────────────────────

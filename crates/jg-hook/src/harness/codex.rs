@@ -1,40 +1,457 @@
-//! Codex stub. `available: false` until an adapter task fills this module.
-use super::{render_json, Color, Spec, Tools};
-use jg_proto::{Error, HookEvent, HookInput, Result};
-use serde_json::Value;
+//! OpenAI Codex CLI harness.
+//!
+//! Codex hooks (`.codex/hooks.json`) speak a Claude-shaped protocol: stdin
+//! has `hook_event_name`, `tool_name`, `tool_input`, `tool_response`,
+//! `tool_use_id`, `prompt`, `stop_hook_active`; a PreToolUse deny is
+//! `hookSpecificOutput.permissionDecision = "deny"`, other blocks are
+//! `{"decision":"block","reason":…}` and context is
+//! `hookSpecificOutput.additionalContext`.
+//!
+//! Tools: the shell is `Bash` (`exec_command` matches as Bash) with
+//! `tool_input.command`; file edits are `apply_patch` with the patch text in
+//! `tool_input.command`. The jg tools come from the `jonggrang` MCP server
+//! in `.codex/config.toml` (`mcp__jonggrang__<tool>`).
+//!
+//! Project `.codex/` layers load only in a trusted project (Codex asks once
+//! per directory; the answer lands in `~/.codex/config.toml`, which jonggrang
+//! never writes). Hooks also need hook trust: launches pass
+//! `--dangerously-bypass-hook-trust` so ours run without `/hooks` review.
+use super::{field, flatten_text, Color, Spec, Tools};
+use crate::install::{io, obj, read_json, write, write_json};
+use crate::HookOutput;
+use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
+use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-fn launch_args(_yolo: bool) -> &'static [&'static str] {
-    &[]
-}
-
-fn unsupported() -> Error {
-    Error::Invalid("codex is not supported yet".into())
-}
-
-fn normalize(_v: &Value, _inp: &mut HookInput) -> Result<()> {
-    Err(unsupported())
-}
-
-fn render(_event: HookEvent, d: &jg_proto::HookDecision) -> crate::HookOutput {
-    render_json(d)
-}
-
-fn install(_root: &Path, _bin: &Path) -> Result<Vec<PathBuf>> {
-    Err(unsupported())
+fn launch_args(yolo: bool) -> &'static [&'static str] {
+    if yolo {
+        &[
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-bypass-hook-trust",
+        ]
+    } else {
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "--dangerously-bypass-hook-trust",
+        ]
+    }
 }
 
 pub const SPEC: Spec = Spec {
     name: "codex",
-    available: false,
+    available: true,
     tools: Tools::Mcp {
         prefix: "mcp__jonggrang__",
     },
     color: Color::Green,
-    skill_note: "",
+    skill_note: " You are a Codex agent: use the MCP tool names (`mcp__jonggrang__…`).",
     launch_args,
+    // Codex has no append-system-prompt flag (only the `developer_instructions`
+    // config key, which needs a `key=` prefix on the value): the skill pointer
+    // reaches it through the SessionStart hook's additional context.
     skill_prompt_flag: None,
     normalize,
     render,
     install,
 };
+
+// ───────────────────────────── normalize ─────────────────────────────
+
+/// Codex tool name → universal tool. `apply_patch` is handled by
+/// [`normalize`] (its paths decide between Edit, Write and Bash).
+pub fn codex_tool(name: &str) -> Tool {
+    match name {
+        "Bash" | "exec_command" | "shell" | "local_shell" | "container.exec" => Tool::Bash,
+        "spawn_agent" | "Agent" => Tool::Spawn,
+        other => Tool::Other(other.to_string()),
+    }
+}
+
+/// The shell command of a Bash-like call: a string, or an argv array
+/// (`["bash", "-lc", "<script>"]` → the script; else the words joined).
+fn shell_command(ti: &Value) -> Option<String> {
+    let c = ti.get("command").or_else(|| ti.get("cmd"))?;
+    match c {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Array(a) => {
+            let words: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            match words.as_slice() {
+                [sh, flag, script] if is_shell(sh) && flag.starts_with('-') && flag.contains('c') => {
+                    Some((*script).to_string())
+                }
+                [] => None,
+                w => Some(w.join(" ")),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_shell(s: &str) -> bool {
+    let base = s.rsplit('/').next().unwrap_or(s);
+    matches!(base, "bash" | "sh" | "zsh" | "dash")
+}
+
+/// What an `apply_patch` does to one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchOp {
+    Add,
+    Update,
+    Delete,
+    /// Destination of an `*** Update File:` with `*** Move to:`.
+    MoveTo,
+}
+
+/// Every file a Codex patch touches, in order, without repeats:
+/// `*** Add File:`, `*** Update File:`, `*** Delete File:` and
+/// `*** Move to:` headers.
+pub fn patch_paths(patch: &str) -> Vec<(PatchOp, String)> {
+    let mut out: Vec<(PatchOp, String)> = Vec::new();
+    for line in patch.lines() {
+        let line = line.trim_end_matches('\r');
+        let (op, rest) = if let Some(r) = line.strip_prefix("*** Add File:") {
+            (PatchOp::Add, r)
+        } else if let Some(r) = line.strip_prefix("*** Update File:") {
+            (PatchOp::Update, r)
+        } else if let Some(r) = line.strip_prefix("*** Delete File:") {
+            (PatchOp::Delete, r)
+        } else if let Some(r) = line.strip_prefix("*** Move to:") {
+            (PatchOp::MoveTo, r)
+        } else {
+            continue;
+        };
+        let p = rest.trim();
+        if !p.is_empty() && !out.iter().any(|(_, q)| q == p) {
+            out.push((op, p.to_string()));
+        }
+    }
+    out
+}
+
+/// The patch text of an `apply_patch` call (`tool_input.command`; older
+/// builds used `input` / `patch`), or of a shell call that pipes a patch to
+/// `apply_patch` (`apply_patch <<'EOF' … EOF`).
+fn patch_text(tool: &str, ti: &Value) -> Option<String> {
+    if tool == "apply_patch" {
+        return ["command", "input", "patch"]
+            .iter()
+            .find_map(|k| match ti.get(*k) {
+                Some(Value::String(s)) => Some(s.clone()),
+                // argv form: ["apply_patch", "<patch>"]
+                Some(Value::Array(a)) => a.iter().rev().find_map(Value::as_str).map(str::to_string),
+                _ => None,
+            })
+            .or_else(|| ti.as_str().map(str::to_string));
+    }
+    let cmd = shell_command(ti)?;
+    let first = cmd.split_whitespace().next()?;
+    (matches!(first, "apply_patch" | "applypatch") && cmd.contains("*** Begin Patch")).then_some(cmd)
+}
+
+/// A shell word in single quotes (for the synthetic multi-file command).
+fn quote(p: &str) -> String {
+    if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@:,=".contains(c)) {
+        p.to_string()
+    } else {
+        format!("'{}'", p.replace('\'', r"'\''"))
+    }
+}
+
+fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
+    let empty = Value::Null;
+    let ti = v.get("tool_input").unwrap_or(&empty);
+    if let Some(name) = field(v, "tool_name") {
+        match patch_text(&name, ti) {
+            Some(patch) => {
+                let files = patch_paths(&patch);
+                match files.as_slice() {
+                    // One file: an Edit/Write, guarded before it runs.
+                    [(op, path)] => {
+                        inp.tool = Some(if *op == PatchOp::Add { Tool::Write } else { Tool::Edit });
+                        inp.file_path = Some(path.clone());
+                    }
+                    // No header (malformed patch): an edit with no target.
+                    [] => inp.tool = Some(Tool::Edit),
+                    // Several files: HookInput holds one path, so present the
+                    // patch as a shell command naming every file. The bash
+                    // guard then snapshots git status around it, captures the
+                    // files into the task and blocks on another task's file.
+                    many => {
+                        inp.tool = Some(Tool::Bash);
+                        let words: Vec<String> = many.iter().map(|(_, p)| quote(p)).collect();
+                        inp.command = Some(format!("apply_patch -- {}", words.join(" ")));
+                    }
+                }
+            }
+            None => {
+                let tool = codex_tool(&name);
+                if tool == Tool::Bash {
+                    inp.command = shell_command(ti);
+                }
+                inp.tool = Some(tool);
+            }
+        }
+    }
+    if inp.file_path.is_none() && inp.tool != Some(Tool::Bash) {
+        inp.file_path = field(ti, "file_path").or_else(|| field(ti, "path"));
+    }
+    inp.output = v
+        .get("tool_response")
+        .filter(|r| !r.is_null())
+        .map(flatten_text)
+        .filter(|s| !s.is_empty());
+    inp.prompt = field(v, "prompt");
+    Ok(())
+}
+
+// ───────────────────────────── render ─────────────────────────────
+
+fn event_name(e: HookEvent) -> &'static str {
+    match e {
+        HookEvent::PreTool => "PreToolUse",
+        HookEvent::PostTool => "PostToolUse",
+        HookEvent::PromptSubmit => "UserPromptSubmit",
+        HookEvent::Stop => "Stop",
+        HookEvent::SessionStart => "SessionStart",
+    }
+}
+
+fn out(stdout: String) -> HookOutput {
+    HookOutput {
+        stdout,
+        stderr: String::new(),
+        exit_code: 0,
+    }
+}
+
+fn context(event: HookEvent, c: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": event_name(event),
+            "additionalContext": c,
+        }
+    })
+}
+
+/// Decision → Codex hook stdout (always exit 0 with JSON or nothing).
+fn render(event: HookEvent, d: &HookDecision) -> HookOutput {
+    let v = match (event, d) {
+        (HookEvent::PreTool, HookDecision::Block { reason }) => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }),
+        // SessionStart has no block: surface the reason as context.
+        (HookEvent::SessionStart, HookDecision::Block { reason }) => context(event, reason),
+        // PostToolUse: replaces the tool result with the reason. Stop: a
+        // continuation prompt with the reason. UserPromptSubmit: rejects it.
+        (_, HookDecision::Block { reason }) => json!({ "decision": "block", "reason": reason }),
+        // Stop has no additionalContext; nothing to say on allow.
+        (HookEvent::Stop, HookDecision::Allow { .. }) => return out(String::new()),
+        (_, HookDecision::Allow { context: Some(c) }) if !c.is_empty() => context(event, c),
+        (_, HookDecision::Allow { .. }) => return out(String::new()),
+    };
+    out(v.to_string())
+}
+
+// ───────────────────────────── install ─────────────────────────────
+
+/// (Codex event, universal event, matcher)
+const EVENTS: &[(&str, &str, Option<&str>)] = &[
+    ("PreToolUse", "pre_tool", Some("*")),
+    ("PostToolUse", "post_tool", Some("*")),
+    ("UserPromptSubmit", "prompt_submit", None),
+    ("Stop", "stop", None),
+    ("SessionStart", "session_start", None),
+];
+
+/// Hook handler timeout (seconds). Hooks are quick; `task_done`'s gate runs
+/// in the MCP server, not in a hook.
+const HOOK_TIMEOUT: u64 = 60;
+/// MCP tool timeout (seconds): `task_done` runs the gate (up to 600 s).
+const MCP_TOOL_TIMEOUT: u64 = 900;
+
+/// Shell command Codex runs for `event`.
+pub fn codex_command(bin: &Path, event: &str) -> String {
+    let b = bin.display().to_string();
+    if bin.components().count() == 1 && !b.contains(char::is_whitespace) {
+        format!("{b} hook {event} --agent codex")
+    } else {
+        format!("\"{b}\" hook {event} --agent codex")
+    }
+}
+
+fn is_ours(cmd: &str, bin: &str) -> bool {
+    cmd.contains(" hook ") && (cmd.contains(bin) || cmd.contains("jonggrang"))
+}
+
+/// Drop previous jonggrang handlers (and groups left empty) from every event.
+fn strip_ours(hooks: &mut Map<String, Value>, bin: &str) {
+    for (_, v) in hooks.iter_mut() {
+        let Some(groups) = v.as_array_mut() else { continue };
+        for g in groups.iter_mut() {
+            if let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) {
+                hs.retain(|h| {
+                    !h.get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|c| is_ours(c, bin))
+                });
+            }
+        }
+        groups.retain(|g| g.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
+    }
+    hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+}
+
+const BLOCK_BEGIN: &str = "# >>> jonggrang (written by `jonggrang init`; edits inside are replaced)";
+const BLOCK_END: &str = "# <<< jonggrang";
+/// Env the MCP server needs: Codex passes stdio servers only a minimal
+/// environment plus the names listed in `env_vars`.
+const MCP_ENV: &[&str] = &["JG_AGENT", "JG_ROLE", "JG_KIND", "JG_ROOT"];
+
+/// A TOML basic string (JSON string escapes are valid TOML).
+fn toml_str(s: &str) -> String {
+    serde_json::to_string(s).expect("string")
+}
+
+/// The `[mcp_servers.jonggrang]` block for `.codex/config.toml`.
+pub fn mcp_block(bin: &Path) -> String {
+    let env: Vec<String> = MCP_ENV.iter().map(|k| toml_str(k)).collect();
+    format!(
+        "{BLOCK_BEGIN}\n[mcp_servers.jonggrang]\ncommand = {}\nargs = [\"mcp\"]\nenv_vars = [{}]\ntool_timeout_sec = {MCP_TOOL_TIMEOUT}\n{BLOCK_END}\n",
+        toml_str(&bin.display().to_string()),
+        env.join(", ")
+    )
+}
+
+/// `config.toml` with our block replaced (or appended). Any other
+/// `[mcp_servers.jonggrang]` table (and its sub-tables) is removed: TOML
+/// refuses a table defined twice.
+pub fn merge_config_toml(existing: &str, bin: &Path) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    let mut in_ours = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t == BLOCK_BEGIN || (t.starts_with("# >>> jonggrang") && !in_block) {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if t == BLOCK_END {
+                in_block = false;
+            }
+            continue;
+        }
+        if t.starts_with('[') {
+            let name = t.trim_start_matches('[').trim_end_matches(']').trim();
+            in_ours = name == "mcp_servers.jonggrang" || name.starts_with("mcp_servers.jonggrang.");
+        }
+        if !in_ours {
+            kept.push(line);
+        }
+    }
+    while kept.last().is_some_and(|l| l.trim().is_empty()) {
+        kept.pop();
+    }
+    let mut s = kept.join("\n");
+    if !s.is_empty() {
+        s.push_str("\n\n");
+    }
+    s.push_str(&mcp_block(bin));
+    s
+}
+
+fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
+    let bin_s = bin.display().to_string();
+    let dir = root.join(".codex");
+
+    let hooks_p = dir.join("hooks.json");
+    let mut file = read_json(&hooks_p)?;
+    {
+        let hooks = obj(&mut file, "hooks");
+        strip_ours(hooks, &bin_s);
+        for (name, event, matcher) in EVENTS {
+            let mut group = Map::new();
+            if let Some(m) = matcher {
+                group.insert("matcher".into(), json!(m));
+            }
+            group.insert(
+                "hooks".into(),
+                json!([{
+                    "type": "command",
+                    "command": codex_command(bin, event),
+                    "timeout": HOOK_TIMEOUT,
+                }]),
+            );
+            let v = hooks.entry(name.to_string()).or_insert_with(|| json!([]));
+            if !v.is_array() {
+                *v = json!([]);
+            }
+            v.as_array_mut().expect("array").push(Value::Object(group));
+        }
+    }
+    write_json(&hooks_p, file)?;
+
+    let cfg_p = dir.join("config.toml");
+    let existing = match std::fs::read_to_string(&cfg_p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io(e, &cfg_p)),
+    };
+    write(&cfg_p, &merge_config_toml(&existing, bin))?;
+    Ok(vec![hooks_p, cfg_p])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_patch_paths_cover_every_header() {
+        let p = "*** Begin Patch\n*** Add File: a/new.rs\n+x\n*** Update File: b.rs\n*** Move to: c.rs\n@@\n-a\n+b\n*** Delete File: d.rs\n*** Update File: b.rs\n*** End Patch\n";
+        assert_eq!(
+            patch_paths(p),
+            [
+                (PatchOp::Add, "a/new.rs".into()),
+                (PatchOp::Update, "b.rs".into()),
+                (PatchOp::MoveTo, "c.rs".into()),
+                (PatchOp::Delete, "d.rs".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_shell_command_forms() {
+        assert_eq!(shell_command(&json!({"command": "ls -a"})).as_deref(), Some("ls -a"));
+        assert_eq!(
+            shell_command(&json!({"command": ["bash", "-lc", "echo hi > x"]})).as_deref(),
+            Some("echo hi > x")
+        );
+        assert_eq!(shell_command(&json!({"command": ["git", "status"]})).as_deref(), Some("git status"));
+        assert_eq!(shell_command(&json!({"cmd": "pwd"})).as_deref(), Some("pwd"));
+        assert_eq!(quote("src/a b.rs"), "'src/a b.rs'");
+        assert_eq!(quote("src/it's"), r"'src/it'\''s'");
+    }
+
+    #[test]
+    fn codex_config_toml_merge_replaces_our_tables_only() {
+        let bin = Path::new("/opt/jg/jonggrang");
+        let first = merge_config_toml("model = \"o3\"\n\n[mcp_servers.jonggrang]\ncommand = \"old\"\n\n[mcp_servers.jonggrang.env]\nX = \"1\"\n\n[mcp_servers.other]\ncommand = \"o\"\n", bin);
+        assert!(first.starts_with("model = \"o3\"\n"), "{first}");
+        assert!(first.contains("[mcp_servers.other]\ncommand = \"o\""), "{first}");
+        assert!(!first.contains("\"old\"") && !first.contains("X = \"1\""), "{first}");
+        assert_eq!(first.matches("[mcp_servers.jonggrang]").count(), 1, "{first}");
+        assert!(first.contains("command = \"/opt/jg/jonggrang\""), "{first}");
+        // Idempotent, and a new bin replaces the block.
+        assert_eq!(merge_config_toml(&first, bin), first);
+        let second = merge_config_toml(&first, Path::new("jonggrang"));
+        assert_eq!(second.matches(BLOCK_BEGIN).count(), 1, "{second}");
+        assert!(second.contains("command = \"jonggrang\""), "{second}");
+    }
+}

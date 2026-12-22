@@ -743,7 +743,7 @@ fn d4_plan_unknown_fields_rejected() {
 fn d8_task_field_validation() {
     let (_d, l) = setup();
     let mut t = nt("x", &[]);
-    t.agent = Some("codex".into());
+    t.agent = Some("nosuch".into());
     assert!(matches!(l.add_task(t), Err(Error::Invalid(_))));
     assert!(matches!(
         l.add_task(nt("x", &["/etc/**"])),

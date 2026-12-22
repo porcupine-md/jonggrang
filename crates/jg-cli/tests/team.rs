@@ -190,8 +190,8 @@ fn validation_errors_name_the_field_and_line() {
             &["line 12", "agents[1].role", "at most one lead"],
         ),
         (
-            "agents:\n  - name: x\n    harness: codex\n    tab: team\n",
-            &["line 8", "agents[0].harness", "codex"],
+            "agents:\n  - name: x\n    harness: nosuch\n    tab: team\n",
+            &["line 8", "agents[0].harness", "nosuch"],
         ),
         (
             "agents:\n  - name: x\n    harness: pi\n    tab: nowhere\n",
@@ -336,8 +336,8 @@ fn autoscale_errors_name_the_field_and_line() {
     // `autoscale:` is line 9 of the file.
     let cases: &[(&str, &[&str])] = &[
         (
-            "autoscale:\n  harnesses: [codex]\n",
-            &["line 10", "autoscale.harnesses", "codex"],
+            "autoscale:\n  harnesses: [nosuch]\n",
+            &["line 10", "autoscale.harnesses", "nosuch"],
         ),
         (
             "autoscale:\n  enabled: true\n  harnesses: []\n",

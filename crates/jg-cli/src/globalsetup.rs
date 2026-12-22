@@ -542,7 +542,7 @@ mod tests {
     fn answers_are_parsed_and_bad_ones_asked_again() {
         let mut out = Vec::new();
         let a = interview(
-            &mut feed("codex\npi\n0\n4\ngrid\nleft\nbottom\nn\ny\npi,claude\n"),
+            &mut feed("nosuch\npi\n0\n4\ngrid\nleft\nbottom\nn\ny\npi,claude\n"),
             &mut out,
             &Answers::default(),
         )
@@ -562,7 +562,7 @@ mod tests {
             }
         );
         let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("unknown harness \"codex\""), "{out}");
+        assert!(out.contains("unknown harness \"nosuch\""), "{out}");
         assert!(out.contains("at least 1"), "{out}");
         // Round trip through the file.
         let t = Team::parse(&a.yaml().unwrap()).unwrap();

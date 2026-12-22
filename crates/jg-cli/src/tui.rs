@@ -2855,9 +2855,14 @@ mod tests {
         let (mut role, mut harness, mut tab) = (0, 0, 0);
         cycle_add(&mut role, &mut harness, &mut tab, 0, &tabs, -1);
         assert_eq!(role, 1);
-        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
-        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
+        // A full lap over the available harnesses wraps back to the first.
+        for _ in 0..jg_hook::harness::KINDS.len() {
+            cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
+        }
         assert_eq!(harness, 0);
+        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, -1);
+        assert_eq!(harness, jg_hook::harness::KINDS.len() - 1);
+        cycle_add(&mut role, &mut harness, &mut tab, 1, &tabs, 1);
         cycle_add(&mut role, &mut harness, &mut tab, 3, &tabs, 1);
         assert_eq!(tab, 1);
         // The name field ignores left/right.

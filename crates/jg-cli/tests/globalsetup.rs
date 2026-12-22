@@ -134,7 +134,7 @@ fn existing_file_is_kept_or_updated_by_flags() {
     );
     // Bad values are refused and the file is untouched.
     for bad in [
-        &["setup", "--lead", "codex", "--yes"][..],
+        &["setup", "--lead", "nosuch", "--yes"][..],
         &["setup", "--layout", "spiral", "--yes"],
         &["setup", "--max-agents", "1", "--yes"],
     ] {

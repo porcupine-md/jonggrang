@@ -361,7 +361,7 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         .status
         .success());
     assert!(!p
-        .run(None, &["agent", "add", "--harness", "codex"])
+        .run(None, &["agent", "add", "--harness", "nosuch"])
         .status
         .success());
     // max_agents caps the team (3 live agents now).

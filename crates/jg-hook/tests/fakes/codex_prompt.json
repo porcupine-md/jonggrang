@@ -1,0 +1,9 @@
+{
+  "session_id": "019b-codex-session",
+  "transcript_path": null,
+  "cwd": "__CWD__",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-5-codex",
+  "turn_id": "turn-1",
+  "prompt": "Call task_next and start working."
+}

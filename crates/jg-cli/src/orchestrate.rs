@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(names, ["lead", "worker-1", "worker-2"]);
         assert_eq!(t[0].role, Role::Lead);
         assert!(plan_team("none", &[]).is_err());
-        assert!(plan_team("codex", &[]).is_err());
+        assert!(plan_team("nosuch", &[]).is_err());
         let sp = skill_system_prompt(&jg_hook::skill_command());
         assert_eq!(
             agent_args("claude", false),
