@@ -3832,6 +3832,15 @@ fn sanitize_path_component(input: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Managed SSH config reads HOME (user ssh config), the candi config
+    /// path (CANDI_*/XDG_CONFIG_HOME/HOME) and TMPDIR, which session, app and
+    /// config tests set concurrently: hold the process-wide env lock.
+    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+        crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires a private loopback OpenSSH fixture"]
@@ -4288,6 +4297,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn managed_ssh_config_includes_user_config_then_fallback() {
+        let _env = env_guard();
         use std::os::unix::fs::PermissionsExt;
 
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
@@ -4353,6 +4363,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shared_ssh_transport_survives_helper_config_drop() {
+        let _env = env_guard();
         let first = write_managed_ssh_config("example").unwrap();
         let second = write_managed_ssh_config("example").unwrap();
         let socket = first.options.control_path.clone().unwrap();
@@ -4388,6 +4399,7 @@ mod tests {
 
     #[test]
     fn bridge_options_keep_temporary_config_alive_after_helper_drop() {
+        let _env = env_guard();
         let config = write_managed_ssh_config("example").unwrap();
         let path = config.options.config_path.clone();
         let worker_options = config.options.clone();
@@ -4400,6 +4412,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn authentication_command_uses_shared_transport_without_askpass_or_host_key_relaxation() {
+        let _env = env_guard();
         let config = write_managed_ssh_config("example").unwrap();
         let setup = RemoteSsh::new("example".into(), true, "other-session".into());
         assert_eq!(
@@ -4445,6 +4458,7 @@ mod tests {
 
     #[test]
     fn unmanaged_ssh_setup_preserves_plain_transport() {
+        let _env = env_guard();
         let ssh = RemoteSsh::new("example".into(), false, "main".into());
         assert!(ssh.options().is_none());
         assert!(!ssh.command().get_args().any(|arg| arg == "-F"));
@@ -4461,6 +4475,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn remote_ssh_command_uses_managed_config_when_present() {
+        let _env = env_guard();
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
         let config_path = managed_config.options.config_path.clone();
         let control_path = managed_config.options.control_path.clone().unwrap();
@@ -4519,6 +4534,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_managed_ssh_config_uses_keepalives_without_control_socket() {
+        let _env = env_guard();
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
         let config_path = managed_config.options.config_path.clone();
         assert!(managed_config.options.control_path.is_none());
@@ -4600,6 +4616,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn endpoint_probe_preserves_setup_ssh_options() {
+        let _env = env_guard();
         let managed_config = write_managed_ssh_config("example").expect("write managed config");
         let marker = managed_config
             .options
@@ -4654,6 +4671,7 @@ mod tests {
 
     #[test]
     fn noninteractive_ssh_command_cannot_prompt_or_accept_unknown_hosts() {
+        let _env = env_guard();
         let ssh = RemoteSsh::new_noninteractive("example".into());
         let args = ssh
             .command()
