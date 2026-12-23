@@ -516,7 +516,7 @@ fn launch(
         .find(|x| panes.get(x) == Some(&tid))
         .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
         .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
-    let launch = orchestrate::agent_launch(&m.kind, true, &p.root)?;
+    let launch = orchestrate::agent_launch(&m.kind, true, &p.root, &team.env_passthrough)?;
     let pane = orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?;
     let hname = orchestrate::candi_name(&r.h, &p.name(), &m.name);
     p.ledger.register_agent(AgentInfo {

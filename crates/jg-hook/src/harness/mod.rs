@@ -154,6 +154,36 @@ pub struct Spec {
     pub installed: fn(&Path) -> bool,
     /// How hooks and tools reach the agent, in order of preference.
     pub strategies: &'static [Strategy],
+    /// Secret-looking environment variables this harness itself needs to
+    /// authenticate (provider API keys). Agent panes start with every other
+    /// secret-looking variable blanked; these pass through.
+    pub env_allow: &'static [&'static str],
+}
+
+/// Provider keys a multi-provider harness (Pi, opencode) may authenticate with.
+const PROVIDER_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "XAI_API_KEY",
+    "MISTRAL_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CEREBRAS_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "ZAI_API_KEY",
+];
+
+/// Secret-looking variables harness `kind` keeps ([`Spec::env_allow`]);
+/// none for an unknown kind.
+pub fn env_allow(kind: &str) -> &'static [&'static str] {
+    get(kind).map_or(&[], |s| s.env_allow)
 }
 
 /// Every harness, available or not, registry order.

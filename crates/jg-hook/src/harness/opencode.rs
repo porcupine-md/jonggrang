@@ -41,6 +41,7 @@ pub const SPEC: Spec = Spec {
     install,
     installed,
     strategies: &[Strategy::Env(launch_env), Strategy::ProjectFiles],
+    env_allow: super::PROVIDER_KEYS,
 };
 
 /// The plugin source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by the

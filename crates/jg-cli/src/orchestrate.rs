@@ -164,11 +164,116 @@ pub struct AgentLaunch {
 
 /// Everything a spawn of `kind` needs: [`agent_args`] plus jonggrang's hooks
 /// and tools handed over at launch ([`jg_hook::harness::launch`]: flags or
-/// env pointing at files under `.jonggrang/launch/`). Every spawn (`up`,
-/// `agent add`, `agent restart`) goes through here.
-pub fn agent_launch(kind: &str, yolo: bool, root: &std::path::Path) -> anyhow::Result<AgentLaunch> {
+/// env pointing at files under `.jonggrang/launch/`), and the secret-looking
+/// variables blanked ([`scrub_env`]; `passthrough` is the team's
+/// `env_passthrough`). Every spawn (`up`, `agent add`, `agent restart`)
+/// goes through here.
+pub fn agent_launch(
+    kind: &str,
+    yolo: bool,
+    root: &std::path::Path,
+    passthrough: &[String],
+) -> anyhow::Result<AgentLaunch> {
     let bin = jg_hook::hook_bin()?;
-    agent_launch_with(kind, yolo, root, &bin)
+    let mut l = agent_launch_with(kind, yolo, root, &bin)?;
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    let mut env = scrub_env(kind, passthrough, &names);
+    // The harness's own launch env wins over a blank of the same name.
+    env.retain(|(k, _)| !l.env.iter().any(|(lk, _)| lk == k));
+    env.append(&mut l.env);
+    l.env = env;
+    Ok(l)
+}
+
+/// Secrets blanked even when jonggrang's own environment lacks them: the
+/// candi server, started earlier from another shell, may have them.
+const KNOWN_SECRETS: &[&str] = &[
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "NPM_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "HF_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "DATABASE_URL",
+];
+
+/// Does variable `name` look like it holds a secret? `*TOKEN*`, `*SECRET*`,
+/// `*PASSWORD*`/`*PASSWD*`, `*CREDENTIAL*`, `*API_KEY*`/`*APIKEY*`,
+/// `*PRIVATE_KEY*`, `*ACCESS_KEY*`, `*_KEY`, `AWS_*`, `GH_*`, `*_PAT`,
+/// `DATABASE_URL`, `*_DSN`. Case-insensitive.
+pub fn is_secret_env_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "API_KEY",
+        "APIKEY",
+        "PRIVATE_KEY",
+        "ACCESS_KEY",
+    ]
+    .iter()
+    .any(|s| n.contains(s))
+        || n.ends_with("_KEY")
+        || n.ends_with("_PAT")
+        || n.ends_with("_DSN")
+        || n.starts_with("AWS_")
+        || n.starts_with("GH_")
+        || n == "DATABASE_URL"
+}
+
+/// `name` matches `pattern` (exact, `*` matches any run). Case-sensitive,
+/// as environment variable names are.
+fn env_glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(i) => rest = &rest[i + mid.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The pane env entries that blank secrets for an agent of harness `kind`:
+/// `(name, "")` for every secret-looking name among `names` and
+/// [`KNOWN_SECRETS`], except the harness's own keys
+/// ([`jg_hook::harness::env_allow`]) and `passthrough` (names or `*`
+/// globs). Sorted, no duplicates. A pane inherits the candi server's
+/// environment and candi can only set variables, so they are set empty:
+/// tools treat an empty key as unset.
+pub fn scrub_env(kind: &str, passthrough: &[String], names: &[String]) -> Vec<(String, String)> {
+    let allow = jg_hook::harness::env_allow(kind);
+    let mut out: Vec<String> = names
+        .iter()
+        .map(String::as_str)
+        .chain(KNOWN_SECRETS.iter().copied())
+        .filter(|n| is_secret_env_name(n))
+        .filter(|n| !allow.contains(n))
+        .filter(|n| !passthrough.iter().any(|p| env_glob(p, n)))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out.into_iter().map(|n| (n, String::new())).collect()
 }
 
 /// [`agent_launch`] for hook binary `bin`.
@@ -841,7 +946,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // project's or the user's harness config.
     let launches: Vec<AgentLaunch> = team
         .iter()
-        .map(|m| agent_launch(&m.kind, !a.ask, &p.root))
+        .map(|m| agent_launch(&m.kind, !a.ask, &p.root, &spec.env_passthrough))
         .collect::<anyhow::Result<_>>()?;
     let specs: Vec<PaneSpec> = team
         .iter()
@@ -1226,6 +1331,81 @@ mod tests {
 
     /// Every spawn's args: permissions, trust, the harness's launch args
     /// (hooks + tools), then the skill prompt; env for the pane.
+    #[test]
+    fn secret_env_names_and_scrub() {
+        for n in [
+            "GITHUB_TOKEN",
+            "GH_HOST",
+            "AWS_REGION",
+            "MY_SECRET",
+            "db_password",
+            "SSH_PRIVATE_KEY",
+            "STRIPE_API_KEY",
+            "SIGNING_KEY",
+            "SENTRY_DSN",
+            "GITLAB_PAT",
+            "DATABASE_URL",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ] {
+            assert!(is_secret_env_name(n), "{n}");
+        }
+        for n in [
+            "HOME",
+            "PATH",
+            "EDITOR",
+            "KEYMAP",
+            "SSH_AUTH_SOCK",
+            "JG_ROOT",
+            "LANG",
+        ] {
+            assert!(!is_secret_env_name(n), "{n}");
+        }
+        assert!(env_glob("AWS_*", "AWS_REGION"));
+        assert!(env_glob("*_URL", "DATABASE_URL"));
+        assert!(env_glob("A*B*C", "AxxBxC"));
+        assert!(!env_glob("A*B*C", "AxxC"));
+        assert!(!env_glob("AWS_*", "MY_AWS_KEY"));
+        assert!(env_glob("X", "X") && !env_glob("X", "XY"));
+
+        let names: Vec<String> = [
+            "HOME",
+            "MY_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "AWS_REGION",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let blanked = |kind: &str, pass: &[&str]| -> Vec<String> {
+            let pass: Vec<String> = pass.iter().map(|s| s.to_string()).collect();
+            let env = scrub_env(kind, &pass, &names);
+            assert!(env.iter().all(|(_, v)| v.is_empty()));
+            env.into_iter().map(|(k, _)| k).collect()
+        };
+        let c = blanked("claude", &[]);
+        assert!(c.contains(&"MY_TOKEN".into()) && c.contains(&"OPENAI_API_KEY".into()));
+        assert!(
+            c.contains(&"GITHUB_TOKEN".into()),
+            "known secrets too: {c:?}"
+        );
+        assert!(!c.contains(&"ANTHROPIC_API_KEY".into()) && !c.contains(&"HOME".into()));
+        let x = blanked("codex", &["AWS_*"]);
+        assert!(!x.contains(&"OPENAI_API_KEY".into()) && x.contains(&"ANTHROPIC_API_KEY".into()));
+        assert!(!x.iter().any(|k| k.starts_with("AWS_")), "{x:?}");
+        let mut sorted = x.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(x, sorted);
+        // Pi and opencode keep the provider keys.
+        for k in ["pi", "opencode"] {
+            let b = blanked(k, &[]);
+            assert!(
+                !b.contains(&"OPENAI_API_KEY".into()) && !b.contains(&"ANTHROPIC_API_KEY".into())
+            );
+        }
+    }
+
     #[test]
     fn agent_launch_adds_hooks_and_tools() {
         let d = tempfile::tempdir().unwrap();

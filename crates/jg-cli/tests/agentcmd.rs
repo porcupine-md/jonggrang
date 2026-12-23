@@ -214,7 +214,12 @@ impl Proj {
     }
 
     fn run(&self, agent: Option<&str>, args: &[&str]) -> Output {
+        self.run_env(agent, args, &[])
+    }
+
+    fn run_env(&self, agent: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut c = Command::new(BIN);
+        c.envs(env.iter().copied());
         c.args(args)
             .current_dir(self.root())
             .env("JG_ROOT", self.root())
@@ -381,6 +386,70 @@ fn add_spawns_kicks_off_relayouts_saves_and_announces() {
         !String::from_utf8_lossy(&o.stderr).contains("team is at max_agents"),
         "--force must skip the cap: {o:?}"
     );
+}
+
+/// Agent panes start with secret-looking variables blanked: not the
+/// harness's own keys, not what env_passthrough lists, and never anything
+/// that is not secret-looking.
+#[test]
+fn spawned_panes_blank_secrets_except_harness_keys_and_passthrough() {
+    let p = team();
+    let secrets = [
+        ("GITHUB_TOKEN", "ghp_x"),
+        ("MY_SERVICE_SECRET", "s"),
+        ("STRIPE_API_KEY", "k"),
+        ("DATABASE_URL", "postgres://h/db"),
+        ("OPENAI_API_KEY", "sk-x"),
+        ("ANTHROPIC_API_KEY", "sk-ant-x"),
+        ("EDITOR", "vi"),
+    ];
+    let spawn = |args: &[&str]| -> Value {
+        let o = p.run_env(None, args, &secrets);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        p.fake.calls("pane.split").last().unwrap()["params"]["env"].clone()
+    };
+    // claude: keeps ANTHROPIC_API_KEY, blanks the rest (and well-known
+    // secrets the server may hold, such as GH_TOKEN).
+    let env = spawn(&["agent", "add", "--harness", "claude", "--fresh", "--save"]);
+    for k in [
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "MY_SERVICE_SECRET",
+        "STRIPE_API_KEY",
+        "DATABASE_URL",
+        "OPENAI_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+    ] {
+        assert_eq!(env[k], "", "{k} blanked: {env}");
+    }
+    assert!(env.get("ANTHROPIC_API_KEY").is_none(), "{env}");
+    assert!(env.get("EDITOR").is_none(), "{env}");
+    assert!(
+        env["JG_AGENT"].as_str().is_some_and(|s| !s.is_empty()),
+        "{env}"
+    );
+    // env_passthrough in jonggrang.yaml; codex keeps OPENAI_API_KEY.
+    let f = p.root().join("jonggrang.yaml");
+    let mut yaml = std::fs::read_to_string(&f).unwrap();
+    yaml.push_str("env_passthrough: [DATABASE_URL, MY_*]\n");
+    std::fs::write(&f, yaml).unwrap();
+    let env = spawn(&["agent", "add", "--harness", "codex", "--fresh"]);
+    for k in ["DATABASE_URL", "MY_SERVICE_SECRET", "OPENAI_API_KEY"] {
+        assert!(env.get(k).is_none(), "{k} passes: {env}");
+    }
+    assert_eq!(env["GITHUB_TOKEN"], "", "{env}");
+    assert_eq!(env["ANTHROPIC_API_KEY"], "", "{env}");
+    // A bad name in the list is refused.
+    let mut yaml = std::fs::read_to_string(&f).unwrap();
+    yaml.push_str("env_passthrough: [\"A B\"]\n");
+    std::fs::write(
+        &f,
+        yaml.replace("env_passthrough: [DATABASE_URL, MY_*]\n", ""),
+    )
+    .unwrap();
+    let o = p.run(None, &["agent", "add", "--harness", "claude", "--fresh"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("env_passthrough"));
 }
 
 #[test]

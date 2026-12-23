@@ -25,6 +25,7 @@ pub const SPEC: Spec = Spec {
     install,
     installed,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
+    env_allow: super::PROVIDER_KEYS,
 };
 
 /// The Pi extension source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by

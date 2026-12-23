@@ -30,6 +30,11 @@ pub const SPEC: Spec = Spec {
     install,
     installed,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
+    env_allow: &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ],
 };
 
 pub fn claude_tool(name: &str) -> Tool {

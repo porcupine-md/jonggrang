@@ -95,6 +95,7 @@ pub const SPEC: Spec = Spec {
     install,
     installed,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
+    env_allow: &["OPENAI_API_KEY", "CODEX_API_KEY", "AZURE_OPENAI_API_KEY"],
 };
 
 // ───────────────────────────── normalize ─────────────────────────────

@@ -21,6 +21,7 @@
 //!   harnesses: [claude, pi]
 //!   idle_secs: 300
 //! reuse_gone: true      # agent add restarts a gone agent first (default)
+//! env_passthrough: [DATABASE_URL, AWS_*]   # secrets agents may still see
 //! ```
 //!
 //! Without the file `up` uses [`Team::default_team`]. Agent names become
@@ -175,6 +176,11 @@ pub struct Team {
     /// the file); `--fresh` / `fresh: true` skips it for one call.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub reuse_gone: bool,
+    /// Secret-looking environment variables agents still get (names, `*`
+    /// wildcards allowed). Every other one is blanked in agent panes, except
+    /// what the agent's harness needs to authenticate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_passthrough: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -251,6 +257,12 @@ pub const EXAMPLE: &str = "\
 #   the board and autoscale) restart a gone agent of the same role and
 #   harness that holds no task (same id, name, tab) before adding a new
 #   worker-N. `false` always adds new ones; `agent add --fresh` does once.
+#
+# Agents start with secret-looking variables (*TOKEN*, *SECRET*,
+#   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) blanked, except the API keys their
+#   harness signs in with. env_passthrough lists the ones they still need
+#   (names, `*` wildcards allowed):
+# env_passthrough: [DATABASE_URL, AWS_*]
 #
 # `jonggrang up --lead K --workers K1,K2` overrides the agents.
 max_agents: 6
@@ -582,12 +594,34 @@ impl Team {
             }
         }
         self.validate_autoscale(src)?;
+        self.validate_env_passthrough(src)?;
         crate::automate::validate(&self.automations, src)?;
         Ok(())
     }
 
     /// The `autoscale:` block, when the file sets one (a block equal to the
     /// default was never written, so it is not held against `max_agents`).
+    fn validate_env_passthrough(&self, src: &str) -> anyhow::Result<()> {
+        for (i, n) in self.env_passthrough.iter().enumerate() {
+            let ok = !n.is_empty()
+                && n.chars().any(|c| c != '*')
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*');
+            if !ok {
+                let at = src
+                    .lines()
+                    .position(|l| l.starts_with("env_passthrough:"))
+                    .map(|l| format!(" line {}", l + 1))
+                    .unwrap_or_default();
+                bail!(
+                    "{TEAM_FILE}{at}: env_passthrough[{i}]: {n:?} is not a variable name \
+                     (letters, digits, `_`, `*` wildcards)"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn validate_autoscale(&self, src: &str) -> anyhow::Result<()> {
         if self.autoscale.is_default() {
             return Ok(());
@@ -775,6 +809,28 @@ mod tests {
 
     /// The commented `automations:` example in EXAMPLE, uncommented, is a
     /// valid block (one rule per trigger kind it shows).
+    #[test]
+    fn env_passthrough_parses_and_validates() {
+        let t = Team::parse(&format!(
+            "{EXAMPLE}env_passthrough: [DATABASE_URL, AWS_*]\n"
+        ))
+        .unwrap();
+        assert_eq!(t.env_passthrough, ["DATABASE_URL", "AWS_*"]);
+        assert!(Team::default_team().env_passthrough.is_empty());
+        for bad in ["\"A B\"", "\"*\"", "\"\"", "FOO=1"] {
+            let e = Team::parse(&format!("{EXAMPLE}env_passthrough: [{bad}]\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("env_passthrough[0]"), "{bad}: {e}");
+        }
+        // Commented in EXAMPLE, and valid when uncommented.
+        let line = EXAMPLE
+            .lines()
+            .find(|l| l.starts_with("# env_passthrough:"))
+            .expect("documented");
+        Team::parse(&format!("{EXAMPLE}{}\n", &line[2..])).unwrap();
+    }
+
     #[test]
     fn example_automations_block_is_valid() {
         let lines: Vec<&str> = EXAMPLE.lines().collect();

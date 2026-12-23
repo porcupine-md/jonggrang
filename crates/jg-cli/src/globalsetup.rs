@@ -243,6 +243,7 @@ impl Answers {
             autoscale: Default::default(),
             automations: Default::default(),
             reuse_gone: self.reuse_gone,
+            env_passthrough: Vec::new(),
         }
     }
 
