@@ -471,16 +471,46 @@ back, how its hooks and tools are handed over at launch, how old project
 files are migrated, and its launch flags. Adding a harness does not touch the CLI, the MCP schema
 or the hook dispatcher.
 
-| Harness | At launch (shared files in `~/.config/jonggrang/harness/<harness>/<bin-hash>/`) | Old project files `init`/`up` migrate away | Jonggrang tools | Notes |
-|---|---|---|---|---|
-| `claude` | `--settings settings.json --mcp-config mcp.json` | `.claude/settings.json` hooks, `.mcp.json` server | MCP `mcp__jonggrang__*` | |
-| `pi` | `--extension jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
-| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `.codex/hooks.json`, `.codex/config.toml` server | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
-| `opencode` | `OPENCODE_CONFIG_DIR=<shared dir>` (plugin, `opencode.json`) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` server | MCP `jonggrang_*` | not yet run against the real CLI |
+Shared launch files live in `~/.config/jonggrang/harness/<harness>/<bin-hash>/`
+(`$XDG_CONFIG_HOME`); nothing is written into the project. Model and effort
+come from `--model` / `--effort` (or the team file); a level a harness cannot
+express is refused with the levels it takes. "Docs only" means the adapter
+was built from the CLI's docs and source and has not been run against the
+real CLI yet.
 
-Other CLIs have stub slots in the registry (`available: false`, so `up`
-refuses them): gemini, qwen, copilot, droid, cursor, amp, kimi, crush, goose,
-omp, kilo, devin, hermes, mastracode, antigravity, grok, letta, qodercli.
+| Harness | Hooks and tools at launch | Model / effort | Jonggrang tools | Status |
+|---|---|---|---|---|
+| `claude` | `--settings settings.json --mcp-config mcp.json` | `--model`; `--effort` low..max | MCP `mcp__jonggrang__*` | tested |
+| `pi` | `--extension jonggrang.ts` | `--model`; `--thinking` off..max | `jg_*` | tested |
+| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `-m`; `-c model_reasoning_effort` (off = none; no max) | MCP `mcp__jonggrang__*` | docs only |
+| `opencode` | `OPENCODE_CONFIG_DIR=<shared>` (plugin, `opencode.json`) | `--model provider/model`; effort as the model's `reasoningEffort` in a generated `OPENCODE_CONFIG` (needs provider/model; no max) | MCP `jonggrang_*` | docs only |
+| `gemini` | `GEMINI_CLI_SYSTEM_SETTINGS_PATH` (hooks + MCP), `--skip-trust` | `--model`; minimal..high as `thinkingLevel`/`thinkingBudget` in a generated system-defaults file | MCP `mcp_jonggrang_*` | docs only |
+| `qwen` | `QWEN_CODE_SYSTEM_SETTINGS_PATH` (hooks), `--mcp-config` | `--model`; `model.reasoningEffort` in a generated system-defaults file | MCP `mcp__jonggrang__*` | docs only |
+| `copilot` | `--plugin-dir` (hooks), `--additional-mcp-config @file` | `--model`; `--effort` (off = none) | MCP `jonggrang-*` | docs only |
+| `kimi` | `--config-file` (the user's config plus our `[[hooks]]`), `--mcp-config` | `--model`; effort `off` (`--no-thinking`) or `high` (`--thinking`) only | MCP, bare tool names | docs only |
+| `omp` | `--extension jonggrang.ts` (the Pi extension) | `--model provider/id`; `--thinking` off..max | `jg_*` | docs only |
+| `qodercli` | `--settings settings.json --mcp-config mcp.json` (`qoder` binary) | `--model`; `--reasoning-effort` off, low..max | MCP `mcp__jonggrang__*` | docs only |
+| `crush` | `CRUSH_GLOBAL_CONFIG=<shared>`: a `crushrc` that sources the user's own, then adds our hooks and MCP server | refused (the interactive `crush` takes no model flag) | MCP `mcp__jonggrang__*` | docs only |
+| `kilo` | `KILO_CONFIG_DIR=<shared>` (plugin), `KILO_CONFIG=kilo.json` (MCP) | `-m provider/model`; effort refused | MCP `jonggrang_*` | docs only |
+
+Not supported (stub slots, `available: false`: `up` and `agent add` refuse
+them), each because jonggrang's hooks or tools cannot reach it at launch
+without writing into the project or the CLI's home config. Each module's
+doc comment in `crates/jg-hook/src/harness/` has the sources.
+
+| Harness | Why not |
+|---|---|
+| `droid` | MCP servers only from `~/.factory/mcp.json` or `.factory/` (no flag) |
+| `cursor` | Hooks are not documented for the CLI (`cursor-agent`); users report them failing open; no launch-time hooks file |
+| `amp` | Its pre-tool hook is a plugin, and plugins load only from `.amp/plugins/` or `~/.config/amp/plugins/` |
+| `goose` | Hook plugins only in `~/.agents/plugins/` or the project; `GOOSE_PATH_ROOT` moves config, data and sessions together |
+| `devin` | Hooks and MCP only from `.devin/` or `~/.config/devin/`; `--config` is undocumented |
+| `hermes` | Only `HERMES_HOME`, which replaces the whole home (credentials and sessions too) |
+| `mastracode` | No flag or env for extra hooks/MCP; needs a custom `runTui` launcher instead of the binary |
+| `antigravity` | Hooks/MCP only from `~/.gemini/config/` or `.agents/`; plugins only via `agy plugin install` |
+| `grok` | For the TUI only `GROK_HOME` (a full home swap); `--plugin-dir` is for `grok agent stdio` |
+| `letta` | Hooks deprecated for mods, which load from `~/.letta/mods/` only (per the docs) |
+
 `jonggrang harness list [--json]` shows every harness: whether jonggrang
 supports it, whether its CLI is on PATH (and where), its `--version`, and
 where its integration lives (launch flags or launch env).
@@ -490,9 +520,7 @@ preference: launch flags, then an env variable pointing at an extra config,
 then project files (a last resort for a harness that takes neither; none of
 the supported ones needs it). The launch uses the first that works. Project
 files left by an older `init` win over all of them until `init`/`up`
-removes them. The Codex and opencode
-launch wiring was built from their docs and has not been checked against the
-real CLIs.
+removes them.
 
 Codex loads a project's own `.codex/` config only in a
 trusted directory, and it would normally ask about that once per directory.
