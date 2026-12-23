@@ -4,13 +4,18 @@
 //! `<repo-parent>/<repo>.clones/<name>` on a new branch `clone/<name>` based
 //! on the latest main branch (origin's HEAD branch after the fetch; without
 //! a remote, local `main` / `master`). The clone is its own project: a fresh
-//! `.jonggrang/` ledger (the committed memory comes with the checkout) and
-//! its own candi session `<repo>-<name>`, started by [`crate::orchestrate::up`]
-//! with the same team config resolution as `up`.
+//! `.jonggrang/` ledger (the committed memory comes with the checkout). Its
+//! team is a new workspace `<repo>:<name>` in the session the user is in
+//! (`$CANDI_SESSION`, else the parent project's live session, else the
+//! parent's default session), started by [`crate::orchestrate::up`] with the
+//! same team config resolution as `up` (see [`crate::runtime::up_place`]).
+//! The clone's runtime.json records that session and workspace. `--session`
+//! opts into another session.
 //!
-//! `clone list` shows the clones; `clone close [name]` pushes the branch or
-//! (after a warning) drops the worktree, then stops the clone's session. The
-//! branch always stays in the repository.
+//! `clone list` shows the clones and their workspaces; `clone close [name]`
+//! pushes the branch or (after a warning) drops the worktree, then closes
+//! the clone's workspace, and only that one. The branch always stays in the
+//! repository.
 use crate::style::*;
 use crate::task::print_json;
 use anyhow::{bail, Context};
@@ -29,7 +34,7 @@ pub struct CloneArgs {
     #[command(subcommand)]
     pub cmd: Option<CloneCmd>,
     /// Clone name: branch `clone/<name>`, folder `<repo>.clones/<name>`,
-    /// session `<repo>-<name>`. Default: a short generated name.
+    /// workspace `<repo>:<name>`. Default: a short generated name.
     pub name: Option<String>,
     /// Create the worktree (and its .jonggrang/) but start no team.
     #[arg(long)]
@@ -40,11 +45,11 @@ pub struct CloneArgs {
 
 #[derive(Subcommand)]
 pub enum CloneCmd {
-    /// Clones of this repository: name, branch, path, session alive?
+    /// Clones of this repository: name, branch, path, workspace (live?)
     List,
-    /// Push the clone's branch or drop its changes, then stop its session
-    /// and remove the worktree (the branch stays). No name: the clone you
-    /// are in.
+    /// Push the clone's branch or drop its changes, then close its
+    /// workspace (stopping its team) and remove the worktree (the branch
+    /// stays). No name: the clone you are in.
     Close(CloseArgs),
 }
 
@@ -69,7 +74,9 @@ pub struct Clone {
     pub name: String,
     pub branch: String,
     pub path: PathBuf,
-    pub session: String,
+    /// Session and workspace its team was started in (runtime.json).
+    pub session: Option<String>,
+    pub workspace: Option<String>,
 }
 
 // ───────────────────────────── git ─────────────────────────────
@@ -136,7 +143,24 @@ pub fn clones_dir(repo: &Path) -> PathBuf {
     parent.join(format!("{}.clones", repo_name(repo)))
 }
 
-/// The candi session of clone `name`: `<repo>-<name>`, as a session slug.
+/// The clone `(repo, name)` whose worktree is `root` (on branch
+/// `clone/<name>`, not the main worktree); `None` for any other project.
+pub fn clone_of(root: &Path) -> Option<(PathBuf, String)> {
+    let repo = main_repo(root).ok()?;
+    let here = root.canonicalize().ok()?;
+    if here == repo {
+        return None;
+    }
+    let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    let name = branch.strip_prefix(BRANCH_PREFIX)?;
+    let top = git(root, &["rev-parse", "--show-toplevel"]).ok()?;
+    let top = PathBuf::from(top);
+    (top.canonicalize().unwrap_or(top) == here && !name.is_empty())
+        .then(|| (repo, name.to_string()))
+}
+
+/// The dedicated session older clones ran in (and `clone --no-team`
+/// suggested): `<repo>-<name>`, as a session slug.
 pub fn session_name(repo: &Path, name: &str) -> String {
     crate::runtime::session_slug(&format!("{}-{name}", repo_name(repo)))
 }
@@ -275,13 +299,13 @@ pub fn create(repo: &Path, name: Option<&str>) -> anyhow::Result<(Clone, String)
             &base,
         ],
     )?;
-    let session = session_name(repo, &name);
     Ok((
         Clone {
             name,
             branch,
             path,
-            session,
+            session: None,
+            workspace: None,
         },
         base,
     ))
@@ -301,9 +325,8 @@ pub fn list(repo: &Path) -> anyhow::Result<Vec<Clone>> {
                     name: name.to_string(),
                     branch: b.to_string(),
                     path: p.clone(),
-                    session: crate::runtime::recorded_session(p)
-                        .flatten()
-                        .unwrap_or_else(|| session_name(repo, name)),
+                    session: crate::runtime::recorded_session(p).flatten(),
+                    workspace: crate::runtime::recorded_workspace(p),
                 });
             }
         } else if line.is_empty() {
@@ -313,9 +336,14 @@ pub fn list(repo: &Path) -> anyhow::Result<Vec<Clone>> {
     Ok(clones)
 }
 
-/// Whether the session's server answers.
-pub fn session_alive(session: &str) -> bool {
-    jg_runtime::Candi::for_session(session).is_ok_and(|h| h.ping().is_ok())
+/// Whether the clone's workspace is still open in its session.
+pub fn workspace_alive(c: &Clone) -> bool {
+    let (Some(s), Some(w)) = (&c.session, &c.workspace) else {
+        return false;
+    };
+    jg_runtime::Candi::for_session(s)
+        .and_then(|h| h.call("workspace.get", json!({ "workspace_id": w })))
+        .is_ok()
 }
 
 /// File in the clone's `.jonggrang/` listing the untracked files `init`
@@ -389,24 +417,29 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
         if json {
             print_json(&clone_json(&c, false));
         } else {
-            println!(
-                "  start its team: cd {} && jonggrang up --session {}",
-                c.path.display(),
-                c.session
-            );
+            println!("  start its team: cd {} && jonggrang up", c.path.display());
         }
         return Ok(0);
     }
-    let mut up = a.up;
-    if up.session.is_none() {
-        up.session = Some(c.session.clone());
-    }
+    // No --session: `up` makes the clone a workspace in the session the
+    // user is in (runtime::up_place), never a new session.
     let p = crate::project::open(&c.path)?;
-    crate::orchestrate::up(&p, up, json)
+    let code = crate::orchestrate::up(&p, a.up, json)?;
+    if !json && code == 0 {
+        if let (Some(ws), Some(Some(s))) = (
+            crate::runtime::recorded_workspace(&c.path),
+            crate::runtime::recorded_session(&c.path),
+        ) {
+            // The candi menu focuses the workspace named on this line.
+            println!("clone {}: workspace {ws} in session {s}", c.name);
+        }
+    }
+    Ok(code)
 }
 
 fn clone_json(c: &Clone, alive: bool) -> serde_json::Value {
-    json!({"name": c.name, "branch": c.branch, "path": c.path, "session": c.session, "alive": alive})
+    json!({"name": c.name, "branch": c.branch, "path": c.path, "session": c.session,
+        "workspace": c.workspace, "alive": alive})
 }
 
 fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
@@ -415,7 +448,7 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
     if json {
         let v: Vec<_> = clones
             .iter()
-            .map(|c| clone_json(c, session_alive(&c.session)))
+            .map(|c| clone_json(c, workspace_alive(c)))
             .collect();
         print_json(&json!(v));
         return Ok(0);
@@ -428,7 +461,11 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     for c in &clones {
-        let alive = session_alive(&c.session);
+        let alive = workspace_alive(c);
+        let place = match (&c.workspace, &c.session) {
+            (Some(w), Some(s)) => format!("workspace {w} in session {s}"),
+            _ => "no team started".to_string(),
+        };
         println!(
             "{} {}  {}  {}  {}",
             if alive { green("●") } else { dim("○") },
@@ -436,9 +473,11 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
             pad(&c.branch, 24),
             c.path.display(),
             if alive {
-                format!("session {}", c.session)
+                place
+            } else if c.workspace.is_some() {
+                dim(&format!("{place} (closed)"))
             } else {
-                dim(&format!("session {} (stopped)", c.session))
+                dim(&place)
             }
         );
     }
@@ -563,8 +602,8 @@ fn close_cmd(root: &Path, a: CloseArgs, json: bool) -> anyhow::Result<i32> {
     if json {
         print_json(
             &json!({"closed": c.name, "branch": c.branch, "path": c.path,
-            "session": c.session, "pushed": choice == CloseChoice::Push,
-            "session_stopped": stopped}),
+            "session": c.session, "workspace": c.workspace,
+            "pushed": choice == CloseChoice::Push, "workspace_closed": stopped}),
         );
     } else {
         println!(
@@ -572,31 +611,65 @@ fn close_cmd(root: &Path, a: CloseArgs, json: bool) -> anyhow::Result<i32> {
             green("✔"),
             bold(&c.name),
             c.branch,
-            if stopped {
-                format!(", session {} stopped", c.session)
-            } else {
-                String::new()
+            match (stopped, &c.workspace) {
+                (true, Some(w)) => format!(", workspace {w} closed"),
+                _ => String::new(),
             }
         );
     }
     Ok(0)
 }
 
-/// Stop the clone's session and remove its worktree (forced: the caller
-/// confirmed), prune, and drop an empty `<repo>.clones/`. When this process
-/// runs inside that session, the worktree goes first: stopping the server
-/// ends this process too. Returns whether a session was stopped.
-pub fn close(repo: &Path, c: &Clone) -> anyhow::Result<bool> {
-    let inside = std::env::var("CANDI_SESSION").is_ok_and(|s| s == c.session);
-    let stop = || -> bool {
-        match jg_runtime::Candi::for_session(&c.session) {
-            Ok(h) => h.call("server.stop", json!({})).is_ok(),
-            Err(_) => false,
-        }
+/// Close the clone's workspace (its team's panes go with it) in `h`, and
+/// only that one. A dedicated `<repo>-<name>` session (older clones, or
+/// `--session` pointed at it) left with no workspace is stopped too.
+/// Returns whether the workspace was closed.
+pub fn close_team(h: &jg_runtime::Candi, repo: &Path, c: &Clone) -> bool {
+    let Some(ws) = &c.workspace else {
+        return false;
     };
-    let mut stopped = false;
-    if !inside {
-        stopped = stop();
+    let closed = h
+        .call(
+            "workspace.close",
+            json!({ "workspace_id": ws, "close_group": false }),
+        )
+        .is_ok();
+    let dedicated = c.session.as_deref() == Some(session_name(repo, &c.name).as_str());
+    if closed && dedicated {
+        let empty = h
+            .call("workspace.list", json!({}))
+            .is_ok_and(|r| r["workspaces"].as_array().is_none_or(|a| a.is_empty()));
+        if empty {
+            let _ = h.call("server.stop", json!({}));
+        }
+    }
+    closed
+}
+
+/// Workspace of the pane this process runs in (`CANDI_PANE_ID`), on `h`.
+fn own_workspace(h: &jg_runtime::Candi) -> Option<String> {
+    let pane = std::env::var("CANDI_PANE_ID")
+        .ok()
+        .filter(|p| !p.is_empty())?;
+    let r = h.call("pane.get", json!({ "pane_id": pane })).ok()?;
+    r["pane"]["workspace_id"].as_str().map(str::to_string)
+}
+
+/// Close the clone's workspace and remove its worktree (forced: the caller
+/// confirmed), prune, and drop an empty `<repo>.clones/`. When this process
+/// runs in a pane of that workspace, the worktree goes first: closing the
+/// workspace ends this process too. Returns whether the workspace was closed.
+pub fn close(repo: &Path, c: &Clone) -> anyhow::Result<bool> {
+    let h = c
+        .session
+        .as_deref()
+        .and_then(|s| jg_runtime::Candi::for_session(s).ok());
+    let inside = std::env::var("CANDI_SESSION").ok() == c.session
+        && c.workspace.is_some()
+        && h.as_ref().and_then(own_workspace) == c.workspace;
+    let mut closed = false;
+    if let (false, Some(h)) = (inside, &h) {
+        closed = close_team(h, repo, c);
     }
     let p = c.path.to_string_lossy().into_owned();
     if c.path.exists() {
@@ -604,15 +677,15 @@ pub fn close(repo: &Path, c: &Clone) -> anyhow::Result<bool> {
     }
     git(repo, &["worktree", "prune"])?;
     let _ = std::fs::remove_dir(clones_dir(repo)); // only when empty
-    if inside {
+    if let (true, Some(h)) = (inside, &h) {
         eprintln!(
-            "{} stopping session {} (this pane closes)",
+            "{} closing workspace {} (this pane closes)",
             dim("·"),
-            c.session
+            c.workspace.as_deref().unwrap_or_default()
         );
-        stopped = stop();
+        closed = close_team(h, repo, c);
     }
-    Ok(stopped)
+    Ok(closed)
 }
 
 #[cfg(test)]
@@ -630,6 +703,174 @@ mod tests {
             check_name(&generated_name(s)).unwrap();
         }
         assert_ne!(generated_name(1), generated_name(2));
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(st.status.success(), "{args:?}: {st:?}");
+    }
+
+    /// A repository `app` (one commit on main) in a temp dir.
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().canonicalize().unwrap().join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "--quiet", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        sh(&repo, &["add", "a.txt"]);
+        sh(&repo, &["commit", "--quiet", "-m", "init"]);
+        (t, repo)
+    }
+
+    fn record(root: &Path, v: serde_json::Value) {
+        std::fs::create_dir_all(root.join(".jonggrang")).unwrap();
+        std::fs::write(crate::link::runtime_file(root), v.to_string()).unwrap();
+    }
+
+    fn place(
+        root: &Path,
+        flag: Option<&str>,
+        env: Option<&str>,
+        alive: &[&str],
+    ) -> crate::runtime::Place {
+        let clone = clone_of(root);
+        crate::runtime::up_place(
+            root,
+            &crate::project::project_name(root),
+            clone.as_ref().map(|(r, n)| (r.as_path(), n.as_str())),
+            flag.map(str::to_string),
+            env.map(str::to_string),
+            |s| alive.contains(&s),
+            |s, w| alive.contains(&s) && w == "w3",
+            |r| format!("default:{}", r.file_name().unwrap().to_string_lossy()),
+        )
+    }
+
+    /// A clone's team is a workspace `<repo>:<name>` in the parent's
+    /// session: never a session of its own, and two clones share it.
+    #[test]
+    fn a_clone_is_a_workspace_in_the_parent_session() {
+        let (_t, repo) = repo();
+        assert_eq!(clone_of(&repo), None);
+        let (a, _) = create(&repo, Some("feat")).unwrap();
+        let (b, _) = create(&repo, Some("two")).unwrap();
+        assert_eq!(clone_of(&a.path), Some((repo.clone(), "feat".into())));
+        // The parent's team runs in session `main`.
+        record(&repo, json!({"session": "main", "workspace": "w1"}));
+        let pa = place(&a.path, None, None, &["main"]);
+        let pb = place(&b.path, None, None, &["main"]);
+        assert_eq!(pa.session, "main");
+        assert_eq!(pb.session, "main");
+        assert_eq!(pa.label, "app:feat");
+        assert_eq!(pb.label, "app:two");
+        assert_eq!((pa.reuse, pb.reuse), (None, None));
+        // From a pane: the session the caller is in.
+        assert_eq!(
+            place(&a.path, None, Some("mine"), &["main"]).session,
+            "mine"
+        );
+        // Parent stopped, nothing else: the parent's default session.
+        assert_eq!(place(&a.path, None, None, &[]).session, "default:app");
+        // --session opts into another session.
+        assert_eq!(
+            place(&a.path, Some("x"), Some("mine"), &["main"]).session,
+            "x"
+        );
+        // The parent project itself is unchanged.
+        let pp = place(&repo, None, None, &["main"]);
+        assert_eq!(
+            (pp.session.as_str(), pp.label.as_str()),
+            ("main", "jonggrang:app")
+        );
+    }
+
+    /// `up` in a clone reuses its workspace while it is live in its session.
+    #[test]
+    fn up_in_a_clone_reuses_its_live_workspace() {
+        let (_t, repo) = repo();
+        let (a, _) = create(&repo, Some("feat")).unwrap();
+        record(
+            &a.path,
+            json!({"session": "main", "workspace": "w3", "clone": "feat"}),
+        );
+        let p = place(&a.path, None, Some("other"), &["main"]);
+        assert_eq!(
+            (p.session.as_str(), p.reuse.as_deref()),
+            ("main", Some("w3"))
+        );
+        // Its workspace was closed: a new one.
+        record(&a.path, json!({"session": "main", "workspace": "w9"}));
+        assert_eq!(place(&a.path, None, None, &["main"]).reuse, None);
+        // Its session is gone: no reuse, the parent's default.
+        let p = place(&a.path, None, None, &[]);
+        assert_eq!((p.session.as_str(), p.reuse), ("default:app", None));
+        // list reads session and workspace from runtime.json.
+        record(&a.path, json!({"session": "main", "workspace": "w3"}));
+        let l = list(&repo).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].session.as_deref(), Some("main"));
+        assert_eq!(l[0].workspace.as_deref(), Some("w3"));
+    }
+
+    fn fake(dir: &Path) -> crate::fakecandi::FakeCandi {
+        crate::fakecandi::FakeCandi::start(dir, |method, _| {
+            Ok(match method {
+                "workspace.list" => json!({"workspaces": []}),
+                _ => json!({"type": "ok"}),
+            })
+        })
+    }
+
+    fn clone_in(ws: &str, session: &str, name: &str) -> Clone {
+        Clone {
+            name: name.into(),
+            branch: format!("clone/{name}"),
+            path: "/nowhere".into(),
+            session: Some(session.into()),
+            workspace: Some(ws.into()),
+        }
+    }
+
+    /// Closing a clone closes its workspace only: the parent's (w1), another
+    /// project's (w2) and the other clone's (w4) are never named, and the
+    /// shared server keeps running.
+    #[test]
+    fn close_removes_only_the_clone_workspace() {
+        let d = tempfile::tempdir().unwrap();
+        let c = fake(d.path());
+        let h = jg_runtime::Candi::with_socket(&c.socket);
+        let repo = Path::new("/w/app");
+        assert!(close_team(&h, repo, &clone_in("w3", "main", "feat")));
+        let reqs = c.requests.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0]["method"], "workspace.close");
+        assert_eq!(reqs[0]["params"]["workspace_id"], "w3");
+        for other in ["w1", "w2", "w4"] {
+            assert!(!reqs.iter().any(|r| r.to_string().contains(other)));
+        }
+        // Nothing recorded: nothing closed.
+        let mut none = clone_in("w3", "main", "feat");
+        none.workspace = None;
+        assert!(!close_team(&h, repo, &none));
+        assert_eq!(c.requests.lock().unwrap().len(), 1);
+    }
+
+    /// An older clone in its own `<repo>-<name>` session: that session is
+    /// stopped once its last workspace is closed.
+    #[test]
+    fn close_stops_an_emptied_dedicated_session() {
+        let d = tempfile::tempdir().unwrap();
+        let c = fake(d.path());
+        let h = jg_runtime::Candi::with_socket(&c.socket);
+        let repo = Path::new("/w/app");
+        assert!(close_team(&h, repo, &clone_in("w1", "app-feat", "feat")));
+        assert_eq!(c.calls("server.stop").len(), 1);
     }
 
     #[test]

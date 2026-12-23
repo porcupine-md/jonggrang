@@ -841,8 +841,9 @@ fn open_tab_root(
 /// plus a `kind: board` tab when the file has one: the first tab with
 /// members (or the board) opens the workspace, later ones are new tabs
 /// labelled with their name. A board tab is a single pane (the board TUI,
-/// full-size; `up` starts it). Returns the workspace, each member's pane
-/// (team order) and the board pane.
+/// full-size; `up` starts it). With `existing` (a clone's live workspace)
+/// no workspace is created: every tab is a new tab in it. Returns the
+/// workspace, each member's pane (team order) and the board pane.
 pub fn build_agent_tabs(
     h: &Candi,
     spec: &crate::team::Team,
@@ -850,9 +851,10 @@ pub fn build_agent_tabs(
     specs: &[PaneSpec],
     board_spec: &PaneSpec,
     label: &str,
+    existing: Option<String>,
 ) -> anyhow::Result<(String, Vec<String>, String)> {
     use crate::team::TabKind;
-    let mut ws: Option<String> = None;
+    let mut ws: Option<String> = existing;
     let mut panes: Vec<Option<String>> = vec![None; team.len()];
     let mut board = None;
     for tab in &spec.tabs {
@@ -930,13 +932,24 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
-    let name = crate::runtime::up_session(
+    let project = p.name();
+    // A clone is a workspace in its parent's session (runtime::up_place).
+    let clone = crate::clone::clone_of(&p.root);
+    let place = crate::runtime::up_place(
+        &p.root,
+        &project,
+        clone.as_ref().map(|(r, n)| (r.as_path(), n.as_str())),
         a.session.clone(),
         std::env::var("CANDI_SESSION").ok(),
-        crate::runtime::recorded_session(&p.root),
         |s| Candi::for_session(s).is_ok(),
-        || crate::runtime::default_session(&p.root, true),
+        |s, w| {
+            Candi::for_session(s)
+                .and_then(|h| h.call("workspace.get", json!({ "workspace_id": w })))
+                .is_ok()
+        },
+        |r| crate::runtime::default_session(r, true),
     );
+    let name = place.session.clone();
     // A session always wins over an inherited CANDI_SOCKET_PATH: when
     // jonggrang itself runs inside a candi pane, that variable points at the
     // user's own session, and the team must not land there.
@@ -950,8 +963,10 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         );
     }
     let session = Some(name);
-    let project = p.name();
-    let label = format!("jonggrang:{project}");
+    let label = place.label.clone();
+    if let (Some(w), false) = (&place.reuse, json) {
+        eprintln!("{} reusing workspace {}", dim("·"), bold(w));
+    }
 
     assign_ids(p, &mut team)?;
     // A fresh team runs the team file's presets, not a past `layout`.
@@ -970,13 +985,23 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         .map(|(m, l)| pane_spec(p, m, session.as_deref(), Some(h.socket_path()), &l.env))
         .collect();
     let board_spec = board_spec(p, session.as_deref(), h.socket_path());
-    let (ws, panes, board) = build_agent_tabs(&h, &spec, &team, &specs, &board_spec, &label)?;
+    let (ws, panes, board) = build_agent_tabs(
+        &h,
+        &spec,
+        &team,
+        &specs,
+        &board_spec,
+        &label,
+        place.reuse.clone(),
+    )?;
     std::fs::write(
         crate::link::runtime_file(&p.root),
         serde_json::to_string_pretty(&json!({
             "socket": h.socket_path(),
             "session": session,
             "workspace": ws,
+            // `clone close` closes only this workspace.
+            "clone": clone.as_ref().map(|(_, n)| n),
             "board_pane": board,
             // `agent add`, `layout --save` read and write this config.
             "team_config": source.path(),
@@ -1678,6 +1703,74 @@ mod tests {
         }
     }
 
+    fn one_lead_team() -> (crate::team::Team, Vec<Member>, Vec<PaneSpec>, PaneSpec) {
+        let spec = crate::team::Team::parse(
+            "tabs:
+  - name: core
+    layout: columns
+    board: right
+agents:
+  - {name: lead, role: lead, harness: claude, tab: core}
+",
+        )
+        .unwrap();
+        let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
+        team[0].id = "a1".into();
+        let specs: Vec<PaneSpec> = team.iter().map(spec_for).collect();
+        let board_spec = PaneSpec {
+            cwd: "/proj".into(),
+            env: BTreeMap::new(),
+        };
+        (spec, team, specs, board_spec)
+    }
+
+    /// A clone team in its own live workspace: no workspace is created,
+    /// every tab (the first included) is a new tab in that workspace.
+    #[test]
+    fn a_reused_clone_workspace_gets_tabs_not_a_new_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let (spec, team, specs, board_spec) = one_lead_team();
+        let (ws, panes, _) = build_agent_tabs(
+            &h,
+            &spec,
+            &team,
+            &specs,
+            &board_spec,
+            "repo:feat",
+            Some("w3".into()),
+        )
+        .unwrap();
+        assert_eq!(ws, "w3");
+        assert_eq!(panes.len(), 1);
+        assert!(c.calls("workspace.create").is_empty());
+        let tabs = c.calls("tab.create");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["params"]["workspace_id"], "w3");
+        assert_eq!(tabs[0]["params"]["env"]["JG_AGENT"], "a1");
+    }
+
+    /// Two clones started in one session: each `up` opens its own workspace,
+    /// labelled `<repo>:<name>`, in that one server.
+    #[test]
+    fn two_clones_get_two_workspaces_in_one_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = fake_layout_candi(dir.path());
+        let h = Candi::with_socket(&c.socket);
+        let (spec, team, specs, board_spec) = one_lead_team();
+        for label in ["repo:one", "repo:two"] {
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, label, None).unwrap();
+        }
+        let labels: Vec<String> = c
+            .calls("workspace.create")
+            .iter()
+            .map(|r| r["params"]["label"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(labels, ["repo:one", "repo:two"]);
+        assert!(c.calls("server.stop").is_empty());
+    }
+
     /// `up` builds every agents tab from jonggrang.yaml: the first opens the
     /// workspace (renamed to its tab name), later ones are new tabs whose
     /// first pane already carries its agent's JG_AGENT; panes follow the
@@ -1714,7 +1807,7 @@ agents:
             env: BTreeMap::new(),
         };
         let (ws, panes, board) =
-            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x", None).unwrap();
         assert_eq!(ws, "w1");
         // lead in the workspace root, w2 in the side tab's root.
         let created = c.calls("workspace.create");
@@ -1784,7 +1877,7 @@ agents:
             env: BTreeMap::from([("JG_ROOT".into(), "/proj".into())]),
         };
         let (_ws, panes, board) =
-            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x", None).unwrap();
         assert_eq!(c.calls("tab.rename")[0]["params"]["label"], "core");
         let tabs = c.calls("tab.create");
         assert_eq!(tabs.len(), 1);
@@ -1817,7 +1910,7 @@ agents:
         team[0].id = "a1".into();
         let specs = vec![spec_for(&team[0])];
         let (ws, panes, board) =
-            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x").unwrap();
+            build_agent_tabs(&h, &spec, &team, &specs, &board_spec, "jonggrang:x", None).unwrap();
         assert_eq!(ws, "w1");
         assert_eq!(board, "p1");
         assert_eq!(c.calls("tab.rename")[0]["params"]["label"], "board");

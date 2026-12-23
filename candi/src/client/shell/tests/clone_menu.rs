@@ -333,3 +333,73 @@ fn job_summary_keeps_the_error_text() {
     );
     assert_eq!(job_summary(true, "", ""), Ok("Done.".to_owned()));
 }
+
+#[test]
+fn new_clone_focuses_the_workspace_its_team_started_in() {
+    use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
+    let mut state = state_with(clone_snapshot());
+    activate(&mut state, "ws_1", "New clone…");
+    let run = state.handle_input_bytes(b"feat-2\r");
+    let sent = requests(&run);
+    let [(start_id, Method::JonggrangExec(_))] = sent.as_slice() else {
+        panic!("jonggrang.exec expected: {sent:?}");
+    };
+    answer(
+        &mut state,
+        start_id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-1".into() }),
+    );
+    let poll = requests(&tick(&mut state, std::time::Duration::from_secs(1)));
+    let [(poll_id, Method::JonggrangExecResult(_))] = poll.as_slice() else {
+        panic!("one poll expected: {poll:?}");
+    };
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-1".into(),
+            outcome: Some(JonggrangExecOutcome {
+                success: true,
+                exit_code: Some(0),
+                stdout:
+                    "✔ workspace w3 (repo:feat-2)\nclone feat-2: workspace w3 in session repo\n"
+                        .into(),
+                stderr: String::new(),
+            }),
+        }),
+    );
+    assert!(repaint);
+    let focus: Vec<String> = actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::WorkspaceFocus(target) => Some(target.workspace_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focus, vec!["w3".to_owned()]);
+    let notice = state.visible_endpoint_notice.as_ref().expect("notice");
+    assert_eq!(notice.title, "New clone feat-2");
+}
+
+#[test]
+fn clone_workspace_reads_the_last_clone_line() {
+    use super::super::jonggrang::clone_workspace;
+    assert_eq!(
+        clone_workspace("x\nclone feat: workspace w7 in session repo\n").as_deref(),
+        Some("w7")
+    );
+    assert_eq!(clone_workspace("✔ workspace w3 (repo:feat)\n"), None);
+    assert_eq!(clone_workspace(""), None);
+}
+
+#[test]
+fn close_clone_without_a_workspace_line_focuses_nothing() {
+    use super::super::jonggrang::clone_workspace;
+    assert_eq!(
+        clone_workspace("✔ closed clone feat: worktree removed, branch clone/feat kept\n"),
+        None
+    );
+}

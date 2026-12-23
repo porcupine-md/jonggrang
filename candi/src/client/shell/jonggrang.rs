@@ -354,6 +354,9 @@ pub(crate) struct CloneTarget {
 pub(crate) enum JonggrangPurpose {
     /// Show "Working…", then the outcome, as notices titled `title`.
     Report { title: String },
+    /// "New clone…": like `Report`, then focus the workspace the clone's
+    /// team was started in (named on `jonggrang clone`'s last line).
+    NewClone { title: String },
     /// Show only a failure.
     Quiet { title: String },
     /// Refresh the hidden-agent ledger of `root`; failures stay silent.
@@ -405,6 +408,17 @@ pub(super) fn clone_args(name: &str) -> Vec<String> {
         args.push(name.to_owned());
     }
     args
+}
+
+/// Workspace a successful `jonggrang clone` started its team in: its line
+/// `clone <name>: workspace <id> in session <session>` (the last such line).
+pub(super) fn clone_workspace(stdout: &str) -> Option<String> {
+    stdout.lines().rev().find_map(|line| {
+        let rest = line.trim().strip_prefix("clone ")?;
+        let (_, rest) = rest.split_once(": workspace ")?;
+        let id = rest.split_whitespace().next()?;
+        (!id.is_empty()).then(|| id.to_owned())
+    })
 }
 
 /// `clone close <name> --no-push --yes`: there is no terminal to answer its
@@ -715,7 +729,9 @@ impl ClientShellState {
             return;
         }
         let report = match &purpose {
-            JonggrangPurpose::Report { title } => Some(title.clone()),
+            JonggrangPurpose::Report { title } | JonggrangPurpose::NewClone { title } => {
+                Some(title.clone())
+            }
             _ => None,
         };
         let sent = self.push_endpoint_method_with_kind(
@@ -826,8 +842,9 @@ impl ClientShellState {
                 Ok(_) => self.finish_jonggrang(
                     &purpose,
                     Err("the server returned an unexpected result".to_owned()),
+                    None,
                 ),
-                Err(error) => self.finish_jonggrang(&purpose, Err(exec_error_text(&error))),
+                Err(error) => self.finish_jonggrang(&purpose, Err(exec_error_text(&error)), None),
             },
             JonggrangRequest::Poll { job } => {
                 let Some(index) = self
@@ -857,18 +874,20 @@ impl ClientShellState {
                             };
                             return (self.store_jonggrang_ledger(root, rows), Vec::new());
                         }
-                        self.finish_jonggrang(&entry.purpose, outcome_summary(&outcome))
+                        let summary = outcome_summary(&outcome);
+                        self.finish_jonggrang(&entry.purpose, summary, Some(outcome.stdout))
                     }
                     Ok(_) => {
                         let entry = self.jonggrang_jobs.remove(index);
                         self.finish_jonggrang(
                             &entry.purpose,
                             Err("the server returned an unexpected result".to_owned()),
+                            None,
                         )
                     }
                     Err(error) => {
                         let entry = self.jonggrang_jobs.remove(index);
-                        self.finish_jonggrang(&entry.purpose, Err(exec_error_text(&error)))
+                        self.finish_jonggrang(&entry.purpose, Err(exec_error_text(&error)), None)
                     }
                 }
             }
@@ -876,10 +895,12 @@ impl ClientShellState {
     }
 
     /// Report how a job ended. Returns whether to repaint.
+    /// `stdout` is the finished job's output (`None`: it did not run).
     fn finish_jonggrang(
         &mut self,
         purpose: &JonggrangPurpose,
         result: Result<String, String>,
+        stdout: Option<String>,
     ) -> (bool, Vec<ClientShellAction>) {
         if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
             self.compact_off_finished(endpoint_id, root, result.is_ok());
@@ -902,7 +923,26 @@ impl ClientShellState {
                 self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, title, &body, 6);
                 true
             }
-            (JonggrangPurpose::Report { title } | JonggrangPurpose::Quiet { title }, Err(body)) => {
+            (JonggrangPurpose::NewClone { title }, Ok(body)) => {
+                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, title, &body, 6);
+                if let Some(workspace_id) = stdout.as_deref().and_then(clone_workspace) {
+                    let mut outcome = ClientShellInput::default();
+                    self.push_endpoint_method(
+                        crate::api::schema::Method::WorkspaceFocus(
+                            crate::api::schema::WorkspaceTarget { workspace_id },
+                        ),
+                        &mut outcome,
+                    );
+                    return (true, outcome.actions);
+                }
+                true
+            }
+            (
+                JonggrangPurpose::Report { title }
+                | JonggrangPurpose::NewClone { title }
+                | JonggrangPurpose::Quiet { title },
+                Err(body),
+            ) => {
                 self.jonggrang_notice_with(
                     ClientEndpointNoticeKind::Rejected,
                     &format!("{title} failed"),
@@ -1125,7 +1165,7 @@ impl ClientShellState {
         } else {
             format!("New clone {name}")
         };
-        self.run_jonggrang_job(root, args, title, outcome);
+        self.start_jonggrang(root, args, JonggrangPurpose::NewClone { title }, outcome);
     }
 
     /// Space menu "Close clone…": confirm first.

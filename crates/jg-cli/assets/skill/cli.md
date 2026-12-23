@@ -50,6 +50,7 @@ Add the global `--json` flag for machine output.
 | `jonggrang pane list` / `read <agent\|pane> [--scrollback]` / `wait <agent\|pane> <text> [--regex]` | Panes and tabs of the team's own space, screen text, wait for output. Only the own workspace: another team's panes are refused, even by id |
 | `jonggrang pane send <agent\|pane> <text> [--no-enter]` / `keys <…> ctrl+c` / `run "<command>"` | Type into a pane, send keys, run a command in a new tab. Workers: send / keys only to their own agent pane; `run` is lead only |
 | `jonggrang pane prompt <agent> <text>` / `split` / `close [--force]` / `move <pane> <tab>` / `focus` / `tab-create` / `tab-close` / `tab-rename` | Lead (and the human) only. `prompt` works while a launch is pending; closing the lead's pane or the board needs `--force` |
+| `jonggrang clone [name]` / `clone list` / `clone close <name>` | A second team on branch `clone/<name>` in a worktree beside the repo: a new workspace `<repo>:<name>` in the current session (never a new session; `--session` opts out). `close` closes only that workspace, then removes the worktree |
 | `jonggrang compact on` / `off` / `status [--json]` | Small-screen mode: `on` hides every worker and reviewer (never the lead) and moves the board to its own `board` tab; agents added meanwhile start hidden. `off` undoes only that: agents shown, stopped or re-hidden by hand stay as they are. Both are idempotent |
 
 Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or

@@ -173,6 +173,73 @@ pub fn recorded_session(root: &Path) -> Option<Option<String>> {
     Some(v.get("session")?.as_str().map(str::to_string))
 }
 
+/// The workspace `up` recorded for this project in `.jonggrang/runtime.json`.
+pub fn recorded_workspace(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(crate::link::runtime_file(root)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(v.get("workspace")?.as_str()?.to_string())
+}
+
+/// Where `up` starts a team: a session, the label of the workspace it
+/// creates, or a live workspace it reuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub session: String,
+    pub label: String,
+    /// The clone's own workspace, still live in `session`: the team's tabs
+    /// go there instead of a new workspace.
+    pub reuse: Option<String>,
+}
+
+/// Where `up` in `root` starts the team. A project: [`up_session`] with its
+/// own recorded session and default, in a new workspace `jonggrang:<project>`.
+/// A clone `(repo, name)` is a workspace `<repo>:<name>` in its parent's
+/// session, never a session of its own: its recorded session while alive,
+/// else `$CANDI_SESSION` (the session the caller is in), else the parent's
+/// recorded live session, else the parent's default (`default(repo)`). Its
+/// recorded workspace is reused while it is live in that session.
+/// `--session` (`flag`) always wins. `alive(session)` asks whether a server
+/// answers; `ws_live(session, ws)` whether it still has the workspace.
+#[allow(clippy::too_many_arguments)]
+pub fn up_place(
+    root: &Path,
+    project: &str,
+    clone: Option<(&Path, &str)>,
+    flag: Option<String>,
+    env: Option<String>,
+    alive: impl Fn(&str) -> bool,
+    ws_live: impl Fn(&str, &str) -> bool,
+    default: impl FnOnce(&Path) -> String,
+) -> Place {
+    let Some((repo, name)) = clone else {
+        return Place {
+            session: up_session(flag, env, recorded_session(root), alive, || default(root)),
+            label: format!("jonggrang:{project}"),
+            reuse: None,
+        };
+    };
+    let own = recorded_session(root)
+        .flatten()
+        .filter(|s| !s.is_empty() && alive(s));
+    let session = flag
+        .filter(|s| !s.is_empty())
+        .or_else(|| own.clone())
+        .or_else(|| env.filter(|s| !s.is_empty()))
+        .or_else(|| {
+            recorded_session(repo)
+                .flatten()
+                .filter(|s| !s.is_empty() && alive(s))
+        })
+        .unwrap_or_else(|| default(repo));
+    let reuse = recorded_workspace(root)
+        .filter(|w| own.as_deref() == Some(session.as_str()) && ws_live(&session, w));
+    Place {
+        label: format!("{}:{name}", crate::project::project_name(repo)),
+        session,
+        reuse,
+    }
+}
+
 /// `jonggrang attach`: `--session`, else the project's recorded session,
 /// else `jonggrang`.
 pub fn attach(root: &Path, session: Option<String>) -> anyhow::Result<i32> {

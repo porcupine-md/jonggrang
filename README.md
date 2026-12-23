@@ -121,8 +121,8 @@ the team it would start.
 ```bash
 jonggrang clone                 # generated name, e.g. brisk-otter
 jonggrang clone fix-login       # named
-jonggrang clone list            # name, branch, path, session running?
-jonggrang clone close fix-login # push or drop, then stop and remove
+jonggrang clone list            # name, branch, path, workspace (open?)
+jonggrang clone close fix-login # push or drop, then close its workspace and remove
 ```
 
 `clone [name]` fetches, then adds a git worktree beside the repository at
@@ -130,14 +130,24 @@ jonggrang clone close fix-login # push or drop, then stop and remove
 branch starts from the latest main branch (origin's default branch after the
 fetch; without a remote, local `main` or `master`). The clone is a separate
 project: a fresh `.jonggrang/` ledger (the committed memory comes with the
-checkout) and its own candi session `<repo>-<name>`. Its team starts with
-`up`, so `clone` takes `up`'s flags (`--lead`, `--workers`, `--config`,
-`--ask`, `--dry-run`, …). `--no-team` only creates the worktree.
+checkout). Its team is a new workspace (space) `<repo>:<name>` in the session
+you are in, so it shows up in the sidebar beside the parent's team at once,
+also under `attach --remote`: `$CANDI_SESSION` from a pane, else the parent
+project's running session, else the parent's default session. No new session
+is made; `--session <name>` puts it in another one. The clone's
+`.jonggrang/runtime.json` records that session and workspace, and `up` inside
+the clone reuses the workspace while it is open. Its team starts with `up`,
+so `clone` takes `up`'s flags (`--lead`, `--workers`, `--config`, `--ask`,
+`--dry-run`, …). From the terminal, `clone` prints the workspace and leaves
+the focus alone; "New clone…" in the candi space menu runs the same command
+on the server and switches to the new workspace. `--no-team` only creates the
+worktree.
 
 `clone close [name]` (no name: the clone you are in) asks whether to push the
 branch (`git push -u origin clone/<name>`). If not, it warns that the
 worktree folder will be deleted, lists uncommitted changes, and asks you to
-confirm. It then stops the clone's session and removes the worktree. The
+confirm. It then closes the clone's workspace (its team's panes go with it;
+no other workspace is touched) and removes the worktree. The
 branch always stays in the repository. Without a terminal, pass `--push`, or
 `--no-push --yes`.
 

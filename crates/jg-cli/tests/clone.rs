@@ -1,6 +1,6 @@
 //! `jonggrang clone`: worktree beside the repo on `clone/<name>` from the
-//! latest main, `clone list`, `clone close` (push or confirmed drop, session
-//! stopped through a fake candi socket, branch kept).
+//! latest main, `clone list`, `clone close` (push or confirmed drop, the
+//! clone's workspace closed through a fake candi socket, branch kept).
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -135,7 +135,7 @@ fn err(o: &Output) -> String {
 /// A candi session that answers every request with an empty result and
 /// records the methods.
 struct FakeSession {
-    methods: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
 }
 
 impl FakeSession {
@@ -143,8 +143,8 @@ impl FakeSession {
         let dir = w.home.join(".config/candi/sessions").join(session);
         std::fs::create_dir_all(&dir).unwrap();
         let listener = UnixListener::bind(dir.join("candi.sock")).unwrap();
-        let methods = Arc::new(Mutex::new(Vec::new()));
-        let log = methods.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
@@ -156,18 +156,29 @@ impl FakeSession {
                 let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
                     continue;
                 };
-                log.lock()
-                    .unwrap()
-                    .push(req["method"].as_str().unwrap_or("").to_string());
+                log.lock().unwrap().push(req.clone());
                 let mut s = stream;
                 let _ = writeln!(s, "{}", json!({"id": req["id"], "result": {}}));
             }
         });
-        FakeSession { methods }
+        FakeSession { requests }
     }
 
     fn called(&self, m: &str) -> bool {
-        self.methods.lock().unwrap().iter().any(|x| x == m)
+        self.calls(m) > 0
+    }
+
+    fn calls(&self, m: &str) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == m)
+            .count()
+    }
+
+    fn all(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
     }
 }
 
@@ -188,7 +199,8 @@ fn clone_starts_from_the_latest_origin_main_beside_the_repo() {
     let path = w.base.join("repo.clones/foo");
     assert_eq!(v["path"], json!(path));
     assert_eq!(v["branch"], "clone/foo");
-    assert_eq!(v["session"], "repo-foo");
+    // No team yet: no session, no workspace (never a session of its own).
+    assert!(v["session"].is_null() && v["workspace"].is_null(), "{v}");
     // Fetched: the clone is on origin's newer main, not the stale local one.
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), newer);
     assert_eq!(git(&path, &["branch", "--show-current"]), "clone/foo");
@@ -235,8 +247,19 @@ fn clone_list_and_close_without_push() {
     assert_eq!(l[0]["name"], "foo");
     assert_eq!(l[0]["alive"], false);
 
-    let fake = FakeSession::start(&w, "repo-foo");
-    assert_eq!(list(&w)[0]["alive"], true);
+    // Its team runs as workspace w3 in the parent's session `main-s`.
+    let fake = FakeSession::start(&w, "main-s");
+    std::fs::write(
+        path.join(".jonggrang/runtime.json"),
+        json!({"session": "main-s", "workspace": "w3", "clone": "foo"}).to_string(),
+    )
+    .unwrap();
+    let l = list(&w);
+    assert_eq!(l[0]["alive"], true);
+    assert_eq!(
+        (&l[0]["session"], &l[0]["workspace"]),
+        (&json!("main-s"), &json!("w3"))
+    );
 
     std::fs::write(path.join("wip.txt"), "unsaved").unwrap();
     // No terminal: a choice is required, then a confirmation.
@@ -253,7 +276,7 @@ fn clone_list_and_close_without_push() {
         "{e}"
     );
     assert!(e.contains("--yes"), "{e}");
-    assert!(path.exists() && !fake.called("server.stop"));
+    assert!(path.exists() && !fake.called("workspace.close"));
 
     let o = jg(
         &w,
@@ -266,7 +289,14 @@ fn clone_list_and_close_without_push() {
         !w.base.join("repo.clones").exists(),
         "empty clones dir removed"
     );
-    assert!(fake.called("server.stop"));
+    // Only the clone's workspace is closed; the shared session keeps running.
+    assert_eq!(fake.calls("workspace.close"), 1);
+    assert!(!fake.called("server.stop"));
+    for r in fake.all() {
+        if r["method"] == "workspace.close" {
+            assert_eq!(r["params"]["workspace_id"], "w3");
+        }
+    }
     // The branch stays; nothing was pushed.
     git(&w.repo, &["rev-parse", "--verify", "refs/heads/clone/foo"]);
     let remote_heads = git(&w.remote, &["for-each-ref", "--format=%(refname)"]);
