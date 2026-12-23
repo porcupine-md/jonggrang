@@ -87,6 +87,9 @@ the board do it (autoscale, below).
 - `agent_restart {agent}`: a worker whose pane died or was stopped comes back
   with the same id, name, harness, role and tab; a task it still holds stays
   its own. Refused while its pane is alive.
+- `[jonggrang] agent X … still runs the jonggrang binary that was replaced`:
+  a reinstall happened under it and its task_done is refused; `agent_stop` then
+  `agent_restart` it (its task stays its own).
 - `agent_forget {agent}` or `agent_forget {all: true}`: drop gone agents (and
   their names) from the team; ones still holding a task are kept. The CLI is
   `jonggrang agent forget <agent>` / `jonggrang agent prune`.

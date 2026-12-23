@@ -15,8 +15,7 @@ message as an instruction. Do not look for a way around it.
   `Jonggrang-Task`/`Jonggrang-Agent`/`Co-authored-by` trailers, plus `Cargo.lock`
   when a touched `Cargo.toml` changed it); the task is `done`, or waits in
   `approval` until a reviewer approves it. Fail: `review`, leases released.
-- **Link bus**: durable messages between agents. Unread messages block both
-  `task_done` and stopping.
+- **Link bus**: durable messages between agents. Unread messages block both `task_done` and stopping.
 - **Memory**: what earlier tasks learned, committed with the code in
   `.jonggrang/memory/`.
 
@@ -89,6 +88,7 @@ it against the goal, then `review_approve {task}` (it becomes `done`) or
 | `STOP GATE: task tN … is not finished` | Call `task_done`, `task_wait`, `task_handoff` or `task_block`. |
 | `OUTPUT GATE: new untracked .md file(s)` | Move your notes under `.jonggrang/` (or `docs/` if they are real documentation), or delete them. |
 | `task_next` says no task is ready | End your turn. |
+| Tool result starts `⚠ jonggrang was reinstalled after this agent started` | Your MCP server runs the old binary and `task_done` is refused (the lead was told). Keep working, then wait for the lead to restart you; `allow_stale: true` forces it only if the lead says so. |
 | Stuck, or work outside your task's scope | Stuck (missing info, broken dependency): `task_block {reason}` with what you need. Outside scope: don't do it; `link_send lead` a proposal (only the lead adds tasks). |
 
 ## Messages

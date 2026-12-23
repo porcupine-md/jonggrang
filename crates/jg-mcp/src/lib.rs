@@ -19,6 +19,7 @@ pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 /// Protocol versions this server speaks, newest first.
 // Feature tool modules: each has `defs()` (appended to `tool_defs`) and
 // `call()` (tried after the core tools), so features do not share this file.
+mod stale;
 mod tools_agent;
 mod tools_handoff;
 mod tools_lease;
@@ -131,12 +132,29 @@ pub fn serve_live(
     deliver: Option<Deliver>,
     probe: Option<Probe>,
 ) -> Result<()> {
+    let watch = stale::ExeWatch::current();
+    serve_watched(input, output, id, ledger, inbox, deliver, probe, watch)
+}
+
+/// [`serve_live`] watching `watch` for a replaced binary (tests inject one).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serve_watched(
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    id: &Identity,
+    ledger: &dyn Ledger,
+    inbox: &dyn Inbox,
+    deliver: Option<Deliver>,
+    probe: Option<Probe>,
+    watch: stale::ExeWatch,
+) -> Result<()> {
     let server = Server {
         id,
         ledger,
         inbox,
         deliver,
         probe,
+        watch,
     };
     let mut line = String::new();
     loop {
@@ -183,10 +201,16 @@ fn error_reply(id: Value, code: i64, message: &str) -> Value {
 pub(crate) type ToolOut = std::result::Result<String, String>;
 
 /// Binary the lead tools shell out to. Tests set `JONGGRANG_BIN` to a script.
+/// After a reinstall Linux reports the running exe as "/…/jonggrang
+/// (deleted)": the new file at the same path is used, else `jonggrang` on PATH.
 fn jonggrang_exe() -> std::path::PathBuf {
     std::env::var_os("JONGGRANG_BIN")
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| stale::live_exe(&p))
+        })
         .unwrap_or_else(|| std::path::PathBuf::from("jonggrang"))
 }
 
@@ -214,6 +238,7 @@ pub(crate) struct Server<'a> {
     pub(crate) inbox: &'a dyn Inbox,
     pub(crate) deliver: Option<Deliver<'a>>,
     pub(crate) probe: Option<Probe<'a>>,
+    pub(crate) watch: stale::ExeWatch,
 }
 
 impl Server<'_> {
@@ -257,12 +282,30 @@ impl Server<'_> {
                     .get("arguments")
                     .and_then(Value::as_object)
                     .unwrap_or(&empty);
-                match self.call(name, args) {
+                let stale = self.watch.is_stale();
+                if stale && self.watch.first_notice() {
+                    self.tell_lead_stale();
+                }
+                let out = if stale
+                    && name == "task_done"
+                    && args.get("allow_stale").and_then(Value::as_bool) != Some(true)
+                {
+                    Some(Err("task_done refused: this agent's jonggrang server is older \
+                              than the installed binary, and its gate/commit code may be wrong. \
+                              Ask the lead to restart you, or pass allow_stale: true to run it anyway."
+                        .to_string()))
+                } else {
+                    self.call(name, args)
+                };
+                match out {
                     Some(out) => {
-                        let (text, is_error) = match out {
+                        let (mut text, is_error) = match out {
                             Ok(t) => (t, false),
                             Err(t) => (t, true),
                         };
+                        if stale {
+                            text = format!("{}\n{text}", stale::STALE_WARNING);
+                        }
                         ok_reply(
                             rpc_id,
                             json!({
@@ -341,6 +384,31 @@ impl Server<'_> {
              the task commit.",
             jg_hook::skill_pointer()
         )
+    }
+
+    /// Tell the lead (once per stale server) which agent runs an old binary.
+    fn tell_lead_stale(&self) {
+        let Ok(agents) = self.ledger.list_agents() else {
+            return;
+        };
+        let Some(lead) = agents.iter().find(|a| a.role == Role::Lead) else {
+            return;
+        };
+        let me = self.me_id().unwrap_or_else(|_| "?".into());
+        if lead.id == me {
+            return; // the lead sees the warning on its own tool results
+        }
+        let name = AgentNames::of(self.ledger).name(&me).to_string();
+        let body = format!(
+            "[jonggrang] agent {name} (id {me}) still runs the jonggrang binary that was \
+             replaced by a reinstall; its task_done is refused until it restarts. \
+             Restart it: agent_stop then agent_restart {{agent: \"{name}\"}} (its task stays its own)."
+        );
+        if let Ok(msg) = self.inbox.send("jonggrang", &lead.id, &body) {
+            if let Some(d) = self.deliver {
+                let _ = d(&lead.id, &format_batch(std::slice::from_ref(&msg)));
+            }
+        }
     }
 
     pub(crate) fn me(&self) -> std::result::Result<&str, String> {
@@ -1125,6 +1193,7 @@ fn core_tool_defs() -> Vec<Value> {
                     "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
                 },
                 "commit": commit_schema(),
+                "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done is refused; ask the lead to restart you instead."},
             }),
             &[],
         ),
@@ -1236,6 +1305,8 @@ mod tests_handoff;
 mod tests_lease;
 #[cfg(test)]
 mod tests_review;
+#[cfg(test)]
+mod tests_stale;
 
 /// JSON schema of one learning (task_done `learnings` item, mem_add input).
 fn commit_schema() -> Value {
