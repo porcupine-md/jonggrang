@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 
 #[derive(Args)]
 pub struct UpArgs {
-    /// Lead agent kind: claude | pi | none. With --workers, replaces the
-    /// agents of jonggrang.yaml (default team: lead claude).
-    #[arg(long)]
+    /// Lead: KIND[:MODEL][@EFFORT] (e.g. `claude:opus@max`) or none. With
+    /// --workers, replaces the agents of jonggrang.yaml (default team: lead
+    /// claude).
+    #[arg(long, value_name = "SPEC|none")]
     pub lead: Option<String>,
-    /// Worker kinds, comma separated (worker-1, worker-2, ...). Replaces the
-    /// agents of jonggrang.yaml (default team: no workers; the lead adds them).
-    #[arg(long, value_delimiter = ',')]
+    /// Workers, comma separated KIND[:MODEL][@EFFORT] (worker-1, worker-2,
+    /// ...; e.g. `pi:openai/gpt-5.5@high,codex`). Replaces the agents of
+    /// jonggrang.yaml (default team: no workers; the lead adds them).
+    #[arg(long, value_delimiter = ',', value_name = "SPECS")]
     pub workers: Option<Vec<String>>,
     /// candi session name (default: $CANDI_SESSION, else the session this
     /// project's team still runs in, else one per project: its directory
@@ -90,36 +92,27 @@ impl Member {
 /// lead (unless none), then worker-1.. in order.
 pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> {
     let mut team = Vec::new();
-    let check = |k: &str| -> anyhow::Result<String> {
-        let k = k.trim().to_lowercase();
-        if crate::setup::KINDS.contains(&k.as_str()) {
-            Ok(k)
-        } else {
-            bail!(
-                "unknown agent kind {k:?}: use {}",
-                jg_hook::harness::or_list()
-            )
-        }
-    };
-    if !lead.eq_ignore_ascii_case("none") {
-        team.push(Member {
+    // KIND[:MODEL][@EFFORT], as the team wizard reads it.
+    let member = |flag: &str, spec: &str, name: String, role: Role| -> anyhow::Result<Member> {
+        let s = crate::wizard::Sel::parse_for(flag, spec)?;
+        Ok(Member {
             id: String::new(),
-            name: "lead".into(),
-            role: Role::Lead,
-            kind: check(lead)?,
+            name,
+            role,
+            kind: s.harness,
             tab: crate::team::DEFAULT_TAB.into(),
-            model: Default::default(),
-        });
+            model: jg_core::AgentModel {
+                model: s.model,
+                effort: s.effort,
+                profile: None,
+            },
+        })
+    };
+    if !lead.trim().eq_ignore_ascii_case("none") {
+        team.push(member("--lead", lead, "lead".into(), Role::Lead)?);
     }
     for (i, k) in workers.iter().filter(|k| !k.trim().is_empty()).enumerate() {
-        team.push(Member {
-            id: String::new(),
-            name: format!("worker-{}", i + 1),
-            role: Role::Worker,
-            kind: check(k)?,
-            tab: crate::team::DEFAULT_TAB.into(),
-            model: Default::default(),
-        });
+        team.push(member("--workers", k, format!("worker-{}", i + 1), Role::Worker)?);
     }
     if team.is_empty() {
         bail!("nobody to start: give --lead and/or --workers");
@@ -1429,6 +1422,17 @@ mod tests {
         assert_eq!(t[0].role, Role::Lead);
         assert!(plan_team("none", &[]).is_err());
         assert!(plan_team("nosuch", &[]).is_err());
+        let t = plan_team("claude:opus@max", &["pi:openai/gpt-5.5@high".into()]).unwrap();
+        assert_eq!(
+            (t[0].kind.as_str(), t[0].model.label()),
+            ("claude", "opus@max".to_string())
+        );
+        assert_eq!(t[1].model.label(), "openai/gpt-5.5@high");
+        let e = plan_team("claude", &["pi@nope".into()])
+            .err()
+            .expect("a bad SPEC is refused")
+            .to_string();
+        assert!(e.starts_with("--workers \"pi@nope\""), "{e}");
         let sp = skill_system_prompt(&jg_hook::skill_command());
         let root = std::path::Path::new("/nonexistent/jg-proj");
         assert_eq!(

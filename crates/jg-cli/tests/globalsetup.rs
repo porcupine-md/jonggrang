@@ -189,3 +189,184 @@ fn up_uses_the_written_global_config() {
         "team + git, no files"
     );
 }
+
+fn git_project(h: &Path) -> PathBuf {
+    let proj = h.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&proj)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    proj
+}
+
+fn ok_in(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let o = run(home, cwd, args);
+    assert!(
+        o.status.success(),
+        "{args:?}: {}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn init_flags_edit_the_project_file_in_place() {
+    let d = tempfile::tempdir().unwrap();
+    let h = d.path();
+    let proj = git_project(h);
+    let file = proj.join("jonggrang.yaml");
+    // A fresh init writes the commented example; flags edit it.
+    ok_in(
+        h,
+        &proj,
+        &[
+            "init",
+            "--lead",
+            "claude:opus@high",
+            "--workers",
+            "2",
+            "--yes",
+        ],
+    );
+    let src = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        src.starts_with("# jonggrang team: what `jonggrang up` starts."),
+        "{src}"
+    );
+    assert!(
+        src.contains("# autoscale: let the board size the team"),
+        "{src}"
+    );
+    assert!(
+        src.contains("model: opus") && src.contains("effort: high"),
+        "{src}"
+    );
+    assert!(src.contains("worker-2"), "{src}");
+    assert!(proj.join(".jonggrang/state.db").is_file());
+    // A hand-written key and a comment the wizard does not know survive an
+    // edit; only max_agents changes.
+    let mine = src.replace(
+        "max_agents: 6\n",
+        "max_agents: 6\n# mine\nenv_passthrough: [DATABASE_URL]\n",
+    );
+    std::fs::write(&file, &mine).unwrap();
+    ok_in(h, &proj, &["init", "--max-agents", "9"]);
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(after, mine.replace("max_agents: 6\n", "max_agents: 9\n"));
+    assert!(
+        !proj.join("jonggrang.yaml.bak").exists(),
+        "nothing was lost"
+    );
+    // A plain init leaves it alone.
+    ok_in(h, &proj, &["init"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+    // A bad SPEC names its flag and changes nothing.
+    let o = run(h, &proj, &["init", "--worker", "pi@turbo", "--yes"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--worker \"pi@turbo\""), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+}
+
+#[test]
+fn team_show_and_set_round_trip() {
+    let d = tempfile::tempdir().unwrap();
+    let h = d.path();
+    let proj = git_project(h);
+    // No file: the built-in team.
+    let v: Value = serde_json::from_str(&ok_in(h, &proj, &["--json", "team", "show"])).unwrap();
+    assert_eq!(v["exists"], false);
+    assert_eq!(v["answers"]["lead"], "claude");
+    let v: Value = serde_json::from_str(&ok_in(
+        h,
+        &proj,
+        &[
+            "--json",
+            "team",
+            "set",
+            "--lead",
+            "pi:openai/gpt-5.5@high",
+            "--worker",
+            "codex@low",
+            "--reviewer",
+            "claude:opus@max",
+            "--profile",
+            "deep=pi@high",
+            "--board",
+            "tab",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(v["written"], true, "{v}");
+    let v: Value = serde_json::from_str(&ok_in(h, &proj, &["--json", "team", "show"])).unwrap();
+    let a = &v["answers"];
+    assert_eq!(a["lead"], "pi:openai/gpt-5.5@high");
+    assert_eq!(a["workers"], serde_json::json!(["codex@low"]));
+    assert_eq!(a["reviewer"], "claude:opus@max");
+    assert_eq!(a["profiles"]["deep"], "pi@high");
+    assert_eq!(a["board"], "tab");
+    // The same values again: unchanged, not rewritten.
+    let v: Value = serde_json::from_str(&ok_in(
+        h,
+        &proj,
+        &["--json", "team", "set", "--reviewer", "claude:opus@max"],
+    ))
+    .unwrap();
+    assert_eq!(
+        (v["changed"].as_bool(), v["written"].as_bool()),
+        (Some(false), Some(false))
+    );
+    // Removing the reviewer and the profile.
+    ok_in(
+        h,
+        &proj,
+        &[
+            "team",
+            "set",
+            "--reviewer",
+            "none",
+            "--profile",
+            "deep=none",
+        ],
+    );
+    let v: Value = serde_json::from_str(&ok_in(h, &proj, &["--json", "team", "show"])).unwrap();
+    assert_eq!(v["answers"]["reviewer"], Value::Null);
+    assert_eq!(v["answers"]["profiles"], serde_json::json!({}));
+    // --global goes to the global file.
+    ok_in(h, &proj, &["team", "set", "--global", "--max-agents", "4"]);
+    assert!(read(h).contains("max_agents: 4"));
+    let v: Value =
+        serde_json::from_str(&ok_in(h, &proj, &["--json", "team", "show", "--global"])).unwrap();
+    assert_eq!(
+        (v["scope"].as_str(), v["answers"]["max_agents"].as_u64()),
+        (Some("global"), Some(4))
+    );
+    // up --lead/--workers take SPECs too.
+    let o = run(
+        h,
+        &proj,
+        &[
+            "--json",
+            "up",
+            "--dry-run",
+            "--lead",
+            "claude:opus@max",
+            "--workers",
+            "pi@high",
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(
+        (
+            v["agents"][0]["model"].as_str(),
+            v["agents"][1]["effort"].as_str()
+        ),
+        (Some("opus"), Some("high"))
+    );
+}

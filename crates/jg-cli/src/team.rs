@@ -269,8 +269,38 @@ fn is_yes(b: &bool) -> bool {
 }
 
 /// Commented example `jonggrang init` writes when there is no team file:
-/// the lead alone (it adds workers as the plan needs them).
-pub const EXAMPLE: &str = "\
+/// the lead alone (it adds workers as the plan needs them). Its harness
+/// list comes from the registry ([`jg_hook::harness::KINDS`]), so it names
+/// every available harness as adapters are turned on. Use it as a `&str`
+/// (`&EXAMPLE`, `EXAMPLE.text()`) or in `format!` (`{EXAMPLE}`).
+pub const EXAMPLE: Example = Example;
+
+/// See [`EXAMPLE`].
+pub struct Example;
+
+impl Example {
+    pub fn text(&self) -> &'static str {
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TEXT.get_or_init(|| {
+            EXAMPLE_TEMPLATE.replace("@HARNESSES@", &jg_hook::harness::KINDS.join(" | "))
+        })
+    }
+}
+
+impl std::ops::Deref for Example {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.text()
+    }
+}
+
+impl std::fmt::Display for Example {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+const EXAMPLE_TEMPLATE: &str = "\
 # jonggrang team: what `jonggrang up` starts. Commit this file.
 # A personal default for every project can live in
 # ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with
@@ -290,7 +320,7 @@ pub const EXAMPLE: &str = "\
 # agents: the agents `up` starts, one pane each.
 #   name:    display name, unique (lowercase letters, digits, '-')
 #   role:    lead | worker | reviewer; at most one lead
-#   harness: claude | pi | codex | opencode
+#   harness: @HARNESSES@
 #   tab:     an agents tab above
 #   model:   optional, in the harness's form (claude: opus; pi: provider/id;
 #            codex: gpt-5.5; opencode: provider/model)
@@ -499,7 +529,7 @@ impl Team {
     /// The team without any config: the lead (claude) alone in tab `team`
     /// (main-top, board right), then the `files` and `git` tabs.
     pub fn default_team() -> Team {
-        Team::parse(EXAMPLE).expect("built-in team parses")
+        Team::parse(&EXAMPLE).expect("built-in team parses")
     }
 
     /// The team at `source` (validated).
@@ -591,7 +621,7 @@ impl Team {
 
     /// The team as written to the file: fields an agent inherits from its
     /// profile are left out again, so editing the profile changes it.
-    fn compacted(&self) -> Team {
+    pub(crate) fn compacted(&self) -> Team {
         let mut t = self.clone();
         for a in &mut t.agents {
             let Some(p) = a.profile.as_ref().and_then(|n| self.profiles.get(n)) else {
@@ -1094,7 +1124,7 @@ mod tests {
         assert!(e.contains("profiles.x") && e.contains("codex cannot set effort max"), "{e}");
         let e = Team::parse(&bad_prof("pi: {harness: pi}")).unwrap_err().to_string();
         assert!(e.contains("named like a harness"), "{e}");
-        let e = Team::parse(&bad_prof("x: {harness: gemini}")).unwrap_err().to_string();
+        let e = Team::parse(&bad_prof("x: {harness: nosuch}")).unwrap_err().to_string();
         assert!(e.contains("unknown harness"), "{e}");
         // autoscale may name a profile, not an unknown name.
         let auto = |h: &str| {
@@ -1200,8 +1230,8 @@ mod tests {
     fn both_configs_ask_only_on_a_terminal() {
         let d = tempfile::tempdir().unwrap();
         let g = d.path().join("global.yaml");
-        std::fs::write(path(d.path()), EXAMPLE).unwrap();
-        std::fs::write(&g, EXAMPLE).unwrap();
+        std::fs::write(path(d.path()), EXAMPLE.text()).unwrap();
+        std::fs::write(&g, EXAMPLE.text()).unwrap();
         let pick = |tty, answer: bool| {
             let mut asked = false;
             let s = choose_in(d.path(), Some(g.clone()), None, tty, |p, gl| {

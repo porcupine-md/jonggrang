@@ -118,8 +118,10 @@ project named after its directory, with a short hash suffix when another
 project already owns that name) if none is listening, then opens the tabs and agents of the
 team file (see [Teams](#teams)). With no team file the lead (claude) starts
 alone with `jonggrang board` beside it, plus `files` and `git` tabs; the lead
-plans, then adds workers sized to the work. `--lead claude|pi|none` and
-`--workers claude,pi,…` (worker-1, worker-2, …) replace the file's agents.
+plans, then adds workers sized to the work. `--lead SPEC|none` and
+`--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
+a SPEC is `KIND[:MODEL][@EFFORT]`, e.g. `--lead claude:opus@max --workers
+pi:openai/gpt-5.5@high,codex`.
 `--no-kickoff` does not send the opening prompts. `--no-files` skips the files
 tab. `--ask` leaves Claude permission prompts on; the default is full
 automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
@@ -503,23 +505,47 @@ with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 
 ### Global team config
 
-`jonggrang setup` creates or updates `~/.config/jonggrang/jonggrang.yaml`
+`jonggrang setup` creates or edits `~/.config/jonggrang/jonggrang.yaml`
 (`$XDG_CONFIG_HOME`), the team `up` uses in projects without their own file.
-On a terminal it asks: lead harness, `max_agents`, team tab layout, board
-position, files and git tabs, and starter workers (default none: the lead adds
-them). It shows the YAML before writing; an existing file can be kept, edited
-(answers prefilled from it) or overwritten.
+`jonggrang init` runs the same team wizard on the project's `jonggrang.yaml`
+(after asking which harnesses to wire, defaulting to the ones on PATH), with
+the same flags.
+
+On a terminal the wizard asks: the lead, starter workers (how many; all the
+same or each its own), a reviewer (or none), profiles, `max_agents`, team tab
+layout, board position, files and git tabs, and `reuse_gone`. Every agent is
+a SPEC, `KIND[:MODEL][@EFFORT]`: `claude`, `claude:opus@max`,
+`pi:openai/gpt-5.5@high`, `codex@high` (split on the first `:` and the last
+`@`). An existing file is loaded and every answer is pre-filled with its
+current value (Enter keeps it). Writing edits the file in place: only the
+top-level keys whose value changed are rewritten; comments, order and the
+keys the wizard does not ask about (`autoscale:`, `automations:`,
+`env_passthrough:`) stay as they are. The change is shown as a diff and
+confirmed. Comments inside a rewritten key are lost: then the old file is
+kept as `jonggrang.yaml.bak`, and the run says so. A new file starts from
+the defaults (for `init`, the commented example).
 
 ```bash
 jonggrang setup                                   # interactive
-jonggrang setup --lead pi --max-agents 4 --yes    # flags over the existing file, write
-jonggrang setup --layout grid --worker claude --worker pi --print   # show, write nothing
+jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
+jonggrang setup --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
+jonggrang init --agents claude,codex --lead claude@high --workers 1 --yes
+jonggrang team show [--global] [--json]           # the config as the wizard sees it
+jonggrang team set [--global] --reviewer none     # the same flags, no questions, writes
 ```
 
-Flags: `--lead`, `--max-agents`, `--layout`, `--board`, `--no-files`,
-`--no-git`, `--worker <harness>` (repeat), `--yes`, `--print`. Without a
-terminal and without `--yes` it prints the YAML and writes nothing. The file
-is validated like `jonggrang.yaml` and written atomically.
+Flags (all optional; unspecified keys keep the file's values):
+`--lead SPEC`, `--worker SPEC` (repeat; replaces the workers),
+`--workers N` (with `--worker` the last one is repeated up to N; alone the
+workers are cut or the last one repeated), `--reviewer SPEC|none`,
+`--profile NAME=SPEC` (repeat; `NAME=none` removes one), `--max-agents N`,
+`--layout`, `--board right|bottom|tab`, `--files`/`--no-files`,
+`--git`/`--no-git`, `--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
+`init` adds `--agents` (harnesses to wire). Without a terminal: `setup`
+writes only with `--yes` (else it prints the YAML); `init` and `team set`
+write. A bad SPEC is refused naming its flag. The file is validated like
+`jonggrang.yaml` and written atomically. `up --lead/--workers` and
+`agent add --spec` take the same SPEC form.
 
 ### Files and git
 
@@ -708,8 +734,9 @@ jonggrang report --html report.html     # also write one self-contained page (li
 
 | Command | What |
 |---|---|
-| `jonggrang init` | create `.jonggrang/` and the team file; remove harness files older inits wrote into the project |
-| `jonggrang setup` | create or update the global team config |
+| `jonggrang init` | create `.jonggrang/`; create or edit the team file with the team wizard; remove harness files older inits wrote into the project |
+| `jonggrang setup` | create or edit the global team config (the same wizard) |
+| `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |

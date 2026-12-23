@@ -906,7 +906,7 @@ mod tests {
 
     #[test]
     fn automate_config_round_trips_and_is_omitted_when_empty() {
-        let t = Team::parse(crate::team::EXAMPLE).unwrap();
+        let t = Team::parse(&crate::team::EXAMPLE).unwrap();
         assert!(t.automations.is_default());
         assert!(!serde_yaml::to_string(&t).unwrap().contains("automations"));
         let cfg = parse("  - name: x\n    on: gate_failed\n    do: add_task\n").unwrap();

@@ -131,7 +131,7 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
     // The team file (`up` reads it): a commented example, never overwritten.
     let team = crate::team::path(root);
     if !team.exists() {
-        std::fs::write(&team, crate::team::EXAMPLE)
+        std::fs::write(&team, crate::team::EXAMPLE.text())
             .with_context(|| format!("write {}", team.display()))?;
         written.push(team);
     }
@@ -175,7 +175,50 @@ pub fn auto_init(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
+/// `jonggrang init`: the harnesses to wire, plus the team wizard flags for
+/// the project's `jonggrang.yaml` (see [`crate::wizard`]).
+#[derive(clap::Args, Debug, Default)]
+pub struct InitArgs {
+    /// Harnesses to wire up, comma separated (default claude,pi; on a
+    /// terminal: asked, defaulting to those on PATH).
+    #[arg(long, value_delimiter = ',', value_name = "KINDS", help = crate::kinds_help("Harnesses to wire up, comma separated (default claude,pi)"))]
+    pub agents: Option<Vec<String>>,
+    #[command(flatten)]
+    pub team: crate::wizard::WizardArgs,
+}
+
+pub fn init(root: &Path, a: InitArgs, json: bool) -> anyhow::Result<i32> {
+    use crate::wizard;
+    use std::io::IsTerminal;
+    let target = wizard::Target::project(root);
+    let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let mut agents = a.agents.clone();
+    let mut plan = None;
+    if tty && !a.team.yes && !a.team.print && !json {
+        let l = wizard::load(&target)?;
+        let stdin = std::io::stdin();
+        let mut inp = stdin.lock();
+        let mut out = std::io::stderr();
+        if agents.is_none() {
+            let found = wizard::detected_kinds();
+            let default = if found.is_empty() {
+                vec!["claude".to_string(), "pi".to_string()]
+            } else {
+                found
+            };
+            agents = Some(wizard::ask_kinds(&mut inp, &mut out, &default)?);
+        }
+        plan = wizard::interactive(&mut inp, &mut out, target.path(), &l, &a.team)?;
+    } else if a.team.changes_team() || a.team.print {
+        let l = wizard::load(&target)?;
+        let p = wizard::from_flags(target.path(), &l, &a.team)?;
+        if a.team.print {
+            print!("{}", p.edit.src);
+            return Ok(0);
+        }
+        plan = Some(p);
+    }
+    let agents = agents.unwrap_or_else(|| vec!["claude".into(), "pi".into()]);
     let kinds: Vec<String> = agents
         .iter()
         .map(|k| k.trim().to_lowercase())
@@ -187,7 +230,19 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             jg_hook::harness::and_or_list()
         );
     }
-    let (fresh, written, bin) = apply_init(root, &kinds)?;
+    // The team file before apply_init, which writes the example only
+    // where there is none.
+    let plan = plan.filter(|p| p.changed());
+    let backup = match &plan {
+        Some(p) => p.write()?,
+        None => None,
+    };
+    let (fresh, mut written, bin) = apply_init(root, &kinds)?;
+    if let Some(p) = &plan {
+        if !written.contains(&p.path) {
+            written.push(p.path.clone());
+        }
+    }
     let removed = migrate_project_files(root, json)?;
     if json {
         print_json(&json!({
@@ -197,6 +252,9 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             "created": fresh,
             "written": written,
             "removed": removed,
+            "team_file": target.path(),
+            "team_changed": plan.is_some(),
+            "backup": backup,
             "integration": kinds.iter().map(|k| json!({
                 "kind": k, "where": jg_hook::harness::integration(k, root),
             })).collect::<Vec<_>>(),
@@ -218,6 +276,8 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             "claude hooks"
         } else if w.ends_with(".mcp.json") {
             "claude MCP server"
+        } else if w.ends_with(crate::team::TEAM_FILE) && plan.is_some() {
+            "team for `up`, edited (comments and other keys kept)"
         } else if w.ends_with(crate::team::TEAM_FILE) {
             "team for `up`: the lead alone, max_agents 6 (a personal default can live in ~/.config/jonggrang/jonggrang.yaml)"
         } else if w.ends_with("jonggrang.ts") {
@@ -235,6 +295,14 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             "nothing written into the project"
         };
         println!("  {} {}  {}", dim("•"), pad(&format!("{k}: {at}"), 32), dim(note));
+    }
+    if let Some(b) = &backup {
+        println!(
+            "  {} {}  {}",
+            dim("•"),
+            pad(&rel(root, b), 32),
+            dim("the old team file: comments inside the changed keys were not kept")
+        );
     }
     println!("  {} {}", dim("bin"), dim(&bin.display().to_string()));
     println!(

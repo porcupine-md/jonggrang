@@ -2014,6 +2014,7 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                     model: None,
                     effort: None,
                     profile: None,
+                    spec: None,
                     name: {
                         let n = name.trim();
                         (!n.is_empty()).then(|| n.to_string())

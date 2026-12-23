@@ -34,6 +34,10 @@ pub struct AddArgs {
     /// --harness/--model/--effort override.
     #[arg(long)]
     pub profile: Option<String>,
+    /// Harness, model and effort in one: KIND[:MODEL][@EFFORT] (e.g.
+    /// `pi:openai/gpt-5.5@high`), as `setup` / `init` take them.
+    #[arg(long, value_name = "SPEC", conflicts_with_all = ["harness", "model", "effort"])]
+    pub spec: Option<String>,
     /// Display name (default: the next free worker-N).
     #[arg(long)]
     pub name: Option<String>,
@@ -280,7 +284,13 @@ fn announce(p: &Project, text: &str) {
     }
 }
 
-pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
+pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
+    if let Some(spec) = a.spec.take() {
+        let s = crate::wizard::Sel::parse_for("--spec", &spec)?;
+        a.harness = Some(s.harness);
+        a.model = s.model;
+        a.effort = s.effort;
+    }
     let role = match Role::parse(&a.role) {
         Some(r @ (Role::Worker | Role::Reviewer)) => r,
         _ => bail!("--role must be worker or reviewer (a team has one lead, from `up`)"),

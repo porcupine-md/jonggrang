@@ -17,6 +17,7 @@ mod engine;
 mod fakecandi;
 mod files;
 mod globalsetup;
+mod wizard;
 mod harnesscmd;
 mod hook;
 mod link;
@@ -65,15 +66,31 @@ pub struct AgentArg {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create or update the global team config
-    /// (~/.config/jonggrang/jonggrang.yaml): asks on a terminal, else flags.
-    Setup(globalsetup::SetupArgs),
-    /// Create .jonggrang/, git-ignore it and install hooks + MCP for agent kinds.
-    Init {
-        /// Agent kinds to wire up.
-        #[arg(long, value_delimiter = ',', default_value = "claude,pi", help = kinds_help("Agent kinds to wire up"))]
-        agents: Vec<String>,
-    },
+    /// Create or edit the global team config
+    /// (~/.config/jonggrang/jonggrang.yaml) with the team wizard: asks on a
+    /// terminal (pre-filled from the file, diff shown before writing), else
+    /// flags (written with --yes). Agents are KIND[:MODEL][@EFFORT].
+    ///
+    /// Examples:
+    ///   jonggrang setup
+    ///   jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
+    ///   jonggrang setup --reviewer codex@high --profile deep=pi@high --print
+    #[command(verbatim_doc_comment)]
+    Setup(wizard::WizardArgs),
+    /// Create .jonggrang/, git-ignore it, wire harnesses, and create or edit
+    /// the project's jonggrang.yaml with the team wizard (the flags of
+    /// `setup`; asks on a terminal).
+    ///
+    /// Examples:
+    ///   jonggrang init
+    ///   jonggrang init --agents claude,codex --lead claude:opus@high --workers 2 --yes
+    ///   jonggrang init --reviewer none --max-agents 8
+    #[command(verbatim_doc_comment)]
+    Init(setup::InitArgs),
+    /// The team config: `team show [--global]`, or change it without
+    /// questions with the flags of `setup` (comments are kept).
+    #[command(subcommand)]
+    Team(wizard::TeamCmd),
     /// The task board.
     #[command(subcommand)]
     Task(TaskCmd),
@@ -459,7 +476,8 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     let root = project::resolve_root(cli.root.as_deref());
     match cmd {
         Cmd::Setup(_) => unreachable!("handled above"),
-        Cmd::Init { agents } => setup::init(&root, &agents, json),
+        Cmd::Init(a) => setup::init(&root, a, json),
+        Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor => setup::doctor(&root, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
         Cmd::Task(c) => {
