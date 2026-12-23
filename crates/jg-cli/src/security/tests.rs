@@ -490,6 +490,23 @@ fn install_pins_the_commit_and_resolves_links() {
 }
 
 #[test]
+fn install_from_is_for_development_only_and_never_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let other = d.path().join("skill-src");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let e = check_from(&root, &other.display().to_string(), false).unwrap_err();
+    assert!(e.to_string().contains(FROM_OK_ENV), "{e}");
+    check_from(&root, &other.display().to_string(), true).unwrap();
+    check_from(&root, "https://example.com/x.git", true).unwrap();
+    for inside in [root.display().to_string(), format!("file://{}", root.join("sub").display())] {
+        let e = check_from(&root, &inside, true).unwrap_err();
+        assert!(e.to_string().contains("inside this project"), "{e}");
+    }
+}
+
+#[test]
 fn install_refuses_branches_and_unknown_commits() {
     let (_d, repo, _) = skill_repo();
     let home = tempfile::tempdir().unwrap();

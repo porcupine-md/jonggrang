@@ -738,8 +738,10 @@ Exit 3 asks for the skill's optional second check (one read-only
 sub-agent with `review-check.md`, then `gate tN --verdicts …`, or `gate tN
 --no-check` when the harness cannot start one). While it holds a security
 review the hooks keep the reviewer read-only: no edits but its reply files,
-no shell but `jonggrang security …`, `jonggrang diff …` and read-only
-commands (`cat`, `rg`, `grep`, `ls`, `git show/log/diff`, …).
+no shell but `jonggrang security packet|gate …`, `jonggrang diff …` and
+read-only commands (`cat`, `rg`, `grep`, `ls`, `git show/log/diff`, …). It
+cannot reinstall the skill: `install` is refused to it, and `install --from`
+is a development option that never takes a path inside the project.
 
 ```yaml
 review:

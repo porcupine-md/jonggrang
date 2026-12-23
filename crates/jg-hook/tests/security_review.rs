@@ -96,11 +96,19 @@ fn a_security_review_is_read_only() {
         pre("Bash", json!({"command": "cargo test"}), &root),
         pre("Bash", json!({"command": "jonggrang task done"}), &root),
         pre("Bash", json!({"command": "git diff --output=/tmp/x"}), &root),
+        // Replacing the skill the gate runs with the reviewed commit's code.
+        pre(
+            "Bash",
+            json!({"command": "jonggrang security install --from . --ref HEAD --force"}),
+            &root,
+        ),
+        pre("Bash", json!({"command": "git -C vendored-repo log"}), &root),
     ] {
         let o = decide(&raw, &id, &l);
         let r = blocked(&o).unwrap_or_else(|| panic!("allowed: {raw}"));
         assert!(r.contains("SECURITY REVIEW"), "{r}");
         assert!(r.contains("jonggrang security gate t3"), "{r}");
+        assert!(!r.contains("  "), "no runs of spaces: {r:?}");
         assert_eq!(o.policy, Some("security-review"));
     }
 }

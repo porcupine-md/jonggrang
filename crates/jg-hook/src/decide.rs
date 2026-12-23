@@ -362,7 +362,9 @@ fn security_review_guard(
 ) -> Block {
     let why = |what: String| {
         format!(
-            "SECURITY REVIEW: you hold the security review of {task}, which is read-only: {what}.              Read and search with your tools, write your JSON reply to {}, then run              `jonggrang security gate {task}`.",
+            "SECURITY REVIEW: you hold the security review of {task}, which is read-only: {what}. \
+             Read and search with your tools, write your JSON reply to {}, then run \
+             `jonggrang security gate {task}`.",
             crate::review_guard::reply_file(task)
         )
     };

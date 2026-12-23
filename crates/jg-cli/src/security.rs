@@ -61,6 +61,8 @@ pub enum SecurityCmd {
         #[arg(long)]
         force: bool,
         /// Repository to fetch from (default: the skill's GitHub repository).
+        /// Development only: refused unless JONGGRANG_SKILL_FROM_OK=1, and
+        /// never a path inside the project.
         #[arg(long, hide = true)]
         from: Option<String>,
     },
@@ -124,6 +126,9 @@ pub fn run(root: &Path, cmd: SecurityCmd, json: bool) -> anyhow::Result<i32> {
             force,
             from,
         } => {
+            if let Some(f) = &from {
+                check_from(root, f, std::env::var_os(FROM_OK_ENV).is_some_and(|v| v == "1"))?;
+            }
             let source = from.unwrap_or_else(|| SKILL_REPO.into());
             let r = git_ref.unwrap_or_else(|| PINNED_REF.into());
             let (m, fresh) = install(&dir, &source, &r, force)?;
@@ -218,6 +223,30 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Allows `install --from`.
+const FROM_OK_ENV: &str = "JONGGRANG_SKILL_FROM_OK";
+
+/// May `install --from source` run? Only when the developer asked for it
+/// (`allowed`: `JONGGRANG_SKILL_FROM_OK=1`), and never from inside the
+/// project at `root`: its commits are what the skill reviews, and a skill
+/// installed from them would review (and approve) itself.
+fn check_from(root: &Path, source: &str, allowed: bool) -> anyhow::Result<()> {
+    if !allowed {
+        bail!(
+            "`--from` installs the skill from another repository, for developing jonggrang only: \
+             set {FROM_OK_ENV}=1 to use it"
+        );
+    }
+    let local = source.strip_prefix("file://").unwrap_or(source);
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    if let (Some(src), Some(root)) = (canon(Path::new(local)), canon(root)) {
+        if src.starts_with(&root) {
+            bail!("`--from {source}` is inside this project: the skill may not come from the code it reviews");
+        }
+    }
+    Ok(())
 }
 
 /// Install the skill from `source` at commit `git_ref` into `dest`

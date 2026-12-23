@@ -60,7 +60,24 @@ const READ_ONLY: &[&str] = &["cat", "grep", "ls", "head", "tail", "wc", "pwd"];
 const GIT_READ: &[&str] = &["show", "log", "diff"];
 /// Options that make an allowed command write a file or run a program.
 const BAD_OPTS: &[(&str, &[&str])] = &[
-    ("git", &["--output", "--ext-diff", "--textconv", "-c", "--exec-path"]),
+    // `-c`/`--config-env` set config (core.pager, core.fsmonitor run
+    // programs); `-C`/`--git-dir`/`--work-tree` point git at another
+    // repository, e.g. one committed by the task under review, whose own
+    // config would then apply.
+    (
+        "git",
+        &[
+            "--output",
+            "--ext-diff",
+            "--textconv",
+            "-c",
+            "--config-env",
+            "--exec-path",
+            "-C",
+            "--git-dir",
+            "--work-tree",
+        ],
+    ),
     ("rg", &["--pre", "--hostname-bin", "--search-zip", "-z"]),
 ];
 
@@ -91,9 +108,15 @@ pub fn check_bash(cmd: &str) -> Result<(), String> {
         let prog = first.rsplit('/').next().unwrap_or(first);
         let args = &words[1..];
         match prog {
-            "jonggrang" => match args.first().map(String::as_str) {
-                Some("security" | "diff") => {}
-                _ => return Err("only `jonggrang security …` and `jonggrang diff …`".into()),
+            // Not `security install` (it replaces the skill the gate runs)
+            // nor `audit`: only the two review steps.
+            "jonggrang" => match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("security"), Some("packet" | "gate")) | (Some("diff"), _) => {}
+                _ => {
+                    return Err(
+                        "only `jonggrang security packet|gate …` and `jonggrang diff …`".into(),
+                    )
+                }
             },
             "git" => {
                 let sub = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
@@ -206,6 +229,14 @@ mod tests {
             "cat `ls`",
             "jonggrang task done",
             "jonggrang review approve",
+            "jonggrang security install --from . --ref abc --force",
+            "jonggrang security install",
+            "jonggrang security audit",
+            "jonggrang --root /x security gate t3",
+            "git --config-env=core.fsmonitor=X diff",
+            "git -C evil log",
+            "git --git-dir=evil log",
+            "git --work-tree=. --git-dir evil diff",
             "cat 'unbalanced",
             "ls &",
         ] {
