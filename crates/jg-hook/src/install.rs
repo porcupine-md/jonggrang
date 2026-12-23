@@ -77,11 +77,93 @@ pub(crate) fn read_json(p: &Path) -> Result<Map<String, Value>> {
     }
 }
 
+/// Write `s` to `p` (parents created). Unchanged content is left alone;
+/// otherwise a temp file next to it is renamed over it, so a reader (an
+/// agent starting in another project that shares the file) never sees half
+/// a file.
 pub(crate) fn write(p: &Path, s: &str) -> Result<()> {
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| io(e, d))?;
+    if std::fs::read(p).is_ok_and(|cur| cur == s.as_bytes()) {
+        return Ok(());
     }
-    std::fs::write(p, s).map_err(|e| io(e, p))
+    let d = p.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(d).map_err(|e| io(e, d))?;
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = d.join(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, s).map_err(|e| io(e, &tmp))?;
+    std::fs::rename(&tmp, p).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e, p)
+    })
+}
+
+/// jonggrang's config directory: `$XDG_CONFIG_HOME/jonggrang`, else
+/// `~/.config/jonggrang`. `None` without either variable.
+pub fn config_home() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("jonggrang"))
+}
+
+/// Drop empty objects and arrays under `m` (recursively), as migration
+/// leaves them after taking our entries out.
+pub(crate) fn prune_empty(m: &mut Map<String, Value>) {
+    for v in m.values_mut() {
+        if let Value::Object(o) = v {
+            prune_empty(o);
+        }
+    }
+    m.retain(|_, v| match v {
+        Value::Object(o) => !o.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        _ => true,
+    });
+}
+
+/// Write `m` back to `p`, or delete `p` when nothing is left in it.
+/// Returns whether the file changed.
+pub(crate) fn rewrite_or_remove(p: &Path, before: &Map<String, Value>, m: Map<String, Value>) -> Result<bool> {
+    if &m == before {
+        return Ok(false);
+    }
+    if m.is_empty() {
+        std::fs::remove_file(p).map_err(|e| io(e, p))?;
+    } else {
+        write_json(p, m)?;
+    }
+    Ok(true)
+}
+
+/// Remove `p` when its text starts with `header` (a file jonggrang
+/// generated); a user file is left alone. Returns whether it was removed.
+pub(crate) fn remove_if_ours(p: &Path, header: &str) -> Result<bool> {
+    match std::fs::read_to_string(p) {
+        Ok(s) if s.starts_with(header) => {
+            std::fs::remove_file(p).map_err(|e| io(e, p))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Remove `dir` and then its parents up to (not including) `stop`, each
+/// only while empty.
+pub(crate) fn remove_empty_dirs(dir: &Path, stop: &Path) {
+    let mut d = dir.to_path_buf();
+    while d.starts_with(stop) && d != stop {
+        if std::fs::remove_dir(&d).is_err() {
+            break;
+        }
+        match d.parent() {
+            Some(p) => d = p.to_path_buf(),
+            None => break,
+        }
+    }
 }
 
 pub(crate) fn write_json(p: &Path, m: Map<String, Value>) -> Result<()> {

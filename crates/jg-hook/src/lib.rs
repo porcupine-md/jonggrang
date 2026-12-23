@@ -33,7 +33,7 @@ pub use identity::{
     CLAUDE_CONTEXT_TOKENS_1M,
 };
 pub use install::{
-    claude_command, hook_bin, on_path, pi_extension_source, self_bin, skill_command,
+    claude_command, config_home, hook_bin, on_path, pi_extension_source, self_bin, skill_command,
     PI_EXTENSION_TS,
 };
 pub use normalize::normalize;

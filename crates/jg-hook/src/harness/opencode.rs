@@ -41,6 +41,7 @@ pub const SPEC: Spec = Spec {
     render,
     install,
     installed,
+    uninstall,
     strategies: &[Strategy::Env(launch_env), Strategy::ProjectFiles],
     env_allow: super::PROVIDER_KEYS,
     model_args,
@@ -212,12 +213,63 @@ const PLUGIN_PKG: &str = "@opencode/plugin";
 /// the opencode docs (`OPENCODE_CONFIG_DIR`: custom config directory,
 /// searched for agents, commands, modes and plugins like `.opencode`).
 fn launch_env(c: &LaunchCtx) -> Result<Launch> {
-    let files = write_config_dir(c.dir, c.bin)?;
+    let files = write_config_dir(c.global, c.bin)?;
     Ok(Launch {
         args: vec![],
-        env: vec![("OPENCODE_CONFIG_DIR".into(), c.dir.display().to_string())],
+        env: vec![("OPENCODE_CONFIG_DIR".into(), c.global.display().to_string())],
         files,
     })
+}
+
+/// First line of the generated plugin: what marks a file as ours.
+const HEADER: &str = "// jonggrang — opencode plugin.";
+
+/// `.opencode/plugins/jonggrang.ts` (when ours), our MCP server out of
+/// `.opencode/opencode.json` and our plugin dependency out of
+/// `.opencode/package.json` (each deleted when nothing else is left).
+fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
+    let dir = root.join(".opencode");
+    let mut out = Vec::new();
+    let plugin_p = dir.join("plugins").join("jonggrang.ts");
+    let had_plugin = crate::install::remove_if_ours(&plugin_p, HEADER)?;
+    if had_plugin {
+        out.push(plugin_p);
+        crate::install::remove_empty_dirs(&dir.join("plugins"), root);
+    }
+    let cfg_p = dir.join("opencode.json");
+    if cfg_p.is_file() {
+        let before = read_json(&cfg_p)?;
+        let mut cfg = before.clone();
+        if let Some(servers) = cfg
+            .get_mut("mcp")
+            .and_then(|m| m.get_mut("servers"))
+            .and_then(Value::as_object_mut)
+        {
+            servers.remove("jonggrang");
+        }
+        crate::install::prune_empty(&mut cfg);
+        // `$schema` alone (ours, from install) is nothing left.
+        if cfg.len() == 1 && cfg.contains_key("$schema") && cfg != before {
+            cfg.clear();
+        }
+        if crate::install::rewrite_or_remove(&cfg_p, &before, cfg)? {
+            out.push(cfg_p);
+        }
+    }
+    let pkg_p = dir.join("package.json");
+    if had_plugin && pkg_p.is_file() {
+        let before = read_json(&pkg_p)?;
+        let mut pkg = before.clone();
+        if let Some(deps) = pkg.get_mut("dependencies").and_then(Value::as_object_mut) {
+            deps.remove(PLUGIN_PKG);
+        }
+        crate::install::prune_empty(&mut pkg);
+        if crate::install::rewrite_or_remove(&pkg_p, &before, pkg)? {
+            out.push(pkg_p);
+        }
+    }
+    crate::install::remove_empty_dirs(&dir, root);
+    Ok(out)
 }
 
 /// The project has our plugin from `jonggrang init`.

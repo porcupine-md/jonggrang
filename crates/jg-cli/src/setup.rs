@@ -96,7 +96,29 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Remove the harness files an older `jonggrang init` wrote into the project
+/// ([`jg_hook::harness::migrate`]: only ours, by header or entry), saying
+/// what went on stderr. `init` and `up` run it.
+pub fn migrate_project_files(root: &Path, quiet: bool) -> anyhow::Result<Vec<PathBuf>> {
+    let removed = jg_hook::harness::migrate(root)?;
+    if !quiet && !removed.is_empty() {
+        eprintln!(
+            "{} harness hooks now come at launch from {}; removed jonggrang's old project files:",
+            cyan("▶"),
+            jg_hook::harness::config_dir(root).join("harness").display()
+        );
+        for p in &removed {
+            let what = if p.exists() { "our entries taken out" } else { "deleted" };
+            eprintln!("  {} {}  {}", dim("•"), rel(root, p), dim(what));
+        }
+    }
+    Ok(removed)
+}
+
 /// What `init` does, without printing: (created, files written, hook binary).
+/// Harness files are written into the project only for a harness that
+/// cannot take them at launch ([`jg_hook::harness::needs_project_files`]);
+/// the others get them from jonggrang's config dir when they start.
 fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBuf>, PathBuf)> {
     std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
     let fresh = !crate::project::is_initialised(root);
@@ -114,7 +136,7 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
         written.push(team);
     }
     let bin = hook_bin()?;
-    for k in kinds {
+    for k in kinds.iter().filter(|k| jg_hook::harness::needs_project_files(k)) {
         written.extend(jg_hook::install(k, root, &bin)?);
     }
     if fresh {
@@ -166,6 +188,7 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
         );
     }
     let (fresh, written, bin) = apply_init(root, &kinds)?;
+    let removed = migrate_project_files(root, json)?;
     if json {
         print_json(&json!({
             "root": root,
@@ -173,6 +196,10 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             "agents": kinds,
             "created": fresh,
             "written": written,
+            "removed": removed,
+            "integration": kinds.iter().map(|k| json!({
+                "kind": k, "where": jg_hook::harness::integration(k, root),
+            })).collect::<Vec<_>>(),
         }));
         return Ok(0);
     }
@@ -199,6 +226,15 @@ pub fn init(root: &Path, agents: &[String], json: bool) -> anyhow::Result<i32> {
             ""
         };
         println!("  {} {}  {}", dim("•"), pad(&rel(root, w), 32), dim(note));
+    }
+    for k in &kinds {
+        let at = jg_hook::harness::integration(k, root);
+        let note = if jg_hook::harness::needs_project_files(k) {
+            "written into the project: this harness takes no launch flags or env"
+        } else {
+            "nothing written into the project"
+        };
+        println!("  {} {}  {}", dim("•"), pad(&format!("{k}: {at}"), 32), dim(note));
     }
     println!("  {} {}", dim("bin"), dim(&bin.display().to_string()));
     println!(
@@ -248,64 +284,13 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     } else {
         add("database", false, "missing: run `jonggrang init`".into());
     }
-    let bin = hook_bin().ok();
-    let settings = root.join(".claude/settings.json");
-    let claude_ok = std::fs::read_to_string(&settings)
-        .map(|s| s.contains(" hook pre_tool --agent claude"))
-        .unwrap_or(false);
-    // A harness that takes hooks at launch needs no project files: `up`
-    // and `agent add` write them under .jonggrang/launch/.
-    let at_launch = |k: &str| !jg_hook::harness::needs_project_files(k);
-    const AT_LAUNCH: &str = "passed at launch (.jonggrang/launch/)";
-    add(
-        "claude hooks",
-        claude_ok || at_launch("claude"),
-        if claude_ok {
-            rel(root, &settings)
-        } else if at_launch("claude") {
-            AT_LAUNCH.into()
-        } else {
-            "not installed: jonggrang init --agents claude".into()
-        },
-    );
-    let mcp_ok = std::fs::read_to_string(root.join(".mcp.json"))
-        .map(|s| s.contains("jonggrang"))
-        .unwrap_or(false);
-    add(
-        "claude MCP",
-        mcp_ok || at_launch("claude"),
-        if mcp_ok {
-            ".mcp.json".into()
-        } else if at_launch("claude") {
-            AT_LAUNCH.into()
-        } else {
-            "not installed".into()
-        },
-    );
-    let ext = root.join(".pi/extensions/jonggrang.ts");
-    let pi_ok = ext.is_file();
-    add(
-        "pi extension",
-        pi_ok || at_launch("pi"),
-        if pi_ok {
-            rel(root, &ext)
-        } else if at_launch("pi") {
-            AT_LAUNCH.into()
-        } else {
-            "not installed: jonggrang init --agents pi".into()
-        },
-    );
-    if let Some(b) = &bin {
-        let s = std::fs::read_to_string(&settings).unwrap_or_default()
-            + &std::fs::read_to_string(&ext).unwrap_or_default();
-        let b = b.display().to_string();
-        if (claude_ok || pi_ok) && !s.contains(&b) {
-            add(
-                "hook binary",
-                false,
-                format!("hooks point at another jonggrang binary; re-run init to use {b}"),
-            );
-        }
+    // Where each harness's hooks and tools come from: launch flags/env
+    // with shared files in jonggrang's config dir, or (left over from an
+    // older init, until the next init/up removes them) project files.
+    for k in KINDS {
+        let at = jg_hook::harness::integration(k, root);
+        let leftover = at.starts_with("project files from an older");
+        add(&format!("{k} hooks"), !leftover, at);
     }
     let gi = std::fs::read_to_string(root.join(".gitignore"))
         .map(|s| {

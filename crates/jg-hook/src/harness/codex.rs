@@ -95,6 +95,7 @@ pub const SPEC: Spec = Spec {
     render,
     install,
     installed,
+    uninstall,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
     env_allow: &["OPENAI_API_KEY", "CODEX_API_KEY", "AZURE_OPENAI_API_KEY"],
     model_args,
@@ -403,6 +404,17 @@ pub fn mcp_block(bin: &Path) -> String {
 /// `[mcp_servers.jonggrang]` table (and its sub-tables) is removed: TOML
 /// refuses a table defined twice.
 pub fn merge_config_toml(existing: &str, bin: &Path) -> String {
+    let mut s = strip_config_toml(existing);
+    if !s.is_empty() {
+        s.push_str("\n\n");
+    }
+    s.push_str(&mcp_block(bin));
+    s
+}
+
+/// `existing` without our block and `[mcp_servers.jonggrang]` tables,
+/// trailing blank lines trimmed (no final newline).
+fn strip_config_toml(existing: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut in_block = false;
     let mut in_ours = false;
@@ -429,12 +441,40 @@ pub fn merge_config_toml(existing: &str, bin: &Path) -> String {
     while kept.last().is_some_and(|l| l.trim().is_empty()) {
         kept.pop();
     }
-    let mut s = kept.join("\n");
-    if !s.is_empty() {
-        s.push_str("\n\n");
+    kept.join("\n")
+}
+
+/// Our hooks out of `.codex/hooks.json`, our MCP server out of
+/// `.codex/config.toml` (each deleted when nothing else is left).
+fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let dir = root.join(".codex");
+    let hooks_p = dir.join("hooks.json");
+    if hooks_p.is_file() {
+        let before = read_json(&hooks_p)?;
+        let mut file = before.clone();
+        if let Some(hooks) = file.get_mut("hooks").and_then(Value::as_object_mut) {
+            strip_ours(hooks, "--agent codex");
+        }
+        crate::install::prune_empty(&mut file);
+        if crate::install::rewrite_or_remove(&hooks_p, &before, file)? {
+            out.push(hooks_p);
+        }
     }
-    s.push_str(&mcp_block(bin));
-    s
+    let cfg_p = dir.join("config.toml");
+    if let Ok(existing) = std::fs::read_to_string(&cfg_p) {
+        let stripped = strip_config_toml(&existing);
+        if stripped.trim() != existing.trim() {
+            if stripped.trim().is_empty() {
+                std::fs::remove_file(&cfg_p).map_err(|e| io(e, &cfg_p))?;
+            } else {
+                write(&cfg_p, &(stripped + "\n"))?;
+            }
+            out.push(cfg_p);
+        }
+    }
+    crate::install::remove_empty_dirs(&dir, root);
+    Ok(out)
 }
 
 /// Strategy 1: two `-c` overrides, nothing written. The jonggrang MCP

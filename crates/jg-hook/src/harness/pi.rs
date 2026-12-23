@@ -2,7 +2,7 @@
 use super::{
     field, flatten_text, render_json, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy, Tools,
 };
-use crate::install::write;
+use crate::install::{remove_empty_dirs, remove_if_ours, write};
 use jg_proto::{HookEvent, HookInput, Result, Tool};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,7 @@ pub const SPEC: Spec = Spec {
     render: render_pi,
     install,
     installed,
+    uninstall,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
     env_allow: super::PROVIDER_KEYS,
     model_args,
@@ -103,14 +104,30 @@ pub fn pi_extension_source(bin: &Path) -> String {
 
 /// Strategy 1: `--extension <dir>/jonggrang.ts` (verified with `pi --help`:
 /// `--extension, -e <path>`; explicit paths load even with discovery off).
+/// `--extension <global>/jonggrang.ts`: the extension only embeds the
+/// binary path, so every project shares one copy.
 fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
-    let p = c.dir.join("jonggrang.ts");
+    let p = c.global.join("jonggrang.ts");
     write(&p, &pi_extension_source(c.bin))?;
     Ok(Launch {
         args: vec!["--extension".into(), p.display().to_string()],
         env: vec![],
         files: vec![p],
     })
+}
+
+/// First line of the generated extension: what marks a file as ours.
+pub(crate) const HEADER: &str = "// jonggrang — Pi extension.";
+
+/// `.pi/extensions/jonggrang.ts`, when it is ours (pi would load it beside
+/// the launch flag and run every hook twice).
+fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
+    let p = root.join(".pi").join("extensions").join("jonggrang.ts");
+    if !remove_if_ours(&p, HEADER)? {
+        return Ok(vec![]);
+    }
+    remove_empty_dirs(&root.join(".pi").join("extensions"), root);
+    Ok(vec![p])
 }
 
 /// The project has our extension from `jonggrang init`.

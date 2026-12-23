@@ -1,6 +1,8 @@
 //! Hooks and tools handed to each harness at launch (`harness::launch`):
-//! per-harness args and env, generated files only under
-//! `.jonggrang/launch/<kind>/`, never in the project or the home dir.
+//! per-harness args and env; shared files only in jonggrang's config dir
+//! (`<home>/harness/<kind>/<bin-hash>/`), project ones only under
+//! `.jonggrang/launch/<kind>/`; never in the project tree or a harness's
+//! own home config. `harness::migrate` removes what older inits wrote.
 use jg_hook::harness::{self, Launch, Strategy};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -25,8 +27,25 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// A launch with jonggrang's config dir at `<root>/../home` (a temp dir).
 fn launch(kind: &str, root: &Path) -> Launch {
-    harness::launch(kind, root, Path::new(BIN)).unwrap()
+    harness::launch_in(kind, root, Path::new(BIN), &home(root)).unwrap()
+}
+
+fn home(root: &Path) -> PathBuf {
+    root.parent().unwrap().join("home")
+}
+
+/// A temp dir holding a project `root` (`<tmp>/p`) and a config home.
+fn project() -> (tempfile::TempDir, PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    (d, root)
+}
+
+fn shared(root: &Path, kind: &str) -> PathBuf {
+    harness::global_dir(&home(root), kind, Path::new(BIN))
 }
 
 fn json(p: &Path) -> Value {
@@ -46,27 +65,52 @@ fn every_available_harness_takes_hooks_at_launch() {
 }
 
 #[test]
-fn launch_writes_only_under_the_launch_dir() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+fn launch_writes_only_to_the_config_dir_and_dot_jonggrang() {
+    let (_d, root) = project();
+    let root = root.as_path();
     for k in harness::KINDS {
         let l = launch(k, root);
-        let dir = harness::launch_dir(root, k);
         for f in &l.files {
-            assert!(f.starts_with(&dir), "{k}: {}", f.display());
+            assert!(
+                f.starts_with(shared(root, k)) || f.starts_with(harness::launch_dir(root, k)),
+                "{k}: {}",
+                f.display()
+            );
         }
+        // With a model and effort too (opencode writes a project file).
+        harness::model_launch(k, root, Some("p/m"), Some(harness::Effort::High)).ok();
     }
     for f in files(root) {
         assert!(f.starts_with(".jonggrang/launch"), "{}", f.display());
     }
+    for f in files(&home(root)) {
+        assert!(f.starts_with("harness"), "{}", f.display());
+    }
+}
+
+/// Shared files are keyed by binary and rewritten only when they change.
+#[test]
+fn shared_files_are_per_binary_and_stable() {
+    let (_d, root) = project();
+    let a = harness::global_dir(&home(&root), "pi", Path::new("/a/jonggrang"));
+    let b = harness::global_dir(&home(&root), "pi", Path::new("/b/jonggrang"));
+    assert_ne!(a, b);
+    assert_eq!(a, harness::global_dir(&home(&root), "pi", Path::new("/a/jonggrang")));
+    let ext = launch("pi", &root).files[0].clone();
+    let t0 = std::fs::metadata(&ext).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    launch("pi", &root);
+    assert_eq!(std::fs::metadata(&ext).unwrap().modified().unwrap(), t0, "unchanged: not rewritten");
+    // No temp files left behind.
+    assert_eq!(files(ext.parent().unwrap()), [PathBuf::from("jonggrang.ts")]);
 }
 
 #[test]
 fn claude_gets_settings_and_mcp_config_flags() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+    let (_d, root) = project();
+    let root = root.as_path();
     let l = launch("claude", root);
-    let dir = harness::launch_dir(root, "claude");
+    let dir = shared(root, "claude");
     let settings = dir.join("settings.json");
     let mcp = dir.join("mcp.json");
     assert_eq!(
@@ -104,10 +148,10 @@ fn claude_gets_settings_and_mcp_config_flags() {
 
 #[test]
 fn pi_gets_an_extension_flag() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+    let (_d, root) = project();
+    let root = root.as_path();
     let l = launch("pi", root);
-    let ext = harness::launch_dir(root, "pi").join("jonggrang.ts");
+    let ext = shared(root, "pi").join("jonggrang.ts");
     assert_eq!(l.args, ["--extension".to_string(), ext.display().to_string()]);
     assert!(l.env.is_empty());
     let src = std::fs::read_to_string(&ext).unwrap();
@@ -116,8 +160,8 @@ fn pi_gets_an_extension_flag() {
 
 #[test]
 fn codex_gets_inline_config_overrides() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+    let (_d, root) = project();
+    let root = root.as_path();
     let l = launch("codex", root);
     assert!(l.env.is_empty() && l.files.is_empty(), "{l:?}");
     assert_eq!(l.args.len(), 4, "{:?}", l.args);
@@ -141,13 +185,15 @@ fn codex_gets_inline_config_overrides() {
     assert!(hooks.contains("Stop=[{hooks=[{"), "{hooks}");
     // Nothing written at all.
     assert!(!root.join(".jonggrang").exists());
+    assert!(!home(root).exists());
 }
 
 /// TOML basic strings: a quote in the path is escaped once in the MCP
 /// command, and the hook command's shell quotes are escaped too.
 #[test]
 fn codex_overrides_escape_the_binary_path() {
-    let o = harness::launch("codex", Path::new("/tmp"), Path::new("/a \"b\"/jonggrang")).unwrap();
+    let (_d, root) = project();
+    let o = harness::launch_in("codex", &root, Path::new("/a \"b\"/jonggrang"), &home(&root)).unwrap();
     assert!(o.args[1].contains(r#"command="/a \"b\"/jonggrang""#), "{}", o.args[1]);
     assert!(
         o.args[3].contains(r#"command="\"/a \"b\"/jonggrang\" hook stop --agent codex""#),
@@ -158,10 +204,10 @@ fn codex_overrides_escape_the_binary_path() {
 
 #[test]
 fn opencode_gets_a_config_dir_env() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+    let (_d, root) = project();
+    let root = root.as_path();
     let l = launch("opencode", root);
-    let dir = harness::launch_dir(root, "opencode");
+    let dir = shared(root, "opencode");
     assert!(l.args.is_empty());
     assert_eq!(
         l.env,
@@ -173,12 +219,12 @@ fn opencode_gets_a_config_dir_env() {
     assert!(json(&dir.join("package.json"))["dependencies"].is_object());
 }
 
-/// A project that committed `jonggrang init`'s files keeps them; the launch
-/// adds nothing, or every hook would run twice.
+/// Project files an older init left (not migrated yet): the launch adds
+/// nothing, or every hook would run twice.
 #[test]
-fn project_files_from_init_win() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path();
+fn leftover_project_files_still_win_until_migrated() {
+    let (_d, root) = project();
+    let root = root.as_path();
     for k in harness::KINDS {
         harness::install(k, root, Path::new(BIN)).unwrap();
         assert_eq!(launch(k, root), Launch::default(), "{k}");
@@ -186,8 +232,65 @@ fn project_files_from_init_win() {
     assert!(!root.join(".jonggrang").exists());
 }
 
+/// `migrate` removes exactly what `install` wrote: a project that had only
+/// our files is empty again; the user's own settings, servers, hooks and
+/// files stay, byte for byte where we never touched them.
+#[test]
+fn migrate_removes_only_our_files_and_entries() {
+    let (_d, root) = project();
+    let root = root.as_path();
+    for k in harness::KINDS {
+        harness::install(k, root, Path::new(BIN)).unwrap();
+    }
+    let removed = harness::migrate(root).unwrap();
+    assert!(!removed.is_empty());
+    assert_eq!(files(root), Vec::<PathBuf>::new(), "only ours was there");
+    assert!(std::fs::read_dir(root).unwrap().next().is_none(), "empty dirs gone too");
+    assert!(harness::migrate(root).unwrap().is_empty(), "idempotent");
+
+    // Mixed with user content.
+    let w = |p: &str, s: &str| {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    w(".claude/settings.json", r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]},"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    w(".mcp.json", r#"{"mcpServers":{"db":{"command":"pg-mcp"}}}"#);
+    w(".codex/config.toml", "model = \"o3\"\n");
+    w(".opencode/opencode.json", r#"{"theme":"dark"}"#);
+    w(".pi/extensions/mine.ts", "// my extension\n");
+    for k in harness::KINDS {
+        harness::install(k, root, Path::new(BIN)).unwrap();
+    }
+    // A user file at our path without our header is not ours.
+    w(".opencode/plugins/jonggrang.ts", "// hand-written\n");
+    harness::migrate(root).unwrap();
+    let s = json(&root.join(".claude/settings.json"));
+    assert_eq!(s["model"], "opus");
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    assert!(s["hooks"].get("PreToolUse").is_none(), "{s}");
+    assert_eq!(s["permissions"]["allow"], serde_json::json!(["Bash(ls:*)"]));
+    assert!(s.get("enabledMcpjsonServers").is_none(), "{s}");
+    let m = json(&root.join(".mcp.json"));
+    assert!(m["mcpServers"]["db"].is_object() && m["mcpServers"].get("jonggrang").is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".codex/config.toml")).unwrap(),
+        "model = \"o3\"\n"
+    );
+    assert!(!root.join(".codex/hooks.json").exists());
+    assert_eq!(json(&root.join(".opencode/opencode.json"))["theme"], "dark");
+    assert!(json(&root.join(".opencode/opencode.json")).get("mcp").is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".opencode/plugins/jonggrang.ts")).unwrap(),
+        "// hand-written\n"
+    );
+    assert!(!root.join(".pi/extensions/jonggrang.ts").exists());
+    assert!(root.join(".pi/extensions/mine.ts").is_file());
+}
+
 #[test]
 fn unknown_kind_is_refused() {
-    let err = harness::launch("nosuch", Path::new("/tmp"), Path::new(BIN)).unwrap_err();
+    let err = harness::launch_in("nosuch", Path::new("/tmp"), Path::new(BIN), Path::new("/nonexistent")).unwrap_err();
     assert!(err.to_string().contains("unknown agent kind"), "{err}");
 }

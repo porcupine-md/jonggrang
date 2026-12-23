@@ -30,6 +30,7 @@ pub const SPEC: Spec = Spec {
     installed,
     strategies: &[],
     env_allow: &[],
+    uninstall: |_| Ok(Vec::new()),
     model_args,
 };
 

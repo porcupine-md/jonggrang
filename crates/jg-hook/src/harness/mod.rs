@@ -10,9 +10,15 @@
 //!
 //! Hooks and the jonggrang tools reach an agent at launch ([`launch`]): each
 //! spec lists its [`Strategy`]s in order of preference: launch flags, then
-//! env pointing at an extra config, then the project files `jonggrang init`
-//! writes. Generated launch files live under `.jonggrang/launch/<kind>/`
-//! (git-ignored); nothing is ever written to the user's home config.
+//! env pointing at an extra config, then project files (a last resort for a
+//! harness that takes neither). Project-agnostic generated files (hook
+//! settings, the Pi extension, the opencode plugin: they only embed the
+//! binary path) live in jonggrang's own config dir,
+//! `~/.config/jonggrang/harness/<kind>/<bin-hash>/` ([`global_dir`]),
+//! shared by every project; project-specific ones under
+//! `<root>/.jonggrang/launch/<kind>/` (git-ignored). Nothing is written into
+//! the project tree or into a harness's own home config. [`migrate`] removes
+//! the project files older versions of `jonggrang init` wrote.
 
 mod amp;
 mod antigravity;
@@ -112,9 +118,13 @@ pub struct LaunchCtx<'a> {
     pub root: &'a Path,
     /// The `jonggrang` binary hooks and MCP servers call.
     pub bin: &'a Path,
-    /// This kind's launch directory, `<root>/.jonggrang/launch/<kind>/`.
-    /// Strategies write their generated config files here and nowhere else.
+    /// This kind's launch directory, `<root>/.jonggrang/launch/<kind>/`:
+    /// files that depend on the project.
     pub dir: &'a Path,
+    /// This kind's shared directory in jonggrang's config dir
+    /// ([`global_dir`]): files that depend only on the binary. Written
+    /// atomically and only when changed, as several projects use them.
+    pub global: &'a Path,
 }
 
 /// What a harness needs at launch to get jonggrang's hooks and tools.
@@ -310,6 +320,11 @@ pub struct Spec {
     /// authenticate (provider API keys). Agent panes start with every other
     /// secret-looking variable blanked; these pass through.
     pub env_allow: &'static [&'static str],
+    /// Remove what an older `jonggrang init` ([`Spec::install`]) put in the
+    /// project: whole files only when they carry our header, and only our
+    /// entries from shared config files (deleted when nothing else is
+    /// left). Returns the paths removed or changed. See [`migrate`].
+    pub uninstall: fn(&Path) -> Result<Vec<PathBuf>>,
     /// Model and thinking effort for one agent ([`ModelCtx`]): launch args,
     /// pane env and/or a generated config file. Refuses an effort level
     /// (or model form) the harness cannot express, with a clear error.
@@ -498,15 +513,41 @@ pub fn launch_dir(root: &Path, kind: &str) -> PathBuf {
 /// to the next; the last error is returned). Nothing is added when the
 /// project already has our files from `jonggrang init` ([`Spec::installed`]).
 pub fn launch(kind: &str, root: &Path, bin: &Path) -> Result<Launch> {
+    launch_in(kind, root, bin, &config_dir(root))
+}
+
+/// jonggrang's config dir ([`crate::config_home`]); without `$HOME` and
+/// `$XDG_CONFIG_HOME`, `<root>/.jonggrang/config`.
+pub fn config_dir(root: &Path) -> PathBuf {
+    crate::config_home().unwrap_or_else(|| root.join(".jonggrang").join("config"))
+}
+
+/// Where harness `kind`'s shared files for binary `bin` live under config
+/// dir `home`: `<home>/harness/<kind>/<hash of bin>/`. Keyed by binary so
+/// projects run by different jonggrang builds never rewrite each other's.
+pub fn global_dir(home: &Path, kind: &str, bin: &Path) -> PathBuf {
+    // FNV-1a: stable across builds and platforms, no dependency.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bin.display().to_string().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    home.join("harness").join(kind).join(format!("{h:016x}"))
+}
+
+/// [`launch`] with jonggrang's config dir `home` given (tests use a temp dir).
+pub fn launch_in(kind: &str, root: &Path, bin: &Path, home: &Path) -> Result<Launch> {
     let spec = require(kind)?;
     if (spec.installed)(root) {
         return Ok(Launch::default());
     }
     let dir = launch_dir(root, kind);
+    let global = global_dir(home, kind, bin);
     let ctx = LaunchCtx {
         root,
         bin,
         dir: &dir,
+        global: &global,
     };
     let mut last = None;
     for s in spec.strategies {
@@ -539,15 +580,27 @@ pub fn integration(kind: &str, root: &Path) -> String {
         return "none (not supported yet)".into();
     }
     if (s.installed)(root) {
-        return "project files (jonggrang init)".into();
+        return "project files from an older `jonggrang init` (removed by the next init/up)".into();
     }
-    let dir = format!(".jonggrang/launch/{kind}/");
+    let shared = config_dir(root).join("harness").join(kind);
     match s.strategies.first() {
-        Some(Strategy::Flags(_)) => format!("launch flags ({dir})"),
-        Some(Strategy::Env(_)) => format!("launch env ({dir})"),
-        Some(Strategy::ProjectFiles) => "project files (written at launch)".into(),
+        Some(Strategy::Flags(_)) => format!("launch flags (shared files: {})", shared.display()),
+        Some(Strategy::Env(_)) => format!("launch env (shared files: {})", shared.display()),
+        Some(Strategy::ProjectFiles) => "project files (no launch injection)".into(),
         None => "none".into(),
     }
+}
+
+/// Remove, from project `root`, the harness files older `jonggrang init`
+/// runs wrote, for every harness that now gets them at launch. Only our
+/// files (header check) and our entries are touched. Returns what was
+/// removed or changed.
+pub fn migrate(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for s in ALL.iter().filter(|s| s.available && !needs_project_files(s.name)) {
+        out.extend((s.uninstall)(root)?);
+    }
+    Ok(out)
 }
 
 /// Whether `kind` needs project files (its only strategy is

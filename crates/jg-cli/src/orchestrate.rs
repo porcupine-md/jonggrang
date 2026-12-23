@@ -193,7 +193,8 @@ pub fn agent_launch(
     passthrough: &[String],
 ) -> anyhow::Result<AgentLaunch> {
     let bin = jg_hook::hook_bin()?;
-    let mut l = agent_launch_with(kind, model, yolo, root, &bin)?;
+    let home = jg_hook::harness::config_dir(root);
+    let mut l = agent_launch_with(kind, model, yolo, root, &bin, &home)?;
     // The harness's own launch variables are never removed.
     let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
     l.scrub = scrub_env(kind, passthrough, &own);
@@ -284,16 +285,18 @@ pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runti
     }
 }
 
-/// [`agent_launch`] for hook binary `bin`. The model and effort args
-/// ([`jg_hook::harness::model_launch`]) follow the hook/tool args.
+/// [`agent_launch`] for hook binary `bin` and jonggrang config dir `home`
+/// (shared harness files go under `<home>/harness/`). The model and effort
+/// args ([`jg_hook::harness::model_launch`]) follow the hook/tool args.
 pub fn agent_launch_with(
     kind: &str,
     model: &jg_core::AgentModel,
     yolo: bool,
     root: &std::path::Path,
     bin: &std::path::Path,
+    home: &std::path::Path,
 ) -> anyhow::Result<AgentLaunch> {
-    let mut l = jg_hook::harness::launch(kind, root, bin)
+    let mut l = jg_hook::harness::launch_in(kind, root, bin, home)
         .with_context(|| format!("prepare {kind} hooks and tools for launch"))?;
     let effort = crate::team::parse_effort(model.effort.as_deref())?;
     let m = jg_hook::harness::model_launch(kind, root, model.model.as_deref(), effort)
@@ -972,6 +975,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
         return Ok(0);
     }
+    // Harness files an older `init` wrote into the project would load beside
+    // the launch flags and run every hook twice: take ours out first.
+    crate::setup::migrate_project_files(&p.root, json)?;
     let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
     let project = p.name();
     // A clone is a workspace in its parent's session (runtime::up_place).
@@ -1549,13 +1555,15 @@ mod tests {
     fn agent_launch_adds_model_and_effort() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
+        let h = tempfile::tempdir().unwrap();
+        let home = h.path().to_path_buf();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         let m = jg_core::AgentModel {
             model: Some("opus".into()),
             effort: Some("high".into()),
             profile: Some("deep".into()),
         };
-        let c = agent_launch_with("claude", &m, true, root, bin).unwrap();
+        let c = agent_launch_with("claude", &m, true, root, bin, &home).unwrap();
         let at = c.args.iter().position(|a| a == "--model").expect("model");
         assert_eq!(c.args[at..at + 4], ["--model", "opus", "--effort", "high"]);
         let sp = c.args.iter().position(|a| a == "--append-system-prompt").unwrap();
@@ -1565,15 +1573,15 @@ mod tests {
             effort: Some("off".into()),
             profile: None,
         };
-        let p = agent_launch_with("pi", &pi, true, root, bin).unwrap();
+        let p = agent_launch_with("pi", &pi, true, root, bin, &home).unwrap();
         assert!(p.args.windows(2).any(|w| w == ["--thinking", "off"]), "{:?}", p.args);
-        let e = agent_launch_with("claude", &pi, true, root, bin).unwrap_err();
+        let e = agent_launch_with("claude", &pi, true, root, bin, &home).unwrap_err();
         assert!(format!("{e:#}").contains("claude cannot set effort off"), "{e:#}");
         let o = agent_launch_with("opencode", &jg_core::AgentModel {
             model: Some("openai/gpt-5.5".into()),
             effort: Some("high".into()),
             profile: None,
-        }, true, root, bin)
+        }, true, root, bin, &home)
         .unwrap();
         assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG"), "{:?}", o.env);
         assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_DIR"), "{:?}", o.env);
@@ -1605,11 +1613,14 @@ mod tests {
     fn agent_launch_adds_hooks_and_tools() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
+        let h = tempfile::tempdir().unwrap();
+        let home = h.path().to_path_buf();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
-        let dir = |k: &str| jg_hook::harness::launch_dir(root, k);
+        // Shared files: jonggrang's config dir, per harness and binary.
+        let dir = |k: &str| jg_hook::harness::global_dir(&home, k, bin);
         let sp = skill_system_prompt(&jg_hook::skill_command());
 
-        let c = agent_launch_with("claude", &Default::default(), true, root, bin).unwrap();
+        let c = agent_launch_with("claude", &Default::default(), true, root, bin, &home).unwrap();
         assert_eq!(
             c.args,
             [
@@ -1624,7 +1635,7 @@ mod tests {
         );
         assert!(c.env.is_empty());
 
-        let p = agent_launch_with("pi", &Default::default(), false, root, bin).unwrap();
+        let p = agent_launch_with("pi", &Default::default(), false, root, bin, &home).unwrap();
         assert_eq!(
             p.args,
             [
@@ -1636,7 +1647,7 @@ mod tests {
             ]
         );
 
-        let x = agent_launch_with("codex", &Default::default(), true, root, bin).unwrap();
+        let x = agent_launch_with("codex", &Default::default(), true, root, bin, &home).unwrap();
         let at = |pfx: &str| x.args.iter().position(|a| a.starts_with(pfx)).unwrap();
         assert!(
             at("projects=") < at("mcp_servers.jonggrang="),
@@ -1649,7 +1660,7 @@ mod tests {
             x.args
         );
 
-        let o = agent_launch_with("opencode", &Default::default(), true, root, bin).unwrap();
+        let o = agent_launch_with("opencode", &Default::default(), true, root, bin, &home).unwrap();
         assert!(o.args.is_empty(), "{:?}", o.args);
         assert_eq!(
             o.env,
@@ -1658,7 +1669,7 @@ mod tests {
                 dir("opencode").display().to_string()
             )]
         );
-        assert!(agent_launch_with("nosuch", &Default::default(), true, root, bin).is_err());
+        assert!(agent_launch_with("nosuch", &Default::default(), true, root, bin, &home).is_err());
     }
 
     /// What `up` prepares before any pane exists (init for a fresh project,
@@ -1678,11 +1689,13 @@ mod tests {
         }
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
+        let h = tempfile::tempdir().unwrap();
+        let home = h.path().to_path_buf();
         crate::setup::auto_init(root).unwrap();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         for k in jg_hook::harness::KINDS {
             for yolo in [true, false] {
-                agent_launch_with(k, &Default::default(), yolo, root, bin).unwrap();
+                agent_launch_with(k, &Default::default(), yolo, root, bin, &home).unwrap();
             }
         }
         let mut all = Vec::new();
@@ -1697,13 +1710,10 @@ mod tests {
             [".gitignore", crate::team::TEAM_FILE],
             "only init's own files outside .jonggrang/: {all:?}"
         );
+        // Shared harness files went to the config dir (codex takes inline flags).
         for k in jg_hook::harness::KINDS {
-            assert!(
-                all.iter()
-                    .any(|f| f.starts_with(&format!(".jonggrang/launch/{k}/")))
-                    || *k == "codex",
-                "{k}: {all:?}"
-            );
+            let g = jg_hook::harness::global_dir(&home, k, bin);
+            assert!(g.is_dir() || *k == "codex", "{k}: {}", g.display());
         }
     }
 

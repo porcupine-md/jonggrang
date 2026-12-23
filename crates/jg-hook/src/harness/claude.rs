@@ -3,7 +3,9 @@ use super::{
     effort_refused, field, flatten_text, Color, Effort, Launch, LaunchCtx, ModelCtx, Spec,
     Strategy, Tools,
 };
-use crate::install::{obj, read_json, shell_word, write_json};
+use crate::install::{
+    obj, prune_empty, read_json, remove_empty_dirs, rewrite_or_remove, shell_word, write_json,
+};
 use crate::HookOutput;
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
 use serde_json::{json, Map, Value};
@@ -33,6 +35,7 @@ pub const SPEC: Spec = Spec {
     render,
     install,
     installed,
+    uninstall,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
     env_allow: &[
         "ANTHROPIC_API_KEY",
@@ -290,8 +293,9 @@ fn add_mcp_server(mcp: &mut Map<String, Value>, bin: &Path) {
     );
 }
 
-/// Strategy 1: `--settings <dir>/settings.json` (hooks, skill permission)
-/// and `--mcp-config <dir>/mcp.json` (the jonggrang server). Both are
+/// Strategy 1: `--settings <global>/settings.json` (hooks, skill permission)
+/// and `--mcp-config <global>/mcp.json` (the jonggrang server), shared by
+/// every project (they only embed the binary path). Both are
 /// additive: the user's and the project's own settings and MCP servers
 /// still load. `--mcp-config` servers need no `.mcp.json` approval.
 /// (`--mcp-config` takes several values: the launcher always follows it
@@ -299,11 +303,11 @@ fn add_mcp_server(mcp: &mut Map<String, Value>, bin: &Path) {
 fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
     let mut settings = Map::new();
     add_hooks(&mut settings, c.bin);
-    let settings_p = c.dir.join("settings.json");
+    let settings_p = c.global.join("settings.json");
     write_json(&settings_p, settings)?;
     let mut mcp = Map::new();
     add_mcp_server(&mut mcp, c.bin);
-    let mcp_p = c.dir.join("mcp.json");
+    let mcp_p = c.global.join("mcp.json");
     write_json(&mcp_p, mcp)?;
     Ok(Launch {
         args: vec![
@@ -321,6 +325,64 @@ fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
 fn installed(root: &Path) -> bool {
     std::fs::read_to_string(root.join(".claude").join("settings.json"))
         .is_ok_and(|s| s.contains(" hook pre_tool --agent claude"))
+}
+
+/// Take our hooks, skill permission and MCP approval out of
+/// `.claude/settings.json`, and our server out of `.mcp.json` (each file
+/// deleted when nothing else is left in it).
+fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let settings_p = root.join(".claude").join("settings.json");
+    if settings_p.is_file() {
+        let before = read_json(&settings_p)?;
+        let mut s = before.clone();
+        if let Some(hooks) = s.get_mut("hooks").and_then(Value::as_object_mut) {
+            for (_, v) in hooks.iter_mut() {
+                if let Some(groups) = v.as_array_mut() {
+                    strip_ours(groups, "--agent claude");
+                }
+            }
+        }
+        if let Some(allow) = s
+            .get_mut("permissions")
+            .and_then(|p| p.get_mut("allow"))
+            .and_then(Value::as_array_mut)
+        {
+            allow.retain(|v| {
+                v.as_str().is_none_or(|s| {
+                    !(s.starts_with("Bash(") && s.ends_with(" skill:*)") && s.contains("jonggrang"))
+                })
+            });
+        }
+        if let Some(en) = s.get_mut("enabledMcpjsonServers").and_then(Value::as_array_mut) {
+            en.retain(|v| v != "jonggrang");
+        }
+        prune_empty(&mut s);
+        if rewrite_or_remove(&settings_p, &before, s)? {
+            out.push(settings_p.clone());
+        }
+        remove_empty_dirs(&root.join(".claude"), root);
+    }
+    let mcp_p = root.join(".mcp.json");
+    if mcp_p.is_file() {
+        let before = read_json(&mcp_p)?;
+        let mut m = before.clone();
+        let ours = m
+            .get("mcpServers")
+            .and_then(|s| s.get("jonggrang"))
+            .and_then(|j| j.get("args"))
+            .is_some_and(|a| a == &json!(["mcp"]));
+        if ours {
+            if let Some(servers) = m.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                servers.remove("jonggrang");
+            }
+            prune_empty(&mut m);
+        }
+        if rewrite_or_remove(&mcp_p, &before, m)? {
+            out.push(mcp_p);
+        }
+    }
+    Ok(out)
 }
 
 /// Strategy 3 / `jonggrang init`: `.claude/settings.json` and `.mcp.json`.

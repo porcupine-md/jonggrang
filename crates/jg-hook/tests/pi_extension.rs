@@ -82,12 +82,3 @@ fn pi_extension_has_the_reviewer_and_lease_tools() {
     sorted.dedup();
     assert_eq!(sorted.len(), have.len(), "{have:?}");
 }
-
-/// The repo's own `.pi/extensions/jonggrang.ts` is the asset as `jonggrang
-/// init` writes it (binary `jonggrang` on PATH).
-#[test]
-fn repo_pi_extension_matches_the_asset() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let repo = std::fs::read_to_string(root.join(".pi/extensions/jonggrang.ts")).unwrap();
-    assert_eq!(repo, pi_extension_source(Path::new("jonggrang")));
-}

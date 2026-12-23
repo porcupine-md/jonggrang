@@ -47,14 +47,27 @@ itself. State lives in `.jonggrang/state.db` (git-ignored). Project memory
 under `.jonggrang/memory/` is the exception: it is committed with the code.
 
 Agents get jonggrang's hooks and tools when they launch: `up`, `agent add`
-and `agent restart` write each harness's config under
-`.jonggrang/launch/<harness>/` and pass it with launch flags or env (see
-[Harnesses](#harnesses)). Nothing is written to the repository's harness
-config or to your home directory (`~/.claude`, `~/.codex`, …). `jonggrang
-init --agents claude,pi` (or `codex`, `opencode`) still writes project files
-(`.claude/settings.json`, `.mcp.json`, `.pi/extensions/`, …) on purpose, for
-people who run a bare harness outside `up`. When those files are present
-they win, and the launch adds nothing, so hooks never run twice.
+and `agent restart` pass each harness its config with launch flags or env
+(see [Harnesses](#harnesses)). Files that only embed the jonggrang binary
+path (hook settings, the Pi extension, the opencode plugin) live in
+jonggrang's config dir, `$XDG_CONFIG_HOME/jonggrang/harness/<harness>/`
+(default `~/.config/jonggrang/…`), one copy per binary shared by every
+project and rewritten (atomically) only when it changes. Anything
+project-specific goes under `.jonggrang/launch/<harness>/`. Nothing is
+written into the project tree or into a harness's own home config
+(`~/.claude`, `~/.codex`, …), and `init` writes no harness files.
+
+So a harness you start by hand in the project, outside jonggrang (a bare
+`pi` or `claude`), does not load jonggrang's hooks or tools: that is
+intended. Run agents through `up` / `agent add`.
+
+Older versions of `init` wrote project files (`.claude/settings.json` hooks,
+`.mcp.json`, `.pi/extensions/jonggrang.ts`, `.codex/`, `.opencode/`). `init`
+and `up` now remove them, printing each path: whole files only when they
+carry jonggrang's header, and from shared files only jonggrang's entries
+(the file is deleted when nothing else is left). Until then they win over
+the launch config, so hooks never run twice. `jonggrang doctor` shows where
+each harness's integration lives.
 
 ### Add work
 
@@ -451,32 +464,34 @@ once per trigger key, even across board restarts or with several boards. A
 Each agent's `harness` picks the coding agent CLI that runs in its pane. Every
 harness is one module in `crates/jg-hook/src/harness/` (a registry): how its
 hook payloads become jonggrang's universal input, how decisions are rendered
-back, how its hooks and tools are handed over at launch, what `init` writes,
-and its launch flags. Adding a harness does not touch the CLI, the MCP schema
+back, how its hooks and tools are handed over at launch, how old project
+files are migrated, and its launch flags. Adding a harness does not touch the CLI, the MCP schema
 or the hook dispatcher.
 
-| Harness | At launch (files under `.jonggrang/launch/<harness>/`) | `init --agents` writes | Jonggrang tools | Notes |
+| Harness | At launch (shared files in `~/.config/jonggrang/harness/<harness>/<bin-hash>/`) | Old project files `init`/`up` migrate away | Jonggrang tools | Notes |
 |---|---|---|---|---|
-| `claude` | `--settings settings.json --mcp-config mcp.json` | `.claude/settings.json` hooks, `.mcp.json` | MCP `mcp__jonggrang__*` | |
+| `claude` | `--settings settings.json --mcp-config mcp.json` | `.claude/settings.json` hooks, `.mcp.json` server | MCP `mcp__jonggrang__*` | |
 | `pi` | `--extension jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
-| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `.codex/hooks.json`, `.codex/config.toml` (MCP server) | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
-| `opencode` | `OPENCODE_CONFIG_DIR=<launch dir>` (plugin, `opencode.json`) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` (MCP server) | MCP `jonggrang_*` | not yet run against the real CLI |
+| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `.codex/hooks.json`, `.codex/config.toml` server | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
+| `opencode` | `OPENCODE_CONFIG_DIR=<shared dir>` (plugin, `opencode.json`) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` server | MCP `jonggrang_*` | not yet run against the real CLI |
 
 Other CLIs have stub slots in the registry (`available: false`, so `up`
 refuses them): gemini, qwen, copilot, droid, cursor, amp, kimi, crush, goose,
 omp, kilo, devin, hermes, mastracode, antigravity, grok, letta, qodercli.
 `jonggrang harness list [--json]` shows every harness: whether jonggrang
 supports it, whether its CLI is on PATH (and where), its `--version`, and
-where its integration lives (project files, launch flags or launch env).
+where its integration lives (launch flags or launch env).
 
 Each harness lists how its config can be handed over, in order of
 preference: launch flags, then an env variable pointing at an extra config,
-then project files. The launch uses the first that works. Project files from
-`init` that are already present win over all of them. The Codex and opencode
+then project files (a last resort for a harness that takes neither; none of
+the supported ones needs it). The launch uses the first that works. Project
+files left by an older `init` win over all of them until `init`/`up`
+removes them. The Codex and opencode
 launch wiring was built from their docs and has not been checked against the
 real CLIs.
 
-Codex loads a project's `.codex/` (hooks and MCP servers from `init`) only in a
+Codex loads a project's own `.codex/` config only in a
 trusted directory, and it would normally ask about that once per directory.
 An unattended agent can't answer that question. Agents started by `up`
 without `--ask`, by `agent add` or by autoscale therefore get a per-run
@@ -692,7 +707,7 @@ jonggrang report --html report.html     # also write one self-contained page (li
 
 | Command | What |
 |---|---|
-| `jonggrang init` | create `.jonggrang/` and the team file; `--agents` also writes project hook files |
+| `jonggrang init` | create `.jonggrang/` and the team file; remove harness files older inits wrote into the project |
 | `jonggrang setup` | create or update the global team config |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |

@@ -55,6 +55,8 @@ impl Proj {
             .env("JG_ROOT", self.root())
             .env("CANDI_SOCKET_PATH", self.root().join("no-candi.sock"))
             .env("NO_COLOR", "1")
+            // Shared harness files from launches stay out of the real ~/.config.
+            .env("XDG_CONFIG_HOME", self.root().join(".jonggrang/xdg"))
             .env_remove("JG_AGENT")
             .env_remove("JG_ROLE")
             .env_remove("JG_KIND")
@@ -147,38 +149,81 @@ fn stdout(o: &Output) -> String {
 
 // 1 ─────────────────────────────────────────────────────────────────────────
 
+/// Every file under `root` but `.git/` and `.jonggrang/`, sorted.
+fn project_files(root: &Path) -> Vec<String> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            if rel == ".git" || rel == ".jonggrang" {
+                continue;
+            }
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// Hooks and tools come at launch: init writes no harness file into the
+/// project (only its `.gitignore` entries), for every harness it is asked
+/// about, and a second init changes nothing.
 #[test]
-fn init_writes_wiring_and_is_idempotent() {
+fn init_writes_no_harness_files_and_is_idempotent() {
     let p = Proj::new();
     std::fs::write(p.root().join(".gitignore"), "target/").unwrap();
-    p.ok(None, &["init"]);
+    let before = project_files(p.root());
+    p.ok(None, &["init", "--agents", "claude,pi,codex,opencode"]);
     assert!(p.root().join(".jonggrang/state.db").is_file());
-    let settings = p.read(".claude/settings.json");
-    assert!(
-        settings.contains("hook pre_tool --agent claude"),
-        "{settings}"
-    );
-    let mcp: Value = serde_json::from_str(&p.read(".mcp.json")).unwrap();
-    assert_eq!(mcp["mcpServers"]["jonggrang"]["args"], json!(["mcp"]));
-    let ext = p.read(".pi/extensions/jonggrang.ts");
-    assert!(ext.contains("registerTool") && !ext.contains("__JONGGRANG_BIN__"));
+    let mut expect = before.clone();
+    expect.push("jonggrang.yaml".into()); // the team file, not a harness file
+    assert_eq!(project_files(p.root()), expect, "init added harness files");
     assert_eq!(
         p.read(".gitignore"),
         "target/\n/.jonggrang/*\n!/.jonggrang/memory/\n__pycache__/\n*.pyc\n"
     );
-
-    let snapshot = |p: &Proj| {
-        (
-            p.read(".claude/settings.json"),
-            p.read(".mcp.json"),
-            p.read(".pi/extensions/jonggrang.ts"),
-            p.read(".gitignore"),
-        )
-    };
-    let first = snapshot(&p);
+    let first = p.read(".gitignore");
     let v = p.json(None, &["init", "--json"]);
     assert_eq!(v["created"], json!(false));
-    assert_eq!(snapshot(&p), first, "second init changed files");
+    assert!(v["written"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().contains("/.jonggrang/")), "{v}");
+    assert!(
+        v["integration"][0]["where"].as_str().unwrap().starts_with("launch flags"),
+        "{v}"
+    );
+    assert_eq!(p.read(".gitignore"), first);
+    assert_eq!(project_files(p.root()), expect);
+}
+
+/// Files an older init wrote are migrated away: ours removed (and said
+/// so), the user's own files and settings kept.
+#[test]
+fn init_migrates_old_project_files() {
+    let p = Proj::new();
+    p.ok(None, &["init"]);
+    let bin = Path::new(BIN);
+    jg_hook::install("pi", p.root(), bin).unwrap();
+    jg_hook::install("claude", p.root(), bin).unwrap();
+    p.write(".pi/extensions/mine.ts", "// mine\n");
+    let s = p.read(".claude/settings.json").replacen('{', "{\"model\":\"opus\",", 1);
+    p.write(".claude/settings.json", &s);
+    let o = p.run(None, &["init"], None);
+    assert!(o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(".pi/extensions/jonggrang.ts") && err.contains(".mcp.json"),
+        "{err}"
+    );
+    assert!(!p.root().join(".pi/extensions/jonggrang.ts").exists());
+    assert!(!p.root().join(".mcp.json").exists());
+    assert_eq!(p.read(".pi/extensions/mine.ts"), "// mine\n");
+    let s: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
+    assert_eq!(s, json!({"model": "opus"}));
 }
 
 // 2 ─────────────────────────────────────────────────────────────────────────
@@ -1014,18 +1059,18 @@ fn skill_prints_anywhere_and_init_allows_it() {
         .unwrap();
     assert!(stdout(&o).contains("jonggrang skill hooks"));
 
-    // init never installs skill files, but lets Claude run `skill` unprompted.
+    // init never installs skill files (nor any harness file); the launch
+    // settings let Claude run `skill` unprompted.
     let p = Proj::new();
     p.ok(None, &["init"]);
-    assert!(!p.root().join(".claude/skills").exists());
-    assert!(!p.root().join(".pi/skills").exists());
-    let settings: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
+    assert!(!p.root().join(".claude").exists());
+    assert!(!p.root().join(".pi").exists());
+    let home = p.root().join(".jonggrang/xdg/jonggrang");
+    let l = jg_hook::harness::launch_in("claude", p.root(), Path::new(BIN), &home).unwrap();
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&l.files[0]).unwrap()).unwrap();
     let allow = settings["permissions"]["allow"].as_array().unwrap();
     assert_eq!(allow.len(), 1, "{allow:?}");
     assert!(allow[0].as_str().unwrap().ends_with(" skill:*)"));
-    p.ok(None, &["init"]);
-    let again: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
-    assert_eq!(again["permissions"], settings["permissions"]);
 
     // The session-start hook points at the skill, managed or not.
     let payload =
