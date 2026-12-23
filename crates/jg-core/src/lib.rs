@@ -965,48 +965,140 @@ impl SqliteLedger {
     }
 }
 
-/// Unified diff of every path the task touched: base -> current file.
-/// A new file (base "absent") has a `--- /dev/null` header, a deleted one
-/// `+++ /dev/null`; a new or deleted *empty* file has no hunk, so it gets a
-/// `new file <path> (empty)` / `deleted file <path> (empty)` line instead.
-pub fn task_diff(ledger: &dyn Ledger, task_id: &str) -> Result<String> {
-    ledger.get_task(task_id)?;
-    let mut out = String::new();
-    for t in ledger.touched(task_id)? {
-        let cur = match std::fs::read(ledger.root().join(&t.path)) {
-            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(Error::Other(format!("read {}: {e}", t.path))),
-        };
-        let (old_name, new_name) = match (&t.base, &cur) {
-            (None, None) => continue,
-            (Some(b), Some(c)) if b == c => continue,
-            (None, Some(c)) if c.is_empty() => {
-                out.push_str(&format!("new file {} (empty)\n", t.path));
-                continue;
-            }
-            (Some(b), None) if b.is_empty() => {
-                out.push_str(&format!("deleted file {} (empty)\n", t.path));
-                continue;
-            }
-            (None, Some(_)) => ("/dev/null".to_string(), format!("b/{}", t.path)),
-            (Some(_), None) => (format!("a/{}", t.path), "/dev/null".to_string()),
-            (Some(_), Some(_)) => (format!("a/{}", t.path), format!("b/{}", t.path)),
-        };
-        let base = t.base.unwrap_or_default();
-        let cur = cur.unwrap_or_default();
-        let diff = similar::TextDiff::from_lines(&base, &cur);
-        let text = diff
-            .unified_diff()
-            .context_radius(3)
-            .header(&old_name, &new_name)
-            .to_string();
-        out.push_str(&text);
-        if !out.ends_with('\n') {
-            out.push('\n');
+/// Where a [`TaskDiff`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffSource {
+    /// The task's commit (`git show`): what task_done committed.
+    Commit,
+    /// The working tree: touched paths against their recorded base.
+    Worktree,
+}
+
+impl DiffSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiffSource::Commit => "commit",
+            DiffSource::Worktree => "worktree",
         }
     }
-    Ok(out)
+}
+
+/// A task's change, as `jonggrang diff` and the board show it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TaskDiff {
+    pub source: DiffSource,
+    /// The commit shown (source `commit`).
+    pub commit: Option<String>,
+    /// Paths changed under the task's leases that no hook recorded as
+    /// touched (source `worktree`): task_done would commit them too.
+    pub untouched: Vec<String>,
+    pub text: String,
+}
+
+/// The change of a task.
+///
+/// A task with a commit (in `approval` or `done`, its note is the sha) shows
+/// that commit's diff: the commit is the source of truth, and it includes
+/// paths task_done committed without a hook recording them as touched.
+/// Project memory nodes come last.
+///
+/// Otherwise: the unified diff of every path the task touched, base ->
+/// current file, then the worktree diff (against HEAD) of paths under the
+/// task's own leases that changed but are not touched, each after an
+/// `untouched under lease: <path>` line. A new file (base "absent") has a
+/// `--- /dev/null` header, a deleted one `+++ /dev/null`; a new or deleted
+/// *empty* file has no hunk, so it gets a `new file <path> (empty)` /
+/// `deleted file <path> (empty)` line instead.
+pub fn task_diff(ledger: &dyn Ledger, task_id: &str) -> Result<TaskDiff> {
+    let task = ledger.get_task(task_id)?;
+    let root = ledger.root();
+    if matches!(task.status, TaskStatus::Approval | TaskStatus::Done) {
+        if let Some(sha) = task.note.as_deref().map(str::trim) {
+            if let Some(text) = gate::commit_diff(root, sha) {
+                return Ok(TaskDiff {
+                    source: DiffSource::Commit,
+                    commit: Some(sha.to_string()),
+                    untouched: vec![],
+                    text,
+                });
+            }
+        }
+    }
+    let read = |p: &str| -> Result<Option<String>> {
+        match std::fs::read(root.join(p)) {
+            Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Other(format!("read {p}: {e}"))),
+        }
+    };
+    let mut out = String::new();
+    let touched = ledger.touched(task_id)?;
+    for t in &touched {
+        push_file_diff(
+            &mut out,
+            &t.path,
+            t.base.as_deref(),
+            read(&t.path)?.as_deref(),
+        );
+    }
+    let globs: Vec<String> = ledger
+        .leases()?
+        .into_iter()
+        .filter(|l| l.task_id == task_id)
+        .map(|l| l.glob)
+        .collect();
+    let mut untouched = Vec::new();
+    if !globs.is_empty() {
+        for p in gate::changed_paths(root) {
+            if touched.iter().any(|t| t.path == p) || !globs.iter().any(|g| glob::matches(g, &p)) {
+                continue;
+            }
+            let base = gate::head_blob(root, &p).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let cur = read(&p)?;
+            if base == cur {
+                continue;
+            }
+            out.push_str(&format!("untouched under lease: {p}\n"));
+            push_file_diff(&mut out, &p, base.as_deref(), cur.as_deref());
+            untouched.push(p);
+        }
+    }
+    Ok(TaskDiff {
+        source: DiffSource::Worktree,
+        commit: None,
+        untouched,
+        text: out,
+    })
+}
+
+/// Append the unified diff of one file, `base` -> `cur` (None: absent).
+fn push_file_diff(out: &mut String, path: &str, base: Option<&str>, cur: Option<&str>) {
+    let (old_name, new_name) = match (base, cur) {
+        (None, None) => return,
+        (Some(b), Some(c)) if b == c => return,
+        (None, Some("")) => {
+            out.push_str(&format!("new file {path} (empty)\n"));
+            return;
+        }
+        (Some(""), None) => {
+            out.push_str(&format!("deleted file {path} (empty)\n"));
+            return;
+        }
+        (None, Some(_)) => ("/dev/null".to_string(), format!("b/{path}")),
+        (Some(_), None) => (format!("a/{path}"), "/dev/null".to_string()),
+        (Some(_), Some(_)) => (format!("a/{path}"), format!("b/{path}")),
+    };
+    let diff = similar::TextDiff::from_lines(base.unwrap_or(""), cur.unwrap_or(""));
+    let text = diff
+        .unified_diff()
+        .context_radius(3)
+        .header(&old_name, &new_name)
+        .to_string();
+    out.push_str(&text);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
 }
 
 /// Parse a plan file: a YAML list of NewTask, or `{ tasks: [...] }`.

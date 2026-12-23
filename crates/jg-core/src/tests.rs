@@ -467,6 +467,9 @@ fn task_diff_output() {
         .unwrap();
     l.record_base(&a.id, "never.txt", None).unwrap();
     let diff = task_diff(&l, &a.id).unwrap();
+    assert_eq!(diff.source, DiffSource::Worktree);
+    assert!(diff.untouched.is_empty());
+    let diff = diff.text;
     let expected = "\
 --- a/f.txt
 +++ b/f.txt
@@ -831,6 +834,72 @@ fn finish_commits_untracked_file_under_lease() {
     assert!(!in_head(root, "other/new.rs"));
     assert!(root.join("lib/scratch.tmp").exists());
     assert_eq!(commit_extra(&l), vec!["lib/new.rs".to_string()]);
+}
+
+/// A committed task shows its commit, including a path task_done committed
+/// without a hook recording it as touched; memory nodes come last.
+#[test]
+fn task_diff_shows_commit_with_untouched_path() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    // As in a real project: state ignored, memory committed.
+    std::fs::write(
+        root.join(".gitignore"),
+        "/.jonggrang/*\n!/.jonggrang/memory/\n",
+    )
+    .unwrap();
+    git(root, &["commit", "-q", "-am", "ignore"]);
+    std::fs::write(root.join("lib/a.rs"), "changed\n").unwrap();
+    l.record_base(&id, "lib/b.rs", Some("x\n".into())).unwrap();
+    std::fs::write(root.join("lib/b.rs"), "y\n").unwrap();
+    std::fs::create_dir_all(root.join(memory::NODES_DIR)).unwrap();
+    let node = format!("{}/n1.md", memory::NODES_DIR);
+    std::fs::write(root.join(&node), "note\n").unwrap();
+    l.record_base(&id, &node, None).unwrap();
+    // Before done: worktree diff, the untouched path marked.
+    let w = task_diff(&l, &id).unwrap();
+    assert_eq!(w.source, DiffSource::Worktree);
+    assert_eq!(w.untouched, vec!["lib/a.rs".to_string()]);
+    assert!(w
+        .text
+        .contains("untouched under lease: lib/a.rs\n--- a/lib/a.rs\n+++ b/lib/a.rs"));
+    assert!(w.text.contains("+y"));
+    let (t, g) = l.finish(&id, "w1").unwrap();
+    assert!(g.passed);
+    let sha = t.note.clone().unwrap();
+    let c = task_diff(&l, &id).unwrap();
+    assert_eq!(c.source, DiffSource::Commit);
+    assert_eq!(c.commit.as_deref(), Some(sha.as_str()));
+    let a = c
+        .text
+        .find("+++ b/lib/a.rs")
+        .expect("commit diff lists lib/a.rs");
+    assert!(c.text.contains("+++ b/lib/b.rs"));
+    let m = c
+        .text
+        .find(&format!("+++ b/{node}"))
+        .expect("memory node shown");
+    assert!(a < m, "memory nodes come after the code");
+    assert!(!c.text.contains("other/x.rs"));
+}
+
+/// An uncommitted task in `done` (nothing to commit) or with a bogus note
+/// falls back to the touched-path diff.
+#[test]
+fn task_diff_without_commit_uses_worktree() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    l.record_base(&id, "lib/c.rs", Some("x\n".into())).unwrap();
+    std::fs::write(root.join("lib/c.rs"), "z\n").unwrap();
+    let w = task_diff(&l, &id).unwrap();
+    assert_eq!((w.source, w.commit.clone()), (DiffSource::Worktree, None));
+    assert!(w.untouched.is_empty());
+    assert_eq!(
+        w.text,
+        "--- a/lib/c.rs\n+++ b/lib/c.rs\n@@ -1 +1 @@\n-x\n+z\n"
+    );
+    assert_eq!(gate::commit_diff(root, "not-a-sha"), None);
+    assert_eq!(gate::commit_diff(root, "deadbeef"), None);
 }
 
 /// Nothing changed outside touched: no `task.commit_extra` event.
@@ -1555,7 +1624,10 @@ fn hidden_origin_is_remembered_until_shown() {
     l.hide_agent("a2", "team").unwrap();
     assert_eq!(l.hidden_origin("a2").unwrap().as_deref(), Some("team"));
     assert!(l.hidden_origin("a1").unwrap().is_none());
-    assert_eq!(l.hidden_agents().unwrap(), vec![("a2".into(), "team".into())]);
+    assert_eq!(
+        l.hidden_agents().unwrap(),
+        vec![("a2".into(), "team".into())]
+    );
     assert_eq!(l.unhide_agent("a2").unwrap().as_deref(), Some("team"));
     assert!(l.hidden_agents().unwrap().is_empty());
 }

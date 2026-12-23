@@ -1695,10 +1695,15 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         KeyCode::Char('d') => {
             if let Some(t) = sel {
                 match jg_core::task_diff(&p.ledger, &t.id) {
-                    Ok(text) => {
+                    Ok(d) => {
+                        let mut lines: Vec<String> = Vec::new();
+                        if let Some(c) = &d.commit {
+                            lines.push(format!("commit {c}"));
+                        }
+                        lines.extend(d.text.lines().map(str::to_string));
                         ui.view = View::Diff {
                             task: t.id.clone(),
-                            lines: text.lines().map(str::to_string).collect(),
+                            lines,
                             scroll: 0,
                         }
                     }

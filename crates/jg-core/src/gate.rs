@@ -234,6 +234,48 @@ fn non_empty(root: &Path, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// The diff of commit `sha` (`git show`, no message), or None when `sha` is
+/// not a commit of this repo. Project memory nodes (`.jonggrang/memory/`)
+/// come last, after the code.
+pub fn commit_diff(root: &Path, sha: &str) -> Option<String> {
+    if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let spec = format!("{sha}^{{commit}}");
+    if !git(root, &["rev-parse", "-q", "--verify", &spec])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let show = |paths: &[&str]| -> Option<String> {
+        let mut args = vec![
+            "show",
+            "--format=",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            sha,
+            "--",
+        ];
+        args.extend(paths);
+        let o = git(root, &args).ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let mem_exclude = format!(":(exclude){}", crate::memory::MEMORY_DIR);
+    let mut out = show(&[".", &mem_exclude])?;
+    out.push_str(&show(&[crate::memory::MEMORY_DIR])?);
+    Some(out)
+}
+
+/// The content of `path` in HEAD, or None when HEAD has no such file.
+pub fn head_blob(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let o = git(root, &["show", &format!("HEAD:./{path}")]).ok()?;
+    o.status.success().then_some(o.stdout)
+}
+
 /// Every path with a change git can see, root-relative: tracked paths that
 /// differ from HEAD in the worktree or the index (modified, added, deleted,
 /// already-staged `git rm` included), index entries changed or missing in the

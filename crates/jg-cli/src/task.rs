@@ -570,10 +570,20 @@ pub fn lease_list(p: &Project, json: bool) -> anyhow::Result<i32> {
 }
 
 pub fn diff(p: &Project, id: &str, json: bool) -> anyhow::Result<i32> {
-    let d = jg_core::task_diff(&p.ledger, id)?;
+    let td = jg_core::task_diff(&p.ledger, id)?;
     if json {
-        print_json(&json!({"task": id, "diff": d}));
+        print_json(&json!({
+            "task": id,
+            "source": td.source.as_str(),
+            "commit": td.commit,
+            "untouched": td.untouched,
+            "diff": td.text,
+        }));
         return Ok(0);
+    }
+    let d = &td.text;
+    if let Some(c) = &td.commit {
+        println!("{}", dim(&format!("{id}: commit {c}")));
     }
     if d.is_empty() {
         println!("{}", dim(&format!("{id}: no changes")));
@@ -583,6 +593,8 @@ pub fn diff(p: &Project, id: &str, json: bool) -> anyhow::Result<i32> {
     for line in d.lines() {
         if !color {
             println!("{line}");
+        } else if line.starts_with("untouched under lease: ") {
+            println!("{}", magenta(line));
         } else if line.starts_with("+++") || line.starts_with("---") {
             println!("{}", bold(line));
         } else if line.starts_with('+') {
