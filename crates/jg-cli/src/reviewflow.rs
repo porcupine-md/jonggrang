@@ -4,7 +4,9 @@
 //! without a claim is prompted with one unclaimed (task, lane) of its focus
 //! and how to see its change (`jonggrang diff tN`). A prompt candi accepted
 //! is recorded as a `review.prompted` event, so several boards/watches (or a
-//! restarted one) prompt once per task revision. The round also keeps the
+//! restarted one) prompt once per task revision and reviewer idle period: a
+//! reviewer that did review work, was restarted, or worked and stayed idle
+//! past `REPROMPT_AFTER` without taking the review up is prompted again. The round also keeps the
 //! ledger's copy of the team file's `review:` block current and finishes
 //! tasks whose remaining lanes lost their last reviewer
 //! (`SqliteLedger::review_settle`).
@@ -21,12 +23,93 @@ use std::collections::{HashMap, HashSet};
 /// Review-flow state kept across rounds.
 #[derive(Debug, Default)]
 pub struct State {
-    /// (reviewer, task, task revision) already prompted, by any process.
-    prompted: HashSet<(String, String, i64)>,
-    /// Last event seq read into `prompted`.
+    /// Per reviewer: the prompts of its current idle period, by any process.
+    periods: HashMap<String, Period>,
+    /// Last event seq read into `periods`.
     seen_seq: i64,
     /// The `review:` block last written to the ledger.
     synced: Option<ReviewConfig>,
+}
+
+/// One reviewer's idle period: what it was prompted with since it last did
+/// review work (claimed, approved or rejected a lane, held a task) or was
+/// (re)started. A (task, revision) in it is not prompted again, unless the
+/// reviewer has worked since (`worked`, seen by this process) and the last
+/// prompt is at least `REPROMPT_AFTER` old: the prompt was then lost
+/// (delivered mid-turn, or to a session since replaced) or ignored.
+#[derive(Debug, Default)]
+struct Period {
+    prompts: HashSet<(String, String, i64)>,
+    /// Time of the newest prompt.
+    last_at: i64,
+    /// Seen not ready (working) after the newest prompt.
+    worked: bool,
+}
+
+/// How long after a prompt a reviewer that worked and went idle again
+/// without taking up the review is prompted again.
+pub const REPROMPT_AFTER: i64 = 300;
+
+/// Events after which a reviewer starts a new idle period: its review work,
+/// or a new session in its pane.
+const PERIOD_RESETS: &[&str] = &[
+    "review.claimed",
+    "review.approved",
+    "agent.registered",
+    "agent.restarted",
+    "agent.started",
+    "agent.stopped",
+];
+
+impl State {
+    /// Reviewer `r` was prompted with task `t` at revision `rev`, at `at`.
+    fn record_prompt(&mut self, r: &str, t: &str, rev: i64, at: i64) {
+        let p = self.periods.entry(r.to_string()).or_default();
+        p.prompts.insert((r.to_string(), t.to_string(), rev));
+        if at >= p.last_at {
+            p.last_at = at;
+            p.worked = false;
+        }
+    }
+
+    /// Reviewer `r` starts a new idle period.
+    fn reset(&mut self, r: &str) {
+        self.periods.remove(r);
+    }
+
+    /// Reviewer `r` was seen working (not ready in candi).
+    fn saw_working(&mut self, r: &str) {
+        if let Some(p) = self.periods.get_mut(r) {
+            p.worked = true;
+        }
+    }
+
+    /// Read one ledger event.
+    fn read_event(&mut self, e: &jg_proto::Event) {
+        if e.kind == "review.prompted" {
+            if let (Some(a), Some(t)) = (&e.agent, &e.task_id) {
+                let rev = e.data["rev"].as_i64().unwrap_or(0);
+                self.record_prompt(a, t, rev, e.at);
+            }
+        } else if PERIOD_RESETS.contains(&e.kind.as_str()) {
+            if let Some(a) = &e.agent {
+                self.reset(a);
+            }
+        } else if e.kind == "task.rejected" {
+            if let Some(r) = e.data["rejected_by"].as_str() {
+                self.reset(r);
+            }
+        }
+    }
+
+    /// The (reviewer, task, revision) prompts that still hold at `now`.
+    fn holding(&self, now: i64) -> HashSet<(String, String, i64)> {
+        self.periods
+            .values()
+            .filter(|p| !(p.worked && now - p.last_at >= REPROMPT_AFTER))
+            .flat_map(|p| p.prompts.iter().cloned())
+            .collect()
+    }
 }
 
 /// Write the team's `review:` block to the ledger (where the review flow
@@ -95,8 +178,8 @@ pub fn prompt_text(t: &Task, lane: &str, kind: &str) -> String {
 /// no task (`busy`); `open` lists the unclaimed (task, lane) pairs, oldest
 /// task first, and a reviewer only gets a lane of its focus (`focus`, by
 /// agent id; `code` when absent), one reviewer each. A pair already in
-/// `prompted` (same reviewer, task and revision) is not repeated, and that
-/// reviewer gets nothing else this round.
+/// `prompted` (same reviewer, task and revision, in its current idle period)
+/// is not repeated, and that reviewer gets nothing else this round.
 pub fn plan<'a>(
     agents: &[AgentInfo],
     focus: &HashMap<String, String>,
@@ -152,16 +235,22 @@ pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> a
     }
     for e in p.ledger.events_since(eng.reviewflow.seen_seq)? {
         eng.reviewflow.seen_seq = e.seq;
-        if e.kind == "review.prompted" {
-            if let (Some(a), Some(t)) = (e.agent, e.task_id) {
-                let rev = e.data["rev"].as_i64().unwrap_or(0);
-                eng.reviewflow.prompted.insert((a, t, rev));
-            }
-        }
+        eng.reviewflow.read_event(&e);
     }
     let approval = p.ledger.list_tasks(Some(TaskStatus::Approval))?;
     if approval.is_empty() {
         return Ok(());
+    }
+    let (live, _) = live_view(Some(h), agents);
+    let claims = p.ledger.review_claims()?;
+    let mut busy = HashSet::new();
+    for a in agents.iter().filter(|a| is_live_reviewer(a)) {
+        if p.ledger.current_task(&a.id)?.is_some() || claims.iter().any(|c| c.reviewer == a.id) {
+            busy.insert(a.id.clone());
+            eng.reviewflow.reset(&a.id);
+        } else if live.get(&a.id).is_some_and(|s| !is_ready_status(s)) {
+            eng.reviewflow.saw_working(&a.id);
+        }
     }
     let mut open = Vec::new();
     for t in &approval {
@@ -171,28 +260,19 @@ pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> a
             }
         }
     }
-    let claims = p.ledger.review_claims()?;
-    let mut busy = HashSet::new();
     let mut focus = HashMap::new();
     for a in agents.iter().filter(|a| is_live_reviewer(a)) {
-        if p.ledger.current_task(&a.id)?.is_some() {
-            busy.insert(a.id.clone());
-        }
-        focus.insert(a.id.clone(), p.ledger.agent_model(&a.id)?.focus().to_string());
+        focus.insert(
+            a.id.clone(),
+            p.ledger.agent_model(&a.id)?.focus().to_string(),
+        );
     }
-    let (live, _) = live_view(Some(h), agents);
-    let todo: Vec<(String, Task, String)> = plan(
-        agents,
-        &focus,
-        &live,
-        &open,
-        &claims,
-        &busy,
-        &eng.reviewflow.prompted,
-    )
-    .into_iter()
-    .map(|(a, t, l)| (a, t.clone(), l))
-    .collect();
+    let holding = eng.reviewflow.holding(crate::style::now());
+    let todo: Vec<(String, Task, String)> =
+        plan(agents, &focus, &live, &open, &claims, &busy, &holding)
+            .into_iter()
+            .map(|(a, t, l)| (a, t.clone(), l))
+            .collect();
     for (aid, t, lane) in todo {
         let Some(a) = agents.iter().find(|a| a.id == aid) else {
             continue;
@@ -201,8 +281,7 @@ pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> a
         match h.prompt(pane, &prompt_text(&t, &lane, &a.kind)) {
             Ok(()) => {
                 eng.reviewflow
-                    .prompted
-                    .insert((aid.clone(), t.id.clone(), t.updated_at));
+                    .record_prompt(&aid, &t.id, t.updated_at, crate::style::now());
                 let _ = p.ledger.emit(
                     "review.prompted",
                     Some(&t.id),
@@ -268,7 +347,9 @@ mod tests {
     }
 
     fn ids(v: &[(String, &Task, String)]) -> Vec<(String, String)> {
-        v.iter().map(|(a, t, _)| (a.clone(), t.id.clone())).collect()
+        v.iter()
+            .map(|(a, t, _)| (a.clone(), t.id.clone()))
+            .collect()
     }
 
     /// Each task's `code` lane, open.
@@ -283,7 +364,10 @@ mod tests {
             agent("a3", Role::Reviewer, "idle"),
         ];
         let t1 = approval_task("t1", 1);
-        let open = vec![(t1.clone(), "code".to_string()), (t1, "security".to_string())];
+        let open = vec![
+            (t1.clone(), "code".to_string()),
+            (t1, "security".to_string()),
+        ];
         let focus = HashMap::from([("a2".to_string(), "security".to_string())]);
         let got = plan(
             &agents,
@@ -365,11 +449,27 @@ mod tests {
 
         let prompted = HashSet::from([("a4".to_string(), "t2".to_string(), 2)]);
         let none = HashMap::new();
-        let got = plan(&agents, &none, &live, &tasks, &claims, &HashSet::new(), &prompted);
+        let got = plan(
+            &agents,
+            &none,
+            &live,
+            &tasks,
+            &claims,
+            &HashSet::new(),
+            &prompted,
+        );
         assert!(got.is_empty(), "same revision is not prompted twice");
 
         let busy = HashSet::from(["a4".to_string()]);
-        let got = plan(&agents, &none, &live, &tasks, &claims, &busy, &HashSet::new());
+        let got = plan(
+            &agents,
+            &none,
+            &live,
+            &tasks,
+            &claims,
+            &busy,
+            &HashSet::new(),
+        );
         assert!(got.is_empty(), "a reviewer with a task is not prompted");
     }
 
@@ -386,7 +486,10 @@ mod tests {
         assert!(s.contains("awaits your e2e review"), "{s}");
         assert!(s.contains("`jonggrang e2e review t7`"), "{s}");
         let s = prompt_text(&approval_task("t7", 0), "perf", "claude");
-        assert!(s.contains("awaits your perf review") && s.contains("jonggrang diff t7"), "{s}");
+        assert!(
+            s.contains("awaits your perf review") && s.contains("jonggrang diff t7"),
+            "{s}"
+        );
     }
 
     /// Every harness's reviewer is told its own tool names.
@@ -505,7 +608,10 @@ mod tests {
         let agents = p.ledger.list_agents().unwrap();
         let mut e = Engine::new(false);
         tick(&p, &h, &agents, &mut e).unwrap();
-        assert_eq!(p.ledger.review_config().unwrap().required, ["code", "security"]);
+        assert_eq!(
+            p.ledger.review_config().unwrap().required,
+            ["code", "security"]
+        );
         let prompts = c.calls("agent.prompt");
         assert_eq!(prompts.len(), 1);
         let text = prompts[0]["params"]["text"].as_str().unwrap();
@@ -518,5 +624,159 @@ mod tests {
             .rfind(|e| e.kind == "review.prompted")
             .unwrap();
         assert_eq!(ev.data["lane"], "security");
+    }
+
+    /// A project with idle-or-working reviewer `a2` (status switchable
+    /// through the returned handle) and tasks `ids` in approval, oldest first.
+    fn review_setup(
+        dir: &std::path::Path,
+        ids: &[&str],
+    ) -> (
+        Project,
+        FakeCandi,
+        Candi,
+        std::sync::Arc<std::sync::Mutex<&'static str>>,
+    ) {
+        let p = crate::project::open_unchecked(dir).unwrap();
+        p.ledger
+            .register_agent(agent("a2", Role::Reviewer, "idle"))
+            .unwrap();
+        for id in ids {
+            p.ledger
+                .add_task(NewTask {
+                    id: Some(id.to_string()),
+                    title: "x".into(),
+                    goal: String::new(),
+                    role: Role::Worker,
+                    paths: vec![],
+                    deps: vec![],
+                    agent: None,
+                    profile: None,
+                    graph: None,
+                    accept: None,
+                    preview: None,
+                    reviews: None,
+                })
+                .unwrap();
+            p.ledger
+                .set_status(id, TaskStatus::Approval, Some("abc123"))
+                .unwrap();
+        }
+        let status = std::sync::Arc::new(std::sync::Mutex::new("idle"));
+        let s = status.clone();
+        let c = FakeCandi::start(dir, move |method, _| match method {
+            "agent.get" => Ok(agent_info("w1:a2", &s.lock().unwrap(), None, false)),
+            _ => Ok(json!({"type": "agent_prompted"})),
+        });
+        c.record_for(dir);
+        let h = crate::link::candi_at(dir).expect("fake candi reachable");
+        (p, c, h, status)
+    }
+
+    /// The tasks prompted so far, in order.
+    fn prompted_tasks(c: &FakeCandi) -> Vec<String> {
+        c.calls("agent.prompt")
+            .iter()
+            .map(|r| {
+                let text = r["params"]["text"].as_str().unwrap();
+                text.split_whitespace().nth(1).unwrap().to_string()
+            })
+            .collect()
+    }
+
+    /// A task that reaches approval while the reviewer works is offered as
+    /// soon as it is idle.
+    #[test]
+    fn task_reaching_approval_while_reviewer_works_is_prompted_when_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c, h, status) = review_setup(dir.path(), &["t1"]);
+        let agents = p.ledger.list_agents().unwrap();
+        let mut e = Engine::new(false);
+        *status.lock().unwrap() = "working";
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert!(prompted_tasks(&c).is_empty(), "not while working");
+        *status.lock().unwrap() = "idle";
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1"]);
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1"], "once per idle period");
+    }
+
+    /// After reviewing A the idle reviewer is offered B, which waited in
+    /// approval meanwhile, and B is not blocked by an earlier prompt for it.
+    #[test]
+    fn reviewer_done_with_a_is_prompted_for_waiting_b() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c, h, status) = review_setup(dir.path(), &["t1", "t2"]);
+        let agents = p.ledger.list_agents().unwrap();
+        let mut e = Engine::new(false);
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1"]);
+        // An earlier board prompted a2 with t2 too (e.g. before t1 existed).
+        let t2 = p.ledger.get_task("t2").unwrap();
+        p.ledger
+            .emit(
+                "review.prompted",
+                Some("t2"),
+                Some("a2"),
+                json!({"rev": t2.updated_at, "lane": "code"}),
+            )
+            .unwrap();
+        *status.lock().unwrap() = "working";
+        assert_eq!(p.ledger.review_next("a2").unwrap().unwrap().id, "t1");
+        tick(&p, &h, &agents, &mut e).unwrap();
+        p.ledger.review_approve("t1", "a2", None).unwrap();
+        *status.lock().unwrap() = "idle";
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1", "t2"]);
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1", "t2"], "once per idle period");
+    }
+
+    /// A prompt to a session since replaced is lost: the restarted reviewer
+    /// is prompted again, even by a board that did not see the restart.
+    #[test]
+    fn restarted_reviewer_is_prompted_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, c, h, _status) = review_setup(dir.path(), &["t1"]);
+        let agents = p.ledger.list_agents().unwrap();
+        let mut e = Engine::new(false);
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1"]);
+        p.ledger
+            .emit("agent.restarted", None, Some("a2"), json!({}))
+            .unwrap();
+        tick(&p, &h, &agents, &mut e).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1", "t1"]);
+        let mut other = Engine::new(false);
+        tick(&p, &h, &agents, &mut other).unwrap();
+        assert_eq!(prompted_tasks(&c), ["t1", "t1"], "other board sees both");
+    }
+
+    /// A reviewer that worked after its prompt and is idle again without
+    /// taking it up is prompted again, but only `REPROMPT_AFTER` later.
+    #[test]
+    fn prompt_holds_until_the_reviewer_worked_and_the_grace_passed() {
+        let key = ("a2".to_string(), "t1".to_string(), 7);
+        let mut s = State::default();
+        s.record_prompt("a2", "t1", 7, 1000);
+        assert!(
+            s.holding(1000 + REPROMPT_AFTER * 10).contains(&key),
+            "never worked"
+        );
+        s.saw_working("a2");
+        assert!(
+            s.holding(1000 + REPROMPT_AFTER - 1).contains(&key),
+            "within grace"
+        );
+        assert!(
+            !s.holding(1000 + REPROMPT_AFTER).contains(&key),
+            "worked, grace over"
+        );
+        s.record_prompt("a2", "t1", 7, 1000 + REPROMPT_AFTER);
+        assert!(
+            s.holding(1000 + REPROMPT_AFTER * 3).contains(&key),
+            "prompted again"
+        );
     }
 }
