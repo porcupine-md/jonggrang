@@ -1835,6 +1835,107 @@ fn managed_agents_never_read_env_files() {
     )));
 }
 
+/// Environment dumps in quoted, escaped, path, wrapped, procfs, builtin and
+/// interpreter forms are blocked for everyone; `.env` reads through inline
+/// interpreter code or `git show rev:.env` for managed agents. Words are
+/// normalised (quotes, backslashes, program basename) before matching.
+#[test]
+fn env_dump_forms_table() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(root.join(".env"), "API_KEY=sekret").unwrap();
+    std::fs::write(root.join(".env.example"), "API_KEY=").unwrap();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let managed = ident(Some("worker-1"), Some(Role::Worker), &root);
+    let human = ident(None, None, &root);
+    let run = |id: &Identity, cmd: &str| {
+        decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            id,
+            &l,
+            &i,
+        )
+    };
+    // (command, blocked for unmanaged sessions too)
+    let blocked: &[(&str, bool)] = &[
+        ("/usr/bin/env", true),
+        ("command env", true),
+        ("\\env", true),
+        ("e\"\"nv", true),
+        ("'printenv'", true),
+        ("/usr/bin/printenv HOME", true),
+        ("\\set", true),
+        ("sudo -u root env", true),
+        ("env -u FOO", true),
+        ("env FOO=1", true),
+        ("env FOO=1 printenv", true),
+        ("env > /tmp/out.txt", true),
+        ("nice -n 5 env", true),
+        ("cat /proc/self/environ", true),
+        ("tr '\\0' '\\n' < /proc/self/environ", true),
+        ("strings /proc/1234/environ", true),
+        ("cat /proc/*/environ", true),
+        ("python3 -c 'print(os.environ)'", true),
+        ("python3 -c 'import os; print(dict(os.environ))'", true),
+        ("node -e 'console.log(process.env)'", true),
+        ("perl -e 'print %ENV'", true),
+        ("ruby -e 'p ENV'", true),
+        ("awk 'BEGIN{for (k in ENVIRON) print k, ENVIRON[k]}'", true),
+        ("declare -x", true),
+        ("declare -p", true),
+        ("declare", true),
+        ("compgen -v", true),
+        ("compgen -e", true),
+        ("compgen -A export", true),
+        ("python3 -c 'open(\".env\").read()'", false),
+        ("python3 - <<EOF\nprint(open('./.env').read())\nEOF", false),
+        ("node -e \"console.log(require('fs').readFileSync('.env', 'utf8'))\"", false),
+        ("git show HEAD:.env", false),
+        ("git show HEAD~1:app/.env", false),
+        ("git log -p -- .env", false),
+    ];
+    for (cmd, everyone) in blocked {
+        let o = run(&managed, cmd);
+        assert_eq!(o.policy, Some("block-secret-commands"), "managed {cmd}: {o:?}");
+        let o = run(&human, cmd);
+        assert_eq!(is_block(&o), *everyone, "unmanaged {cmd}: {o:?}");
+    }
+    for cmd in [
+        "env -u X cargo test",
+        "env FOO=1 cargo build",
+        "env -u FOO -u BAR FOO=1 ls",
+        "echo $HOME",
+        "cat .env.example",
+        "python3 script.py",
+        "node app.js",
+        "node --env-file=.env app.js",
+        "python3 -c 'import os; print(os.environ[\"HOME\"])'",
+        "python3 -c 'import os; print(os.environ.get(\"HOME\"))'",
+        "node -e 'console.log(process.env.HOME)'",
+        "perl -e 'print $ENV{HOME}'",
+        "ruby -e 'p ENV[\"HOME\"]'",
+        "awk '{print ENVIRON[\"HOME\"]}' README.md",
+        "python3 -c 'open(\".env.example\").read()'",
+        "command -v env",
+        "which printenv",
+        "declare -p HOME",
+        "declare -i n=1",
+        "compgen -c git",
+        "set -euo pipefail",
+        "ls /proc/self/fd",
+        "git show HEAD:README.md",
+        "git diff .env.example",
+        "grep -rn environ src",
+    ] {
+        let o = run(&managed, cmd);
+        assert!(!is_block(&o), "should allow: {cmd}: {o:?}");
+    }
+}
+
 fn bash_pair(
     root: &Path,
     id: &Identity,
