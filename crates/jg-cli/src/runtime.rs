@@ -83,6 +83,24 @@ pub fn project_session(root: &Path, sessions: Option<&Path>, claim: bool) -> Str
     hashed
 }
 
+/// The session `up` uses: `--session`, else `$CANDI_SESSION`, else the
+/// session recorded in runtime.json while its server still answers (a team
+/// started before per-project sessions keeps its session, so `up` never
+/// starts a second team beside it), else `default`. `alive` asks whether a
+/// session's server is listening; `default` is only called when needed.
+pub fn up_session(
+    flag: Option<String>,
+    env: Option<String>,
+    recorded: Option<Option<String>>,
+    alive: impl Fn(&str) -> bool,
+    default: impl FnOnce() -> String,
+) -> String {
+    flag.filter(|s| !s.is_empty())
+        .or_else(|| env.filter(|s| !s.is_empty()))
+        .or_else(|| recorded.flatten().filter(|s| !s.is_empty() && alive(s)))
+        .unwrap_or_else(default)
+}
+
 /// [`project_session`] in candi's real sessions directory.
 pub fn default_session(root: &Path, claim: bool) -> String {
     project_session(root, jg_runtime::sessions_dir().as_deref(), claim)
@@ -229,6 +247,28 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn up_keeps_a_live_recorded_session() {
+        let s = |x: &str| Some(x.to_string());
+        let live = |n: &str| n == "jonggrang";
+        let pick = |flag, env, rec| up_session(flag, env, rec, live, || "proj".into());
+        // A live recorded session wins over the project default.
+        assert_eq!(pick(None, None, Some(s("jonggrang"))), "jonggrang");
+        // Its server is gone, or nothing (or candi's default) is recorded.
+        assert_eq!(pick(None, None, Some(s("old"))), "proj");
+        assert_eq!(pick(None, None, None), "proj");
+        assert_eq!(pick(None, None, Some(None)), "proj");
+        // --session, then $CANDI_SESSION, always win.
+        assert_eq!(pick(s("x"), s("y"), Some(s("jonggrang"))), "x");
+        assert_eq!(pick(None, s("y"), Some(s("jonggrang"))), "y");
+        assert_eq!(pick(s(""), s(""), Some(s("jonggrang"))), "jonggrang");
+        // The default (which claims a name) is not computed when unused.
+        let n = up_session(None, None, Some(s("jonggrang")), live, || {
+            panic!("default computed")
+        });
+        assert_eq!(n, "jonggrang");
     }
 
     #[test]

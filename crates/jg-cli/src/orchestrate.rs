@@ -24,9 +24,10 @@ pub struct UpArgs {
     /// agents of jonggrang.yaml (default team: no workers; the lead adds them).
     #[arg(long, value_delimiter = ',')]
     pub workers: Option<Vec<String>>,
-    /// candi session name (default: $CANDI_SESSION, else one per project:
-    /// its directory name, plus a short hash when another project already
-    /// uses that name). Its server is started when none is running.
+    /// candi session name (default: $CANDI_SESSION, else the session this
+    /// project's team still runs in, else one per project: its directory
+    /// name, plus a short hash when another project already uses that
+    /// name). Its server is started when none is running.
     #[arg(long)]
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
@@ -808,15 +809,13 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
-    let name = a
-        .session
-        .clone()
-        .or_else(|| {
-            std::env::var("CANDI_SESSION")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| crate::runtime::default_session(&p.root, true));
+    let name = crate::runtime::up_session(
+        a.session.clone(),
+        std::env::var("CANDI_SESSION").ok(),
+        crate::runtime::recorded_session(&p.root),
+        |s| Candi::for_session(s).is_ok(),
+        || crate::runtime::default_session(&p.root, true),
+    );
     // A session always wins over an inherited CANDI_SOCKET_PATH: when
     // jonggrang itself runs inside a candi pane, that variable points at the
     // user's own session, and the team must not land there.
@@ -1015,13 +1014,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     }
 
     // runtime.json records the session, so a bare `attach` from the
-    // project finds it; name it only when it is not the project default.
-    let attach = match session.as_deref() {
-        Some(s) if s != crate::runtime::default_session(&p.root, false) => {
-            format!("jonggrang attach --session {s}")
-        }
-        _ => "jonggrang attach".to_string(),
-    };
+    // project finds it.
+    let attach = "jonggrang attach".to_string();
     if json {
         print_json(&json!({"workspace": ws, "label": label, "session": session,
             "attach": attach, "board_pane": board, "files_pane": files_pane,
