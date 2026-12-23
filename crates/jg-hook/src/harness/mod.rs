@@ -395,48 +395,26 @@ const fn count_available() -> usize {
     n
 }
 
-const fn nth_available(n: usize) -> &'static str {
-    let mut seen = 0;
+/// The available names first, in registry order, then `""` padding.
+const fn available_names() -> [&'static str; ALL.len()] {
+    let mut out = [""; ALL.len()];
+    let mut n = 0;
     let mut i = 0;
     while i < ALL.len() {
         if ALL[i].available {
-            if seen == n {
-                return ALL[i].name;
-            }
-            seen += 1;
+            out[n] = ALL[i].name;
+            n += 1;
         }
         i += 1;
     }
-    ""
+    out
 }
 
-const N0: &str = nth_available(0);
-const N1: &str = nth_available(1);
-const N2: &str = nth_available(2);
-const N3: &str = nth_available(3);
-const N4: &str = nth_available(4);
-const N5: &str = nth_available(5);
-const N6: &str = nth_available(6);
-const N7: &str = nth_available(7);
+const AVAILABLE_NAMES: [&str; ALL.len()] = available_names();
 const AVAILABLE_LEN: usize = count_available();
 
-const fn kinds() -> &'static [&'static str] {
-    match AVAILABLE_LEN {
-        0 => &[],
-        1 => &[N0],
-        2 => &[N0, N1],
-        3 => &[N0, N1, N2],
-        4 => &[N0, N1, N2, N3],
-        5 => &[N0, N1, N2, N3, N4],
-        6 => &[N0, N1, N2, N3, N4, N5],
-        7 => &[N0, N1, N2, N3, N4, N5, N6],
-        8 => &[N0, N1, N2, N3, N4, N5, N6, N7],
-        _ => panic!("more than 8 harnesses available; extend harness::kinds()"),
-    }
-}
-
 /// Available harness names, registry order. Derived from each spec's `available`.
-pub const KINDS: &[&str] = kinds();
+pub const KINDS: &[&str] = AVAILABLE_NAMES.split_at(AVAILABLE_LEN).0;
 
 pub fn get(name: &str) -> Option<&'static Spec> {
     ALL.iter().find(|s| s.name == name)
@@ -672,14 +650,16 @@ mod tests {
         }
     }
 
+    /// Every new slot is registered. Each is either still a stub (checked by
+    /// `stubs_say_not_supported_yet`) or a real adapter, which is listed.
     #[test]
-    fn new_harness_slots_are_registered_stubs() {
+    fn new_harness_slots_are_registered() {
         for k in [
             "gemini", "qwen", "copilot", "droid", "cursor", "amp", "kimi", "crush", "goose", "omp",
             "kilo", "devin", "hermes", "mastracode", "antigravity", "grok", "letta", "qodercli",
         ] {
             let s = get(k).unwrap_or_else(|| panic!("{k} registered"));
-            assert!(!s.available, "{k}");
+            assert_eq!(KINDS.contains(&k), s.available, "{k}");
         }
     }
 
