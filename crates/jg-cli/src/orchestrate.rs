@@ -123,7 +123,16 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
 /// when `yolo` (the human allowed it: `up` without `--ask`, `agent add`),
 /// plus the appended system prompt pointing at the skill (see
 /// [`skill_system_prompt`]).
+///
+/// Without the hooks and tools: a spawn uses [`agent_launch`], which adds them.
+#[cfg(test)]
 pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String> {
+    agent_args_with(kind, yolo, root, &[])
+}
+
+/// [`agent_args`] with `launch` (the harness's hook/tool args) after the
+/// permission and trust args, before the system prompt.
+fn agent_args_with(kind: &str, yolo: bool, root: &std::path::Path, launch: &[String]) -> Vec<String> {
     let Some(spec) = jg_hook::harness::get(kind).filter(|s| s.available) else {
         return vec![];
     };
@@ -134,6 +143,7 @@ pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String>
     if let Some(trust) = spec.trust_args.filter(|_| yolo) {
         args.extend(trust(root));
     }
+    args.extend(launch.iter().cloned());
     // How the skill system prompt is passed (Claude and Pi: `--append-system-prompt`).
     // candi shell-quotes each argument; the text must stay one line (no control chars).
     if let Some(flag) = spec.skill_prompt_flag {
@@ -141,6 +151,37 @@ pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String>
         args.push(skill_system_prompt(&jg_hook::skill_command()));
     }
     args
+}
+
+/// How to start one agent: its CLI args and the extra env of its pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentLaunch {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Everything a spawn of `kind` needs: [`agent_args`] plus jonggrang's hooks
+/// and tools handed over at launch ([`jg_hook::harness::launch`]: flags or
+/// env pointing at files under `.jonggrang/launch/`). Every spawn (`up`,
+/// `agent add`, `agent restart`) goes through here.
+pub fn agent_launch(kind: &str, yolo: bool, root: &std::path::Path) -> anyhow::Result<AgentLaunch> {
+    let bin = jg_hook::hook_bin()?;
+    agent_launch_with(kind, yolo, root, &bin)
+}
+
+/// [`agent_launch`] for hook binary `bin`.
+pub fn agent_launch_with(
+    kind: &str,
+    yolo: bool,
+    root: &std::path::Path,
+    bin: &std::path::Path,
+) -> anyhow::Result<AgentLaunch> {
+    let l = jg_hook::harness::launch(kind, root, bin)
+        .with_context(|| format!("prepare {kind} hooks and tools for launch"))?;
+    Ok(AgentLaunch {
+        args: agent_args_with(kind, yolo, root, &l.args),
+        env: l.env,
+    })
 }
 
 /// `args` for display: the appended system prompt as `…`.
@@ -394,8 +435,9 @@ pub fn pane_spec(
     m: &Member,
     session: Option<&str>,
     socket: Option<&std::path::Path>,
+    launch_env: &[(String, String)],
 ) -> PaneSpec {
-    let mut env = BTreeMap::new();
+    let mut env: BTreeMap<String, String> = launch_env.iter().cloned().collect();
     env.insert("JG_ROOT".into(), p.root.display().to_string());
     env.insert("JG_AGENT".into(), m.id.clone());
     env.insert("JG_ROLE".into(), m.role.as_str().into());
@@ -521,8 +563,9 @@ pub fn spawn_member(
     m: &Member,
     beside: &str,
     session: Option<&str>,
+    launch_env: &[(String, String)],
 ) -> anyhow::Result<String> {
-    let spec = pane_spec(p, m, session, Some(h.socket_path()));
+    let spec = pane_spec(p, m, session, Some(h.socket_path()), launch_env);
     h.split_ratio(beside, "right", &spec, 0.5)
         .with_context(|| format!("add a pane for {} beside {beside}", m.name))
 }
@@ -794,9 +837,16 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     for k in p.ledger.meta_keys("layout.live.").unwrap_or_default() {
         let _ = p.ledger.take_meta(&k);
     }
+    // Hooks and tools go in at launch (flags / pane env), never into the
+    // project's or the user's harness config.
+    let launches: Vec<AgentLaunch> = team
+        .iter()
+        .map(|m| agent_launch(&m.kind, !a.ask, &p.root))
+        .collect::<anyhow::Result<_>>()?;
     let specs: Vec<PaneSpec> = team
         .iter()
-        .map(|m| pane_spec(p, m, session.as_deref(), Some(h.socket_path())))
+        .zip(&launches)
+        .map(|(m, l)| pane_spec(p, m, session.as_deref(), Some(h.socket_path()), &l.env))
         .collect();
     let board_spec = board_spec(p, session.as_deref(), h.socket_path());
     let (ws, panes, board) = build_agent_tabs(&h, &spec, &team, &specs, &board_spec, &label)?;
@@ -862,8 +912,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             files_pane = files_pane.or(pane);
         }
     }
-    for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
-        let args = agent_args(&m.kind, !a.ask, &p.root);
+    for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&hnames).zip(&launches) {
+        let args = &l.args;
         if !json {
             println!(
                 "{} {} {} in pane {}  {}",
@@ -871,10 +921,10 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 bold(&pad(&m.name, 9)),
                 pad(&m.kind, 6),
                 pane,
-                dim(&format!("{} {}", m.kind, shown_args(&args)))
+                dim(&format!("{} {}", m.kind, shown_args(args)))
             );
         }
-        start_when_shell_ready(&h, pane, hname, &m.kind, &args)
+        start_when_shell_ready(&h, pane, hname, &m.kind, args)
             .with_context(|| format!("start {} in {pane}", m.name))?;
         let _ = p.ledger.emit(
             "agent.started",
@@ -1174,6 +1224,106 @@ mod tests {
         // One line, nothing candi refuses, no quote characters.
         assert!(!sp.chars().any(char::is_control) && !sp.contains(['\'', '"']));
         assert!(skill_system_prompt("jonggrang skill").contains("run `jonggrang skill`"));
+    }
+
+    /// Every spawn's args: permissions, trust, the harness's launch args
+    /// (hooks + tools), then the skill prompt; env for the pane.
+    #[test]
+    fn agent_launch_adds_hooks_and_tools() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let bin = std::path::Path::new("/opt/jg/jonggrang");
+        let dir = |k: &str| jg_hook::harness::launch_dir(root, k);
+        let sp = skill_system_prompt(&jg_hook::skill_command());
+
+        let c = agent_launch_with("claude", true, root, bin).unwrap();
+        assert_eq!(
+            c.args,
+            [
+                "--dangerously-skip-permissions".to_string(),
+                "--settings".into(),
+                dir("claude").join("settings.json").display().to_string(),
+                "--mcp-config".into(),
+                dir("claude").join("mcp.json").display().to_string(),
+                "--append-system-prompt".into(),
+                sp.clone(),
+            ]
+        );
+        assert!(c.env.is_empty());
+
+        let p = agent_launch_with("pi", false, root, bin).unwrap();
+        assert_eq!(
+            p.args,
+            [
+                "--approve".to_string(),
+                "--extension".into(),
+                dir("pi").join("jonggrang.ts").display().to_string(),
+                "--append-system-prompt".into(),
+                sp,
+            ]
+        );
+
+        let x = agent_launch_with("codex", true, root, bin).unwrap();
+        let at = |pfx: &str| x.args.iter().position(|a| a.starts_with(pfx)).unwrap();
+        assert!(at("projects=") < at("mcp_servers.jonggrang="), "{:?}", x.args);
+        assert!(x.args.iter().any(|a| a.starts_with("hooks={")), "{:?}", x.args);
+
+        let o = agent_launch_with("opencode", true, root, bin).unwrap();
+        assert!(o.args.is_empty(), "{:?}", o.args);
+        assert_eq!(
+            o.env,
+            [(
+                "OPENCODE_CONFIG_DIR".to_string(),
+                dir("opencode").display().to_string()
+            )]
+        );
+        assert!(agent_launch_with("nosuch", true, root, bin).is_err());
+    }
+
+    /// What `up` prepares before any pane exists (init for a fresh project,
+    /// then every member's launch): nothing lands outside `.jonggrang/` but
+    /// init's own `.gitignore` and team file; no harness config anywhere.
+    #[test]
+    fn up_prepares_nothing_outside_jonggrang_dir() {
+        fn walk(base: &std::path::Path, d: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    out.push(p.strip_prefix(base).unwrap().display().to_string());
+                }
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        crate::setup::auto_init(root).unwrap();
+        let bin = std::path::Path::new("/opt/jg/jonggrang");
+        for k in jg_hook::harness::KINDS {
+            for yolo in [true, false] {
+                agent_launch_with(k, yolo, root, bin).unwrap();
+            }
+        }
+        let mut all = Vec::new();
+        walk(root, root, &mut all);
+        all.sort();
+        let outside: Vec<&String> = all
+            .iter()
+            .filter(|f| !f.starts_with(".jonggrang/"))
+            .collect();
+        assert_eq!(
+            outside,
+            [".gitignore", crate::team::TEAM_FILE],
+            "only init's own files outside .jonggrang/: {all:?}"
+        );
+        for k in jg_hook::harness::KINDS {
+            assert!(
+                all.iter()
+                    .any(|f| f.starts_with(&format!(".jonggrang/launch/{k}/")))
+                    || *k == "codex",
+                "{k}: {all:?}"
+            );
+        }
     }
 
     #[test]

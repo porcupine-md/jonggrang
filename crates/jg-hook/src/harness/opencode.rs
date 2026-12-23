@@ -1,20 +1,21 @@
 //! opencode harness (plugin API V2).
 //!
-//! `install` writes a project plugin, `.opencode/plugins/jonggrang.ts`
-//! (assets/opencode-plugin.ts), that pipes opencode's plugin hooks to
+//! At launch, `OPENCODE_CONFIG_DIR` points at `.jonggrang/launch/opencode/`
+//! holding a plugin, `plugins/jonggrang.ts` (assets/opencode-plugin.ts);
+//! `install` (`jonggrang init`) writes the same under `.opencode/`. It pipes opencode's plugin hooks to
 //! `jonggrang hook <event> --agent opencode` with the payload
 //! `{event, tool, input, output, prompt, cwd, session_id, call_id,
 //! stop_hook_active}` and applies the reply (the serialized
 //! [`HookDecision`], as for Pi): a pre_tool block throws, context is appended
 //! to the tool result or pushed as system text on the next model call, a stop
 //! block prompts the session to continue. The jonggrang tools come from the
-//! `jonggrang` MCP server in `.opencode/opencode.json` (`jonggrang_<tool>`).
+//! `jonggrang` MCP server in that directory's `opencode.json` (`jonggrang_<tool>`).
 //!
 //! Launch: opencode has no permission flags; its base policy allows every
 //! tool (only `.env` reads ask, and the hooks deny those for managed agents),
 //! so both launch modes pass nothing. The skill pointer reaches the model
 //! through the session_start context, there being no system-prompt flag.
-use super::{field, flatten_text, render_json, Color, Spec, Tools};
+use super::{field, flatten_text, render_json, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
 use crate::install::{obj, read_json, write, write_json};
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
 use serde_json::{json, Value};
@@ -38,6 +39,8 @@ pub const SPEC: Spec = Spec {
     normalize,
     render,
     install,
+    installed,
+    strategies: &[Strategy::Env(launch_env), Strategy::ProjectFiles],
 };
 
 /// The plugin source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by the
@@ -133,14 +136,42 @@ fn render(_event: HookEvent, d: &HookDecision) -> crate::HookOutput {
 const MCP_ENV: &[&str] = &["JG_AGENT", "JG_ROLE", "JG_KIND", "JG_ROOT"];
 const PLUGIN_PKG: &str = "@opencode/plugin";
 
-fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
-    let dir = root.join(".opencode");
+/// Strategy 2: `OPENCODE_CONFIG_DIR=<launch dir>`, an extra config
+/// directory opencode reads like a project `.opencode/` (plugins/,
+/// opencode.json, package.json dependencies), on top of the user's and
+/// the project's own config.
+///
+/// UNVERIFIED: opencode is not installed where this was written. Built from
+/// the opencode docs (`OPENCODE_CONFIG_DIR`: custom config directory,
+/// searched for agents, commands, modes and plugins like `.opencode`).
+fn launch_env(c: &LaunchCtx) -> Result<Launch> {
+    let files = write_config_dir(c.dir, c.bin)?;
+    Ok(Launch {
+        args: vec![],
+        env: vec![("OPENCODE_CONFIG_DIR".into(), c.dir.display().to_string())],
+        files,
+    })
+}
 
+/// The project has our plugin from `jonggrang init`.
+fn installed(root: &Path) -> bool {
+    root.join(".opencode")
+        .join("plugins")
+        .join("jonggrang.ts")
+        .is_file()
+}
+
+/// Strategy 3 / `jonggrang init`: `.opencode/`.
+fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
+    write_config_dir(&root.join(".opencode"), bin)
+}
+
+/// Plugin, config and package.json in config directory `dir`.
+fn write_config_dir(dir: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     let plugin_p = dir.join("plugins").join("jonggrang.ts");
     write(&plugin_p, &opencode_plugin_source(bin))?;
 
-    // Project config under .opencode/ (the user's root opencode.json(c) is
-    // left alone).
+    // Config in `dir` (the project's root opencode.json(c) is left alone).
     let cfg_p = dir.join("opencode.json");
     let mut cfg = read_json(&cfg_p)?;
     cfg.entry("$schema")

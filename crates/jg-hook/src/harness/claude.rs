@@ -1,5 +1,5 @@
 //! Claude Code harness. Behaviour matches the previous match arms.
-use super::{field, flatten_text, Color, Spec, Tools};
+use super::{field, flatten_text, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
 use crate::install::{obj, read_json, shell_word, write_json};
 use crate::HookOutput;
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
@@ -28,6 +28,8 @@ pub const SPEC: Spec = Spec {
     normalize,
     render,
     install,
+    installed,
+    strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
 };
 
 pub fn claude_tool(name: &str) -> Tool {
@@ -166,12 +168,12 @@ fn strip_ours(groups: &mut Vec<Value>, bin: &str) {
     });
 }
 
-fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
+/// Our hook groups and the skill permission, merged into `settings`
+/// (stale jonggrang entries replaced, other entries kept).
+fn add_hooks(settings: &mut Map<String, Value>, bin: &Path) {
     let bin_s = bin.display().to_string();
-    let settings_p = root.join(".claude").join("settings.json");
-    let mut settings = read_json(&settings_p)?;
     {
-        let hooks = obj(&mut settings, "hooks");
+        let hooks = obj(settings, "hooks");
         // Drop stale jonggrang entries under any event, then add ours.
         for (_, v) in hooks.iter_mut() {
             if let Some(groups) = v.as_array_mut() {
@@ -195,29 +197,73 @@ fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
             v.as_array_mut().expect("array").push(Value::Object(group));
         }
     }
-    {
-        // `jonggrang skill` is read-only: never ask before running it. Rules
-        // for another binary path (an older init) are replaced.
-        let allow = obj(&mut settings, "permissions")
-            .entry("allow")
-            .or_insert_with(|| json!([]));
-        if !allow.is_array() {
-            *allow = json!([]);
-        }
-        let arr = allow.as_array_mut().expect("array");
-        let rule = skill_permission(bin);
-        arr.retain(|v| {
-            v.as_str().is_none_or(|s| {
-                s == rule
-                    || !(s.starts_with("Bash(")
-                        && s.ends_with(" skill:*)")
-                        && s.contains("jonggrang"))
-            })
-        });
-        if !arr.iter().any(|v| v == rule.as_str()) {
-            arr.push(json!(rule));
-        }
+    // `jonggrang skill` is read-only: never ask before running it. Rules
+    // for another binary path (an older init) are replaced.
+    let allow = obj(settings, "permissions")
+        .entry("allow")
+        .or_insert_with(|| json!([]));
+    if !allow.is_array() {
+        *allow = json!([]);
     }
+    let arr = allow.as_array_mut().expect("array");
+    let rule = skill_permission(bin);
+    arr.retain(|v| {
+        v.as_str().is_none_or(|s| {
+            s == rule
+                || !(s.starts_with("Bash(") && s.ends_with(" skill:*)") && s.contains("jonggrang"))
+        })
+    });
+    if !arr.iter().any(|v| v == rule.as_str()) {
+        arr.push(json!(rule));
+    }
+}
+
+/// `{"mcpServers": {"jonggrang": …}}` entry for `bin`.
+fn add_mcp_server(mcp: &mut Map<String, Value>, bin: &Path) {
+    obj(mcp, "mcpServers").insert(
+        "jonggrang".into(),
+        json!({ "command": bin.display().to_string(), "args": ["mcp"] }),
+    );
+}
+
+/// Strategy 1: `--settings <dir>/settings.json` (hooks, skill permission)
+/// and `--mcp-config <dir>/mcp.json` (the jonggrang server). Both are
+/// additive: the user's and the project's own settings and MCP servers
+/// still load. `--mcp-config` servers need no `.mcp.json` approval.
+/// (`--mcp-config` takes several values: the launcher always follows it
+/// with an option or nothing.)
+fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
+    let mut settings = Map::new();
+    add_hooks(&mut settings, c.bin);
+    let settings_p = c.dir.join("settings.json");
+    write_json(&settings_p, settings)?;
+    let mut mcp = Map::new();
+    add_mcp_server(&mut mcp, c.bin);
+    let mcp_p = c.dir.join("mcp.json");
+    write_json(&mcp_p, mcp)?;
+    Ok(Launch {
+        args: vec![
+            "--settings".into(),
+            settings_p.display().to_string(),
+            "--mcp-config".into(),
+            mcp_p.display().to_string(),
+        ],
+        env: vec![],
+        files: vec![settings_p, mcp_p],
+    })
+}
+
+/// The project has our hooks from `jonggrang init`.
+fn installed(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(".claude").join("settings.json"))
+        .is_ok_and(|s| s.contains(" hook pre_tool --agent claude"))
+}
+
+/// Strategy 3 / `jonggrang init`: `.claude/settings.json` and `.mcp.json`.
+fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
+    let settings_p = root.join(".claude").join("settings.json");
+    let mut settings = read_json(&settings_p)?;
+    add_hooks(&mut settings, bin);
     let enabled = settings
         .entry("enabledMcpjsonServers")
         .or_insert_with(|| json!([]));
@@ -232,10 +278,7 @@ fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
 
     let mcp_p = root.join(".mcp.json");
     let mut mcp = read_json(&mcp_p)?;
-    obj(&mut mcp, "mcpServers").insert(
-        "jonggrang".into(),
-        json!({ "command": bin_s, "args": ["mcp"] }),
-    );
+    add_mcp_server(&mut mcp, bin);
     write_json(&mcp_p, mcp)?;
     Ok(vec![settings_p, mcp_p])
 }

@@ -7,6 +7,12 @@
 //!
 //! [`KINDS`] is a const slice (built from each spec's `available` flag) so
 //! existing `.contains` call sites keep compiling.
+//!
+//! Hooks and the jonggrang tools reach an agent at launch ([`launch`]): each
+//! spec lists its [`Strategy`]s in order of preference: launch flags, then
+//! env pointing at an extra config, then the project files `jonggrang init`
+//! writes. Generated launch files live under `.jonggrang/launch/<kind>/`
+//! (git-ignored); nothing is ever written to the user's home config.
 
 mod claude;
 mod codex;
@@ -80,6 +86,42 @@ pub enum Color {
     Yellow,
 }
 
+/// Paths a launch strategy works with.
+#[derive(Clone, Copy, Debug)]
+pub struct LaunchCtx<'a> {
+    /// Project root.
+    pub root: &'a Path,
+    /// The `jonggrang` binary hooks and MCP servers call.
+    pub bin: &'a Path,
+    /// This kind's launch directory, `<root>/.jonggrang/launch/<kind>/`.
+    /// Strategies write their generated config files here and nowhere else.
+    pub dir: &'a Path,
+}
+
+/// What a harness needs at launch to get jonggrang's hooks and tools.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// Extra CLI args, after the permission and trust args.
+    pub args: Vec<String>,
+    /// Extra environment for the agent's pane.
+    pub env: Vec<(String, String)>,
+    /// Files written (under the launch dir, or the project for [`Strategy::ProjectFiles`]).
+    pub files: Vec<PathBuf>,
+}
+
+/// One way to hand a harness the hooks and tools. A spec lists them in
+/// order of preference; [`launch`] uses the first that succeeds.
+#[derive(Clone, Copy, Debug)]
+pub enum Strategy {
+    /// Launch flags pointing at files in [`LaunchCtx::dir`] (or inline values).
+    Flags(fn(&LaunchCtx) -> Result<Launch>),
+    /// Environment variables pointing at an extra config in [`LaunchCtx::dir`].
+    Env(fn(&LaunchCtx) -> Result<Launch>),
+    /// The project files [`Spec::install`] writes (`jonggrang init`). Fallback
+    /// for a harness that takes neither.
+    ProjectFiles,
+}
+
 /// One agent harness. Function pointers so the registry is a const table.
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
@@ -104,7 +146,14 @@ pub struct Spec {
     /// Fill the tool-specific fields of a [`HookInput`] (kind, event, cwd already set).
     pub normalize: fn(&Value, &mut HookInput) -> Result<()>,
     pub render: fn(HookEvent, &HookDecision) -> crate::HookOutput,
+    /// Write the project files (`jonggrang init`, [`Strategy::ProjectFiles`]).
     pub install: fn(&Path, &Path) -> Result<Vec<PathBuf>>,
+    /// Whether the project already carries our hooks from `install` (a
+    /// committed `jonggrang init`). Then [`launch`] passes nothing more:
+    /// the harness would load both and run every hook twice.
+    pub installed: fn(&Path) -> bool,
+    /// How hooks and tools reach the agent, in order of preference.
+    pub strategies: &'static [Strategy],
 }
 
 /// Every harness, available or not, registry order.
@@ -220,6 +269,56 @@ pub fn render(kind: &str, event: HookEvent, d: &HookDecision) -> crate::HookOutp
 pub fn install(kind: &str, root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     let spec = require(kind)?;
     (spec.install)(root, bin)
+}
+
+/// `<root>/.jonggrang/launch/<kind>/`: where launch strategies write.
+pub fn launch_dir(root: &Path, kind: &str) -> PathBuf {
+    root.join(".jonggrang").join("launch").join(kind)
+}
+
+/// Hooks + tools for one launch of harness `kind` in project `root`: the
+/// first of the spec's [`Strategy`]s that succeeds (an error falls through
+/// to the next; the last error is returned). Nothing is added when the
+/// project already has our files from `jonggrang init` ([`Spec::installed`]).
+pub fn launch(kind: &str, root: &Path, bin: &Path) -> Result<Launch> {
+    let spec = require(kind)?;
+    if (spec.installed)(root) {
+        return Ok(Launch::default());
+    }
+    let dir = launch_dir(root, kind);
+    let ctx = LaunchCtx {
+        root,
+        bin,
+        dir: &dir,
+    };
+    let mut last = None;
+    for s in spec.strategies {
+        let r = match s {
+            Strategy::Flags(f) | Strategy::Env(f) => f(&ctx),
+            Strategy::ProjectFiles => (spec.install)(root, bin).map(|files| Launch {
+                files,
+                ..Launch::default()
+            }),
+        };
+        match r {
+            Ok(l) => return Ok(l),
+            Err(e) => last = Some(e),
+        }
+    }
+    match last {
+        Some(e) => Err(e),
+        None => Ok(Launch::default()),
+    }
+}
+
+/// Whether `kind` needs project files (its only strategy is
+/// [`Strategy::ProjectFiles`]); false for an unknown kind.
+pub fn needs_project_files(kind: &str) -> bool {
+    get(kind).is_some_and(|s| {
+        !s.strategies
+            .iter()
+            .any(|x| matches!(x, Strategy::Flags(_) | Strategy::Env(_)))
+    })
 }
 
 /// Flatten a tool response (string, content blocks, or arbitrary JSON) into

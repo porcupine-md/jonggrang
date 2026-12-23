@@ -1,13 +1,13 @@
 //! Pi harness. Behaviour matches the previous match arms.
-use super::{field, flatten_text, render_json, Color, Spec, Tools};
+use super::{field, flatten_text, render_json, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
 use crate::install::write;
 use jg_proto::{HookEvent, HookInput, Result, Tool};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 fn launch_args(_yolo: bool) -> &'static [&'static str] {
-    // --approve trusts project-local files, so pi loads
-    // .pi/extensions/jonggrang.ts without asking.
+    // --approve trusts project-local files for this run: no trust prompt,
+    // and a committed .pi/extensions/jonggrang.ts (`jonggrang init`) loads.
     &["--approve"]
 }
 
@@ -23,6 +23,8 @@ pub const SPEC: Spec = Spec {
     normalize,
     render: render_pi,
     install,
+    installed,
+    strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
 };
 
 /// The Pi extension source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by
@@ -79,6 +81,27 @@ pub fn pi_extension_source(bin: &Path) -> String {
     PI_EXTENSION_TS.replace(BIN_PLACEHOLDER, &lit)
 }
 
+/// Strategy 1: `--extension <dir>/jonggrang.ts` (verified with `pi --help`:
+/// `--extension, -e <path>`; explicit paths load even with discovery off).
+fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
+    let p = c.dir.join("jonggrang.ts");
+    write(&p, &pi_extension_source(c.bin))?;
+    Ok(Launch {
+        args: vec!["--extension".into(), p.display().to_string()],
+        env: vec![],
+        files: vec![p],
+    })
+}
+
+/// The project has our extension from `jonggrang init`.
+fn installed(root: &Path) -> bool {
+    root.join(".pi")
+        .join("extensions")
+        .join("jonggrang.ts")
+        .is_file()
+}
+
+/// Strategy 3 / `jonggrang init`.
 fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     // Pi auto-discovers project extensions from `.pi/extensions/*.ts` once the
     // project is trusted (`pi --approve` or the trust prompt).

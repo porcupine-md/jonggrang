@@ -125,20 +125,30 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
     Ok((fresh, written, bin))
 }
 
-/// `jonggrang up` in a project that was never initialised: run `init` for
-/// every agent kind, saying so in one line (on stderr, so `--json` output
-/// stays clean).
+/// `jonggrang up` in a project that was never initialised: run `init`,
+/// saying so in one line (on stderr, so `--json` output stays clean).
+/// Harness hook/MCP files are written only for kinds that cannot take them
+/// at launch ([`jg_hook::harness::needs_project_files`]); the others get
+/// them from `up` / `agent add` under `.jonggrang/launch/`.
 pub fn auto_init(root: &Path) -> anyhow::Result<()> {
     if crate::project::is_initialised(root) {
         return Ok(());
     }
-    let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
+    let kinds: Vec<String> = KINDS
+        .iter()
+        .filter(|k| jg_hook::harness::needs_project_files(k))
+        .map(|k| k.to_string())
+        .collect();
     apply_init(root, &kinds)?;
+    let hooks = if kinds.is_empty() {
+        "hooks + MCP are passed to agents at launch".to_string()
+    } else {
+        format!("project hooks + MCP for {}", kinds.join(", "))
+    };
     eprintln!(
-        "{} not initialised yet: ran `jonggrang init` in {} (hooks + MCP for {})",
+        "{} not initialised yet: ran `jonggrang init` in {} ({hooks})",
         cyan("▶"),
         root.display(),
-        kinds.join(", ")
     );
     Ok(())
 }
@@ -243,11 +253,17 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     let claude_ok = std::fs::read_to_string(&settings)
         .map(|s| s.contains(" hook pre_tool --agent claude"))
         .unwrap_or(false);
+    // A harness that takes hooks at launch needs no project files: `up`
+    // and `agent add` write them under .jonggrang/launch/.
+    let at_launch = |k: &str| !jg_hook::harness::needs_project_files(k);
+    const AT_LAUNCH: &str = "passed at launch (.jonggrang/launch/)";
     add(
         "claude hooks",
-        claude_ok,
+        claude_ok || at_launch("claude"),
         if claude_ok {
             rel(root, &settings)
+        } else if at_launch("claude") {
+            AT_LAUNCH.into()
         } else {
             "not installed: jonggrang init --agents claude".into()
         },
@@ -257,9 +273,11 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         .unwrap_or(false);
     add(
         "claude MCP",
-        mcp_ok,
+        mcp_ok || at_launch("claude"),
         if mcp_ok {
             ".mcp.json".into()
+        } else if at_launch("claude") {
+            AT_LAUNCH.into()
         } else {
             "not installed".into()
         },
@@ -268,9 +286,11 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     let pi_ok = ext.is_file();
     add(
         "pi extension",
-        pi_ok,
+        pi_ok || at_launch("pi"),
         if pi_ok {
             rel(root, &ext)
+        } else if at_launch("pi") {
+            AT_LAUNCH.into()
         } else {
             "not installed: jonggrang init --agents pi".into()
         },

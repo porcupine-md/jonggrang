@@ -10,13 +10,15 @@
 //! Tools: the shell is `Bash` (`exec_command` matches as Bash) with
 //! `tool_input.command`; file edits are `apply_patch` with the patch text in
 //! `tool_input.command`. The jg tools come from the `jonggrang` MCP server
-//! in `.codex/config.toml` (`mcp__jonggrang__<tool>`).
+//! (`mcp__jonggrang__<tool>`). At launch both the server and the hooks are
+//! `-c` overrides ([`launch_overrides`], unverified); `jonggrang init`
+//! writes them to `.codex/hooks.json` and `.codex/config.toml` instead.
 //!
 //! Project `.codex/` layers load only in a trusted project (Codex asks once
 //! per directory; the answer lands in `~/.codex/config.toml`, which jonggrang
 //! never writes). Hooks also need hook trust: launches pass
 //! `--dangerously-bypass-hook-trust` so ours run without `/hooks` review.
-use super::{field, flatten_text, Color, Spec, Tools};
+use super::{field, flatten_text, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
 use crate::install::{io, obj, read_json, write, write_json};
 use crate::HookOutput;
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
@@ -91,6 +93,8 @@ pub const SPEC: Spec = Spec {
     normalize,
     render,
     install,
+    installed,
+    strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
 };
 
 // ───────────────────────────── normalize ─────────────────────────────
@@ -330,7 +334,11 @@ fn strip_ours(hooks: &mut Map<String, Value>, bin: &str) {
                 });
             }
         }
-        groups.retain(|g| g.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
+        groups.retain(|g| {
+            g.get("hooks")
+                .and_then(Value::as_array)
+                .is_none_or(|h| !h.is_empty())
+        });
     }
     hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
 }
@@ -394,6 +402,54 @@ pub fn merge_config_toml(existing: &str, bin: &Path) -> String {
     s
 }
 
+/// Strategy 1: two `-c` overrides, nothing written. The jonggrang MCP
+/// server (`mcp_servers.jonggrang=<inline table>`, same fields as
+/// [`mcp_block`]) and the hooks (`hooks=<inline table>`, the shape of
+/// `.codex/hooks.json`). `-c` layers apply without project trust.
+///
+/// UNVERIFIED: Codex is not installed where this was written. Built from
+/// the Codex config docs (`-c key=<TOML value>`, keys split on `.`; hooks
+/// configurable inline in config.toml under `[hooks]`). If a Codex build
+/// ignores inline `hooks`, the agent runs without guards: check with a
+/// managed codex agent that a leased file is refused.
+fn launch_flags(c: &LaunchCtx) -> Result<Launch> {
+    Ok(Launch {
+        args: launch_overrides(c.bin),
+        env: vec![],
+        files: vec![],
+    })
+}
+
+/// The `-c` pairs of [`launch_flags`].
+pub fn launch_overrides(bin: &Path) -> Vec<String> {
+    let env: Vec<String> = MCP_ENV.iter().map(|k| toml_str(k)).collect();
+    let mcp = format!(
+        "mcp_servers.jonggrang={{command={},args=[\"mcp\"],env_vars=[{}],tool_timeout_sec={MCP_TOOL_TIMEOUT}}}",
+        toml_str(&bin.display().to_string()),
+        env.join(",")
+    );
+    let events: Vec<String> = EVENTS
+        .iter()
+        .map(|(name, event, matcher)| {
+            let handler = format!(
+                "{{type=\"command\",command={},timeout={HOOK_TIMEOUT}}}",
+                toml_str(&codex_command(bin, event))
+            );
+            let m = matcher.map_or(String::new(), |m| format!("matcher={},", toml_str(m)));
+            format!("{name}=[{{{m}hooks=[{handler}]}}]")
+        })
+        .collect();
+    let hooks = format!("hooks={{{}}}", events.join(","));
+    vec!["-c".into(), mcp, "-c".into(), hooks]
+}
+
+/// The project has our hooks from `jonggrang init`.
+fn installed(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(".codex").join("hooks.json"))
+        .is_ok_and(|s| s.contains("--agent codex"))
+}
+
+/// Strategy 3 / `jonggrang init`: `.codex/hooks.json` and `.codex/config.toml`.
 fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     let bin_s = bin.display().to_string();
     let dir = root.join(".codex");
