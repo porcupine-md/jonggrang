@@ -1,11 +1,11 @@
-# Tab order with placement `tab`: the main tab, workers by number,
-# reviewers, then files/git, hidden last (jonggrang.yaml docs).
+# Tab order with placement `tab`: the main tab, workers by number
+# (numerically), reviewers, then files/git, hidden last. Holds for tabs
+# added later (`agent add`), a pane shown from `hidden`, and a restart.
 name: placement-order
-description: tabs ordered main, workers by number, reviewers, hidden last
-timeout: 90
-known_fail: "after a second `agent add` the tabs are [team, worker-2, worker-1, reviewer]: sort_tabs (placement.rs) leaves worker-2 before worker-1"
+description: tabs ordered main, workers by number, reviewers, hidden last (add, show, restart)
+timeout: 120
 steps:
-  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --max-agents 16 --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1
     timeout: 60
   - run: jonggrang agent add --harness claude
@@ -15,8 +15,34 @@ steps:
   - layout:
       tabs: [team, worker-1, worker-2, reviewer]
     timeout: 10
-  - run: jonggrang agent hide worker-2
+  - run: jonggrang agent hide worker-1
     as: lead
   - layout:
-      tabs: [team, worker-1, reviewer, hidden]
+      tabs: [team, worker-2, reviewer, hidden]
+    timeout: 10
+  - name: shown from hidden, back in its place
+    run: jonggrang agent show worker-1
+    as: lead
+  - layout:
+      tabs: [team, worker-1, worker-2, reviewer]
+      agents: {worker-1: worker-1}
+    timeout: 10
+  - run: jonggrang agent stop worker-1
+    as: lead
+  - layout:
+      tabs: [team, worker-2, reviewer]
+    timeout: 10
+  - name: restarted, back in its place
+    run: jonggrang agent restart worker-1
+    as: lead
+  - layout:
+      tabs: [team, worker-1, worker-2, reviewer]
+      agents: {worker-1: worker-1}
+    timeout: 10
+  - name: numeric order up to worker-10
+    run: for i in 3 4 5 6 7 8 9 10; do jonggrang agent add --harness claude || exit 1; done
+    as: lead
+    timeout: 60
+  - layout:
+      tabs: [team, worker-1, worker-2, worker-3, worker-4, worker-5, worker-6, worker-7, worker-8, worker-9, worker-10, reviewer]
     timeout: 10

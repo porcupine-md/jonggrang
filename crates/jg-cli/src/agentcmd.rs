@@ -391,7 +391,8 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
     }
     check_cap(p, &team, a.force)?;
     let pl = placement.unwrap_or(file.placement);
-    let tab = match crate::placement::ensure_tab(&mut team, pl, &name, role) {
+    let others = crate::placement::placed_agents(p, &file);
+    let tab = match crate::placement::ensure_tab(&mut team, &others, pl, &name, role) {
         Some(t) => t,
         None => match &given_tab {
             Some(t) => t.clone(),

@@ -192,7 +192,9 @@ fn main_idx(team: &Team) -> Option<usize> {
         })
 }
 
-/// Number at the end of a name (`worker-12` → 12), for ordering.
+/// Number at the end of a name (`worker-12` → 12), for ordering. A name
+/// without one counts as 1: `reviewer` (the first reviewer's default
+/// name) before `reviewer-2`; ties go by name.
 fn number(name: &str) -> u64 {
     let digits: String = name
         .chars()
@@ -202,20 +204,29 @@ fn number(name: &str) -> u64 {
         .into_iter()
         .rev()
         .collect();
-    digits.parse().unwrap_or(u64::MAX)
+    digits.parse().unwrap_or(1)
 }
 
 /// `team` with the tabs placement needs for `agents` (name, role,
-/// placement) and the run-time tabs `extra`, inserted after the main tab
-/// in tab order (workers by number, `workers`, reviewers, `reviewers`, then
-/// `extra`). A `role` tab the team file already has is used as it is.
+/// placement) and the run-time tabs `extra`, in tab order right after the
+/// main tab: workers by number (numerically: worker-10 after worker-9),
+/// `workers`, reviewers, `reviewers`, then `extra`. Placement tabs `team`
+/// already has (synthetic ones, from an earlier call) are sorted in with
+/// the new ones, so a tab added later still lands in its place. A tab the
+/// team file has is used as it is, where it is.
 pub(crate) fn with_tabs(team: &Team, agents: &[(String, Role, Placement)], extra: &[TabSpec]) -> Team {
     let mut t = team.clone();
     let mut add: Vec<((u8, u64, String), TabSpec)> = Vec::new();
     let mut want = |key: (u8, u64, String), spec: TabSpec| {
-        if !t.tabs.iter().any(|x| x.name == spec.name) && !add.iter().any(|(_, x)| x.name == spec.name)
-        {
-            add.push((key, spec));
+        if add.iter().any(|(_, x)| x.name == spec.name) {
+            return;
+        }
+        match t.tabs.iter().position(|x| x.name == spec.name) {
+            // The team file's own tab: kept as it is.
+            Some(i) if !t.tabs[i].synthetic => {}
+            // Placed before: re-sorted with its settings.
+            Some(i) => add.push((key, t.tabs.remove(i))),
+            None => add.push((key, spec)),
         }
     };
     for (name, role, pl) in agents {
@@ -240,6 +251,21 @@ pub(crate) fn with_tabs(team: &Team, agents: &[(String, Role, Placement)], extra
     let new: Vec<TabSpec> = add.into_iter().map(|(_, s)| s).collect();
     t.tabs.splice(at..at, new);
     t
+}
+
+/// The running team's non-lead agents with their placement, as
+/// [`with_tabs`] and [`ensure_tab`] take them.
+pub(crate) fn placed_agents(p: &Project, team: &Team) -> Vec<(String, Role, Placement)> {
+    p.ledger
+        .list_agents()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.role != Role::Lead)
+        .map(|a| {
+            let pl = of(p, team, &a);
+            (a.name, a.role, pl)
+        })
+        .collect()
 }
 
 /// `up`: point each member of `spec` (team order) at the tab its
@@ -267,26 +293,25 @@ pub(crate) fn live_team(p: &Project) -> anyhow::Result<Team> {
 
 /// [`live_team`] over an already loaded `team`.
 pub(crate) fn augment(p: &Project, team: &Team) -> Team {
-    let agents: Vec<(String, Role, Placement)> = p
-        .ledger
-        .list_agents()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|a| a.role != Role::Lead)
-        .map(|a| {
-            let pl = of(p, team, &a);
-            (a.name, a.role, pl)
-        })
-        .collect();
-    with_tabs(team, &agents, &runtime_tabs(p))
+    with_tabs(team, &placed_agents(p, team), &runtime_tabs(p))
 }
 
 /// Make sure `team` has the tab `pl` gives a new agent `name` of `role`;
-/// returns it (None: `pane`).
-pub(crate) fn ensure_tab(team: &mut Team, pl: Placement, name: &str, role: Role) -> Option<TabSpec> {
+/// returns it (None: `pane`). `others`: the agents already placed
+/// ([`placed_agents`]), so the new tab is sorted in among theirs rather
+/// than put first.
+pub(crate) fn ensure_tab(
+    team: &mut Team,
+    others: &[(String, Role, Placement)],
+    pl: Placement,
+    name: &str,
+    role: Role,
+) -> Option<TabSpec> {
     let tab = placed_tab(pl, name, role)?;
     if !team.tabs.iter().any(|t| t.name == tab) {
-        *team = with_tabs(team, &[(name.to_string(), role, pl)], &[]);
+        let mut all = others.to_vec();
+        all.push((name.to_string(), role, pl));
+        *team = with_tabs(team, &all, &[]);
     }
     team.tabs.iter().find(|t| t.name == tab).cloned()
 }

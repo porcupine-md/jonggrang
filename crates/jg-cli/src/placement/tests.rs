@@ -502,10 +502,46 @@ fn compact_in_tab_placement_hides_nothing() {
 #[test]
 fn a_new_agents_tab_goes_in_the_live_team() {
     let mut t = Team::parse(TEAM).unwrap();
-    let tab = ensure_tab(&mut t, Placement::Tab, "worker-3", Role::Worker).unwrap();
+    let tab = ensure_tab(&mut t, &[], Placement::Tab, "worker-3", Role::Worker).unwrap();
     assert!(tab.synthetic && tab.name == "worker-3");
     assert_eq!(t.tabs[1].name, "worker-3");
-    assert!(ensure_tab(&mut t, Placement::Pane, "worker-4", Role::Worker).is_none());
-    let r = ensure_tab(&mut t, Placement::Role, "rev", Role::Reviewer).unwrap();
+    assert!(ensure_tab(&mut t, &[], Placement::Pane, "worker-4", Role::Worker).is_none());
+    let r = ensure_tab(&mut t, &[], Placement::Role, "rev", Role::Reviewer).unwrap();
     assert_eq!(r.name, "reviewers");
+}
+
+/// e2e/05-placement-order: a second `agent add` put worker-2 before
+/// worker-1 (ensure_tab inserted the new tab right after the main tab).
+#[test]
+fn a_tab_added_later_sorts_in_among_the_placed_ones() {
+    let names = |t: &Team| t.tabs.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    let a = |n: &str, r: Role| (n.to_string(), r, Placement::Tab);
+    let file = Team::parse(TEAM).unwrap();
+    // `up` placed the reviewer; worker-1 was added: the live team.
+    let mut placed = vec![a("reviewer", Role::Reviewer), a("worker-1", Role::Worker)];
+    let mut t = with_tabs(&file, &placed, &[]);
+    assert_eq!(names(&t), ["team", "worker-1", "reviewer", "files", "git"]);
+    // `agent add` of worker-2, then worker-10 and worker-9 (numeric order).
+    for n in ["worker-2", "worker-10", "worker-9"] {
+        let tab = ensure_tab(&mut t, &placed, Placement::Tab, n, Role::Worker).unwrap();
+        assert_eq!(tab.name, n);
+        placed.push(a(n, Role::Worker));
+    }
+    assert_eq!(
+        names(&t),
+        ["team", "worker-1", "worker-2", "worker-9", "worker-10", "reviewer", "files", "git"]
+    );
+    // A second reviewer goes after the first, before the file's tabs.
+    ensure_tab(&mut t, &placed, Placement::Tab, "reviewer-2", Role::Reviewer).unwrap();
+    assert_eq!(
+        names(&t),
+        ["team", "worker-1", "worker-2", "worker-9", "worker-10", "reviewer", "reviewer-2", "files", "git"]
+    );
+    // An already placed tab keeps its settings when it is re-sorted.
+    let mut t = with_tabs(&file, &placed, &[]);
+    t.tabs.iter_mut().find(|x| x.name == "worker-2").unwrap().layout = Preset::Columns;
+    let t = with_tabs(&t, &[a("worker-1", Role::Worker), a("worker-2", Role::Worker)], &[]);
+    let w2 = t.tabs.iter().find(|x| x.name == "worker-2").unwrap();
+    assert_eq!(w2.layout, Preset::Columns);
+    assert_eq!(t.tabs.iter().filter(|x| x.name == "worker-2").count(), 1);
 }
