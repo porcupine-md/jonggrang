@@ -2,6 +2,7 @@
 pub(crate) enum ConfigEdit<'a> {
     Theme(&'a str),
     StatusIndicators(super::StatusIndicatorStyle),
+    TabBadges(bool),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
 }
@@ -11,6 +12,7 @@ impl ConfigEdit<'_> {
         match self {
             Self::Theme(_) => "theme",
             Self::StatusIndicators(_) => "status indicators",
+            Self::TabBadges(_) => "tab badges",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
         }
@@ -29,6 +31,9 @@ impl ConfigEdit<'_> {
                 "status_indicators",
                 &format!("\"{}\"", style.as_str()),
             ),
+            Self::TabBadges(enabled) => {
+                super::upsert_section_bool(content, "ui", "tab_badges", enabled)
+            }
             Self::Sound(enabled) => {
                 super::upsert_section_bool(content, "ui.sound", "enabled", enabled)
             }
@@ -77,6 +82,17 @@ pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_badges_edit_writes_the_ui_toggle() {
+        let off = ConfigEdit::TabBadges(false).apply("[ui]\nstatus_indicators = \"dots\"\n");
+        let config: crate::config::Config = toml::from_str(&off).unwrap();
+        assert!(!config.ui.tab_badges, "{off}");
+        let on = ConfigEdit::TabBadges(true).apply(&off);
+        let config: crate::config::Config = toml::from_str(&on).unwrap();
+        assert!(config.ui.tab_badges, "{on}");
+        assert_eq!(ConfigEdit::TabBadges(true).description(), "tab badges");
+    }
 
     #[test]
     fn update_file_at_does_not_move_a_leading_bom_into_the_file() {

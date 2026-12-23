@@ -34,6 +34,7 @@ pub(crate) fn render_client_overlay(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     k: &LiveKeybindConfig,
+    tab_badges: bool,
     p: &Palette,
 ) -> Option<OverlayRender> {
     if !matches!(
@@ -58,7 +59,13 @@ pub(crate) fn render_client_overlay(
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
         }
         ClientShellOverlay::Settings(v) => {
-            settings_overlay::render_settings_overlay(b, v, s.integration_updates_available, p)
+            settings_overlay::render_settings_overlay(
+                b,
+                v,
+                s.integration_updates_available,
+                tab_badges,
+                p,
+            )
         }
         ClientShellOverlay::WorktreeCreate(v) => {
             worktree_overlays::render_worktree_create_overlay(b, v, p)

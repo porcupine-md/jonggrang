@@ -15,6 +15,11 @@ fn theme_index(name: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Indicators rows: color dots, distinct symbols, then the tab badge toggle.
+pub(super) const INDICATOR_CHOICES: usize = 3;
+/// Indicators row that turns tab badges on or off.
+pub(super) const TAB_BADGES_CHOICE: usize = 2;
+
 fn indicator_index(style: crate::config::StatusIndicatorStyle) -> usize {
     usize::from(style == crate::config::StatusIndicatorStyle::Symbols)
 }
@@ -104,7 +109,8 @@ impl ClientShellState {
         match self.overlay.as_ref() {
             Some(ClientShellOverlay::Settings(settings)) => match settings.section {
                 ClientSettingsSection::Theme => crate::config::THEME_NAMES.len(),
-                ClientSettingsSection::Indicators | ClientSettingsSection::Sound => 2,
+                ClientSettingsSection::Indicators => INDICATOR_CHOICES,
+                ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
                 ClientSettingsSection::Team => settings.team.rows().len(),
@@ -207,6 +213,10 @@ impl ClientShellState {
                 if self.save_settings_edit(crate::config::ConfigEdit::Theme(name), outcome) {
                     self.overlay = None;
                 }
+            }
+            ClientSettingsSection::Indicators if selected == TAB_BADGES_CHOICE => {
+                let enabled = !self.config.tab_badges;
+                self.save_settings_edit(crate::config::ConfigEdit::TabBadges(enabled), outcome);
             }
             ClientSettingsSection::Indicators => {
                 let style = if selected == 0 {

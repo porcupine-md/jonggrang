@@ -1047,6 +1047,9 @@ pub struct UiConfig {
     _legacy_agent_panel_scope: Option<LegacyAgentPanelScopeConfig>,
     /// Agent status indicator style. Saved values are "dots" or "symbols". Default: "dots".
     pub status_indicators: StatusIndicatorStyle,
+    /// Show an agent status badge in each tab label (working ●, needs attention !,
+    /// idle ○, done ✓; a tab with several agents shows the most urgent). Default: true.
+    pub tab_badges: bool,
     /// Expanded sidebar row composition.
     pub sidebar: SidebarConfig,
     /// Accent color for highlights, borders, and navigation UI.
@@ -1289,6 +1292,7 @@ impl Default for UiConfig {
             agent_panel_sort: AgentPanelSortConfig::Spaces,
             _legacy_agent_panel_scope: None,
             status_indicators: StatusIndicatorStyle::Dots,
+            tab_badges: true,
             sidebar: SidebarConfig::default(),
             accent: "cyan".into(),
             toast: ToastConfig::default(),
@@ -1536,6 +1540,13 @@ agent_panel_scope = "current"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Spaces);
+    }
+
+    #[test]
+    fn tab_badges_default_on_and_parse_off() {
+        assert!(Config::default().ui.tab_badges);
+        let config: Config = toml::from_str("[ui]\ntab_badges = false\n").unwrap();
+        assert!(!config.ui.tab_badges);
     }
 
     #[test]

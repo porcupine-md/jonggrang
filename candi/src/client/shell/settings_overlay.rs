@@ -37,6 +37,7 @@ pub(super) fn render_settings_overlay(
     buffer: &mut Buffer,
     settings: &ClientSettingsOverlay,
     integration_updates_available: bool,
+    tab_badges: bool,
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let integration_height = 14u16
@@ -159,12 +160,21 @@ pub(super) fn render_settings_overlay(
             }
         }
         ClientSettingsSection::Indicators => {
+            let badges = if tab_badges {
+                "tab badges  on   ● ! ○ ✓"
+            } else {
+                "tab badges  off  ● ! ○ ✓"
+            };
             render_choice_section(
                 buffer,
                 content,
                 "agent status indicators",
-                "choose color dots or distinct symbols for each state",
-                &["color dots  ● ● ● ○ ·", "distinct symbols  × ◐ ✓ ○ ·"],
+                "choose color dots or distinct symbols; toggle the badge on each tab",
+                &[
+                    "color dots  ● ● ● ○ ·",
+                    "distinct symbols  × ◐ ✓ ○ ·",
+                    badges,
+                ],
                 settings.selected,
                 palette,
                 &mut choice_hits,

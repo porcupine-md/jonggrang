@@ -701,6 +701,7 @@ impl ClientShellState {
                     &self.endpoints,
                     &self.active_endpoint_id,
                     &self.config.keybinds,
+                    self.config.tab_badges,
                     &self.config.palette,
                 )?;
                 occlusion.cover(rendered.area);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::schema::AgentStatus;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -25,7 +26,13 @@ pub(crate) fn render_tab_bar(
         .iter()
         .map(|tab| {
             let label = tab_label(tab);
-            display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
+            let badge = tab_badge(tab, snapshot, config).map_or(0, |(glyph, _)| {
+                display_width(glyph).saturating_add(TAB_BADGE_GAP)
+            });
+            display_width(&label)
+                .saturating_add(badge)
+                .saturating_add(4)
+                .max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
     let content = tab_bar_content_area(snapshot, area);
@@ -114,15 +121,29 @@ pub(crate) fn render_tab_bar(
         } else {
             Style::default().fg(palette.overlay0).bg(palette.surface0)
         };
-        let padding = width.saturating_sub(display_width(&name));
-        let left = padding / 2;
-        let text = format!(
-            "{empty:left$}{name}{empty:right_padding$}",
-            empty = "",
-            left = left as usize,
-            right_padding = padding.saturating_sub(left) as usize,
-        );
-        put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        let badge = tab_badge(tab, snapshot, config);
+        let cell = tab_cell(&name, badge.map(|(glyph, _)| glyph), width);
+        put_text(buffer, rect.x, rect.y, rect.width, &cell.text, style);
+        if let (Some((glyph, status)), Some(offset)) = (badge, cell.badge_x) {
+            let badge_style = match status {
+                // Idle has no colour of its own: keep it readable on the focused tab.
+                AgentStatus::Idle if tab.focused => style,
+                _ => style.fg(status_color(status, palette)),
+            };
+            let badge_style = if status == AgentStatus::Blocked {
+                badge_style.add_modifier(Modifier::BOLD)
+            } else {
+                badge_style
+            };
+            put_text(
+                buffer,
+                rect.x.saturating_add(offset),
+                rect.y,
+                display_width(glyph),
+                glyph,
+                badge_style,
+            );
+        }
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
@@ -371,6 +392,82 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
     start
 }
 
+/// Columns between a tab's badge and its name.
+const TAB_BADGE_GAP: u16 = 1;
+
+/// Badge glyph for an aggregated tab agent status; `None` for a status that
+/// shows no badge.
+pub(super) fn tab_badge_glyph(status: AgentStatus) -> Option<&'static str> {
+    match status {
+        AgentStatus::Working => Some("●"),
+        AgentStatus::Blocked => Some("!"),
+        AgentStatus::Idle => Some("○"),
+        AgentStatus::Done => Some("✓"),
+        AgentStatus::Unknown => None,
+    }
+}
+
+/// The badge of `tab`: the most urgent state of the agent panes in it (the
+/// endpoint projection already aggregates it into `tab.agent_status`). A tab
+/// without agents, or with tab badges turned off, has none.
+pub(super) fn tab_badge(
+    tab: &ClientShellTab,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+) -> Option<(&'static str, AgentStatus)> {
+    if !config.tab_badges
+        || !snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.tab_id == tab.tab_id)
+    {
+        return None;
+    }
+    tab_badge_glyph(tab.agent_status).map(|glyph| (glyph, tab.agent_status))
+}
+
+/// One tab's text, padded to `width`, and where its badge starts.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TabCell {
+    pub(super) text: String,
+    pub(super) badge_x: Option<u16>,
+}
+
+/// Lay out `badge name` centered in `width` columns. The badge is never cut:
+/// when the cell is narrow the name is truncated (with an ellipsis), and when
+/// only the badge fits the name is dropped. A cut name leaves the first
+/// column blank: the strip's overflow `…` marker may cover a clipped tab's
+/// first cell, and it must not cover the badge.
+pub(super) fn tab_cell(name: &str, badge: Option<&str>, width: u16) -> TabCell {
+    let badge_width = badge.map_or(0, display_width);
+    let reserved = badge_width.saturating_add(TAB_BADGE_GAP).saturating_add(1);
+    let cut = badge.is_some() && display_width(name) > width.saturating_sub(reserved);
+    let content = match badge {
+        Some(glyph) if width <= reserved => glyph.to_owned(),
+        Some(glyph) => {
+            let budget = width.saturating_sub(reserved);
+            format!(
+                "{glyph}{gap:gap_width$}{name}",
+                gap = "",
+                gap_width = TAB_BADGE_GAP as usize,
+                name = crate::ui::truncate_end(name, usize::from(budget)),
+            )
+        }
+        None => name.to_owned(),
+    };
+    let padding = width.saturating_sub(display_width(&content));
+    let left = if cut { padding } else { padding / 2 };
+    TabCell {
+        text: format!(
+            "{empty:left$}{content}{empty:right_padding$}",
+            empty = "",
+            left = left as usize,
+            right_padding = padding.saturating_sub(left) as usize,
+        ),
+        badge_x: badge.map(|_| left),
+    }
+}
+
 fn tab_label(tab: &ClientShellTab) -> String {
     if tab.zoomed {
         format!("{} Z", tab.label)
@@ -381,7 +478,56 @@ fn tab_label(tab: &ClientShellTab) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::max_tab_scroll;
+    use super::{max_tab_scroll, tab_badge_glyph, tab_cell, TabCell};
+    use crate::api::schema::AgentStatus;
+
+    #[test]
+    fn badge_glyph_per_state() {
+        assert_eq!(tab_badge_glyph(AgentStatus::Working), Some("●"));
+        assert_eq!(tab_badge_glyph(AgentStatus::Blocked), Some("!"));
+        assert_eq!(tab_badge_glyph(AgentStatus::Idle), Some("○"));
+        assert_eq!(tab_badge_glyph(AgentStatus::Done), Some("✓"));
+        assert_eq!(tab_badge_glyph(AgentStatus::Unknown), None);
+    }
+
+    #[test]
+    fn tab_cell_centers_badge_and_name() {
+        assert_eq!(
+            tab_cell("dev", Some("●"), 9),
+            TabCell {
+                text: "  ● dev  ".into(),
+                badge_x: Some(2)
+            }
+        );
+        assert_eq!(
+            tab_cell("dev", None, 7),
+            TabCell {
+                text: "  dev  ".into(),
+                badge_x: None
+            }
+        );
+    }
+
+    #[test]
+    fn narrow_tab_cell_truncates_the_name_never_the_badge() {
+        let cell = tab_cell("worker-1", Some("!"), 7);
+        assert_eq!(cell.text, " ! wor…");
+        assert_eq!(cell.badge_x, Some(1));
+        assert_eq!(
+            tab_cell("worker-1", Some("!"), 2),
+            TabCell {
+                text: " !".into(),
+                badge_x: Some(1)
+            }
+        );
+        assert_eq!(
+            tab_cell("worker-1", Some("!"), 1),
+            TabCell {
+                text: "!".into(),
+                badge_x: Some(0)
+            }
+        );
+    }
 
     #[test]
     fn trailing_scroll_limit_accounts_for_full_widths_and_separators() {
