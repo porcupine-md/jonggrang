@@ -360,19 +360,30 @@ export default function (pi: ExtensionAPI) {
     "Add an agent to the running team (lead only). Never exceeds max_agents. First reuses a gone agent of that role (and harness, if given) that holds no task, restarting it with the same id, name, harness and tab (the result has reused: true); only when none matches, or with fresh: true, or with reuse_gone: false in jonggrang.yaml, is a new one added. A name of a gone agent restarts that one.",
     Type.Object({
       role: Type.Optional(Type.String({ description: "worker or reviewer (default worker)" })),
-      harness: Type.Optional(Type.String({ description: "claude or pi. A new agent defaults to claude; given, only a gone agent of this harness is reused." })),
+      harness: Type.Optional(Type.String({ description: "claude, pi, codex or opencode. A new agent defaults to claude (or the profile's); given, only a gone agent of this harness is reused." })),
+      model: Type.Optional(Type.String({ description: "Model in the harness's form (claude: opus; pi: provider/id; codex: gpt-5.5; opencode: provider/model). Omit for the harness default (or the profile's)." })),
+      effort: Type.Optional(Type.String({ description: "Thinking effort: off, minimal, low, medium, high, xhigh or max. Refused when the harness cannot express the level." })),
+      profile: Type.Optional(Type.String({ description: "A jonggrang.yaml profiles: name: harness, model and effort from it (explicit harness/model/effort override). Tasks with this profile go to agents started with it." })),
+      spec: Type.Optional(Type.String({ description: "Harness, model and effort in one: KIND[:MODEL][@EFFORT], e.g. pi:openai/gpt-5.5@high. Not with harness, model or effort." })),
       name: Type.Optional(Type.String({ description: "Display name; omit for the next free worker-N" })),
       tab: Type.Optional(Type.String({ description: "Agents tab; omit for the board's tab" })),
+      save: Type.Optional(Type.Boolean({ description: "Also add it to jonggrang.yaml, so the next up starts it too (default false)" })),
       fresh: Type.Optional(Type.Boolean({ description: "Always add a new agent, never restart a gone one (default false)" })),
     }),
-    (p) => [
-      "agent", "add", "--json",
-      `--role=${String(p.role ?? "worker")}`,
-      ...(p.harness ? [`--harness=${String(p.harness)}`] : []),
-      ...(p.name ? [`--name=${String(p.name)}`] : []),
-      ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
-      ...(p.fresh === true ? ["--fresh"] : []),
-    ],
+    (p) => {
+      if (p.spec && (p.harness || p.model || p.effort)) throw new Error("pass spec, or harness/model/effort, not both");
+      const opt = (k: string) => (typeof p[k] === "string" && p[k].trim() ? [`--${k}=${String(p[k])}`] : []);
+      return [
+        "agent", "add", "--json",
+        `--role=${String(p.role ?? "worker")}`,
+        ...(p.harness ? [`--harness=${String(p.harness)}`] : []),
+        ...opt("model"), ...opt("effort"), ...opt("profile"), ...opt("spec"),
+        ...(p.name ? [`--name=${String(p.name)}`] : []),
+        ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
+        ...(p.save === true ? ["--save"] : []),
+        ...(p.fresh === true ? ["--fresh"] : []),
+      ];
+    },
   );
   cliTool(
     "agent_stop",
