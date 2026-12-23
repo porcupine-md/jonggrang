@@ -7,13 +7,17 @@
 //! - Every target (pane id, agent name, tab id or label) is resolved against
 //!   `pane.list` / `tab.list` of the team's workspace. A pane in another
 //!   workspace or session is refused, even by its exact id.
-//! - The caller is `JG_AGENT` (its ledger role and pane); without it, the
-//!   human at the terminal, who gets the lead's rights. An agent whose own
-//!   pane sits outside the team's workspace is refused everything.
+//! - The caller is the agent whose process this is: `JG_AGENT`, or (when an
+//!   agent cleared it) the `JG_AGENT` an ancestor process of this project
+//!   started with, or the agent whose pane `CANDI_PANE_ID` (own env or an
+//!   ancestor's) names. Only with no agent context at all, or in the lead's
+//!   pane, is it the human at the terminal, who gets the lead's rights. An
+//!   agent whose own pane sits outside the team's workspace is refused
+//!   everything.
 //! - Lead (and the human): everything, on every pane and tab of the space.
 //!   Workers and the reviewer: `list`, `read`, `wait` anywhere in the space;
-//!   `send`, `keys` only on their own pane or panes they created (`run`);
-//!   `run` itself. Everything else is refused with the reason.
+//!   `send`, `keys` only on their own agent pane. `run` is lead only: its
+//!   plain shell runs outside the hooks' bash and lease guards.
 //! - `close` / `tab-close` never take the lead's pane or the board without
 //!   `--force`.
 use crate::agentcmd::{running, Running};
@@ -97,7 +101,8 @@ pub enum PaneCmd {
     Move { target: String, tab: String },
     /// Focus a pane. Lead only.
     Focus { target: String },
-    /// Run a shell command in a new pane (new tab `run`) of the space.
+    /// Run a shell command in a new pane (new tab `run`) of the space. Lead
+    /// only: the plain shell is outside the agents' bash and lease guards.
     Run {
         command: String,
         /// Label of the new tab (default `run`).
@@ -131,29 +136,137 @@ impl Caller {
         self.role == Role::Lead
     }
 
-    /// The caller from `JG_AGENT` (an id, name or alias) or the human.
+    fn human() -> Caller {
+        Caller {
+            id: None,
+            name: "you".into(),
+            role: Role::Lead,
+            pane: None,
+        }
+    }
+
+    fn of(info: jg_proto::AgentInfo) -> Caller {
+        Caller {
+            id: Some(info.id),
+            name: info.name,
+            role: info.role,
+            pane: info.pane_id,
+        }
+    }
+
+    /// The caller of this process. An agent cannot shed its identity by
+    /// clearing `JG_AGENT`: the `JG_AGENT` an ancestor process of this
+    /// project started with wins over the own env, and the candi pane the
+    /// process runs in (`CANDI_PANE_ID`, own or an ancestor's) names its
+    /// agent too. See [`Caller::resolve`].
     pub fn from_env(p: &Project) -> anyhow::Result<Caller> {
-        match std::env::var("JG_AGENT").ok().filter(|s| !s.is_empty()) {
-            None => Ok(Caller {
-                id: None,
-                name: "you".into(),
-                role: Role::Lead,
-                pane: None,
-            }),
+        let nonempty = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
+        let anc = ancestor_context(&p.root);
+        let agent = anc.agent.or_else(|| nonempty("JG_AGENT"));
+        let pane = anc.pane.or_else(|| nonempty("CANDI_PANE_ID"));
+        Caller::resolve(p, agent.as_deref(), pane.as_deref())
+    }
+
+    /// The caller from an agent id/name/alias and the candi pane the process
+    /// runs in. An agent named but running in another live agent's pane is
+    /// refused. No agent: the agent whose pane it is (the lead's pane gives
+    /// the lead); no agent pane either: the human, with the lead's rights.
+    pub fn resolve(p: &Project, agent: Option<&str>, pane: Option<&str>) -> anyhow::Result<Caller> {
+        let pane_agent = pane.and_then(|x| {
+            p.ledger
+                .list_agents()
+                .ok()?
+                .into_iter()
+                .find(|a| a.status != "gone" && a.pane_id.as_deref() == Some(x))
+        });
+        match agent {
             Some(a) => {
                 let info = p
                     .ledger
-                    .get_agent(&a)
+                    .get_agent(a)
                     .with_context(|| format!("JG_AGENT={a} is not an agent of this team"))?;
-                Ok(Caller {
-                    id: Some(info.id),
-                    name: info.name,
-                    role: info.role,
-                    pane: info.pane_id,
-                })
+                if let Some(pa) = pane_agent.filter(|pa| pa.id != info.id) {
+                    bail!(
+                        "JG_AGENT={a} names {} but this runs in {}'s pane {}: refused",
+                        info.name,
+                        pa.name,
+                        pane.unwrap_or_default()
+                    );
+                }
+                Ok(Caller::of(info))
             }
+            None => Ok(pane_agent.map_or_else(Caller::human, Caller::of)),
         }
     }
+}
+
+/// Identity found in this process's ancestors.
+#[derive(Debug, Default, PartialEq)]
+struct AncestorContext {
+    agent: Option<String>,
+    pane: Option<String>,
+}
+
+/// The nearest ancestor process that runs as an agent of the project at
+/// `root` (`JG_AGENT` set, `JG_ROOT` naming `root`): its agent and pane.
+/// Ancestors' environments are fixed at their exec, so a cleared or
+/// overridden `JG_AGENT` in a shell command does not change this. Agents of
+/// other projects (e.g. the one running this project's tests) are skipped.
+fn ancestor_context(root: &std::path::Path) -> AncestorContext {
+    ancestor_context_from(std::os::unix::process::parent_id(), root)
+}
+
+#[cfg(target_os = "linux")]
+fn ancestor_context_from(mut pid: u32, root: &std::path::Path) -> AncestorContext {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = canon(root);
+    for _ in 0..64 {
+        if pid <= 1 {
+            break;
+        }
+        if let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) {
+            let mut env: HashMap<&[u8], &[u8]> = HashMap::new();
+            for kv in raw.split(|b| *b == 0) {
+                if let Some(at) = kv.iter().position(|b| *b == b'=') {
+                    env.insert(&kv[..at], &kv[at + 1..]);
+                }
+            }
+            let get = |k: &str| {
+                env.get(k.as_bytes())
+                    .map(|v| String::from_utf8_lossy(v).into_owned())
+                    .filter(|v| !v.is_empty())
+            };
+            if let (Some(agent), Some(r)) = (get("JG_AGENT"), get("JG_ROOT")) {
+                if canon(std::path::Path::new(&r)) == root {
+                    return AncestorContext {
+                        agent: Some(agent),
+                        pane: get("CANDI_PANE_ID"),
+                    };
+                }
+            }
+        }
+        // `pid (comm) state ppid …`; comm may hold spaces and `)`.
+        let Some(parent) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| {
+                s.rsplit_once(')')?
+                    .1
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse()
+                    .ok()
+            })
+        else {
+            break;
+        };
+        pid = parent;
+    }
+    AncestorContext::default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ancestor_context_from(_pid: u32, _root: &std::path::Path) -> AncestorContext {
+    AncestorContext::default()
 }
 
 /// A pane of the space, as `pane.list` gives it.
@@ -284,22 +397,22 @@ fn lead_only(c: &Caller, what: &str) -> anyhow::Result<()> {
     if !c.is_lead() {
         bail!(
             "{what} is lead only: workers and the reviewer may list, read and wait on panes of \
-             their space, and send / keys only to their own pane or panes they ran"
+             their space, and send / keys only to their own agent pane"
         );
     }
     Ok(())
 }
 
-/// send / keys: the lead anywhere in the space; others only their own pane
-/// or one they created.
-fn may_input(p: &Project, c: &Caller, pane: &str) -> anyhow::Result<()> {
-    if c.is_lead() || c.pane.as_deref() == Some(pane) || (c.id.is_some() && owner(p, pane) == c.id)
-    {
+/// send / keys: the lead anywhere in the space; others only their own agent
+/// pane. Any other pane may be a plain shell, whose commands no hook (bash
+/// guard, lease guard) ever sees.
+fn may_input(c: &Caller, pane: &str) -> anyhow::Result<()> {
+    if c.is_lead() || c.pane.as_deref() == Some(pane) {
         return Ok(());
     }
     bail!(
-        "{} may only send to its own pane or panes it created with pane run; {pane} is not \
-         one (ask the lead, or link_send its agent)",
+        "{} may only send to its own agent pane; {pane} is not it: typing into another pane \
+         is lead only (ask the lead, or link_send its agent)",
         c.name
     )
 }
@@ -381,7 +494,7 @@ fn dispatch(p: &Project, c: &Caller, s: &Space, cmd: PaneCmd) -> anyhow::Result<
             no_enter,
         } => {
             let pane = s.pane(p, &target)?;
-            may_input(p, c, &pane)?;
+            may_input(c, &pane)?;
             if no_enter {
                 h.call("pane.send_text", json!({"pane_id": pane, "text": text}))
                     .context("pane.send_text")?;
@@ -392,7 +505,7 @@ fn dispatch(p: &Project, c: &Caller, s: &Space, cmd: PaneCmd) -> anyhow::Result<
         }
         PaneCmd::Keys { target, keys } => {
             let pane = s.pane(p, &target)?;
-            may_input(p, c, &pane)?;
+            may_input(c, &pane)?;
             h.call("pane.send_keys", json!({"pane_id": pane, "keys": keys}))
                 .context("pane.send_keys")?;
             json!({"pane_id": pane, "keys": keys})
@@ -451,6 +564,7 @@ fn dispatch(p: &Project, c: &Caller, s: &Space, cmd: PaneCmd) -> anyhow::Result<
             json!({"pane_id": pane, "focused": true})
         }
         PaneCmd::Run { command, tab } => {
+            lead_only(c, "pane_run")?;
             let label = tab.unwrap_or_else(|| "run".into());
             let cwd = p.root.display().to_string();
             let (tid, pane) = h
@@ -808,7 +922,7 @@ mod tests {
         let p = team(dir.path(), &c, "w1");
         let w1 = who(&p, "worker-1");
         let e = run_as(&p, &w1, send("worker-2")).unwrap_err().to_string();
-        assert!(e.contains("only send to its own pane"), "{e}");
+        assert!(e.contains("only send to its own agent pane"), "{e}");
         for cmd in [
             PaneCmd::Close {
                 target: "w1:p3".into(),
@@ -838,22 +952,116 @@ mod tests {
         )
         .unwrap();
         run_as(&p, &w1, send("w1:p2")).unwrap();
-        let r = run_as(
+        assert_eq!(inputs(&c).len(), 1);
+    }
+
+    /// `pane run` opens a plain shell no hook watches: lead only. A worker
+    /// cannot type into such a pane either, even one recorded as its own.
+    #[test]
+    fn pane_run_is_lead_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = session(dir.path(), Arc::new(Mutex::new(ready())));
+        let p = team(dir.path(), &c, "w1");
+        let run = || PaneCmd::Run {
+            command: "cargo test".into(),
+            tab: None,
+        };
+        let w1 = who(&p, "worker-1");
+        let e = run_as(&p, &w1, run()).unwrap_err().to_string();
+        assert!(e.contains("pane_run is lead only"), "{e}");
+        assert!(c.calls("tab.create").is_empty() && inputs(&c).is_empty());
+
+        let r = run_as(&p, &who(&p, "lead"), run()).unwrap();
+        assert_eq!(r["pane_id"], "w1:p5");
+        assert_eq!(owner(&p, "w1:p5").as_deref(), Some("a1"));
+        // Even a pane recorded as the worker's (older versions let workers
+        // run) is not its agent pane.
+        let _ = p
+            .ledger
+            .set_meta(&format!("{PANE_OWNER_META_PREFIX}w1:p5"), "a2");
+        assert!(may_input(&w1, "w1:p5").is_err());
+        assert!(may_input(&w1, "w1:p2").is_ok());
+        assert!(may_input(&who(&p, "lead"), "w1:p5").is_ok());
+    }
+
+    /// The caller comes from the pane a process runs in as well as from
+    /// `JG_AGENT`: clearing `JG_AGENT` in a worker's pane keeps worker rights.
+    #[test]
+    fn caller_follows_the_pane_without_jg_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = session(dir.path(), Arc::new(Mutex::new(ready())));
+        let p = team(dir.path(), &c, "w1");
+        let w = Caller::resolve(&p, None, Some("w1:p2")).unwrap();
+        assert_eq!((w.id.as_deref(), w.role), (Some("a2"), Role::Worker));
+        let e = run_as(
             &p,
-            &w1,
+            &w,
             PaneCmd::Run {
-                command: "cargo test".into(),
+                command: "x".into(),
                 tab: None,
             },
         )
-        .unwrap();
-        assert_eq!(r["pane_id"], "w1:p5");
-        // The new pane now shows up in pane.list for a fresh space; the
-        // fake does not, so check ownership directly.
-        assert_eq!(owner(&p, "w1:p5").as_deref(), Some("a2"));
-        // worker-2 cannot type into worker-1's run pane.
-        assert!(may_input(&p, &who(&p, "worker-2"), "w1:p5").is_err());
-        assert!(may_input(&p, &w1, "w1:p5").is_ok());
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("lead only"), "{e}");
+        assert!(run_as(&p, &w, send("worker-2")).is_err());
+
+        let l = Caller::resolve(&p, None, Some("w1:p1")).unwrap();
+        assert_eq!((l.id.as_deref(), l.role), (Some("a1"), Role::Lead));
+        // A pane no agent runs in (the human's shell) and no pane at all:
+        // the human, with the lead's rights.
+        for pane in [Some("w1:p9"), None] {
+            let h = Caller::resolve(&p, None, pane).unwrap();
+            assert_eq!((h.id, h.role), (None, Role::Lead));
+        }
+        // Posing as the lead from a worker's pane is refused.
+        let e = Caller::resolve(&p, Some("lead"), Some("w1:p2"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("worker-1's pane"), "{e}");
+        let a = Caller::resolve(&p, Some("worker-1"), Some("w1:p2")).unwrap();
+        assert_eq!(a.id.as_deref(), Some("a2"));
+    }
+
+    /// An ancestor's environment (fixed at its exec) names the agent even
+    /// when the caller's own environment was cleared; other projects'
+    /// agents are skipped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ancestor_context_reads_the_agent_of_this_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let spawn = |root: &std::path::Path| {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .env("JG_AGENT", "a2")
+                .env("JG_ROOT", root)
+                .env("CANDI_PANE_ID", "w1:p2")
+                .spawn()
+                .unwrap()
+        };
+        let mut child = spawn(dir.path());
+        // `sleep` has exec'd once /proc shows its environment.
+        let want = AncestorContext {
+            agent: Some("a2".into()),
+            pane: Some("w1:p2".into()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = ancestor_context_from(child.id(), dir.path());
+        while got != want && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            got = ancestor_context_from(child.id(), dir.path());
+        }
+        assert_eq!(got, want);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let mut child = spawn(other.path());
+        std::thread::sleep(Duration::from_millis(100));
+        let got = ancestor_context_from(child.id(), dir.path());
+        assert_ne!(got.agent.as_deref(), Some("a2"));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

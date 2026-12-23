@@ -249,8 +249,13 @@ fn pre_tool(st: &mut St) -> Block {
         {
             return Some((
                 "candi-scope",
-                "CANDI SCOPE: raw `jonggrang runtime` / `candi` pane, agent, tab and workspace commands are not for agents: they skip the team-space checks and can reach another project's panes. Use the pane tools (pane_list, pane_read, pane_wait_output, pane_send, pane_keys, pane_run; the lead also agent_prompt, pane_split/close/move/focus, tab_create/close/rename) or `jonggrang pane …`.".into(),
+                "CANDI SCOPE: raw `jonggrang runtime` / `candi` pane, agent, tab and workspace commands are not for agents: they skip the team-space checks and can reach another project's panes. Use the pane tools (pane_list, pane_read, pane_wait_output; send/keys to your own pane; the lead also pane_run, pane_send/pane_keys anywhere, agent_prompt, pane_split/close/move/focus, tab_create/close/rename) or `jonggrang pane …`.".into(),
             ));
+        }
+        // 4c. identity-guard: no clearing or overriding JG_AGENT & co.
+        // before running jonggrang (it would grant the human's rights).
+        if let Some(r) = security::check_identity_override(cmd) {
+            return Some(("identity-guard", r));
         }
     }
 

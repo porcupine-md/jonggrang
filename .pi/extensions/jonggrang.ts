@@ -337,8 +337,8 @@ export default function (pi: ExtensionAPI) {
 
   // ── candi control, only inside the team's own space (`jonggrang pane …`
   // checks the space and this agent's rights: the lead may do everything;
-  // others read anywhere in the space, and send / keys / run only on their
-  // own pane or panes they created). Flags first, then `--` and positionals.
+  // others read anywhere in the space, and send / keys only on their own
+  // agent pane; run is lead only). Flags first, then `--` and positionals.
   const pane = (sub: string, flags: string[], pos: string[]) => ["pane", sub, "--json", ...flags, "--", ...pos];
   const target = (p: any) => {
     if (p.pane && p.agent) throw new Error("pass pane or agent, not both");
@@ -372,7 +372,7 @@ export default function (pi: ExtensionAPI) {
   cliTool(
     "pane_send",
     "Pane: send",
-    "Type text into a pane, then Enter (unless enter: false). Lead: any pane of the space; others: only their own pane or panes they created.",
+    "Type text into a pane, then Enter (unless enter: false). Lead: any pane of the space; others: only their own agent pane.",
     Type.Object({ ...tgt, text: Type.String({ description: "Text to type" }), enter: Type.Optional(Type.Boolean({ description: "Press Enter after (default true)" })) }),
     (p) => pane("send", p.enter === false ? ["--no-enter"] : [], [target(p), String(p.text)]),
   );
@@ -403,7 +403,7 @@ export default function (pi: ExtensionAPI) {
   cliTool(
     "pane_run",
     "Pane: run",
-    "Run a shell command in a new pane (a new tab) of your space; the pane is yours to send to and read. Any agent.",
+    "Run a shell command in a new pane (a new tab) of your space; read it with jg_pane_read. Lead only: its plain shell is outside the agents' bash and lease guards.",
     Type.Object({ command: Type.String({ description: "Shell command line" }), tab: Type.Optional(Type.String({ description: "Label of the new tab (default run)" })) }),
     (p) => pane("run", p.tab ? [`--tab=${String(p.tab)}`] : [], [String(p.command)]),
   );

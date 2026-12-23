@@ -7,8 +7,9 @@
 //! command resolves every target against the team's workspace (runtime.json)
 //! and checks the caller's role, so the rules live in one place for MCP, Pi
 //! and the human: the lead may do everything in its space; workers and the
-//! reviewer may list, read and wait anywhere in it, and send / keys / run
-//! only on their own pane or panes they created.
+//! reviewer may list, read and wait anywhere in it, and send / keys only on
+//! their own agent pane. `pane_run` is lead only: its plain shell runs
+//! outside the hooks' bash and lease guards.
 use crate::{opt_str, req_str, str_list, tool, Server, ToolOut};
 use serde_json::{json, Map, Value};
 
@@ -54,7 +55,7 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "pane_send",
-            "Type text into a pane, then Enter (unless enter: false). Lead: any pane of the space. Others: only their own pane or panes they created with pane_run.",
+            "Type text into a pane, then Enter (unless enter: false). Lead: any pane of the space. Others: only their own agent pane.",
             target(json!({
                 "text": {"type": "string", "description": "Text to type."},
                 "enter": {"type": "boolean", "description": "Press Enter after the text. Default true."}
@@ -107,7 +108,7 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "pane_run",
-            "Run a shell command in a new pane (a new tab) of your space; the pane is yours to send to and read. Any agent.",
+            "Run a shell command in a new pane (a new tab) of your space; read it with pane_read. Lead only: its plain shell is outside the agents' bash and lease guards.",
             json!({
                 "command": {"type": "string", "description": "Shell command line."},
                 "tab": {"type": "string", "description": "Label of the new tab. Default run."}

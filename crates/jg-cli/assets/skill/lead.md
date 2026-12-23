@@ -205,15 +205,20 @@ your space, so another project's team in the same session is never touched.
   answer a dialog, interrupt with `ctrl+c`. Prefer `link_send` for messages to
   agents; raw input is for what messages cannot do.
 - `pane_run {command, tab?}`: a shell command in a new tab of the space;
-  read it with `pane_read`.
+  read it with `pane_read`. Lead only: that shell runs outside the hooks'
+  bash and lease guards, so never run a worker's edits there.
 - `pane_split`, `pane_close`, `pane_move {pane, tab}`, `pane_focus`,
   `tab_create`, `tab_close`, `tab_rename`: arrange the space. `pane_close` and
   `tab_close` refuse your own pane and the board without `force: true`. To
   stop an agent use `agent_stop` (it requeues its task), not `pane_close`.
 
 Workers and the reviewer get `pane_list`, `pane_read` and `pane_wait_output`
-for the whole space, and `pane_send`, `pane_keys` and `pane_run` only on their
-own pane and panes they created. The same commands are `jonggrang pane …`.
+for the whole space, and `pane_send` / `pane_keys` only on their own agent
+pane; `pane_run` and typing into any other pane are lead only. The same
+commands are `jonggrang pane …`; the caller is the agent of the pane it runs
+in (and of its parent processes), so clearing `JG_AGENT` gains nothing, and
+the hooks block clearing or overriding `JG_AGENT`, `JG_ROLE`, `JG_ROOT` or the
+`CANDI_*` pane variables in a command that runs `jonggrang` (IDENTITY GUARD).
 
 ## Review
 

@@ -449,6 +449,120 @@ fn inline_code(command: &str) -> bool {
         })
 }
 
+// ───────────────────────── identity-guard ─────────────────────────
+
+/// The variables `jonggrang` takes an agent's identity and space from. A
+/// managed agent that clears or overrides one before running `jonggrang`
+/// could pose as the human (no `JG_AGENT` = lead rights) or as another agent.
+pub const IDENTITY_VARS: &[&str] = &[
+    "JG_AGENT",
+    "JG_ROLE",
+    "JG_ROOT",
+    "CANDI_PANE_ID",
+    "CANDI_SOCKET_PATH",
+    "CANDI_SESSION",
+];
+
+fn identity_var(name: &str) -> bool {
+    IDENTITY_VARS.contains(&name)
+}
+
+/// The identity variable a word assigns (`JG_AGENT=`, `JG_ROOT=/x`).
+fn assigns_identity(w: &str) -> Option<&str> {
+    let (k, _) = w.split_once('=')?;
+    (is_assign(w) && identity_var(k)).then_some(k)
+}
+
+/// What this segment does to an identity variable, if anything:
+/// `VAR=… cmd` prefixes, a bare `VAR=…`, `env -u VAR` / `--unset[=]VAR` /
+/// `-uVAR`, `env -i` / `-` / `--ignore-environment` (which clear them all),
+/// `env VAR=…`, `unset VAR`, `export VAR=…` / `export -n VAR`,
+/// `declare|typeset|local|readonly [-x] VAR=…`.
+fn identity_change(seg: &str) -> Option<String> {
+    let w = words(seg);
+    let mut i = 0;
+    while i < w.len() {
+        let t = &w[i];
+        if let Some(k) = assigns_identity(t) {
+            return Some(format!("sets {k}"));
+        }
+        match prog(t) {
+            "env" => {
+                let mut j = i + 1;
+                while let Some(f) = w.get(j) {
+                    if let Some(k) = assigns_identity(f) {
+                        return Some(format!("sets {k}"));
+                    }
+                    if !f.starts_with('-') {
+                        break;
+                    }
+                    match f.as_str() {
+                        "-i" | "-" | "--ignore-environment" => {
+                            return Some("clears the environment".into())
+                        }
+                        "-u" | "--unset" => {
+                            if w.get(j + 1).is_some_and(|v| identity_var(v)) {
+                                return Some(format!("unsets {}", w[j + 1]));
+                            }
+                            j += 1;
+                        }
+                        _ => {
+                            let v = f
+                                .strip_prefix("--unset=")
+                                .or_else(|| f.strip_prefix("-u"))
+                                .unwrap_or_default();
+                            if identity_var(v) {
+                                return Some(format!("unsets {v}"));
+                            }
+                            // Short flags bundled with `i` (`-iu`, `-vi`).
+                            if !f.starts_with("--") && f[1..].contains('i') {
+                                return Some("clears the environment".into());
+                            }
+                        }
+                    }
+                    j += 1;
+                }
+            }
+            "unset" | "export" | "declare" | "typeset" | "local" | "readonly" => {
+                let unset = prog(t) == "unset" || w[i + 1..].iter().any(|f| f == "-n");
+                for a in &w[i + 1..] {
+                    let name = a.split_once('=').map_or(a.as_str(), |(k, _)| k);
+                    if identity_var(name) && (unset || a.contains('=') || prog(t) == "export") {
+                        return Some(format!("{} {name}", if unset { "unsets" } else { "sets" }));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Does any segment run `jonggrang` (any path, any wrapper)?
+fn runs_jonggrang(segs: &[String]) -> bool {
+    segs.iter()
+        .any(|s| words(s).iter().any(|w| prog(w) == "jonggrang"))
+}
+
+/// For managed agents: `Some(reason)` when a command that runs `jonggrang`
+/// also clears or overrides one of [`IDENTITY_VARS`]. `env -u JG_AGENT
+/// jonggrang pane run x`, `JG_AGENT= jonggrang …`, `unset JG_AGENT;
+/// jonggrang …` would otherwise get the human's (lead) rights.
+pub fn check_identity_override(command: &str) -> Option<String> {
+    let segs = split_segments(command);
+    if !runs_jonggrang(&segs) {
+        return None;
+    }
+    let what = segs.iter().find_map(|s| identity_change(s))?;
+    Some(format!(
+        "IDENTITY GUARD: this command {what} and runs jonggrang. An agent's jonggrang identity \
+         ({}) is fixed by its pane; changing it is never allowed. Run jonggrang with your \
+         environment as it is.",
+        IDENTITY_VARS.join(", ")
+    ))
+}
+
 // ───────────────────────── block-sensitive-files ─────────────────────────
 
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| re_i(r"\.example$"));

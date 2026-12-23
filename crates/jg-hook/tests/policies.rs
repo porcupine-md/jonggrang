@@ -423,6 +423,57 @@ fn raw_candi_control_blocked_for_managed() {
     }
 }
 
+/// Clearing or overriding the identity variables before running jonggrang
+/// would grant the human's (lead) rights: blocked for managed agents.
+#[test]
+fn identity_override_blocked_for_managed() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let decide = |cmd: &str| {
+        decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        )
+    };
+    for cmd in [
+        "env -u JG_AGENT jonggrang pane run x",
+        "env --unset=JG_AGENT jonggrang pane run x",
+        "/usr/bin/env -uJG_ROLE jonggrang pane send w1:p3 hi",
+        "env -i PATH=/usr/bin jonggrang pane run x",
+        "env - jonggrang pane run x",
+        "JG_AGENT= jonggrang pane run x",
+        "JG_AGENT=a1 jonggrang pane send worker-2 hi",
+        "J\"G_AGENT\"= ./target/debug/jonggrang pane run x",
+        "unset JG_AGENT; jonggrang pane run x",
+        "unset JG_AGENT && jonggrang pane run x",
+        "export JG_AGENT=; jonggrang pane run x",
+        "export -n JG_AGENT; jonggrang pane run x",
+        "JG_ROOT=/tmp/other jonggrang pane list",
+        "CANDI_PANE_ID= JG_AGENT= jonggrang pane run x",
+        "bash -c 'unset JG_AGENT; jonggrang pane run x'",
+    ] {
+        let o = decide(cmd);
+        assert_eq!(o.policy, Some("identity-guard"), "{cmd}");
+        assert!(reason(&o).contains("IDENTITY GUARD"), "{cmd}");
+    }
+    for cmd in [
+        "jonggrang pane list",
+        "env -u FOO jonggrang status",
+        "RUST_LOG=debug jonggrang task list",
+        "unset JG_AGENT; echo hi",
+        "env -u JG_AGENT cargo test",
+        "grep -rn JG_AGENT= crates",
+    ] {
+        assert_ne!(decide(cmd).policy, Some("identity-guard"), "{cmd}");
+    }
+}
+
 #[test]
 fn worktree_add_blocked_for_managed() {
     let (_d, root) = tmp();
