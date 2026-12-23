@@ -439,7 +439,25 @@ pub fn readiness_of(agent: &Value) -> Readiness {
     }
 }
 
+/// A launch candi keeps pending although the agent already waits at its
+/// prompt: status idle/done, `launch_pending`, and a detected agent in the
+/// pane. Only then may a kickoff be typed into the pane: a blocked pane (a
+/// dialog), a working one, or a bare shell (no detected agent) would get the
+/// text and Enter as an answer or a shell command.
+pub fn stuck_launch(agent: &Value) -> bool {
+    is_ready_status(&normalize_status(agent["agent_status"].as_str()))
+        && agent["launch_pending"].as_bool().unwrap_or(false)
+        && agent["agent"].as_str().is_some_and(|s| !s.is_empty())
+}
+
 impl Candi {
+    /// [`stuck_launch`] for the agent at `target` (a pane id). Any error is
+    /// `false`: never type into a pane we cannot see.
+    pub fn launch_stuck(&self, target: &str) -> bool {
+        self.request("agent.get", json!({ "target": target }))
+            .is_ok_and(|r| stuck_launch(&r["agent"]))
+    }
+
     /// `agent.start` with `scrub`: candi unsets the matching variables in the
     /// pane's shell right before it execs the agent. Same as
     /// [`Runtime::start_agent`] when `scrub` removes nothing.

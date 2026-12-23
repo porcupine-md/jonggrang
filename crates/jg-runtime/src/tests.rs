@@ -416,6 +416,24 @@ fn readiness_rules() {
     // Still launching: never ready, whatever candi detects.
     renamed["agent"]["launch_pending"] = json!(true);
     assert_eq!(ready(renamed), Readiness::Starting("starting".into()));
+    // Typing a kickoff into the pane: only a pending launch whose detected
+    // agent sits idle at its prompt.
+    let mut stuck = named("idle", false, true);
+    stuck["agent"]["agent"] = json!("claude");
+    assert!(stuck_launch(&stuck["agent"]));
+    for st in ["blocked", "working"] {
+        let mut v = stuck.clone();
+        v["agent"]["agent_status"] = json!(st);
+        assert!(!stuck_launch(&v["agent"]), "{st}");
+    }
+    assert!(
+        !stuck_launch(&named("idle", false, true)["agent"]),
+        "bare shell"
+    );
+    assert!(
+        !stuck_launch(&named("idle", true, false)["agent"]),
+        "not pending"
+    );
     // No name and no detected agent: not an agent yet.
     assert_eq!(ready(agent("idle")), Readiness::Starting("starting".into()));
     assert!(is_ready_status("done") && is_ready_status("idle") && !is_ready_status("working"));

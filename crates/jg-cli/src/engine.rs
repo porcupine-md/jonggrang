@@ -366,10 +366,7 @@ impl Engine {
             // candi still says "starting" (launch_pending) long after the
             // agent reached its prompt: type the kickoff into the pane.
             let stuck = kickoff_age(p, &a.id).is_some_and(|age| age >= KICKOFF_STUCK_SECS)
-                && matches!(
-                    h.readiness(a.pane_id.as_deref().unwrap_or("")),
-                    Ok(Readiness::Starting(_))
-                );
+                && h.launch_stuck(a.pane_id.as_deref().unwrap_or(""));
             match send_kickoff(p, h, a, Duration::ZERO, stuck) {
                 Kickoff::Sent => {
                     self.failures.remove(&format!("kickoff:{}", a.id));
@@ -440,7 +437,10 @@ impl Engine {
             }
             let sent = match h.readiness(pane) {
                 Ok(Readiness::Ready) => h.prompt(pane, text).map_err(|e| e.to_string()),
-                _ => h.run_in_pane(pane, text).map_err(|e| e.to_string()),
+                // Typed only into a pending launch idle at its prompt; a
+                // dialog, a busy agent or a bare shell waits for next round.
+                _ if h.launch_stuck(pane) => h.run_in_pane(pane, text).map_err(|e| e.to_string()),
+                _ => continue,
             };
             match sent {
                 Ok(()) => {
@@ -1580,6 +1580,46 @@ mod tests {
         );
         assert!(!kickoff_pending(&p, "worker-1"));
         assert_eq!(kickoff_events(&p)[0]["forced"], true);
+    }
+
+    /// Never typed blindly: a 90 s old kickoff waits while the pane shows a
+    /// dialog (`blocked`), a busy agent, or a bare shell (no detected agent,
+    /// where the text would run as a command). Same for the re-send.
+    #[test]
+    fn a_kickoff_is_never_typed_into_a_dialog_a_busy_agent_or_a_shell() {
+        let mut shell = claude_pane("idle", true, false);
+        shell["agent"].as_object_mut().unwrap().remove("agent");
+        for pane in [
+            claude_pane("blocked", true, false),
+            claude_pane("working", true, false),
+            shell,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = crate::project::open_unchecked(dir.path()).unwrap();
+            let mut a = agent(now() - 200);
+            a.pane_id = Some("w1:p1".into());
+            a.status = "idle".into();
+            p.ledger.register_agent(a).unwrap();
+            let old = json!({"text": "kick `jonggrang skill`", "candi_name": "worker-1",
+                             "at": now() - 90, "resent": false})
+            .to_string();
+            p.ledger.set_meta(&kickoff_key("worker-1"), &old).unwrap();
+            p.ledger
+                .set_meta(&kickoff_sent_key("worker-1"), &old)
+                .unwrap();
+            let c = candi_with(
+                dir.path(),
+                Arc::new(Mutex::new(pane.clone())),
+                Arc::new(Mutex::new(vec![])),
+            );
+            c.record_for(dir.path());
+            let mut e = Engine::new(false);
+            e.tick(&p).unwrap();
+            e.tick(&p).unwrap();
+            assert!(c.calls("pane.send_input").is_empty(), "{pane}");
+            assert!(c.calls("agent.prompt").is_empty(), "{pane}");
+            assert!(kickoff_pending(&p, "worker-1"), "kept for a later round");
+        }
     }
 
     /// A kickoff delivered while the agent was still drawing its prompt is
