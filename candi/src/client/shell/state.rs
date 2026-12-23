@@ -392,6 +392,7 @@ pub(super) enum ClientSettingsSection {
     Sound,
     Toast,
     Integrations,
+    Team,
 }
 
 impl ClientSettingsSection {
@@ -401,6 +402,7 @@ impl ClientSettingsSection {
         Self::Sound,
         Self::Toast,
         Self::Integrations,
+        Self::Team,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -410,6 +412,7 @@ impl ClientSettingsSection {
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
+            Self::Team => "team",
         }
     }
 }
@@ -425,6 +428,8 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) integration_messages: Vec<String>,
     pub(super) loading_integrations: bool,
     pub(super) installing_integrations: bool,
+    /// The "Team" section (harnesses, team config).
+    pub(super) team: Box<super::settings::team::TeamSettings>,
 }
 
 #[derive(Debug)]

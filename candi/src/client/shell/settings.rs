@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) mod team;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 pub(super) fn normalized_theme_name(name: &str) -> String {
@@ -43,6 +45,7 @@ impl ClientShellState {
             integration_messages: Vec::new(),
             loading_integrations: false,
             installing_integrations: false,
+            team: Default::default(),
         }));
     }
 
@@ -52,7 +55,7 @@ impl ClientShellState {
             ClientSettingsSection::Indicators => indicator_index(self.config.status_indicators),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
-            ClientSettingsSection::Integrations => 0,
+            ClientSettingsSection::Integrations | ClientSettingsSection::Team => 0,
         }
     }
 
@@ -78,6 +81,9 @@ impl ClientShellState {
         if request_integrations {
             self.queue_integration_list(outcome, true);
         }
+        if section == ClientSettingsSection::Team {
+            self.open_team_section(outcome);
+        }
         outcome.repaint = true;
     }
 
@@ -101,6 +107,7 @@ impl ClientShellState {
                 ClientSettingsSection::Indicators | ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
+                ClientSettingsSection::Team => settings.team.rows().len(),
             },
             _ => 0,
         }
@@ -228,6 +235,7 @@ impl ClientShellState {
                 );
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
+            ClientSettingsSection::Team => self.apply_team_choice(1, outcome),
         }
     }
 
@@ -359,6 +367,9 @@ impl ClientShellState {
     ) -> bool {
         if !matches!(self.overlay, Some(ClientShellOverlay::Settings(_))) {
             return false;
+        }
+        if self.route_team_key(key, outcome) {
+            return true;
         }
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         if code == KeyCode::Esc {

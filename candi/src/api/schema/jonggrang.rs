@@ -74,7 +74,11 @@ fn operand(value: &str) -> bool {
 /// - `--json agent list` (the hidden-agent ledger query)
 /// - `agent hide NAME`, `agent show NAME|--all`, `agent stop NAME`,
 ///   `agent rename OLD NEW`, `agent add --role worker --harness claude|pi`
+/// - `agent add --role worker|reviewer --spec SPEC|--profile NAME`
 /// - `compact on|off|status` (auto compact mode on a small terminal)
+/// - Settings "Team": `--json harness list`, `--json team show [--global]`,
+///   `--json team set [--global] …` with only the wizard's flags, values
+///   checked (SPEC = `KIND[:MODEL][@EFFORT]`)
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -95,9 +99,101 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "show", name] => operand(name),
         ["agent", "rename", old, new] => operand(old) && operand(new),
         ["agent", "add", "--role", "worker", "--harness", "claude" | "pi"] => true,
+        ["agent", "add", "--role", "worker" | "reviewer", "--spec", spec] => agent_spec(spec),
+        ["agent", "add", "--role", "worker" | "reviewer", "--profile", name] => profile_name(name),
         ["compact", "on" | "off" | "status"] => true,
+        ["--json", "harness", "list"] => true,
+        ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
+        ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
         _ => false,
     }
+}
+
+/// `KIND[:MODEL][@EFFORT]`: a lowercase harness, then model characters
+/// (letters, digits, `.` `_` `-` `/` `:`), then an effort word.
+fn agent_spec(value: &str) -> bool {
+    if !operand(value) {
+        return false;
+    }
+    let (head, effort) = match value.rsplit_once('@') {
+        Some((head, effort)) => (head, Some(effort)),
+        None => (value, None),
+    };
+    let (kind, model) = match head.split_once(':') {
+        Some((kind, model)) => (kind, Some(model)),
+        None => (head, None),
+    };
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 32
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    word(kind)
+        && effort.is_none_or(word)
+        && model.is_none_or(|m| {
+            !m.is_empty()
+                && m.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
+        })
+}
+
+/// A team profile name: letters, digits, `-`, `_` (at most 64).
+fn profile_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn number(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 4 && value.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The flags of `team set` the Settings "Team" section sends; each at most
+/// a bounded number of times, every value checked.
+fn team_set_flags(args: &[&str]) -> bool {
+    if args.len() > 160 {
+        return false;
+    }
+    let mut i = 0;
+    let mut global = false;
+    while i < args.len() {
+        let flag = args[i];
+        match flag {
+            "--global" if !global => {
+                global = true;
+                i += 1;
+                continue;
+            }
+            "--files" | "--no-files" | "--git" | "--no-git" => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let Some(value) = args.get(i + 1).copied() else {
+            return false;
+        };
+        let ok = match flag {
+            "--lead" | "--worker" => agent_spec(value),
+            "--reviewer" => value == "none" || agent_spec(value),
+            "--profile" => value.split_once('=').is_some_and(|(name, spec)| {
+                profile_name(name) && (spec == "none" || agent_spec(spec))
+            }),
+            "--workers" | "--max-agents" => number(value),
+            "--layout" => matches!(value, "rows" | "columns" | "grid" | "main-top" | "main-left"),
+            "--board" => matches!(value, "right" | "bottom" | "tab"),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        i += 2;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -134,8 +230,50 @@ mod tests {
             &["compact", "on"],
             &["compact", "off"],
             &["compact", "status"],
+            &["--json", "harness", "list"],
+            &["--json", "team", "show"],
+            &["--json", "team", "show", "--global"],
+            &["agent", "add", "--role", "worker", "--spec", "pi:openai/gpt-5.5@high"],
+            &["agent", "add", "--role", "reviewer", "--spec", "codex"],
+            &["agent", "add", "--role", "reviewer", "--profile", "deep_1"],
+            &[
+                "--json", "team", "set", "--global", "--lead", "claude:opus@max", "--workers",
+                "0", "--reviewer", "none", "--profile", "deep=pi@high", "--profile",
+                "old=none", "--max-agents", "6", "--layout", "main-top", "--board", "tab",
+                "--no-files", "--git",
+            ],
+            &["--json", "team", "set", "--worker", "pi@high", "--worker", "codex"],
         ] {
             assert!(allowed(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn allowlist_checks_team_values() {
+        for args in [
+            &["harness", "list"][..],
+            &["--json", "harness", "list", "--all"],
+            &["--json", "team", "show", "--root"],
+            &["team", "set", "--lead", "claude"],
+            &["--json", "team", "set", "--lead"],
+            &["--json", "team", "set", "--lead", "--global"],
+            &["--json", "team", "set", "--lead", "Claude;rm"],
+            &["--json", "team", "set", "--lead", "claude:op us"],
+            &["--json", "team", "set", "--worker", "pi@HIGH"],
+            &["--json", "team", "set", "--reviewer", "-x"],
+            &["--json", "team", "set", "--profile", "deep"],
+            &["--json", "team", "set", "--profile", "-d=pi"],
+            &["--json", "team", "set", "--max-agents", "lots"],
+            &["--json", "team", "set", "--layout", "spiral"],
+            &["--json", "team", "set", "--board", "none"],
+            &["--json", "team", "set", "--global", "--global"],
+            &["--json", "team", "set", "--config", "x"],
+            &["--json", "team", "set", "--print"],
+            &["agent", "add", "--role", "lead", "--spec", "claude"],
+            &["agent", "add", "--role", "worker", "--spec", "claude", "--force"],
+            &["agent", "add", "--role", "worker", "--profile", "a b"],
+        ] {
+            assert!(!allowed(args), "{args:?}");
         }
     }
 

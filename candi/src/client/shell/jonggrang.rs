@@ -398,6 +398,22 @@ pub(crate) enum JonggrangPurpose {
         endpoint_id: ClientEndpointId,
         root: String,
     },
+    /// Settings "Team": `--json harness list`.
+    TeamHarnesses,
+    /// Settings "Team": `--json team show [--global]`.
+    TeamShow { global: bool },
+    /// Settings "Team": `--json team set [--global] …`.
+    TeamSet { global: bool },
+}
+
+impl JonggrangPurpose {
+    /// A Settings "Team" job: its outcome goes to the Team section.
+    pub(crate) fn is_team(&self) -> bool {
+        matches!(
+            self,
+            Self::TeamHarnesses | Self::TeamShow { .. } | Self::TeamSet { .. }
+        )
+    }
 }
 
 /// A pending `jonggrang.exec` request or poll.
@@ -915,6 +931,11 @@ impl ClientShellState {
                         ..
                     }) => {
                         let entry = self.jonggrang_jobs.remove(index);
+                        if entry.purpose.is_team() {
+                            let result =
+                                outcome_summary(&outcome).map(|_| outcome.stdout.clone());
+                            return (self.complete_team_job(&entry.purpose, result), Vec::new());
+                        }
                         if let JonggrangPurpose::Ledger { root } = &entry.purpose {
                             let rows = if outcome.success {
                                 parse_ledger_hidden(&outcome.stdout)
@@ -954,8 +975,18 @@ impl ClientShellState {
         if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
             self.compact_off_finished(endpoint_id, root, result.is_ok());
         }
+        if purpose.is_team() {
+            let result = result.and_then(|_| Err("the job did not run".to_owned()));
+            return (self.complete_team_job(purpose, result), Vec::new());
+        }
         let repaint = match (purpose, result) {
             (JonggrangPurpose::Ledger { .. }, _)
+            | (
+                JonggrangPurpose::TeamHarnesses
+                | JonggrangPurpose::TeamShow { .. }
+                | JonggrangPurpose::TeamSet { .. },
+                _,
+            )
             | (JonggrangPurpose::Quiet { .. } | JonggrangPurpose::CompactOff { .. }, Ok(_)) => {
                 false
             }

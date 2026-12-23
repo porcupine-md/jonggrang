@@ -42,10 +42,10 @@ pub(super) fn render_settings_overlay(
     let integration_height = 14u16
         .saturating_add(settings.integrations.len().max(1) as u16)
         .saturating_add(settings.integration_messages.len().min(6) as u16);
-    let height = if settings.section == ClientSettingsSection::Integrations {
-        integration_height.max(22)
-    } else {
-        22
+    let height = match settings.section {
+        ClientSettingsSection::Integrations => integration_height.max(22),
+        ClientSettingsSection::Team => 40,
+        _ => 22,
     };
     let popup = popup(buffer.area, 76, height)?;
     let inner = panel(buffer, popup, palette.accent, palette.panel_bg)?;
@@ -197,6 +197,11 @@ pub(super) fn render_settings_overlay(
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }
+        ClientSettingsSection::Team => {
+            choice_hits = crate::client::shell::settings::team::render(
+                buffer, content, settings, palette,
+            );
+        }
     }
 
     let installable = settings
@@ -211,10 +216,10 @@ pub(super) fn render_settings_overlay(
         button(
             buffer,
             primary,
-            if settings.section == ClientSettingsSection::Integrations {
-                " ↵ install "
-            } else {
-                " ↵ apply "
+            match settings.section {
+                ClientSettingsSection::Integrations => " ↵ install ",
+                ClientSettingsSection::Team => " ↵ change ",
+                _ => " ↵ apply ",
             },
             Style::default()
                 .fg(palette.accent_foreground())
