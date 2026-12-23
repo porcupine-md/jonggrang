@@ -21,6 +21,7 @@ mod hook;
 mod link;
 mod memory;
 mod orchestrate;
+mod pane;
 mod project;
 mod relayout;
 mod remote;
@@ -141,6 +142,13 @@ enum Cmd {
         #[arg(default_value = "status")]
         action: String,
     },
+    /// Control candi inside the team's own space: list and read panes, send
+    /// input and keys, prompt agents, split / close / move / focus panes,
+    /// create / close / rename tabs, run a command in a new pane. Agents
+    /// (`JG_AGENT`) are checked: workers may read anywhere in the space but
+    /// only type into their own panes; the lead may do everything.
+    #[command(subcommand)]
+    Pane(pane::PaneCmd),
     /// Orchestrator loop, plain text: board + reclaim dead workers + nudge
     /// idle workers + deliver messages; exits when every task is done.
     Watch {
@@ -482,6 +490,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             new_name,
             save,
         }) => rename::run_with(&project::open(&root)?, &agent, &new_name, save, json),
+        Cmd::Pane(cmd) => pane::run(&project::open(&root)?, cmd, json),
         Cmd::Compact { action } => compact::run(&project::open(&root)?, &action, json),
         Cmd::Layout {
             tab,

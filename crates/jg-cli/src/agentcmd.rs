@@ -808,7 +808,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-const HIDDEN_TAB: &str = "hidden";
+pub(crate) const HIDDEN_TAB: &str = "hidden";
 
 /// One agent to hide (the board menu builds this).
 pub struct HideArgs {

@@ -334,4 +334,80 @@ export default function (pi: ExtensionAPI) {
   );
   cliTool("link_inbox", "Link: inbox", "Read (and acknowledge) unread link messages for this agent, as JSON.", none, () => ["link", "inbox", "--json"]);
   cliTool("link_list", "Link: list", "List jonggrang agents in this project, as JSON.", none, () => ["link", "list", "--json"]);
+
+  // ── candi control, only inside the team's own space (`jonggrang pane …`
+  // checks the space and this agent's rights: the lead may do everything;
+  // others read anywhere in the space, and send / keys / run only on their
+  // own pane or panes they created). Flags first, then `--` and positionals.
+  const pane = (sub: string, flags: string[], pos: string[]) => ["pane", sub, "--json", ...flags, "--", ...pos];
+  const target = (p: any) => {
+    if (p.pane && p.agent) throw new Error("pass pane or agent, not both");
+    const t = p.pane || p.agent;
+    if (!t) throw new Error("pass pane (a pane id from jg_pane_list) or agent");
+    return String(t);
+  };
+  const tgt = {
+    pane: Type.Optional(Type.String({ description: "Pane id (from jg_pane_list) in your team's space. Give pane or agent." })),
+    agent: Type.Optional(Type.String({ description: "Agent name or id of your team, instead of pane." })),
+  };
+  const force = Type.Optional(Type.Boolean({ description: "Required to close the lead's pane or the board" }));
+  cliTool("pane_list", "Pane: list", "List the panes and tabs of your team's space: pane id, tab, agent, role, status, title, cwd, hidden, board, creator.", none, () => ["pane", "list", "--json"]);
+  cliTool(
+    "pane_read",
+    "Pane: read",
+    "Read a pane's screen text (or, with scrollback, its recent output). Any pane of your team's space.",
+    Type.Object({ ...tgt, lines: Type.Optional(Type.Integer({ description: "Last N lines" })), scrollback: Type.Optional(Type.Boolean({ description: "Include scrollback" })) }),
+    (p) => pane("read", [...(p.scrollback ? ["--scrollback"] : []), ...(p.lines != null ? [`--lines=${Number(p.lines)}`] : [])], [target(p)]),
+  );
+  cliTool(
+    "pane_wait_output",
+    "Pane: wait for output",
+    "Wait until a pane's recent output contains match (or matches regex), up to timeout seconds.",
+    Type.Object({ ...tgt, match: Type.Optional(Type.String({ description: "Text to wait for" })), regex: Type.Optional(Type.String({ description: "Regular expression, instead of match" })), timeout: Type.Optional(Type.Integer({ description: "Seconds (default 30, max 600)" })) }),
+    (p) => {
+      if (!p.match === !p.regex) throw new Error("pass match or regex (exactly one)");
+      return pane("wait", [...(p.regex ? ["--regex"] : []), ...(p.timeout != null ? [`--timeout=${Number(p.timeout)}`] : [])], [target(p), String(p.regex || p.match)]);
+    },
+  );
+  cliTool(
+    "pane_send",
+    "Pane: send",
+    "Type text into a pane, then Enter (unless enter: false). Lead: any pane of the space; others: only their own pane or panes they created.",
+    Type.Object({ ...tgt, text: Type.String({ description: "Text to type" }), enter: Type.Optional(Type.Boolean({ description: "Press Enter after (default true)" })) }),
+    (p) => pane("send", p.enter === false ? ["--no-enter"] : [], [target(p), String(p.text)]),
+  );
+  cliTool(
+    "pane_keys",
+    "Pane: keys",
+    "Send keys to a pane: ctrl+c, esc, enter, up, tab, … Same rights as jg_pane_send.",
+    Type.Object({ ...tgt, keys: Type.Array(Type.String(), { description: "Keys in order, e.g. [\"ctrl+c\"]" }) }),
+    (p) => pane("keys", [], [target(p), ...(Array.isArray(p.keys) ? p.keys.map(String) : [])]),
+  );
+  cliTool(
+    "agent_prompt",
+    "Agent: prompt",
+    "Send a prompt to an agent of your team; works while its launch is pending (typed once it waits idle at its prompt, never into a dialog or a shell). Lead only.",
+    Type.Object({ agent: Type.String({ description: "Agent name or id" }), text: Type.String({ description: "The prompt" }), wait: Type.Optional(Type.Integer({ description: "Seconds to wait for a starting agent (default 20)" })) }),
+    (p) => pane("prompt", p.wait != null ? [`--wait=${Number(p.wait)}`] : [], [String(p.agent), String(p.text)]),
+  );
+  cliTool(
+    "pane_split",
+    "Pane: split",
+    "Split a pane of your space (a new shell beside it). Lead only.",
+    Type.Object({ ...tgt, direction: Type.Optional(Type.String({ description: "right (default) or down" })) }),
+    (p) => pane("split", p.direction === "down" ? ["--down"] : [], [target(p)]),
+  );
+  cliTool("pane_close", "Pane: close", "Close a pane of your space. Lead only; the lead's pane and the board need force: true.", Type.Object({ ...tgt, force }), (p) => pane("close", p.force ? ["--force"] : [], [target(p)]));
+  cliTool("pane_move", "Pane: move", "Move a pane into another tab (id or label) of your space. Lead only.", Type.Object({ ...tgt, tab: Type.String({ description: "Tab id or label" }) }), (p) => pane("move", [], [target(p), String(p.tab)]));
+  cliTool("pane_focus", "Pane: focus", "Focus a pane of your space. Lead only.", Type.Object({ ...tgt }), (p) => pane("focus", [], [target(p)]));
+  cliTool(
+    "pane_run",
+    "Pane: run",
+    "Run a shell command in a new pane (a new tab) of your space; the pane is yours to send to and read. Any agent.",
+    Type.Object({ command: Type.String({ description: "Shell command line" }), tab: Type.Optional(Type.String({ description: "Label of the new tab (default run)" })) }),
+    (p) => pane("run", p.tab ? [`--tab=${String(p.tab)}`] : [], [String(p.command)]),
+  );
+  cliTool("tab_create", "Tab: create", "Create a tab in your space. Lead only.", Type.Object({ label: Type.String({ description: "Tab label" }) }), (p) => pane("tab-create", [], [String(p.label)]));
+  cliTool("tab_close", "Tab: close", "Close a tab (id or label) of your space. Lead only; a tab holding the lead's pane or the board needs force: true.", Type.Object({ tab: Type.String({ description: "Tab id or label" }), force }), (p) => pane("tab-close", p.force ? ["--force"] : [], [String(p.tab)]));
+  cliTool("tab_rename", "Tab: rename", "Rename a tab (id or label) of your space. Lead only.", Type.Object({ tab: Type.String({ description: "Tab id or label" }), label: Type.String({ description: "New label" }) }), (p) => pane("tab-rename", [], [String(p.tab), String(p.label)]));
 }

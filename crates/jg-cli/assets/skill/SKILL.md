@@ -47,6 +47,7 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 | report context use | `heartbeat` | automatic |
 | add / cancel a task (lead only) | `task_add`, `task_cancel` | `jonggrang task add …`, `jg_task_cancel` |
 | manage the team (lead only) | `agent_add`, `agent_stop`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show`, `agent_rename` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_rename`, else `jonggrang agent …` |
+| candi in my own space only: read any pane; type into my own panes or ones I ran (`jonggrang skill lead`) | `pane_list`, `pane_read`, `pane_wait_output`, `pane_send`, `pane_keys`, `pane_run`; lead only: `agent_prompt`, `pane_split`, `pane_close`, `pane_move`, `pane_focus`, `tab_create`, `tab_close`, `tab_rename` | `jg_pane_list`, `jg_pane_read`, `jg_pane_wait_output`, `jg_pane_send`, `jg_pane_keys`, `jg_pane_run`, `jg_agent_prompt`, `jg_pane_split`, `jg_pane_close`, `jg_pane_move`, `jg_pane_focus`, `jg_tab_create`, `jg_tab_close`, `jg_tab_rename` |
 
 ## Work loop (worker)
 
@@ -156,5 +157,4 @@ Details: `jonggrang skill lead`.
 
 `jonggrang status --json`, `jonggrang task list`, `jonggrang task get tN`, `jonggrang diff tN`,
 `jonggrang lease list`, `jonggrang link list`, `jonggrang memory search <words> --path <glob>`,
-`jonggrang events --since N`, `jonggrang report` (session report). More: `jonggrang skill cli`;
-block messages: `jonggrang skill hooks`.
+`jonggrang events --since N`, `jonggrang report` (session report). More: `jonggrang skill cli`; block messages: `jonggrang skill hooks`.

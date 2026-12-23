@@ -242,6 +242,16 @@ fn pre_tool(st: &mut St) -> Block {
                 "BLOCKED: `git worktree add` is not used here — jonggrang v2 uses file leases, not worktrees. Edit files in this checkout; your task's leases protect them.".into(),
             ));
         }
+        // 4a. candi-scope: candi only through the space-checked tools.
+        if security::split_segments(cmd)
+            .iter()
+            .any(|s| RAW_CANDI.is_match(s))
+        {
+            return Some((
+                "candi-scope",
+                "CANDI SCOPE: raw `jonggrang runtime` / `candi` pane, agent, tab and workspace commands are not for agents: they skip the team-space checks and can reach another project's panes. Use the pane tools (pane_list, pane_read, pane_wait_output, pane_send, pane_keys, pane_run; the lead also agent_prompt, pane_split/close/move/focus, tab_create/close/rename) or `jonggrang pane …`.".into(),
+            ));
+        }
     }
 
     let role = st.id.role.unwrap_or(Role::Worker);
@@ -411,6 +421,16 @@ fn bash_key(input: &HookInput) -> String {
         .unwrap_or("last")
         .to_string()
 }
+
+/// Raw candi control (`jonggrang runtime|candi … pane|agent|tab|workspace|
+/// api …`, or a `candi` binary): it skips the team-space checks the
+/// `pane_*` tools make, so it could reach another project's panes.
+static RAW_CANDI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^(?:\w+=\S*\s+)*(?:\S*/)?(?:jonggrang\s+(?:runtime|candi)|candi)\b.*\s(?:pane|agent|tab|workspace|api)\b",
+    )
+    .expect("static regex")
+});
 
 static WORKTREE_ADD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"^git\b.*\bworktree\s+add\b").expect("static regex")

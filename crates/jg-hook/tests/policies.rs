@@ -380,6 +380,49 @@ fn unmanaged_sessions_skip_workflow_policies() {
     assert!(l.calls.borrow().is_empty(), "{:?}", l.calls.borrow());
 }
 
+/// Raw candi control skips the team-space checks: blocked for every managed
+/// agent (the lead too); `jonggrang pane …` and other commands pass.
+#[test]
+fn raw_candi_control_blocked_for_managed() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    for role in [Role::Worker, Role::Lead] {
+        let id = ident(Some("w1"), Some(role), &root);
+        let decide = |cmd: &str| {
+            decide_raw(
+                "claude",
+                HookEvent::PreTool,
+                &claude("Bash", json!({"command": cmd}), &root),
+                &id,
+                &l,
+                &i,
+            )
+        };
+        for cmd in [
+            "jonggrang runtime pane run w2:p2 'rm -rf x'",
+            "jonggrang runtime agent prompt worker-1 hi",
+            "jonggrang runtime --session other tab close w2:t1",
+            "CANDI_SESSION=x /usr/bin/jonggrang candi pane read w2:p1",
+            "cd /tmp && candi workspace list",
+            "jonggrang runtime api snapshot",
+        ] {
+            let o = decide(cmd);
+            assert_eq!(o.policy, Some("candi-scope"), "{cmd}");
+            assert!(reason(&o).contains("pane tools"), "{cmd}");
+        }
+        for cmd in [
+            "jonggrang pane list",
+            "jonggrang pane send worker-1 'cargo test'",
+            "jonggrang status --json",
+            "grep -rn 'candi pane' src",
+            "cargo test -p candi -- pane",
+        ] {
+            assert_ne!(decide(cmd).policy, Some("candi-scope"), "{cmd}");
+        }
+    }
+}
+
 #[test]
 fn worktree_add_blocked_for_managed() {
     let (_d, root) = tmp();

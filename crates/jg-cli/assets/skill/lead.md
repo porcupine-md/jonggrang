@@ -185,6 +185,36 @@ automations:
   `jonggrang link list`.
 - When every task is done, summarise for the human and stop.
 
+## Controlling candi
+
+You can fully drive candi inside your team's space (its workspace): read any
+pane, type into it, prompt agents, and arrange panes and tabs. Use these
+tools, not `jonggrang runtime …`; they resolve and check every target against
+your space, so another project's team in the same session is never touched.
+
+- `pane_list`: every pane and tab of the space with agent, role, status,
+  title, cwd, `hidden` and `board`. Start here for pane ids.
+- `pane_read {agent|pane, lines?, scrollback?}`: what is on its screen (a
+  worker stuck in a dialog, a failed command). `pane_wait_output {agent|pane,
+  match|regex, timeout?}` waits for text to appear.
+- `agent_prompt {agent, text, wait?}`: prompt an agent. It works while candi
+  still shows its launch as pending (the text is typed once the agent waits
+  idle at its prompt), and never types into a dialog, a busy agent or a bare
+  shell: then it fails with the status and nothing was sent.
+- `pane_send {agent|pane, text, enter?}` / `pane_keys {…, keys: ["esc"]}`:
+  answer a dialog, interrupt with `ctrl+c`. Prefer `link_send` for messages to
+  agents; raw input is for what messages cannot do.
+- `pane_run {command, tab?}`: a shell command in a new tab of the space;
+  read it with `pane_read`.
+- `pane_split`, `pane_close`, `pane_move {pane, tab}`, `pane_focus`,
+  `tab_create`, `tab_close`, `tab_rename`: arrange the space. `pane_close` and
+  `tab_close` refuse your own pane and the board without `force: true`. To
+  stop an agent use `agent_stop` (it requeues its task), not `pane_close`.
+
+Workers and the reviewer get `pane_list`, `pane_read` and `pane_wait_output`
+for the whole space, and `pane_send`, `pane_keys` and `pane_run` only on their
+own pane and panes they created. The same commands are `jonggrang pane …`.
+
 ## Review
 
 Add a reviewer (`agent_add {role: "reviewer"}`, or a `reviewer` agent in

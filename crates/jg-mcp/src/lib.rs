@@ -24,6 +24,7 @@ mod tools_agent;
 mod tools_cancel;
 mod tools_handoff;
 mod tools_lease;
+mod tools_pane;
 mod tools_review;
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -204,7 +205,7 @@ pub(crate) type ToolOut = std::result::Result<String, String>;
 /// Binary the lead tools shell out to. Tests set `JONGGRANG_BIN` to a script.
 /// After a reinstall Linux reports the running exe as "/…/jonggrang
 /// (deleted)": the new file at the same path is used, else `jonggrang` on PATH.
-fn jonggrang_exe() -> std::path::PathBuf {
+pub(crate) fn jonggrang_exe() -> std::path::PathBuf {
     std::env::var_os("JONGGRANG_BIN")
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -466,6 +467,7 @@ impl Server<'_> {
                     .or_else(|| tools_handoff::call(self, name, args))
                     .or_else(|| tools_lease::call(self, name, args))
                     .or_else(|| tools_cancel::call(self, name, args))
+                    .or_else(|| tools_pane::call(self, name, args))
             }
         })
     }
@@ -1149,6 +1151,7 @@ pub fn tool_defs() -> Vec<Value> {
     defs.extend(tools_handoff::defs());
     defs.extend(tools_lease::defs());
     defs.extend(tools_cancel::defs());
+    defs.extend(tools_pane::defs());
     defs
 }
 
@@ -1308,6 +1311,8 @@ mod tests_cancel;
 mod tests_handoff;
 #[cfg(test)]
 mod tests_lease;
+#[cfg(test)]
+mod tests_pane;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]

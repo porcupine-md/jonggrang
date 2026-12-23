@@ -47,7 +47,9 @@ Add the global `--json` flag for machine output.
 | `jonggrang agent restart <agent>` | Re-spawn a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab; a task it still holds stays its own |
 | `jonggrang agent forget <agent>` / `jonggrang agent prune` | Remove gone agents from the team, freeing their names (`prune`: every gone agent not holding a task) |
 | `jonggrang agent list` | Agents, with `hidden` on a parked pane |
-| `jonggrang runtime agent get w2/worker-1` | One candi session can hold several teams, one per workspace, each with its own plain `worker-1`: `<workspace>/<name>` picks one; jonggrang itself only touches its own workspace |
+| `jonggrang pane list` / `read <agent\|pane> [--scrollback]` / `wait <agent\|pane> <text> [--regex]` | Panes and tabs of the team's own space, screen text, wait for output. Only the own workspace: another team's panes are refused, even by id |
+| `jonggrang pane send <agent\|pane> <text> [--no-enter]` / `keys <…> ctrl+c` / `run "<command>"` | Type into a pane, send keys, run a command in a new tab. Workers: only their own pane or panes they ran |
+| `jonggrang pane prompt <agent> <text>` / `split` / `close [--force]` / `move <pane> <tab>` / `focus` / `tab-create` / `tab-close` / `tab-rename` | Lead (and the human) only. `prompt` works while a launch is pending; closing the lead's pane or the board needs `--force` |
 | `jonggrang compact on` / `off` / `status [--json]` | Small-screen mode: `on` hides every worker and reviewer (never the lead) and moves the board to its own `board` tab; agents added meanwhile start hidden. `off` undoes only that: agents shown, stopped or re-hidden by hand stay as they are. Both are idempotent |
 
 Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or
