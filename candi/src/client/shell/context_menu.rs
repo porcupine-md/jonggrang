@@ -164,8 +164,9 @@ impl ClientShellState {
                 close_group,
                 collapsed,
                 cwd: workspace.new_workspace_cwd.clone(),
-                clone: super::jonggrang::clone_name(
+                clone: super::jonggrang::clone_target(
                     workspace.branch.as_deref(),
+                    &workspace.new_workspace_cwd,
                     worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 ),
             },
@@ -408,7 +409,7 @@ impl ClientShellState {
         &mut self,
         workspace_id: String,
         close_group: bool,
-        (cwd, clone): (String, Option<String>),
+        (cwd, clone): (String, Option<super::jonggrang::CloneTarget>),
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
@@ -437,8 +438,8 @@ impl ClientShellState {
             }
             ClientContextMenuAction::NewClone => self.prompt_new_clone(cwd),
             ClientContextMenuAction::CloseClone => {
-                if let Some(name) = clone {
-                    self.confirm_close_clone(super::jonggrang::CloneTarget { root: cwd, name });
+                if let Some(target) = clone {
+                    self.confirm_close_clone(target);
                 }
             }
             ClientContextMenuAction::ToggleGroup => {

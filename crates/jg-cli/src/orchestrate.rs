@@ -1738,7 +1738,7 @@ agents:
             &team,
             &specs,
             &board_spec,
-            "repo:feat",
+            "feat",
             Some("w3".into()),
         )
         .unwrap();
@@ -1752,14 +1752,14 @@ agents:
     }
 
     /// Two clones started in one session: each `up` opens its own workspace,
-    /// labelled `<repo>:<name>`, in that one server.
+    /// labelled with its slug, in that one server.
     #[test]
     fn two_clones_get_two_workspaces_in_one_session() {
         let dir = tempfile::tempdir().unwrap();
         let c = fake_layout_candi(dir.path());
         let h = Candi::with_socket(&c.socket);
         let (spec, team, specs, board_spec) = one_lead_team();
-        for label in ["repo:one", "repo:two"] {
+        for label in ["one", "two"] {
             build_agent_tabs(&h, &spec, &team, &specs, &board_spec, label, None).unwrap();
         }
         let labels: Vec<String> = c
@@ -1767,7 +1767,7 @@ agents:
             .iter()
             .map(|r| r["params"]["label"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(labels, ["repo:one", "repo:two"]);
+        assert_eq!(labels, ["one", "two"]);
         assert!(c.calls("server.stop").is_empty());
     }
 

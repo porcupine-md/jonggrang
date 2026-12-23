@@ -9,7 +9,8 @@ fn state_with(snap: ClientShellSnapshot) -> ClientShellState {
     state
 }
 
-/// `ws_1` is the repository at /repo (main); `ws_2` the clone `feat` beside it.
+/// `ws_1` is the repository at /repo (main); `ws_2` the clone `feat` beside
+/// it, an older one on branch `clone/feat`.
 fn clone_snapshot() -> ClientShellSnapshot {
     let mut snap = snapshot();
     snap.workspaces[0].worktree = Some(ClientShellWorktree {
@@ -97,12 +98,79 @@ fn space_menus_offer_clone_items_and_no_worktree_wording() {
 }
 
 #[test]
-fn linked_checkout_off_a_clone_branch_has_no_close_clone() {
+fn linked_checkout_outside_the_clones_folder_has_no_close_clone() {
     let mut snap = clone_snapshot();
     snap.workspaces[1].branch = Some("feature".into());
+    snap.workspaces[1].new_workspace_cwd = "/elsewhere/feature".into();
     let mut state = state_with(snap);
     let items = labels(&mut state, "ws_2");
     assert_eq!(items, vec!["Rename".to_owned(), "Close".to_owned()]);
+}
+
+/// A clone on the user's own branch (`feat/login`, folder `feat-login`) is
+/// recognised by its folder under `<repo>.clones/` and closed by its branch.
+#[test]
+fn a_clone_on_a_user_branch_is_closed_by_that_branch() {
+    let mut snap = clone_snapshot();
+    snap.workspaces[1].branch = Some("feat/login".into());
+    snap.workspaces[1].new_workspace_cwd = "/repo.clones/feat-login".into();
+    let mut state = state_with(snap);
+    activate(&mut state, "ws_2", "Close clone…");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            close_clone: Some(ref target),
+            ref title,
+            ref detail,
+            ..
+        })) if target.name == "feat/login" && title == "Close clone feat/login?"
+            && detail.contains("branch feat/login stays")
+    ));
+    let confirm = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        jobs(&confirm),
+        vec![(
+            "/repo.clones/feat-login".to_owned(),
+            strings(&["clone", "close", "feat/login", "--no-push", "--yes"])
+        )]
+    );
+}
+
+#[test]
+fn clone_target_detection() {
+    use super::super::jonggrang::clone_target;
+    let name = |branch: Option<&str>, cwd: &str, linked: bool| {
+        clone_target(branch, cwd, linked).map(|target| target.name)
+    };
+    assert_eq!(
+        name(Some("feat/x"), "/w/app.clones/feat-x", true).as_deref(),
+        Some("feat/x")
+    );
+    // A folder inside the clone still finds it.
+    assert_eq!(
+        name(Some("feat/x"), "/w/app.clones/feat-x/src", true).as_deref(),
+        Some("feat/x")
+    );
+    // Detached: the folder (slug).
+    assert_eq!(
+        name(None, "/w/app.clones/feat-x", true).as_deref(),
+        Some("feat-x")
+    );
+    // Older clones: by their name, wherever they are.
+    assert_eq!(
+        name(Some("clone/old"), "/w/app.clones/old", true).as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        name(Some("clone/old"), "/x/old", true).as_deref(),
+        Some("old")
+    );
+    // Not a linked checkout, not under `.clones/`, or the folder itself: none.
+    assert_eq!(name(Some("feat/x"), "/w/app.clones/feat-x", false), None);
+    assert_eq!(name(Some("feat/x"), "/w/app/feat-x", true), None);
+    assert_eq!(name(Some("feat/x"), "/w/app.clones", true), None);
+    assert_eq!(name(Some("feat/x"), "/w/.clones/feat-x", true), None);
+    assert_eq!(name(Some("clone/"), "/x/y", true), None);
 }
 
 #[test]
@@ -116,14 +184,14 @@ fn new_clone_prompts_for_a_name_then_runs_jonggrang_clone() {
             target: ClientRenameTarget::NewClone { ref root },
             title,
             ..
-        })) if root == "/repo" && !title.contains("worktree")
+        })) if root == "/repo" && title == "Branch name (e.g. feat/login)"
     ));
-    state.handle_input_bytes(b"feat-2");
+    state.handle_input_bytes(b"feat/login-page");
     let run = state.handle_input_bytes(b"\r");
     assert!(state.overlay.is_none());
     assert_eq!(
         jobs(&run),
-        vec![("/repo".to_owned(), strings(&["clone", "feat-2"]))]
+        vec![("/repo".to_owned(), strings(&["clone", "feat/login-page"]))]
     );
 }
 

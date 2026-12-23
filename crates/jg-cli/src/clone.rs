@@ -1,21 +1,33 @@
-//! `jonggrang clone`: an isolated team on a fresh branch worktree.
+//! `jonggrang clone`: an isolated team on its own branch worktree.
 //!
-//! `clone [name]` fetches, then adds a git worktree outside the repository at
-//! `<repo-parent>/<repo>.clones/<name>` on a new branch `clone/<name>` based
-//! on the latest main branch (origin's HEAD branch after the fetch; without
-//! a remote, local `main` / `master`). The clone is its own project: a fresh
-//! `.jonggrang/` ledger (the committed memory comes with the checkout). Its
-//! team is a new workspace `<repo>:<name>` in the session the user is in
-//! (`$CANDI_SESSION`, else the parent project's live session, else the
-//! parent's default session), started by [`crate::orchestrate::up`] with the
-//! same team config resolution as `up` (see [`crate::runtime::up_place`]).
-//! The clone's runtime.json records that session and workspace. `--session`
-//! opts into another session.
+//! `clone [branch]` takes a git branch name as the user wrote it
+//! (`feat/login-page`, `fix/x`, `login`): that is the worktree's branch,
+//! verbatim. It must pass `git check-ref-format --branch` and must not be
+//! checked out in another worktree. An existing branch (local, or on origin
+//! after the fetch) is checked out; a new one starts from the latest main
+//! branch (origin's HEAD branch after the fetch; without a remote, local
+//! `main` / `master`). Without a branch a short name is generated.
 //!
-//! `clone list` shows the clones and their workspaces; `clone close [name]`
-//! pushes the branch or (after a warning) drops the worktree, then closes
-//! the clone's workspace, and only that one. The branch always stays in the
-//! repository.
+//! Only the derived names use the branch's slug ([`slug`]: `feat/login-page`
+//! → `feat-login-page`, with a `-2`, `-3` … suffix on a collision): the
+//! worktree folder `<repo-parent>/<repo>.clones/<slug>` and the workspace
+//! label. Every clone is recorded (branch, slug, path, workspace) in
+//! [`RECORD_FILE`] in the repository's git directory; [`clone_of`] and
+//! [`list`] read it, and also recognise a worktree under `<repo>.clones/`
+//! and the older `clone/<name>` branches.
+//!
+//! The clone is its own project: a fresh `.jonggrang/` ledger (the committed
+//! memory comes with the checkout). Its team is a new workspace `<slug>` in
+//! the session the user is in (`$CANDI_SESSION`, else the parent project's
+//! live session, else the parent's default session), started by
+//! [`crate::orchestrate::up`] with the same team config resolution as `up`
+//! (see [`crate::runtime::up_place`]). The clone's runtime.json records that
+//! session and workspace. `--session` opts into another session.
+//!
+//! `clone list` shows the clones and their workspaces; `clone close
+//! [branch-or-slug]` pushes the branch or (after a warning) drops the
+//! worktree, then closes the clone's workspace, and only that one. The
+//! branch always stays in the repository.
 use crate::style::*;
 use crate::task::print_json;
 use anyhow::{bail, Context};
@@ -25,17 +37,22 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Branch prefix of every clone.
-pub const BRANCH_PREFIX: &str = "clone/";
+/// Branch prefix of clones made before branch names were kept verbatim:
+/// still recognised (listed, closable), never made.
+pub const LEGACY_BRANCH_PREFIX: &str = "clone/";
+
+/// File in the repository's git common directory recording every clone.
+pub const RECORD_FILE: &str = "jonggrang-clones.json";
 
 #[derive(Args)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct CloneArgs {
     #[command(subcommand)]
     pub cmd: Option<CloneCmd>,
-    /// Clone name: branch `clone/<name>`, folder `<repo>.clones/<name>`,
-    /// workspace `<repo>:<name>`. Default: a short generated name.
-    pub name: Option<String>,
+    /// Branch name, used verbatim (e.g. `feat/login-page`); an existing
+    /// branch is checked out. Its slug (`feat-login-page`) names the folder
+    /// `<repo>.clones/<slug>` and the workspace. Default: a generated name.
+    pub branch: Option<String>,
     /// Create the worktree (and its .jonggrang/) but start no team.
     #[arg(long)]
     pub no_team: bool,
@@ -45,7 +62,7 @@ pub struct CloneArgs {
 
 #[derive(Subcommand)]
 pub enum CloneCmd {
-    /// Clones of this repository: name, branch, path, workspace (live?)
+    /// Clones of this repository: slug, branch, path, workspace (live?)
     List,
     /// Push the clone's branch or drop its changes, then close its
     /// workspace (stopping its team) and remove the worktree (the branch
@@ -55,9 +72,9 @@ pub enum CloneCmd {
 
 #[derive(Args)]
 pub struct CloseArgs {
-    /// Clone name (default: the clone the current project is).
+    /// The clone's branch or slug (default: the clone the current project is).
     pub name: Option<String>,
-    /// Push `clone/<name>` to origin first (no question).
+    /// Push the clone's branch to origin first (no question).
     #[arg(long, conflicts_with = "no_push")]
     pub push: bool,
     /// Do not push (no question).
@@ -71,7 +88,9 @@ pub struct CloseArgs {
 /// One clone of the repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clone {
+    /// Slug of the branch: folder and workspace label.
     pub name: String,
+    /// The git branch, as the user wrote it.
     pub branch: String,
     pub path: PathBuf,
     /// Session and workspace its team was started in (runtime.json).
@@ -112,16 +131,20 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The main worktree of the repository holding `dir` (also from inside a
-/// clone): the parent of the common git dir.
-pub fn main_repo(dir: &Path) -> anyhow::Result<PathBuf> {
+fn git_common_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     let common = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .with_context(|| format!("{} is not in a git repository", dir.display()))?;
     let common = PathBuf::from(common);
-    let common = common.canonicalize().unwrap_or(common);
+    Ok(common.canonicalize().unwrap_or(common))
+}
+
+/// The main worktree of the repository holding `dir` (also from inside a
+/// clone): the parent of the common git dir.
+pub fn main_repo(dir: &Path) -> anyhow::Result<PathBuf> {
+    let common = git_common_dir(dir)?;
     if common.file_name().is_some_and(|n| n == ".git") {
         if let Some(p) = common.parent() {
             return Ok(p.to_path_buf());
@@ -143,41 +166,54 @@ pub fn clones_dir(repo: &Path) -> PathBuf {
     parent.join(format!("{}.clones", repo_name(repo)))
 }
 
-/// The clone `(repo, name)` whose worktree is `root` (on branch
-/// `clone/<name>`, not the main worktree); `None` for any other project.
-pub fn clone_of(root: &Path) -> Option<(PathBuf, String)> {
-    let repo = main_repo(root).ok()?;
-    let here = root.canonicalize().ok()?;
-    if here == repo {
-        return None;
+fn canon(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+// ───────────────────────────── names ─────────────────────────────
+
+/// The slug of a branch name, for folders and workspace labels: `/` (and
+/// any other separator) becomes `-`, lowercase, only `[a-z0-9-]` kept,
+/// runs of `-` collapsed, at most 40 characters. `feat/login-page` →
+/// `feat-login-page`. Never empty (`clone`).
+pub fn slug(branch: &str) -> String {
+    let mut s = String::new();
+    for c in branch.chars().flat_map(char::to_lowercase) {
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            c
+        } else if c.is_alphanumeric() {
+            continue;
+        } else {
+            '-'
+        };
+        if c == '-' && (s.is_empty() || s.ends_with('-')) {
+            continue;
+        }
+        s.push(c);
     }
-    let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
-    let name = branch.strip_prefix(BRANCH_PREFIX)?;
-    let top = git(root, &["rev-parse", "--show-toplevel"]).ok()?;
-    let top = PathBuf::from(top);
-    (top.canonicalize().unwrap_or(top) == here && !name.is_empty())
-        .then(|| (repo, name.to_string()))
+    s.truncate(40);
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() {
+        "clone".to_string()
+    } else {
+        s
+    }
 }
 
-/// The dedicated session older clones ran in (and `clone --no-team`
-/// suggested): `<repo>-<name>`, as a session slug.
-pub fn session_name(repo: &Path, name: &str) -> String {
-    crate::runtime::session_slug(&format!("{}-{name}", repo_name(repo)))
-}
-
-/// A clone name: lowercase letters, digits and `-`, starting with a
-/// letter or digit, at most 40 characters (it is a branch, folder and
-/// part of a session name).
-pub fn check_name(name: &str) -> anyhow::Result<()> {
-    let ok = !name.is_empty()
-        && name.len() <= 40
-        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && !name.ends_with('-')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+/// Refuse a branch name git would refuse (`git check-ref-format --branch`),
+/// one it would expand (`@{-1}`: the output differs from the input), `@`
+/// and `HEAD` (git reads them as the current commit), and one that starts
+/// with `-` (it would read as an option).
+pub fn check_branch(repo: &Path, branch: &str) -> anyhow::Result<()> {
+    let ok = !branch.is_empty()
+        && !branch.starts_with('-')
+        && branch != "@"
+        && branch != "HEAD"
+        && git(repo, &["check-ref-format", "--branch", branch]).is_ok_and(|o| o == branch);
     if !ok {
-        bail!("bad clone name {name:?}: use lowercase letters, digits and '-' (at most 40)");
+        bail!(
+            "{branch:?} is not a valid git branch name (e.g. feat/login-page; see git check-ref-format)"
+        );
     }
     Ok(())
 }
@@ -206,24 +242,23 @@ fn seed() -> u64 {
     t ^ u64::from(std::process::id()).rotate_left(32)
 }
 
-fn branch_exists(repo: &Path, branch: &str) -> bool {
-    git_ok(
-        repo,
-        &[
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
+fn ref_exists(repo: &Path, full: &str) -> bool {
+    git_ok(repo, &["show-ref", "--verify", "--quiet", full])
 }
 
-/// The ref a new clone starts from. With an `origin` remote: fetch it, then
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    ref_exists(repo, &format!("refs/heads/{branch}"))
+}
+
+fn has_origin(repo: &Path) -> bool {
+    git(repo, &["remote"]).is_ok_and(|r| r.lines().any(|r| r.trim() == "origin"))
+}
+
+/// The ref a new branch starts from. With an `origin` remote: fetch it, then
 /// `origin/<its HEAD branch>` (asked from the remote, so a missing local
 /// `origin/HEAD` does not matter). Without one: local `main`, else `master`.
 pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
-    let remotes = git(repo, &["remote"])?;
-    if remotes.lines().any(|r| r.trim() == "origin") {
+    if has_origin(repo) {
         git(repo, &["fetch", "--quiet", "origin"]).context("git fetch")?;
         let sym = git(repo, &["ls-remote", "--symref", "origin", "HEAD"])?;
         let head = sym.lines().find_map(|l| {
@@ -235,15 +270,7 @@ pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
             return Ok(format!("origin/{b}"));
         }
         for b in ["main", "master"] {
-            if git_ok(
-                repo,
-                &[
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/remotes/origin/{b}"),
-                ],
-            ) {
+            if ref_exists(repo, &format!("refs/remotes/origin/{b}")) {
                 return Ok(format!("origin/{b}"));
             }
         }
@@ -257,47 +284,212 @@ pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
     bail!("no origin remote and no local main or master branch to start the clone from")
 }
 
-/// Fetch and add the worktree for clone `name` (generated when `None`).
-pub fn create(repo: &Path, name: Option<&str>) -> anyhow::Result<(Clone, String)> {
-    let base = fetch_base(repo)?;
-    let dir = clones_dir(repo);
-    let name = match name {
-        Some(n) => {
-            check_name(n)?;
-            n.to_string()
+// ───────────────────────────── worktrees and the record ─────────────────────────────
+
+/// `(path, branch)` of every worktree of `repo` (branch `None` when detached).
+fn worktrees(repo: &Path) -> anyhow::Result<Vec<(PathBuf, Option<String>)>> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let mut all = Vec::new();
+    let mut cur: Option<(PathBuf, Option<String>)> = None;
+    for line in out.lines().chain(std::iter::once("")) {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            cur = Some((PathBuf::from(p), None));
+        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+            if let Some(c) = cur.as_mut() {
+                c.1 = Some(b.to_string());
+            }
+        } else if line.is_empty() {
+            all.extend(cur.take());
         }
+    }
+    Ok(all)
+}
+
+/// One recorded clone (the record keeps what `git worktree list` cannot say:
+/// that a worktree is a clone, and its slug).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Record {
+    pub branch: String,
+    pub slug: String,
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+fn record_path(repo: &Path) -> anyhow::Result<PathBuf> {
+    Ok(git_common_dir(repo)?.join(RECORD_FILE))
+}
+
+/// The recorded clones of `repo` (none when the file is missing or unreadable).
+pub fn records(repo: &Path) -> Vec<Record> {
+    record_path(repo)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_records(repo: &Path, recs: &[Record]) -> anyhow::Result<()> {
+    let p = record_path(repo)?;
+    if recs.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(recs)?)
+        .with_context(|| format!("write {}", p.display()))
+}
+
+/// Record (or replace, by path) a clone.
+fn add_record(repo: &Path, r: Record) -> anyhow::Result<()> {
+    let mut recs = records(repo);
+    recs.retain(|x| canon(&x.path) != canon(&r.path));
+    recs.push(r);
+    save_records(repo, &recs)
+}
+
+fn drop_record(repo: &Path, path: &Path) -> anyhow::Result<()> {
+    let mut recs = records(repo);
+    let n = recs.len();
+    recs.retain(|x| canon(&x.path) != canon(path));
+    if recs.len() != n {
+        save_records(repo, &recs)?;
+    }
+    Ok(())
+}
+
+/// The slug of the clone at worktree `path` on `branch`, when it is one: its
+/// record, else an older `clone/<name>` branch, else a folder directly in
+/// `<repo>.clones/`. `None` for any other worktree.
+fn clone_slug(repo: &Path, recs: &[Record], path: &Path, branch: Option<&str>) -> Option<String> {
+    let here = canon(path);
+    if here == canon(repo) {
+        return None;
+    }
+    if let Some(r) = recs.iter().find(|r| canon(&r.path) == here) {
+        return Some(r.slug.clone());
+    }
+    if let Some(name) = branch
+        .and_then(|b| b.strip_prefix(LEGACY_BRANCH_PREFIX))
+        .filter(|n| !n.is_empty())
+    {
+        return Some(name.to_string());
+    }
+    let dir = canon(&clones_dir(repo));
+    (here.parent() == Some(dir.as_path()))
+        .then(|| here.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .flatten()
+}
+
+/// The clone `(repo, slug)` whose worktree is `root` (see [`clone_slug`]);
+/// `None` for the main worktree and any other project.
+pub fn clone_of(root: &Path) -> Option<(PathBuf, String)> {
+    let repo = main_repo(root).ok()?;
+    let here = root.canonicalize().ok()?;
+    let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"]).ok()?);
+    if canon(&top) != here {
+        return None;
+    }
+    let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let slug = clone_slug(&repo, &records(&repo), &here, branch.as_deref())?;
+    Some((repo, slug))
+}
+
+/// The dedicated session older clones ran in (and `clone --no-team`
+/// suggested): `<repo>-<name>`, as a session slug.
+pub fn session_name(repo: &Path, name: &str) -> String {
+    crate::runtime::session_slug(&format!("{}-{name}", repo_name(repo)))
+}
+
+/// `base`, or `base-2`, `base-3` … : the first slug no clone uses and no
+/// folder in `<repo>.clones/` holds.
+fn free_slug(repo: &Path, base: &str) -> anyhow::Result<String> {
+    let dir = clones_dir(repo);
+    let taken: Vec<String> = list(repo)?.into_iter().map(|c| c.name).collect();
+    (1..1000)
+        .map(|i| {
+            if i == 1 {
+                base.to_string()
+            } else {
+                format!("{base}-{i}")
+            }
+        })
+        .find(|s| !taken.contains(s) && !dir.join(s).exists())
+        .context("no free folder name for the clone")
+}
+
+/// Fetch and add the worktree for `branch` (generated when `None`): an
+/// existing local branch is checked out, one only on origin is checked out
+/// tracking it, else a new branch starts from [`fetch_base`]. Records the
+/// clone. Returns it and what it started from.
+pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, String)> {
+    if let Some(b) = branch {
+        check_branch(repo, b)?;
+    }
+    let base = fetch_base(repo)?;
+    let branch = match branch {
+        Some(b) => b.to_string(),
         None => {
             let s = seed();
             (0..64u64)
                 .map(|i| generated_name(s.wrapping_add(i.wrapping_mul(7919))))
                 .find(|n| {
-                    !dir.join(n).exists() && !branch_exists(repo, &format!("{BRANCH_PREFIX}{n}"))
+                    !clones_dir(repo).join(n).exists()
+                        && !branch_exists(repo, n)
+                        && !ref_exists(repo, &format!("refs/remotes/origin/{n}"))
                 })
-                .context("no free generated clone name: pass one")?
+                .context("no free generated clone name: pass a branch name")?
         }
     };
-    let branch = format!("{BRANCH_PREFIX}{name}");
+    if let Some((p, _)) = worktrees(repo)?
+        .into_iter()
+        .find(|(_, b)| b.as_deref() == Some(branch.as_str()))
+    {
+        bail!(
+            "branch {branch} is already checked out in {}: close that clone first, or pick another branch",
+            p.display()
+        );
+    }
+    let name = free_slug(repo, &slug(&branch))?;
+    let dir = clones_dir(repo);
     let path = dir.join(&name);
-    if path.exists() {
-        bail!("{} already exists", path.display());
-    }
-    if branch_exists(repo, &branch) {
-        bail!("branch {branch} already exists: pick another name (or delete the branch)");
-    }
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let p = path.to_string_lossy().into_owned();
-    git(
+    let remote = format!("origin/{branch}");
+    let from = if branch_exists(repo, &branch) {
+        git(repo, &["worktree", "add", "--quiet", &p, &branch])?;
+        format!("existing branch {branch}")
+    } else if has_origin(repo) && ref_exists(repo, &format!("refs/remotes/{remote}")) {
+        git(
+            repo,
+            &[
+                "worktree", "add", "--quiet", "--track", "-b", &branch, &p, &remote,
+            ],
+        )?;
+        remote
+    } else {
+        git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--no-track",
+                "-b",
+                &branch,
+                &p,
+                &base,
+            ],
+        )?;
+        base
+    };
+    add_record(
         repo,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "--no-track",
-            "-b",
-            &branch,
-            &p,
-            &base,
-        ],
+        Record {
+            branch: branch.clone(),
+            slug: name.clone(),
+            path: canon(&path),
+            workspace: None,
+        },
     )?;
     Ok((
         Clone {
@@ -307,33 +499,34 @@ pub fn create(repo: &Path, name: Option<&str>) -> anyhow::Result<(Clone, String)
             session: None,
             workspace: None,
         },
-        base,
+        from,
     ))
 }
 
-/// Every worktree of `repo` on a `clone/*` branch.
+/// Every clone of `repo`: recorded ones, older `clone/*` branches and
+/// worktrees directly in `<repo>.clones/` (see [`clone_slug`]).
 pub fn list(repo: &Path) -> anyhow::Result<Vec<Clone>> {
-    let out = git(repo, &["worktree", "list", "--porcelain"])?;
-    let mut clones = Vec::new();
-    let mut path: Option<PathBuf> = None;
-    for line in out.lines().chain(std::iter::once("")) {
-        if let Some(p) = line.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(p));
-        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
-            if let (Some(p), Some(name)) = (&path, b.strip_prefix(BRANCH_PREFIX)) {
-                clones.push(Clone {
-                    name: name.to_string(),
-                    branch: b.to_string(),
-                    path: p.clone(),
-                    session: crate::runtime::recorded_session(p).flatten(),
-                    workspace: crate::runtime::recorded_workspace(p),
-                });
-            }
-        } else if line.is_empty() {
-            path = None;
-        }
-    }
-    Ok(clones)
+    let recs = records(repo);
+    Ok(worktrees(repo)?
+        .into_iter()
+        .filter_map(|(p, b)| {
+            let name = clone_slug(repo, &recs, &p, b.as_deref())?;
+            let branch = b
+                .or_else(|| {
+                    recs.iter()
+                        .find(|r| canon(&r.path) == canon(&p))
+                        .map(|r| r.branch.clone())
+                })
+                .unwrap_or_default();
+            Some(Clone {
+                name,
+                branch,
+                session: crate::runtime::recorded_session(&p).flatten(),
+                workspace: crate::runtime::recorded_workspace(&p),
+                path: p,
+            })
+        })
+        .collect())
 }
 
 /// Whether the clone's workspace is still open in its session.
@@ -391,7 +584,7 @@ pub fn uncommitted(path: &Path) -> anyhow::Result<Vec<String>> {
 
 // ───────────────────────────── commands ─────────────────────────────
 
-/// `jonggrang clone [name]`: create the worktree, then (unless `--no-team`)
+/// `jonggrang clone [branch]`: create the worktree, then (unless `--no-team`)
 /// start its team with `up`.
 pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     match a.cmd {
@@ -400,7 +593,7 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
         None => {}
     }
     let repo = main_repo(root)?;
-    let (c, base) = create(&repo, a.name.as_deref())?;
+    let (c, from) = create(&repo, a.branch.as_deref())?;
     if !json {
         eprintln!(
             "{} clone {} at {} (branch {} from {})",
@@ -408,7 +601,7 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
             bold(&c.name),
             c.path.display(),
             c.branch,
-            base
+            from
         );
     }
     crate::setup::auto_init(&c.path)?;
@@ -425,6 +618,17 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     // user is in (runtime::up_place), never a new session.
     let p = crate::project::open(&c.path)?;
     let code = crate::orchestrate::up(&p, a.up, json)?;
+    if let Some(ws) = crate::runtime::recorded_workspace(&c.path) {
+        let _ = add_record(
+            &repo,
+            Record {
+                branch: c.branch.clone(),
+                slug: c.name.clone(),
+                path: canon(&c.path),
+                workspace: Some(ws),
+            },
+        );
+    }
     if !json && code == 0 {
         if let (Some(ws), Some(Some(s))) = (
             crate::runtime::recorded_workspace(&c.path),
@@ -455,7 +659,7 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
     }
     if clones.is_empty() {
         println!(
-            "no clones of {} (start one: jonggrang clone [name])",
+            "no clones of {} (start one: jonggrang clone [branch], e.g. feat/login)",
             repo.display()
         );
         return Ok(0);
@@ -484,14 +688,18 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-/// The clone `name`, or the one whose worktree holds `root`.
+/// The clone whose branch or slug is `name`, or the one whose worktree
+/// holds `root`.
 fn find(repo: &Path, root: &Path, name: Option<&str>) -> anyhow::Result<Clone> {
     let clones = list(repo)?;
     match name {
-        Some(n) => clones
-            .into_iter()
-            .find(|c| c.name == n)
-            .with_context(|| format!("no clone named {n:?} (see `jonggrang clone list`)")),
+        Some(n) => {
+            let by_branch = clones.iter().position(|c| c.branch == n);
+            let i = by_branch.or_else(|| clones.iter().position(|c| c.name == n));
+            i.map(|i| clones[i].clone()).with_context(|| {
+                format!("no clone with branch or name {n:?} (see `jonggrang clone list`)")
+            })
+        }
         None => {
             let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
             clones
@@ -592,6 +800,12 @@ fn close_cmd(root: &Path, a: CloseArgs, json: bool) -> anyhow::Result<i32> {
         return Ok(1);
     }
     if choice == CloseChoice::Push {
+        if c.branch.is_empty() {
+            bail!(
+                "{} is not on a branch: nothing to push, nothing was closed",
+                c.path.display()
+            );
+        }
         git(&c.path, &["push", "--quiet", "-u", "origin", &c.branch])
             .with_context(|| format!("push {}: nothing was closed", c.branch))?;
         if !json {
@@ -671,11 +885,13 @@ pub fn close(repo: &Path, c: &Clone) -> anyhow::Result<bool> {
     if let (false, Some(h)) = (inside, &h) {
         closed = close_team(h, repo, c);
     }
+    let key = canon(&c.path);
     let p = c.path.to_string_lossy().into_owned();
     if c.path.exists() {
         git(repo, &["worktree", "remove", "--force", &p])?;
     }
     git(repo, &["worktree", "prune"])?;
+    drop_record(repo, &key)?;
     let _ = std::fs::remove_dir(clones_dir(repo)); // only when empty
     if let (true, Some(h)) = (inside, &h) {
         eprintln!(
@@ -693,14 +909,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names() {
-        assert!(check_name("brisk-otter").is_ok());
-        assert!(check_name("a1").is_ok());
-        for bad in ["", "-a", "a-", "A", "a b", "a/b", "a.b", &"x".repeat(41)] {
-            assert!(check_name(bad).is_err(), "{bad:?}");
-        }
+    fn slugs() {
+        assert_eq!(slug("feat/login-page"), "feat-login-page");
+        assert_eq!(slug("Fix/Some_Bug.v2"), "fix-some-bug-v2");
+        assert_eq!(slug("login"), "login");
+        assert_eq!(slug("a//b--c/"), "a-b-c");
+        assert_eq!(slug("/"), "clone");
+        assert!(slug(&"x/".repeat(40)).len() <= 40);
         for s in 0..500 {
-            check_name(&generated_name(s)).unwrap();
+            let n = generated_name(s);
+            assert_eq!(slug(&n), n);
         }
         assert_ne!(generated_name(1), generated_name(2));
     }
@@ -752,7 +970,7 @@ mod tests {
         )
     }
 
-    /// A clone's team is a workspace `<repo>:<name>` in the parent's
+    /// A clone's team is a workspace `<slug>` in the parent's
     /// session: never a session of its own, and two clones share it.
     #[test]
     fn a_clone_is_a_workspace_in_the_parent_session() {
@@ -767,8 +985,8 @@ mod tests {
         let pb = place(&b.path, None, None, &["main"]);
         assert_eq!(pa.session, "main");
         assert_eq!(pb.session, "main");
-        assert_eq!(pa.label, "app:feat");
-        assert_eq!(pb.label, "app:two");
+        assert_eq!(pa.label, "feat");
+        assert_eq!(pb.label, "two");
         assert_eq!((pa.reuse, pb.reuse), (None, None));
         // From a pane: the session the caller is in.
         assert_eq!(
@@ -816,6 +1034,179 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].session.as_deref(), Some("main"));
         assert_eq!(l[0].workspace.as_deref(), Some("w3"));
+    }
+
+    /// `feat/login-page`: the branch verbatim, the slug for folder and label,
+    /// recorded in the parent's git dir.
+    #[test]
+    fn a_branch_name_is_kept_and_slugged_for_the_folder() {
+        let (_t, repo) = repo();
+        let (c, from) = create(&repo, Some("feat/login-page")).unwrap();
+        assert_eq!(c.branch, "feat/login-page");
+        assert_eq!(c.name, "feat-login-page");
+        assert_eq!(from, "main");
+        assert_eq!(c.path, clones_dir(&repo).join("feat-login-page"));
+        let head = git(&c.path, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        assert_eq!(head, "feat/login-page");
+        assert_eq!(
+            clone_of(&c.path),
+            Some((repo.clone(), "feat-login-page".into()))
+        );
+        assert_eq!(
+            place(&c.path, None, None, &["main"]).label,
+            "feat-login-page"
+        );
+        let recs = records(&repo);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(
+            (recs[0].branch.as_str(), recs[0].slug.as_str()),
+            ("feat/login-page", "feat-login-page")
+        );
+        let l = list(&repo).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0].name.as_str(), l[0].branch.as_str()),
+            ("feat-login-page", "feat/login-page")
+        );
+        // The same slug from another branch: a suffix.
+        let (d, _) = create(&repo, Some("feat/Login_Page")).unwrap();
+        assert_eq!(d.name, "feat-login-page-2");
+        assert_eq!(d.branch, "feat/Login_Page");
+        // Already checked out in a clone: refused.
+        let e = create(&repo, Some("feat/login-page")).unwrap_err();
+        assert!(e.to_string().contains("already checked out"), "{e}");
+        // The main worktree's branch too.
+        assert!(create(&repo, Some("main")).is_err());
+    }
+
+    #[test]
+    fn an_invalid_branch_name_is_refused() {
+        let (_t, repo) = repo();
+        for bad in [
+            "", "-x", "a b", "a..b", "feat/", "x.lock", "a~b", "@", "@{-1}",
+        ] {
+            let e = create(&repo, Some(bad)).unwrap_err();
+            assert!(
+                e.to_string().contains("not a valid git branch name"),
+                "{bad:?}: {e}"
+            );
+        }
+        assert!(!clones_dir(&repo).exists());
+    }
+
+    /// An existing branch is checked out with its commits, not recreated.
+    #[test]
+    fn an_existing_branch_is_checked_out() {
+        let (_t, repo) = repo();
+        sh(&repo, &["branch", "fix/x"]);
+        sh(
+            &repo,
+            &["commit", "--quiet", "--allow-empty", "-m", "on main"],
+        );
+        let tip = git(&repo, &["rev-parse", "fix/x"]).unwrap();
+        let (c, from) = create(&repo, Some("fix/x")).unwrap();
+        assert_eq!(from, "existing branch fix/x");
+        assert_eq!(c.name, "fix-x");
+        assert_eq!(git(&c.path, &["rev-parse", "HEAD"]).unwrap(), tip);
+    }
+
+    /// A branch only on origin is checked out tracking it.
+    #[test]
+    fn a_branch_on_origin_is_checked_out_tracking_it() {
+        let (_t, upstream) = repo();
+        sh(&upstream, &["branch", "feat/remote"]);
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().canonicalize().unwrap().join("app");
+        sh(
+            t.path(),
+            &[
+                "clone",
+                "--quiet",
+                &upstream.to_string_lossy(),
+                &repo.to_string_lossy(),
+            ],
+        );
+        let (c, from) = create(&repo, Some("feat/remote")).unwrap();
+        assert_eq!(from, "origin/feat/remote");
+        let up = git(&c.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap();
+        assert_eq!(up, "origin/feat/remote");
+        // A new branch starts from origin's HEAD branch.
+        let (_, from) = create(&repo, Some("feat/new")).unwrap();
+        assert_eq!(from, "origin/main");
+    }
+
+    /// `close` finds a clone by branch or by slug, removes the worktree and
+    /// the record, and keeps the branch.
+    #[test]
+    fn close_by_branch_and_by_slug() {
+        let (_t, repo) = repo();
+        let (a, _) = create(&repo, Some("feat/a")).unwrap();
+        let (b, _) = create(&repo, Some("feat/b")).unwrap();
+        let fa = find(&repo, &repo, Some("feat/a")).unwrap();
+        assert_eq!(fa.path, a.path);
+        let fb = find(&repo, &repo, Some("feat-b")).unwrap();
+        assert_eq!(fb.path, b.path);
+        // From inside the clone, no name.
+        assert_eq!(find(&repo, &a.path, None).unwrap().branch, "feat/a");
+        assert!(find(&repo, &repo, Some("nope")).is_err());
+        close(&repo, &fa).unwrap();
+        close(&repo, &fb).unwrap();
+        assert!(!a.path.exists() && !b.path.exists());
+        assert!(list(&repo).unwrap().is_empty());
+        assert!(records(&repo).is_empty());
+        assert!(branch_exists(&repo, "feat/a") && branch_exists(&repo, "feat/b"));
+        assert!(!clones_dir(&repo).exists());
+    }
+
+    /// Clones made before (branch `clone/<name>`, no record) are still listed,
+    /// recognised and closable by name or branch.
+    #[test]
+    fn legacy_clone_branches_are_still_clones() {
+        let (_t, repo) = repo();
+        let p = clones_dir(&repo).join("old");
+        sh(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "clone/old",
+                &p.to_string_lossy(),
+                "main",
+            ],
+        );
+        assert!(records(&repo).is_empty());
+        assert_eq!(clone_of(&p), Some((repo.clone(), "old".into())));
+        let l = list(&repo).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0].name.as_str(), l[0].branch.as_str()),
+            ("old", "clone/old")
+        );
+        assert_eq!(
+            find(&repo, &repo, Some("clone/old")).unwrap().path,
+            l[0].path
+        );
+        let c = find(&repo, &repo, Some("old")).unwrap();
+        close(&repo, &c).unwrap();
+        assert!(list(&repo).unwrap().is_empty());
+        // A worktree elsewhere on another branch is no clone.
+        let other = repo.parent().unwrap().join("elsewhere");
+        sh(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "side",
+                &other.to_string_lossy(),
+                "main",
+            ],
+        );
+        assert_eq!(clone_of(&other), None);
+        assert!(list(&repo).unwrap().is_empty());
     }
 
     fn fake(dir: &Path) -> crate::fakecandi::FakeCandi {

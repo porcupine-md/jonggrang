@@ -193,7 +193,7 @@ pub struct Place {
 
 /// Where `up` in `root` starts the team. A project: [`up_session`] with its
 /// own recorded session and default, in a new workspace `jonggrang:<project>`.
-/// A clone `(repo, name)` is a workspace `<repo>:<name>` in its parent's
+/// A clone `(repo, slug)` is a workspace labelled `<slug>` in its parent's
 /// session, never a session of its own: its recorded session while alive,
 /// else `$CANDI_SESSION` (the session the caller is in), else the parent's
 /// recorded live session, else the parent's default (`default(repo)`). Its
@@ -234,7 +234,7 @@ pub fn up_place(
     let reuse = recorded_workspace(root)
         .filter(|w| own.as_deref() == Some(session.as_str()) && ws_live(&session, w));
     Place {
-        label: format!("{}:{name}", crate::project::project_name(repo)),
+        label: name.to_string(),
         session,
         reuse,
     }

@@ -331,14 +331,42 @@ pub(super) fn resolve_board(
 const NOT_PROJECT: &str =
     "This pane is not inside a jonggrang project (no .jonggrang/ above its directory).";
 
-/// Branch prefix of jonggrang clones (`jonggrang clone <name>` makes
-/// `clone/<name>`).
-const CLONE_BRANCH_PREFIX: &str = "clone/";
+/// Branch prefix of clones made before `jonggrang clone` kept the user's
+/// branch name verbatim (`clone/<name>`): still recognised.
+const LEGACY_CLONE_BRANCH_PREFIX: &str = "clone/";
 
-/// Clone name of a space on `branch` when it is a linked checkout.
-pub(super) fn clone_name(branch: Option<&str>, linked: bool) -> Option<String> {
-    let name = branch?.strip_prefix(CLONE_BRANCH_PREFIX)?;
-    (linked && !name.is_empty()).then(|| name.to_owned())
+/// Suffix of the folder beside a repository that holds its clones
+/// (`<repo>.clones/<slug>`).
+const CLONES_DIR_SUFFIX: &str = ".clones";
+
+/// The clone a linked checkout at `cwd` on `branch` is, if any: a worktree
+/// in (a folder directly under) `<repo>.clones/`, or one on an older
+/// `clone/<name>` branch. It is closed by its branch, as the user typed it
+/// (`feat/login`); an older one by its name, a detached one by its folder.
+pub(super) fn clone_target(branch: Option<&str>, cwd: &str, linked: bool) -> Option<CloneTarget> {
+    if !linked {
+        return None;
+    }
+    let folder = std::path::Path::new(cwd).ancestors().find_map(|dir| {
+        let parent = dir.parent()?.file_name()?.to_str()?;
+        let in_clones =
+            parent.len() > CLONES_DIR_SUFFIX.len() && parent.ends_with(CLONES_DIR_SUFFIX);
+        in_clones.then(|| dir.file_name()?.to_str().map(str::to_owned))?
+    });
+    let legacy = branch
+        .and_then(|branch| branch.strip_prefix(LEGACY_CLONE_BRANCH_PREFIX))
+        .filter(|name| !name.is_empty());
+    let name = match (legacy, folder, branch) {
+        (Some(name), _, _) => name.to_owned(),
+        (None, Some(_), Some(branch)) => branch.to_owned(),
+        (None, Some(folder), None) => folder,
+        (None, None, _) => return None,
+    };
+    Some(CloneTarget {
+        root: cwd.to_owned(),
+        name,
+        branch: branch.map(str::to_owned),
+    })
 }
 
 /// The clone a "Close clone…" confirmation closes.
@@ -346,7 +374,10 @@ pub(super) fn clone_name(branch: Option<&str>, linked: bool) -> Option<String> {
 pub(crate) struct CloneTarget {
     /// Directory the command runs in (the clone's space directory).
     pub(super) root: String,
+    /// What `jonggrang clone close` is given: the branch, or the slug.
     pub(super) name: String,
+    /// The clone's git branch, when it is on one.
+    pub(super) branch: Option<String>,
 }
 
 /// What the client does with a `jonggrang.exec` job's outcome.
@@ -400,8 +431,9 @@ pub(crate) struct JonggrangJob {
 pub(super) const JONGGRANG_POLL_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(300);
 
-/// `clone [name]`; the server adds `--root <root>` (so a `JG_ROOT` it
-/// inherited cannot point the command at another project).
+/// `clone [branch]` (the branch name as typed); the server adds
+/// `--root <root>` (so a `JG_ROOT` it inherited cannot point the command at
+/// another project).
 pub(super) fn clone_args(name: &str) -> Vec<String> {
     let mut args = vec!["clone".to_owned()];
     if !name.is_empty() {
@@ -421,7 +453,7 @@ pub(super) fn clone_workspace(stdout: &str) -> Option<String> {
     })
 }
 
-/// `clone close <name> --no-push --yes`: there is no terminal to answer its
+/// `clone close <branch-or-slug> --no-push --yes`: there is no terminal to answer its
 /// questions, and candi already asked.
 pub(super) fn close_clone_args(target: &CloneTarget) -> Vec<String> {
     ["clone", "close", &target.name, "--no-push", "--yes"]
@@ -1143,16 +1175,16 @@ impl ClientShellState {
         });
     }
 
-    /// Space menu "New clone…": ask for the clone's name.
+    /// Space menu "New clone…": ask for the clone's branch name.
     pub(super) fn prompt_new_clone(&mut self, root: String) {
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-            title: "new clone (empty: generated name)",
+            title: "Branch name (e.g. feat/login)",
             input: TextEditor::new("", false),
             target: ClientRenameTarget::NewClone { root },
         }));
     }
 
-    /// `jonggrang clone [name]` for the repository at `root`.
+    /// `jonggrang clone [branch]` for the repository at `root`.
     pub(super) fn create_clone(
         &mut self,
         root: String,
@@ -1170,18 +1202,23 @@ impl ClientShellState {
 
     /// Space menu "Close clone…": confirm first.
     pub(super) fn confirm_close_clone(&mut self, target: CloneTarget) {
-        self.overlay = Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
-            workspace_id: String::new(),
-            close_group: false,
-            tab_target: None,
-            title: format!("Close clone {}?", target.name),
-            detail: format!(
-                "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
-                target.name
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: format!("Close clone {}?", target.name),
+                detail: format!(
+                "Stops its team and deletes its folder (uncommitted changes are lost); {} stays.",
+                match &target.branch {
+                    Some(branch) => format!("branch {branch}"),
+                    None => "its branch".to_owned(),
+                }
             ),
-            stop_agent: None,
-            close_clone: Some(target),
-        }));
+                stop_agent: None,
+                close_clone: Some(target),
+            },
+        ));
     }
 
     /// `jonggrang clone close <name> --no-push --yes`: the user confirmed.

@@ -312,8 +312,8 @@ pub(super) enum ClientRenameTarget {
         root: String,
         name: String,
     },
-    /// `jonggrang clone [name]` from the repository at `root`; an empty
-    /// name lets jonggrang generate one.
+    /// `jonggrang clone [branch]` from the repository at `root`; an empty
+    /// branch name lets jonggrang generate one.
     NewClone {
         root: String,
     },
@@ -515,9 +515,9 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 pub(super) enum ClientContextMenuAction {
     Rename,
     Close,
-    /// Name prompt, then `jonggrang clone [name]`.
+    /// Branch name prompt, then `jonggrang clone [branch]`.
     NewClone,
-    /// Confirmation, then `jonggrang clone close <name>`.
+    /// Confirmation, then `jonggrang clone close <branch-or-slug>`.
     CloseClone,
     ToggleGroup,
     NewTab,
@@ -558,9 +558,9 @@ pub(super) enum ClientContextMenuTarget {
         collapsed: bool,
         /// Directory `jonggrang clone` runs in (the space's directory).
         cwd: String,
-        /// Clone name when the space is a jonggrang clone: a linked
-        /// checkout on a `clone/<name>` branch.
-        clone: Option<String>,
+        /// The jonggrang clone the space is: a linked checkout under
+        /// `<repo>.clones/` (or on an older `clone/<name>` branch).
+        clone: Option<super::jonggrang::CloneTarget>,
     },
     Tab {
         tab_id: String,

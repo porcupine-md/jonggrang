@@ -1,5 +1,5 @@
-//! `jonggrang clone`: worktree beside the repo on `clone/<name>` from the
-//! latest main, `clone list`, `clone close` (push or confirmed drop, the
+//! `jonggrang clone`: worktree beside the repo on the user's branch, verbatim
+//! (folder: its slug), from the latest main, `clone list`, `clone close` (push or confirmed drop, the
 //! clone's workspace closed through a fake candi socket, branch kept).
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -194,26 +194,31 @@ fn list(w: &World) -> Vec<Value> {
 #[test]
 fn clone_starts_from_the_latest_origin_main_beside_the_repo() {
     let (w, newer) = world();
-    let out = ok(&jg(&w, &w.repo, &["--json", "clone", "foo", "--no-team"]));
+    let out = ok(&jg(
+        &w,
+        &w.repo,
+        &["--json", "clone", "feat/foo", "--no-team"],
+    ));
     let v: Value = serde_json::from_str(&out).unwrap();
-    let path = w.base.join("repo.clones/foo");
+    let path = w.base.join("repo.clones/feat-foo");
     assert_eq!(v["path"], json!(path));
-    assert_eq!(v["branch"], "clone/foo");
+    assert_eq!(v["branch"], "feat/foo");
+    assert_eq!(v["name"], "feat-foo");
     // No team yet: no session, no workspace (never a session of its own).
     assert!(v["session"].is_null() && v["workspace"].is_null(), "{v}");
     // Fetched: the clone is on origin's newer main, not the stale local one.
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), newer);
-    assert_eq!(git(&path, &["branch", "--show-current"]), "clone/foo");
+    assert_eq!(git(&path, &["branch", "--show-current"]), "feat/foo");
     // Its own fresh ledger; nothing was set up in the repo itself.
     assert!(path.join(".jonggrang/state.db").is_file());
     assert!(!w.repo.join(".jonggrang").exists());
     // The repo's own checkout did not move.
     assert_eq!(git(&w.repo, &["branch", "--show-current"]), "main");
 
-    let e = err(&jg(&w, &w.repo, &["clone", "foo", "--no-team"]));
-    assert!(e.contains("already exists"), "{e}");
-    let e = err(&jg(&w, &w.repo, &["clone", "Bad_Name", "--no-team"]));
-    assert!(e.contains("bad clone name"), "{e}");
+    let e = err(&jg(&w, &w.repo, &["clone", "feat/foo", "--no-team"]));
+    assert!(e.contains("already checked out"), "{e}");
+    let e = err(&jg(&w, &w.repo, &["clone", "bad..name", "--no-team"]));
+    assert!(e.contains("not a valid git branch name"), "{e}");
 }
 
 /// The team part is `up` run in the clone (same team config resolution):
@@ -298,23 +303,23 @@ fn clone_list_and_close_without_push() {
         }
     }
     // The branch stays; nothing was pushed.
-    git(&w.repo, &["rev-parse", "--verify", "refs/heads/clone/foo"]);
+    git(&w.repo, &["rev-parse", "--verify", "refs/heads/foo"]);
     let remote_heads = git(&w.remote, &["for-each-ref", "--format=%(refname)"]);
-    assert!(!remote_heads.contains("clone/foo"), "{remote_heads}");
+    assert!(!remote_heads.contains("heads/foo"), "{remote_heads}");
     assert!(list(&w).is_empty());
 }
 
 #[test]
 fn clone_close_from_inside_pushes_the_branch() {
     let (w, _) = world();
-    ok(&jg(&w, &w.repo, &["clone", "bar", "--no-team"]));
-    let path = w.base.join("repo.clones/bar");
+    ok(&jg(&w, &w.repo, &["clone", "feat/bar", "--no-team"]));
+    let path = w.base.join("repo.clones/feat-bar");
     let sha = commit(&path, "c.txt", "work in the clone");
-    // No name: the clone the cwd is in.
+    // No name: the clone the cwd is in. The real branch name is pushed.
     ok(&jg(&w, &path, &["clone", "close", "--push"]));
-    assert_eq!(git(&w.remote, &["rev-parse", "refs/heads/clone/bar"]), sha);
+    assert_eq!(git(&w.remote, &["rev-parse", "refs/heads/feat/bar"]), sha);
     assert!(!path.exists());
-    git(&w.repo, &["rev-parse", "--verify", "refs/heads/clone/bar"]);
+    git(&w.repo, &["rev-parse", "--verify", "refs/heads/feat/bar"]);
 
     let e = err(&jg(&w, &w.repo, &["clone", "close", "--push"]));
     assert!(e.contains("not inside a clone"), "{e}");
