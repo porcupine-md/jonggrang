@@ -203,10 +203,10 @@ type DumpRule = (&'static str, &'static [&'static str]);
 const INTERPRETERS: &[(&str, &[DumpRule])] = &[
     (
         r"^(python|pypy)[0-9.]*$",
-        &[(
-            "environ",
-            &["[", ".get", ".setdefault", ".pop", ".copy", ".update"],
-        )],
+        &[
+            ("environ", &["[", ".get", ".setdefault", ".pop"]),
+            ("environb", &["[", ".get", ".setdefault", ".pop"]),
+        ],
     ),
     (
         r"^(node|nodejs|bun|deno)$",

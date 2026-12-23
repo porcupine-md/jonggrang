@@ -1881,6 +1881,8 @@ fn env_dump_forms_table() {
         ("cat /proc/*/environ", true),
         ("python3 -c 'print(os.environ)'", true),
         ("python3 -c 'import os; print(dict(os.environ))'", true),
+        ("python3 -c 'import os;print(os.environ.copy())'", true),
+        ("python3 -c 'import os;print(os.environb)'", true),
         ("node -e 'console.log(process.env)'", true),
         ("perl -e 'print %ENV'", true),
         ("ruby -e 'p ENV'", true),
@@ -1893,14 +1895,21 @@ fn env_dump_forms_table() {
         ("compgen -A export", true),
         ("python3 -c 'open(\".env\").read()'", false),
         ("python3 - <<EOF\nprint(open('./.env').read())\nEOF", false),
-        ("node -e \"console.log(require('fs').readFileSync('.env', 'utf8'))\"", false),
+        (
+            "node -e \"console.log(require('fs').readFileSync('.env', 'utf8'))\"",
+            false,
+        ),
         ("git show HEAD:.env", false),
         ("git show HEAD~1:app/.env", false),
         ("git log -p -- .env", false),
     ];
     for (cmd, everyone) in blocked {
         let o = run(&managed, cmd);
-        assert_eq!(o.policy, Some("block-secret-commands"), "managed {cmd}: {o:?}");
+        assert_eq!(
+            o.policy,
+            Some("block-secret-commands"),
+            "managed {cmd}: {o:?}"
+        );
         let o = run(&human, cmd);
         assert_eq!(is_block(&o), *everyone, "unmanaged {cmd}: {o:?}");
     }
