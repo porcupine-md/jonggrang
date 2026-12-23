@@ -32,6 +32,7 @@ mod report;
 mod reviewflow;
 mod runtime;
 mod identity;
+mod placement;
 mod security;
 mod setup;
 mod skill;
@@ -150,6 +151,9 @@ enum Cmd {
     #[command(name = "branch", alias = "clone")]
     Clone(clone::CloneArgs),
     /// Show a tab's layout preset, or re-arrange its panes into one.
+    /// `jonggrang layout apply`: move running agents to the tabs their
+    /// placement gives them (after `placement` changed), lay out and order
+    /// the tabs.
     Layout {
         tab: String,
         /// rows | columns | grid | main-top | main-left. Omit to print the current preset.
@@ -386,6 +390,10 @@ pub enum AgentCmd {
     Show(agentcmd::ShowArgs),
     /// Registered agents, with a marker for hidden panes.
     List,
+    /// Lead: move running agents to a placement now: `--to tab` (a tab
+    /// each), `role` (workers / reviewers tabs) or `pane` (share `--tab`,
+    /// laid out by `--layout`). `--save` writes it to jonggrang.yaml.
+    Place(placement::PlaceArgs),
     /// Rename an agent; the old name stays as an alias.
     Rename {
         agent: String,
@@ -529,6 +537,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Agent(AgentCmd::Prune) => agentcmd::prune(&project::open(&root)?, json),
         Cmd::Agent(AgentCmd::Show(a)) => agentcmd::show(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::List) => agentcmd::list(&project::open(&root)?, json),
+        Cmd::Agent(AgentCmd::Place(a)) => placement::place(&project::open(&root)?, a, json),
         Cmd::Agent(AgentCmd::Rename {
             agent,
             new_name,
@@ -536,6 +545,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }) => rename::run_with(&project::open(&root)?, &agent, &new_name, save, json),
         Cmd::Pane(cmd) => pane::run(&project::open(&root)?, cmd, json),
         Cmd::Compact { action } => compact::run(&project::open(&root)?, &action, json),
+        Cmd::Layout {
+            tab,
+            preset: None,
+            board: None,
+            save: false,
+        } if tab == "apply" => placement::apply_cmd(&project::open(&root)?, json),
         Cmd::Layout {
             tab,
             preset,

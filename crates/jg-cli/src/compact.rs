@@ -100,8 +100,23 @@ fn on(p: &Project, json: bool) -> anyhow::Result<i32> {
         }
         return Ok(0);
     }
+    let file = Team::load_or_default(&p.root)?;
+    if file.placement == crate::placement::Placement::Tab {
+        // Every agent has a tab of its own and the board stays with the
+        // lead: compact mode only collapses the sidebar (candi does that).
+        if json {
+            print_json(&json!({"compact": false, "changed": false, "hid": [],
+                "board": null, "placement": "tab"}));
+        } else {
+            println!(
+                "{} placement tab: agents keep their own tabs, nothing to hide",
+                green("✔")
+            );
+        }
+        return Ok(0);
+    }
     let r = agentcmd::running(p)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::augment(p, &file);
     let mut st = State {
         at: now(),
         ..State::default()
@@ -209,7 +224,7 @@ fn off(p: &Project, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     };
     let r = agentcmd::running(p)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let mut tabs: Vec<String> = Vec::new();
     let mut shown = Vec::new();
     let mut errors = Vec::new();
@@ -439,7 +454,8 @@ mod tests {
     fn project(dir: &std::path::Path, socket: &std::path::Path, workers: usize) -> Project {
         std::fs::write(
             dir.join("jonggrang.yaml"),
-            "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n",
+            // Agents share the team tab (in `tab` placement compact hides nothing).
+            "placement: pane\ntabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n",
         )
         .unwrap();
         let p = crate::project::open_unchecked(dir).unwrap();

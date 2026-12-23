@@ -275,6 +275,10 @@ fn team() -> Proj {
     let fake = Fake::start(&dir.path().join("candi.sock"));
     let p = Proj { dir, fake };
     p.ok(None, &["init"]);
+    // Agents share the `team` tab here (tab placement: placement's own tests).
+    let f = p.root().join("jonggrang.yaml");
+    let yaml = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, format!("placement: pane\n{yaml}")).unwrap();
     std::fs::write(
         p.root().join(".jonggrang/runtime.json"),
         json!({"socket": p.root().join("candi.sock"), "session": "s1",

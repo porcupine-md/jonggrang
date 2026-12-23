@@ -201,6 +201,10 @@ pub struct WizardArgs {
     /// `reuse_gone: true` (the default).
     #[arg(long)]
     pub reuse_gone: bool,
+    /// Where workers and reviewers go: tab (a tab each, the default) |
+    /// role (a workers and a reviewers tab) | pane (shared agents tab).
+    #[arg(long, value_name = "tab|role|pane")]
+    pub placement: Option<String>,
     /// Write without asking (no questions, even on a terminal).
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -226,6 +230,7 @@ impl WizardArgs {
             || self.git
             || self.no_reuse_gone
             || self.reuse_gone
+            || self.placement.is_some()
     }
 }
 
@@ -245,6 +250,7 @@ pub struct Answers {
     pub files: bool,
     pub git: bool,
     pub reuse_gone: bool,
+    pub placement: crate::placement::Placement,
 }
 
 impl Default for Answers {
@@ -261,6 +267,7 @@ impl Default for Answers {
             files: true,
             git: true,
             reuse_gone: true,
+            placement: crate::placement::Placement::Tab,
         }
     }
 }
@@ -320,6 +327,7 @@ fn extra_tab(name: &str, kind: TabKind) -> TabSpec {
         layout: Preset::MainTop,
         board: Board::None,
         kind,
+        synthetic: false,
     }
 }
 
@@ -373,6 +381,7 @@ impl Answers {
             files: t.tabs.iter().any(|x| x.kind == TabKind::Files),
             git: t.tabs.iter().any(|x| x.kind == TabKind::Git),
             reuse_gone: t.reuse_gone,
+            placement: t.placement,
         }
     }
 
@@ -456,6 +465,9 @@ impl Answers {
         if a.reuse_gone {
             self.reuse_gone = true;
         }
+        if let Some(p) = &a.placement {
+            self.placement = p.parse().map_err(|e: String| anyhow::anyhow!("--placement {e}"))?;
+        }
         Ok(())
     }
 
@@ -468,6 +480,7 @@ impl Answers {
         let mut t = base.clone();
         t.max_agents = self.max_agents;
         t.reuse_gone = self.reuse_gone;
+        t.placement = self.placement;
         t.profiles = self.profiles.clone();
 
         // Tabs.
@@ -528,6 +541,7 @@ impl Answers {
             effort: s.effort.clone(),
             profile: None,
             focus: None,
+            placement: None,
         };
         if self.lead != before.lead {
             match t.agents.iter().position(|a| a.role() == Role::Lead) {
@@ -587,7 +601,14 @@ impl Answers {
 // Editing the YAML in place.
 
 /// The top-level keys the wizard writes, in file order.
-const MANAGED: &[&str] = &["max_agents", "tabs", "agents", "profiles", "reuse_gone"];
+const MANAGED: &[&str] = &[
+    "max_agents",
+    "placement",
+    "tabs",
+    "agents",
+    "profiles",
+    "reuse_gone",
+];
 
 /// The result of [`edit_yaml`].
 #[derive(Debug, Clone, PartialEq)]
@@ -764,6 +785,15 @@ impl Target {
         Target::Project(team::path(root))
     }
 
+    /// The target whose file is `path`: the global file, else a project's.
+    pub fn at(path: &Path) -> Target {
+        if team::global_path().as_deref() == Some(path) {
+            Target::Global(path.to_path_buf())
+        } else {
+            Target::Project(path.to_path_buf())
+        }
+    }
+
     pub fn path(&self) -> &Path {
         match self {
             Target::Global(p) | Target::Project(p) => p,
@@ -886,7 +916,13 @@ impl Plan {
 
 /// The edit for `answers` over `l`.
 pub fn plan(path: &Path, l: &Loaded, answers: &Answers) -> anyhow::Result<Plan> {
-    let new = answers.apply_to(&l.team);
+    plan_team(path, l, &answers.apply_to(&l.team))
+}
+
+/// The edit that turns `l` into `new` (only the keys that differ are
+/// rewritten; see [`edit_yaml`]).
+pub fn plan_team(path: &Path, l: &Loaded, new: &Team) -> anyhow::Result<Plan> {
+    let new = new.clone();
     let mut edit = edit_yaml(&l.src, &l.team, &new)?;
     if l.broken.is_some() {
         edit.lost_comments = true;
@@ -1160,6 +1196,13 @@ pub fn interview(
         yn(d.reuse_gone),
         yes_no,
     )?;
+    let placement = ask(
+        inp,
+        out,
+        "Agent placement (tab: a tab each / role: workers and reviewers tabs / pane: shared team tab)",
+        d.placement.as_str(),
+        |s| s.parse::<crate::placement::Placement>().map_err(anyhow::Error::msg),
+    )?;
     Ok(Answers {
         lead,
         workers,
@@ -1172,6 +1215,7 @@ pub fn interview(
         files,
         git,
         reuse_gone,
+        placement,
     })
 }
 
@@ -1291,6 +1335,7 @@ pub fn answers_json(a: &Answers) -> serde_json::Value {
         "files": a.files,
         "git": a.git,
         "reuse_gone": a.reuse_gone,
+        "placement": a.placement.as_str(),
     })
 }
 
@@ -1320,7 +1365,7 @@ pub enum TeamCmd {
         #[arg(long)]
         global: bool,
         #[command(flatten)]
-        team: WizardArgs,
+        team: Box<WizardArgs>,
     },
 }
 
@@ -1391,6 +1436,7 @@ pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32
                 yn(a.git)
             );
             println!("  reuse_gone  {}", yn(a.reuse_gone));
+            println!("  placement   {}", a.placement);
             Ok(0)
         }
         TeamCmd::Set { global, team } => {
@@ -1399,11 +1445,16 @@ pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32
             let p = from_flags(t.path(), &l, &team)?;
             let write = !team.print && p.changed();
             let bak = if write { p.write()? } else { None };
+            // A new placement moves the running team's agents now.
+            let moved = (write && p.team.placement != l.team.placement)
+                .then(|| crate::placement::reapply(root, t.path()))
+                .flatten();
             if json_out {
                 crate::task::print_json(&json!({
                     "scope": t.scope(),
                     "path": t.path(),
                     "written": write,
+                    "moved": moved,
                     "changed": p.changed(),
                     "backup": bak,
                     "diff": p.diff(),
@@ -1421,6 +1472,9 @@ pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32
                         p.edit.keys.join(", "),
                         b.display()
                     );
+                }
+                for m in moved.iter().flatten() {
+                    println!("moved {} to tab {} (from {})", m.name, m.to, m.from);
                 }
             } else {
                 println!("{} unchanged", t.path().display());
@@ -1650,10 +1704,10 @@ env_passthrough: [DATABASE_URL]
         assert!(r.is_none());
         assert!(String::from_utf8_lossy(&out).contains("no changes"));
         // lead, workers=2, same? n, w1, w2, reviewer, profiles, max, then
-        // Enter for the rest, confirm.
+        // Enter for the rest (… reuse_gone, placement), confirm.
         let mut out = Vec::new();
         let plan = interactive(
-            &mut feed("pi@high\n2\nn\nclaude\ncodex@low\nclaude:opus@max\n\n\n\n\n\n\n\ny\n"),
+            &mut feed("pi@high\n2\nn\nclaude\ncodex@low\nclaude:opus@max\n\n\n\n\n\n\n\n\ny\n"),
             &mut out,
             &p,
             &l,
@@ -1687,8 +1741,8 @@ env_passthrough: [DATABASE_URL]
         let mut out = Vec::new();
         let r = interactive(
             &mut feed(concat!(
-                "nosuch\n\n3\ny\n\n\n\n1\n\n\n\n\n\n",
-                "\n\n\n\n\n\n6\n\n\n\n\n\nn\n"
+                "nosuch\n\n3\ny\n\n\n\n1\n\n\n\n\n\n\n",
+                "\n\n\n\n\n\n6\n\n\n\n\n\n\nn\n"
             )),
             &mut out,
             &p,

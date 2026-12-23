@@ -176,7 +176,7 @@ fn write_team(root: &Path, layout: &str, board: &str) {
     std::fs::write(
         root.join("jonggrang.yaml"),
         format!(
-            "tabs:\n  - name: team\n    layout: {layout}\n    board: {board}\n  - name: files\n    kind: files\n  - name: git\n    kind: git\nagents:\n  - {{name: lead, role: lead, harness: claude, tab: team}}\n  - {{name: worker-1, harness: claude, tab: team}}\n  - {{name: worker-2, harness: pi, tab: team}}\n"
+            "placement: pane\ntabs:\n  - name: team\n    layout: {layout}\n    board: {board}\n  - name: files\n    kind: files\n  - name: git\n    kind: git\nagents:\n  - {{name: lead, role: lead, harness: claude, tab: team}}\n  - {{name: worker-1, harness: claude, tab: team}}\n  - {{name: worker-2, harness: pi, tab: team}}\n"
         ),
     )
     .unwrap();

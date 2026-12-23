@@ -48,6 +48,8 @@ Add the global `--json` flag for machine output.
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
 | `jonggrang task cancel tN --reason "…"` | Drop a task that is no longer needed (⊘ cancelled, terminal): leases released, its agent told, queued dependents blocked. Not for done/approval |
 | `jonggrang agent hide <agent>` / `agent show <agent>` or `--all` | Park or restore a pane. The agent stays live: same task, leases and messages |
+| `jonggrang agent place <agents…\|all> --to tab\|role\|pane [--tab T] [--layout L] [--save]` | Lead: move running agents to a placement now (a tab each, workers/reviewers tabs, or sharing tab T) |
+| `jonggrang layout apply` | Move running agents to the tabs their `placement` gives them (after editing it), lay out and order the tabs |
 | `jonggrang agent restart <agent>` | Re-spawn a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab; a task it still holds stays its own |
 | `jonggrang agent forget <agent>` / `jonggrang agent prune` | Remove gone agents from the team, freeing their names (`prune`: every gone agent not holding a task) |
 | `jonggrang agent list` | Agents, with `hidden` on a parked pane |

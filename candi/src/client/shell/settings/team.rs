@@ -113,6 +113,8 @@ pub(crate) struct TeamForm {
     pub(crate) reviewer: Option<AgentSel>,
     pub(crate) profiles: Vec<(String, AgentSel)>,
     pub(crate) max_agents: usize,
+    /// Where workers and reviewers go: tab | role | pane.
+    pub(crate) placement: String,
     pub(crate) layout: String,
     pub(crate) board: String,
     pub(crate) files: bool,
@@ -120,6 +122,9 @@ pub(crate) struct TeamForm {
 }
 
 pub(crate) const LAYOUTS: [&str; 5] = ["main-top", "main-left", "rows", "columns", "grid"];
+/// `tab`: a tab per agent; `role`: a workers and a reviewers tab; `pane`:
+/// agents share the team tab.
+pub(crate) const PLACEMENTS: [&str; 3] = ["tab", "role", "pane"];
 pub(crate) const BOARDS: [&str; 3] = ["right", "bottom", "tab"];
 
 /// `team show --json` / `team set --json`: the answers and the file.
@@ -153,6 +158,7 @@ pub(crate) fn parse_team(stdout: &str) -> Result<(TeamForm, String, bool), Strin
         reviewer: answers["reviewer"].as_str().map(AgentSel::parse),
         profiles,
         max_agents: answers["max_agents"].as_u64().unwrap_or(6) as usize,
+        placement: answers["placement"].as_str().unwrap_or("tab").to_owned(),
         layout: answers["layout"].as_str().unwrap_or("main-top").to_owned(),
         board: answers["board"].as_str().unwrap_or("right").to_owned(),
         files: answers["files"].as_bool().unwrap_or(true),
@@ -211,6 +217,7 @@ pub(crate) fn team_set_args(form: &TeamForm, loaded: Option<&TeamForm>, global: 
         }
     }
     args.extend(["--max-agents".into(), form.max_agents.to_string()]);
+    args.extend(["--placement".into(), form.placement.clone()]);
     args.extend(["--layout".into(), form.layout.clone()]);
     args.extend(["--board".into(), form.board.clone()]);
     args.push(if form.files { "--files" } else { "--no-files" }.into());
@@ -255,6 +262,7 @@ pub(crate) enum Row {
     Reviewer,
     AddProfile,
     MaxAgents,
+    Placement,
     Layout,
     Board,
     Files,
@@ -347,6 +355,7 @@ impl TeamSettings {
             rows.push(Row::AddProfile);
             rows.extend([
                 Row::MaxAgents,
+                Row::Placement,
                 Row::Layout,
                 Row::Board,
                 Row::Files,
@@ -484,6 +493,12 @@ impl TeamSettings {
             Row::MaxAgents => {
                 if let Some(form) = self.form.as_mut() {
                     form.max_agents = (form.max_agents as isize + step).max(1) as usize;
+                }
+            }
+            Row::Placement => {
+                if let Some(form) = self.form.as_mut() {
+                    let all: Vec<String> = PLACEMENTS.iter().map(|s| (*s).to_owned()).collect();
+                    form.placement = cycle(&all, &form.placement, step);
                 }
             }
             Row::Layout => {
@@ -650,6 +665,10 @@ impl TeamSettings {
             Row::MaxAgents => (
                 "max agents".into(),
                 form.map(|f| f.max_agents.to_string()).unwrap_or_default(),
+            ),
+            Row::Placement => (
+                "placement".into(),
+                form.map(|f| f.placement.clone()).unwrap_or_default(),
             ),
             Row::Layout => ("layout".into(), form.map(|f| f.layout.clone()).unwrap_or_default()),
             Row::Board => ("board".into(), form.map(|f| f.board.clone()).unwrap_or_default()),
@@ -1183,6 +1202,7 @@ mod tests {
             reviewer: None,
             profiles: vec![("deep".into(), AgentSel::parse("pi@high"))],
             max_agents: 6,
+            placement: "tab".into(),
             layout: "main-top".into(),
             board: "right".into(),
             files: true,
@@ -1244,7 +1264,7 @@ mod tests {
             strings(&[
                 "--json", "team", "set", "--global", "--lead", "claude:opus@max", "--workers",
                 "0", "--reviewer", "codex@high", "--profile", "deep=none", "--max-agents", "6",
-                "--layout", "main-top", "--board", "right", "--no-files", "--git",
+                "--placement", "tab", "--layout", "main-top", "--board", "right", "--no-files", "--git",
             ])
         );
         let args = team_set_args(&loaded, Some(&loaded), false);

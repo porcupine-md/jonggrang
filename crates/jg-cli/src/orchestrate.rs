@@ -705,7 +705,7 @@ fn build_tab_panes(
 
 /// `tab.create` with the first pane's env (`JG_AGENT` etc.). Returns
 /// `(tab_id, root_pane_id)`.
-fn tab_with_env(
+pub(crate) fn tab_with_env(
     h: &Candi,
     ws: &str,
     label: &str,
@@ -993,6 +993,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // the launch flags and run every hook twice: take ours out first.
     crate::setup::migrate_project_files(&p.root, json)?;
     let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();
+    // Placement: workers and reviewers in a tab each, or the role tabs
+    // (added after the main tab).
+    let spec = crate::placement::place_members(&spec, &mut team);
     let project = p.name();
     // A clone is a workspace in its parent's session (runtime::up_place).
     let clone = crate::clone::clone_of(&p.root);
@@ -1034,6 +1037,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     for k in p.ledger.meta_keys("layout.live.").unwrap_or_default() {
         let _ = p.ledger.take_meta(&k);
     }
+    // …and the team file's placement, not a past `agent place`.
+    crate::placement::clear_overrides(p);
     // Hooks and tools go in at launch (flags / pane env), never into the
     // project's or the user's harness config.
     let launches: Vec<AgentLaunch> = team
@@ -2077,6 +2082,7 @@ agents:
             layout: jg_runtime::layout::Preset::Rows,
             board: jg_runtime::layout::Board::Bottom,
             kind: crate::team::TabKind::Agents,
+            synthetic: false,
         };
         let members = ["p1".to_string(), "p2".into(), "p3".into()];
         apply_tab_layout(&h, "w1", "t1", &tab, &members, Some("p9")).unwrap();
@@ -2129,6 +2135,7 @@ agents:
             layout: jg_runtime::layout::Preset::Rows,
             board: jg_runtime::layout::Board::Bottom,
             kind: crate::team::TabKind::Agents,
+            synthetic: false,
         }
     }
 

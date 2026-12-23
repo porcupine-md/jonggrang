@@ -46,7 +46,7 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 | search / read / record memory | `mem_search`, `mem_get`, `mem_add` | `jg_mem_search`, `jg_mem_get`, `jg_mem_add` |
 | report context use | `heartbeat` | automatic |
 | add / cancel a task (lead only) | `task_add`, `task_cancel` | `jonggrang task add …`, `jg_task_cancel` |
-| manage the team (lead only) | `agent_add`, `agent_stop`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show`, `agent_rename` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_rename`, else `jonggrang agent …` |
+| manage the team (lead only) | `agent_add`, `agent_stop`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show`, `agent_place`, `agent_rename` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_place`, `jg_agent_rename`, else `jonggrang agent …` |
 | candi in my own space only: read any pane; type only into my own agent pane (`jonggrang skill lead`) | `pane_list`, `pane_read`, `pane_wait_output`, `pane_send`, `pane_keys`; lead only: `pane_run`, `agent_prompt`, `pane_split`, `pane_close`, `pane_move`, `pane_focus`, `tab_create`, `tab_close`, `tab_rename` | `jg_pane_list`, `jg_pane_read`, `jg_pane_wait_output`, `jg_pane_send`, `jg_pane_keys`, `jg_pane_run`, `jg_agent_prompt`, `jg_pane_split`, `jg_pane_close`, `jg_pane_move`, `jg_pane_focus`, `jg_tab_create`, `jg_tab_close`, `jg_tab_rename` |
 
 ## Work loop (worker)

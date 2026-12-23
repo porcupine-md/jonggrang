@@ -110,6 +110,36 @@ Every change is broadcast to all agents. Agents are identified by a stable id
 `jonggrang layout <tab> <preset>` rearranges a tab (rows, columns, grid,
 main-top, main-left) if the panes get crowded.
 
+### Where agents sit (placement)
+
+`placement:` in `jonggrang.yaml` says where workers and reviewers go; you and
+the board always stay in the main tab:
+
+- `tab` (default): a tab each, named after the agent. Tabs run: main tab,
+  workers by number, reviewers, files, git, `hidden` last.
+- `role`: one `workers` and one `reviewers` tab (grid, or the layout of a tab
+  of that name in the file).
+- `pane`: agents share the agents tab their entry names (the old layout:
+  rows | columns | grid | main-top | main-left).
+
+`agent_add {placement, tab}` overrides it for one agent. `agent_place
+{agents, to, tab?, layout?, save?}` (lead only; `jonggrang agent place …`)
+moves running agents now, without restarting them; `save: true` also writes
+it to `jonggrang.yaml`. Prompts the user may give you:
+
+- "put worker-1 and worker-2 side by side in one tab" →
+  `agent_place {agents: ["worker-1", "worker-2"], to: "pane", tab: "duo", layout: "columns"}`
+- "give every agent its own tab again" → `agent_place {agents: ["all"], to: "tab"}`
+- "group the workers in one tab, reviewers in another" →
+  `agent_place {agents: ["all"], to: "role"}`
+- "keep it that way" → the same call with `save: true`.
+
+Hide parks a pane in `hidden` (its own tab closes); show brings it back to
+its placement, reopening its tab. Stopping an agent closes its own tab. After
+the user edits `placement:` (or changes it in candi Settings → Team), `jonggrang
+layout apply` moves the running agents; Settings does it by itself. Compact
+mode with `placement: tab` only collapses the sidebar.
+
 ### Autoscale
 
 An `autoscale:` block in `jonggrang.yaml` lets the board size the team for you,

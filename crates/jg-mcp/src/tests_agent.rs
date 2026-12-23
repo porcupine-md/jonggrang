@@ -15,6 +15,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "agent_forget",
     "agent_hide",
     "agent_show",
+    "agent_place",
     "agent_rename",
 ];
 
@@ -61,6 +62,7 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         ("agent_forget", json!({"all": true})),
         ("agent_hide", json!({"agent": "w9"})),
         ("agent_show", json!({"all": true})),
+        ("agent_place", json!({"agents": ["w9"], "to": "tab"})),
     ] {
         let (t, err) = call(tool, args, &worker(), &l, &i);
         assert!(err && t.contains("only the lead"), "{tool}: {t}");
@@ -94,6 +96,12 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
     ok("agent_hide", json!({"all": true}));
     ok("agent_show", json!({"agent": "w9"}));
     ok("agent_show", json!({"all": true}));
+    ok("agent_add", json!({"placement": "role"}));
+    ok(
+        "agent_place",
+        json!({"agents": ["worker-1", "worker-2"], "to": "pane", "tab": "duo", "layout": "columns", "save": true}),
+    );
+    ok("agent_place", json!({"agents": ["all"], "to": "tab"}));
     assert_eq!(
         calls(),
         [
@@ -112,6 +120,9 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
             "agent hide --all --json",
             "agent show w9 --json",
             "agent show --all --json",
+            "agent add --role worker --json --placement role",
+            "agent place --to pane --tab duo --layout columns --save --json -- worker-1 worker-2",
+            "agent place --to tab --json -- all",
         ]
     );
 
@@ -130,6 +141,10 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         ("agent_add", json!({"harness": "nosuch"}), "claude, pi"),
         ("agent_add", json!({"effort": "turbo"}), "unknown effort"),
         ("agent_restart", json!({}), "agent"),
+        ("agent_add", json!({"placement": "side"}), "tab, role or pane"),
+        ("agent_place", json!({"agents": [], "to": "tab"}), "at least one"),
+        ("agent_place", json!({"agents": ["w9"], "to": "left"}), "tab, role or pane"),
+        ("agent_place", json!({"to": "tab"}), "agents"),
     ] {
         let (t, err) = call(tool, args, &lead, &l, &i);
         assert!(err && t.contains(want), "{tool}: {t}");

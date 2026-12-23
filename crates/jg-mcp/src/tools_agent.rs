@@ -1,6 +1,6 @@
 //! Lead tools that change the running team: `agent_add` (with `save`),
 //! `agent_stop`, `agent_restart`, `agent_forget` (`all` = prune),
-//! `agent_hide`, `agent_show` and `agent_rename`. All are lead only. Except
+//! `agent_hide`, `agent_show`, `agent_place` and `agent_rename`. All are lead only. Except
 //! rename, they shell out to the `jonggrang agent …` CLI (`JONGGRANG_BIN` in
 //! tests), so they behave exactly like the commands a human runs.
 use crate::{
@@ -23,7 +23,8 @@ pub(crate) fn defs() -> Vec<Value> {
                 "profile": {"type": "string", "description": "A jonggrang.yaml `profiles:` name: harness, model and effort from it (explicit harness/model/effort override). Tasks with this profile go to agents started with it."},
                 "focus": {"type": "string", "description": "Reviewers only: the review lane it works, e.g. \"security\" (default \"code\"). A task in approval is done when every lane it needs (the team's `review:` block) is approved."},
                 "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
-                "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
+                "placement": {"type": "string", "enum": ["tab", "role", "pane"], "description": "tab: a tab of its own; role: the workers / reviewers tab; pane: share `tab`. Omit for the team's placement (jonggrang.yaml `placement`, default tab)."},
+                "tab": {"type": "string", "description": "Share this agents tab (placement pane). Omit for the team's placement."},
                 "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
                 "fresh": {"type": "boolean", "description": "Always add a new agent, never restart a gone one. Default false."}
             }),
@@ -69,6 +70,18 @@ pub(crate) fn defs() -> Vec<Value> {
             &[],
         ),
         tool(
+            "agent_place",
+            "Move running workers/reviewers to another placement now, without restarting them. Lead only. to: tab (a tab each, named after the agent), role (a `workers` and a `reviewers` tab) or pane (share `tab`, laid out by `layout`; a tab the team file lacks is opened). E.g. \"put worker-1 and worker-2 side by side in one tab\" → {agents: [\"worker-1\", \"worker-2\"], to: \"pane\", tab: \"duo\", layout: \"columns\"}. save: true also writes it to jonggrang.yaml.",
+            json!({
+                "agents": {"type": "array", "items": {"type": "string"}, "description": "Agent ids or names, or [\"all\"] for every worker and reviewer. Not the lead."},
+                "to": {"type": "string", "enum": ["tab", "role", "pane"], "description": "The placement."},
+                "tab": {"type": "string", "description": "With to: pane, the tab to share (default the main tab)."},
+                "layout": {"type": "string", "enum": ["rows", "columns", "grid", "main-top", "main-left"], "description": "With to: pane, that tab's layout."},
+                "save": {"type": "boolean", "description": "Also write it to jonggrang.yaml. Default false."}
+            }),
+            &["agents", "to"],
+        ),
+        tool(
             "agent_rename",
             "Rename an agent. The old name stays an alias, so messages to it still arrive. Lead only. Tells the team and the renamed agent.",
             json!({
@@ -90,6 +103,7 @@ pub(crate) fn call(srv: &Server, name: &str, args: &Map<String, Value>) -> Optio
         "agent_hide" => one_or_all(srv, args, "agent_hide", &["hide"], &["hide", "--all"]),
         "agent_show" => one_or_all(srv, args, "agent_show", &["show"], &["show", "--all"]),
         "agent_rename" => agent_rename(srv, args),
+        "agent_place" => agent_place(srv, args),
         _ => return None,
     })
 }
@@ -140,6 +154,13 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
         argv.push("--name".into());
         argv.push(name);
     }
+    if let Some(pl) = opt_str(args, "placement")? {
+        if !["tab", "role", "pane"].contains(&pl.as_str()) {
+            return Err("placement must be tab, role or pane".into());
+        }
+        argv.push("--placement".into());
+        argv.push(pl);
+    }
     if let Some(tab) = opt_str(args, "tab")? {
         argv.push("--tab".into());
         argv.push(tab);
@@ -150,6 +171,44 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     if fresh {
         argv.push("--fresh".into());
     }
+    run_jonggrang(&argv)
+}
+
+/// `jonggrang agent place <agents…> --to … [--tab] [--layout] [--save] --json`.
+fn agent_place(srv: &Server, args: &Map<String, Value>) -> ToolOut {
+    srv.lead_only("agent_place")?;
+    let agents: Vec<String> = match args.get("agents") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or("agents must be strings"))
+            .collect::<std::result::Result<_, _>>()?,
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => return Err("agents: a list of agent names (or [\"all\"])".into()),
+    };
+    let agents: Vec<String> = agents.into_iter().filter(|a| !a.trim().is_empty()).collect();
+    if agents.is_empty() {
+        return Err("agents: name at least one agent".into());
+    }
+    let to = req_str(args, "to")?;
+    if !["tab", "role", "pane"].contains(&to.as_str()) {
+        return Err("to must be tab, role or pane".into());
+    }
+    let mut argv: Vec<String> = vec!["agent".into(), "place".into()];
+    argv.push("--to".into());
+    argv.push(to);
+    for key in ["tab", "layout"] {
+        if let Some(v) = opt_str(args, key)?.filter(|s| !s.trim().is_empty()) {
+            argv.push(format!("--{key}"));
+            argv.push(v);
+        }
+    }
+    if opt_bool(args, "save")? {
+        argv.push("--save".into());
+    }
+    argv.push("--json".into());
+    // `--` keeps a name from being read as a flag.
+    argv.push("--".into());
+    argv.extend(agents);
     run_jonggrang(&argv)
 }
 

@@ -2,6 +2,7 @@
 //! which tabs `up` opens and which agents run where.
 //!
 //! ```yaml
+//! placement: tab         # tab (a tab per worker/reviewer, default) | role | pane
 //! tabs:
 //!   - name: team
 //!     layout: main-top   # rows | columns | grid | main-top | main-left
@@ -81,6 +82,10 @@ pub struct TabSpec {
     pub board: Board,
     #[serde(default, skip_serializing_if = "is_agents")]
     pub kind: TabKind,
+    /// Made by the agents' placement or `agent place` at run time (see
+    /// `crate::placement`): never written to the file.
+    #[serde(skip)]
+    pub synthetic: bool,
 }
 
 fn default_role() -> String {
@@ -111,6 +116,10 @@ pub struct AgentSpec {
     /// `security`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
+    /// Workers and reviewers: overrides the team's `placement` (`pane`
+    /// places it in `tab`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::placement::Placement>,
 }
 
 impl AgentSpec {
@@ -245,6 +254,12 @@ pub struct Team {
     /// and the lead's agent tools stop there).
     #[serde(default = "default_max_agents")]
     pub max_agents: usize,
+    /// Where workers' and reviewers' panes go: `tab` (default: a tab each,
+    /// named after the agent), `role` (a `workers` and a `reviewers` tab)
+    /// or `pane` (the agents tab their entry names, shared). The lead
+    /// stays in its tab with the board. See `crate::placement`.
+    #[serde(default, skip_serializing_if = "crate::placement::Placement::is_default")]
+    pub placement: crate::placement::Placement,
     #[serde(default)]
     pub tabs: Vec<TabSpec>,
     #[serde(default)]
@@ -327,6 +342,15 @@ const EXAMPLE_TEMPLATE: &str = "\
 # max_agents: the most agents the team may have, the lead included. The lead
 #   starts alone and adds workers sized to the parallel work (agent_add, or
 #   `jonggrang agent add`), up to this many.
+# placement: where workers' and reviewers' panes go (the lead stays in its
+#   tab with the board):
+#   tab  (default) a tab each, named after the agent
+#   role a `workers` tab and a `reviewers` tab (laid out by a tab of that
+#        name below, else grid)
+#   pane the agents tab their entry names, shared, laid out by its layout
+#   An agent's own `placement:` overrides it; `jonggrang agent place` (the
+#   lead's agent_place) moves running agents. Tab order: the main tab,
+#   workers by number, reviewers, files, git, hidden.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
 #   kind:   agents (default) | files (file viewer) | git (git view) | board
@@ -339,7 +363,8 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   name:    display name, unique (lowercase letters, digits, '-')
 #   role:    lead | worker | reviewer; at most one lead
 #   harness: @HARNESSES@
-#   tab:     an agents tab above
+#   tab:     an agents tab above (where it runs with `placement: pane`)
+#   placement: optional, tab | role | pane for this agent
 #   model:   optional, in the harness's form (claude: opus; pi: provider/id;
 #            codex: gpt-5.5; opencode: provider/model)
 #   effort:  optional thinking effort: off | minimal | low | medium | high |
@@ -641,6 +666,7 @@ impl Team {
     /// profile are left out again, so editing the profile changes it.
     pub(crate) fn compacted(&self) -> Team {
         let mut t = self.clone();
+        t.tabs.retain(|x| !x.synthetic);
         for a in &mut t.agents {
             let Some(p) = a.profile.as_ref().and_then(|n| self.profiles.get(n)) else {
                 continue;
@@ -1019,6 +1045,7 @@ impl Team {
                 effort: m.model.effort,
                 focus: m.model.focus,
                 profile: m.model.profile,
+                placement: None,
             })
             .collect();
         // Flags asking for more agents than max_agents raise it.
@@ -1041,7 +1068,7 @@ impl Team {
 
 const NAME_RULE: &str = "use lowercase letters, digits and '-' (at most 32, not a<digits>)";
 
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     valid_agent_name(s)
 }
 

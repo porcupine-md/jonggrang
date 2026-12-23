@@ -165,8 +165,8 @@ fn team_section_loads_edits_and_saves_through_the_server() {
         sent[0].2,
         args(&[
             "--json", "team", "set", "--lead", "claude:sonnet@xhigh", "--worker", "claude@high",
-            "--reviewer", "none", "--max-agents", "6", "--layout", "main-top", "--board",
-            "right", "--files", "--git",
+            "--reviewer", "none", "--max-agents", "6", "--placement", "tab", "--layout",
+            "main-top", "--board", "right", "--files", "--git",
         ])
     );
     assert!(crate::api::schema::jonggrang_exec_allowed(&sent[0].2), "the server accepts it");

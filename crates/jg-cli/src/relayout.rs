@@ -7,7 +7,7 @@
 //! same, so the ledger is not updated. Focus returns to the pane that had it.
 use crate::link::candi_at;
 use crate::project::Project;
-use crate::team::{TabSpec, Team};
+use crate::team::TabSpec;
 use anyhow::{bail, Context};
 use jg_runtime::layout::{Board, Preset};
 use serde_json::{json, Value};
@@ -23,7 +23,8 @@ pub fn run_with(
     save: bool,
     json_out: bool,
 ) -> anyhow::Result<i32> {
-    let mut team = Team::load_or_default(&p.root)?;
+    // The placement tabs (`workers`, an agent's own…) count too.
+    let mut team = crate::placement::live_team(p)?;
     for t in team.tabs.iter_mut() {
         *t = live_tab(p, t);
     }
@@ -69,6 +70,8 @@ pub fn run_with(
         }
     }
     if save {
+        // Saving a placement tab's preset puts that tab in the file.
+        team.tabs[idx].synthetic = false;
         team.save(&p.root)?;
     }
 
@@ -120,6 +123,7 @@ pub fn run_with(
         layout,
         board: board_place,
         kind: crate::team::TabKind::Agents,
+        synthetic: false,
     };
     crate::orchestrate::apply_tab_layout(
         &h,

@@ -45,7 +45,12 @@ pub struct AddArgs {
     /// Display name (default: the next free worker-N).
     #[arg(long)]
     pub name: Option<String>,
-    /// Agents tab (default: the tab with the board).
+    /// tab (a tab of its own) | role (the workers / reviewers tab) | pane
+    /// (share --tab). Default: the team's `placement`.
+    #[arg(long, value_name = "tab|role|pane")]
+    pub placement: Option<String>,
+    /// Share this agents tab (implies --placement pane; default: the tab
+    /// with the board).
     #[arg(long)]
     pub tab: Option<String>,
     /// Also add it to jonggrang.yaml.
@@ -169,6 +174,13 @@ fn tab_id(r: &Running, p: &Project, tab: &TabSpec) -> anyhow::Result<String> {
 /// agents tab). Only agents tabs of the current team file count, so a
 /// temporary or `hidden` tab is never a home.
 pub(crate) fn home_tab(p: &Project, team: &Team, info: &AgentInfo) -> Option<String> {
+    if let Some(t) = crate::placement::placed_tab(
+        crate::placement::of(p, team, info),
+        &info.name,
+        info.role,
+    ) {
+        return Some(t);
+    }
     let valid = |t: &String| team_tab_by_name(team, t).is_some();
     p.ledger
         .home_tab(&info.id)
@@ -227,6 +239,8 @@ pub(crate) fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, jso
         // `tab_id` still covers the board-pane fallback when the label is gone.
         let (tid, ws) = match open_tab(r, &tab.name)? {
             Some(t) => (t.tab_id, t.workspace_id),
+            // A placement tab whose agent left (stopped, hidden): nothing to lay out.
+            None if tab.synthetic => return Ok(()),
             None => (tab_id(r, p, tab)?, r.ws.clone()),
         };
         let panes = panes_in(r, &ws)?;
@@ -304,7 +318,17 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
             bail!("unknown harness {h:?}: use {}", jg_hook::harness::or_list());
         }
     }
-    let mut team = Team::load_or_default(&p.root)?;
+    let mut file = Team::load_or_default(&p.root)?;
+    let mut team = crate::placement::augment(p, &file);
+    // Explicit placement (`--tab` alone means sharing that tab).
+    let placement: Option<crate::placement::Placement> = match (&a.placement, &a.tab) {
+        (Some(x), _) => Some(x.parse().map_err(|e: String| anyhow::anyhow!("--placement {e}"))?),
+        (None, Some(_)) => Some(crate::placement::Placement::Pane),
+        (None, None) => None,
+    };
+    if a.tab.is_some() && placement != Some(crate::placement::Placement::Pane) {
+        bail!("--tab is for --placement pane");
+    }
     let mut sel = team.select(
         a.harness.as_deref(),
         a.model.as_deref(),
@@ -328,9 +352,12 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         .iter()
         .any(|x| x.is_some())
         .then_some(&sel.model);
-    let tab = team_tab(&team, a.tab.as_deref())?.clone();
+    let given_tab = match a.tab.as_deref() {
+        Some(t) => Some(team_tab(&team, Some(t))?.clone()),
+        None => None,
+    };
     if !a.fresh {
-        let only_tab = a.tab.is_some().then_some(tab.name.as_str());
+        let only_tab = given_tab.as_ref().map(|t| t.name.as_str());
         let gone = reusable(
             p,
             &team,
@@ -342,7 +369,13 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         )?;
         if let Some(info) = gone {
             check_cap(p, &team, a.force)?;
-            return rejoin(p, &mut team, info, a.save, json);
+            if let Some(pl) = placement {
+                crate::placement::set_agent_override(p, &info.id, pl)?;
+                if let Some(t) = &given_tab {
+                    p.ledger.set_home_tab(&info.id, &t.name)?;
+                }
+            }
+            return rejoin(p, &mut file, info, a.save, json);
         }
     }
     let harness = sel.harness.clone();
@@ -357,6 +390,14 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         bail!("agent name {name} is taken");
     }
     check_cap(p, &team, a.force)?;
+    let pl = placement.unwrap_or(file.placement);
+    let tab = match crate::placement::ensure_tab(&mut team, pl, &name, role) {
+        Some(t) => t,
+        None => match &given_tab {
+            Some(t) => t.clone(),
+            None => team_tab(&team, None)?.clone(),
+        },
+    };
     let r = running(p)?;
     let mut m = Member {
         id: String::new(),
@@ -367,6 +408,9 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         model: sel.model.clone(),
     };
     orchestrate::assign_ids(p, std::slice::from_mut(&mut m))?;
+    if let Some(pl) = placement {
+        crate::placement::set_agent_override(p, &m.id, pl)?;
+    }
 
     let (pane, hname) = launch(p, &r, &team, &tab, &m, &orchestrate::kickoff_text(&m))?;
     crate::compact::hide_new(p, &r, &team, &m.id);
@@ -379,18 +423,33 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
                "effort": m.model.effort, "profile": m.model.profile, "focus": m.model.focus}),
     );
     relayout(&r, p, &team, &tab, json);
+    crate::placement::sort_tabs_or_warn(&r, &team, json);
     if a.save {
-        team.agents.push(AgentSpec {
+        // The file names a tab of its own: the shared tab (kept in the file
+        // when `agent place` opened it), else the main agents tab.
+        let file_tab = if pl == crate::placement::Placement::Pane {
+            if !file.tabs.iter().any(|t| t.name == tab.name) {
+                let mut t = tab.clone();
+                t.synthetic = false;
+                file.tabs.push(t);
+            }
+            tab.name.clone()
+        } else {
+            team_tab(&file, None)?.name.clone()
+        };
+        file.agents.push(AgentSpec {
             name: m.name.clone(),
             role: role.as_str().into(),
             harness: m.kind.clone(),
-            tab: tab.name.clone(),
+            tab: file_tab,
             model: m.model.model.clone(),
             effort: m.model.effort.clone(),
             profile: m.model.profile.clone(),
             focus: m.model.focus.clone(),
+            placement: placement.filter(|x| *x != file.placement),
         });
-        team.save(&p.root)?;
+        file.max_agents = file.max_agents.max(file.agents.len());
+        file.save(&p.root)?;
     }
     let label = crate::team::kind_label(&m.kind, &m.model);
     announce(
@@ -445,7 +504,7 @@ fn check_cap(p: &Project, team: &Team, force: bool) -> anyhow::Result<()> {
 
 /// Sort key for "lowest-numbered": the number ending the name
 /// (`worker-3` → 3), names without one last, then the name.
-fn name_number(name: &str) -> (u64, String) {
+pub(crate) fn name_number(name: &str) -> (u64, String) {
     let digits: String = name
         .chars()
         .rev()
@@ -532,18 +591,25 @@ fn rejoin(
 ) -> anyhow::Result<i32> {
     let r = running(p)?;
     ensure_gone(&r, &info)?;
-    let back = relaunch(p, &r, team, &info, json)?;
+    let live = crate::placement::augment(p, team);
+    let back = relaunch(p, &r, &live, &info, json)?;
     let model = p.ledger.agent_model(&info.id)?;
     if save && !team.agents.iter().any(|x| x.name == info.name) {
+        let tab = if team.tabs.iter().any(|t| t.name == back.tab) {
+            back.tab.clone()
+        } else {
+            team_tab(team, None)?.name.clone()
+        };
         team.agents.push(AgentSpec {
             name: info.name.clone(),
             role: info.role.as_str().into(),
             harness: info.kind.clone(),
-            tab: back.tab.clone(),
+            tab,
             model: model.model.clone(),
             effort: model.effort.clone(),
             profile: model.profile.clone(),
             focus: model.focus.clone(),
+            placement: None,
         });
         team.save(&p.root)?;
     }
@@ -588,19 +654,38 @@ fn launch(
     m: &Member,
     kickoff: &str,
 ) -> anyhow::Result<(String, String)> {
-    let tid = tab_id(r, p, tab)?;
-    let panes = pane_tabs(r)?;
-    let members = tab_members(p, team, &panes, &tab.name)?;
-    let beside = members
-        .iter()
-        .rev()
-        .filter_map(|x| x.pane_id.clone())
-        .find(|x| panes.get(x) == Some(&tid))
-        .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
-        .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
     let launch =
         orchestrate::agent_launch(&m.kind, &m.model, true, &p.root, &team.env_passthrough)?;
-    let pane = orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?;
+    let pane = match tab_id(r, p, tab) {
+        Ok(tid) => {
+            let panes = pane_tabs(r)?;
+            let members = tab_members(p, team, &panes, &tab.name)?;
+            let beside = members
+                .iter()
+                .rev()
+                .filter_map(|x| x.pane_id.clone())
+                .find(|x| panes.get(x) == Some(&tid))
+                .or_else(|| {
+                    crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid))
+                })
+                .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
+            orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?
+        }
+        // Not open (an agent's own tab, or a shared tab whose agents all
+        // left): open it with the agent's pane as its first pane.
+        Err(_) => {
+            let spec = orchestrate::pane_spec(
+                p,
+                m,
+                r.session.as_deref(),
+                Some(r.h.socket_path()),
+                &launch.env,
+            );
+            orchestrate::tab_with_env(&r.h, &r.ws, &tab.name, &spec)
+                .with_context(|| format!("open tab {} for {}", tab.name, m.name))?
+                .1
+        }
+    };
     let hname = orchestrate::candi_name(&r.h, &r.ws, &p.name(), &m.name);
     p.ledger.register_agent(AgentInfo {
         id: m.id.clone(),
@@ -641,7 +726,7 @@ pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
         .with_context(|| format!("no agent {:?}", a.agent))?;
     let r = running(p)?;
     ensure_gone(&r, &info)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let Back { tab, pane, task } = relaunch(p, &r, &team, &info, json)?;
     let label = crate::team::kind_label(&info.kind, &p.ledger.agent_model(&info.id)?);
     let text = match &task {
@@ -725,6 +810,7 @@ fn relaunch(
                "tab": tab.name, "pane": pane, "candi_name": hname, "task": task}),
     );
     relayout(r, p, team, &tab, json);
+    crate::placement::sort_tabs_or_warn(r, team, json);
     Ok(Back {
         tab: tab.name,
         pane,
@@ -819,7 +905,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
     if info.role == Role::Lead && !a.force {
         bail!("{} is the lead: pass --force to stop it", info.name);
     }
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let r = running(p).ok();
     // The tab it was in, for the re-layout (before its pane goes).
     let tab = r.as_ref().and_then(|r| {
@@ -836,6 +922,13 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
         if let Err(e) = r.h.close_pane(pane) {
             if !json {
                 eprintln!("  {} close pane {pane}: {e}", yellow("!"));
+            }
+        }
+        // Its own tab (placement `tab`) goes with it, whatever else was
+        // opened in it.
+        if crate::placement::of(p, &team, &info) == crate::placement::Placement::Tab {
+            if let Ok(Some(t)) = open_tab(r, &info.name) {
+                let _ = r.h.call("tab.close", json!({"tab_id": t.tab_id}));
             }
         }
     }
@@ -941,7 +1034,7 @@ pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let r = running(p)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let (pane, origin) = hide_one(p, &r, &team, &info)?;
     if let Some(tab) = team_tab_by_name(&team, &origin) {
         relayout(&r, p, &team, &tab, json);
@@ -1022,7 +1115,7 @@ pub(crate) fn hide_visible(
 /// live pane; each tab left is laid out once.
 fn hide_all(p: &Project, json: bool) -> anyhow::Result<i32> {
     let r = running(p)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let mut rows = Vec::new();
     let mut tabs: Vec<String> = Vec::new();
     for (info, pane, origin) in hide_visible(p, &r, &team)? {
@@ -1080,7 +1173,7 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let r = running(p)?;
-    let team = Team::load_or_default(&p.root)?;
+    let team = crate::placement::live_team(p)?;
     let mut shown = Vec::new();
     let mut tabs_done = std::collections::HashSet::new();
     for id in &who {
@@ -1093,6 +1186,7 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
         }
         shown.push(json!({"id": info.id, "name": info.name, "tab": landed, "pane_id": pane}));
     }
+    crate::placement::sort_tabs_or_warn(&r, &team, json);
     if json {
         print_json(&json!({"shown": shown}));
     } else {
@@ -1396,6 +1490,12 @@ mod tests {
     }
 
     fn project_with(dir: &std::path::Path, socket: &std::path::Path) -> Project {
+        // Agents share the `team` tab (`placement: tab` is in placement's tests).
+        std::fs::write(
+            dir.join("jonggrang.yaml"),
+            "placement: pane\ntabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n",
+        )
+        .unwrap();
         let p = crate::project::open_unchecked(dir).unwrap();
         std::fs::write(
             crate::link::runtime_file(dir),

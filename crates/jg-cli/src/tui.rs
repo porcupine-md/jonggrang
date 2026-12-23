@@ -2009,7 +2009,10 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
             ..
         } => {
             let tabs = agent_tabs(p);
-            let tab = tabs.get(tab).cloned();
+            // The tab choice matters only when agents share tabs.
+            let shared = crate::team::Team::load_or_default(&p.root)
+                .is_ok_and(|t| t.placement == crate::placement::Placement::Pane);
+            let tab = tabs.get(tab).cloned().filter(|_| shared);
             match crate::agentcmd::add(
                 p,
                 crate::agentcmd::AddArgs {
@@ -2030,6 +2033,7 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                         let n = name.trim();
                         (!n.is_empty()).then(|| n.to_string())
                     },
+                    placement: None,
                     tab,
                     save: true,
                     // The board respects max_agents.

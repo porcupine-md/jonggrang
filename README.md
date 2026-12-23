@@ -279,6 +279,7 @@ its own terminal.
 
 ```yaml
 max_agents: 6          # the most agents the team may have, the lead included
+placement: tab         # tab (default: a tab per worker/reviewer) | role | pane (see below)
 tabs:                  # one per candi tab, in order
   - name: team
     layout: main-top   # rows | columns | grid | main-top | main-left
@@ -303,6 +304,7 @@ agents:                # the agents `up` starts, one pane each
     profile: deep      # harness, model and effort from `profiles:` (own fields override)
     tab: review
     focus: code        # reviewers: the review lane it works (default code; e.g. security)
+    placement: pane    # optional: this agent's own placement (pane: in `tab` above)
 profiles:              # optional: named harness + model + effort
   deep: {harness: pi, model: openai/gpt-5.5, effort: high}
 env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
@@ -318,6 +320,24 @@ tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
 never both. With a board tab, new agents (`agent add`, `--workers`,
 autoscale) go to the first agents tab. `jonggrang setup` offers the board
 `right`, `bottom` or `tab`.
+
+**Placement.** Where workers and reviewers go; the lead and the board stay
+in the main tab:
+
+| `placement` | Panes |
+|---|---|
+| `tab` (default) | a tab per agent, named after it |
+| `role` | one `workers` and one `reviewers` tab, each laid out with that tab's preset (a tab of that name in the file, else grid) |
+| `pane` | agents share the agents tab their entry names (`tab:`), laid out by its preset |
+
+An agent's own `placement:`, `agent add --placement/--tab`, and `jonggrang
+agent place` (the lead's `agent_place`) override it. Tabs run in this order:
+the main tab, workers by number, reviewers, files, git, `hidden` last; a new
+agent's tab is put in its place. Hiding an agent parks its pane in `hidden`
+(its own tab closes) and showing it reopens the tab; stopping it closes its
+tab. After changing `placement:`, `jonggrang layout apply` moves the running
+agents (`team set` and candi Settings → Team do it themselves). Compact mode
+with `placement: tab` only collapses the sidebar.
 
 Errors name the field and its line. Layout presets:
 
@@ -350,9 +370,12 @@ jonggrang agent prune                     # forget every gone agent not holding 
 jonggrang agent hide worker-2             # park its pane on a `hidden` tab; it keeps running
 jonggrang agent show worker-2             # ... and bring it back (`agent show --all`)
 jonggrang agent rename worker-1 alice --save
+jonggrang agent place worker-1 worker-2 --to pane --tab duo --layout columns   # side by side, now
+jonggrang agent place all --to tab --save # a tab each again, and in jonggrang.yaml
+jonggrang layout apply                    # after editing `placement:`: move the running agents
 jonggrang layout team grid --save         # rearrange a tab without restarting anyone
 jonggrang layout team                     # print its preset
-jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab
+jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab (placement pane/role)
 jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
 ```
 

@@ -186,6 +186,7 @@ fn team_set_flags(args: &[&str]) -> bool {
             "--workers" | "--max-agents" => number(value),
             "--layout" => matches!(value, "rows" | "columns" | "grid" | "main-top" | "main-left"),
             "--board" => matches!(value, "right" | "bottom" | "tab"),
+            "--placement" => matches!(value, "tab" | "role" | "pane"),
             _ => false,
         };
         if !ok {
@@ -243,6 +244,7 @@ mod tests {
                 "--no-files", "--git",
             ],
             &["--json", "team", "set", "--worker", "pi@high", "--worker", "codex"],
+            &["--json", "team", "set", "--placement", "role"],
         ] {
             assert!(allowed(args), "{args:?}");
         }
@@ -266,6 +268,7 @@ mod tests {
             &["--json", "team", "set", "--max-agents", "lots"],
             &["--json", "team", "set", "--layout", "spiral"],
             &["--json", "team", "set", "--board", "none"],
+            &["--json", "team", "set", "--placement", "side"],
             &["--json", "team", "set", "--global", "--global"],
             &["--json", "team", "set", "--config", "x"],
             &["--json", "team", "set", "--print"],

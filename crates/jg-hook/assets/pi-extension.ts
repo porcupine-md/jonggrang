@@ -370,7 +370,8 @@ export default function (pi: ExtensionAPI) {
       spec: Type.Optional(Type.String({ description: "Harness, model and effort in one: KIND[:MODEL][@EFFORT], e.g. pi:openai/gpt-5.5@high. Not with harness, model or effort." })),
       focus: Type.Optional(Type.String({ description: "Reviewers only: the review lane it works, e.g. security (default code). A task in approval is done when every lane it needs is approved." })),
       name: Type.Optional(Type.String({ description: "Display name; omit for the next free worker-N" })),
-      tab: Type.Optional(Type.String({ description: "Agents tab; omit for the board's tab" })),
+      placement: Type.Optional(Type.String({ description: "tab (a tab of its own), role (the workers / reviewers tab) or pane (share tab). Omit for the team's placement (default tab)." })),
+      tab: Type.Optional(Type.String({ description: "Share this agents tab (placement pane); omit for the team's placement" })),
       save: Type.Optional(Type.Boolean({ description: "Also add it to jonggrang.yaml, so the next up starts it too (default false)" })),
       fresh: Type.Optional(Type.Boolean({ description: "Always add a new agent, never restart a gone one (default false)" })),
     }),
@@ -381,7 +382,7 @@ export default function (pi: ExtensionAPI) {
         "agent", "add", "--json",
         `--role=${String(p.role ?? "worker")}`,
         ...(p.harness ? [`--harness=${String(p.harness)}`] : []),
-        ...opt("model"), ...opt("effort"), ...opt("profile"), ...opt("spec"), ...opt("focus"),
+        ...opt("model"), ...opt("effort"), ...opt("profile"), ...opt("spec"), ...opt("focus"), ...opt("placement"),
         ...(p.name ? [`--name=${String(p.name)}`] : []),
         ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
         ...(p.save === true ? ["--save"] : []),
@@ -407,6 +408,29 @@ export default function (pi: ExtensionAPI) {
       name: Type.String({ description: "New display name" }),
     }),
     (p) => ["agent", "rename", String(p.agent ?? ""), String(p.name ?? ""), "--json"],
+  );
+  cliTool(
+    "agent_place",
+    "Agent: place",
+    "Move running workers/reviewers to another placement now, without restarting them (lead only). to: tab (a tab each), role (a workers and a reviewers tab) or pane (share tab, laid out by layout). E.g. put worker-1 and worker-2 side by side in one tab: {agents: [\"worker-1\", \"worker-2\"], to: \"pane\", tab: \"duo\", layout: \"columns\"}. save: true also writes it to jonggrang.yaml.",
+    Type.Object({
+      agents: Type.Array(Type.String(), { description: "Agent ids or names, or [\"all\"] for every worker and reviewer (not the lead)" }),
+      to: Type.String({ description: "tab, role or pane" }),
+      tab: Type.Optional(Type.String({ description: "With to: pane, the tab to share (default the main tab)" })),
+      layout: Type.Optional(Type.String({ description: "With to: pane, that tab's layout: rows, columns, grid, main-top or main-left" })),
+      save: Type.Optional(Type.Boolean({ description: "Also write it to jonggrang.yaml (default false)" })),
+    }),
+    (p) => {
+      const agents = (Array.isArray(p.agents) ? p.agents : [p.agents]).map((a: unknown) => String(a ?? "")).filter((a: string) => a.trim());
+      if (agents.length === 0) throw new Error("agents: name at least one agent");
+      return [
+        "agent", "place", `--to=${String(p.to ?? "")}`,
+        ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
+        ...(p.layout ? [`--layout=${String(p.layout)}`] : []),
+        ...(p.save === true ? ["--save"] : []),
+        "--json", "--", ...agents,
+      ];
+    },
   );
   cliTool(
     "task_cancel",

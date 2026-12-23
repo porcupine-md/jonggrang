@@ -64,10 +64,35 @@ fn pi_agent_add_params_match_mcp() {
 fn pi_agent_add_maps_new_params_to_cli_flags() {
     let src = pi_extension_source(Path::new("jonggrang"));
     let b = pi_agent_add(&src);
-    for k in ["model", "effort", "profile", "spec", "focus"] {
+    for k in ["model", "effort", "profile", "spec", "focus", "placement"] {
         assert!(b.contains(&format!("opt(\"{k}\")")), "{k} not passed: {b}");
     }
     assert!(b.contains("`--${k}=${String(p[k])}`"), "{b}");
     assert!(b.contains("[\"--save\"]"), "{b}");
     assert!(b.contains("pass spec, or harness/model/effort, not both"), "{b}");
+}
+
+/// Pi's `jg_agent_place` takes the MCP `agent_place` parameters and runs
+/// `jonggrang agent place`.
+#[test]
+fn pi_agent_place_matches_mcp() {
+    let src = pi_extension_source(Path::new("jonggrang"));
+    let start = src.find("\"agent_place\",").expect("agent_place tool present");
+    let rest = &src[start..];
+    let block = &rest[..rest.find("cliTool(").unwrap_or(rest.len())];
+    let pi = pi_params(block);
+    let want: BTreeSet<String> = ["agents", "to", "tab", "layout", "save"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(pi, want);
+    let mcp = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../jg-mcp/src/tools_agent.rs"),
+    )
+    .unwrap();
+    for k in &want {
+        assert!(mcp.contains(&format!("\"{k}\": {{")), "mcp agent_place lacks {k}");
+    }
+    assert!(block.contains("\"agent\", \"place\""), "{block}");
+    assert!(block.contains("\"--json\", \"--\", ...agents"), "{block}");
 }

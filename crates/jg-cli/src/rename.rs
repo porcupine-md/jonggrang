@@ -28,6 +28,18 @@ pub fn run_with(
         let task = p.ledger.current_task(&info.id).ok().flatten();
         let _ = h.set_title(pane, &crate::engine::pane_title(&info, task.as_ref()));
     }
+    // Its own tab (placement `tab`) is named after it.
+    if let (Ok(r), Some(was)) = (crate::agentcmd::running(p), info.aliases.last()) {
+        let team = Team::load_or_default(&p.root)?;
+        if crate::placement::of(p, &team, &info) == crate::placement::Placement::Tab {
+            if let Ok(Some(t)) = crate::agentcmd::open_tab(&r, was) {
+                let _ = r.h.call(
+                    "tab.rename",
+                    serde_json::json!({"tab_id": t.tab_id, "label": info.name}),
+                );
+            }
+        }
+    }
     let old = info
         .aliases
         .last()

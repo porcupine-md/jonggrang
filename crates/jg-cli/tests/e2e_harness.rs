@@ -265,7 +265,10 @@ fn e2e(kind: &str) {
     expect.sort();
     assert_eq!(w.project_files(), expect, "{kind}: init wrote harness files");
 
-    // A running team: board p0, lead p1.
+    // A running team: board p0, lead p1; agents beside it in the team tab.
+    let f = w.root.join("jonggrang.yaml");
+    let yaml = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, format!("placement: pane\n{yaml}")).unwrap();
     std::fs::write(
         w.root.join(".jonggrang/runtime.json"),
         json!({"socket": w.socket(), "session": "s1", "workspace": "w1", "board_pane": "p0"})
