@@ -150,6 +150,92 @@ fn env_json(p: &PaneSpec) -> Value {
     json!(p.env)
 }
 
+/// Inherited variables to remove from an agent's pane, as name globs
+/// (`*TOKEN*`, `AWS_*`; letters, digits, `_`, `*`), minus `keep` globs.
+/// candi applies them twice: at pane creation ([`EnvScrub::pane_env`], the
+/// reserved `=remove` / `=keep` keys of the pane's variables: the server's
+/// own environment) and at `agent.start` ([`Candi::start_agent_scrubbed`]: a
+/// `sh` wrapper unsets them right before exec, which also catches what shell
+/// rc files export).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvScrub {
+    pub remove: Vec<String>,
+    pub keep: Vec<String>,
+}
+
+/// candi's reserved pane variable key for [`EnvScrub::remove`].
+pub const ENV_REMOVE_KEY: &str = "=remove";
+/// candi's reserved pane variable key for [`EnvScrub::keep`].
+pub const ENV_KEEP_KEY: &str = "=keep";
+
+/// `name` matches glob `pattern` (`*` matches any run), as candi matches.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if name.len() < first.len() + last.len() || !name.starts_with(first) || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(i) => rest = &rest[i + mid.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// For a candi that predates removal patterns: `params` with the reserved
+/// `=remove` / `=keep` keys taken out of `env` and every name of `names()`
+/// (this process's variables) that they would remove set to "" instead.
+/// `None` when `params` carries no reserved keys (the error is a real one).
+fn blank_instead_of_remove(params: &Value, names: &dyn Fn() -> Vec<String>) -> Option<Value> {
+    let env = params.get("env")?.as_object()?;
+    let words = |k: &str| -> Vec<String> {
+        env.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    if !env.contains_key(ENV_REMOVE_KEY) && !env.contains_key(ENV_KEEP_KEY) {
+        return None;
+    }
+    let (remove, keep) = (words(ENV_REMOVE_KEY), words(ENV_KEEP_KEY));
+    let mut out = env.clone();
+    out.remove(ENV_REMOVE_KEY);
+    out.remove(ENV_KEEP_KEY);
+    for n in names() {
+        if !out.contains_key(&n)
+            && remove.iter().any(|p| glob_match(p, &n))
+            && !keep.iter().any(|p| glob_match(p, &n))
+        {
+            out.insert(n, Value::String(String::new()));
+        }
+    }
+    let mut params = params.clone();
+    params["env"] = Value::Object(out);
+    Some(params)
+}
+
+impl EnvScrub {
+    /// Entries for a [`PaneSpec`]'s variables (none when nothing is removed).
+    pub fn pane_env(&self) -> Vec<(String, String)> {
+        if self.remove.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![(ENV_REMOVE_KEY.to_string(), self.remove.join(" "))];
+        if !self.keep.is_empty() {
+            out.push((ENV_KEEP_KEY.to_string(), self.keep.join(" ")));
+        }
+        out
+    }
+}
+
 impl Candi {
     /// Resolve the socket: CANDI_SOCKET_PATH, else CANDI_SESSION
     /// (~/.config/candi/sessions/<name>/candi.sock), else ~/.config/candi/candi.sock.
@@ -200,8 +286,22 @@ impl Candi {
 
     /// Raw request: returns `result` or maps `error` to Error::Other.
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.request(method, params)
-            .map_err(|e| e.into_error(method))
+        match self.request(method, params.clone()) {
+            // A server from an older build refuses the reserved `=remove` /
+            // `=keep` keys (`=` in a variable name): fall back to blanking.
+            Err(e) if e.code() == Some("invalid_env") => {
+                match blank_instead_of_remove(&params, &|| {
+                    std::env::vars_os()
+                        .filter_map(|(k, _)| k.into_string().ok())
+                        .collect()
+                }) {
+                    Some(older) => self.request(method, older),
+                    None => Err(e),
+                }
+            }
+            r => r,
+        }
+        .map_err(|e| e.into_error(method))
     }
 
     fn request(&self, method: &str, params: Value) -> std::result::Result<Value, CallError> {
@@ -340,6 +440,33 @@ pub fn readiness_of(agent: &Value) -> Readiness {
 }
 
 impl Candi {
+    /// `agent.start` with `scrub`: candi unsets the matching variables in the
+    /// pane's shell right before it execs the agent. Same as
+    /// [`Runtime::start_agent`] when `scrub` removes nothing.
+    pub fn start_agent_scrubbed(
+        &self,
+        pane_id: &str,
+        name: &str,
+        kind: &str,
+        args: &[String],
+        scrub: &EnvScrub,
+    ) -> Result<()> {
+        let mut params = json!({
+            "pane_id": pane_id,
+            "name": name,
+            "kind": kind,
+            "args": args,
+            "timeout_ms": AGENT_START_TIMEOUT_MS,
+        });
+        if !scrub.remove.is_empty() {
+            params["env_remove"] = json!(scrub.remove);
+            if !scrub.keep.is_empty() {
+                params["env_keep"] = json!(scrub.keep);
+            }
+        }
+        self.call("agent.start", params).map(|_| ())
+    }
+
     /// One `agent.get`. `target` is best a pane id (stable: candi may drop
     /// an agent's name), but a name works too. See [`readiness_of`].
     /// `agent_not_ready` / `agent_not_found` are `Starting`, other errors fail.

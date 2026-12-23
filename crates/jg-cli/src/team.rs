@@ -177,8 +177,8 @@ pub struct Team {
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub reuse_gone: bool,
     /// Secret-looking environment variables agents still get (names, `*`
-    /// wildcards allowed). Every other one is blanked in agent panes, except
-    /// what the agent's harness needs to authenticate.
+    /// wildcards allowed). Every other one is removed from agent panes,
+    /// except what the agent's harness needs to authenticate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_passthrough: Vec<String>,
 }
@@ -259,7 +259,7 @@ pub const EXAMPLE: &str = "\
 #   worker-N. `false` always adds new ones; `agent add --fresh` does once.
 #
 # Agents start with secret-looking variables (*TOKEN*, *SECRET*,
-#   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) blanked, except the API keys their
+#   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) removed, except the API keys their
 #   harness signs in with. env_passthrough lists the ones they still need
 #   (names, `*` wildcards allowed):
 # env_passthrough: [DATABASE_URL, AWS_*]

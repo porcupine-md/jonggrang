@@ -144,7 +144,7 @@ impl App {
 
     pub(super) fn start_agent(
         &mut self,
-        params: AgentStartParams,
+        mut params: AgentStartParams,
     ) -> Result<(crate::api::schema::AgentInfo, Vec<String>), AgentStartError> {
         let name = params.name;
         if !valid_agent_name(&name) {
@@ -160,6 +160,11 @@ impl App {
         {
             return Err(AgentStartError::InvalidArgument);
         }
+        let scrub = crate::pane::env_scrub::EnvScrub::new(
+            std::mem::take(&mut params.env_remove),
+            std::mem::take(&mut params.env_keep),
+        )
+        .map_err(|_| AgentStartError::InvalidArgument)?;
         let persisted_agent_session =
             crate::agent_resume::persisted_session_from_launch_args(kind, &params.args);
         let conflicts = self.agent_name_conflicts(&name, "");
@@ -196,6 +201,8 @@ impl App {
 
         let mut argv = vec![crate::detect::interactive_agent_executable(kind).to_string()];
         argv.extend(params.args);
+        // Unset the requested variables in the shell, then exec the agent.
+        let argv = scrub.wrap_argv(argv);
         let command = crate::platform::interactive_shell_command(&argv, &shell_name)
             .ok_or(AgentStartError::InvalidArgument)?;
         let bytes = crate::app::api_helpers::encode_api_submission(runtime, &command);

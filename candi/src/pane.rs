@@ -27,6 +27,7 @@ use crate::render_signal::RenderSignal;
 mod agent_detection;
 mod background_agent;
 mod cursor;
+pub(crate) mod env_scrub;
 mod input;
 mod kitty_keyboard;
 mod osc;
@@ -141,6 +142,9 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PaneLaunchEnv {
     extra: Vec<(String, String)>,
+    /// Inherited variables to remove (the reserved `=remove` / `=keep`
+    /// entries of the launch env, see [`env_scrub`]).
+    scrub: env_scrub::EnvScrub,
     identity: PaneLaunchIdentity,
 }
 
@@ -158,8 +162,10 @@ enum PaneLaunchIdentity {
 
 impl PaneLaunchEnv {
     pub(crate) fn from_extra(extra: Vec<(String, String)>) -> Self {
+        let (extra, scrub) = env_scrub::EnvScrub::split_extra(extra);
         Self {
             extra,
+            scrub,
             identity: PaneLaunchIdentity::Inherit,
         }
     }
@@ -210,6 +216,19 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with(UPSTREAM_ENV_PREFIX) {
             cmd.env_remove(&key);
+        }
+    }
+    // Inherited variables the caller asked to remove (by name pattern): they
+    // are absent from the pane, not empty. Explicit values below still win.
+    if !launch_env.scrub.is_empty() {
+        let doomed: Vec<String> = cmd
+            .iter_full_env_as_str()
+            .map(|(k, _)| k)
+            .filter(|k| launch_env.scrub.removes(k))
+            .map(str::to_string)
+            .collect();
+        for key in doomed {
+            cmd.env_remove(key);
         }
     }
     for (key, value) in &launch_env.extra {
@@ -4555,6 +4574,39 @@ mod tests {
             explicit.get_env(FISH_HANDLE_REFLOW_ENV_VAR),
             Some(OsStr::new("1"))
         );
+    }
+
+    #[test]
+    fn pane_launch_env_removes_variables_by_pattern() {
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env("GITHUB_TOKEN", "t");
+        cmd.env("AWS_SECRET_ACCESS_KEY", "s");
+        cmd.env("ANTHROPIC_API_KEY", "a");
+        cmd.env("DISPLAY", ":42");
+        let extra = vec![
+            (
+                env_scrub::REMOVE_KEY.to_string(),
+                "*TOKEN* AWS_* *_KEY".to_string(),
+            ),
+            (
+                env_scrub::KEEP_KEY.to_string(),
+                "ANTHROPIC_API_KEY".to_string(),
+            ),
+            // An explicit value survives its own pattern.
+            ("JG_TOKEN_HINT".to_string(), "set".to_string()),
+        ];
+        apply_pane_launch_env(&mut cmd, &PaneLaunchEnv::from_extra(extra));
+
+        for key in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"] {
+            assert!(cmd.get_env(key).is_none(), "{key} must be absent");
+        }
+        assert!(
+            !cmd.iter_full_env_as_str().any(|(k, _)| k.starts_with('=')),
+            "reserved keys never reach the pane"
+        );
+        assert_eq!(cmd.get_env("ANTHROPIC_API_KEY"), Some(OsStr::new("a")));
+        assert_eq!(cmd.get_env("DISPLAY"), Some(OsStr::new(":42")));
+        assert_eq!(cmd.get_env("JG_TOKEN_HINT"), Some(OsStr::new("set")));
     }
 
     #[test]

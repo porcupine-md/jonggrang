@@ -261,6 +261,74 @@ fn start_prompt_notify_shapes() {
     assert_eq!(n["params"], json!({ "title": "t", "body": "b" }));
 }
 
+#[test]
+fn start_agent_scrubbed_sends_removal_patterns() {
+    let (_d, h, rx) = fake_server(vec![
+        ok(json!({ "type": "agent_started", "agent": {}, "argv": ["sh"] })),
+        ok(json!({ "type": "agent_started", "agent": {}, "argv": ["claude"] })),
+    ]);
+    let scrub = EnvScrub {
+        remove: vec!["*TOKEN*".into(), "AWS_*".into()],
+        keep: vec!["ANTHROPIC_API_KEY".into()],
+    };
+    h.start_agent_scrubbed("w3-p1", "w1", "claude", &[], &scrub)
+        .unwrap();
+    let a = rx.recv().unwrap();
+    assert_eq!(
+        a["params"],
+        json!({ "pane_id": "w3-p1", "name": "w1", "kind": "claude", "args": [],
+                "timeout_ms": 60000, "env_remove": ["*TOKEN*", "AWS_*"],
+                "env_keep": ["ANTHROPIC_API_KEY"] })
+    );
+    // Nothing to remove: the plain request.
+    h.start_agent_scrubbed("w3-p1", "w1", "claude", &[], &EnvScrub::default())
+        .unwrap();
+    let b = rx.recv().unwrap();
+    assert!(b["params"].get("env_remove").is_none(), "{b}");
+    assert_eq!(
+        scrub.pane_env(),
+        vec![
+            (ENV_REMOVE_KEY.to_string(), "*TOKEN* AWS_*".to_string()),
+            (ENV_KEEP_KEY.to_string(), "ANTHROPIC_API_KEY".to_string()),
+        ]
+    );
+    assert!(EnvScrub::default().pane_env().is_empty());
+}
+
+#[test]
+fn older_candi_gets_blanks_instead_of_removal_keys() {
+    let params = json!({ "cwd": "/p", "env": {
+        "JG_AGENT": "a1", "=remove": "*TOKEN* AWS_*", "=keep": "KEEP_TOKEN" } });
+    let names = || {
+        ["GH_TOKEN", "KEEP_TOKEN", "AWS_REGION", "HOME", "JG_AGENT"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    };
+    let older = blank_instead_of_remove(&params, &names).unwrap();
+    assert_eq!(
+        older["env"],
+        json!({ "JG_AGENT": "a1", "GH_TOKEN": "", "AWS_REGION": "" })
+    );
+    assert_eq!(older["cwd"], "/p");
+    // No reserved keys: nothing to retry.
+    assert!(blank_instead_of_remove(&json!({ "env": { "A": "1" } }), &names).is_none());
+    assert!(blank_instead_of_remove(&json!({}), &names).is_none());
+    assert!(glob_match("A*B*C", "AxBxC") && !glob_match("A*B*C", "AxC"));
+
+    // Over the socket: invalid_env once, then the blanked retry.
+    let (_d, h, rx) = fake_server(vec![
+        err("invalid_env", "env key =remove must not contain '='"),
+        ok(json!({ "type": "pane_info", "pane": { "pane_id": "p9" } })),
+    ]);
+    h.call("pane.split", params).unwrap();
+    let first = rx.recv().unwrap();
+    assert!(first["params"]["env"].get("=remove").is_some());
+    let retry = rx.recv().unwrap();
+    assert!(retry["params"]["env"].get("=remove").is_none(), "{retry}");
+    assert_eq!(retry["params"]["env"]["JG_AGENT"], "a1");
+}
+
 fn named(status: &str, interactive: bool, pending: bool) -> Value {
     json!({ "type": "agent_info", "agent": {
         "terminal_id": "t1", "agent_status": status, "workspace_id": "w1",

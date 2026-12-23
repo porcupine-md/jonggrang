@@ -1346,6 +1346,20 @@
               },
               "type": "array"
             },
+            "env_keep": {
+              "description": "Globs exempt from `env_remove` (the agent's own API keys).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "env_remove": {
+              "description": "Variable-name globs (`*TOKEN*`, `AWS_*`) to unset in the pane's\nshell right before the agent starts, so variables its rc files\nexported are gone too. Letters, digits, `_` and `*` only.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "kind": {
               "type": "string"
             },

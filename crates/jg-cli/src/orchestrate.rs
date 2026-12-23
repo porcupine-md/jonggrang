@@ -155,19 +155,25 @@ fn agent_args_with(kind: &str, yolo: bool, root: &std::path::Path, launch: &[Str
     args
 }
 
-/// How to start one agent: its CLI args and the extra env of its pane.
+/// How to start one agent: its CLI args, the extra env of its pane and the
+/// inherited variables candi removes ([`scrub_env`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
     pub args: Vec<String>,
+    /// Pane variables, including the reserved removal entries of `scrub`
+    /// ([`jg_runtime::EnvScrub::pane_env`]).
     pub env: Vec<(String, String)>,
+    /// Passed again to `agent.start`, which unsets the matches in the pane's
+    /// shell right before exec (catching what shell rc files export).
+    pub scrub: jg_runtime::EnvScrub,
 }
 
 /// Everything a spawn of `kind` needs: [`agent_args`] plus jonggrang's hooks
 /// and tools handed over at launch ([`jg_hook::harness::launch`]: flags or
-/// env pointing at files under `.jonggrang/launch/`), and the secret-looking
-/// variables blanked ([`scrub_env`]; `passthrough` is the team's
-/// `env_passthrough`). Every spawn (`up`, `agent add`, `agent restart`)
-/// goes through here.
+/// variables pointing at files under `.jonggrang/launch/`), and the
+/// secret-looking variables removed ([`scrub_env`]; `passthrough` is the
+/// team's `env_passthrough`). Every spawn (`up`, `agent add`, `agent
+/// restart`) goes through here.
 pub fn agent_launch(
     kind: &str,
     yolo: bool,
@@ -176,64 +182,44 @@ pub fn agent_launch(
 ) -> anyhow::Result<AgentLaunch> {
     let bin = jg_hook::hook_bin()?;
     let mut l = agent_launch_with(kind, yolo, root, &bin)?;
-    let names: Vec<String> = std::env::vars_os()
-        .filter_map(|(k, _)| k.into_string().ok())
-        .collect();
-    let mut env = scrub_env(kind, passthrough, &names);
-    // The harness's own launch env wins over a blank of the same name.
-    env.retain(|(k, _)| !l.env.iter().any(|(lk, _)| lk == k));
-    env.append(&mut l.env);
-    l.env = env;
+    // The harness's own launch variables are never removed.
+    let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
+    l.scrub = scrub_env(kind, passthrough, &own);
+    l.env.extend(l.scrub.pane_env());
     Ok(l)
 }
 
-/// Secrets blanked even when jonggrang's own environment lacks them: the
-/// candi server, started earlier from another shell, may have them.
-const KNOWN_SECRETS: &[&str] = &[
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITLAB_TOKEN",
-    "NPM_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "HF_TOKEN",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
+/// Name globs of secret-looking variables. candi removes every inherited
+/// match from agent panes (server environment and shell rc exports alike).
+/// Case-sensitive, so the word patterns come in both cases.
+pub const SECRET_PATTERNS: &[&str] = &[
+    "*TOKEN*",
+    "*SECRET*",
+    "*PASSWORD*",
+    "*PASSWD*",
+    "*CREDENTIAL*",
+    "*API_KEY*",
+    "*APIKEY*",
+    "*PRIVATE_KEY*",
+    "*ACCESS_KEY*",
+    "*_KEY",
+    "*_PAT",
+    "*_DSN",
+    "AWS_*",
+    "GH_*",
     "DATABASE_URL",
+    "*token*",
+    "*secret*",
+    "*password*",
+    "*passwd*",
+    "*credential*",
+    "*api_key*",
+    "*apikey*",
 ];
 
-/// Does variable `name` look like it holds a secret? `*TOKEN*`, `*SECRET*`,
-/// `*PASSWORD*`/`*PASSWD*`, `*CREDENTIAL*`, `*API_KEY*`/`*APIKEY*`,
-/// `*PRIVATE_KEY*`, `*ACCESS_KEY*`, `*_KEY`, `AWS_*`, `GH_*`, `*_PAT`,
-/// `DATABASE_URL`, `*_DSN`. Case-insensitive.
-pub fn is_secret_env_name(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    [
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIAL",
-        "API_KEY",
-        "APIKEY",
-        "PRIVATE_KEY",
-        "ACCESS_KEY",
-    ]
-    .iter()
-    .any(|s| n.contains(s))
-        || n.ends_with("_KEY")
-        || n.ends_with("_PAT")
-        || n.ends_with("_DSN")
-        || n.starts_with("AWS_")
-        || n.starts_with("GH_")
-        || n == "DATABASE_URL"
-}
-
 /// `name` matches `pattern` (exact, `*` matches any run). Case-sensitive,
-/// as environment variable names are.
+/// as variable names are; candi matches the same way.
+#[cfg(test)]
 fn env_glob(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 {
@@ -253,27 +239,36 @@ fn env_glob(pattern: &str, name: &str) -> bool {
     true
 }
 
-/// The pane env entries that blank secrets for an agent of harness `kind`:
-/// `(name, "")` for every secret-looking name among `names` and
-/// [`KNOWN_SECRETS`], except the harness's own keys
-/// ([`jg_hook::harness::env_allow`]) and `passthrough` (names or `*`
-/// globs). Sorted, no duplicates. A pane inherits the candi server's
-/// environment and candi can only set variables, so they are set empty:
-/// tools treat an empty key as unset.
-pub fn scrub_env(kind: &str, passthrough: &[String], names: &[String]) -> Vec<(String, String)> {
-    let allow = jg_hook::harness::env_allow(kind);
-    let mut out: Vec<String> = names
+/// Does variable `name` look like it holds a secret ([`SECRET_PATTERNS`])?
+#[cfg(test)]
+fn is_secret_env_name(name: &str) -> bool {
+    SECRET_PATTERNS.iter().any(|p| env_glob(p, name))
+}
+
+/// What candi removes for an agent of harness `kind`: every
+/// [`SECRET_PATTERNS`] match except the harness's own keys
+/// ([`jg_hook::harness::env_allow`]), `passthrough` (the team's
+/// `env_passthrough`: names or `*` globs) and `own` (variables the launch
+/// itself sets). The variables are removed, not blanked.
+pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runtime::EnvScrub {
+    let valid = |p: &String| {
+        !p.is_empty()
+            && p.chars().any(|c| c != '*')
+            && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
+    };
+    let mut keep: Vec<String> = jg_hook::harness::env_allow(kind)
         .iter()
-        .map(String::as_str)
-        .chain(KNOWN_SECRETS.iter().copied())
-        .filter(|n| is_secret_env_name(n))
-        .filter(|n| !allow.contains(n))
-        .filter(|n| !passthrough.iter().any(|p| env_glob(p, n)))
-        .map(str::to_string)
+        .map(|s| s.to_string())
+        .chain(passthrough.iter().cloned())
+        .chain(own.iter().cloned())
+        .filter(valid)
         .collect();
-    out.sort();
-    out.dedup();
-    out.into_iter().map(|n| (n, String::new())).collect()
+    keep.sort();
+    keep.dedup();
+    jg_runtime::EnvScrub {
+        remove: SECRET_PATTERNS.iter().map(|s| s.to_string()).collect(),
+        keep,
+    }
 }
 
 /// [`agent_launch`] for hook binary `bin`.
@@ -288,6 +283,7 @@ pub fn agent_launch_with(
     Ok(AgentLaunch {
         args: agent_args_with(kind, yolo, root, &l.args),
         env: l.env,
+        scrub: jg_runtime::EnvScrub::default(),
     })
 }
 
@@ -431,10 +427,11 @@ pub fn start_when_shell_ready(
     name: &str,
     kind: &str,
     args: &[String],
+    scrub: &jg_runtime::EnvScrub,
 ) -> jg_proto::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match h.start_agent(pane, name, kind, args) {
+        match h.start_agent_scrubbed(pane, name, kind, args, scrub) {
             Err(e) if e.to_string().contains("agent_pane_busy") && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -1029,7 +1026,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 dim(&format!("{} {}", m.kind, shown_args(args)))
             );
         }
-        start_when_shell_ready(&h, pane, hname, &m.kind, args)
+        start_when_shell_ready(&h, pane, hname, &m.kind, args, &l.scrub)
             .with_context(|| format!("start {} in {pane}", m.name))?;
         let _ = p.ledger.emit(
             "agent.started",
@@ -1339,6 +1336,7 @@ mod tests {
             "AWS_REGION",
             "MY_SECRET",
             "db_password",
+            "npm_token",
             "SSH_PRIVATE_KEY",
             "STRIPE_API_KEY",
             "SIGNING_KEY",
@@ -1367,42 +1365,35 @@ mod tests {
         assert!(!env_glob("AWS_*", "MY_AWS_KEY"));
         assert!(env_glob("X", "X") && !env_glob("X", "XY"));
 
-        let names: Vec<String> = [
-            "HOME",
-            "MY_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
-            "AWS_REGION",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let blanked = |kind: &str, pass: &[&str]| -> Vec<String> {
-            let pass: Vec<String> = pass.iter().map(|s| s.to_string()).collect();
-            let env = scrub_env(kind, &pass, &names);
-            assert!(env.iter().all(|(_, v)| v.is_empty()));
-            env.into_iter().map(|(k, _)| k).collect()
-        };
-        let c = blanked("claude", &[]);
-        assert!(c.contains(&"MY_TOKEN".into()) && c.contains(&"OPENAI_API_KEY".into()));
-        assert!(
-            c.contains(&"GITHUB_TOKEN".into()),
-            "known secrets too: {c:?}"
+        let s = |a: &[&str]| -> Vec<String> { a.iter().map(|x| x.to_string()).collect() };
+        // Every secret pattern is removed; the harness keys, passthrough and
+        // the launch's own variables are kept (sorted, deduplicated).
+        let c = scrub_env("claude", &[], &s(&["OPENCODE_CONFIG_DIR"]));
+        assert_eq!(c.remove, s(SECRET_PATTERNS));
+        assert_eq!(
+            c.keep,
+            s(&[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "OPENCODE_CONFIG_DIR",
+            ])
         );
-        assert!(!c.contains(&"ANTHROPIC_API_KEY".into()) && !c.contains(&"HOME".into()));
-        let x = blanked("codex", &["AWS_*"]);
-        assert!(!x.contains(&"OPENAI_API_KEY".into()) && x.contains(&"ANTHROPIC_API_KEY".into()));
-        assert!(!x.iter().any(|k| k.starts_with("AWS_")), "{x:?}");
-        let mut sorted = x.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(x, sorted);
+        let x = scrub_env("codex", &s(&["AWS_*", "OPENAI_API_KEY", "bad name"]), &[]);
+        assert!(x.keep.contains(&"AWS_*".to_string()));
+        assert!(!x.keep.contains(&"ANTHROPIC_API_KEY".to_string()));
+        assert!(!x.keep.iter().any(|k| k.contains(' ')), "{:?}", x.keep);
+        assert_eq!(x.keep.iter().filter(|k| *k == "OPENAI_API_KEY").count(), 1);
         // Pi and opencode keep the provider keys.
         for k in ["pi", "opencode"] {
-            let b = blanked(k, &[]);
-            assert!(
-                !b.contains(&"OPENAI_API_KEY".into()) && !b.contains(&"ANTHROPIC_API_KEY".into())
-            );
+            let b = scrub_env(k, &[], &[]);
+            assert!(b.keep.contains(&"OPENAI_API_KEY".to_string()), "{k}");
+            assert!(b.keep.contains(&"ANTHROPIC_API_KEY".to_string()), "{k}");
+        }
+        // candi accepts every pattern (its charset, never a bare `*`).
+        for p in SECRET_PATTERNS {
+            assert!(p.chars().any(|c| c != '*'));
+            assert!(p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*'));
         }
     }
 

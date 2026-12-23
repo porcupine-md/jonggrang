@@ -193,6 +193,14 @@ cli_params! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
             .help("Wait for interactive readiness (default: 30000; max: 300000)")),
+        /// Variable-name globs (`*TOKEN*`, `AWS_*`) to unset in the pane's
+        /// shell right before the agent starts, so variables its rc files
+        /// exported are gone too. Letters, digits, `_` and `*` only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub env_remove: Vec<String> => Field::new(Vec::<String>::new()),
+        /// Globs exempt from `env_remove` (the agent's own API keys).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub env_keep: Vec<String> => Field::new(Vec::<String>::new()),
     }
 }
 
