@@ -38,11 +38,11 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 | split my task / hand it off | `task_split`, `task_handoff` | none yet: `jg_link_send` the lead |
 | message an agent / read my messages | `link_send`, `link_inbox` | `jg_link_send`, `jg_link_inbox` |
 | list agents, roles, tasks | `link_list` | `jg_link_list` |
-| ask for a leased file / release mine | `lease_request`, `lease_requests`, `lease_release` | none yet: `jg_link_send` the holder |
+| ask for a leased file / release mine | `lease_request`, `lease_requests`, `lease_release` | `jg_lease_request`, `jg_lease_requests`, `jg_lease_release` |
 | show one task / the board | `task_get`, `task_list` | `jonggrang task get tN`, `jonggrang task list` |
-| show who leases what | `lease_list` | `jonggrang lease list` |
-| add a glob to my lease | `lease_extend` | edit the file (auto-extends) |
-| review (role `reviewer`) | `review_next`, `review_approve`, `review_reject` | none yet: reviewers run as Claude agents |
+| show who leases what | `lease_list` | `jg_lease_list` |
+| add a glob to my lease | `lease_extend` | `jg_lease_extend` (or edit the file: auto-extends) |
+| review (role `reviewer`) | `review_next`, `review_approve`, `review_reject` | `jg_review_next`, `jg_review_approve`, `jg_review_reject`; `jg_diff` shows the change |
 | search / read / record memory | `mem_search`, `mem_get`, `mem_add` | `jg_mem_search`, `jg_mem_get`, `jg_mem_add` |
 | report context use | `heartbeat` | automatic |
 | add / cancel a task (lead only) | `task_add`, `task_cancel` | `jonggrang task add …`, `jg_task_cancel` |

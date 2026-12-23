@@ -76,10 +76,11 @@ impl Tools {
     }
 
     /// Whether the agent has `lease_request` (and the other lease_* tools):
-    /// an MCP harness gets every tool of `jonggrang mcp`; an extension
-    /// registers only the task_/link_/mem_ subset.
+    /// an MCP harness gets every tool of `jonggrang mcp`; the Pi extension
+    /// registers them too (`jg_lease_request`, run through `jonggrang mcp`).
+    /// An extension harness that lacks them must say so here.
     pub fn has_lease_request(self) -> bool {
-        self.via_mcp()
+        true
     }
 }
 

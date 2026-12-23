@@ -182,7 +182,78 @@ export default function (pi: ExtensionAPI) {
     } as any);
   }
 
+  // Tools the CLI has no command for (review, lease negotiation) go through
+  // `jonggrang mcp`: one JSON-RPC session per call, the same server Claude
+  // agents use, so behaviour and role checks are identical (identity comes
+  // from the pane's JG_* variables).
+  const MCP_NAMES = [
+    "review_next", "review_approve", "review_reject",
+    "lease_request", "lease_release", "lease_requests", "lease_extend", "lease_list",
+    "task_next", "task_done", "task_wait", "link_send",
+  ];
+  // The server names tools bare (`call review_approve …`); Pi's carry `jg_`.
+  const piNames = (s: string) =>
+    s.replace(new RegExp(`(?<![\\w])(${MCP_NAMES.join("|")})(?![\\w])`, "g"), "jg_$1");
+  async function mcpCall(tool: string, args: any, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
+    const msgs = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "jonggrang-pi", version: "1" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: args } },
+    ];
+    const r = await runBin(["mcp"], msgs.map((m) => JSON.stringify(m)).join("\n") + "\n", TOOL_TIMEOUT_MS, signal);
+    for (const line of r.stdout.split("\n")) {
+      let m: any;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (m?.id !== 2) continue;
+      if (m.error) return { text: String(m.error.message ?? JSON.stringify(m.error)), isError: true };
+      const text = (m.result?.content ?? []).map((c: any) => c?.text ?? "").join("\n");
+      return { text: piNames(text), isError: !!m.result?.isError };
+    }
+    return { text: `jonggrang mcp gave no answer to ${tool} (exit ${r.code}):\n${r.stdout}${r.stderr}`.trim(), isError: true };
+  }
+
+  function mcpTool(name: string, label: string, description: string, parameters: any) {
+    pi.registerTool({
+      name: `jg_${name}`,
+      label,
+      description,
+      parameters,
+      async execute(_id: string, params: any, signal?: AbortSignal) {
+        const r = await mcpCall(name, params ?? {}, signal);
+        if (r.isError) throw new Error(r.text || `${name} failed`);
+        return { content: [{ type: "text", text: r.text.trim() || "(ok)" }], details: {} };
+      },
+    } as any);
+  }
+
   const none = Type.Object({});
+  const taskId = Type.String({ description: "Task id, e.g. t3" });
+  mcpTool("review_next", "Review: next", "Reviewers only: claim the next task awaiting approval (its gate passed and its commit is made). Returns the task (your existing claim if you have one) and how to see its change (jg_diff). Then call jg_review_approve or jg_review_reject.", none);
+  mcpTool("review_approve", "Review: approve", "Reviewers only: approve a task awaiting approval; it becomes done (dependents may start).", Type.Object({
+    task: taskId,
+    note: Type.Optional(Type.String({ description: "Optional remark, recorded with the approval" })),
+  }));
+  mcpTool("review_reject", "Review: reject", "Reviewers only: reject a task awaiting approval. It goes back to the queue for its previous assignee with your reason as its note, and that agent gets a link message.", Type.Object({
+    task: taskId,
+    reason: Type.String({ description: "What is wrong and what must change. Be concrete: the assignee works from this." }),
+  }));
+  cliTool("diff", "Task: diff", "Show a task's change (its commit, or its touched files while in progress): what a reviewer checks.", Type.Object({ task: taskId }), (p) => ["diff", String(p.task ?? "")]);
+  cliTool("lease_list", "Lease: list", "List all file leases: which task and agent holds which glob, as JSON.", none, () => ["lease", "list", "--json"]);
+  mcpTool("lease_request", "Lease: request", "Ask the task that leases a file you need to release it. The holder gets a link message saying how to answer. Meanwhile keep working, or jg_task_wait {path} to sleep until the file is free; you get a link message when it is released.", Type.Object({
+    path: Type.String({ description: "The file you need to edit, relative to the project root" }),
+    reason: Type.String({ description: "Why you need it (what you will change), shown to the holder" }),
+  }));
+  mcpTool("lease_release", "Lease: release", "Give up lease globs of your current task (e.g. to answer a lease request). Whole globs only; refused, releasing nothing, when your task already touched a file under them.", Type.Object({
+    glob: Type.String({ description: "A lease glob of your task (as jg_lease_list shows it), or a broader glob covering several" }),
+  }));
+  mcpTool("lease_requests", "Lease: requests", "List open lease requests addressed to you (answer with jg_lease_release or jg_link_send) and sent by you.", none);
+  mcpTool("lease_extend", "Lease: extend", "Add a file glob to your current task's leases so you may edit it. Fails if another task holds an overlapping lease.", Type.Object({
+    glob: Type.String({ description: "Glob relative to the project root, e.g. src/util/date.rs or docs/**" }),
+  }));
   cliTool("task_next", "Task: next", "Claim the next ready jonggrang task for this agent (acquires its file leases). Returns the task as JSON, or null when nothing is ready.", none, () => ["task", "next", "--json"]);
   cliTool("task_current", "Task: current", "Show this agent's current jonggrang task as JSON.", none, () => ["task", "current", "--json"]);
   const learning = Type.Object({

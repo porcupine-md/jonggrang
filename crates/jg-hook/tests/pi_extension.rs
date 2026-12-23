@@ -25,3 +25,69 @@ fn pi_agent_add_offers_fresh_and_describes_reuse() {
     assert!(b.contains("[\"--fresh\"]"), "{b}");
     assert!(b.contains("reuses a gone agent"), "{b}");
 }
+
+/// Names of the tools the extension registers (`cliTool("x"` / `mcpTool("x"`),
+/// without the `jg_` prefix Pi adds.
+fn registered(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for marker in ["cliTool(", "mcpTool("] {
+        for (i, _) in src.match_indices(marker) {
+            let rest = src[i + marker.len()..].trim_start();
+            if let Some(r) = rest.strip_prefix('"') {
+                if let Some(end) = r.find('"') {
+                    out.push(r[..end].to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every tool the reviewer flow names (kickoff, review prompt, review_next's
+/// answer: `jonggrang diff`) and the lease tools the hooks suggest exist in
+/// the Pi extension, so a pi agent can be a reviewer.
+#[test]
+fn pi_extension_has_the_reviewer_and_lease_tools() {
+    let src = pi_extension_source(Path::new("jonggrang"));
+    let have = registered(&src);
+    let tools = jg_hook::harness::tools_of("pi");
+    for name in [
+        "review_next",
+        "review_approve",
+        "review_reject",
+        "diff",
+        "lease_request",
+        "lease_release",
+        "lease_requests",
+        "lease_list",
+        "lease_extend",
+        "task_next",
+        "task_done",
+        "task_wait",
+        "link_send",
+        "link_inbox",
+    ] {
+        assert!(have.iter().any(|h| h == name), "{name} missing: {have:?}");
+        assert_eq!(tools.hint_name(name), format!("jg_{name}"));
+    }
+    assert!(tools.has_lease_request());
+    // Review and lease tools go through `jonggrang mcp`, as Claude's do.
+    assert!(src.contains("runBin([\"mcp\"]"), "mcp transport");
+    for n in ["review_next", "review_approve", "review_reject", "lease_request"] {
+        assert!(src.contains(&format!("mcpTool(\"{n}\"")), "{n} via mcp");
+    }
+    // No tool is registered twice (Pi refuses to load duplicate names).
+    let mut sorted = have.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), have.len(), "{have:?}");
+}
+
+/// The repo's own `.pi/extensions/jonggrang.ts` is the asset as `jonggrang
+/// init` writes it (binary `jonggrang` on PATH).
+#[test]
+fn repo_pi_extension_matches_the_asset() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = std::fs::read_to_string(root.join(".pi/extensions/jonggrang.ts")).unwrap();
+    assert_eq!(repo, pi_extension_source(Path::new("jonggrang")));
+}

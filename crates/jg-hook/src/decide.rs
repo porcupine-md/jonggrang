@@ -84,8 +84,9 @@ impl St<'_> {
         let ask = if !tools.has_lease_request() {
             String::new()
         } else {
+            let lr = tools.hint_name("lease_request");
             format!(
-                " If {task} may not need it, call lease_request {{path: \"{path}\", reason: \"…\"}} to ask its holder to release it (you get a link message when they do)."
+                " If {task} may not need it, call {lr} {{path: \"{path}\", reason: \"…\"}} to ask its holder to release it (you get a link message when they do)."
             )
         };
         format!(

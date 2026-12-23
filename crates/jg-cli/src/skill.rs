@@ -37,17 +37,20 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Pi tool names (without `jg_`) as the Pi extension registers them.
+/// Pi tool names (without `jg_`) as the Pi extension registers them:
+/// `cliTool` (a CLI command) and `mcpTool` (through `jonggrang mcp`).
 pub fn pi_tools() -> Vec<String> {
     let src = jg_hook::PI_EXTENSION_TS;
     let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(i) = rest.find("cliTool(") {
-        rest = &rest[i + "cliTool(".len()..];
-        let r = rest.trim_start();
-        if let Some(r) = r.strip_prefix('"') {
-            if let Some(end) = r.find('"') {
-                out.push(r[..end].to_string());
+    for marker in ["cliTool(", "mcpTool("] {
+        let mut rest = src;
+        while let Some(i) = rest.find(marker) {
+            rest = &rest[i + marker.len()..];
+            let r = rest.trim_start();
+            if let Some(r) = r.strip_prefix('"') {
+                if let Some(end) = r.find('"') {
+                    out.push(r[..end].to_string());
+                }
             }
         }
     }
@@ -60,20 +63,12 @@ fn pi_fallback(tool: &str) -> &'static str {
         "task_get" => "`jonggrang task get <id>`",
         "task_list" => "`jonggrang task list [--status S]`",
         "task_add" => "`jonggrang task add --title … --paths a,b --deps t1 --accept \"…\"` (lead)",
-        "lease_list" => "`jonggrang lease list`",
-        "lease_extend" => "none: editing a free file extends your lease automatically",
         "heartbeat" => "none: the Pi extension reports context use itself",
         "agent_restart" => "`jonggrang agent restart <agent>` (lead)",
         "agent_forget" => "`jonggrang agent forget <agent>` / `jonggrang agent prune` (lead)",
         "agent_hide" => "`jonggrang agent hide <agent>` (lead)",
         "agent_show" => "`jonggrang agent show <agent>` (lead)",
-        "lease_request" | "lease_release" | "lease_requests" => {
-            "none yet: ask the holder with `jg_link_send`"
-        }
         "task_split" | "task_handoff" => "none yet: tell the lead with `jg_link_send`",
-        "review_next" | "review_approve" | "review_reject" => {
-            "none yet: reviewers run as Claude agents"
-        }
         _ => "`jonggrang --help`",
     }
 }

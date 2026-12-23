@@ -2293,8 +2293,11 @@ fn lease_guard_block_suggests_task_wait() {
     );
     let r = reason(&o);
     assert!(r.contains("call jg_task_wait {on: \"t2\"}"), "{r}");
-    // Pi has no lease_request tool: not suggested.
-    assert!(!r.contains("lease_request"), "{r}");
+    // Pi has jg_lease_request (through `jonggrang mcp`): suggested by that name.
+    assert!(
+        r.contains("call jg_lease_request {path: \"src/b/x.rs\", reason: \"…\"}"),
+        "{r}"
+    );
 
     // The hint follows the harness spec, not the kind's name: every MCP
     // harness (not only Claude) gets bare names and lease_request.
@@ -2321,13 +2324,17 @@ fn lease_guard_block_suggests_task_wait() {
 }
 
 /// Hint naming derives from [`harness::Tools`]: an extension-style harness
-/// other than Pi gets its own prefix and no lease_request; an unknown kind
-/// gets the MCP default.
+/// gets its own prefix (lease_request included, as Pi registers it); an
+/// unknown kind gets the MCP default.
 #[test]
 fn hint_names_follow_the_tools_kind() {
     let ext = harness::Tools::Extension { prefix: "xx_" };
     assert_eq!(ext.hint_name("task_wait"), "xx_task_wait");
-    assert!(!ext.has_lease_request());
+    assert!(ext.has_lease_request());
+    assert_eq!(
+        harness::tools_of("pi").hint_name("lease_request"),
+        "jg_lease_request"
+    );
     let mcp = harness::Tools::Mcp { prefix: "srv_" };
     assert_eq!(mcp.hint_name("task_wait"), "task_wait");
     assert!(mcp.has_lease_request());
