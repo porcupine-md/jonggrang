@@ -34,6 +34,11 @@ impl Drop for Project {
 /// One focused pane whose cwd is `cwd`; the fake server has answered
 /// `jonggrang.root` for it (nearest ancestor holding `.jonggrang/`).
 fn state_in(cwd: &str) -> ClientShellState {
+    build_state(cwd, |_| {})
+}
+
+/// `state_in`, with `setup` run on the fresh state before the snapshot.
+fn build_state(cwd: &str, setup: impl FnOnce(&mut ClientShellState)) -> ClientShellState {
     let mut snap = snapshot();
     snap.panes = vec![ClientShellPane {
         pane_id: "pane_1".into(),
@@ -47,6 +52,7 @@ fn state_in(cwd: &str) -> ClientShellState {
         right_click_passthrough: false,
     }];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    setup(&mut state);
     state.set_snapshot(Box::new(snap));
     state.set_pane_surface(surface());
     let mut outcome = ClientShellInput::default();
@@ -218,4 +224,137 @@ fn the_mobile_layout_takes_precedence_and_auto_compact_can_be_off() {
     let (_, execs) = tick(&mut state, 100, 20, t0 + Duration::from_secs(2));
     assert!(execs.is_empty());
     assert!(!state.sidebar_collapsed);
+}
+
+/// A second, online server ("remote-boot") whose panes are no jonggrang project.
+fn remote_endpoint(state: &mut ClientShellState) -> ClientEndpointId {
+    let profile = crate::client::endpoint::SavedSshEndpoint {
+        id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: "agents".into(),
+        enabled: true,
+    };
+    let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
+    endpoint_id
+}
+
+/// The `jonggrang compact off` requests `outcome` sent, as (request id, root).
+fn offs(outcome: &ClientShellInput) -> Vec<(String, String)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::JonggrangExec(params) if params.args == args("off") => {
+                    Some((request.id.clone(), params.root.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn compact_is_undone_on_a_server_that_was_switched_away_and_retried_after_a_failure() {
+    use crate::api::schema::{JonggrangExecOutcome, ResponseResult};
+    let project = Project::new();
+    let mut remote = None;
+    let mut state = build_state(&project.root(), |state| {
+        remote = Some(remote_endpoint(state));
+    });
+    let remote = remote.unwrap();
+    let mut remote_snap = snapshot();
+    remote_snap.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&remote, Box::new(remote_snap));
+    let boot = state.snapshot.as_ref().unwrap().boot_id.clone();
+    let t0 = Instant::now();
+    let at = |secs| t0 + Duration::from_secs(secs);
+
+    // Compact on the local server, then switch to the remote one.
+    tick(&mut state, 100, 30, at(0));
+    let (_, execs) = tick(&mut state, 100, 30, at(1));
+    assert_eq!(execs, vec![(project.root(), args("on"))]);
+    assert!(state.activate_endpoint_projection(&remote));
+
+    // Leave compact while the remote is active: the local project waits.
+    tick(&mut state, 200, 60, at(2));
+    let (outcome, _) = tick(&mut state, 200, 60, at(3));
+    assert!(!state.auto_compact.active);
+    assert!(offs(&outcome).is_empty());
+    assert_eq!(state.auto_compact.roots.len(), 1);
+
+    // Back on the local server: `off` once, not again while it is in flight.
+    assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+    let (outcome, _) = tick(&mut state, 200, 60, at(4));
+    let sent = offs(&outcome);
+    let [(request_id, root)] = sent.as_slice() else {
+        panic!("one off expected: {sent:?}");
+    };
+    assert_eq!(root, &project.root());
+    let (outcome, _) = tick(&mut state, 200, 60, at(5));
+    assert!(offs(&outcome).is_empty(), "in flight");
+
+    // It fails: kept, and not retried until the server is activated again.
+    state.handle_endpoint_result(
+        &boot,
+        request_id,
+        Err(ClientShellEndpointError {
+            code: Some("internal".into()),
+            message: "boom".into(),
+        }),
+    );
+    assert_eq!(state.auto_compact.roots.len(), 1);
+    let (outcome, _) = tick(&mut state, 200, 60, at(6));
+    assert!(offs(&outcome).is_empty(), "no retry without an activation");
+    assert!(state.activate_endpoint_projection(&remote));
+    tick(&mut state, 200, 60, at(7));
+    assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+    let (outcome, _) = tick(&mut state, 200, 60, at(8));
+    let sent = offs(&outcome);
+    let [(request_id, _)] = sent.as_slice() else {
+        panic!("one retry expected: {sent:?}");
+    };
+
+    // It succeeds: the project is forgotten and nothing more is sent.
+    state.handle_endpoint_result(
+        &boot,
+        request_id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-1".into() }),
+    );
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(Instant::now() + Duration::from_secs(1), &mut outcome);
+    let poll_id = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::JonggrangExecResult(_) => Some(request.id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("poll");
+    state.handle_endpoint_result(
+        &boot,
+        &poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-1".into(),
+            outcome: Some(JonggrangExecOutcome {
+                success: true,
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }),
+        }),
+    );
+    assert!(state.auto_compact.roots.is_empty());
+    assert!(state.activate_endpoint_projection(&remote));
+    tick(&mut state, 200, 60, at(9));
+    assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+    let (outcome, _) = tick(&mut state, 200, 60, at(10));
+    assert!(offs(&outcome).is_empty());
 }

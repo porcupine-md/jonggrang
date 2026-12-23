@@ -358,6 +358,12 @@ pub(crate) enum JonggrangPurpose {
     Quiet { title: String },
     /// Refresh the hidden-agent ledger of `root`; failures stay silent.
     Ledger { root: String },
+    /// Auto compact's `jonggrang compact off` for `root` on `endpoint_id`:
+    /// like `Quiet`, and the outcome goes back to auto compact.
+    CompactOff {
+        endpoint_id: ClientEndpointId,
+        root: String,
+    },
 }
 
 /// A pending `jonggrang.exec` request or poll.
@@ -860,8 +866,23 @@ impl ClientShellState {
         purpose: &JonggrangPurpose,
         result: Result<String, String>,
     ) -> (bool, Vec<ClientShellAction>) {
+        if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
+            self.compact_off_finished(endpoint_id, root, result.is_ok());
+        }
         let repaint = match (purpose, result) {
-            (JonggrangPurpose::Ledger { .. }, _) | (JonggrangPurpose::Quiet { .. }, Ok(_)) => false,
+            (JonggrangPurpose::Ledger { .. }, _)
+            | (JonggrangPurpose::Quiet { .. } | JonggrangPurpose::CompactOff { .. }, Ok(_)) => {
+                false
+            }
+            (JonggrangPurpose::CompactOff { .. }, Err(body)) => {
+                self.jonggrang_notice_with(
+                    ClientEndpointNoticeKind::Rejected,
+                    "jonggrang compact off failed",
+                    &body,
+                    12,
+                );
+                true
+            }
             (JonggrangPurpose::Report { title }, Ok(body)) => {
                 self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, title, &body, 6);
                 true
@@ -1094,18 +1115,20 @@ impl ClientShellState {
 
     /// Space menu "Close clone…": confirm first.
     pub(super) fn confirm_close_clone(&mut self, target: CloneTarget) {
-        self.overlay = Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
-            workspace_id: String::new(),
-            close_group: false,
-            tab_target: None,
-            title: format!("Close clone {}?", target.name),
-            detail: format!(
-                "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
-                target.name
-            ),
-            stop_agent: None,
-            close_clone: Some(target),
-        }));
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: format!("Close clone {}?", target.name),
+                detail: format!(
+                    "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
+                    target.name
+                ),
+                stop_agent: None,
+                close_clone: Some(target),
+            },
+        ));
     }
 
     /// `jonggrang clone close <name> --no-push --yes`: the user confirmed.

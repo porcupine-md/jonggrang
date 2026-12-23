@@ -34,8 +34,32 @@ pub(crate) struct AutoCompact {
     pending: Option<(bool, std::time::Instant)>,
     /// Compact mode collapsed the sidebar (restored when it ends).
     pub(super) collapsed_sidebar: bool,
-    /// Projects `jonggrang compact on` was sent for, per server.
-    pub(super) roots: Vec<(ClientEndpointId, String)>,
+    /// Projects `jonggrang compact on` was sent for, per server, until their
+    /// `off` succeeds. Only the active server is reachable, so a project on
+    /// another one waits until that server is active (and online) again.
+    pub(super) roots: Vec<CompactRoot>,
+    /// The active server and whether it was online at the last tick: a
+    /// change is an activation, which retries failed `off`s.
+    seen: Option<(ClientEndpointId, bool)>,
+}
+
+/// A project compact mode turned on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompactRoot {
+    pub(super) endpoint_id: ClientEndpointId,
+    pub(super) root: String,
+    pub(super) off: OffState,
+}
+
+/// Where a project's `jonggrang compact off` stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OffState {
+    /// Compact, as wanted.
+    No,
+    /// Wanted: sent while its server is active and no `off` is in flight.
+    Wanted,
+    /// The last `off` failed: retried when its server is next activated.
+    Failed,
 }
 
 /// Whether a `cols`×`rows` terminal wants compact mode, given whether it is
@@ -99,16 +123,127 @@ impl ClientShellState {
                 self.config.auto_compact_height,
             )
         };
+        self.note_endpoint_activation();
         match self.auto_compact.settle(want, now) {
             Some(true) => self.enter_compact(outcome),
             Some(false) => self.leave_compact(outcome),
             None if self.auto_compact.active => self.compact_new_projects(outcome),
             None => {}
         }
+        if !self.auto_compact.active {
+            self.send_wanted_offs(outcome);
+        }
+    }
+
+    /// A server became active, or the active one came back online: its
+    /// failed `off`s are wanted again.
+    fn note_endpoint_activation(&mut self) {
+        let endpoint_id = self.active_endpoint_id.clone();
+        let online = self.endpoint_is_online(&endpoint_id);
+        let now = Some((endpoint_id.clone(), online));
+        if self.auto_compact.seen == now {
+            return;
+        }
+        self.auto_compact.seen = now;
+        if online {
+            for entry in &mut self.auto_compact.roots {
+                if entry.endpoint_id == endpoint_id && entry.off == OffState::Failed {
+                    entry.off = OffState::Wanted;
+                }
+            }
+        }
+    }
+
+    /// `jonggrang compact off` for the active server's projects that want
+    /// it and have none in flight.
+    fn send_wanted_offs(&mut self, outcome: &mut ClientShellInput) {
+        let endpoint_id = self.active_endpoint_id.clone();
+        if !self.endpoint_is_online(&endpoint_id) {
+            return;
+        }
+        let due: Vec<String> = self
+            .auto_compact
+            .roots
+            .iter()
+            .filter(|entry| entry.endpoint_id == endpoint_id && entry.off == OffState::Wanted)
+            .map(|entry| entry.root.clone())
+            .filter(|root| !self.compact_off_in_flight(&endpoint_id, root))
+            .collect();
+        for root in due {
+            self.start_jonggrang(
+                root.clone(),
+                vec!["compact".to_owned(), "off".to_owned()],
+                super::jonggrang::JonggrangPurpose::CompactOff {
+                    endpoint_id: endpoint_id.clone(),
+                    root,
+                },
+                outcome,
+            );
+        }
+    }
+
+    /// An `off` for `root` is being started or polled. A request whose
+    /// answer was dropped (its server was switched away) is not, so it is
+    /// sent again.
+    fn compact_off_in_flight(&self, endpoint_id: &ClientEndpointId, root: &str) -> bool {
+        let ours = |purpose: &super::jonggrang::JonggrangPurpose| {
+            matches!(
+                purpose,
+                super::jonggrang::JonggrangPurpose::CompactOff { endpoint_id: e, root: r }
+                    if e == endpoint_id && r == root
+            )
+        };
+        self.jonggrang_jobs.iter().any(|job| ours(&job.purpose))
+            || self.pending_requests.values().any(|pending| {
+                matches!(
+                    &pending.kind,
+                    PendingEndpointKind::Jonggrang(super::jonggrang::JonggrangRequest::Start {
+                        purpose
+                    }) if ours(purpose)
+                )
+            })
+    }
+
+    /// An `off` ended: forget the project once it succeeded.
+    pub(super) fn compact_off_finished(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        root: &str,
+        success: bool,
+    ) {
+        let index = self
+            .auto_compact
+            .roots
+            .iter()
+            .position(|entry| &entry.endpoint_id == endpoint_id && entry.root == root);
+        let Some(index) = index else {
+            return;
+        };
+        if success {
+            // Compact again meanwhile: the next tick sends a fresh `on`.
+            self.auto_compact.roots.remove(index);
+        } else if self.auto_compact.roots[index].off == OffState::Wanted {
+            self.auto_compact.roots[index].off = OffState::Failed;
+        }
     }
 
     fn enter_compact(&mut self, outcome: &mut ClientShellInput) {
         self.auto_compact.active = true;
+        // Projects whose `off` has not gone out yet are still compact.
+        let endpoint_id = self.active_endpoint_id.clone();
+        let roots = std::mem::take(&mut self.auto_compact.roots);
+        self.auto_compact.roots = roots
+            .into_iter()
+            .map(|mut entry| {
+                let in_flight = entry.off == OffState::Wanted
+                    && entry.endpoint_id == endpoint_id
+                    && self.compact_off_in_flight(&entry.endpoint_id, &entry.root);
+                if !in_flight {
+                    entry.off = OffState::No;
+                }
+                entry
+            })
+            .collect();
         if !self.sidebar_collapsed && !self.sidebar_collapsed_manual {
             self.set_compact_sidebar(true, outcome);
             self.auto_compact.collapsed_sidebar = true;
@@ -125,12 +260,10 @@ impl ClientShellState {
         {
             self.set_compact_sidebar(false, outcome);
         }
-        let endpoint_id = self.active_endpoint_id.clone();
-        for (endpoint, root) in std::mem::take(&mut self.auto_compact.roots) {
-            // A project on another server is left alone: its client is not active.
-            if endpoint == endpoint_id {
-                self.run_compact(root, "off", outcome);
-            }
+        // Every server's projects want `off`; the tick sends the active
+        // server's now and the others' once their server is active again.
+        for entry in &mut self.auto_compact.roots {
+            entry.off = OffState::Wanted;
         }
     }
 
@@ -171,31 +304,29 @@ impl ClientShellState {
                     .auto_compact
                     .roots
                     .iter()
-                    .any(|(e, r)| *e == endpoint_id && r == root)
+                    .any(|entry| entry.endpoint_id == endpoint_id && &entry.root == root)
             })
             .collect();
         if fresh.is_empty() {
             return;
         }
         for root in fresh {
-            self.auto_compact
-                .roots
-                .push((endpoint_id.clone(), root.clone()));
-            self.run_compact(root, "on", outcome);
+            self.auto_compact.roots.push(CompactRoot {
+                endpoint_id: endpoint_id.clone(),
+                root: root.clone(),
+                off: OffState::No,
+            });
+            self.start_jonggrang(
+                root,
+                vec!["compact".to_owned(), "on".to_owned()],
+                super::jonggrang::JonggrangPurpose::Quiet {
+                    title: "jonggrang compact on".to_owned(),
+                },
+                outcome,
+            );
         }
         self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, TOAST_TITLE, TOAST_BODY, 4);
         outcome.repaint = true;
-    }
-
-    fn run_compact(&mut self, root: String, action: &str, outcome: &mut ClientShellInput) {
-        self.start_jonggrang(
-            root,
-            vec!["compact".to_owned(), action.to_owned()],
-            super::jonggrang::JonggrangPurpose::Quiet {
-                title: format!("jonggrang compact {action}"),
-            },
-            outcome,
-        );
     }
 }
 
