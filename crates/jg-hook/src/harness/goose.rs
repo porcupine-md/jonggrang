@@ -1,6 +1,13 @@
-//! Goose harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Goose (`goose`): a stub (`available: false`). NOT VIABLE (hooks cannot be
+//! injected at launch).
+//!
+//! Hooks fit (`PreToolUse` in a plugin's `hooks/hooks.json`,
+//! `{"decision":"block","reason"}`:
+//! <https://goose-docs.ai/docs/guides/context-engineering/hooks.md>) and MCP
+//! injects cleanly (`goose session --with-extension`), but plugins are found
+//! only in `~/.agents/plugins/` or `<project>/.agents/plugins/`;
+//! `GOOSE_PATH_ROOT` moves config, data and sessions all at once
+//! (<https://goose-docs.ai/docs/guides/environment-variables.md>).
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

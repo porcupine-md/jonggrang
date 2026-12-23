@@ -219,13 +219,17 @@ fn opencode_gets_a_config_dir_env() {
     assert!(json(&dir.join("package.json"))["dependencies"].is_object());
 }
 
+/// The harnesses an older `jonggrang init` wrote project files for; newer
+/// adapters take everything at launch and have nothing to install.
+const LEGACY: [&str; 4] = ["claude", "pi", "codex", "opencode"];
+
 /// Project files an older init left (not migrated yet): the launch adds
 /// nothing, or every hook would run twice.
 #[test]
 fn leftover_project_files_still_win_until_migrated() {
     let (_d, root) = project();
     let root = root.as_path();
-    for k in harness::KINDS {
+    for k in LEGACY {
         harness::install(k, root, Path::new(BIN)).unwrap();
         assert_eq!(launch(k, root), Launch::default(), "{k}");
     }
@@ -239,7 +243,7 @@ fn leftover_project_files_still_win_until_migrated() {
 fn migrate_removes_only_our_files_and_entries() {
     let (_d, root) = project();
     let root = root.as_path();
-    for k in harness::KINDS {
+    for k in LEGACY {
         harness::install(k, root, Path::new(BIN)).unwrap();
     }
     let removed = harness::migrate(root).unwrap();
@@ -259,7 +263,7 @@ fn migrate_removes_only_our_files_and_entries() {
     w(".codex/config.toml", "model = \"o3\"\n");
     w(".opencode/opencode.json", r#"{"theme":"dark"}"#);
     w(".pi/extensions/mine.ts", "// my extension\n");
-    for k in harness::KINDS {
+    for k in LEGACY {
         harness::install(k, root, Path::new(BIN)).unwrap();
     }
     // A user file at our path without our header is not ours.

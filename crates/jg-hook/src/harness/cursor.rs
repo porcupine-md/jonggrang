@@ -1,6 +1,14 @@
-//! Cursor CLI harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Cursor CLI (`cursor-agent`): a stub (`available: false`). NOT VIABLE.
+//!
+//! Hooks (`hooks.json`, `preToolUse` → `{"permission":"deny"}`) are documented
+//! for the desktop Agents Window only (<https://docs.grok.com/build/agents-window/hooks>;
+//! cursor.com/docs now redirects there): no page says they apply to the CLI,
+//! and users report CLI gaps (preToolUse skipped for some tools, imported
+//! PreToolUse gates failing open:
+//! <https://forum.cursor.com/t/cursor-agent-imported-claude-code-plugin-hooks-get-a-cursor-shaped-payload-so-pretooluse-gates-fail-open/173171>).
+//! No flag or env var adds a hooks file at launch either (only
+//! `~/.cursor/hooks.json` / `.cursor/hooks.json`). Revisit if the CLI's hooks
+//! and a launch-time config are documented.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

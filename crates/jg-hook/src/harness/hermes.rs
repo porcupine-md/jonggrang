@@ -1,6 +1,12 @@
-//! Hermes harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Hermes Agent (`hermes`): a stub (`available: false`). NOT VIABLE (no
+//! additive launch injection).
+//!
+//! Shell hooks fit (`pre_tool_call` in `config.yaml`, `{"decision":"block"}`:
+//! <https://hermesagent.com/docs/user-guide/features/hooks>) and MCP too, but
+//! they load only from `$HERMES_HOME/config.yaml`. `HERMES_HOME` / `--profile`
+//! replace the whole home (credentials, sessions, memory included:
+//! <https://hermesagent.com/docs/reference/environment-variables>); there is
+//! no overlay file or extra plugin dir.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

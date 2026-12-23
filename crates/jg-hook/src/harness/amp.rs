@@ -1,6 +1,12 @@
-//! Amp harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Amp (`amp`, Sourcegraph): a stub (`available: false`). NOT VIABLE (the
+//! hook cannot be injected at launch).
+//!
+//! Its pre-tool hook is a TS plugin (`tool.call` → `{action:
+//! "reject-and-continue", message}`: <https://ampcode.com/docs/plugin-api>),
+//! and MCP fits (`--mcp-config`), but plugins load only from `.amp/plugins/`
+//! or `~/.config/amp/plugins/` (<https://ampcode.com/docs/customize/plugins>);
+//! `--settings-file` replaces the user settings file. Revisit if a
+//! `--plugin <path>` flag is documented.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

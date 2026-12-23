@@ -1,6 +1,13 @@
-//! Grok CLI harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Grok Build CLI (`grok`, xAI): a stub (`available: false`). NOT VIABLE for
+//! the interactive TUI (no additive launch injection).
+//!
+//! Hooks are Claude-shaped and fit (<https://docs.grok.com/build/features/hooks>).
+//! But extra hooks/MCP come only from `~/.grok/` or `.grok/`; `--plugin-dir`
+//! is documented for `grok agent stdio` only, `GROK_HOME` replaces the whole
+//! home (auth and sessions too), and the `GROK_CONFIG` overlay cannot add
+//! hooks, MCP or plugins (<https://docs.grok.com/build/settings/reference>,
+//! <https://docs.grok.com/build/cli/reference>). Revisit if the TUI takes
+//! `--plugin-dir`.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

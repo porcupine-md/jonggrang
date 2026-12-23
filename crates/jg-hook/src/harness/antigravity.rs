@@ -1,6 +1,13 @@
-//! Antigravity CLI harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Antigravity CLI (`agy`): a stub (`available: false`). NOT VIABLE (no
+//! launch injection).
+//!
+//! Hooks fit (`PreToolUse` → `{"decision":"deny","reason"}`:
+//! <https://antigravity.google/docs/hooks?tab=cli>) and MCP too, but they
+//! load only from `~/.gemini/config/` and `<workspace>/.agents/`; plugins come
+//! only from `agy plugin install` (writes the home). `--settings` overrides
+//! settings keys, which hold neither hooks nor MCP
+//! (<https://antigravity.google/docs/settings/>,
+//! <https://antigravity.google/docs/cli/reference/>).
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

@@ -1,6 +1,12 @@
-//! Mastra Code harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Mastra Code (`mastracode`): a stub (`available: false`). NOT VIABLE (no
+//! launch injection for the binary).
+//!
+//! Hooks fit (`PreToolUse`, block = exit 2 with a reason:
+//! <https://code.mastra.ai/configuration>) and MCP too, but both load only
+//! from `~/.mastracode/` and `.mastracode/`; the binary takes no flag or env
+//! var for an extra hooks/MCP file. Injection needs a custom Node launcher
+//! calling `runTui({createMastraCode: …})` (<https://code.mastra.ai/customization>),
+//! i.e. not running `mastracode` itself.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

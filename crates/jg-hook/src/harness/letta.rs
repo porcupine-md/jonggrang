@@ -1,6 +1,12 @@
-//! Letta Code harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Letta Code (`letta`): a stub (`available: false`). NOT VIABLE (no
+//! documented launch injection).
+//!
+//! Settings hooks are deprecated in favour of mods
+//! (<https://docs.letta.com/letta-code/hooks>,
+//! <https://docs.letta.com/configuration/mods/index.md>); mods load from
+//! `~/.letta/mods/` only per the docs. `LETTA_MODS_DIR` / `LETTA_CONFIG_DIR`
+//! exist in the source only and replace rather than add; MCP is per agent
+//! in `~/.letta/settings.json`.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;

@@ -1,6 +1,13 @@
-//! Devin CLI harness: a stub slot (`available: false`) until its adapter
-//! lands. A later task fills this file in place: launch args, normalize,
-//! render, install, strategies, auth keys and [`model_args`].
+//! Devin CLI (`devin`): a stub (`available: false`). NOT VIABLE (no launch
+//! injection).
+//!
+//! Hooks fit (Claude-shaped `PreToolUse`, `{"decision":"block","reason"}`:
+//! <https://docs.devin.ai/cli/extensibility/hooks/overview.md>) and MCP too
+//! (<https://docs.devin.ai/cli/extensibility/mcp/configuration.md>), but both
+//! load only from `.devin/` in the project or `~/.config/devin/`. `--config
+//! <PATH>` is listed without saying whether it replaces or adds a layer
+//! (<https://docs.devin.ai/cli/reference/commands.md>); plugins install per
+//! user. Revisit when an additive `--config` (or similar) is documented.
 use super::{model_not_supported, render_json, Color, Launch, ModelCtx, Spec, Tools};
 use jg_proto::{Error, HookInput, Result};
 use serde_json::Value;
