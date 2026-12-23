@@ -4,6 +4,11 @@
 name: lease-guard
 description: pre_tool hook allows own lease, blocks another task's lease and task-less edits
 timeout: 60
+covers:
+  - "crates/jg-hook/**"
+  - "crates/jg-cli/src/hook.rs"
+  - "crates/jg-core/src/{lib,glob}.rs"
+  - "e2e/02-lease-guard.yaml"
 files:
   src/a.txt: "a\n"
   src/b.txt: "b\n"

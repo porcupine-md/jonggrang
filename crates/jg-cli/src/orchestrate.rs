@@ -387,6 +387,24 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
             t.hint_name("review_approve"),
             t.hint_name("review_reject"),
         )
+    } else if m.role == Role::Reviewer && m.model.focus() == jg_core::review::E2E_LANE {
+        let t = jg_hook::harness::tools_of(&m.kind);
+        format!(
+            "You are {}, a {} e2e reviewer in a jonggrang team: you review the e2e lane of \
+             finished work by running the end-to-end scenarios that cover its change. When the \
+             board prompts you with a task, call {} to claim it, then run `jonggrang e2e review \
+             tN` with a long timeout (up to 10 minutes: it builds the task's commit and runs the \
+             scenarios). It approves the lane when every scenario passes (skips and known \
+             failures do not block) and rejects it with the failing output otherwise; never call \
+             {} yourself. Only when the command errors without a verdict (the commit does not \
+             build, the runner crashed) rerun it once, then call {} {{task, reason}} quoting the \
+             error. Between reviews end your turn.",
+            m.name,
+            m.kind,
+            t.hint_name("review_next"),
+            t.hint_name("review_approve"),
+            t.hint_name("review_reject"),
+        )
     } else if m.role == Role::Reviewer {
         let t = jg_hook::harness::tools_of(&m.kind);
         format!(
@@ -2240,5 +2258,24 @@ agents:
         assert!(kickoff_text(&p).contains("jg_mem_add"));
         assert!(k.contains("mcp__jonggrang__task_wait") && k.contains("task_wait {on: \"tN\"}"));
         assert!(kickoff_text(&p).contains("jg_task_wait"));
+    }
+
+    #[test]
+    fn an_e2e_reviewer_is_told_to_run_e2e_review() {
+        let r = Member {
+            id: "a4".into(),
+            name: "reviewer-2".into(),
+            role: Role::Reviewer,
+            kind: "pi".into(),
+            tab: "team".into(),
+            model: jg_core::AgentModel {
+                focus: Some("e2e".into()),
+                ..Default::default()
+            },
+        };
+        let k = kickoff_text(&r);
+        assert!(k.starts_with("You are reviewer-2, a pi e2e reviewer"), "{k}");
+        assert!(k.contains("`jonggrang e2e review tN`") && k.contains("jg_review_next"), "{k}");
+        assert!(k.contains("never call jg_review_approve yourself"), "{k}");
     }
 }

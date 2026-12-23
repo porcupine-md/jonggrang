@@ -4,6 +4,11 @@
 name: placement-order
 description: tabs ordered main, workers by number, reviewers, hidden last (add, show, restart)
 timeout: 120
+covers:
+  - "crates/jg-cli/src/{agentcmd,placement,relayout,team}.rs"
+  - "crates/jg-cli/src/placement/**"
+  - "crates/jg-runtime/**"
+  - "e2e/05-placement-order.yaml"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --max-agents 16 --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1

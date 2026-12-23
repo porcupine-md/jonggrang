@@ -294,6 +294,28 @@ are reported, nothing blocks; switch to `high` once the threat model in
 approved: you get a message; rerun it or approve by hand. `jonggrang security
 audit` shows the plan and cost of a full audit (a multi-agent run you start
 by following the skill's `UNIT-REVIEW.md`).
+
+**E2e lane.** An `e2e` reviewer (`agent_add {role: "reviewer", focus: "e2e"}`)
+runs the end-to-end scenarios that cover a task: `jonggrang e2e review tN`
+takes the paths the task's commits touched, picks the `e2e/*.yaml` scenarios
+whose `covers:` globs match, builds the task's commit (`target/e2e-lane/`),
+runs them and approves the lane (the note lists each scenario and its time)
+or rejects it with the failing output. Skips, known failures (`known_fail`)
+and a change no scenario covers approve with a note. The lane applies to
+tasks touching its `paths` (default: the code the scenarios drive: candi's
+client/server/remote/session, the CLI's team, pane and layout files,
+jg-runtime), so add it to `required`:
+
+```yaml
+review:
+  required: [code, e2e]
+  lanes:
+    e2e:
+      paths: [candi/src/server/**, crates/jg-runtime/**]   # optional: replaces the default
+```
+
+A run takes minutes. When it reports an error with no verdict (the commit
+does not build), the reviewer rejects with that error.
 Lines you get:
 
 - `◇ t3 awaits review (worker-1, commit 4f2a9c1)`; later `✔ t3 done` when

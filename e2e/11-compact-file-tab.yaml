@@ -2,6 +2,9 @@
 name: compact-file-tab
 description: compact on with placement tab in the team file is a no-op
 timeout: 90
+covers:
+  - "crates/jg-cli/src/{compact,relayout,placement,team}.rs"
+  - "e2e/11-compact-file-tab.yaml"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1

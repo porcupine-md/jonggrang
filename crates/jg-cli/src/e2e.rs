@@ -46,6 +46,27 @@ pub enum E2eCmd {
     /// Prints PASS / FAIL / SKIP / XFAIL (known product bug) per scenario;
     /// exits 1 when any FAILs.
     Run(RunArgs),
+    /// E2e reviewer: run the scenarios covering task tN's commit (its
+    /// touched paths against each scenario's `covers:`), built from that
+    /// commit, and approve or reject the task's `e2e` review lane.
+    Review {
+        /// The task (in approval).
+        task: String,
+        /// Only print which scenarios cover the change.
+        #[arg(long)]
+        plan: bool,
+        /// Decide from this saved `e2e run --json` output instead of running.
+        #[arg(long, value_name = "FILE")]
+        results: Option<PathBuf>,
+        /// Test with this binary and ./e2e instead of a build of the commit.
+        #[arg(long)]
+        here: bool,
+        /// Keep each sandbox's temp dir.
+        #[arg(long)]
+        keep: bool,
+        #[command(flatten)]
+        who: crate::AgentArg,
+    },
     /// List the scenarios.
     List {
         /// Scenario directory (default: ./e2e, else the source tree's e2e/).
@@ -104,8 +125,27 @@ pub struct RunArgs {
     pub dir: Option<PathBuf>,
 }
 
-pub fn run(cmd: E2eCmd, json: bool) -> anyhow::Result<i32> {
+pub fn run(cmd: E2eCmd, root: Option<&Path>, json: bool) -> anyhow::Result<i32> {
     match cmd {
+        E2eCmd::Review {
+            task,
+            plan,
+            results,
+            here,
+            keep,
+            who,
+        } => crate::e2elane::review(
+            &crate::project::resolve_root(root),
+            crate::e2elane::ReviewOpts {
+                task,
+                who: crate::project::agent_opt(who.agent),
+                plan,
+                results,
+                here,
+                keep,
+            },
+            json,
+        ),
         E2eCmd::FakeAgent { kind, args } => {
             let args: Vec<String> = args.into_iter().skip_while(|a| a == "--").collect();
             fake::run(&kind, &args)
@@ -181,7 +221,7 @@ pub fn run(cmd: E2eCmd, json: bool) -> anyhow::Result<i32> {
                 crate::task::print_json(
                     &all.iter()
                         .map(|s| json!({"name": s.name, "description": s.description,
-                            "real_ok": s.real_ok, "known_fail": s.known_fail,
+                            "real_ok": s.real_ok, "known_fail": s.known_fail, "covers": s.covers,
                             "file": s.path}))
                         .collect::<Vec<_>>(),
                 );
@@ -198,6 +238,17 @@ pub fn run(cmd: E2eCmd, json: bool) -> anyhow::Result<i32> {
 }
 
 /// `--dir`, else `./e2e` when it holds scenarios, else the source tree's.
+/// Each scenario's name and `covers:` globs, in file order.
+pub(crate) fn load_covers(dir: &Path) -> anyhow::Result<Vec<crate::e2elane::Cover>> {
+    Ok(scenario::load_dir(dir)?
+        .into_iter()
+        .map(|s| crate::e2elane::Cover {
+            name: s.name,
+            covers: s.covers,
+        })
+        .collect())
+}
+
 fn scenario_dir(flag: Option<&Path>) -> anyhow::Result<PathBuf> {
     if let Some(d) = flag {
         return Ok(d.to_path_buf());

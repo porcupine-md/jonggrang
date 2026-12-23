@@ -13,6 +13,12 @@
 name: remote-attach
 description: attach --remote to a throwaway session on an SSH host, drop-upload a file
 timeout: 420
+covers:
+  - "candi/src/remote/**"
+  - "candi/src/remote.rs"
+  - "candi/src/client/**"
+  - "crates/jg-cli/src/remote.rs"
+  - "e2e/13-remote-attach.yaml"
 requires:
   - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
     reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)

@@ -59,6 +59,19 @@ pub fn prompt_text(t: &Task, lane: &str, kind: &str) -> String {
             steps = jg_hook::review_guard::security_steps(&t.id, kind),
         );
     }
+    if lane == jg_core::review::E2E_LANE {
+        return format!(
+            "Task {id} ({title}) passed its gate and awaits your e2e review. Call {next} to \
+             claim it, then run `jonggrang e2e review {id}` (it builds the task's commit, runs \
+             the e2e scenarios covering its change and approves or rejects the e2e lane for \
+             you; allow it up to 10 minutes). Never {approve} / {reject} yourself.",
+            id = t.id,
+            title = t.title,
+            next = tools.hint_name("review_next"),
+            approve = tools.hint_name("review_approve"),
+            reject = tools.hint_name("review_reject"),
+        );
+    }
     let what = if lane == DEFAULT_LANE {
         "your review".to_string()
     } else {
@@ -369,6 +382,9 @@ mod tests {
         assert!(s.contains("awaits your security review"), "{s}");
         assert!(s.contains("`jonggrang security packet t7`"), "{s}");
         assert!(s.contains("`jonggrang security gate t7`"), "{s}");
+        let s = prompt_text(&approval_task("t7", 0), "e2e", "claude");
+        assert!(s.contains("awaits your e2e review"), "{s}");
+        assert!(s.contains("`jonggrang e2e review t7`"), "{s}");
         let s = prompt_text(&approval_task("t7", 0), "perf", "claude");
         assert!(s.contains("awaits your perf review") && s.contains("jonggrang diff t7"), "{s}");
     }

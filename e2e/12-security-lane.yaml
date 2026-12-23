@@ -7,6 +7,12 @@
 name: security-lane
 description: security lane with a stub skill dir; packet, gate exit 2, gate exit 0 approves
 timeout: 120
+covers:
+  - "crates/jg-cli/src/{security,reviewflow}.rs"
+  - "crates/jg-cli/src/security/**"
+  - "crates/jg-hook/src/{review_guard,security}.rs"
+  - "crates/jg-core/src/review.rs"
+  - "e2e/12-security-lane.yaml"
 requires:
   - run: >-
       node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'

@@ -17,6 +17,7 @@ Add the global `--json` flag for machine output.
 | `jonggrang security packet tN` | Security reviewer: build the diff-review packet of tN's commits into `.jonggrang/reviews/tN/` (exit 10: nothing to review, the security lane is approved) |
 | `jonggrang security gate tN [--verdicts FILE \| --no-check]` | Security reviewer: check the JSON reply (`review-output.txt`) and approve (0) or reject (1) the security lane; 2/4 (incomplete) tell the lead; 3 asks for the second check |
 | `jonggrang security audit [--dry-run]` | Lead: the skill's plan and cost estimate for a full audit (`advise.cjs`, reads only) |
+| `jonggrang e2e review tN [--plan] [--here]` | E2e reviewer: build tN's commit, run the e2e scenarios whose `covers:` match its touched paths and approve (0) or reject (1) the e2e lane; `--plan` only lists them |
 | `jonggrang lease list` | Which task/agent holds which glob |
 | `jonggrang link list` | Agents: role, kind, live status, current task, context use |
 | `jonggrang memory search <words> --path <glob>` | Project memory matches (current nodes and their links) |

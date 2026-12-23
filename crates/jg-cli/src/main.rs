@@ -13,6 +13,7 @@ mod board;
 mod clone;
 mod compact;
 mod e2e;
+mod e2elane;
 mod engine;
 #[cfg(test)]
 mod fakecandi;
@@ -488,7 +489,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         return skill::run(topic.as_deref(), *list, json);
     }
     let cli = match cli.cmd {
-        Cmd::E2e(c) => return e2e::run(c, json),
+        Cmd::E2e(c) => return e2e::run(c, cli.root.as_deref(), json),
         cmd => Cli { cmd, ..cli },
     };
     if let Cmd::Harness(HarnessCmd::List) = &cli.cmd {

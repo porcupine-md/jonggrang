@@ -730,7 +730,7 @@ reviewing them.
 
 **Review lanes.** Each reviewer has a `focus` (`code` by default; `focus:
 security` in `jonggrang.yaml`, or `agent add --role reviewer --focus
-security`), shown on the board as `reviewer-2 [security]`, and claims only
+security`; or `e2e`), shown on the board as `reviewer-2 [security]`, and claims only
 tasks in its lane. The `review:` block says which lanes a task needs:
 
 ```yaml
@@ -792,6 +792,45 @@ the `Not wanted` entries of `THREAT-MODEL.md`, then switch to `high`.
 estimate for a full audit of the repository (`advise.cjs`); the full
 multi-agent audit is documented in the skill's `UNIT-REVIEW.md`, not started
 by jonggrang.
+
+**E2e lane.** A reviewer with `focus: e2e` (`agent add --role reviewer
+--focus e2e`) runs the [end-to-end scenarios](#end-to-end-tests) that cover a
+task. The board prompts it with `jonggrang e2e review tN`, which:
+
+1. lists the paths the task's commits touched and picks the scenarios whose
+   `covers:` globs match one (`jonggrang e2e review tN --plan` prints them);
+2. exports the task's last commit (`git archive`) to
+   `target/e2e-lane/src-<reviewer>`, builds it there (`CARGO_TARGET_DIR`
+   `target/e2e-lane/target`) and runs `jonggrang e2e run --json <scenarios>`
+   with that binary and that commit's `e2e/` (`--here` uses the current
+   binary and `./e2e` instead);
+3. approves the lane when no scenario FAILed, with a note listing each one
+   and its time (`e2e: passed worker-flow (41.2s), branch (9.8s)`), or
+   rejects it with the failing scenarios' error and pane tails, sent to the
+   task's assignee. Skips, `known_fail` scenarios (XFAIL) and a change no
+   scenario covers do not block: the note says so.
+
+The lane applies only to tasks that touch its `paths`; without a `paths`
+entry the default is the code the scenarios drive: `candi/src/client/**`,
+`candi/src/server/**`, `candi/src/remote/**`, `candi/src/session.rs`,
+`crates/jg-cli/src/{agentcmd,relayout,board,team,compact,branch,clone,link,pane}.rs`
+and `crates/jg-runtime/**`.
+
+```yaml
+review:
+  required: [code, e2e]
+  lanes:
+    e2e:
+      paths: [candi/src/**, crates/jg-runtime/**]   # optional: replaces the default
+agents:
+  - name: reviewer-2
+    role: reviewer
+    harness: claude
+    focus: e2e
+```
+
+`--results FILE` decides from a saved `e2e run --json` output instead of
+running (for a rerun of the verdict, and in tests).
 
 **Other policies.** Managed agents cannot read `.env` or `.env.*`, including
 through inline interpreter code (`python -c`, `node -e`, …) or git content
@@ -913,6 +952,7 @@ name: worker-flow            # default: the file stem
 description: one line
 timeout: 180                 # seconds for the whole scenario (default 120)
 real_ok: true                # may run with --real claude|pi (timeouts x10)
+covers: [crates/jg-core/**]  # source globs it exercises: the e2e review lane runs it for them
 known_fail: "why"            # a failure is XFAIL; a pass says to drop the mark
 requires:                    # all must exit 0, else SKIP with the reason
   - {run: "command -v script", reason: "needs script(1)"}
@@ -990,7 +1030,7 @@ Product bugs a scenario finds are not fixed in the scenario: it is marked
 | `jonggrang report` | session report: tasks, times, gate failures, commits (`--json`, `--html FILE`) |
 | `jonggrang doctor` | candi, CLIs, hooks (project files or passed at launch), database |
 | `jonggrang skill` | the playbook agents read first (`skill --list`) |
-| `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes |
+| `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
 | `jonggrang runtime …` | the embedded candi CLI |
 
 `jonggrang <command> --help` is the contract. If this file and `--help`

@@ -4,6 +4,10 @@
 name: compact
 description: compact on hides workers/reviewers and gives the board a tab; off restores
 timeout: 90
+covers:
+  - "crates/jg-cli/src/{compact,relayout,placement,board}.rs"
+  - "crates/jg-runtime/**"
+  - "e2e/09-compact.yaml"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --placement pane --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1

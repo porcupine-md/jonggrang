@@ -67,7 +67,7 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 You may stop only when you have no claimed or running task: finish it (`task_done`),
 wait (`task_wait`), hand it off (`task_handoff`) or block it (`task_block`).
 
-**Reviewers** (role `reviewer`): the board prompts you when a task in `approval` needs your lane (your focus: `code`, or e.g. `security`).
+**Reviewers** (role `reviewer`): the board prompts you when a task in `approval` needs your lane (your focus: `code`, or e.g. `security`, `e2e`).
 `review_next` claims it, names the lane and says how to see the change (`jonggrang diff tN`); check
 it against the goal, then `review_approve {task}` (`done` once every lane it needs is approved) or
 `review_reject {task, reason}` (back to its previous assignee with your reason; all lanes reset).

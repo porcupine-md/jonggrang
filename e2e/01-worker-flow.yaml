@@ -6,6 +6,17 @@ name: worker-flow
 description: up, lead adds a worker, claim, edit, gate, approval, review, commit
 real_ok: true
 timeout: 180
+covers:
+  - "crates/jg-cli/src/{agentcmd,board,engine,orchestrate,reviewflow,link,pane,team,task}.rs"
+  - "crates/jg-cli/src/e2e.rs"
+  - "crates/jg-cli/src/e2e/**"
+  - "crates/jg-core/**"
+  - "crates/jg-mcp/**"
+  - "crates/jg-hook/src/harness/**"
+  - "crates/jg-runtime/**"
+  - "candi/src/server/**"
+  - "candi/src/api/**"
+  - "e2e/01-worker-flow.yaml"
 files:
   src/a.txt: "a\n"
 steps:

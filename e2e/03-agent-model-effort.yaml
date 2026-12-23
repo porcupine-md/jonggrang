@@ -3,6 +3,11 @@
 name: agent-model-effort
 description: agent add --model/--effort reaches the harness argv (claude and pi)
 timeout: 90
+covers:
+  - "crates/jg-cli/src/{agentcmd,orchestrate,team}.rs"
+  - "crates/jg-hook/src/harness/**"
+  - "crates/jg-runtime/**"
+  - "e2e/03-agent-model-effort.yaml"
 steps:
   - run: jonggrang init --agents claude,pi --lead claude --reviewer none --workers 0 --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1

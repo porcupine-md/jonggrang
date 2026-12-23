@@ -23,6 +23,10 @@ pub struct Scenario {
     /// Whole-scenario limit in seconds (default 120).
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// Source globs this scenario exercises: the e2e review lane runs it
+    /// for a task whose commit touches a matching path.
+    #[serde(default)]
+    pub covers: Vec<String>,
     /// Checks run before anything else: a failing one SKIPs the scenario.
     #[serde(default)]
     pub requires: Vec<Require>,
@@ -313,6 +317,10 @@ impl Scenario {
                 .unwrap_or_default();
         }
         s.path = path.to_path_buf();
+        for g in &s.covers {
+            jg_core::glob::validate(g)
+                .map_err(|e| anyhow::anyhow!("{}: covers: {e}", path.display()))?;
+        }
         for (i, st) in s.steps.iter().chain(&s.teardown).enumerate() {
             st.validate(i).with_context(|| path.display().to_string())?;
         }
@@ -408,6 +416,7 @@ mod tests {
             real_ok: false,
             known_fail: None,
             timeout: None,
+            covers: vec![],
             requires: vec![],
             env: Default::default(),
             files: Default::default(),

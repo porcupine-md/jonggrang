@@ -23,6 +23,31 @@ use serde_json::json;
 /// `meta` key of the team's `review:` block (JSON [`ReviewConfig`]).
 pub const CONFIG_META: &str = "review.config";
 
+/// The lane whose reviewer runs the end-to-end scenarios covering a task.
+pub const E2E_LANE: &str = "e2e";
+
+/// Path filter of lane [`E2E_LANE`] when the `review:` block gives none:
+/// the code the e2e scenarios drive (candi's client/server/remote/session,
+/// the CLI's team and pane plumbing, the runtime).
+pub const E2E_DEFAULT_PATHS: &[&str] = &[
+    "candi/src/client/**",
+    "candi/src/server/**",
+    "candi/src/remote/**",
+    "candi/src/session.rs",
+    "crates/jg-cli/src/{agentcmd,relayout,board,team,compact,branch,clone,link,pane}.rs",
+    "crates/jg-runtime/**",
+];
+
+/// The path filter of `lane` (empty = every task): the configured one,
+/// else [`E2E_DEFAULT_PATHS`] for lane `e2e`.
+pub fn lane_paths(cfg: &ReviewConfig, lane: &str) -> Vec<String> {
+    match cfg.lanes.get(lane).map(|l| &l.paths) {
+        Some(p) if !p.is_empty() => p.clone(),
+        _ if lane == E2E_LANE => E2E_DEFAULT_PATHS.iter().map(|g| g.to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Bring this feature's schema up to date (idempotent). Claims of the
 /// single-lane flow (`review_claims`) become `code` lane claims.
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -105,7 +130,7 @@ fn tx_applicable(tx: &Transaction, t: &Task) -> Result<Vec<String>> {
     let touched = tx_touched(tx, &t.id)?;
     let mut out = Vec::new();
     for lane in &cfg.required {
-        let globs = cfg.lanes.get(lane).map(|l| l.paths.as_slice()).unwrap_or(&[]);
+        let globs = lane_paths(&cfg, lane);
         let hit = globs.is_empty()
             || if touched.is_empty() {
                 t.paths
@@ -796,6 +821,41 @@ mod tests {
         finish(&l, "t2", "crates/jg-hook/src/lib.rs");
         assert_eq!(l.review_lanes("t2").unwrap().len(), 2);
         assert_eq!(l.review_next("s1").unwrap().unwrap().id, "t2");
+    }
+
+    /// Lane `e2e` without configured paths filters by its default globs.
+    #[test]
+    fn the_e2e_lane_defaults_to_the_code_the_scenarios_drive() {
+        let (_d, l) = setup();
+        agent(&l, "w1", Role::Worker, "idle");
+        focus(&l, "e1", super::E2E_LANE);
+        lanes_cfg(&l, &["e2e"], &[]);
+        assert_eq!(finish(&l, "t1", "README.md").status, TaskStatus::Done);
+        let t = finish(&l, "t2", "crates/jg-cli/src/relayout.rs");
+        assert_eq!(t.status, TaskStatus::Approval);
+        assert_eq!(l.review_next("e1").unwrap().unwrap().id, "t2");
+        assert_eq!(
+            l.review_approve("t2", "e1", Some("2 scenarios passed")).unwrap().status,
+            TaskStatus::Done
+        );
+        assert_eq!(finish(&l, "t3", "candi/src/server/api.rs").status, TaskStatus::Approval);
+        // Configured paths replace the default.
+        let mut cfg = l.review_config().unwrap();
+        cfg.lanes.insert(
+            "e2e".into(),
+            ReviewLane {
+                paths: vec!["e2e/**".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            super::lane_paths(&cfg, "e2e"),
+            ["e2e/**".to_string()]
+        );
+        assert!(super::lane_paths(&ReviewConfig::default(), "e2e")
+            .iter()
+            .any(|g| crate::glob::matches(g, "crates/jg-cli/src/pane.rs")));
+        assert!(super::lane_paths(&ReviewConfig::default(), "code").is_empty());
     }
 
     #[test]

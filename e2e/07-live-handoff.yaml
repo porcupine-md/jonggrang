@@ -7,6 +7,13 @@
 name: live-handoff
 description: attach upgrades an older session server in place; panes and processes survive
 timeout: 120
+covers:
+  - "candi/src/handoff_runtime.rs"
+  - "candi/src/server/**"
+  - "candi/src/client/**"
+  - "candi/src/session.rs"
+  - "crates/jg-cli/src/runtime.rs"
+  - "e2e/07-live-handoff.yaml"
 requires:
   - run: command -v script
     reason: needs `script` (util-linux) for a pty

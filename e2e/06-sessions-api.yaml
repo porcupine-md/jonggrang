@@ -4,6 +4,12 @@
 name: sessions-api
 description: session.list/stop/delete through the server API (Sessions menu backend)
 timeout: 90
+covers:
+  - "candi/src/server/**"
+  - "candi/src/api/**"
+  - "candi/src/session.rs"
+  - "candi/src/persist/**"
+  - "e2e/06-sessions-api.yaml"
 steps:
   - spawn: jonggrang runtime --session "$E2E_SESSION" server
   - spawn: jonggrang runtime --session "$E2E_SESSION-b" server

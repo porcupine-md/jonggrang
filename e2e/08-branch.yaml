@@ -5,6 +5,11 @@
 name: branch
 description: branch create (worktree, own ledger, workspace in the session) and close
 timeout: 120
+covers:
+  - "crates/jg-cli/src/{clone,orchestrate,project}.rs"
+  - "candi/src/worktree.rs"
+  - "candi/src/workspace/**"
+  - "e2e/08-branch.yaml"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
   - run: git add -A && git commit -qm "e2e team file"

@@ -5,6 +5,13 @@
 name: placement-tab
 description: own tab per agent, hide/show, agent place to pane and back, stop closes the tab
 timeout: 120
+covers:
+  - "crates/jg-cli/src/{agentcmd,placement,relayout,team,pane}.rs"
+  - "crates/jg-cli/src/placement/**"
+  - "crates/jg-runtime/**"
+  - "candi/src/server/**"
+  - "candi/src/api/**"
+  - "e2e/04-placement-tab.yaml"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1
