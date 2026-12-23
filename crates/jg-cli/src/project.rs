@@ -43,6 +43,48 @@ pub fn resolve_root(flag: Option<&Path>) -> PathBuf {
     pick_root(&cwd, git_toplevel(&cwd).as_deref())
 }
 
+/// `up` without `--root`: refuse when `$JG_ROOT` names a different project
+/// than the one found from the cwd. A command typed in an agent pane of
+/// project A (which exports `JG_ROOT=A`) while `cd`'d into project B would
+/// otherwise start A's team. A cwd outside any project (no `.jonggrang/`, no
+/// git repository) is fine: `$JG_ROOT` is then the only hint.
+pub fn check_env_root_matches_cwd() -> anyhow::Result<()> {
+    let Some(env_root) = env_nonempty("JG_ROOT") else {
+        return Ok(());
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    env_root_conflict(
+        &absolute(Path::new(&env_root)),
+        &cwd,
+        git_toplevel(&cwd).as_deref(),
+    )
+}
+
+/// The check behind [`check_env_root_matches_cwd`], without the process env.
+pub fn env_root_conflict(
+    env_root: &Path,
+    cwd: &Path,
+    toplevel: Option<&Path>,
+) -> anyhow::Result<()> {
+    if find_marker(cwd).is_none() && toplevel.is_none() {
+        return Ok(());
+    }
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let here = canon(&pick_root(cwd, toplevel));
+    let env_root = canon(env_root);
+    if here != env_root {
+        bail!(
+            "$JG_ROOT is {} but the current directory belongs to project {}: \
+             pass --root {} (or --root {}) to say which one to start",
+            env_root.display(),
+            here.display(),
+            here.display(),
+            env_root.display()
+        );
+    }
+    Ok(())
+}
+
 /// The project root for `cwd`: the nearest ancestor containing
 /// `.jonggrang/` that is not above the git toplevel of `cwd` (a parent
 /// folder's project must not swallow a repository nested in it), else the
@@ -151,6 +193,34 @@ mod tests {
         assert_eq!(pick_root(&plain, None), outer);
         let lone = tempfile::tempdir().unwrap();
         assert_eq!(pick_root(lone.path(), None), lone.path());
+    }
+
+    #[test]
+    fn env_root_must_match_the_cwd_project() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let a = base.join("a");
+        let b = base.join("b");
+        let none = base.join("none");
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join(".jonggrang")).unwrap();
+            std::fs::create_dir_all(d.join("src")).unwrap();
+        }
+        std::fs::create_dir_all(&none).unwrap();
+        // Same project, from its root or below it.
+        assert!(env_root_conflict(&a, &a, None).is_ok());
+        assert!(env_root_conflict(&a, &a.join("src"), None).is_ok());
+        // Another project: refused, naming both paths and --root.
+        let e = env_root_conflict(&a, &b.join("src"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(&a.display().to_string()), "{e}");
+        assert!(e.contains(&b.display().to_string()), "{e}");
+        assert!(e.contains("--root"), "{e}");
+        // A git repository counts as a project too.
+        assert!(env_root_conflict(&a, &none, Some(&none)).is_err());
+        // No project at the cwd: $JG_ROOT decides.
+        assert!(env_root_conflict(&a, &none, None).is_ok());
     }
 
     #[test]

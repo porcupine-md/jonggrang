@@ -88,8 +88,14 @@ fn config_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config/candi"))
 }
 
+/// Where candi keeps named sessions: `<config>/sessions` (each session is
+/// a directory holding its `candi.sock`). `None` without HOME.
+pub fn sessions_dir() -> Option<PathBuf> {
+    config_dir(&|k: &str| std::env::var(k).ok()).map(|d| d.join("sessions"))
+}
+
 /// Same rules as candi/src/session.rs `validate_name`.
-fn valid_session_name(name: &str) -> bool {
+pub fn valid_session_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name != "."

@@ -162,7 +162,7 @@ enum Cmd {
         list: bool,
     },
     /// Attach this terminal to the team's candi session (`--session`, else
-    /// the one `up` recorded for this project, else `jonggrang`).
+    /// the one `up` recorded for this project, else the project's default).
     Attach {
         /// candi session name.
         #[arg(long)]
@@ -415,6 +415,9 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
         Cmd::Mcp { who } => link::mcp(&root, who.agent),
         Cmd::Up(a) => {
+            if cli.root.is_none() {
+                project::check_env_root_matches_cwd()?;
+            }
             setup::auto_init(&root)?;
             orchestrate::up(&project::open(&root)?, a, json)
         }

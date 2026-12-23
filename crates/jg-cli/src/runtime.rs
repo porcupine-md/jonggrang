@@ -16,8 +16,77 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Session `up` and `attach` use when none is given.
-pub const DEFAULT_SESSION: &str = "jonggrang";
+/// Session name when a project's directory name leaves nothing usable.
+const FALLBACK_SESSION: &str = "jonggrang";
+
+/// File in a candi session directory naming the project root that owns the
+/// session name, so two projects with the same directory name never share one.
+const CLAIM_FILE: &str = "jonggrang-root";
+
+/// `name` as a candi session name: lowercase, runs of anything outside
+/// `[a-z0-9._-]` become one `-`, at most 48 bytes (room for a hash suffix).
+pub fn session_slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            s.push(c);
+        } else if !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    let mut s = s.trim_matches(|c| c == '-' || c == '.').to_string();
+    s.truncate(48);
+    let s = s.trim_end_matches(['-', '.']).to_string();
+    if jg_runtime::valid_session_name(&s) {
+        s
+    } else {
+        FALLBACK_SESSION.to_string()
+    }
+}
+
+/// Stable short hash of a root path (FNV-1a, 6 hex digits).
+fn root_hash(root: &str) -> String {
+    let h = root.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{:06x}", h & 0xff_ffff)
+}
+
+/// The candi session a project uses by default: the slug of its directory
+/// name, or `<slug>-<hash>` when that name is already owned by another root.
+/// Ownership is a claim file in the session's directory under `sessions`
+/// (candi's `<config>/sessions`); a directory without one (a session the
+/// user made) counts as taken. With `claim`, the chosen name is written.
+pub fn project_session(root: &Path, sessions: Option<&Path>, claim: bool) -> String {
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let base = session_slug(&crate::project::project_name(&canon));
+    let Some(sessions) = sessions else {
+        return base;
+    };
+    let me = canon.to_string_lossy().into_owned();
+    let hashed = format!("{base}-{}", root_hash(&me));
+    for name in [&base, &hashed] {
+        let dir = sessions.join(name);
+        match std::fs::read_to_string(dir.join(CLAIM_FILE)) {
+            Ok(owner) if owner.trim() == me => return name.clone(),
+            Ok(_) => continue,
+            Err(_) if dir.exists() => continue,
+            Err(_) => {
+                if claim {
+                    let _ = std::fs::create_dir_all(&dir)
+                        .and_then(|()| std::fs::write(dir.join(CLAIM_FILE), &me));
+                }
+                return name.clone();
+            }
+        }
+    }
+    hashed
+}
+
+/// [`project_session`] in candi's real sessions directory.
+pub fn default_session(root: &Path, claim: bool) -> String {
+    project_session(root, jg_runtime::sessions_dir().as_deref(), claim)
+}
 
 /// The subcommand that selects candi.
 pub const RUNTIME: &str = "runtime";
@@ -91,7 +160,7 @@ pub fn recorded_session(root: &Path) -> Option<Option<String>> {
 pub fn attach(root: &Path, session: Option<String>) -> anyhow::Result<i32> {
     let session = match session {
         Some(s) => Some(s),
-        None => recorded_session(root).unwrap_or(Some(DEFAULT_SESSION.into())),
+        None => recorded_session(root).unwrap_or_else(|| Some(default_session(root, false))),
     };
     let args = match &session {
         Some(s) => candi_args(&["session", "attach", s]),
@@ -160,6 +229,58 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn session_slug_is_a_valid_candi_name() {
+        assert_eq!(session_slug("jonggrang2"), "jonggrang2");
+        assert_eq!(session_slug("My Project (v2)"), "my-project-v2");
+        assert_eq!(session_slug("..hidden"), "hidden");
+        assert_eq!(session_slug("kopi_ö.rs"), "kopi_-.rs");
+        assert_eq!(session_slug("..."), FALLBACK_SESSION);
+        assert_eq!(session_slug("日本"), FALLBACK_SESSION);
+        let long = session_slug(&"a".repeat(200));
+        assert_eq!(long.len(), 48);
+        for n in ["My Project (v2)", "x y", &"b-".repeat(40)] {
+            assert!(jg_runtime::valid_session_name(&session_slug(n)), "{n}");
+        }
+    }
+
+    #[test]
+    fn one_session_per_project_with_a_hash_on_collision() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let sessions = base.join("sessions");
+        let a = base.join("one/app");
+        let b = base.join("two/app");
+        let c = base.join("Other Thing");
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Without a sessions dir: just the slug.
+        assert_eq!(project_session(&a, None, true), "app");
+        // A lookup does not claim.
+        assert_eq!(project_session(&a, Some(&sessions), false), "app");
+        assert!(!sessions.join("app").exists());
+        // First project claims the plain name, and keeps it.
+        assert_eq!(project_session(&a, Some(&sessions), true), "app");
+        assert_eq!(project_session(&a, Some(&sessions), true), "app");
+        // Same dir name, different root: a stable hashed name.
+        let hb = project_session(&b, Some(&sessions), true);
+        assert!(
+            hb.starts_with("app-") && hb.len() == "app-".len() + 6,
+            "{hb}"
+        );
+        assert_eq!(project_session(&b, Some(&sessions), false), hb);
+        assert!(jg_runtime::valid_session_name(&hb));
+        // The first project still gets the plain name.
+        assert_eq!(project_session(&a, Some(&sessions), false), "app");
+        assert_eq!(project_session(&c, Some(&sessions), true), "other-thing");
+        // A session the user made (dir, no claim) is not taken over.
+        std::fs::create_dir_all(sessions.join("mine")).unwrap();
+        let m = base.join("mine");
+        std::fs::create_dir_all(&m).unwrap();
+        assert_ne!(project_session(&m, Some(&sessions), true), "mine");
     }
 
     #[test]

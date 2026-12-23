@@ -90,8 +90,9 @@ jonggrang up
 jonggrang attach
 ```
 
-`up` starts a candi session (default name `jonggrang`, or `--session`, or
-`$CANDI_SESSION`) if none is listening, then opens the tabs and agents of the
+`up` starts a candi session (`--session`, else `$CANDI_SESSION`, else one per
+project named after its directory, with a short hash suffix when another
+project already owns that name) if none is listening, then opens the tabs and agents of the
 team file (see [Teams](#teams)). With no team file the lead (claude) starts
 alone with `jonggrang board` beside it, plus `files` and `git` tabs; the lead
 plans, then adds workers sized to the work. `--lead claude|pi|none` and
