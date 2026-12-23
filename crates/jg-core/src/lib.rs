@@ -786,9 +786,39 @@ impl SqliteLedger {
         self.get_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX))
     }
 
-    /// Forget that `id` is hidden. Returns the tab it came from.
+    /// Forget that `id` is hidden. Returns the tab it came from. Also drops
+    /// its compact mark: an agent shown or stopped by hand (even if hidden
+    /// again later) is no longer compact's to show.
     pub fn unhide_agent(&self, id: &str) -> Result<Option<String>> {
+        let _ = self.take_meta(&format!("{}{id}", Self::COMPACT_HID_META_PREFIX))?;
         self.take_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX))
+    }
+
+    /// Ledger key prefix marking an agent `jonggrang compact on` hid.
+    pub const COMPACT_HID_META_PREFIX: &'static str = "compact.hid.";
+
+    /// Mark `id` as hidden by compact mode (`compact off` shows it).
+    pub fn mark_compact_hidden(&self, id: &str) -> Result<()> {
+        self.set_meta(&format!("{}{id}", Self::COMPACT_HID_META_PREFIX), "1")
+    }
+
+    /// Agents still marked as hidden by compact mode, by key order.
+    pub fn compact_hidden(&self) -> Result<Vec<String>> {
+        Ok(self
+            .meta_keys(Self::COMPACT_HID_META_PREFIX)?
+            .into_iter()
+            .filter_map(|k| {
+                k.strip_prefix(Self::COMPACT_HID_META_PREFIX)
+                    .map(str::to_string)
+            })
+            .collect())
+    }
+
+    /// Drop `id`'s compact mark. True when it had one.
+    pub fn take_compact_hidden(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .take_meta(&format!("{}{id}", Self::COMPACT_HID_META_PREFIX))?
+            .is_some())
     }
 
     /// Hidden agents as `(id, origin tab)`, oldest key first.

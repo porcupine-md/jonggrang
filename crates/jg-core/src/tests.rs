@@ -1631,3 +1631,20 @@ fn hidden_origin_is_remembered_until_shown() {
     assert_eq!(l.unhide_agent("a2").unwrap().as_deref(), Some("team"));
     assert!(l.hidden_agents().unwrap().is_empty());
 }
+
+#[test]
+fn unhiding_drops_the_compact_mark() {
+    let (_d, l) = setup();
+    l.hide_agent("a2", "team").unwrap();
+    l.mark_compact_hidden("a2").unwrap();
+    l.hide_agent("a3", "team").unwrap();
+    l.mark_compact_hidden("a3").unwrap();
+    assert_eq!(l.compact_hidden().unwrap(), vec!["a2", "a3"]);
+    l.unhide_agent("a2").unwrap();
+    // Hidden again by hand: not compact's any more.
+    l.hide_agent("a2", "team").unwrap();
+    assert_eq!(l.compact_hidden().unwrap(), vec!["a3"]);
+    assert!(l.take_compact_hidden("a3").unwrap());
+    assert!(!l.take_compact_hidden("a3").unwrap());
+    assert!(l.compact_hidden().unwrap().is_empty());
+}

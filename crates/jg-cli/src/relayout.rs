@@ -153,7 +153,7 @@ pub fn run_with(
 
 /// Ledger key prefix for a tab's running `<preset> <board>` (`layout`
 /// without `--save` changes only the running team).
-const LIVE_LAYOUT_META: &str = "layout.live.";
+pub(crate) const LIVE_LAYOUT_META: &str = "layout.live.";
 
 /// `tab` with the preset and board placement it runs with now: the last
 /// `jonggrang layout` of this team, else the team file's.

@@ -299,6 +299,8 @@ jonggrang agent show worker-2             # ... and bring it back (`agent show -
 jonggrang agent rename worker-1 alice --save
 jonggrang layout team grid --save         # rearrange a tab without restarting anyone
 jonggrang layout team                     # print its preset
+jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab
+jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
 ```
 
 `agent add` (and the lead's `agent_add`, the board's `a` and autoscale)
@@ -639,6 +641,7 @@ jonggrang report --html report.html     # also write one self-contained page (li
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
 | `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |
 | `jonggrang layout <tab> [preset]` | show or change a tab's layout |
+| `jonggrang compact on\|off\|status` | small-screen mode: hide workers and reviewers, board on its own tab; `off` undoes it |
 | `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
 | `jonggrang files` / `git` | viewer and git UI |
 | `jonggrang link …` | `send`, `inbox`, `list` |

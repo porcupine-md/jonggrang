@@ -910,6 +910,15 @@ pub fn lead_line(e: &Event) -> Option<String> {
             format!("✂ {who} ({t}) released {}", g.join(", "))
         }
         "agent.forgotten" => format!("− {who} forgotten"),
+        // Compact mode changes what the human sees of the team.
+        "compact.on" => {
+            let n = e.data["hid"].as_array().map(|a| a.len()).unwrap_or(0);
+            match s("board_tab") {
+                Some(b) => format!("▭ compact on (hid {n} agents, board → tab {b})"),
+                None => format!("▭ compact on (hid {n} agents)"),
+            }
+        }
+        "compact.off" => "▭ compact off".to_string(),
         _ => return None,
     })
 }
@@ -1127,6 +1136,19 @@ mod tests {
         assert_eq!(
             line(&ev("agent.forgotten", None, Some("worker-3"), json!({}))),
             "− worker-3 forgotten"
+        );
+        assert_eq!(
+            line(&ev(
+                "compact.on",
+                None,
+                None,
+                json!({"hid": ["worker-1", "worker-2"], "board_tab": "board"})
+            )),
+            "▭ compact on (hid 2 agents, board → tab board)"
+        );
+        assert_eq!(
+            line(&ev("compact.off", None, None, json!({"shown": []}))),
+            "▭ compact off"
         );
         assert!(lead_line(&ev("review.claimed", Some("t3"), Some("r1"), json!({}))).is_none());
     }

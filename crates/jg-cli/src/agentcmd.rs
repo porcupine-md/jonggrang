@@ -49,13 +49,13 @@ pub struct StopArgs {
 }
 
 /// The running session: candi, its workspace and session name.
-struct Running {
-    h: Candi,
-    ws: String,
+pub(crate) struct Running {
+    pub(crate) h: Candi,
+    pub(crate) ws: String,
     session: Option<String>,
 }
 
-fn running(p: &Project) -> anyhow::Result<Running> {
+pub(crate) fn running(p: &Project) -> anyhow::Result<Running> {
     let v: Value = std::fs::read_to_string(crate::link::runtime_file(&p.root))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -75,17 +75,17 @@ fn running(p: &Project) -> anyhow::Result<Running> {
 
 /// A candi tab, with the workspace it actually lives in. The `hidden`
 /// tab and a home tab can sit outside the workspace `up` recorded.
-struct OpenTab {
-    tab_id: String,
-    workspace_id: String,
+pub(crate) struct OpenTab {
+    pub(crate) tab_id: String,
+    pub(crate) workspace_id: String,
 }
 
-fn all_tabs(r: &Running) -> anyhow::Result<Vec<jg_runtime::TabSummary>> {
+pub(crate) fn all_tabs(r: &Running) -> anyhow::Result<Vec<jg_runtime::TabSummary>> {
     r.h.tab_list(None).context("tab.list")
 }
 
 /// `label` in the runtime workspace, else the same label in any workspace.
-fn open_tab(r: &Running, label: &str) -> anyhow::Result<Option<OpenTab>> {
+pub(crate) fn open_tab(r: &Running, label: &str) -> anyhow::Result<Option<OpenTab>> {
     let tabs = all_tabs(r)?;
     let tab = tabs
         .iter()
@@ -98,7 +98,10 @@ fn open_tab(r: &Running, label: &str) -> anyhow::Result<Option<OpenTab>> {
 }
 
 /// pane id → tab id for every pane of workspace `ws`.
-fn panes_in(r: &Running, ws: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+pub(crate) fn panes_in(
+    r: &Running,
+    ws: &str,
+) -> anyhow::Result<std::collections::HashMap<String, String>> {
     let l = r.h.call("pane.list", json!({ "workspace_id": ws }))?;
     Ok(l["panes"]
         .as_array()
@@ -196,7 +199,7 @@ pub(crate) fn tab_members(
 
 /// Re-apply `tab`'s preset to its members (and the board when the tab owns
 /// it). A failure is a warning: the team keeps running.
-fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, json: bool) {
+pub(crate) fn relayout(r: &Running, p: &Project, team: &Team, tab: &TabSpec, json: bool) {
     let tab = &crate::relayout::live_tab(p, tab);
     let go = || -> anyhow::Result<()> {
         // Prefer the tab wherever it is open (another workspace counts).
@@ -314,6 +317,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
     orchestrate::assign_ids(p, std::slice::from_mut(&mut m))?;
 
     let (pane, hname) = launch(p, &r, &team, &tab, &m, &orchestrate::kickoff_text(&m))?;
+    crate::compact::hide_new(p, &r, &team, &m.id);
     let _ = p.ledger.emit(
         "agent.added",
         None,
@@ -633,6 +637,7 @@ fn relaunch(
         orchestrate::kickoff_text(&m)
     };
     let (pane, hname) = launch(p, r, team, &tab, &m, &kickoff)?;
+    crate::compact::hide_new(p, r, team, &m.id);
     let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
     let _ = p.ledger.emit(
         "agent.restarted",
@@ -882,7 +887,7 @@ pub fn hide(p: &Project, a: HideArgs, json: bool) -> anyhow::Result<i32> {
 
 /// Mark `info` hidden and park its pane. Returns (pane, home tab). The
 /// caller lays the home tab out again.
-fn hide_one(
+pub(crate) fn hide_one(
     p: &Project,
     r: &Running,
     team: &Team,
@@ -906,16 +911,20 @@ fn hide_one(
 }
 
 /// Hide every worker and reviewer that is not gone, not hidden and has a
-/// live pane; each tab left is laid out once.
-fn hide_all(p: &Project, json: bool) -> anyhow::Result<i32> {
+/// live pane in the team's workspace. Returns (agent, pane, home tab) per
+/// hidden agent; the caller lays those tabs out again.
+pub(crate) fn hide_visible(
+    p: &Project,
+    r: &Running,
+    team: &Team,
+) -> anyhow::Result<Vec<(AgentInfo, String, String)>> {
     let hidden: std::collections::HashSet<String> = p
         .ledger
         .hidden_agents()?
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let r = running(p)?;
-    let panes = pane_tabs(&r)?;
+    let panes = pane_tabs(r)?;
     let who: Vec<AgentInfo> = p
         .ledger
         .list_agents()?
@@ -923,11 +932,22 @@ fn hide_all(p: &Project, json: bool) -> anyhow::Result<i32> {
         .filter(|a| a.role != Role::Lead && a.status != "gone" && !hidden.contains(&a.id))
         .filter(|a| a.pane_id.as_ref().is_some_and(|x| panes.contains_key(x)))
         .collect();
+    let mut out = Vec::new();
+    for info in who {
+        let (pane, origin) = hide_one(p, r, team, &info)?;
+        out.push((info, pane, origin));
+    }
+    Ok(out)
+}
+
+/// Hide every worker and reviewer that is not gone, not hidden and has a
+/// live pane; each tab left is laid out once.
+fn hide_all(p: &Project, json: bool) -> anyhow::Result<i32> {
+    let r = running(p)?;
     let team = Team::load_or_default(&p.root)?;
     let mut rows = Vec::new();
     let mut tabs: Vec<String> = Vec::new();
-    for info in &who {
-        let (pane, origin) = hide_one(p, &r, &team, info)?;
+    for (info, pane, origin) in hide_visible(p, &r, &team)? {
         if !tabs.contains(&origin) {
             tabs.push(origin.clone());
         }
@@ -987,25 +1007,11 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
     let mut tabs_done = std::collections::HashSet::new();
     for id in &who {
         let info = p.ledger.get_agent(id)?;
-        // Back to its home team tab; a recorded origin that is no team
-        // agents tab (an old temporary tab) is ignored.
-        let origin = p
-            .ledger
-            .hidden_origin(&info.id)?
-            .filter(|t| team_tab_by_name(&team, t).is_some())
-            .or_else(|| home_tab(p, &team, &info))
-            .with_context(|| format!("{} has no team tab to go back to", info.name))?;
-        let pane = info
-            .pane_id
-            .clone()
-            .with_context(|| format!("{} has no pane", info.name))?;
-        let tab = team_tab_by_name(&team, &origin)
-            .with_context(|| format!("no agents tab {origin:?} to show {} in", info.name))?;
-        let landed = place_back(&r, p, &team, &tab, &pane)?;
-        let _ = p.ledger.unhide_agent(&info.id);
-        let landed_tab = team_tab_by_name(&team, &landed).unwrap_or_else(|| tab.clone());
+        let (pane, landed) = show_one(p, &r, &team, &info)?;
         if tabs_done.insert(landed.clone()) {
-            relayout(&r, p, &team, &landed_tab, json);
+            if let Some(t) = team_tab_by_name(&team, &landed) {
+                relayout(&r, p, &team, &t, json);
+            }
         }
         shown.push(json!({"id": info.id, "name": info.name, "tab": landed, "pane_id": pane}));
     }
@@ -1023,6 +1029,34 @@ pub fn show(p: &Project, a: ShowArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Move hidden `info`'s pane back to its home team tab (recreated if gone)
+/// and forget that it is hidden. Returns (pane, team tab it landed in);
+/// the caller lays that tab out again.
+pub(crate) fn show_one(
+    p: &Project,
+    r: &Running,
+    team: &Team,
+    info: &AgentInfo,
+) -> anyhow::Result<(String, String)> {
+    // Back to its home team tab; a recorded origin that is no team
+    // agents tab (an old temporary tab) is ignored.
+    let origin = p
+        .ledger
+        .hidden_origin(&info.id)?
+        .filter(|t| team_tab_by_name(team, t).is_some())
+        .or_else(|| home_tab(p, team, info))
+        .with_context(|| format!("{} has no team tab to go back to", info.name))?;
+    let pane = info
+        .pane_id
+        .clone()
+        .with_context(|| format!("{} has no pane", info.name))?;
+    let tab = team_tab_by_name(team, &origin)
+        .with_context(|| format!("no agents tab {origin:?} to show {} in", info.name))?;
+    let landed = place_back(r, p, team, &tab, &pane)?;
+    let _ = p.ledger.unhide_agent(&info.id);
+    Ok((pane, landed))
 }
 
 /// Registered agents. A hidden pane is marked `hidden` (the process is still running).
@@ -1075,7 +1109,7 @@ pub fn focus(p: &Project, agent: &str) -> anyhow::Result<String> {
     Ok(format!("focused {} (pane {pane})", info.name))
 }
 
-fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
+pub(crate) fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
     team.tabs
         .iter()
         .find(|t| t.name == name && t.kind == TabKind::Agents)
@@ -1149,7 +1183,12 @@ fn place_back(
 }
 
 /// Split `pane` into `open` beside a pane already there. Already there is ok.
-fn move_beside(r: &Running, pane: &str, open: &OpenTab, tab_name: &str) -> anyhow::Result<()> {
+pub(crate) fn move_beside(
+    r: &Running,
+    pane: &str,
+    open: &OpenTab,
+    tab_name: &str,
+) -> anyhow::Result<()> {
     let panes = panes_in(r, &open.workspace_id)?;
     if panes.get(pane) == Some(&open.tab_id) {
         return Ok(());
@@ -1164,7 +1203,7 @@ fn move_beside(r: &Running, pane: &str, open: &OpenTab, tab_name: &str) -> anyho
 }
 
 /// If hiding focused the background tab, put focus back on a pane that stayed.
-fn focus_away(r: &Running, origin: &str, away: &str) {
+pub(crate) fn focus_away(r: &Running, origin: &str, away: &str) {
     let Ok(Some(tab)) = open_tab(r, origin) else {
         return;
     };

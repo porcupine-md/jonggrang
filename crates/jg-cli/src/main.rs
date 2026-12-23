@@ -11,6 +11,7 @@ mod automate;
 mod autoscale;
 mod board;
 mod clone;
+mod compact;
 mod engine;
 #[cfg(test)]
 mod fakecandi;
@@ -131,6 +132,14 @@ enum Cmd {
         /// Also write it to jonggrang.yaml.
         #[arg(long)]
         save: bool,
+    },
+    /// Compact mode for small screens: `on` hides every worker and reviewer
+    /// and moves the board to its own `board` tab; `off` undoes exactly
+    /// that; `status` shows it.
+    Compact {
+        /// on | off | status.
+        #[arg(default_value = "status")]
+        action: String,
     },
     /// Orchestrator loop, plain text: board + reclaim dead workers + nudge
     /// idle workers + deliver messages; exits when every task is done.
@@ -473,6 +482,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             new_name,
             save,
         }) => rename::run_with(&project::open(&root)?, &agent, &new_name, save, json),
+        Cmd::Compact { action } => compact::run(&project::open(&root)?, &action, json),
         Cmd::Layout {
             tab,
             preset,
