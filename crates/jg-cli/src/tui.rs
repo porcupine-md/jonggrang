@@ -685,8 +685,13 @@ fn shown(d: &Data, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// Who reviews task `t`: ` (checker, 2m)`, or ` (unclaimed)`.
+/// Who reviews task `t`: ` (checker, 2m)`, or ` (unclaimed)`; with lanes
+/// other than `code`, each lane: `: code ✔ · security …`.
 fn review_by(d: &Data, t: &Task) -> String {
+    let lanes = d.snap.lanes_text(&t.id, |at| ago(d.now, at));
+    if !lanes.is_empty() {
+        return format!(": {lanes}");
+    }
     match d.claims.iter().find(|c| c.task_id == t.id) {
         Some(c) => format!(" ({}, {})", shown(d, &c.reviewer), ago(d.now, c.since)),
         None => " (unclaimed)".to_string(),
@@ -725,14 +730,16 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         lines.push(Line::styled("  no agents: jonggrang up", dim()));
     }
     let current = current_tasks(d);
+    // Names with a reviewer focus (`checker [security]`) may run wider.
+    let focused = d.snap.agents.iter().any(|a| d.snap.shown_name(a) != a.name);
     let name_w = d
         .snap
         .agents
         .iter()
-        .map(|a| a.name.chars().count())
+        .map(|a| d.snap.shown_name(a).chars().count())
         .max()
         .unwrap_or(4)
-        .clamp(4, 12);
+        .clamp(4, if focused { 24 } else { 12 });
     let show_kind = w >= 48;
     let show_seen = w >= 62;
     let cells = if w >= 80 { 10 } else { 6 };
@@ -765,7 +772,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         };
         let mut spans = vec![
             Span::styled(mark, Style::new().fg(col)),
-            Span::styled(padr(&a.name, name_w), name_style),
+            Span::styled(padr(&d.snap.shown_name(a), name_w), name_style),
             Span::raw(" "),
         ];
         if show_kind {
@@ -1061,6 +1068,9 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                 label("review"),
                 Span::styled(
                     match d.claims.iter().find(|c| c.task_id == t.id) {
+                        _ if !d.snap.lanes_text(&t.id, |_| String::new()).is_empty() => {
+                            d.snap.lanes_text(&t.id, |at| ago(d.now, at))
+                        }
                         Some(c) => format!(
                             "{}, reviewing since {}",
                             shown(d, &c.reviewer),
@@ -2014,6 +2024,7 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                     model: None,
                     effort: None,
                     profile: None,
+                    focus: None,
                     spec: None,
                     name: {
                         let n = name.trim();
@@ -2375,6 +2386,7 @@ mod tests {
             graph: None,
             accept: Some(format!("cargo test {id}")),
             preview: None,
+            reviews: None,
             status,
             assignee: who.map(str::to_string),
             note: None,
@@ -2555,6 +2567,7 @@ mod tests {
                 leases,
                 events,
                 models: Default::default(),
+                lanes: Default::default(),
                 waits: vec![],
                 hidden: HashSet::new(),
             },
@@ -2583,6 +2596,7 @@ mod tests {
                 task_id: "t7".into(),
                 reviewer: "checker".into(),
                 since: NOW - 120,
+                lane: "code".into(),
             }],
         }
     }

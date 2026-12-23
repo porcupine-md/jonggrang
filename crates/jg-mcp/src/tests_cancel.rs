@@ -48,6 +48,7 @@ fn setup() -> (tempfile::TempDir, SqliteLedger) {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
         })
         .unwrap();
     }

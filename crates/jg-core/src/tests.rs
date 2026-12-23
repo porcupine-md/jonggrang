@@ -15,6 +15,7 @@ fn nt(title: &str, paths: &[&str]) -> NewTask {
         graph: None,
         accept: None,
         preview: None,
+        reviews: None,
     }
 }
 

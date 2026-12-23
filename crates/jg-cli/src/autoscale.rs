@@ -490,6 +490,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
             status: TaskStatus::Queued,
             assignee: None,
             note: None,
@@ -796,6 +797,7 @@ mod tests {
                 graph: None,
                 accept: None,
                 preview: None,
+                reviews: None,
             })
             .unwrap();
     }

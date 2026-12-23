@@ -232,13 +232,16 @@ export default function (pi: ExtensionAPI) {
 
   const none = Type.Object({});
   const taskId = Type.String({ description: "Task id, e.g. t3" });
-  mcpTool("review_next", "Review: next", "Reviewers only: claim the next task awaiting approval (its gate passed and its commit is made). Returns the task (your existing claim if you have one) and how to see its change (jg_diff). Then call jg_review_approve or jg_review_reject.", none);
-  mcpTool("review_approve", "Review: approve", "Reviewers only: approve a task awaiting approval; it becomes done (dependents may start).", Type.Object({
+  const lane = Type.Optional(Type.String({ description: "Review lane; must be your focus (code, security, …). Omit for your focus." }));
+  mcpTool("review_next", "Review: next", "Reviewers only: claim the next task awaiting approval in your review lane (your focus: code, security, …; its gate passed and its commit is made). Returns the task and lane (your existing claim if you have one) and how to see its change (jg_diff). Then call jg_review_approve or jg_review_reject.", none);
+  mcpTool("review_approve", "Review: approve", "Reviewers only: approve your lane of a task awaiting approval. The task becomes done (dependents may start) once every lane it needs is approved.", Type.Object({
     task: taskId,
+    lane,
     note: Type.Optional(Type.String({ description: "Optional remark, recorded with the approval" })),
   }));
-  mcpTool("review_reject", "Review: reject", "Reviewers only: reject a task awaiting approval. It goes back to the queue for its previous assignee with your reason as its note, and that agent gets a link message.", Type.Object({
+  mcpTool("review_reject", "Review: reject", "Reviewers only: reject a task awaiting approval in your lane. It goes back to the queue for its previous assignee with your reason as its note (every lane's approval is cleared), and that agent gets a link message.", Type.Object({
     task: taskId,
+    lane,
     reason: Type.String({ description: "What is wrong and what must change. Be concrete: the assignee works from this." }),
   }));
   cliTool("diff", "Task: diff", "Show a task's change (its commit, or its touched files while in progress): what a reviewer checks.", Type.Object({ task: taskId }), (p) => ["diff", String(p.task ?? "")]);
@@ -365,6 +368,7 @@ export default function (pi: ExtensionAPI) {
       effort: Type.Optional(Type.String({ description: "Thinking effort: off, minimal, low, medium, high, xhigh or max. Refused when the harness cannot express the level." })),
       profile: Type.Optional(Type.String({ description: "A jonggrang.yaml profiles: name: harness, model and effort from it (explicit harness/model/effort override). Tasks with this profile go to agents started with it." })),
       spec: Type.Optional(Type.String({ description: "Harness, model and effort in one: KIND[:MODEL][@EFFORT], e.g. pi:openai/gpt-5.5@high. Not with harness, model or effort." })),
+      focus: Type.Optional(Type.String({ description: "Reviewers only: the review lane it works, e.g. security (default code). A task in approval is done when every lane it needs is approved." })),
       name: Type.Optional(Type.String({ description: "Display name; omit for the next free worker-N" })),
       tab: Type.Optional(Type.String({ description: "Agents tab; omit for the board's tab" })),
       save: Type.Optional(Type.Boolean({ description: "Also add it to jonggrang.yaml, so the next up starts it too (default false)" })),
@@ -377,7 +381,7 @@ export default function (pi: ExtensionAPI) {
         "agent", "add", "--json",
         `--role=${String(p.role ?? "worker")}`,
         ...(p.harness ? [`--harness=${String(p.harness)}`] : []),
-        ...opt("model"), ...opt("effort"), ...opt("profile"), ...opt("spec"),
+        ...opt("model"), ...opt("effort"), ...opt("profile"), ...opt("spec"), ...opt("focus"),
         ...(p.name ? [`--name=${String(p.name)}`] : []),
         ...(p.tab ? [`--tab=${String(p.tab)}`] : []),
         ...(p.save === true ? ["--save"] : []),

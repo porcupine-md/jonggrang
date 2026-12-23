@@ -205,6 +205,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
             status: st,
             assignee: None,
             note: note.map(str::to_string),

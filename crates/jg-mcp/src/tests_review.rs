@@ -81,6 +81,7 @@ impl Ledger for ReviewLedger {
                 task_id: t.id.clone(),
                 reviewer: reviewer.into(),
                 since: 0,
+                lane: "code".into(),
             });
         }
         Ok(pick)
@@ -294,4 +295,77 @@ fn without_review_support_the_tools_say_so() {
     let (text, err) = call("review_next", json!({}), &reviewer(), &l, &i);
     assert!(err, "{text}");
     assert!(text.contains("review is not available"), "{text}");
+}
+
+/// Against a real ledger: two lanes (code, security), each reviewer works
+/// its own; the tools name the lane and the task is done after both.
+#[test]
+fn lanes_against_a_real_ledger() {
+    let d = tempfile::tempdir().unwrap();
+    let l = jg_core::SqliteLedger::open(d.path()).unwrap();
+    for (id, role) in [
+        ("worker-1", Role::Worker),
+        ("rev-1", Role::Reviewer),
+        ("sec-1", Role::Reviewer),
+    ] {
+        l.register_agent(AgentInfo {
+            id: id.into(),
+            name: id.into(),
+            aliases: vec![],
+            role,
+            kind: "claude".into(),
+            pane_id: None,
+            status: "idle".into(),
+            context_used: None,
+            last_seen: 0,
+        })
+        .unwrap();
+    }
+    l.set_agent_model(
+        "sec-1",
+        &jg_core::AgentModel {
+            focus: Some("security".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    l.set_review_config(&ReviewConfig {
+        required: vec!["code".into(), "security".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    l.add_task(NewTask {
+        id: Some("t1".into()),
+        title: "x".into(),
+        goal: String::new(),
+        role: Role::Worker,
+        paths: vec!["src/**".into()],
+        deps: vec![],
+        agent: None,
+        profile: None,
+        graph: None,
+        accept: None,
+        preview: None,
+        reviews: None,
+    })
+    .unwrap();
+    l.next_task("worker-1").unwrap();
+    assert_eq!(l.finish("t1", "worker-1").unwrap().0.status, TaskStatus::Approval);
+    let i = FakeInbox::default();
+    let sec = ident(Some("sec-1"), Some(Role::Reviewer));
+    let (text, err) = call("review_next", json!({}), &sec, &l, &i);
+    assert!(!err && text.contains("(lane security)"), "{text}");
+    let (text, err) = call(
+        "review_approve",
+        json!({"task": "t1", "lane": "code"}),
+        &sec,
+        &l,
+        &i,
+    );
+    assert!(err && text.contains("reviews lane security"), "{text}");
+    let (text, err) = call("review_approve", json!({"task": "t1"}), &sec, &l, &i);
+    assert!(!err, "{text}");
+    assert!(text.contains("is now approval (waiting on lane code)"), "{text}");
+    let (text, err) = call("review_approve", json!({"task": "t1"}), &reviewer(), &l, &i);
+    assert!(!err && text.contains("task t1 is now done"), "{text}");
 }

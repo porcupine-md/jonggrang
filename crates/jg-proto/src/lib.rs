@@ -190,6 +190,11 @@ pub struct NewTask {
     pub accept: Option<String>,
     #[serde(default)]
     pub preview: Option<Preview>,
+    /// Review lanes this task needs (e.g. `[code, security]`), overriding
+    /// the team's `review:` block. None = the team's rule. A lane still
+    /// counts only while a live reviewer of that focus exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<Vec<String>>,
 }
 
 fn default_role() -> Role {
@@ -211,6 +216,9 @@ pub struct Task {
     pub graph: Option<Graph>,
     pub accept: Option<String>,
     pub preview: Option<Preview>,
+    /// Review lanes override ([`NewTask::reviews`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<Vec<String>>,
     pub status: TaskStatus,
     /// Agent id (see [`AgentInfo`]); show it with [`AgentNames`].
     pub assignee: Option<AgentName>,
@@ -250,10 +258,14 @@ pub enum WaitResult {
     Ready { message: String },
 }
 
-/// A reviewer's claim on a task in [`TaskStatus::Approval`] (`review_next`).
+/// A reviewer's claim on one review lane of a task in
+/// [`TaskStatus::Approval`] (`review_next`), not yet approved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewClaim {
     pub task_id: TaskId,
+    /// The lane (a reviewer focus) the claim is for.
+    #[serde(default = "default_lane")]
+    pub lane: String,
     /// Agent id of the reviewer.
     pub reviewer: AgentName,
     /// Unix seconds.
@@ -264,6 +276,90 @@ pub struct ReviewClaim {
 /// reviewer and not stopped)?
 pub fn is_live_reviewer(a: &AgentInfo) -> bool {
     a.role == Role::Reviewer && a.status != "gone"
+}
+
+/// The review lane, and reviewer focus, when none is given.
+pub const DEFAULT_LANE: &str = "code";
+
+fn default_lane() -> String {
+    DEFAULT_LANE.into()
+}
+
+fn default_required() -> Vec<String> {
+    vec![default_lane()]
+}
+
+fn is_default_required(v: &[String]) -> bool {
+    v.len() == 1 && v[0] == DEFAULT_LANE
+}
+
+/// A lane / focus name: lowercase letters, digits, `-`, `_` (at most 32).
+pub fn valid_lane(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// One lane of the `review:` block.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewLane {
+    /// The lane applies only to tasks whose touched paths match one of
+    /// these globs. Empty = every task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+/// The team file's `review:` block: which lanes a task in `approval` needs.
+/// A lane is required only while a live reviewer with that focus exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewConfig {
+    /// Lanes every task needs (default `[code]`).
+    #[serde(default = "default_required", skip_serializing_if = "is_default_required")]
+    pub required: Vec<String>,
+    /// Per-lane options (path filters).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, ReviewLane>,
+}
+
+impl Default for ReviewConfig {
+    fn default() -> Self {
+        ReviewConfig {
+            required: default_required(),
+            lanes: BTreeMap::new(),
+        }
+    }
+}
+
+impl ReviewConfig {
+    pub fn is_default(&self) -> bool {
+        *self == ReviewConfig::default()
+    }
+
+    /// Check lane names. (Globs are checked by the ledger.)
+    pub fn validate(&self) -> Result<()> {
+        for l in self.required.iter().chain(self.lanes.keys()) {
+            if !valid_lane(l) {
+                return Err(Error::Invalid(format!(
+                    "review lane {l:?}: use lowercase letters, digits, `-` or `_`"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where one review lane of a task awaiting approval stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaneState {
+    pub lane: String,
+    /// Agent id of the reviewer that claimed or approved it.
+    pub reviewer: Option<AgentName>,
+    pub approved: bool,
+    /// Unix seconds of the claim or approval (0 when open).
+    pub since: i64,
 }
 
 // ───────────────────────────── leases ─────────────────────────────
@@ -656,6 +752,42 @@ pub trait Ledger {
     fn review_reject(&self, id: &str, reviewer: &str, reason: &str) -> Result<Task> {
         let _ = (id, reviewer, reason);
         Err(Error::Other("review is not available".into()))
+    }
+    /// [`Ledger::review_next`] with the lane claimed (the reviewer's focus).
+    /// The default (fakes) claims lane `code`.
+    fn review_next_lane(&self, reviewer: &str) -> Result<Option<(Task, String)>> {
+        Ok(self.review_next(reviewer)?.map(|t| (t, default_lane())))
+    }
+    /// Approve one lane (`None` = the reviewer's focus). The task becomes
+    /// `done` once every required lane is approved; until then it stays in
+    /// `approval`. The default (fakes) ignores the lane.
+    fn review_approve_lane(
+        &self,
+        id: &str,
+        reviewer: &str,
+        lane: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Task> {
+        let _ = lane;
+        self.review_approve(id, reviewer, note)
+    }
+    /// Reject in one lane: the task goes back to its assignee and every
+    /// lane's approval is cleared. The default (fakes) ignores the lane.
+    fn review_reject_lane(
+        &self,
+        id: &str,
+        reviewer: &str,
+        lane: Option<&str>,
+        reason: &str,
+    ) -> Result<Task> {
+        let _ = lane;
+        self.review_reject(id, reviewer, reason)
+    }
+    /// The review lanes of a task awaiting approval: the required ones
+    /// (in order) and any other lane already claimed or approved.
+    fn review_lanes(&self, id: &str) -> Result<Vec<LaneState>> {
+        let _ = id;
+        Ok(vec![])
     }
 
     // leases

@@ -82,3 +82,21 @@ fn pi_extension_has_the_reviewer_and_lease_tools() {
     sorted.dedup();
     assert_eq!(sorted.len(), have.len(), "{have:?}");
 }
+
+/// Pi's review tools take the review lane like the MCP ones do.
+#[test]
+fn pi_review_tools_take_the_lane() {
+    let src = pi_extension_source(Path::new("jonggrang"));
+    for n in ["review_approve", "review_reject"] {
+        let start = src.find(&format!("mcpTool(\"{n}\"")).expect(n);
+        let block = &src[start..];
+        let block = &block[..block.find("}));").expect("end of params")];
+        assert!(block.contains("\n    lane,"), "{n}: {block}");
+    }
+    assert!(src.contains("const lane = Type.Optional("), "lane param");
+    let mcp = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../jg-mcp/src/tools_review.rs"),
+    )
+    .unwrap();
+    assert_eq!(mcp.matches("\"lane\": {\"type\": \"string\"").count(), 2);
+}

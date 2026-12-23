@@ -231,7 +231,27 @@ Add a reviewer (`agent_add {role: "reviewer"}`, or a `reviewer` agent in
 (committed, not final) instead of `done`, and the board prompts each idle
 reviewer with `review_next` → `review_approve` / `review_reject`. Without a
 live reviewer a passed gate is `done` at once. The board shows `◇` for tasks
-awaiting review. Lines you get:
+awaiting review.
+
+**Lanes.** A reviewer has a `focus` (default `code`; e.g.
+`agent_add {role: "reviewer", focus: "security"}`, or `focus:` on a team-file
+reviewer) and reviews only that lane. The team file's `review:` block says
+which lanes a task needs:
+
+```yaml
+review:
+  required: [code, security]     # default [code]
+  lanes:
+    security:
+      paths: [crates/jg-hook/**, candi/src/server/**]   # only tasks touching these
+```
+
+A lane counts only while a live reviewer of that focus exists (so with no
+security reviewer, `security` is skipped). A task is `done` once every lane
+it needs is approved; a reject in any lane sends it back and clears the
+other lanes' approvals. Override per task with `task_add {reviews: [..]}`
+(`[]` = no review). The board shows each lane: `◇ code ✔ · security …`.
+Lines you get:
 
 - `◇ t3 awaits review (worker-1, commit 4f2a9c1)`; later `✔ t3 done` when
   approved.

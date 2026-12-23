@@ -39,7 +39,7 @@ Add the global `--json` flag for machine output.
 
 | Command | Use |
 |---|---|
-| `jonggrang task add [--id short-name] --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi\|codex\|opencode] [--role worker]` | Add one task |
+| `jonggrang task add [--id short-name] --title "…" --goal "…" --paths "a/**,b.rs" --deps t1 --accept "cmd" [--agent claude\|pi\|codex\|opencode] [--role worker] [--reviews code,security]` | Add one task (`--reviews`: the review lanes it needs instead of the team's `review:` block) |
 | `jonggrang task import .jonggrang/plan.yaml` | Add a whole plan in one validated transaction |
 | `jonggrang task retry tN` | Put a review/blocked task back in the queue |
 | `jonggrang task cancel tN --reason "…"` | Drop a task that is no longer needed (⊘ cancelled, terminal): leases released, its agent told, queued dependents blocked. Not for done/approval |

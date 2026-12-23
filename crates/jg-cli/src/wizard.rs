@@ -527,6 +527,7 @@ impl Answers {
             model: s.model.clone(),
             effort: s.effort.clone(),
             profile: None,
+            focus: None,
         };
         if self.lead != before.lead {
             match t.agents.iter().position(|a| a.role() == Role::Lead) {

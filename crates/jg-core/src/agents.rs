@@ -34,11 +34,19 @@ pub struct AgentModel {
     /// The jonggrang.yaml profile it came from, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// A reviewer's focus: the review lane it works (None = `code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
 }
 
 impl AgentModel {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.profile.is_none()
+        self.model.is_none() && self.effort.is_none() && self.profile.is_none() && self.focus.is_none()
+    }
+
+    /// The review lane a reviewer with this selection works.
+    pub fn focus(&self) -> &str {
+        self.focus.as_deref().unwrap_or(jg_proto::DEFAULT_LANE)
     }
 
     /// `gpt-5.5@high`, `@high`, `gpt-5.5`; empty when neither is set.
@@ -219,6 +227,7 @@ mod tests {
             model: Some("openai/gpt-5.5".into()),
             effort: Some("high".into()),
             profile: Some("deep".into()),
+            focus: None,
         };
         l.set_agent_model("a1", &m).unwrap();
         assert_eq!(l.agent_model("a1").unwrap(), m);

@@ -1,8 +1,10 @@
-//! Review flow tools for reviewers: `review_next` (claim a task awaiting
-//! approval), `review_approve` (-> done) and `review_reject` (-> back to its
-//! previous assignee, with a link message). Only agents with role reviewer
-//! may call them. A task awaits approval only while the team has a live
-//! reviewer; otherwise a passed gate makes it done at once.
+//! Review flow tools for reviewers: `review_next` (claim one review lane of
+//! a task awaiting approval: the reviewer's focus), `review_approve` (the
+//! lane is approved; the task is done once every lane it needs is) and
+//! `review_reject` (-> back to its previous assignee, with a link message;
+//! every lane's approval is cleared). Only agents with role reviewer may
+//! call them. A task awaits approval only while some lane it needs has a
+//! live reviewer; otherwise a passed gate makes it done at once.
 use crate::{fmt_err, opt_str, req_str, tool, Server, ToolOut};
 use jg_proto::{AgentNames, Role, Task};
 use serde_json::{json, Map, Value};
@@ -12,24 +14,26 @@ pub(crate) fn defs() -> Vec<Value> {
     vec![
         tool(
             "review_next",
-            "Reviewers only: claim the next task awaiting approval (its gate passed and its commit is made). Returns the task (your existing claim if you have one) and the command to see its change. Then call review_approve or review_reject.",
+            "Reviewers only: claim the next task awaiting approval in your review lane (your focus: code, security, …; its gate passed and its commit is made). Returns the task and lane (your existing claim if you have one) and the command to see its change. Then call review_approve or review_reject.",
             json!({}),
             &[],
         ),
         tool(
             "review_approve",
-            "Reviewers only: approve a task awaiting approval; it becomes done (dependents may start).",
+            "Reviewers only: approve your lane of a task awaiting approval. The task becomes done (dependents may start) once every lane it needs is approved.",
             json!({
                 "task": {"type": "string", "description": "Task id, e.g. \"t3\"."},
+                "lane": {"type": "string", "description": "Review lane; must be your focus. Omit for your focus."},
                 "note": {"type": "string", "description": "Optional remark, recorded with the approval."},
             }),
             &["task"],
         ),
         tool(
             "review_reject",
-            "Reviewers only: reject a task awaiting approval. It goes back to the queue for its previous assignee with your reason as its note, and that agent gets a link message.",
+            "Reviewers only: reject a task awaiting approval in your lane. It goes back to the queue for its previous assignee with your reason as its note (every lane's approval is cleared: the next commit is reviewed again), and that agent gets a link message.",
             json!({
                 "task": {"type": "string", "description": "Task id, e.g. \"t3\"."},
+                "lane": {"type": "string", "description": "Review lane; must be your focus. Omit for your focus."},
                 "reason": {"type": "string", "description": "What is wrong and what must change. Be concrete: the assignee works from this."},
             }),
             &["task", "reason"],
@@ -61,14 +65,20 @@ pub(crate) fn diff_cmd(id: &str) -> String {
 
 fn review_next(srv: &Server) -> ToolOut {
     let me = reviewer_only(srv, "review_next")?;
-    let Some(t) = srv.ledger.review_next(&me).map_err(fmt_err)? else {
+    let Some((t, lane)) = srv.ledger.review_next_lane(&me).map_err(fmt_err)? else {
         return Ok(
-            "No task is awaiting approval. End your turn: you are prompted when one is.".into(),
+            "No task is awaiting approval in your lane. End your turn: you are prompted when one is."
+                .into(),
         );
     };
     Ok(format!(
-        "Claimed review of task {id}.\n{task}\nSee its change: `{diff}` (bash). Check it against the goal, then call review_approve {{task: \"{id}\"}} or review_reject {{task: \"{id}\", reason}}.",
+        "Claimed review of task {id} (lane {lane}).\n{task}\nSee its change: `{diff}` (bash). Check it against the goal{focus}, then call review_approve {{task: \"{id}\"}} or review_reject {{task: \"{id}\", reason}}.",
         id = t.id,
+        focus = if lane == jg_proto::DEFAULT_LANE {
+            String::new()
+        } else {
+            format!(" from the {lane} side")
+        },
         task = crate::pretty(&srv.task_json(&t)),
         diff = diff_cmd(&t.id),
     ))
@@ -78,12 +88,35 @@ fn review_approve(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let me = reviewer_only(srv, "review_approve")?;
     let id = req_str(args, "task")?;
     let note = opt_str(args, "note")?;
+    let lane = opt_str(args, "lane")?;
     let t = srv
         .ledger
-        .review_approve(&id, &me, note.as_deref().filter(|n| !n.trim().is_empty()))
+        .review_approve_lane(
+            &id,
+            &me,
+            lane.as_deref(),
+            note.as_deref().filter(|n| !n.trim().is_empty()),
+        )
         .map_err(fmt_err)?;
+    let open: Vec<String> = srv
+        .ledger
+        .review_lanes(&t.id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| !l.approved)
+        .map(|l| l.lane)
+        .collect();
+    let what = match &lane {
+        Some(l) => format!("approved lane {l}"),
+        None => "approved".to_string(),
+    };
+    let rest = if open.is_empty() {
+        String::new()
+    } else {
+        format!(" (waiting on lane {})", open.join(", "))
+    };
     Ok(format!(
-        "approved: task {} is now {}. Call review_next for more.",
+        "{what}: task {} is now {}{rest}. Call review_next for more.",
         t.id,
         t.status.as_str()
     ))
@@ -93,9 +126,10 @@ fn review_reject(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let me = reviewer_only(srv, "review_reject")?;
     let id = req_str(args, "task")?;
     let reason = req_str(args, "reason")?;
+    let lane = opt_str(args, "lane")?;
     let t = srv
         .ledger
-        .review_reject(&id, &me, &reason)
+        .review_reject_lane(&id, &me, lane.as_deref(), &reason)
         .map_err(fmt_err)?;
     let told = match &t.assignee {
         Some(a) => match srv.inbox.send(&me, a, &reject_message(&t, &reason)) {

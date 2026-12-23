@@ -745,6 +745,10 @@ impl Server<'_> {
             graph: None,
             accept: opt_str(args, "accept")?,
             preview: None,
+            reviews: match args.get("reviews") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(str_list(args, "reviews")?),
+            },
         };
         let t = self.ledger.add_task(nt).map_err(fmt_err)?;
         Ok(format!(
@@ -1237,6 +1241,7 @@ fn core_tool_defs() -> Vec<Value> {
                 "profile": {"type": "string", "description": "Route to agents started with this jonggrang.yaml profile only (see `profiles:`). Omit for any."},
                 "accept": {"type": "string", "description": "Gate shell command run from the project root by task_done, e.g. \"npm test -- todos\"."},
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
+                "reviews": {"type": "array", "items": {"type": "string"}, "description": "Review lanes this task needs, e.g. [\"code\", \"security\"], instead of the team's `review:` block ([] = no review). A lane counts only while a live reviewer of that focus exists. Omit for the team's rule."},
             }),
             &["title"],
         ),

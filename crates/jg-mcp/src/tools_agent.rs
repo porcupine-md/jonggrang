@@ -21,6 +21,7 @@ pub(crate) fn defs() -> Vec<Value> {
                 "model": {"type": "string", "description": "Model for this agent, in its harness's form (claude: opus; pi: provider/id; codex: gpt-5.5; opencode: provider/model). Omit for the harness default (or the profile's)."},
                 "effort": {"type": "string", "enum": jg_hook::harness::Effort::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(), "description": "Thinking effort. Refused when the harness cannot express the level."},
                 "profile": {"type": "string", "description": "A jonggrang.yaml `profiles:` name: harness, model and effort from it (explicit harness/model/effort override). Tasks with this profile go to agents started with it."},
+                "focus": {"type": "string", "description": "Reviewers only: the review lane it works, e.g. \"security\" (default \"code\"). A task in approval is done when every lane it needs (the team's `review:` block) is approved."},
                 "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
                 "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
                 "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
@@ -128,7 +129,7 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
         argv.push("--effort".into());
         argv.push(e);
     }
-    for key in ["model", "profile"] {
+    for key in ["model", "profile", "focus"] {
         if let Some(v) = opt_str(args, key)?.filter(|s| !s.trim().is_empty()) {
             argv.push(format!("--{key}"));
             argv.push(v);

@@ -92,7 +92,8 @@ jonggrang task get t1
 A plan is YAML with a `tasks:` list. Each task needs an id (`t1`, or any
 `^[A-Za-z0-9][A-Za-z0-9_.-]*$`), and may set `title`, `goal`, `paths` (lease
 globs, root-relative, no `..`), `deps`, `agent` (`claude` or `pi`), `role`
-(`lead`, `worker` or `reviewer`), `accept` (the gate), `graph` and `preview`.
+(`lead`, `worker` or `reviewer`), `accept` (the gate), `reviews` (review
+lanes, see Review lanes), `graph` and `preview`.
 Unknown fields are errors. Ids already on the board are skipped. See
 `examples/todo-demo/plan.yaml`.
 
@@ -300,6 +301,7 @@ agents:                # the agents `up` starts, one pane each
     role: reviewer     # any harness can be lead, worker or reviewer
     profile: deep      # harness, model and effort from `profiles:` (own fields override)
     tab: review
+    focus: code        # reviewers: the review lane it works (default code; e.g. security)
 profiles:              # optional: named harness + model + effort
   deep: {harness: pi, model: openai/gpt-5.5, effort: high}
 env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
@@ -339,6 +341,7 @@ jonggrang agent add --harness pi --save   # next free worker-N, in the board's a
 jonggrang agent add --harness pi --model openai/gpt-5.5 --effort high
 jonggrang agent add --profile deep        # harness/model/effort from profiles: (flags override)
 jonggrang agent add --role reviewer --name checker --tab review
+jonggrang agent add --role reviewer --focus security   # reviews the security lane (see review:)
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
 jonggrang agent forget worker-2           # drop a gone agent (no task): its name is free again
@@ -689,6 +692,26 @@ sends it back to the queue for its previous assignee, who gets the reason as
 the task note and a link message. Without a live reviewer a passed gate is
 `done` at once. The board shows `◇` for tasks awaiting review and who is
 reviewing them.
+
+**Review lanes.** Each reviewer has a `focus` (`code` by default; `focus:
+security` in `jonggrang.yaml`, or `agent add --role reviewer --focus
+security`), shown on the board as `reviewer-2 [security]`, and claims only
+tasks in its lane. The `review:` block says which lanes a task needs:
+
+```yaml
+review:
+  required: [code, security]   # default [code]
+  lanes:
+    security:
+      paths: [crates/jg-hook/**, candi/src/server/**]   # applies only to tasks touching these
+```
+
+A lane is required only while a live reviewer of that focus exists. The task
+is `done` when every lane it needs is approved; a reject in any lane sends it
+back to its assignee and clears the other lanes' approvals (the next commit
+is a new revision). A task can override the lanes with `reviews: [..]`
+(`task add --reviews code,security`; `[]` = no review). The board shows each
+lane, e.g. `◇ code ✔ · security …`.
 
 **Other policies.** Managed agents cannot read `.env` or `.env.*`, including
 through inline interpreter code (`python -c`, `node -e`, …) or git content

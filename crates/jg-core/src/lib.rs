@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     note TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    profile TEXT
+    profile TEXT,
+    reviews TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE TABLE IF NOT EXISTS leases (
@@ -133,6 +134,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if !task_cols.iter().any(|c| c == "profile") {
         conn.execute_batch("ALTER TABLE tasks ADD COLUMN profile TEXT;")?;
     }
+    if !task_cols.iter().any(|c| c == "reviews") {
+        conn.execute_batch("ALTER TABLE tasks ADD COLUMN reviews TEXT;")?;
+    }
     Ok(())
 }
 
@@ -145,7 +149,7 @@ const FTS_SCHEMA: &str =
 const MEM_SIG: &str = "mem_sig";
 
 const TASK_COLS: &str = "id, title, goal, role, paths, deps, agent, graph, accept, preview, \
-                         status, assignee, note, created_at, updated_at, profile";
+                         status, assignee, note, created_at, updated_at, profile, reviews";
 
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
@@ -188,6 +192,7 @@ pub(crate) fn row_task(r: &Row) -> rusqlite::Result<Task> {
     let status: String = r.get(10)?;
     let graph: Option<String> = r.get(7)?;
     let preview: Option<String> = r.get(9)?;
+    let reviews: Option<String> = r.get(16)?;
     Ok(Task {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -200,6 +205,7 @@ pub(crate) fn row_task(r: &Row) -> rusqlite::Result<Task> {
         graph: graph.map(|g| from_json(7, &g)).transpose()?,
         accept: r.get(8)?,
         preview: preview.map(|p| from_json(9, &p)).transpose()?,
+        reviews: reviews.map(|v| from_json(16, &v)).transpose()?,
         status: TaskStatus::parse(&status)
             .ok_or_else(|| conv_err(10, format!("bad status {status}")))?,
         assignee: r.get(11)?,
@@ -529,6 +535,14 @@ pub fn validate_new_task(t: &NewTask) -> Result<Vec<String>> {
             )));
         }
     }
+    for l in t.reviews.iter().flatten() {
+        if !valid_lane(l) {
+            return Err(Error::Invalid(format!(
+                "{}: review lane {l:?} is not a lane name (lowercase letters, digits, `-`, `_`)",
+                what()
+            )));
+        }
+    }
     let paths: Vec<String> = t.paths.iter().map(|p| glob::normalize(p)).collect();
     for p in &paths {
         if p.starts_with('/') || p.split('/').any(|c| c == "..") {
@@ -628,7 +642,7 @@ pub(crate) fn tx_insert_task(
     tx.execute(
         &format!(
             "INSERT INTO tasks ({TASK_COLS}) VALUES \
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11, ?12)"
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11, ?12, ?13)"
         ),
         params![
             id,
@@ -642,7 +656,8 @@ pub(crate) fn tx_insert_task(
             t.accept,
             opt_json(&t.preview),
             ts,
-            t.profile
+            t.profile,
+            opt_json(&t.reviews)
         ],
     )
     .ctx("add task")?;
@@ -1565,7 +1580,7 @@ impl Ledger for SqliteLedger {
             tx_release(tx, id)?;
             if gate.passed {
                 // `approval` instead of `done` while the team has a reviewer.
-                let st = review::passed_status(tx)?;
+                let st = review::passed_status(tx, id)?;
                 tx_set(tx, id, st, Some(agent), note.as_deref())?;
                 tx_emit(
                     tx,
@@ -1616,15 +1631,43 @@ impl Ledger for SqliteLedger {
     }
 
     fn review_next(&self, reviewer: &str) -> Result<Option<Task>> {
+        Ok(self.review_next_tx(reviewer)?.map(|(t, _)| t))
+    }
+
+    fn review_next_lane(&self, reviewer: &str) -> Result<Option<(Task, String)>> {
         self.review_next_tx(reviewer)
     }
 
     fn review_approve(&self, id: &str, reviewer: &str, note: Option<&str>) -> Result<Task> {
-        self.review_approve_tx(id, reviewer, note)
+        self.review_approve_tx(id, reviewer, None, note)
+    }
+
+    fn review_approve_lane(
+        &self,
+        id: &str,
+        reviewer: &str,
+        lane: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Task> {
+        self.review_approve_tx(id, reviewer, lane, note)
     }
 
     fn review_reject(&self, id: &str, reviewer: &str, reason: &str) -> Result<Task> {
-        self.review_reject_tx(id, reviewer, reason)
+        self.review_reject_tx(id, reviewer, None, reason)
+    }
+
+    fn review_reject_lane(
+        &self,
+        id: &str,
+        reviewer: &str,
+        lane: Option<&str>,
+        reason: &str,
+    ) -> Result<Task> {
+        self.review_reject_tx(id, reviewer, lane, reason)
+    }
+
+    fn review_lanes(&self, id: &str) -> Result<Vec<LaneState>> {
+        self.review_lanes_tx(id)
     }
 
     fn wait_task(

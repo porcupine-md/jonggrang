@@ -1081,6 +1081,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
             status,
             assignee: assignee.map(str::to_string),
             note: None,
@@ -1295,6 +1296,7 @@ mod tests {
                 graph: None,
                 accept: None,
                 preview: None,
+                reviews: None,
             })
             .unwrap();
         let mut a = agent(now() - STALE_SECS - 5);
@@ -1336,6 +1338,7 @@ mod tests {
                 graph: None,
                 accept: None,
                 preview: None,
+                reviews: None,
             })
             .unwrap();
     }
@@ -1779,6 +1782,7 @@ mod tests {
                 graph: None,
                 accept: None,
                 preview: None,
+                reviews: None,
             })
             .unwrap();
     }

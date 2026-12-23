@@ -619,6 +619,7 @@ fn add_fix_task(
             graph: None,
             accept: t.accept.clone(),
             preview: None,
+            reviews: None,
         })
         .context("add fix task")?;
     Ok(added.id)
@@ -731,6 +732,7 @@ mod tests {
                 graph: None,
                 accept: accept.map(str::to_string),
                 preview: None,
+                reviews: None,
             })
             .unwrap();
     }

@@ -305,6 +305,7 @@ fn build_parts(cur: &Task, parts: &[SplitPart]) -> Result<Vec<(NewTask, Vec<Stri
             graph: None,
             accept: Some(p.accept.clone()),
             preview: None,
+            reviews: cur.reviews.clone(),
         };
         let paths = validate_new_task(&nt)?;
         out.push((nt, paths));

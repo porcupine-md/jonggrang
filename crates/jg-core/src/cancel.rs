@@ -211,6 +211,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
         }
     }
 

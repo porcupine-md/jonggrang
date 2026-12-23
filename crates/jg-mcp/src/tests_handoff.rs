@@ -52,6 +52,7 @@ fn setup() -> (tempfile::TempDir, SqliteLedger) {
         graph: None,
         accept: Some("cargo test".into()),
         preview: None,
+        reviews: None,
     })
     .unwrap();
     assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t1");
@@ -202,6 +203,7 @@ fn handoff_to_names_the_agent_who_gets_it_first() {
         graph: None,
         accept: None,
         preview: None,
+        reviews: None,
     })
     .unwrap();
     let (out, err) = call(

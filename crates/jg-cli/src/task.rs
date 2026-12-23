@@ -63,6 +63,10 @@ pub struct AddArgs {
     /// Gate command run from the project root by `task done`.
     #[arg(long)]
     pub accept: Option<String>,
+    /// Review lanes this task needs, comma separated (e.g. `code,security`),
+    /// instead of the team's `review:` block.
+    #[arg(long, value_delimiter = ',')]
+    pub reviews: Option<Vec<String>>,
     /// lead | worker | reviewer.
     #[arg(long, default_value = "worker")]
     pub role: String,
@@ -151,6 +155,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 graph: None,
                 accept: a.accept,
                 preview: None,
+                reviews: a.reviews.map(|v| {
+                    v.into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                }),
             })?;
             if json {
                 print_json(&named(l, &t));
@@ -597,6 +607,9 @@ fn print_task(t: &Task, ready: bool, touched: &[Touched]) {
     if let Some(a) = &t.accept {
         kv("gate", a.clone());
     }
+    if let Some(r) = &t.reviews {
+        kv("reviews", if r.is_empty() { "none".into() } else { r.join(", ") });
+    }
     if let Some(n) = &t.note {
         kv("note", tail(n, 6));
     }
@@ -750,6 +763,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
             status: TaskStatus::Running,
             assignee: Some("worker-1".into()),
             note: None,

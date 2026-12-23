@@ -52,7 +52,7 @@ fn pi_agent_add_params_match_mcp() {
     let src = pi_extension_source(Path::new("jonggrang"));
     let pi = pi_params(pi_agent_add(&src));
     let mcp = mcp_params();
-    for k in ["role", "harness", "model", "effort", "profile", "name", "tab", "save", "fresh"] {
+    for k in ["role", "harness", "model", "effort", "profile", "focus", "name", "tab", "save", "fresh"] {
         assert!(mcp.contains(k), "mcp agent_add lacks {k}: {mcp:?}");
     }
     let mut want = mcp.clone();
@@ -64,7 +64,7 @@ fn pi_agent_add_params_match_mcp() {
 fn pi_agent_add_maps_new_params_to_cli_flags() {
     let src = pi_extension_source(Path::new("jonggrang"));
     let b = pi_agent_add(&src);
-    for k in ["model", "effort", "profile", "spec"] {
+    for k in ["model", "effort", "profile", "spec", "focus"] {
         assert!(b.contains(&format!("opt(\"{k}\")")), "{k} not passed: {b}");
     }
     assert!(b.contains("`--${k}=${String(p[k])}`"), "{b}");

@@ -107,6 +107,10 @@ pub struct AgentSpec {
     /// set here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Reviewers only: the review lane it works (`code` by default, e.g.
+    /// `security`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
 }
 
 impl AgentSpec {
@@ -120,6 +124,7 @@ impl AgentSpec {
             model: self.model.clone(),
             effort: self.effort.clone(),
             profile: self.profile.clone(),
+            focus: self.focus.clone(),
         }
     }
 }
@@ -148,6 +153,15 @@ pub fn kind_label(kind: &str, m: &jg_core::AgentModel) -> String {
     match m.label() {
         l if l.is_empty() => kind.to_string(),
         l => format!("{kind} {l}"),
+    }
+}
+
+/// An agent's name as the board shows it: a reviewer with a focus other
+/// than `code` gets it in brackets (`reviewer-2 [security]`).
+pub fn shown_name(name: &str, m: Option<&jg_core::AgentModel>) -> String {
+    match m.and_then(|m| m.focus.as_deref()) {
+        Some(f) if f != jg_proto::DEFAULT_LANE => format!("{name} [{f}]"),
+        _ => name.to_string(),
     }
 }
 
@@ -258,6 +272,10 @@ pub struct Team {
     /// `profile`, an autoscale `harnesses` entry).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, Profile>,
+    /// The `review:` block: which review lanes a task needs (default
+    /// `required: [code]`; then left out of the file).
+    #[serde(default, skip_serializing_if = "jg_proto::ReviewConfig::is_default")]
+    pub review: jg_proto::ReviewConfig,
 }
 
 fn yes() -> bool {
@@ -680,6 +698,7 @@ impl Team {
                 model,
                 effort,
                 profile: prof.map(|(n, _)| n),
+                focus: None,
             },
         })
     }
@@ -688,6 +707,20 @@ impl Team {
     /// a harness.
     pub fn is_profile(&self, name: &str) -> bool {
         self.profiles.contains_key(name)
+    }
+
+    /// The `review:` block: lane names and path globs.
+    fn validate_review(&self) -> anyhow::Result<()> {
+        self.review
+            .validate()
+            .map_err(|e| anyhow::anyhow!("{TEAM_FILE}: review: {e}"))?;
+        for (lane, l) in &self.review.lanes {
+            for g in &l.paths {
+                jg_core::glob::validate(&jg_core::normalize_path(g))
+                    .map_err(|e| anyhow::anyhow!("{TEAM_FILE}: review.lanes.{lane}.paths: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self, src: &str) -> anyhow::Result<()> {
@@ -755,6 +788,7 @@ impl Team {
             );
         }
         self.validate_profiles(src)?;
+        self.validate_review()?;
         for (i, a) in self.agents.iter().enumerate() {
             if !valid_agent_name(&a.name) {
                 return Err(err(
@@ -782,6 +816,19 @@ impl Team {
             }
             if a.role() == Role::Lead && self.agents[..i].iter().any(|o| o.role() == Role::Lead) {
                 return Err(err("agents", i, "role", "at most one lead".into()));
+            }
+            if let Some(f) = &a.focus {
+                if a.role() != Role::Reviewer {
+                    return Err(err("agents", i, "focus", "only a reviewer has a focus".into()));
+                }
+                if !jg_proto::valid_lane(f) {
+                    return Err(err(
+                        "agents",
+                        i,
+                        "focus",
+                        format!("{f:?}: use lowercase letters, digits, '-' or '_'"),
+                    ));
+                }
             }
             if let Some(n) = &a.profile {
                 if !self.profiles.contains_key(n) {
@@ -970,6 +1017,7 @@ impl Team {
                 tab: tab.clone(),
                 model: m.model.model,
                 effort: m.model.effort,
+                focus: m.model.focus,
                 profile: m.model.profile,
             })
             .collect();
@@ -1102,6 +1150,40 @@ mod tests {
         assert_eq!(saved.matches("openai/gpt-5.5").count(), 1, "{saved}");
         assert!(saved.contains("effort: low"), "{saved}");
         assert_eq!(Team::parse(&saved).unwrap(), t);
+    }
+
+    /// A reviewer's `focus` and the `review:` block parse, round-trip and
+    /// are checked; without them the file is unchanged.
+    #[test]
+    fn review_lanes_and_focus() {
+        let base = format!("{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n");
+        let src = format!(
+            "{base}  - name: sec\n    role: reviewer\n    harness: claude\n    tab: team\n    focus: security\n\
+             review:\n  required: [code, security]\n  lanes:\n    security:\n      paths: [crates/jg-hook/**]\n"
+        );
+        let t = Team::parse(&src).unwrap();
+        assert_eq!(t.agents[1].model().focus(), "security");
+        assert_eq!(shown_name("sec", Some(&t.agents[1].model())), "sec [security]");
+        assert_eq!(t.review.required, ["code", "security"]);
+        assert_eq!(t.review.lanes["security"].paths, ["crates/jg-hook/**"]);
+        let saved = serde_yaml::to_string(&t.compacted()).unwrap();
+        assert_eq!(Team::parse(&saved).unwrap(), t);
+        let plain = Team::parse(&base).unwrap();
+        assert!(plain.review.is_default());
+        assert!(!serde_yaml::to_string(&plain).unwrap().contains("review"));
+
+        let e = Team::parse(&format!("{base}  - name: w\n    harness: claude\n    tab: team\n    focus: security\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("only a reviewer has a focus"), "{e}");
+        let e = Team::parse(&format!("{base}review:\n  required: [Sec!]\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("review lane"), "{e}");
+        let e = Team::parse(&format!("{base}review:\n  required: [code]\n  lanes:\n    code: {{paths: ['a/[']}}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("review.lanes.code.paths"), "{e}");
     }
 
     #[test]

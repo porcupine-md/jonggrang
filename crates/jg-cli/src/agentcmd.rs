@@ -34,6 +34,10 @@ pub struct AddArgs {
     /// --harness/--model/--effort override.
     #[arg(long)]
     pub profile: Option<String>,
+    /// Reviewers only: the review lane it works (default `code`, e.g.
+    /// `security`; see the team file's `review:` block).
+    #[arg(long)]
+    pub focus: Option<String>,
     /// Harness, model and effort in one: KIND[:MODEL][@EFFORT] (e.g.
     /// `pi:openai/gpt-5.5@high`), as `setup` / `init` take them.
     #[arg(long, value_name = "SPEC", conflicts_with_all = ["harness", "model", "effort"])]
@@ -301,16 +305,26 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     let mut team = Team::load_or_default(&p.root)?;
-    let sel = team.select(
+    let mut sel = team.select(
         a.harness.as_deref(),
         a.model.as_deref(),
         a.effort.as_deref(),
         a.profile.as_deref(),
     )?;
+    if let Some(f) = a.focus.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        if role != Role::Reviewer {
+            bail!("--focus is for reviewers (--role reviewer)");
+        }
+        if !valid_lane(f) {
+            bail!("--focus {f:?}: use lowercase letters, digits, '-' or '_'");
+        }
+        // `code` is the default: leave it unset.
+        sel.model.focus = (f != DEFAULT_LANE).then(|| f.to_string());
+    }
     // Asked for a harness (itself or through a profile) or a model: only a
     // gone agent that ran exactly that is reused.
     let want_kind = (a.harness.is_some() || a.profile.is_some()).then_some(sel.harness.as_str());
-    let want_model = [&a.model, &a.effort, &a.profile]
+    let want_model = [&a.model, &a.effort, &a.profile, &a.focus]
         .iter()
         .any(|x| x.is_some())
         .then_some(&sel.model);
@@ -362,7 +376,7 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         Some(&m.id),
         json!({"name": m.name, "role": role.as_str(), "harness": m.kind, "tab": tab.name,
                "pane": pane, "candi_name": hname, "model": m.model.model,
-               "effort": m.model.effort, "profile": m.model.profile}),
+               "effort": m.model.effort, "profile": m.model.profile, "focus": m.model.focus}),
     );
     relayout(&r, p, &team, &tab, json);
     if a.save {
@@ -374,19 +388,24 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
             model: m.model.model.clone(),
             effort: m.model.effort.clone(),
             profile: m.model.profile.clone(),
+            focus: m.model.focus.clone(),
         });
         team.save(&p.root)?;
     }
     let label = crate::team::kind_label(&m.kind, &m.model);
     announce(
         p,
-        &format!("{} joined as {} ({label})", m.name, role.as_str()),
+        &format!(
+            "{} joined as {} ({label})",
+            crate::team::shown_name(&m.name, Some(&m.model)),
+            role.as_str()
+        ),
     );
     if json {
         print_json(&json!({"id": m.id, "name": m.name, "role": role.as_str(),
             "harness": m.kind, "model": m.model.model, "effort": m.model.effort,
-            "profile": m.model.profile, "tab": tab.name, "pane_id": pane, "saved": a.save,
-            "reused": false}));
+            "profile": m.model.profile, "focus": m.model.focus, "tab": tab.name,
+            "pane_id": pane, "saved": a.save, "reused": false}));
     } else {
         println!(
             "{} {} joined as {} ({}) in tab {}, pane {}{}",
@@ -524,6 +543,7 @@ fn rejoin(
             model: model.model.clone(),
             effort: model.effort.clone(),
             profile: model.profile.clone(),
+            focus: model.focus.clone(),
         });
         team.save(&p.root)?;
     }

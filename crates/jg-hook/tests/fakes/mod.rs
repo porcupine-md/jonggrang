@@ -32,6 +32,7 @@ pub fn task(id: &str, assignee: Option<&str>, status: TaskStatus, paths: &[&str]
         graph: None,
         accept: None,
         preview: None,
+        reviews: None,
         status,
         assignee: assignee.map(Into::into),
         note: None,

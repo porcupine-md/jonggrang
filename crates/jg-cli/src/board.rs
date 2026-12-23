@@ -46,6 +46,8 @@ pub struct Snapshot {
     pub hidden: HashSet<String>,
     /// Model selection by agent id (agents started without one are absent).
     pub models: HashMap<String, jg_core::AgentModel>,
+    /// Review lanes of each task awaiting approval (reviewers are ids).
+    pub lanes: HashMap<String, Vec<LaneState>>,
 }
 
 impl Snapshot {
@@ -55,6 +57,43 @@ impl Snapshot {
             Some(m) => crate::team::kind_label(&a.kind, m),
             None => a.kind.clone(),
         }
+    }
+
+    /// `reviewer-2 [security]`: the name, with a reviewer's focus.
+    pub fn shown_name(&self, a: &AgentInfo) -> String {
+        crate::team::shown_name(&a.name, self.models.get(&a.id))
+    }
+
+    /// `code ✔ · security (checker, 2m) · perf …`: each lane of approval
+    /// task `id`; empty when it has only the `code` lane (the plain
+    /// one-reviewer flow) or none.
+    pub fn lanes_text(&self, id: &str, ago: impl Fn(i64) -> String) -> String {
+        let Some(ls) = self.lanes.get(id) else {
+            return String::new();
+        };
+        if ls.iter().all(|l| l.lane == DEFAULT_LANE) {
+            return String::new();
+        }
+        let name = |rid: &str| {
+            self.agents
+                .iter()
+                .find(|a| a.id == rid)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| rid.to_string())
+        };
+        ls.iter()
+            .map(|l| match (&l.reviewer, l.approved) {
+                (_, true) => format!("{} ✔", l.lane),
+                (Some(r), false) => format!(
+                    "{} ({}, {})",
+                    l.lane,
+                    name(r),
+                    ago(l.since)
+                ),
+                (None, false) => format!("{} …", l.lane),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
@@ -147,7 +186,12 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
             (!m.is_empty()).then(|| (a.id.clone(), m))
         })
         .collect();
+    let mut lanes = HashMap::new();
+    for t in tasks.iter().filter(|t| t.status == TaskStatus::Approval) {
+        lanes.insert(t.id.clone(), l.review_lanes(&t.id).unwrap_or_default());
+    }
     Ok(Snapshot {
+        lanes,
         tasks,
         ready,
         agents,
@@ -416,6 +460,16 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 ))
             ));
         }
+        if t.status == TaskStatus::Approval {
+            let lanes = s.lanes_text(&t.id, ago);
+            if !lanes.is_empty() {
+                o.push_str(&format!(
+                    "  {}  {}\n",
+                    " ".repeat(id_w + 2),
+                    magenta(&trunc(&format!("◇ {lanes}"), w.saturating_sub(id_w + 6)))
+                ));
+            }
+        }
         if matches!(t.status, TaskStatus::Review | TaskStatus::Blocked) {
             if let Some(note) = &t.note {
                 let line = note.trim().lines().rev().find(|l| !l.trim().is_empty());
@@ -447,7 +501,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         let name_w = s
             .agents
             .iter()
-            .map(|a| a.name.len())
+            .map(|a| s.shown_name(a).chars().count())
             .max()
             .unwrap_or(4)
             .max(4);
@@ -472,7 +526,8 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     .cloned()
                     .unwrap_or_else(|| a.status.clone())
             };
-            let name = if hidden { dim(&a.name) } else { bold(&a.name) };
+            let shown = s.shown_name(a);
+            let name = if hidden { dim(&shown) } else { bold(&shown) };
             let kind = match s.models.get(&a.id).map(|m| m.label()) {
                 Some(l) if !l.is_empty() => format!("{} {}", paint_kind(&a.kind), dim(&l)),
                 _ => paint_kind(&a.kind),
@@ -695,6 +750,7 @@ mod tests {
             graph: None,
             accept: None,
             preview: None,
+            reviews: None,
             status,
             assignee: None,
             note: None,

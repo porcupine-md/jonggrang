@@ -105,6 +105,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
                 model: s.model,
                 effort: s.effort,
                 profile: None,
+                focus: None,
             },
         })
     };
@@ -968,6 +969,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
         return Ok(0);
     }
+    // The review flow reads the `review:` block from the ledger.
+    p.ledger.set_review_config(&spec.review)?;
     // Harness files an older `init` wrote into the project would load beside
     // the launch flags and run every hook twice: take ours out first.
     crate::setup::migrate_project_files(&p.root, json)?;
@@ -1566,6 +1569,7 @@ mod tests {
             model: Some("opus".into()),
             effort: Some("high".into()),
             profile: Some("deep".into()),
+            focus: None,
         };
         let c = agent_launch_with("claude", &m, true, root, bin, &home).unwrap();
         let at = c.args.iter().position(|a| a == "--model").expect("model");
@@ -1576,6 +1580,7 @@ mod tests {
             model: Some("openai/gpt-5.5".into()),
             effort: Some("off".into()),
             profile: None,
+            focus: None,
         };
         let p = agent_launch_with("pi", &pi, true, root, bin, &home).unwrap();
         assert!(p.args.windows(2).any(|w| w == ["--thinking", "off"]), "{:?}", p.args);
@@ -1585,6 +1590,7 @@ mod tests {
             model: Some("openai/gpt-5.5".into()),
             effort: Some("high".into()),
             profile: None,
+            focus: None,
         }, true, root, bin, &home)
         .unwrap();
         assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG"), "{:?}", o.env);
