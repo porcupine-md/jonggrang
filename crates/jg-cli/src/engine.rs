@@ -91,8 +91,28 @@ pub fn kickoff_key(agent: &str) -> String {
 pub fn set_kickoff(p: &Project, agent: &str, text: &str, candi_name: &str) -> Result<()> {
     p.ledger.set_meta(
         &kickoff_key(agent),
-        &json!({"text": text, "candi_name": candi_name}).to_string(),
+        &json!({"text": text, "candi_name": candi_name, "at": now()}).to_string(),
     )
+}
+
+/// A kickoff waiting this long while candi still says the agent is starting
+/// (`launch_pending`, but its pane idle at the prompt) is typed into the
+/// pane instead; one delivered this long ago to an agent that has not acted
+/// since is sent once more.
+pub const KICKOFF_STUCK_SECS: i64 = 60;
+
+/// `meta` key holding the kickoff last delivered to an agent, until the
+/// agent acts on it: `{"text", "candi_name", "at", "resent"}`.
+fn kickoff_sent_key(agent: &str) -> String {
+    format!("kickoff.sent:{agent}")
+}
+
+/// Seconds since `agent`'s pending kickoff was recorded (None: none
+/// pending, or recorded by an older build without a time).
+fn kickoff_age(p: &Project, agent: &str) -> Option<i64> {
+    let raw = p.ledger.get_meta(&kickoff_key(agent)).ok().flatten()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some(now() - v["at"].as_i64()?)
 }
 
 /// Is a kickoff still waiting for `agent`?
@@ -122,10 +142,17 @@ pub enum Kickoff {
 /// ignored), `agent.kickoff` is emitted and the agent is marked working. A
 /// failed prompt puts the kickoff back for the next round.
 pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) -> Kickoff {
+    send_kickoff(p, h, a, wait, false)
+}
+
+/// [`deliver_kickoff`]; `force` types the text into the pane (`pane.send_input`)
+/// without asking candi whether the agent is ready: for a pane candi keeps
+/// at `launch_pending` while the agent already waits at its prompt.
+fn send_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration, force: bool) -> Kickoff {
     let Some(pane) = a.pane_id.as_deref().filter(|s| !s.is_empty()) else {
         return Kickoff::Failed("no pane recorded".into());
     };
-    if wait.is_zero() {
+    if wait.is_zero() && !force {
         match h.readiness(pane) {
             Ok(Readiness::Ready) => {}
             Ok(Readiness::Starting(st)) => return Kickoff::Failed(format!("agent is {st}")),
@@ -144,7 +171,9 @@ pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) ->
     if text.is_empty() {
         return Kickoff::NotPending;
     }
-    let sent = if wait.is_zero() {
+    let sent = if force {
+        h.run_in_pane(pane, &text)
+    } else if wait.is_zero() {
         h.prompt(pane, &text)
     } else {
         h.prompt_when_ready(pane, &text, wait, Duration::from_millis(500))
@@ -153,12 +182,17 @@ pub fn deliver_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration) ->
         Ok(()) => {
             let _ = h.rename_agent(pane, &cname);
             let _ = p.ledger.heartbeat(&a.id, Some("working"), None);
-            let _ = p.ledger.emit(
-                "agent.kickoff",
-                None,
-                Some(&a.id),
-                json!({"pane": pane, "candi_name": cname}),
+            // Kept until the agent acts on it (see `Engine::resend_kickoffs`).
+            let _ = p.ledger.set_meta(
+                &kickoff_sent_key(&a.id),
+                &json!({"text": text, "candi_name": cname, "at": now(), "resent": false})
+                    .to_string(),
             );
+            let mut data = json!({"pane": pane, "candi_name": cname});
+            if force {
+                data["forced"] = json!(true);
+            }
+            let _ = p.ledger.emit("agent.kickoff", None, Some(&a.id), data);
             Kickoff::Sent
         }
         Err(e) => {
@@ -244,6 +278,7 @@ impl Engine {
 
         if let Some(h) = &h {
             let pending = self.kickoff(p, h, &agents, &mut live);
+            self.resend_kickoffs(p, h, &agents, &mut live);
             let settled: Vec<AgentInfo> = agents
                 .iter()
                 .filter(|a| !pending.contains(&a.id))
@@ -328,11 +363,22 @@ impl Engine {
                 pending.insert(a.id.clone());
                 continue;
             }
-            match deliver_kickoff(p, h, a, Duration::ZERO) {
+            // candi still says "starting" (launch_pending) long after the
+            // agent reached its prompt: type the kickoff into the pane.
+            let stuck = kickoff_age(p, &a.id).is_some_and(|age| age >= KICKOFF_STUCK_SECS)
+                && matches!(
+                    h.readiness(a.pane_id.as_deref().unwrap_or("")),
+                    Ok(Readiness::Starting(_))
+                );
+            match send_kickoff(p, h, a, Duration::ZERO, stuck) {
                 Kickoff::Sent => {
                     self.failures.remove(&format!("kickoff:{}", a.id));
                     live.insert(a.id.clone(), "working".into());
-                    self.note(format!("kickoff sent to {}", a.name));
+                    self.note(if stuck {
+                        format!("kickoff typed into {}'s pane (still starting after {KICKOFF_STUCK_SECS}s)", a.name)
+                    } else {
+                        format!("kickoff sent to {}", a.name)
+                    });
                 }
                 Kickoff::NotPending => {
                     if self.failures.remove(&format!("kickoff:{}", a.id)).is_some() {
@@ -349,6 +395,76 @@ impl Engine {
             }
         }
         pending
+    }
+
+    /// A kickoff was delivered, but the agent has not acted since (no hook
+    /// heartbeat after it, no task) and its pane sits idle: the text was
+    /// lost (typed while the agent was still drawing its prompt). Send it
+    /// once more, after [`KICKOFF_STUCK_SECS`]. The record is dropped as
+    /// soon as the agent acts, or after the one re-send.
+    fn resend_kickoffs(
+        &mut self,
+        p: &Project,
+        h: &Candi,
+        agents: &[AgentInfo],
+        live: &mut HashMap<String, String>,
+    ) {
+        for a in agents {
+            let key = kickoff_sent_key(&a.id);
+            let Ok(Some(raw)) = p.ledger.get_meta(&key) else {
+                continue;
+            };
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            let at = v["at"].as_i64().unwrap_or(0);
+            let acted = a.last_seen > at
+                || a.status == "gone"
+                || p.ledger.current_task(&a.id).ok().flatten().is_some();
+            if acted || v["resent"] == true {
+                if acted {
+                    let _ = p.ledger.take_meta(&key);
+                }
+                continue;
+            }
+            if now() - at < KICKOFF_STUCK_SECS
+                || !live.get(&a.id).is_some_and(|s| is_ready_status(s))
+            {
+                continue;
+            }
+            let Some(pane) = a.pane_id.as_deref().filter(|x| !x.is_empty()) else {
+                continue;
+            };
+            let text = v["text"].as_str().unwrap_or_default();
+            if text.is_empty() {
+                let _ = p.ledger.take_meta(&key);
+                continue;
+            }
+            let sent = match h.readiness(pane) {
+                Ok(Readiness::Ready) => h.prompt(pane, text).map_err(|e| e.to_string()),
+                _ => h.run_in_pane(pane, text).map_err(|e| e.to_string()),
+            };
+            match sent {
+                Ok(()) => {
+                    let mut v = v.clone();
+                    v["resent"] = json!(true);
+                    let _ = p.ledger.set_meta(&key, &v.to_string());
+                    live.insert(a.id.clone(), "working".into());
+                    let _ = p.ledger.emit(
+                        "agent.kickoff",
+                        None,
+                        Some(&a.id),
+                        json!({"pane": pane, "candi_name": v["candi_name"], "resent": true}),
+                    );
+                    self.note(format!(
+                        "kickoff re-sent to {} (idle, no action for {KICKOFF_STUCK_SECS}s)",
+                        a.name
+                    ));
+                }
+                Err(e) => self.note_failure(
+                    &format!("kickoff-resend:{}", a.id),
+                    format!("kickoff re-send to {} failed: {e}", a.name),
+                ),
+            }
+        }
     }
 
     fn deliver(
@@ -1359,6 +1475,152 @@ mod tests {
         assert_eq!(texts.last().unwrap(), NUDGE_TEXT);
         let ev = p.ledger.events_since(0).unwrap();
         assert_eq!(ev.iter().filter(|e| e.kind == "agent.kickoff").count(), 1);
+    }
+
+    /// candi's `agent.get` for pane w1:p1 running Claude as
+    /// `jonggrang2-worker-1` (the project-prefixed name `agent add` binds
+    /// when another project's worker-1 lives in the same session).
+    fn claude_pane(status: &str, pending: bool, interactive: bool) -> Value {
+        let mut v = agent_info("w1:p1", status, Some("jonggrang2-worker-1"), interactive);
+        v["agent"]["launch_pending"] = json!(pending);
+        v
+    }
+
+    fn kickoff_events(p: &Project) -> Vec<Value> {
+        p.ledger
+            .events_since(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "agent.kickoff")
+            .map(|e| e.data)
+            .collect()
+    }
+
+    /// `agent add`: registered "starting" with a kickoff recorded; the
+    /// session-start hook marks it idle; candi keeps the launch pending a
+    /// moment, then the board sends the kickoff and the agent claims.
+    #[test]
+    fn added_agent_gets_its_kickoff_then_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        ready_task(&p);
+        live_agent(&p, "starting");
+        set_kickoff(
+            &p,
+            "worker-1",
+            "You are worker-1 (kickoff)",
+            "jonggrang2-worker-1",
+        )
+        .unwrap();
+        let status = Arc::new(Mutex::new(claude_pane("idle", true, false)));
+        let c = candi_with(dir.path(), status.clone(), Arc::new(Mutex::new(vec![])));
+        c.record_for(dir.path());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        // The hook's session start; candi still settling the launch.
+        p.ledger.heartbeat("worker-1", Some("idle"), None).unwrap();
+        e.tick(&p).unwrap();
+        assert!(c.calls("agent.prompt").is_empty(), "launch pending: wait");
+        assert!(kickoff_pending(&p, "worker-1"));
+        *status.lock().unwrap() = claude_pane("idle", false, true);
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["params"]["target"], "w1:p1");
+        assert_eq!(sent[0]["params"]["text"], "You are worker-1 (kickoff)");
+        assert_eq!(kickoff_events(&p).len(), 1);
+        // The agent acts on it: claims the task, and nothing is re-sent.
+        p.ledger.next_task("worker-1").unwrap().expect("claims t1");
+        p.ledger
+            .heartbeat("worker-1", Some("working"), None)
+            .unwrap();
+        e.tick(&p).unwrap();
+        assert_eq!(c.calls("agent.prompt").len(), 1);
+        assert!(p
+            .ledger
+            .get_meta(&kickoff_sent_key("worker-1"))
+            .unwrap()
+            .is_none());
+    }
+
+    /// candi kept the launch pending while Claude already sat at its
+    /// prompt: after a minute the board types the kickoff into the pane.
+    #[test]
+    fn a_launch_stuck_pending_gets_the_kickoff_typed_into_its_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        live_agent(&p, "idle");
+        p.ledger
+            .set_meta(
+                &kickoff_key("worker-1"),
+                &json!({"text": "kick", "candi_name": "jonggrang2-worker-1", "at": now() - 30})
+                    .to_string(),
+            )
+            .unwrap();
+        let status = Arc::new(Mutex::new(claude_pane("idle", true, false)));
+        let c = candi_with(dir.path(), status, Arc::new(Mutex::new(vec![])));
+        c.record_for(dir.path());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert!(c.calls("pane.send_input").is_empty(), "not a minute yet");
+        assert!(c.calls("agent.prompt").is_empty());
+        p.ledger
+            .set_meta(
+                &kickoff_key("worker-1"),
+                &json!({"text": "kick", "candi_name": "jonggrang2-worker-1", "at": now() - 90})
+                    .to_string(),
+            )
+            .unwrap();
+        e.tick(&p).unwrap();
+        let typed = c.calls("pane.send_input");
+        assert_eq!(typed.len(), 1);
+        assert_eq!(
+            typed[0]["params"],
+            json!({"pane_id": "w1:p1", "text": "kick", "keys": ["Enter"]})
+        );
+        assert!(!kickoff_pending(&p, "worker-1"));
+        assert_eq!(kickoff_events(&p)[0]["forced"], true);
+    }
+
+    /// A kickoff delivered while the agent was still drawing its prompt is
+    /// lost: no hook ever fires. After a minute idle it is sent once more,
+    /// and only once.
+    #[test]
+    fn an_ignored_kickoff_is_sent_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let mut a = agent(now() - 200);
+        a.pane_id = Some("w1:p1".into());
+        a.status = "working".into();
+        p.ledger.register_agent(a).unwrap();
+        p.ledger
+            .set_meta(
+                &kickoff_sent_key("worker-1"),
+                &json!({"text": "kick", "candi_name": "worker-1", "at": now() - 120, "resent": false})
+                    .to_string(),
+            )
+            .unwrap();
+        let status = Arc::new(Mutex::new(claude_pane("idle", false, true)));
+        let c = candi_with(dir.path(), status, Arc::new(Mutex::new(vec![])));
+        c.record_for(dir.path());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 1, "once");
+        assert_eq!(sent[0]["params"]["text"], "kick");
+        assert_eq!(kickoff_events(&p)[0]["resent"], true);
+        // It acts: the record goes.
+        p.ledger
+            .heartbeat("worker-1", Some("working"), None)
+            .unwrap();
+        e.tick(&p).unwrap();
+        assert!(p
+            .ledger
+            .get_meta(&kickoff_sent_key("worker-1"))
+            .unwrap()
+            .is_none());
     }
 
     /// `link list` and the board share [`live_view`]: a closed pane is

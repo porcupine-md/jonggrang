@@ -36,6 +36,60 @@ impl App {
             .collect()
     }
 
+    /// Advance every managed launch whose settle delay or deadline has
+    /// passed (Pending → Active once the agent is idle; a launch that timed
+    /// out gives its name back or waits). Runs from the server loop, so a
+    /// launch does not stay `launch_pending` until someone calls `agent.get`:
+    /// an agent that went idle before its settle delay sees no further state
+    /// change, and `agent.list` / `agent.prompt` do not reconcile. Returns
+    /// whether anything changed.
+    pub(crate) fn reconcile_due_managed_agents(&mut self, now: Instant) -> bool {
+        if self
+            .state
+            .next_managed_agent_deadline()
+            .is_none_or(|deadline| now < deadline)
+        {
+            return false;
+        }
+        let panes: Vec<(usize, crate::layout::PaneId, crate::terminal::TerminalId)> = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs.iter().flat_map(move |tab| {
+                    tab.layout
+                        .pane_ids()
+                        .into_iter()
+                        .filter_map(move |pane_id| {
+                            tab.terminal_id(pane_id)
+                                .map(|terminal_id| (ws_idx, pane_id, terminal_id.clone()))
+                        })
+                })
+            })
+            .collect();
+        let mut changed = Vec::new();
+        for (ws_idx, pane_id, terminal_id) in panes {
+            if self
+                .state
+                .terminals
+                .get_mut(&terminal_id)
+                .is_some_and(|terminal| terminal.reconcile_managed_agent_at(now, false))
+            {
+                changed.push((ws_idx, pane_id));
+            }
+        }
+        if changed.is_empty() {
+            return false;
+        }
+        self.state.mark_session_dirty();
+        self.schedule_session_save();
+        for (ws_idx, pane_id) in changed {
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
+        true
+    }
+
     pub(super) fn reconcile_managed_agent_target(&mut self, target: &str) {
         let Ok(resolved) = self.resolve_agent_target(target) else {
             return;

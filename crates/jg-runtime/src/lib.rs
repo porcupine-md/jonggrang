@@ -418,21 +418,21 @@ pub fn is_ready_status(status: &str) -> bool {
 /// Readiness from one `AgentInfo` object (`agent.get` result's `agent`).
 ///
 /// Ready when the status is idle/done, the managed launch is not pending,
-/// and either candi says `interactive_ready`, or the managed identity is gone
-/// (no `name`) while candi still detects a known agent (`agent` label) in
-/// the pane: candi can drop a managed agent's name and launch state when the
-/// agent re-identifies itself (e.g. after Claude's trust dialog), and such an
-/// agent never reports `interactive_ready` again. A named agent that is not
-/// interactive is still starting.
+/// and either candi says `interactive_ready`, or candi detects a known agent
+/// (`agent` label) in the pane with no managed launch at all. candi drops the
+/// launch state when it clears a launch (deadline, the agent re-identifying
+/// itself after Claude's trust dialog), and a name bound again afterwards by
+/// `agent.rename` (the kickoff re-asserts it) carries no launch state either:
+/// such an agent never reports `interactive_ready`, named or not. A pane
+/// with no detected agent (the shell still at its prompt) is starting.
 pub fn readiness_of(agent: &Value) -> Readiness {
     let st = normalize_status(agent["agent_status"].as_str());
     let interactive = agent["interactive_ready"].as_bool().unwrap_or(false);
     let pending = agent["launch_pending"].as_bool().unwrap_or(false);
-    let unnamed_detected = agent["name"].as_str().is_none_or(str::is_empty)
-        && agent["agent"].as_str().is_some_and(|s| !s.is_empty());
+    let detected = agent["agent"].as_str().is_some_and(|s| !s.is_empty());
     if !is_ready_status(&st) {
         Readiness::Starting(st)
-    } else if !pending && (interactive || unnamed_detected) {
+    } else if !pending && (interactive || detected) {
         Readiness::Ready
     } else {
         Readiness::Starting("starting".into())

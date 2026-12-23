@@ -2218,6 +2218,25 @@ pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
     res.map(|_| 0)
 }
 
+/// A failed board round or ledger read (a locked database, a ledger written
+/// by a newer jonggrang, a candi hiccup) must not end the board: its pane
+/// would close and nobody would deliver kickoffs, wake-ups or nudges any
+/// more. Log it once, flash it, keep the last good state and retry.
+fn survive<T>(engine: &mut Engine, ui: &mut Ui, what: &str, r: anyhow::Result<T>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let msg = format!("board {what} failed (retrying): {e:#}");
+            if ui.flash.as_deref() != Some(msg.as_str()) {
+                engine.note(msg.clone());
+            }
+            ui.flash = Some(msg);
+            ui.flash_at = Some(Instant::now());
+            None
+        }
+    }
+}
+
 fn event_loop(
     term: &mut ratatui::DefaultTerminal,
     p: &Project,
@@ -2269,18 +2288,27 @@ fn event_loop(
                 // Team actions (agentcmd / rename / relayout) print to
                 // stdout under the board: repaint everything next frame.
                 term.clear()?;
-                round = engine.tick(p)?;
+                let r = engine.tick(p);
+                if let Some(r) = survive(&mut engine, &mut ui, "round", r) {
+                    round = r;
+                }
                 last_round = Instant::now();
             }
             Flow::Continue if last_round.elapsed() >= interval => {
-                round = engine.tick(p)?;
+                let r = engine.tick(p);
+                if let Some(r) = survive(&mut engine, &mut ui, "round", r) {
+                    round = r;
+                }
                 last_round = Instant::now();
                 dirty = true;
             }
             Flow::Continue => {}
         }
         if dirty || matches!(flow, Flow::Refresh) || last_read.elapsed() >= Duration::from_secs(1) {
-            data = gather(p, &engine, &round, &ui)?;
+            let d = gather(p, &engine, &round, &ui);
+            if let Some(d) = survive(&mut engine, &mut ui, "read", d) {
+                data = d;
+            }
             last_read = Instant::now();
         }
         // Pin the selection to a task id so reorders do not move it.
@@ -2298,6 +2326,31 @@ mod tests {
     use std::collections::HashSet;
 
     const NOW: i64 = 1_800_000_000;
+
+    /// A failed round (here: a task status this build cannot read, as when
+    /// an old board met `cancelled`) keeps the board alive and says so once.
+    #[test]
+    fn a_failed_round_does_not_end_the_board() {
+        let mut engine = Engine::new(false);
+        let mut ui = Ui::default();
+        let bad = || -> anyhow::Result<u8> { anyhow::bail!("unknown task status \"cancelled\"") };
+        assert_eq!(survive(&mut engine, &mut ui, "round", bad()), None);
+        assert_eq!(survive(&mut engine, &mut ui, "round", bad()), None);
+        assert!(ui
+            .flash
+            .as_deref()
+            .unwrap()
+            .contains("board round failed (retrying)"));
+        assert_eq!(
+            engine
+                .log
+                .iter()
+                .filter(|(_, l)| l.contains("cancelled"))
+                .count(),
+            1
+        );
+        assert_eq!(survive(&mut engine, &mut ui, "round", Ok(7)), Some(7));
+    }
 
     fn task(id: &str, title: &str, status: TaskStatus, who: Option<&str>, deps: &[&str]) -> Task {
         Task {

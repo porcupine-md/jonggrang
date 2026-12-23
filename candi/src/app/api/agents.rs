@@ -887,6 +887,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_server_loop_promotes_a_launch_that_went_idle_during_its_settle_delay() {
+        // `jonggrang agent add`: Claude reached its idle prompt before the
+        // settle delay ended, then sat there (no further state change). Only
+        // `agent.get` used to reconcile, so `agent.list` and `agent.prompt`
+        // saw `launch_pending` forever and the kickoff never went out.
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let started = std::time::Instant::now();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.begin_managed_agent(
+            "jonggrang2-worker-1".into(),
+            Agent::Claude,
+            started,
+            Duration::from_secs(3),
+            Duration::from_secs(60),
+        );
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+
+        // Within the settle delay nothing is due.
+        assert!(!app.reconcile_due_managed_agents(started + Duration::from_secs(1)));
+        let listed = |app: &mut App| {
+            let list = app.handle_agent_list("req:list".into());
+            let list: SuccessResponse = serde_json::from_str(&list).unwrap();
+            let ResponseResult::AgentList { agents } = list.result else {
+                panic!("expected agent list");
+            };
+            let agent = agents
+                .into_iter()
+                .find(|agent| agent.name.as_deref() == Some("jonggrang2-worker-1"))
+                .expect("named agent listed");
+            (agent.launch_pending, agent.interactive_ready)
+        };
+        assert_eq!(listed(&mut app), (true, false));
+
+        // Past it, the loop promotes the idle agent without any agent.get.
+        assert!(app.reconcile_due_managed_agents(started + Duration::from_secs(4)));
+        assert_eq!(listed(&mut app), (false, true));
+        assert!(!app.reconcile_due_managed_agents(started + Duration::from_secs(5)));
+    }
+
+    #[tokio::test]
     async fn started_agent_keeps_its_name_through_a_late_answered_startup_dialog() {
         // `agent.start {name:"worker-1", kind:"claude"}` followed by Claude's
         // first-run dialog, answered (Down, Enter) after the startup deadline.

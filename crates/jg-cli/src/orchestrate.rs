@@ -1195,8 +1195,18 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
     let interval = Duration::from_secs(interval.max(1));
     let mut engine = Engine::new(json);
     loop {
-        let round = engine.tick(p)?;
-        let snap = board::snapshot(p, 8)?;
+        // A failed round must not stop the orchestrator (see tui::survive).
+        let (round, snap) = match engine
+            .tick(p)
+            .and_then(|r| Ok((r, board::snapshot(p, 8)?)))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                engine.note(format!("watch round failed (retrying): {e:#}"));
+                std::thread::sleep(interval);
+                continue;
+            }
+        };
         if !json {
             let mut frame = board::render(p, &snap, Some(&round.live));
             if !engine.log.is_empty() {

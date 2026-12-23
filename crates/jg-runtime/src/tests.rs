@@ -408,6 +408,14 @@ fn readiness_rules() {
     assert_eq!(ready(lost.clone()), Readiness::Ready);
     lost["agent"]["agent_status"] = json!("blocked");
     assert_eq!(ready(lost), Readiness::Starting("blocked".into()));
+    // Named again by `agent.rename` after candi cleared the launch (the
+    // live reviewer: name, `agent: claude`, neither flag): ready.
+    let mut renamed = named("idle", false, false);
+    renamed["agent"]["agent"] = json!("claude");
+    assert_eq!(ready(renamed.clone()), Readiness::Ready);
+    // Still launching: never ready, whatever candi detects.
+    renamed["agent"]["launch_pending"] = json!(true);
+    assert_eq!(ready(renamed), Readiness::Starting("starting".into()));
     // No name and no detected agent: not an agent yet.
     assert_eq!(ready(agent("idle")), Readiness::Starting("starting".into()));
     assert!(is_ready_status("done") && is_ready_status("idle") && !is_ready_status("working"));
