@@ -288,6 +288,16 @@ pub enum ResponseResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<super::jonggrang::JonggrangExecOutcome>,
     },
+    /// `jonggrang.root`: one entry per asked directory, in order.
+    JonggrangRoot {
+        roots: Vec<super::jonggrang::JonggrangRootEntry>,
+        /// The server's jonggrang binary; absent when it is not running inside one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exe: Option<String>,
+        /// `jonggrang` on the server's PATH is that same binary.
+        #[serde(default)]
+        exe_on_path: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

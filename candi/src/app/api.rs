@@ -1192,6 +1192,7 @@ impl App {
             Method::JonggrangExecResult(params) => {
                 return self.handle_jonggrang_exec_result(request.id, params);
             }
+            Method::JonggrangRoot(params) => return self.handle_jonggrang_root(request.id, params),
             Method::IntegrationList(_) => {
                 return self.handle_integration_list(request.id);
             }

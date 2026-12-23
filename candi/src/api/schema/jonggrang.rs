@@ -37,6 +37,25 @@ pub struct JonggrangExecOutcome {
     pub stderr: String,
 }
 
+/// `jonggrang.root`: which jonggrang project each directory belongs to, on
+/// the server's filesystem, and how the server's jonggrang binary is invoked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct JonggrangRootParams {
+    /// Absolute directories (pane cwds). At most [`JONGGRANG_ROOT_MAX_CWDS`].
+    pub cwds: Vec<String>,
+}
+
+/// Most directories one `jonggrang.root` request may ask about.
+pub const JONGGRANG_ROOT_MAX_CWDS: usize = 256;
+
+/// One directory's project: the nearest ancestor holding `.jonggrang/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct JonggrangRootEntry {
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
 const MAX_OPERAND_BYTES: usize = 200;
 
 /// A name or other operand: not a flag, no control characters.

@@ -184,13 +184,16 @@ fn close_clone_confirms_then_runs_clone_close() {
     );
 }
 
-/// The request ids and methods of the endpoint actions in `outcome`.
+/// The request ids and methods of the endpoint actions in `outcome`, without
+/// the background `jonggrang.root` project lookups.
 fn requests(outcome: &ClientShellInput) -> Vec<(String, crate::api::schema::Method)> {
     outcome
         .actions
         .iter()
         .filter_map(|action| match action {
-            ClientShellAction::Endpoint { request, .. } => {
+            ClientShellAction::Endpoint { request, .. }
+                if !matches!(request.method, crate::api::schema::Method::JonggrangRoot(_)) =>
+            {
                 Some((request.id.clone(), request.method.clone()))
             }
             _ => None,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::schema::{
     jonggrang_exec_allowed, JonggrangExecOutcome, JonggrangExecParams, JonggrangExecResultParams,
-    ResponseResult,
+    JonggrangRootEntry, JonggrangRootParams, ResponseResult, JONGGRANG_ROOT_MAX_CWDS,
 };
 use crate::app::App;
 
@@ -185,6 +185,57 @@ pub(crate) fn poll_job(job: &str) -> Result<Option<JonggrangExecOutcome>, ExecEr
     Err(("not_found", format!("no jonggrang job {job:?}")))
 }
 
+/// Root of the jonggrang project containing `cwd` on this machine: the
+/// nearest ancestor holding a `.jonggrang/` directory.
+pub(crate) fn project_root(cwd: &str) -> Option<String> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return None;
+    }
+    path.ancestors()
+        .find(|dir| dir.join(".jonggrang").is_dir())
+        .map(|dir| dir.display().to_string())
+}
+
+/// The `jonggrang.root` answer for `cwds`.
+pub(crate) fn resolve_roots(cwds: &[String]) -> Result<ResponseResult, ExecError> {
+    if cwds.len() > JONGGRANG_ROOT_MAX_CWDS {
+        return Err((
+            "invalid_request",
+            format!("jonggrang.root takes at most {JONGGRANG_ROOT_MAX_CWDS} directories"),
+        ));
+    }
+    let roots = cwds
+        .iter()
+        .map(|cwd| JonggrangRootEntry {
+            cwd: cwd.clone(),
+            root: project_root(cwd),
+        })
+        .collect();
+    let exe = jonggrang_exe().ok();
+    let exe_on_path = exe.as_deref().is_some_and(on_path);
+    Ok(ResponseResult::JonggrangRoot {
+        roots,
+        exe: exe.map(|exe| exe.display().to_string()),
+        exe_on_path,
+    })
+}
+
+/// Whether `jonggrang` on PATH is `exe`.
+fn on_path(exe: &Path) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let Ok(exe) = std::fs::canonicalize(exe) else {
+        return false;
+    };
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("jonggrang"))
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| std::fs::canonicalize(candidate).ok())
+        .is_some_and(|found| found == exe)
+}
+
 impl App {
     pub(super) fn handle_jonggrang_exec(
         &mut self,
@@ -193,6 +244,17 @@ impl App {
     ) -> String {
         match start_job(&params) {
             Ok(job) => encode_success(id, ResponseResult::JonggrangExecStarted { job }),
+            Err((code, message)) => encode_error(id, code, message),
+        }
+    }
+
+    pub(super) fn handle_jonggrang_root(
+        &mut self,
+        id: String,
+        params: JonggrangRootParams,
+    ) -> String {
+        match resolve_roots(&params.cwds) {
+            Ok(result) => encode_success(id, result),
             Err((code, message)) => encode_error(id, code, message),
         }
     }
@@ -290,6 +352,38 @@ mod tests {
         assert_eq!(outcome.stderr.trim(), "oops");
         // Handed out once.
         assert_eq!(poll_job(&job).unwrap_err().0, "not_found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_resolves_on_the_server_filesystem() {
+        let dir = std::env::temp_dir().join(format!("candi-jg-rootq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".jonggrang")).unwrap();
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        let root = dir.display().to_string();
+        let nested = dir.join("a/b").display().to_string();
+        let ResponseResult::JonggrangRoot {
+            roots,
+            exe,
+            exe_on_path,
+        } = resolve_roots(&[nested.clone(), "/".to_owned(), "relative".to_owned()]).unwrap()
+        else {
+            panic!("jonggrang root result");
+        };
+        assert_eq!(roots[0].root.as_deref(), Some(root.as_str()));
+        assert_eq!(roots[0].cwd, nested);
+        assert_eq!(roots[1].root, None);
+        assert_eq!(roots[2].root, None);
+        // The test binary is not jonggrang.
+        assert_eq!(exe, None);
+        assert!(!exe_on_path);
+        assert_eq!(
+            resolve_roots(&vec![root; JONGGRANG_ROOT_MAX_CWDS + 1])
+                .unwrap_err()
+                .0,
+            "invalid_request"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

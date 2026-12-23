@@ -205,7 +205,12 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
-        let jonggrang = super::jonggrang::pane_context(snapshot, &pane_id, &self.jonggrang_ledgers);
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        let jonggrang =
+            super::jonggrang::pane_context(snapshot, &pane_id, &self.jonggrang_ledgers, roots);
+        // A project the server has not reported yet appears when it answers.
+        self.jonggrang_root_refresh
+            .extend(super::jonggrang::pane_dirs(pane).map(str::to_owned));
         if let Some(context) = &jonggrang {
             // Hidden agents only the server's ledger knows arrive with its answer.
             self.jonggrang_ledger_refresh

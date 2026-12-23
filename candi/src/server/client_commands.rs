@@ -262,6 +262,10 @@ mod tests {
             actual.remove("jonggrang.exec.result").as_deref(),
             Some("4a9a4d7d499e8be15d878750ed0e8fbde96768502aca48955b397849f8bef243")
         );
+        assert_eq!(
+            actual.remove("jonggrang.root").as_deref(),
+            Some("bbf61f9d5671c6285964a16bbbbf33fc9c636591b45e66a11f9f156579bf7215")
+        );
 
         assert_eq!(
             actual, expected,

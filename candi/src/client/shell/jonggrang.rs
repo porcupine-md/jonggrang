@@ -1,6 +1,7 @@
 //! jonggrang integration: the "show board" action and the agent items of the
-//! pane context menu. candi is embedded in the `jonggrang` binary, so
-//! `std::env::current_exe()` is the jonggrang CLI.
+//! pane context menu. Everything about a project is answered by the session's
+//! server (`jonggrang.root`, `jonggrang.exec`): under `jonggrang attach
+//! --remote` the client's own filesystem and binary are the wrong machine.
 
 use super::*;
 
@@ -12,24 +13,42 @@ pub(super) const BOARD_SPLIT_RATIO: f32 = 0.64;
 /// Label of the background tab `jonggrang agent hide` parks agent panes in.
 pub(super) const HIDDEN_TAB_LABEL: &str = "hidden";
 
-/// Root of the jonggrang project containing `cwd`: the nearest ancestor
-/// holding a `.jonggrang/` directory.
-pub(super) fn project_root(cwd: &str) -> Option<String> {
-    if cwd.is_empty() {
-        return None;
-    }
-    std::path::Path::new(cwd)
-        .ancestors()
-        .find(|dir| dir.join(".jonggrang").is_dir())
-        .map(|dir| dir.display().to_string())
+/// Project root of each directory, as the server answered `jonggrang.root`
+/// (`None`: not in a project). A directory missing here is not known yet.
+pub(super) type Roots = std::collections::HashMap<String, Option<String>>;
+
+/// What one server said about jonggrang (`jonggrang.root`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct JonggrangServer {
+    pub(super) roots: Roots,
+    /// Directories asked about and not answered yet.
+    pub(super) pending: std::collections::HashSet<String>,
+    /// The server's jonggrang binary, and whether `jonggrang` on its PATH is it.
+    pub(super) exe: Option<String>,
+    pub(super) exe_on_path: bool,
+    /// The server has no `jonggrang.root`: stop asking.
+    pub(super) unsupported: bool,
+    /// Snapshot (boot, revision) whose pane directories were last checked.
+    pub(super) scanned: Option<(String, u64)>,
 }
 
 /// jonggrang project of a pane, from its foreground cwd or its cwd.
-pub(super) fn pane_project_root(pane: &crate::protocol::ClientShellPane) -> Option<String> {
+pub(super) fn pane_project_root(
+    pane: &crate::protocol::ClientShellPane,
+    roots: &Roots,
+) -> Option<String> {
     [pane.foreground_cwd.as_deref(), pane.cwd.as_deref()]
         .into_iter()
         .flatten()
-        .find_map(project_root)
+        .find_map(|cwd| roots.get(cwd).cloned().flatten())
+}
+
+/// The directories of a pane the server is asked about.
+pub(super) fn pane_dirs(pane: &crate::protocol::ClientShellPane) -> impl Iterator<Item = &str> {
+    [pane.foreground_cwd.as_deref(), pane.cwd.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|cwd| !cwd.is_empty())
 }
 
 /// jonggrang context of a pane for its context menu.
@@ -82,8 +101,9 @@ fn push_name(names: &mut Vec<String>, seen: &mut std::collections::HashSet<Strin
 fn project_of_pane(
     snapshot: &ClientShellSnapshot,
     pane: &crate::protocol::ClientShellPane,
+    roots: &Roots,
 ) -> Option<String> {
-    if let Some(root) = pane_project_root(pane) {
+    if let Some(root) = pane_project_root(pane, roots) {
         return Some(root);
     }
     if pane.cwd.is_some() || pane.foreground_cwd.is_some() {
@@ -93,7 +113,7 @@ fn project_of_pane(
         .panes
         .iter()
         .filter(|other| other.workspace_id == pane.workspace_id)
-        .filter_map(pane_project_root);
+        .filter_map(|other| pane_project_root(other, roots));
     let first = roots.next()?;
     roots.all(|root| root == first).then_some(first)
 }
@@ -103,8 +123,9 @@ fn hidden_pane_belongs(
     pane: &crate::protocol::ClientShellPane,
     root: &str,
     ledger: &[LedgerHidden],
+    roots: &Roots,
 ) -> bool {
-    match pane_project_root(pane) {
+    match pane_project_root(pane, roots) {
         Some(pane_root) => pane_root == root,
         None => {
             if ledger
@@ -118,13 +139,13 @@ fn hidden_pane_belongs(
             // workspace clearly belongs to a different project.
             let foreign = snapshot.panes.iter().any(|other| {
                 other.workspace_id == pane.workspace_id
-                    && pane_project_root(other).is_some_and(|other_root| other_root != root)
+                    && pane_project_root(other, roots).is_some_and(|other_root| other_root != root)
             });
             !foreign
                 && snapshot
                     .panes
                     .iter()
-                    .any(|other| pane_project_root(other).as_deref() == Some(root))
+                    .any(|other| pane_project_root(other, roots).as_deref() == Some(root))
         }
     }
 }
@@ -175,11 +196,13 @@ pub(super) fn hidden_agents(
     snapshot: &ClientShellSnapshot,
     root: &str,
     ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+    roots: &Roots,
 ) -> Vec<String> {
     hidden_agents_with(
         snapshot,
         root,
         ledgers.get(root).map(Vec::as_slice).unwrap_or_default(),
+        roots,
     )
 }
 
@@ -187,6 +210,7 @@ pub(super) fn hidden_agents_with(
     snapshot: &ClientShellSnapshot,
     root: &str,
     ledger: &[LedgerHidden],
+    roots: &Roots,
 ) -> Vec<String> {
     let mut names = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -194,7 +218,7 @@ pub(super) fn hidden_agents_with(
         if !in_hidden_tab(snapshot, &pane.tab_id) {
             continue;
         }
-        if !hidden_pane_belongs(snapshot, pane, root, ledger) {
+        if !hidden_pane_belongs(snapshot, pane, root, ledger, roots) {
             continue;
         }
         if let Some(name) = hidden_pane_name(snapshot, pane, ledger) {
@@ -232,16 +256,17 @@ pub(super) fn pane_context(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
     ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+    roots: &Roots,
 ) -> Option<JonggrangPane> {
     let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
-    let root = project_of_pane(snapshot, pane)?;
+    let root = project_of_pane(snapshot, pane, roots)?;
     let agent = snapshot
         .agents
         .iter()
         .find(|agent| agent.pane_id == pane_id)
         .and_then(|agent| agent.name.clone())
         .filter(|name| !name.is_empty());
-    let hidden_agents = hidden_agents(snapshot, &root, ledgers);
+    let hidden_agents = hidden_agents(snapshot, &root, ledgers, roots);
     Some(JonggrangPane {
         hidden: in_hidden_tab(snapshot, &pane.tab_id),
         root,
@@ -275,11 +300,15 @@ pub(super) enum BoardResolution {
 
 /// Resolve "show board" from `pane_id` (the focused pane by default). A
 /// board in the pane's workspace wins over one elsewhere.
-pub(super) fn resolve_board(snapshot: &ClientShellSnapshot, pane_id: &str) -> BoardResolution {
+pub(super) fn resolve_board(
+    snapshot: &ClientShellSnapshot,
+    pane_id: &str,
+    roots: &Roots,
+) -> BoardResolution {
     let Some(pane) = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id) else {
         return BoardResolution::NotProject;
     };
-    let Some(root) = pane_project_root(pane) else {
+    let Some(root) = pane_project_root(pane, roots) else {
         return BoardResolution::NotProject;
     };
     let board = snapshot
@@ -301,13 +330,6 @@ pub(super) fn resolve_board(snapshot: &ClientShellSnapshot, pane_id: &str) -> Bo
 
 const NOT_PROJECT: &str =
     "This pane is not inside a jonggrang project (no .jonggrang/ above its directory).";
-
-/// The jonggrang executable (candi runs inside it).
-pub(super) fn jonggrang_exe() -> String {
-    std::env::current_exe()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| "jonggrang".to_owned())
-}
 
 /// Branch prefix of jonggrang clones (`jonggrang clone <name>` makes
 /// `clone/<name>`).
@@ -341,8 +363,17 @@ pub(crate) enum JonggrangPurpose {
 /// A pending `jonggrang.exec` request or poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JonggrangRequest {
-    Start { purpose: JonggrangPurpose },
-    Poll { job: String },
+    Start {
+        purpose: JonggrangPurpose,
+    },
+    Poll {
+        job: String,
+    },
+    /// `jonggrang.root` for `cwds` on `endpoint_id`.
+    Roots {
+        endpoint_id: ClientEndpointId,
+        cwds: Vec<String>,
+    },
 }
 
 /// A jonggrang command running on the server, polled until it ends.
@@ -447,9 +478,18 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Shell line typed into the new board pane.
-pub(super) fn board_command() -> String {
-    format!("{} board", shell_quote(&jonggrang_exe()))
+/// Shell line typed into the new board pane, which runs on the server: its
+/// jonggrang binary, or plain `jonggrang` when that is on its PATH or the
+/// server did not say.
+pub(super) fn board_command(server: Option<&JonggrangServer>) -> String {
+    match server {
+        Some(JonggrangServer {
+            exe: Some(exe),
+            exe_on_path: false,
+            ..
+        }) => format!("{} board", shell_quote(exe)),
+        _ => "jonggrang board".to_owned(),
+    }
 }
 
 impl ClientShellState {
@@ -461,7 +501,16 @@ impl ClientShellState {
         let Some(pane_id) = pane_id.or_else(|| snapshot.focused_pane_id.clone()) else {
             return;
         };
-        match resolve_board(snapshot, &pane_id) {
+        self.jonggrang_root_refresh.extend(
+            snapshot
+                .panes
+                .iter()
+                .filter(|pane| pane.pane_id == pane_id)
+                .flat_map(pane_dirs)
+                .map(str::to_owned),
+        );
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        match resolve_board(snapshot, &pane_id, roots) {
             BoardResolution::Focus { pane_id } => self.push_endpoint_method(
                 crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget { pane_id }),
                 outcome,
@@ -517,7 +566,7 @@ impl ClientShellState {
         self.push_endpoint_method(
             crate::api::schema::Method::PaneSendInput(crate::api::schema::PaneSendInputParams {
                 pane_id: pane.pane_id,
-                text: board_command(),
+                text: board_command(self.jonggrang_servers.get(&self.active_endpoint_id)),
                 keys: vec!["Enter".to_owned()],
             }),
             &mut outcome,
@@ -586,7 +635,8 @@ impl ClientShellState {
         let Some(pane_id) = snapshot.focused_pane_id.clone() else {
             return;
         };
-        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers) {
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers, roots) {
             Some(JonggrangPane {
                 root,
                 agent: Some(name),
@@ -610,7 +660,8 @@ impl ClientShellState {
         let Some(pane_id) = snapshot.focused_pane_id.clone() else {
             return;
         };
-        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers) {
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers, roots) {
             Some(context) if !context.hidden_agents.is_empty() => {
                 self.refresh_jonggrang_ledger(&context.root);
                 let (x, y) = self.pane_menu_origin(&pane_id);
@@ -678,6 +729,7 @@ impl ClientShellState {
         now: std::time::Instant,
         outcome: &mut ClientShellInput,
     ) {
+        self.request_jonggrang_roots(outcome);
         for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
             self.start_jonggrang(
                 root.clone(),
@@ -735,6 +787,10 @@ impl ClientShellState {
     ) -> (bool, Vec<ClientShellAction>) {
         use crate::api::schema::ResponseResult;
         match request {
+            JonggrangRequest::Roots { endpoint_id, cwds } => (
+                self.complete_jonggrang_roots(endpoint_id, cwds, result),
+                Vec::new(),
+            ),
             JonggrangRequest::Start { purpose } => match result {
                 Ok(ResponseResult::JonggrangExecStarted { job }) => {
                     self.jonggrang_jobs.push(JonggrangJob {
@@ -823,31 +879,173 @@ impl ClientShellState {
         (repaint, Vec::new())
     }
 
-    /// Keep the server's ledger rows for `root` and update an open pane menu
-    /// of that project. Returns whether to repaint.
+    /// Keep the server's ledger rows for `root` and update an open pane menu.
+    /// Returns whether to repaint.
     fn store_jonggrang_ledger(&mut self, root: &str, rows: Vec<LedgerHidden>) -> bool {
         self.jonggrang_ledgers.insert(root.to_owned(), rows);
+        self.refresh_open_pane_menu()
+    }
+
+    /// Roots the server `endpoint_id` reported (empty when it said nothing).
+    pub(super) fn server_roots<'a>(
+        servers: &'a std::collections::HashMap<ClientEndpointId, JonggrangServer>,
+        endpoint_id: &ClientEndpointId,
+    ) -> &'a Roots {
+        static EMPTY: std::sync::LazyLock<Roots> = std::sync::LazyLock::new(Roots::new);
+        servers
+            .get(endpoint_id)
+            .map(|server| &server.roots)
+            .unwrap_or(&EMPTY)
+    }
+
+    /// Recompute the jonggrang items of an open pane menu from what the
+    /// server has reported so far. Returns whether they changed.
+    fn refresh_open_pane_menu(&mut self) -> bool {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return false;
         };
         let Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target:
                 ClientContextMenuTarget::Pane {
-                    jonggrang: Some(context),
-                    ..
+                    pane_id, jonggrang, ..
                 },
             ..
         })) = self.overlay.as_mut()
         else {
             return false;
         };
-        if context.root != root {
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        let context = pane_context(snapshot, pane_id, &self.jonggrang_ledgers, roots);
+        if *jonggrang == context {
             return false;
         }
-        let hidden_agents = hidden_agents(snapshot, root, &self.jonggrang_ledgers);
-        let changed = context.hidden_agents != hidden_agents;
-        context.hidden_agents = hidden_agents;
-        changed
+        let new_root = context
+            .as_ref()
+            .filter(|context| {
+                jonggrang
+                    .as_ref()
+                    .is_none_or(|old| old.root != context.root)
+            })
+            .map(|context| context.root.clone());
+        *jonggrang = context;
+        if let Some(root) = new_root {
+            self.refresh_jonggrang_ledger(&root);
+        }
+        true
+    }
+
+    /// Ask the server which project the snapshot's pane directories belong
+    /// to: directories it was not asked about yet, and queued refreshes.
+    fn request_jonggrang_roots(&mut self, outcome: &mut ClientShellInput) {
+        let endpoint_id = self.active_endpoint_id.clone();
+        let refresh = std::mem::take(&mut self.jonggrang_root_refresh);
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let server = self
+            .jonggrang_servers
+            .entry(endpoint_id.clone())
+            .or_default();
+        if server.unsupported {
+            return;
+        }
+        let revision = (snapshot.boot_id.clone(), snapshot.revision);
+        let mut cwds: Vec<String> = Vec::new();
+        let want = |cwd: &str, cwds: &mut Vec<String>| {
+            if !server.pending.contains(cwd) && !cwds.iter().any(|queued| queued == cwd) {
+                cwds.push(cwd.to_owned());
+            }
+        };
+        for cwd in &refresh {
+            want(cwd, &mut cwds);
+        }
+        let rescan = server.scanned.as_ref() != Some(&revision);
+        if rescan {
+            for cwd in snapshot.panes.iter().flat_map(pane_dirs) {
+                if !server.roots.contains_key(cwd) {
+                    want(cwd, &mut cwds);
+                }
+            }
+        }
+        server.scanned = Some(revision);
+        cwds.truncate(crate::api::schema::JONGGRANG_ROOT_MAX_CWDS);
+        if cwds.is_empty() {
+            return;
+        }
+        let method =
+            crate::api::schema::Method::JonggrangRoot(crate::api::schema::JonggrangRootParams {
+                cwds: cwds.clone(),
+            });
+        if !self.endpoint_is_online(&endpoint_id) {
+            // Ask again once it is back.
+            if let Some(server) = self.jonggrang_servers.get_mut(&endpoint_id) {
+                server.scanned = None;
+            }
+            return;
+        }
+        if !self.supports_endpoint_method(&method) {
+            // Old server: no answer, so the jonggrang menus stay hidden.
+            if let Some(server) = self.jonggrang_servers.get_mut(&endpoint_id) {
+                server.unsupported = true;
+            }
+            return;
+        }
+        let sent = self.push_endpoint_method_with_kind(
+            method,
+            PendingEndpointKind::Jonggrang(JonggrangRequest::Roots {
+                endpoint_id: endpoint_id.clone(),
+                cwds: cwds.clone(),
+            }),
+            outcome,
+        );
+        if let (true, Some(server)) = (sent, self.jonggrang_servers.get_mut(&endpoint_id)) {
+            server.pending.extend(cwds);
+        }
+    }
+
+    /// The `jonggrang.root` answer arrived. Returns whether to repaint.
+    fn complete_jonggrang_roots(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        cwds: Vec<String>,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+    ) -> bool {
+        let server = self
+            .jonggrang_servers
+            .entry(endpoint_id.clone())
+            .or_default();
+        for cwd in &cwds {
+            server.pending.remove(cwd);
+        }
+        match result {
+            Ok(crate::api::schema::ResponseResult::JonggrangRoot {
+                roots,
+                exe,
+                exe_on_path,
+            }) => {
+                for entry in roots {
+                    server.roots.insert(entry.cwd, entry.root);
+                }
+                server.exe = exe;
+                server.exe_on_path = exe_on_path;
+            }
+            Err(error)
+                if matches!(
+                    error.code.as_deref(),
+                    Some("unsupported_method" | "unknown_method")
+                ) =>
+            {
+                server.unsupported = true;
+            }
+            // No usable answer: these directories count as outside a project
+            // until a menu asks again.
+            _ => {
+                for cwd in cwds {
+                    server.roots.entry(cwd).or_insert(None);
+                }
+            }
+        }
+        endpoint_id == self.active_endpoint_id && self.refresh_open_pane_menu()
     }
 
     fn jonggrang_notice_with(
@@ -934,25 +1132,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_root_finds_the_nearest_jonggrang_dir() {
-        let dir = std::env::temp_dir().join(format!("candi-jg-root-{}", std::process::id()));
-        let nested = dir.join("a/b");
-        std::fs::create_dir_all(&nested).unwrap();
-        assert_eq!(project_root(nested.to_str().unwrap()), None);
-        std::fs::create_dir_all(dir.join(".jonggrang")).unwrap();
-        assert_eq!(
-            project_root(nested.to_str().unwrap()),
-            Some(dir.display().to_string())
-        );
-        assert_eq!(project_root(""), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn board_command_quotes_the_exe() {
+    fn board_command_uses_the_server_binary() {
         assert_eq!(shell_quote("/usr/bin/jonggrang"), "/usr/bin/jonggrang");
         assert_eq!(shell_quote("/a b/jg"), "'/a b/jg'");
-        assert!(board_command().ends_with(" board"));
+        // Old server, or no answer yet: PATH on the server.
+        assert_eq!(board_command(None), "jonggrang board");
+        let mut server = JonggrangServer {
+            exe: Some("/opt/jg dev/jonggrang".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            board_command(Some(&server)),
+            "'/opt/jg dev/jonggrang' board"
+        );
+        server.exe_on_path = true;
+        assert_eq!(board_command(Some(&server)), "jonggrang board");
+        // Never this client's own binary.
+        let own = std::env::current_exe().unwrap().display().to_string();
+        assert!(!board_command(None).contains(&own));
     }
 
     fn empty_snapshot() -> ClientShellSnapshot {
@@ -1035,6 +1232,7 @@ mod tests {
             agent_status: crate::api::schema::AgentStatus::Idle,
         });
 
+        let roots = Roots::from([(root.clone(), Some(root.clone()))]);
         let ledger = vec![
             LedgerHidden {
                 name: "worker-4".into(),
@@ -1046,21 +1244,23 @@ mod tests {
             },
         ];
         assert_eq!(
-            hidden_agents_with(&snap, &root, &ledger),
+            hidden_agents_with(&snap, &root, &ledger, &roots),
             vec!["worker-2", "worker-3", "worker-4", "worker-5"]
         );
 
         // The board pane has no cwd: it still belongs to the project, so the
         // menu (which lists `hidden_agents`) appears on it.
         let ledgers = std::collections::HashMap::from([(root.clone(), ledger.clone())]);
-        let context = pane_context(&snap, "p_board", &ledgers).expect("board context");
+        // Unanswered directories are outside every project.
+        assert!(pane_context(&snap, "p_board", &ledgers, &Roots::new()).is_none());
+        let context = pane_context(&snap, "p_board", &ledgers, &roots).expect("board context");
         assert_eq!(context.root, root);
         assert!(
             !context.hidden_agents.is_empty(),
             "{:?}",
             context.hidden_agents
         );
-        let shell_context = pane_context(&snap, "p_shell", &ledgers).unwrap();
+        let shell_context = pane_context(&snap, "p_shell", &ledgers, &roots).unwrap();
         assert_eq!(shell_context.hidden_agents, context.hidden_agents);
         let _ = std::fs::remove_dir_all(&dir);
     }

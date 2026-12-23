@@ -2242,6 +2242,22 @@
           ],
           "type": "object"
         },
+        "JonggrangRootParams": {
+          "description": "`jonggrang.root`: which jonggrang project each directory belongs to, on\nthe server's filesystem, and how the server's jonggrang binary is invoked.",
+          "properties": {
+            "cwds": {
+              "description": "Absolute directories (pane cwds). At most [`JONGGRANG_ROOT_MAX_CWDS`].",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "cwds"
+          ],
+          "type": "object"
+        },
         "LayoutApplyParams": {
           "properties": {
             "focus": {
@@ -6333,6 +6349,22 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "jonggrang.root",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/JonggrangRootParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7717,6 +7749,24 @@
             "success",
             "stdout",
             "stderr"
+          ],
+          "type": "object"
+        },
+        "JonggrangRootEntry": {
+          "description": "One directory's project: the nearest ancestor holding `.jonggrang/`.",
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "root": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "cwd"
           ],
           "type": "object"
         },
@@ -10508,6 +10558,38 @@
               "required": [
                 "type",
                 "job"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`jonggrang.root`: one entry per asked directory, in order.",
+              "properties": {
+                "exe": {
+                  "description": "The server's jonggrang binary; absent when it is not running inside one.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "exe_on_path": {
+                  "default": false,
+                  "description": "`jonggrang` on the server's PATH is that same binary.",
+                  "type": "boolean"
+                },
+                "roots": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/JonggrangRootEntry"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "jonggrang_root",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "roots"
               ],
               "type": "object"
             }

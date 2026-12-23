@@ -147,6 +147,7 @@ operations::define_operations! {
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
     JonggrangExec(JonggrangExecParams) => "jonggrang.exec", false, true;
     JonggrangExecResult(JonggrangExecResultParams) => "jonggrang.exec.result", false, true;
+    JonggrangRoot(JonggrangRootParams) => "jonggrang.root", false, true;
 }
 
 #[cfg(test)]

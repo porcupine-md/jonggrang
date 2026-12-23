@@ -82,7 +82,66 @@ fn state_with(snap: ClientShellSnapshot) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snap));
     state.set_pane_surface(surface());
+    serve_roots(&mut state);
     state
+}
+
+/// A fake server's `jonggrang.root` answer for `cwds`: the nearest ancestor
+/// holding `.jonggrang/`, and a binary that is not on its PATH.
+fn server_answer(cwds: &[String]) -> crate::api::schema::ResponseResult {
+    crate::api::schema::ResponseResult::JonggrangRoot {
+        roots: cwds
+            .iter()
+            .map(|cwd| crate::api::schema::JonggrangRootEntry {
+                cwd: cwd.clone(),
+                root: std::path::Path::new(cwd)
+                    .ancestors()
+                    .find(|dir| dir.join(".jonggrang").is_dir())
+                    .map(|dir| dir.display().to_string()),
+            })
+            .collect(),
+        exe: Some("/srv/bin/jonggrang".into()),
+        exe_on_path: false,
+    }
+}
+
+/// Fake server: answer every `jonggrang.root` request the next tick sends.
+/// Returns the directories asked about.
+fn serve_roots(state: &mut ClientShellState) -> Vec<String> {
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    let mut asked = Vec::new();
+    for action in outcome.actions {
+        if let ClientShellAction::Endpoint { request, .. } = action {
+            if let Method::JonggrangRoot(params) = request.method {
+                state.handle_endpoint_result(
+                    "boot-1",
+                    &request.id,
+                    Ok(server_answer(&params.cwds)),
+                );
+                asked.extend(params.cwds);
+            }
+        }
+    }
+    asked
+}
+
+/// Roots of every pane directory of `snap`, as the server answers them.
+fn roots_of(snap: &ClientShellSnapshot) -> super::super::jonggrang::Roots {
+    let cwds: Vec<String> = snap
+        .panes
+        .iter()
+        .flat_map(super::super::jonggrang::pane_dirs)
+        .map(str::to_owned)
+        .collect();
+    let crate::api::schema::ResponseResult::JonggrangRoot { roots, .. } = server_answer(&cwds)
+    else {
+        panic!("roots");
+    };
+    roots
+        .into_iter()
+        .map(|entry| (entry.cwd, entry.root))
+        .collect()
 }
 
 fn endpoint_methods(outcome: &ClientShellInput) -> Vec<Method> {
@@ -125,7 +184,7 @@ fn resolve_board_focuses_an_existing_board_or_creates_one() {
 
     // No board yet: split the given pane, in the project root.
     assert_eq!(
-        resolve_board(&snap, "pane_1"),
+        resolve_board(&snap, "pane_1", &roots_of(&snap)),
         BoardResolution::Create {
             workspace_id: "ws_1".into(),
             target_pane_id: "pane_1".into(),
@@ -138,7 +197,7 @@ fn resolve_board_focuses_an_existing_board_or_creates_one() {
     titled.title = Some("board".into());
     snap.panes.push(titled);
     assert_eq!(
-        resolve_board(&snap, "pane_1"),
+        resolve_board(&snap, "pane_1", &roots_of(&snap)),
         BoardResolution::Focus {
             pane_id: "pane_9".into()
         }
@@ -150,7 +209,7 @@ fn resolve_board_focuses_an_existing_board_or_creates_one() {
     other_ws.label = Some("board".into());
     snap.panes.insert(0, other_ws);
     assert_eq!(
-        resolve_board(&snap, "pane_1"),
+        resolve_board(&snap, "pane_1", &roots_of(&snap)),
         BoardResolution::Focus {
             pane_id: "pane_9".into()
         }
@@ -159,10 +218,13 @@ fn resolve_board_focuses_an_existing_board_or_creates_one() {
     // Outside a project there is nothing to show.
     let outside = project_snapshot("/");
     assert_eq!(
-        resolve_board(&outside, "pane_1"),
+        resolve_board(&outside, "pane_1", &roots_of(&outside)),
         BoardResolution::NotProject
     );
-    assert_eq!(resolve_board(&snap, "missing"), BoardResolution::NotProject);
+    assert_eq!(
+        resolve_board(&snap, "missing", &roots_of(&snap)),
+        BoardResolution::NotProject
+    );
 }
 
 #[test]
@@ -218,7 +280,7 @@ fn show_board_key_splits_right_then_labels_and_starts_the_board() {
             method,
             Method::PaneSendInput(params)
                 if params.pane_id == "pane_5"
-                    && params.text.ends_with(" board")
+                    && params.text == "/srv/bin/jonggrang board"
                     && params.keys == ["Enter"]
         )),
         "{methods:?}"
@@ -475,11 +537,16 @@ fn hidden_agents_are_listed_per_project() {
     hide_in_snapshot(&mut snap, &project, "pane_8", "worker-2");
     hide_in_snapshot(&mut snap, &other, "pane_9", "elsewhere");
     assert_eq!(
-        hidden_agents(&snap, &project.root(), &Default::default()),
+        hidden_agents(
+            &snap,
+            &project.root(),
+            &Default::default(),
+            &roots_of(&snap)
+        ),
         vec!["worker-2"]
     );
     assert_eq!(
-        hidden_agents(&snap, &other.root(), &Default::default()),
+        hidden_agents(&snap, &other.root(), &Default::default(), &roots_of(&snap)),
         vec!["elsewhere"]
     );
 }
@@ -732,5 +799,131 @@ fn pane_menu_reads_the_hidden_agent_ledger_from_the_server() {
         "{labels:?}"
     );
     // A ledger failure is silent.
+    assert!(state.visible_endpoint_notice.is_none());
+}
+
+/// A pane whose directory exists only on the (remote) server.
+fn remote_snapshot() -> ClientShellSnapshot {
+    project_snapshot("/srv/remote-only/proj/src")
+}
+
+fn root_request(outcome: &ClientShellInput) -> Option<(String, Vec<String>)> {
+    outcome.actions.iter().find_map(|action| match action {
+        ClientShellAction::Endpoint { request, .. } => match &request.method {
+            Method::JonggrangRoot(params) => Some((request.id.clone(), params.cwds.clone())),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+#[test]
+fn pane_menu_follows_the_server_answer_not_the_local_filesystem() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(remote_snapshot()));
+    state.set_pane_surface(surface());
+
+    // Before the server answers: no jonggrang items, and a lookup is sent.
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(
+        !labels.iter().any(|label| label == "Show board"),
+        "{labels:?}"
+    );
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    let (id, cwds) = root_request(&outcome).expect("jonggrang.root request");
+    assert_eq!(cwds, vec!["/srv/remote-only/proj/src"]);
+
+    // A second tick while it is pending asks nothing new.
+    let mut again = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut again);
+    assert!(root_request(&again).is_none());
+
+    let (repaint, _) = state.handle_endpoint_result(
+        "boot-1",
+        &id,
+        Ok(crate::api::schema::ResponseResult::JonggrangRoot {
+            roots: vec![crate::api::schema::JonggrangRootEntry {
+                cwd: "/srv/remote-only/proj/src".into(),
+                root: Some("/srv/remote-only/proj".into()),
+            }],
+            exe: Some("/srv/bin/jonggrang".into()),
+            exe_on_path: true,
+        }),
+    );
+    assert!(repaint, "the open menu gains the jonggrang items");
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("menu stays open");
+    };
+    let labels: Vec<String> = menu
+        .items()
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "Show board"),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "Hide agent pane"),
+        "{labels:?}"
+    );
+
+    // Commands run in the server's project root.
+    let outcome = activate(&mut state, "pane_1", "Hide agent pane");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            "/srv/remote-only/proj".to_owned(),
+            vec!["agent".to_owned(), "hide".into(), "worker-1".into()]
+        )]
+    );
+    // The board starts with `jonggrang` from the server's PATH.
+    assert_eq!(
+        super::super::jonggrang::board_command(
+            state.jonggrang_servers.get(&state.active_endpoint_id)
+        ),
+        "jonggrang board"
+    );
+}
+
+#[test]
+fn old_server_without_root_lookup_keeps_menus_hidden_quietly() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(remote_snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    assert!(root_request(&outcome).is_none());
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(
+        !labels.iter().any(|label| label == "Show board"),
+        "{labels:?}"
+    );
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    assert!(outcome.actions.is_empty(), "{:?}", outcome.actions.len());
+    assert!(state.visible_endpoint_notice.is_none());
+
+    // A server that answers `unsupported_method`: asked once, then never again.
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(remote_snapshot()));
+    state.set_pane_surface(surface());
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    let (id, _) = root_request(&outcome).expect("asked once");
+    state.handle_endpoint_result(
+        "boot-1",
+        &id,
+        Err(ClientShellEndpointError {
+            code: Some("unsupported_method".into()),
+            message: "method \"jonggrang.root\" is not available on this machine".into(),
+        }),
+    );
+    menu_labels(&mut state, "pane_1");
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    assert!(root_request(&outcome).is_none());
     assert!(state.visible_endpoint_notice.is_none());
 }
