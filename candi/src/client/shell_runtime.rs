@@ -74,6 +74,12 @@ pub(super) fn dispatch_client_shell_actions(
                     Err(err) => warn!(err = %err, ?args, "failed to run jonggrang"),
                 }
             }
+            shell::ClientShellAction::RunJonggrangJob { cwd, args, title } => {
+                if let Some(shell) = shell.as_deref_mut() {
+                    shell.start_jonggrang_job(cwd, args, title);
+                    repaint = true;
+                }
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(

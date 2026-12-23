@@ -250,6 +250,13 @@ pub(crate) enum ClientShellAction {
         cwd: String,
         args: Vec<String>,
     },
+    /// Run the jonggrang CLI in `cwd` and report how it ended as a notice
+    /// titled `title` (`ClientShellState::start_jonggrang_job`).
+    RunJonggrangJob {
+        cwd: String,
+        args: Vec<String>,
+        title: String,
+    },
 }
 
 #[derive(Default)]
@@ -313,6 +320,11 @@ pub(super) enum ClientRenameTarget {
     Agent {
         root: String,
         name: String,
+    },
+    /// `jonggrang clone [name]` from the repository at `root`; an empty
+    /// name lets jonggrang generate one.
+    NewClone {
+        root: String,
     },
 }
 
@@ -512,9 +524,10 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 pub(super) enum ClientContextMenuAction {
     Rename,
     Close,
-    NewWorktree,
-    OpenWorktree,
-    RemoveWorktree,
+    /// Name prompt, then `jonggrang clone [name]`.
+    NewClone,
+    /// Confirmation, then `jonggrang clone close <name>`.
+    CloseClone,
     ToggleGroup,
     NewTab,
     RenamePane,
@@ -552,6 +565,11 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// Directory `jonggrang clone` runs in (the space's directory).
+        cwd: String,
+        /// Clone name when the space is a jonggrang clone: a linked
+        /// checkout on a `clone/<name>` branch.
+        clone: Option<String>,
     },
     Tab {
         tab_id: String,
@@ -608,6 +626,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) detail: String,
     /// Confirming runs `jonggrang agent stop` instead of closing anything.
     pub(super) stop_agent: Option<super::jonggrang::JonggrangPane>,
+    /// Confirming runs `jonggrang clone close` instead of closing anything.
+    pub(super) close_clone: Option<super::jonggrang::CloneTarget>,
 }
 
 #[derive(Debug)]
@@ -713,6 +733,8 @@ pub(super) enum ClientEndpointNoticeKind {
     Rejected,
     Timeout,
     Unavailable,
+    /// Progress or success of a jonggrang command.
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -972,6 +994,8 @@ pub(crate) struct ClientShellState {
     pub(super) queued_notifications: VecDeque<ClientVisibleNotification>,
     pub(super) endpoint_notice_seen: HashSet<ClientEndpointNoticeKey>,
     pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
+    /// jonggrang commands still running; their results become notices.
+    pub(super) jonggrang_jobs: Vec<super::jonggrang::JonggrangJob>,
     pub(super) outer_focused: Option<bool>,
     pub(super) ascii_input_source_active: bool,
     pub(super) pending_input_source_changes: Vec<bool>,
@@ -1115,6 +1139,7 @@ impl ClientShellState {
             queued_notifications: VecDeque::new(),
             endpoint_notice_seen: HashSet::new(),
             visible_endpoint_notice: None,
+            jonggrang_jobs: Vec::new(),
             outer_focused: None,
             ascii_input_source_active: false,
             pending_input_source_changes: Vec::new(),
@@ -1802,6 +1827,12 @@ impl ClientShellState {
     }
 
     pub(crate) fn tick_endpoint_error(&mut self, now: std::time::Instant) -> bool {
+        // Finished jonggrang jobs report on the same timer tick.
+        let jobs = self.tick_jonggrang_jobs();
+        self.tick_endpoint_error_only(now) | jobs
+    }
+
+    fn tick_endpoint_error_only(&mut self, now: std::time::Instant) -> bool {
         if self.endpoint_error.is_none() {
             self.endpoint_error_deadline = None;
             return false;

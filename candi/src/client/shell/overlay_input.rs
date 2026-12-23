@@ -645,6 +645,9 @@ impl ClientShellState {
                         ClientConfirmCloseOverlay {
                             stop_agent: Some(_),
                             ..
+                        } | ClientConfirmCloseOverlay {
+                            close_clone: Some(_),
+                            ..
                         }
                     ))
                 )
@@ -760,6 +763,10 @@ impl ClientShellState {
                 }
                 None
             }
+            ClientRenameTarget::NewClone { root } => {
+                self.create_clone(root, trimmed, outcome);
+                None
+            }
         };
         if let Some(method) = method {
             self.push_endpoint_method(method, outcome);
@@ -855,6 +862,10 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        if let Some(target) = confirm.close_clone {
+            self.close_clone(target, outcome);
+            return;
+        }
         if let Some(stop) = confirm.stop_agent {
             if let Some(name) = stop.agent {
                 self.run_jonggrang(
@@ -992,12 +1003,13 @@ impl ClientShellState {
                 close_group: closes_group,
                 tab_target,
                 title: if closes_group {
-                    "Close worktree group?".to_owned()
+                    "Close group?".to_owned()
                 } else {
                     "Close workspace?".to_owned()
                 },
                 detail: format!("{} — {scope}", workspace.label),
                 stop_agent: None,
+                close_clone: None,
             },
         ));
         true

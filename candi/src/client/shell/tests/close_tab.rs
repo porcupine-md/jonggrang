@@ -109,6 +109,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             title: "close".into(),
             detail: "confirm".into(),
             stop_agent: None,
+            close_clone: None,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             workspace_id: "ws_1".into(),
@@ -295,7 +296,7 @@ fn last_tab_close_preserves_parent_group_and_linked_workspace_scope() {
                 }),
             );
             assert!(matches!(state.overlay.as_ref(),
-                Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.title == "Close worktree group?"));
+                Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.title == "Close group?"));
             let accepted = state.handle_input_bytes(b"\r");
             assert!(matches!(accepted.actions.as_slice(),
                 [ClientShellAction::Endpoint { request, .. }]

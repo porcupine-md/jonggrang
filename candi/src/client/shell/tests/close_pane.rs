@@ -266,7 +266,7 @@ fn last_pane_close_preserves_parent_group_and_linked_workspace_scope() {
                 }),
             );
             assert!(matches!(state.overlay.as_ref(),
-                Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.title == "Close worktree group?"));
+                Some(ClientShellOverlay::ConfirmClose(confirm)) if confirm.title == "Close group?"));
             let accepted = state.handle_input_bytes(b"\r");
             assert!(matches!(accepted.actions.as_slice(),
                 [ClientShellAction::Endpoint { request, .. }]

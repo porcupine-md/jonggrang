@@ -19,17 +19,19 @@ impl ClientContextMenuOverlay {
             } => vec![
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
-                item("New worktree", Action::NewWorktree),
-                item("Open worktree...", Action::OpenWorktree),
+                item("New clone…", Action::NewClone),
             ],
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: true,
+                clone,
                 ..
-            } => vec![
-                item("Rename", Action::Rename),
-                item("Close", Action::Close),
-                item("Delete worktree checkout...", Action::RemoveWorktree),
-            ],
+            } => {
+                let mut items = vec![item("Rename", Action::Rename), item("Close", Action::Close)];
+                if clone.is_some() {
+                    items.push(item("Close clone…", Action::CloseClone));
+                }
+                items
+            }
             ClientContextMenuTarget::Workspace {
                 has_worktree_children: true,
                 close_group,
@@ -41,8 +43,7 @@ impl ClientContextMenuOverlay {
                     if *close_group { "Close group" } else { "Close" },
                     Action::Close,
                 ),
-                item("New worktree", Action::NewWorktree),
-                item("Open worktree...", Action::OpenWorktree),
+                item("New clone…", Action::NewClone),
                 item(
                     if *collapsed { "Expand" } else { "Collapse" },
                     Action::ToggleGroup,
@@ -162,6 +163,11 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                cwd: workspace.new_workspace_cwd.clone(),
+                clone: super::jonggrang::clone_name(
+                    workspace.branch.as_deref(),
+                    worktree.is_some_and(|worktree| worktree.is_linked_worktree),
+                ),
             },
             x,
             y,
@@ -243,8 +249,16 @@ impl ClientShellState {
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
+                cwd,
+                clone,
                 ..
-            } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            } => self.activate_workspace_context_action(
+                workspace_id,
+                close_group,
+                (cwd, clone),
+                action,
+                outcome,
+            ),
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
@@ -383,11 +397,10 @@ impl ClientShellState {
         &mut self,
         workspace_id: String,
         close_group: bool,
+        (cwd, clone): (String, Option<String>),
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
-        use crate::input::KeybindAction;
-
         match action {
             ClientContextMenuAction::Rename => {
                 let label = self
@@ -411,14 +424,11 @@ impl ClientShellState {
             ClientContextMenuAction::Close => {
                 self.request_workspace_close(workspace_id, Some(close_group), outcome);
             }
-            ClientContextMenuAction::NewWorktree => {
-                self.begin_worktree_action_for(KeybindAction::NewWorktree, workspace_id, outcome)
-            }
-            ClientContextMenuAction::OpenWorktree => {
-                self.begin_worktree_action_for(KeybindAction::OpenWorktree, workspace_id, outcome)
-            }
-            ClientContextMenuAction::RemoveWorktree => {
-                self.begin_worktree_action_for(KeybindAction::RemoveWorktree, workspace_id, outcome)
+            ClientContextMenuAction::NewClone => self.prompt_new_clone(cwd),
+            ClientContextMenuAction::CloseClone => {
+                if let Some(name) = clone {
+                    self.confirm_close_clone(super::jonggrang::CloneTarget { root: cwd, name });
+                }
             }
             ClientContextMenuAction::ToggleGroup => {
                 let key = self.snapshot.as_deref().and_then(|snapshot| {
@@ -652,6 +662,7 @@ impl ClientShellState {
                             title: format!("Stop agent {name}?"),
                             detail: "Closes its pane; its task goes back to the queue.".to_owned(),
                             stop_agent: Some(jonggrang),
+                            close_clone: None,
                         },
                     ));
                 }

@@ -313,6 +313,125 @@ pub(super) fn jonggrang_exe() -> String {
         .unwrap_or_else(|_| "jonggrang".to_owned())
 }
 
+/// Branch prefix of jonggrang clones (`jonggrang clone <name>` makes
+/// `clone/<name>`).
+const CLONE_BRANCH_PREFIX: &str = "clone/";
+
+/// Clone name of a space on `branch` when it is a linked checkout.
+pub(super) fn clone_name(branch: Option<&str>, linked: bool) -> Option<String> {
+    let name = branch?.strip_prefix(CLONE_BRANCH_PREFIX)?;
+    (linked && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// The clone a "Close clone…" confirmation closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloneTarget {
+    /// Directory the command runs in (the clone's space directory).
+    pub(super) root: String,
+    pub(super) name: String,
+}
+
+/// A jonggrang command running on its own thread: `Ok(summary)` or
+/// `Err(error text)`.
+pub(crate) struct JonggrangJob {
+    pub(super) title: String,
+    pub(super) result: std::sync::mpsc::Receiver<Result<String, String>>,
+}
+
+impl std::fmt::Debug for JonggrangJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JonggrangJob")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `jonggrang --root <root> clone [name]`. `--root` keeps a `JG_ROOT`
+/// inherited by the client from pointing the command at another project.
+pub(super) fn clone_args(root: &str, name: &str) -> Vec<String> {
+    let mut args = vec!["--root".into(), root.to_owned(), "clone".into()];
+    if !name.is_empty() {
+        args.push(name.to_owned());
+    }
+    args
+}
+
+/// `jonggrang --root <root> clone close <name> --no-push --yes`: there is no
+/// terminal to answer its questions, and candi already asked.
+pub(super) fn close_clone_args(target: &CloneTarget) -> Vec<String> {
+    [
+        "--root",
+        &target.root,
+        "clone",
+        "close",
+        &target.name,
+        "--no-push",
+        "--yes",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Last non-empty lines of `text`, at most `max`.
+fn tail_lines(text: &str, max: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(max)..].join("\n")
+}
+
+/// Notice text for a finished jonggrang command.
+pub(super) fn job_summary(success: bool, stdout: &str, stderr: &str) -> Result<String, String> {
+    if success {
+        let out = tail_lines(stdout, 2);
+        Ok(if out.is_empty() {
+            match tail_lines(stderr, 2) {
+                err if err.is_empty() => "Done.".to_owned(),
+                err => err,
+            }
+        } else {
+            out
+        })
+    } else {
+        let err = tail_lines(stderr, 6)
+            .lines()
+            .map(|line| line.strip_prefix("Error: ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(if err.is_empty() {
+            tail_lines(stdout, 6)
+        } else {
+            err
+        })
+    }
+}
+
+/// Run `jonggrang <args>` in `cwd` and wait for it (on a job thread).
+fn run_captured(cwd: &str, args: &[String]) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("jonggrang binary: {err}"))?;
+    let output = std::process::Command::new(exe)
+        .args(args)
+        .current_dir(cwd)
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|err| format!("run jonggrang: {err}"))?;
+    job_summary(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+    .map_err(|err| {
+        if err.is_empty() {
+            format!("jonggrang exited with {}", output.status)
+        } else {
+            err
+        }
+    })
+}
+
 fn shell_quote(value: &str) -> String {
     if !value.is_empty()
         && value.chars().all(|ch| {
@@ -497,6 +616,153 @@ impl ClientShellState {
             None => self.jonggrang_notice(NOT_PROJECT),
         }
         outcome.repaint = true;
+    }
+
+    /// Run `jonggrang <args>` in `cwd` and report how it ended as a notice.
+    pub(super) fn run_jonggrang_job(
+        &mut self,
+        cwd: String,
+        args: Vec<String>,
+        title: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        outcome
+            .actions
+            .push(ClientShellAction::RunJonggrangJob { cwd, args, title });
+        outcome.repaint = true;
+    }
+
+    /// Start a `RunJonggrangJob`: the command runs on its own thread; the
+    /// timer tick (`tick_jonggrang_jobs`) turns its result into a notice.
+    pub(crate) fn start_jonggrang_job(&mut self, cwd: String, args: Vec<String>, title: String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("jonggrang-job".into())
+            .spawn(move || {
+                let _ = tx.send(run_captured(&cwd, &args));
+            });
+        match spawned {
+            Ok(_) => {
+                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, &title, "Working…", 60);
+                self.jonggrang_jobs.push(JonggrangJob { title, result: rx });
+            }
+            Err(err) => self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &title,
+                &format!("could not start jonggrang: {err}"),
+                10,
+            ),
+        }
+    }
+
+    /// Report the jobs that ended. Returns whether a notice changed.
+    pub(super) fn tick_jonggrang_jobs(&mut self) -> bool {
+        if self.jonggrang_jobs.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut running = Vec::new();
+        for job in std::mem::take(&mut self.jonggrang_jobs) {
+            match job.result.try_recv() {
+                Ok(Ok(body)) => {
+                    self.jonggrang_notice_with(
+                        ClientEndpointNoticeKind::Info,
+                        &job.title,
+                        &body,
+                        6,
+                    );
+                    changed = true;
+                }
+                Ok(Err(body)) => {
+                    self.jonggrang_notice_with(
+                        ClientEndpointNoticeKind::Rejected,
+                        &format!("{} failed", job.title),
+                        &body,
+                        12,
+                    );
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => running.push(job),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.jonggrang_notice_with(
+                        ClientEndpointNoticeKind::Rejected,
+                        &format!("{} failed", job.title),
+                        "the command ended without a result",
+                        12,
+                    );
+                    changed = true;
+                }
+            }
+        }
+        self.jonggrang_jobs = running;
+        changed
+    }
+
+    fn jonggrang_notice_with(
+        &mut self,
+        kind: ClientEndpointNoticeKind,
+        title: &str,
+        body: &str,
+        seconds: u64,
+    ) {
+        self.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
+            key: ClientEndpointNoticeKey {
+                boot_id: "jonggrang".into(),
+                kind,
+                code: "jonggrang_job".into(),
+            },
+            title: title.to_owned(),
+            body: body.to_owned(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(seconds),
+        });
+    }
+
+    /// Space menu "New clone…": ask for the clone's name.
+    pub(super) fn prompt_new_clone(&mut self, root: String) {
+        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title: "new clone (empty: generated name)",
+            input: TextEditor::new("", false),
+            target: ClientRenameTarget::NewClone { root },
+        }));
+    }
+
+    /// `jonggrang clone [name]` for the repository at `root`.
+    pub(super) fn create_clone(
+        &mut self,
+        root: String,
+        name: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        let args = clone_args(&root, name);
+        let title = if name.is_empty() {
+            "New clone".to_owned()
+        } else {
+            format!("New clone {name}")
+        };
+        self.run_jonggrang_job(root, args, title, outcome);
+    }
+
+    /// Space menu "Close clone…": confirm first.
+    pub(super) fn confirm_close_clone(&mut self, target: CloneTarget) {
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            workspace_id: String::new(),
+            close_group: false,
+            tab_target: None,
+            title: format!("Close clone {}?", target.name),
+            detail: format!(
+                "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
+                target.name
+            ),
+            stop_agent: None,
+            close_clone: Some(target),
+        }));
+    }
+
+    /// `jonggrang clone close <name> --no-push --yes`: the user confirmed.
+    pub(super) fn close_clone(&mut self, target: CloneTarget, outcome: &mut ClientShellInput) {
+        let args = close_clone_args(&target);
+        let title = format!("Close clone {}", target.name);
+        self.run_jonggrang_job(target.root, args, title, outcome);
     }
 
     /// Run `jonggrang <args>` in `root`, detached.
