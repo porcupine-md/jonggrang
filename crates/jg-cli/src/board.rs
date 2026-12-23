@@ -275,9 +275,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     if n(TaskStatus::Cancelled) > 0 {
         parts.push(dim(&format!("⊘ {} cancelled", n(TaskStatus::Cancelled))));
     }
-    let total = s.tasks.len().max(1);
-    let (finished, label) = progress_text(&s.tasks);
-    let progress = format!("{} {}", progress_bar(finished, total, 20), dim(&label));
+    let progress = progress_line(&s.tasks);
     o.push('\n');
     o.push_str(&format!(
         " {} {}  {}\n",
@@ -547,13 +545,23 @@ fn section(o: &mut String, title: &str, w: usize) {
     o.push_str(&format!("\n {} {}\n", bold(title), dim(&rule)));
 }
 
+/// The header's bar plus its one label, e.g. "████░░ 3/5 (1 cancelled)".
+fn progress_line(tasks: &[Task]) -> String {
+    let (finished, label) = progress_text(tasks);
+    format!(
+        "{} {}",
+        progress_bar(finished, tasks.len().max(1), 20),
+        dim(&label)
+    )
+}
+
+/// Just the bar cells; the count label comes from `progress_text`.
 fn progress_bar(done: usize, total: usize, cells: usize) -> String {
     let full = (done * cells + total / 2) / total;
     format!(
-        "{}{} {}",
+        "{}{}",
         green(&"█".repeat(full)),
-        dim(&"░".repeat(cells - full.min(cells))),
-        dim(&format!("{done}/{total}"))
+        dim(&"░".repeat(cells - full.min(cells)))
     )
 }
 
@@ -636,5 +644,57 @@ pub fn events(p: &Project, since: i64, follow: bool) -> anyhow::Result<i32> {
             return Ok(0);
         }
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: &str, status: TaskStatus) -> Task {
+        Task {
+            id: id.into(),
+            title: format!("task {id}"),
+            goal: String::new(),
+            role: Role::Worker,
+            paths: vec![],
+            deps: vec![],
+            agent: None,
+            graph: None,
+            accept: None,
+            preview: None,
+            status,
+            assignee: None,
+            note: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    /// `jonggrang status` header with cancelled tasks: the count appears
+    /// once, with the cancelled note ("3/5 (2 cancelled)", not "3/5 3/5 …").
+    #[test]
+    fn progress_label_printed_once_with_cancelled() {
+        let tasks = vec![
+            task("t1", TaskStatus::Done),
+            task("t2", TaskStatus::Cancelled),
+            task("t3", TaskStatus::Cancelled),
+            task("t4", TaskStatus::Running),
+            task("t5", TaskStatus::Queued),
+        ];
+        let got = progress_line(&tasks);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/snapshots/status_progress_cancelled.txt");
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() || !path.exists() {
+            std::fs::write(&path, format!("{got}\n")).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(format!("{got}\n"), want, "UPDATE_SNAPSHOTS=1 to accept");
+        assert_eq!(got.matches("3/5").count(), 1, "{got}");
+        assert!(got.ends_with(" 3/5 (2 cancelled)"), "{got}");
+        assert_eq!(
+            progress_line(&tasks[..1]),
+            format!("{} 1/1", "█".repeat(20))
+        );
     }
 }
