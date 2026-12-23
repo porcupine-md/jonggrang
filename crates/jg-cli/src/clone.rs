@@ -1,4 +1,4 @@
-//! `jonggrang clone`: an isolated team on its own branch worktree.
+//! `jonggrang branch` (old name `clone`): an isolated team on its own branch worktree.
 //!
 //! `clone [branch]` takes a git branch name as the user wrote it
 //! (`feat/login-page`, `fix/x`, `login`): that is the worktree's branch,
@@ -24,7 +24,7 @@
 //! (see [`crate::runtime::up_place`]). The clone's runtime.json records that
 //! session and workspace. `--session` opts into another session.
 //!
-//! `clone list` shows the clones and their workspaces; `clone close
+//! `branch list` shows the clones and their workspaces; `branch close
 //! [branch-or-slug]` pushes the branch or (after a warning) drops the
 //! worktree, then closes the clone's workspace, and only that one. The
 //! branch always stays in the repository.
@@ -62,19 +62,21 @@ pub struct CloneArgs {
 
 #[derive(Subcommand)]
 pub enum CloneCmd {
-    /// Clones of this repository: slug, branch, path, workspace (live?)
+    /// Branches of this repository with their own team: slug, branch,
+    /// path, workspace (live?)
     List,
-    /// Push the clone's branch or drop its changes, then close its
-    /// workspace (stopping its team) and remove the worktree (the branch
-    /// stays). No name: the clone you are in.
+    /// Push the branch or drop its changes, then close its workspace
+    /// (stopping its team) and remove the worktree (the branch stays in
+    /// the repository). No name: the branch worktree you are in.
     Close(CloseArgs),
 }
 
 #[derive(Args)]
 pub struct CloseArgs {
-    /// The clone's branch or slug (default: the clone the current project is).
+    /// The branch or its slug (default: the branch worktree the current
+    /// project is).
     pub name: Option<String>,
-    /// Push the clone's branch to origin first (no question).
+    /// Push the branch to origin first (no question).
     #[arg(long, conflicts_with = "no_push")]
     pub push: bool,
     /// Do not push (no question).
@@ -151,7 +153,7 @@ pub fn main_repo(dir: &Path) -> anyhow::Result<PathBuf> {
         }
     }
     bail!(
-        "{}: a bare repository has no main worktree to clone from",
+        "{}: a bare repository has no main worktree to branch from",
         common.display()
     )
 }
@@ -281,7 +283,7 @@ pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
             return Ok(b.to_string());
         }
     }
-    bail!("no origin remote and no local main or master branch to start the clone from")
+    bail!("no origin remote and no local main or master branch to start the branch from")
 }
 
 // ───────────────────────────── worktrees and the record ─────────────────────────────
@@ -414,7 +416,7 @@ fn free_slug(repo: &Path, base: &str) -> anyhow::Result<String> {
             }
         })
         .find(|s| !taken.contains(s) && !dir.join(s).exists())
-        .context("no free folder name for the clone")
+        .context("no free folder name for the branch")
 }
 
 /// Fetch and add the worktree for `branch` (generated when `None`): an
@@ -437,7 +439,7 @@ pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, Strin
                         && !branch_exists(repo, n)
                         && !ref_exists(repo, &format!("refs/remotes/origin/{n}"))
                 })
-                .context("no free generated clone name: pass a branch name")?
+                .context("no free generated branch name: pass a branch name")?
         }
     };
     if let Some((p, _)) = worktrees(repo)?
@@ -445,7 +447,7 @@ pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, Strin
         .find(|(_, b)| b.as_deref() == Some(branch.as_str()))
     {
         bail!(
-            "branch {branch} is already checked out in {}: close that clone first, or pick another branch",
+            "branch {branch} is already checked out in {}: close that branch first (jonggrang branch close), or pick another branch",
             p.display()
         );
     }
@@ -584,7 +586,7 @@ pub fn uncommitted(path: &Path) -> anyhow::Result<Vec<String>> {
 
 // ───────────────────────────── commands ─────────────────────────────
 
-/// `jonggrang clone [branch]`: create the worktree, then (unless `--no-team`)
+/// `jonggrang branch [branch]`: create the worktree, then (unless `--no-team`)
 /// start its team with `up`.
 pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     match a.cmd {
@@ -596,12 +598,11 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     let (c, from) = create(&repo, a.branch.as_deref())?;
     if !json {
         eprintln!(
-            "{} clone {} at {} (branch {} from {})",
+            "{} branch {} from {} in {}",
             green("✔"),
-            bold(&c.name),
-            c.path.display(),
-            c.branch,
-            from
+            bold(&c.branch),
+            from,
+            c.path.display()
         );
     }
     crate::setup::auto_init(&c.path)?;
@@ -635,7 +636,7 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
             crate::runtime::recorded_session(&c.path),
         ) {
             // The candi menu focuses the workspace named on this line.
-            println!("clone {}: workspace {ws} in session {s}", c.name);
+            println!("branch {}: workspace {ws} in session {s}", c.name);
         }
     }
     Ok(code)
@@ -659,7 +660,7 @@ fn list_cmd(root: &Path, json: bool) -> anyhow::Result<i32> {
     }
     if clones.is_empty() {
         println!(
-            "no clones of {} (start one: jonggrang clone [branch], e.g. feat/login)",
+            "no branches with their own team in {} (start one: jonggrang branch [name], e.g. feat/login)",
             repo.display()
         );
         return Ok(0);
@@ -697,7 +698,7 @@ fn find(repo: &Path, root: &Path, name: Option<&str>) -> anyhow::Result<Clone> {
             let by_branch = clones.iter().position(|c| c.branch == n);
             let i = by_branch.or_else(|| clones.iter().position(|c| c.name == n));
             i.map(|i| clones[i].clone()).with_context(|| {
-                format!("no clone with branch or name {n:?} (see `jonggrang clone list`)")
+                format!("no branch or slug {n:?} (see `jonggrang branch list`)")
             })
         }
         None => {
@@ -708,7 +709,7 @@ fn find(repo: &Path, root: &Path, name: Option<&str>) -> anyhow::Result<Clone> {
                     let p = c.path.canonicalize().unwrap_or_else(|_| c.path.clone());
                     here.starts_with(&p)
                 })
-                .context("not inside a clone: name the clone to close (see `jonggrang clone list`)")
+                .context("not inside a branch worktree: name the branch to close (see `jonggrang branch list`)")
         }
     }
 }
@@ -821,7 +822,7 @@ fn close_cmd(root: &Path, a: CloseArgs, json: bool) -> anyhow::Result<i32> {
         );
     } else {
         println!(
-            "{} closed clone {}: worktree removed, branch {} kept{}",
+            "{} closed {}: worktree removed, branch {} kept{}",
             green("✔"),
             bold(&c.name),
             c.branch,

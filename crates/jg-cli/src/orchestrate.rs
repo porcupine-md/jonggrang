@@ -1000,7 +1000,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             "socket": h.socket_path(),
             "session": session,
             "workspace": ws,
-            // `clone close` closes only this workspace.
+            // `branch close` closes only this workspace.
             "clone": clone.as_ref().map(|(_, n)| n),
             "board_pane": board,
             // `agent add`, `layout --save` read and write this config.

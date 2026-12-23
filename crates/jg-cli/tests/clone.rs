@@ -1,6 +1,7 @@
-//! `jonggrang clone`: worktree beside the repo on the user's branch, verbatim
-//! (folder: its slug), from the latest main, `clone list`, `clone close` (push or confirmed drop, the
-//! clone's workspace closed through a fake candi socket, branch kept).
+//! `jonggrang branch` (old name: `clone`): worktree beside the repo on the
+//! user's branch, verbatim (folder: its slug), from the latest main,
+//! `branch list`, `branch close` (push or confirmed drop, the branch's
+//! workspace closed through a fake candi socket, branch kept).
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -183,7 +184,7 @@ impl FakeSession {
 }
 
 fn list(w: &World) -> Vec<Value> {
-    let out = ok(&jg(w, &w.repo, &["--json", "clone", "list"]));
+    let out = ok(&jg(w, &w.repo, &["--json", "branch", "list"]));
     serde_json::from_str::<Value>(&out)
         .unwrap()
         .as_array()
@@ -197,7 +198,7 @@ fn clone_starts_from_the_latest_origin_main_beside_the_repo() {
     let out = ok(&jg(
         &w,
         &w.repo,
-        &["--json", "clone", "feat/foo", "--no-team"],
+        &["--json", "branch", "feat/foo", "--no-team"],
     ));
     let v: Value = serde_json::from_str(&out).unwrap();
     let path = w.base.join("repo.clones/feat-foo");
@@ -215,9 +216,9 @@ fn clone_starts_from_the_latest_origin_main_beside_the_repo() {
     // The repo's own checkout did not move.
     assert_eq!(git(&w.repo, &["branch", "--show-current"]), "main");
 
-    let e = err(&jg(&w, &w.repo, &["clone", "feat/foo", "--no-team"]));
+    let e = err(&jg(&w, &w.repo, &["branch", "feat/foo", "--no-team"]));
     assert!(e.contains("already checked out"), "{e}");
-    let e = err(&jg(&w, &w.repo, &["clone", "bad..name", "--no-team"]));
+    let e = err(&jg(&w, &w.repo, &["branch", "bad..name", "--no-team"]));
     assert!(e.contains("not a valid git branch name"), "{e}");
 }
 
@@ -235,7 +236,7 @@ fn clone_runs_up_in_the_clone() {
     git(&w.repo, &["commit", "-q", "-m", "team"]);
     git(&w.repo, &["pull", "-q", "--rebase", "origin", "main"]);
     git(&w.repo, &["push", "-q", "origin", "main"]);
-    let o = jg(&w, &w.repo, &["clone", "bar", "--dry-run", "--no-files"]);
+    let o = jg(&w, &w.repo, &["branch", "bar", "--dry-run", "--no-files"]);
     let out = ok(&o);
     assert!(out.contains("chief"), "{out}");
     let e = String::from_utf8_lossy(&o.stderr);
@@ -245,7 +246,7 @@ fn clone_runs_up_in_the_clone() {
 #[test]
 fn clone_list_and_close_without_push() {
     let (w, _) = world();
-    ok(&jg(&w, &w.repo, &["clone", "foo", "--no-team"]));
+    ok(&jg(&w, &w.repo, &["branch", "foo", "--no-team"]));
     let path = w.base.join("repo.clones/foo");
     let l = list(&w);
     assert_eq!(l.len(), 1, "{l:?}");
@@ -256,7 +257,7 @@ fn clone_list_and_close_without_push() {
     let fake = FakeSession::start(&w, "main-s");
     std::fs::write(
         path.join(".jonggrang/runtime.json"),
-        json!({"session": "main-s", "workspace": "w3", "clone": "foo"}).to_string(),
+        json!({"session": "main-s", "workspace": "w3", "branch": "foo"}).to_string(),
     )
     .unwrap();
     let l = list(&w);
@@ -268,9 +269,9 @@ fn clone_list_and_close_without_push() {
 
     std::fs::write(path.join("wip.txt"), "unsaved").unwrap();
     // No terminal: a choice is required, then a confirmation.
-    let e = err(&jg(&w, &w.repo, &["clone", "close", "foo"]));
+    let e = err(&jg(&w, &w.repo, &["branch", "close", "foo"]));
     assert!(e.contains("--push") && e.contains("--no-push --yes"), "{e}");
-    let e = err(&jg(&w, &w.repo, &["clone", "close", "foo", "--no-push"]));
+    let e = err(&jg(&w, &w.repo, &["branch", "close", "foo", "--no-push"]));
     assert!(
         e.contains("will be deleted") && e.contains("wip.txt"),
         "{e}"
@@ -286,7 +287,7 @@ fn clone_list_and_close_without_push() {
     let o = jg(
         &w,
         &w.repo,
-        &["clone", "close", "foo", "--no-push", "--yes"],
+        &["branch", "close", "foo", "--no-push", "--yes"],
     );
     ok(&o);
     assert!(!path.exists());
@@ -312,17 +313,46 @@ fn clone_list_and_close_without_push() {
 #[test]
 fn clone_close_from_inside_pushes_the_branch() {
     let (w, _) = world();
-    ok(&jg(&w, &w.repo, &["clone", "feat/bar", "--no-team"]));
+    ok(&jg(&w, &w.repo, &["branch", "feat/bar", "--no-team"]));
     let path = w.base.join("repo.clones/feat-bar");
     let sha = commit(&path, "c.txt", "work in the clone");
     // No name: the clone the cwd is in. The real branch name is pushed.
-    ok(&jg(&w, &path, &["clone", "close", "--push"]));
+    ok(&jg(&w, &path, &["branch", "close", "--push"]));
     assert_eq!(git(&w.remote, &["rev-parse", "refs/heads/feat/bar"]), sha);
     assert!(!path.exists());
     git(&w.repo, &["rev-parse", "--verify", "refs/heads/feat/bar"]);
 
-    let e = err(&jg(&w, &w.repo, &["clone", "close", "--push"]));
-    assert!(e.contains("not inside a clone"), "{e}");
+    let e = err(&jg(&w, &w.repo, &["branch", "close", "--push"]));
+    assert!(e.contains("not inside a branch worktree"), "{e}");
+}
+
+/// `clone` is the old name of `branch` and still works (old scripts, old
+/// candi clients), as is `clone list` / `clone close`.
+#[test]
+fn clone_is_a_hidden_alias_of_branch() {
+    let (w, _) = world();
+    let out = ok(&jg(
+        &w,
+        &w.repo,
+        &["--json", "clone", "old/name", "--no-team"],
+    ));
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["branch"], "old/name");
+    let out = ok(&jg(&w, &w.repo, &["--json", "clone", "list"]));
+    assert!(out.contains("old/name"), "{out}");
+    ok(&jg(
+        &w,
+        &w.repo,
+        &["clone", "close", "old/name", "--no-push", "--yes"],
+    ));
+    assert!(list(&w).is_empty());
+    // Help names `branch`; `clone` stays hidden.
+    let help = ok(&jg(&w, &w.repo, &["--help"]));
+    assert!(help.contains("branch"), "{help}");
+    assert!(
+        !help.lines().any(|l| l.trim_start().starts_with("clone")),
+        "{help}"
+    );
 }
 
 #[test]
@@ -344,7 +374,7 @@ fn without_a_remote_the_clone_starts_from_local_main_with_a_generated_name() {
         repo: repo.clone(),
         remote: base.join("none"),
     };
-    let out = ok(&jg(&w, &repo, &["--json", "clone", "--no-team"]));
+    let out = ok(&jg(&w, &repo, &["--json", "branch", "--no-team"]));
     let v: Value = serde_json::from_str(&out).unwrap();
     let name = v["name"].as_str().unwrap();
     assert!(

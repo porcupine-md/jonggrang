@@ -19,7 +19,7 @@ impl ClientContextMenuOverlay {
             } => vec![
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
-                item("New clone…", Action::NewClone),
+                item("New branch…", Action::NewClone),
             ],
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: true,
@@ -28,7 +28,7 @@ impl ClientContextMenuOverlay {
             } => {
                 let mut items = vec![item("Rename", Action::Rename), item("Close", Action::Close)];
                 if clone.is_some() {
-                    items.push(item("Close clone…", Action::CloseClone));
+                    items.push(item("Close branch…", Action::CloseClone));
                 }
                 items
             }
@@ -43,7 +43,7 @@ impl ClientContextMenuOverlay {
                     if *close_group { "Close group" } else { "Close" },
                     Action::Close,
                 ),
-                item("New clone…", Action::NewClone),
+                item("New branch…", Action::NewClone),
                 item(
                     if *collapsed { "Expand" } else { "Collapse" },
                     Action::ToggleGroup,

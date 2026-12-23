@@ -312,7 +312,7 @@ pub(super) enum ClientRenameTarget {
         root: String,
         name: String,
     },
-    /// `jonggrang clone [branch]` from the repository at `root`; an empty
+    /// `jonggrang branch [name]` from the repository at `root`; an empty
     /// branch name lets jonggrang generate one.
     NewClone {
         root: String,
@@ -515,9 +515,9 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 pub(super) enum ClientContextMenuAction {
     Rename,
     Close,
-    /// Branch name prompt, then `jonggrang clone [branch]`.
+    /// Branch name prompt, then `jonggrang branch [name]`.
     NewClone,
-    /// Confirmation, then `jonggrang clone close <branch-or-slug>`.
+    /// Confirmation, then `jonggrang branch close <branch-or-slug>`.
     CloseClone,
     ToggleGroup,
     NewTab,
@@ -556,7 +556,7 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
-        /// Directory `jonggrang clone` runs in (the space's directory).
+        /// Directory `jonggrang branch` runs in (the space's directory).
         cwd: String,
         /// The jonggrang clone the space is: a linked checkout under
         /// `<repo>.clones/` (or on an older `clone/<name>` branch).
@@ -617,7 +617,7 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) detail: String,
     /// Confirming runs `jonggrang agent stop` instead of closing anything.
     pub(super) stop_agent: Option<super::jonggrang::JonggrangPane>,
-    /// Confirming runs `jonggrang clone close` instead of closing anything.
+    /// Confirming runs `jonggrang branch close` instead of closing anything.
     pub(super) close_clone: Option<super::jonggrang::CloneTarget>,
 }
 

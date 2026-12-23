@@ -1,4 +1,4 @@
-//! Space right-click menu: jonggrang clones ("New clone…", "Close clone…").
+//! Space right-click menu: jonggrang branches ("New branch…", "Close branch…").
 
 use super::*;
 
@@ -81,16 +81,16 @@ fn strings(args: &[&str]) -> Vec<String> {
 fn space_menus_offer_clone_items_and_no_worktree_wording() {
     let mut state = state_with(clone_snapshot());
     let parent = labels(&mut state, "ws_1");
-    assert!(parent.contains(&"New clone…".to_owned()), "{parent:?}");
-    assert!(!parent.contains(&"Close clone…".to_owned()));
+    assert!(parent.contains(&"New branch…".to_owned()), "{parent:?}");
+    assert!(!parent.contains(&"Close branch…".to_owned()));
     let clone = labels(&mut state, "ws_2");
-    assert!(clone.contains(&"Close clone…".to_owned()), "{clone:?}");
-    assert!(!clone.contains(&"New clone…".to_owned()));
+    assert!(clone.contains(&"Close branch…".to_owned()), "{clone:?}");
+    assert!(!clone.contains(&"New branch…".to_owned()));
 
-    // A plain git space without linked checkouts also offers "New clone…".
+    // A plain git space without linked checkouts also offers "New branch…".
     let mut plain = state_with(snapshot());
     let items = labels(&mut plain, "ws_1");
-    assert!(items.contains(&"New clone…".to_owned()), "{items:?}");
+    assert!(items.contains(&"New branch…".to_owned()), "{items:?}");
 
     for label in parent.iter().chain(&clone).chain(&items) {
         assert!(!label.to_lowercase().contains("worktree"), "{label}");
@@ -115,7 +115,7 @@ fn a_clone_on_a_user_branch_is_closed_by_that_branch() {
     snap.workspaces[1].branch = Some("feat/login".into());
     snap.workspaces[1].new_workspace_cwd = "/repo.clones/feat-login".into();
     let mut state = state_with(snap);
-    activate(&mut state, "ws_2", "Close clone…");
+    activate(&mut state, "ws_2", "Close branch…");
     assert!(matches!(
         state.overlay,
         Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
@@ -123,7 +123,7 @@ fn a_clone_on_a_user_branch_is_closed_by_that_branch() {
             ref title,
             ref detail,
             ..
-        })) if target.name == "feat/login" && title == "Close clone feat/login?"
+        })) if target.name == "feat/login" && title == "Close branch feat/login?"
             && detail.contains("branch feat/login stays")
     ));
     let confirm = state.handle_input_bytes(b"\r");
@@ -131,7 +131,7 @@ fn a_clone_on_a_user_branch_is_closed_by_that_branch() {
         jobs(&confirm),
         vec![(
             "/repo.clones/feat-login".to_owned(),
-            strings(&["clone", "close", "feat/login", "--no-push", "--yes"])
+            strings(&["branch", "close", "feat/login", "--no-push", "--yes"])
         )]
     );
 }
@@ -176,7 +176,7 @@ fn clone_target_detection() {
 #[test]
 fn new_clone_prompts_for_a_name_then_runs_jonggrang_clone() {
     let mut state = state_with(clone_snapshot());
-    let opened = activate(&mut state, "ws_1", "New clone…");
+    let opened = activate(&mut state, "ws_1", "New branch…");
     assert!(jobs(&opened).is_empty(), "the name comes first");
     assert!(matches!(
         state.overlay,
@@ -191,22 +191,22 @@ fn new_clone_prompts_for_a_name_then_runs_jonggrang_clone() {
     assert!(state.overlay.is_none());
     assert_eq!(
         jobs(&run),
-        vec![("/repo".to_owned(), strings(&["clone", "feat/login-page"]))]
+        vec![("/repo".to_owned(), strings(&["branch", "feat/login-page"]))]
     );
 }
 
 #[test]
 fn new_clone_with_an_empty_name_lets_jonggrang_pick_one() {
     let mut state = state_with(clone_snapshot());
-    activate(&mut state, "ws_1", "New clone…");
+    activate(&mut state, "ws_1", "New branch…");
     let run = state.handle_input_bytes(b"\r");
-    assert_eq!(jobs(&run), vec![("/repo".to_owned(), strings(&["clone"]))]);
+    assert_eq!(jobs(&run), vec![("/repo".to_owned(), strings(&["branch"]))]);
 }
 
 #[test]
 fn new_clone_escape_runs_nothing() {
     let mut state = state_with(clone_snapshot());
-    activate(&mut state, "ws_1", "New clone…");
+    activate(&mut state, "ws_1", "New branch…");
     let cancel = state.handle_input_bytes(b"\x1b");
     assert!(jobs(&cancel).is_empty());
     assert!(state.overlay.is_none());
@@ -215,7 +215,7 @@ fn new_clone_escape_runs_nothing() {
 #[test]
 fn close_clone_confirms_then_runs_clone_close() {
     let mut state = state_with(clone_snapshot());
-    let opened = activate(&mut state, "ws_2", "Close clone…");
+    let opened = activate(&mut state, "ws_2", "Close branch…");
     assert!(jobs(&opened).is_empty(), "close must confirm first");
     assert!(matches!(
         state.overlay,
@@ -233,13 +233,13 @@ fn close_clone_confirms_then_runs_clone_close() {
     assert!(cancel.actions.is_empty());
     assert!(state.overlay.is_none());
 
-    activate(&mut state, "ws_2", "Close clone…");
+    activate(&mut state, "ws_2", "Close branch…");
     let confirm = state.handle_input_bytes(b"\r");
     assert_eq!(
         jobs(&confirm),
         vec![(
             "/repo.clones/feat".to_owned(),
-            strings(&["clone", "close", "feat", "--no-push", "--yes"])
+            strings(&["branch", "close", "feat", "--no-push", "--yes"])
         )]
     );
     assert!(
@@ -287,7 +287,7 @@ fn tick(state: &mut ClientShellState, after: std::time::Duration) -> ClientShell
 fn clone_runs_on_the_server_through_exec_and_poll() {
     use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
     let mut state = state_with(clone_snapshot());
-    activate(&mut state, "ws_1", "New clone…");
+    activate(&mut state, "ws_1", "New branch…");
     let run = state.handle_input_bytes(b"feat-2\r");
     let sent = requests(&run);
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -295,7 +295,7 @@ fn clone_runs_on_the_server_through_exec_and_poll() {
         panic!("jonggrang.exec expected: {sent:?}");
     };
     assert_eq!(params.root, "/repo");
-    assert_eq!(params.args, strings(&["clone", "feat-2"]));
+    assert_eq!(params.args, strings(&["branch", "feat-2"]));
     assert_eq!(
         state
             .visible_endpoint_notice
@@ -351,7 +351,7 @@ fn clone_runs_on_the_server_through_exec_and_poll() {
     ));
     assert!(state.jonggrang_jobs.is_empty());
     let notice = state.visible_endpoint_notice.as_ref().expect("notice");
-    assert_eq!(notice.title, "New clone feat-2 failed");
+    assert_eq!(notice.title, "New branch feat-2 failed");
     assert_eq!(notice.body, "branch clone/feat-2 already exists");
     assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
 }
@@ -361,7 +361,7 @@ fn old_server_without_exec_gets_a_clear_notice() {
     // A server that advertises its methods but not jonggrang.exec: nothing is sent.
     let mut state = state_with(clone_snapshot());
     state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
-    activate(&mut state, "ws_2", "Close clone…");
+    activate(&mut state, "ws_2", "Close branch…");
     let confirm = state.handle_input_bytes(b"\r");
     assert!(requests(&confirm).is_empty());
     let notice = state.visible_endpoint_notice.as_ref().expect("notice");
@@ -370,7 +370,7 @@ fn old_server_without_exec_gets_a_clear_notice() {
 
     // A server that answers `unsupported_method`.
     let mut state = state_with(clone_snapshot());
-    activate(&mut state, "ws_2", "Close clone…");
+    activate(&mut state, "ws_2", "Close branch…");
     let confirm = state.handle_input_bytes(b"\r");
     let sent = requests(&confirm);
     assert_eq!(sent.len(), 1);
@@ -383,7 +383,7 @@ fn old_server_without_exec_gets_a_clear_notice() {
         }),
     );
     let notice = state.visible_endpoint_notice.as_ref().expect("notice");
-    assert_eq!(notice.title, "Close clone feat failed");
+    assert_eq!(notice.title, "Close branch feat failed");
     assert!(notice.body.contains("too old"), "{}", notice.body);
     assert!(state.jonggrang_jobs.is_empty());
 }
@@ -406,7 +406,7 @@ fn job_summary_keeps_the_error_text() {
 fn new_clone_focuses_the_workspace_its_team_started_in() {
     use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
     let mut state = state_with(clone_snapshot());
-    activate(&mut state, "ws_1", "New clone…");
+    activate(&mut state, "ws_1", "New branch…");
     let run = state.handle_input_bytes(b"feat-2\r");
     let sent = requests(&run);
     let [(start_id, Method::JonggrangExec(_))] = sent.as_slice() else {
@@ -430,7 +430,7 @@ fn new_clone_focuses_the_workspace_its_team_started_in() {
                 success: true,
                 exit_code: Some(0),
                 stdout:
-                    "✔ workspace w3 (repo:feat-2)\nclone feat-2: workspace w3 in session repo\n"
+                    "✔ workspace w3 (repo:feat-2)\nbranch feat-2: workspace w3 in session repo\n"
                         .into(),
                 stderr: String::new(),
             }),
@@ -449,7 +449,7 @@ fn new_clone_focuses_the_workspace_its_team_started_in() {
         .collect();
     assert_eq!(focus, vec!["w3".to_owned()]);
     let notice = state.visible_endpoint_notice.as_ref().expect("notice");
-    assert_eq!(notice.title, "New clone feat-2");
+    assert_eq!(notice.title, "New branch feat-2");
 }
 
 #[test]
@@ -459,6 +459,11 @@ fn clone_workspace_reads_the_last_clone_line() {
         clone_workspace("x\nclone feat: workspace w7 in session repo\n").as_deref(),
         Some("w7")
     );
+    // An older jonggrang printed `clone <name>: …`.
+    assert_eq!(
+        clone_workspace("x\nbranch feat: workspace w8 in session repo\n").as_deref(),
+        Some("w8")
+    );
     assert_eq!(clone_workspace("✔ workspace w3 (repo:feat)\n"), None);
     assert_eq!(clone_workspace(""), None);
 }
@@ -467,7 +472,7 @@ fn clone_workspace_reads_the_last_clone_line() {
 fn close_clone_without_a_workspace_line_focuses_nothing() {
     use super::super::jonggrang::clone_workspace;
     assert_eq!(
-        clone_workspace("✔ closed clone feat: worktree removed, branch clone/feat kept\n"),
+        clone_workspace("✔ closed feat: worktree removed, branch clone/feat kept\n"),
         None
     );
 }

@@ -5,14 +5,14 @@
 //! server (`jonggrang attach --remote`) must not run `jonggrang …` on its own
 //! machine: the project lives next to the server. The server runs the command
 //! with its own executable and the client polls for the outcome, so a slow
-//! command (`clone`) never holds the client's serial endpoint lane.
+//! command (`branch`) never holds the client's serial endpoint lane.
 
 use serde::{Deserialize, Serialize};
 
 /// Start `jonggrang --root <root> <args…>` in `root` on the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct JonggrangExecParams {
-    /// Project (or clone) directory: the command's cwd and `--root`.
+    /// Project (or branch) directory: the command's cwd and `--root`.
     pub root: String,
     /// Subcommand and operands, without `--root` (see [`jonggrang_exec_allowed`]).
     pub args: Vec<String>,
@@ -69,7 +69,8 @@ fn operand(value: &str) -> bool {
 /// Whether `args` (after `--root <root>`) is one of the commands a client may
 /// run on the server. Everything else is rejected:
 ///
-/// - `clone [NAME]`, `clone close NAME [--no-push] [--yes]`, `clone list [--json]`
+/// - `branch [NAME]`, `branch close NAME [--no-push] [--yes]`,
+///   `branch list [--json]`, and the same under the old name `clone`
 /// - `--json agent list` (the hidden-agent ledger query)
 /// - `agent hide NAME`, `agent show NAME|--all`, `agent stop NAME`,
 ///   `agent rename OLD NEW`, `agent add --role worker --harness claude|pi`
@@ -77,9 +78,9 @@ fn operand(value: &str) -> bool {
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["clone"] => true,
-        ["clone", "list"] | ["clone", "list", "--json"] => true,
-        ["clone", "close", name, flags @ ..] => {
+        ["branch" | "clone"] => true,
+        ["branch" | "clone", "list"] | ["branch" | "clone", "list", "--json"] => true,
+        ["branch" | "clone", "close", name, flags @ ..] => {
             operand(name)
                 && flags.len() <= 2
                 && flags
@@ -87,7 +88,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
                     .all(|flag| matches!(*flag, "--no-push" | "--yes"))
                 && (flags.len() < 2 || flags[0] != flags[1])
         }
-        ["clone", name] => operand(name) && !matches!(*name, "close" | "list"),
+        ["branch" | "clone", name] => operand(name) && !matches!(*name, "close" | "list"),
         ["--json", "agent", "list"] => true,
         ["agent", "hide" | "stop", name] => operand(name),
         ["agent", "show", "--all"] => true,
@@ -109,14 +110,20 @@ mod tests {
 
     #[test]
     fn allowlist_accepts_the_client_commands() {
+        for verb in ["branch", "clone"] {
+            for args in [
+                &[verb][..],
+                &[verb, "feat-2"],
+                &[verb, "list"],
+                &[verb, "list", "--json"],
+                &[verb, "close", "feat"],
+                &[verb, "close", "feat", "--no-push", "--yes"],
+            ] {
+                assert!(allowed(args), "{args:?}");
+            }
+        }
         for args in [
-            &["clone"][..],
-            &["clone", "feat-2"],
-            &["clone", "list"],
-            &["clone", "list", "--json"],
-            &["clone", "close", "feat"],
-            &["clone", "close", "feat", "--no-push", "--yes"],
-            &["--json", "agent", "list"],
+            &["--json", "agent", "list"][..],
             &["agent", "hide", "worker-2"],
             &["agent", "show", "worker-2"],
             &["agent", "show", "--all"],
@@ -152,18 +159,26 @@ mod tests {
             &["agent", "hide", "--all"],
             &["agent", "hide", "a", "b"],
             &["agent", "rename", "a", "--json"],
-            &["clone", "--force"],
-            &["clone", "close"],
-            &["clone", "close", "feat", "--force"],
-            &["clone", "close", "feat", "--yes", "--yes"],
-            &["clone", "close", "feat", "--no-push", "--yes", "--no-push"],
-            &["clone", "close", "-x"],
-            &["clone", "a\nb"],
-            &["clone", "feat", "extra"],
             &["--json", "agent", "list", "--all"],
         ] {
             assert!(!allowed(args), "{args:?}");
         }
-        assert!(!allowed(&["clone", &"x".repeat(201)]));
+        for verb in ["branch", "clone"] {
+            for args in [
+                &[verb, "--force"][..],
+                &[verb, "close"],
+                &[verb, "close", "feat", "--force"],
+                &[verb, "close", "feat", "--yes", "--yes"],
+                &[verb, "close", "feat", "--no-push", "--yes", "--no-push"],
+                &[verb, "close", "-x"],
+                &[verb, "a\nb"],
+                &[verb, "feat", "extra"],
+                &["--root", "/elsewhere", verb],
+            ] {
+                assert!(!allowed(args), "{args:?}");
+            }
+            assert!(!allowed(&[verb, &"x".repeat(201)]));
+        }
+        assert!(!allowed(&["branches"]));
     }
 }

@@ -118,10 +118,11 @@ enum Cmd {
     /// Start the team in a candi workspace (tabs and agents from
     /// jonggrang.yaml, else the default team).
     Up(orchestrate::UpArgs),
-    /// An isolated team on its own branch worktree beside the repository:
-    /// `clone feat/login` keeps the branch verbatim, folder
+    /// An isolated team on its own branch, in a worktree beside the
+    /// repository: `branch feat/login` keeps the branch name verbatim, folder
     /// `<repo>.clones/feat-login`, own ledger and candi workspace.
-    /// `clone list`, `clone close [branch-or-slug]`.
+    /// `branch list`, `branch close [branch-or-slug]`. (`clone` is the old name.)
+    #[command(name = "branch", alias = "clone")]
     Clone(clone::CloneArgs),
     /// Show a tab's layout preset, or re-arrange its panes into one.
     Layout {

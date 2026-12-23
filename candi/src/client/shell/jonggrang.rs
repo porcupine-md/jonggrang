@@ -369,12 +369,12 @@ pub(super) fn clone_target(branch: Option<&str>, cwd: &str, linked: bool) -> Opt
     })
 }
 
-/// The clone a "Close clone…" confirmation closes.
+/// The branch worktree a "Close branch…" confirmation closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CloneTarget {
     /// Directory the command runs in (the clone's space directory).
     pub(super) root: String,
-    /// What `jonggrang clone close` is given: the branch, or the slug.
+    /// What `jonggrang branch close` is given: the branch, or the slug.
     pub(super) name: String,
     /// The clone's git branch, when it is on one.
     pub(super) branch: Option<String>,
@@ -385,8 +385,8 @@ pub(crate) struct CloneTarget {
 pub(crate) enum JonggrangPurpose {
     /// Show "Working…", then the outcome, as notices titled `title`.
     Report { title: String },
-    /// "New clone…": like `Report`, then focus the workspace the clone's
-    /// team was started in (named on `jonggrang clone`'s last line).
+    /// "New branch…": like `Report`, then focus the workspace the clone's
+    /// team was started in (named on `jonggrang branch`'s last line).
     NewClone { title: String },
     /// Show only a failure.
     Quiet { title: String },
@@ -431,32 +431,36 @@ pub(crate) struct JonggrangJob {
 pub(super) const JONGGRANG_POLL_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(300);
 
-/// `clone [branch]` (the branch name as typed); the server adds
+/// `branch [name]` (the branch name as typed); the server adds
 /// `--root <root>` (so a `JG_ROOT` it inherited cannot point the command at
 /// another project).
 pub(super) fn clone_args(name: &str) -> Vec<String> {
-    let mut args = vec!["clone".to_owned()];
+    let mut args = vec!["branch".to_owned()];
     if !name.is_empty() {
         args.push(name.to_owned());
     }
     args
 }
 
-/// Workspace a successful `jonggrang clone` started its team in: its line
-/// `clone <name>: workspace <id> in session <session>` (the last such line).
+/// Workspace a successful `jonggrang branch` started its team in: its line
+/// `branch <name>: workspace <id> in session <session>` (the last such line;
+/// an older jonggrang prints `clone <name>: …`).
 pub(super) fn clone_workspace(stdout: &str) -> Option<String> {
     stdout.lines().rev().find_map(|line| {
-        let rest = line.trim().strip_prefix("clone ")?;
+        let line = line.trim();
+        let rest = line
+            .strip_prefix("branch ")
+            .or_else(|| line.strip_prefix("clone "))?;
         let (_, rest) = rest.split_once(": workspace ")?;
         let id = rest.split_whitespace().next()?;
         (!id.is_empty()).then(|| id.to_owned())
     })
 }
 
-/// `clone close <branch-or-slug> --no-push --yes`: there is no terminal to answer its
+/// `branch close <branch-or-slug> --no-push --yes`: there is no terminal to answer its
 /// questions, and candi already asked.
 pub(super) fn close_clone_args(target: &CloneTarget) -> Vec<String> {
-    ["clone", "close", &target.name, "--no-push", "--yes"]
+    ["branch", "close", &target.name, "--no-push", "--yes"]
         .map(str::to_owned)
         .to_vec()
 }
@@ -1175,7 +1179,7 @@ impl ClientShellState {
         });
     }
 
-    /// Space menu "New clone…": ask for the clone's branch name.
+    /// Space menu "New branch…": ask for the branch name.
     pub(super) fn prompt_new_clone(&mut self, root: String) {
         self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
             title: "Branch name (e.g. feat/login)",
@@ -1184,7 +1188,7 @@ impl ClientShellState {
         }));
     }
 
-    /// `jonggrang clone [branch]` for the repository at `root`.
+    /// `jonggrang branch [name]` for the repository at `root`.
     pub(super) fn create_clone(
         &mut self,
         root: String,
@@ -1193,21 +1197,21 @@ impl ClientShellState {
     ) {
         let args = clone_args(name);
         let title = if name.is_empty() {
-            "New clone".to_owned()
+            "New branch".to_owned()
         } else {
-            format!("New clone {name}")
+            format!("New branch {name}")
         };
         self.start_jonggrang(root, args, JonggrangPurpose::NewClone { title }, outcome);
     }
 
-    /// Space menu "Close clone…": confirm first.
+    /// Space menu "Close branch…": confirm first.
     pub(super) fn confirm_close_clone(&mut self, target: CloneTarget) {
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 workspace_id: String::new(),
                 close_group: false,
                 tab_target: None,
-                title: format!("Close clone {}?", target.name),
+                title: format!("Close branch {}?", target.name),
                 detail: format!(
                 "Stops its team and deletes its folder (uncommitted changes are lost); {} stays.",
                 match &target.branch {
@@ -1221,10 +1225,10 @@ impl ClientShellState {
         ));
     }
 
-    /// `jonggrang clone close <name> --no-push --yes`: the user confirmed.
+    /// `jonggrang branch close <name> --no-push --yes`: the user confirmed.
     pub(super) fn close_clone(&mut self, target: CloneTarget, outcome: &mut ClientShellInput) {
         let args = close_clone_args(&target);
-        let title = format!("Close clone {}", target.name);
+        let title = format!("Close branch {}", target.name);
         self.run_jonggrang_job(target.root, args, title, outcome);
     }
 
