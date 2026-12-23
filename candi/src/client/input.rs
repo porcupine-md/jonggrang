@@ -325,6 +325,9 @@ fn send_unix_input_chunks(
         if !default_color_response && !flush_unix_palette_input(event_tx, pending_palette) {
             return false;
         }
+        // attach --remote: a drop of local files is uploaded and its paste
+        // rewritten here, so later input stays queued behind it in order.
+        let data = crate::remote::drop_upload::rewrite_remote_drop(data);
         let Some(event) = classify_unix_input(data, sgr_pixels, geometry) else {
             continue;
         };

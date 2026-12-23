@@ -871,6 +871,65 @@ impl RemoteSsh {
         ssh
     }
 
+    /// SSH for uploading dropped files from a remote attach client: the
+    /// attach's managed options (control master) and never a prompt, since
+    /// the client owns the terminal.
+    #[cfg(unix)]
+    pub(super) fn for_drop_upload(target: String, session_name: String) -> Self {
+        let manage = crate::config::Config::load()
+            .config
+            .remote
+            .manage_ssh_config;
+        let mut ssh = Self::new(target, manage, session_name);
+        ssh.noninteractive = true;
+        ssh
+    }
+
+    /// Run a POSIX `script` on the server, bounded by `deadline`.
+    #[cfg(unix)]
+    pub(super) fn drop_dir_output(&self, script: &str, deadline: Instant) -> io::Result<Output> {
+        let script = posix_remote_output_command(script);
+        let child = self
+            .command()
+            .arg("/bin/sh -s")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let output = wait_with_output_timeout(
+            child,
+            Some(script.into_bytes()),
+            deadline.saturating_duration_since(Instant::now()),
+            Arc::clone(&self.cancelled),
+        )?;
+        normalize_remote_output(output)
+    }
+
+    /// Copy `local` to `remote` (a path of shell-safe characters) on the
+    /// server through the attach's SSH transport, bounded by `deadline`.
+    #[cfg(unix)]
+    pub(super) fn upload_file(&self, local: &Path, remote: &str, deadline: Instant) -> io::Result<()> {
+        let file = std::fs::File::open(local)?;
+        let child = self
+            .command()
+            .arg(format!("umask 077 && cat > '{remote}'"))
+            .stdin(Stdio::from(file))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let output = wait_with_output_limit(
+            child,
+            deadline.saturating_duration_since(Instant::now()),
+            Arc::clone(&self.cancelled),
+            SSH_DIAGNOSTIC_OUTPUT_LIMIT,
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(command_failed("upload failed", &output))
+        }
+    }
+
     fn target(&self) -> &str {
         &self.target
     }

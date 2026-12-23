@@ -1,5 +1,7 @@
 mod args;
 mod attach;
+#[cfg(unix)]
+pub(crate) mod drop_upload;
 mod host;
 mod process;
 mod restart_policy;
