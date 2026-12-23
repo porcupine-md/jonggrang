@@ -19,6 +19,9 @@ pub(crate) struct ClientShellConfig {
     pub(super) sidebar_start_collapsed: bool,
     pub(super) sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     pub(super) mobile_width_threshold: u16,
+    pub(super) auto_compact: bool,
+    pub(super) auto_compact_width: u16,
+    pub(super) auto_compact_height: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) hide_tab_bar_when_single_tab: bool,
     pub(super) hint_bar: bool,
@@ -997,6 +1000,8 @@ pub(crate) struct ClientShellState {
     pub(super) jonggrang_servers: HashMap<ClientEndpointId, super::jonggrang::JonggrangServer>,
     /// Directories `tick_jonggrang` should ask the server about again.
     pub(super) jonggrang_root_refresh: Vec<String>,
+    /// Compact mode on a small terminal (see `auto_compact.rs`).
+    pub(super) auto_compact: super::auto_compact::AutoCompact,
     pub(super) outer_focused: Option<bool>,
     pub(super) ascii_input_source_active: bool,
     pub(super) pending_input_source_changes: Vec<bool>,
@@ -1146,6 +1151,7 @@ impl ClientShellState {
             jonggrang_ledger_refresh: Vec::new(),
             jonggrang_servers: HashMap::new(),
             jonggrang_root_refresh: Vec::new(),
+            auto_compact: Default::default(),
             outer_focused: None,
             ascii_input_source_active: false,
             pending_input_source_changes: Vec::new(),

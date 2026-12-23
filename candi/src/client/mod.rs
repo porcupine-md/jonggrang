@@ -2360,6 +2360,8 @@ async fn run_client_loop(
                         }
                         // jonggrang commands run on the server: send due polls.
                         shell.tick_jonggrang(now, &mut outcome);
+                        // Small terminal: compact mode, debounced.
+                        shell.tick_auto_compact(now, &mut outcome);
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)

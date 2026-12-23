@@ -142,6 +142,9 @@ impl ClientShellConfig {
             sidebar_start_collapsed: config.ui.sidebar_start_collapsed,
             sidebar_collapsed_mode: config.ui.sidebar_collapsed_mode,
             mobile_width_threshold: config.ui.mobile_width_threshold,
+            auto_compact: config.ui.auto_compact,
+            auto_compact_width: config.ui.auto_compact_width,
+            auto_compact_height: config.ui.auto_compact_height,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             hint_bar: config.ui.hint_bar,
@@ -370,6 +373,9 @@ impl ClientShellConfig {
                 self.sidebar_max_width = ui.sidebar_max_width;
                 self.sidebar_collapsed_mode = ui.sidebar_collapsed_mode;
                 self.mobile_width_threshold = ui.mobile_width_threshold;
+                self.auto_compact = ui.auto_compact;
+                self.auto_compact_width = ui.auto_compact_width;
+                self.auto_compact_height = ui.auto_compact_height;
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.hint_bar = ui.hint_bar;

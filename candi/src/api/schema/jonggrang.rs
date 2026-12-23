@@ -73,6 +73,7 @@ fn operand(value: &str) -> bool {
 /// - `--json agent list` (the hidden-agent ledger query)
 /// - `agent hide NAME`, `agent show NAME|--all`, `agent stop NAME`,
 ///   `agent rename OLD NEW`, `agent add --role worker --harness claude|pi`
+/// - `compact on|off|status` (auto compact mode on a small terminal)
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -93,6 +94,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "show", name] => operand(name),
         ["agent", "rename", old, new] => operand(old) && operand(new),
         ["agent", "add", "--role", "worker", "--harness", "claude" | "pi"] => true,
+        ["compact", "on" | "off" | "status"] => true,
         _ => false,
     }
 }
@@ -122,6 +124,9 @@ mod tests {
             &["agent", "rename", "worker-2", "fixer"],
             &["agent", "add", "--role", "worker", "--harness", "claude"],
             &["agent", "add", "--role", "worker", "--harness", "pi"],
+            &["compact", "on"],
+            &["compact", "off"],
+            &["compact", "status"],
         ] {
             assert!(allowed(args), "{args:?}");
         }
@@ -138,6 +143,9 @@ mod tests {
             &["board"],
             &["agent", "list"],
             &["agent", "forget", "--all"],
+            &["compact"],
+            &["compact", "toggle"],
+            &["compact", "on", "--json"],
             &["agent", "restart", "worker-2"],
             &["agent", "add", "--role", "lead", "--harness", "claude"],
             &["agent", "add", "--role", "worker", "--harness", "sh"],

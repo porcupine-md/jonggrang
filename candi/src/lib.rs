@@ -252,6 +252,15 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # Increase this for foldables, tablets, or wide phone terminals.
 # mobile_width_threshold = 64
 
+# Compact mode on a small terminal (width below auto_compact_width OR height
+# below auto_compact_height): the sidebar collapses (unless you toggled it by
+# hand) and, in a jonggrang project, `jonggrang compact on` hides the workers
+# and moves the board to its own tab. Undone once the terminal is 10 columns /
+# 5 rows past the threshold again. The mobile layout takes precedence.
+# auto_compact = true
+# auto_compact_width = 140
+# auto_compact_height = 35
+
 # Capture mouse input for Candi's mouse UI.
 # Set false to let the terminal handle normal clicks, such as Cmd-clicking URLs.
 # Pane apps like lazygit and btop can still receive mouse when they request it.

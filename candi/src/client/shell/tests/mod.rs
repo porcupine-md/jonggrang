@@ -242,6 +242,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
 }
 
 mod agents_worktrees_notifications;
+mod auto_compact;
 mod chrome_context;
 mod clone_menu;
 mod close_pane;

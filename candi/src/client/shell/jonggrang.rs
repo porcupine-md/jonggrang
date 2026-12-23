@@ -1048,7 +1048,7 @@ impl ClientShellState {
         endpoint_id == self.active_endpoint_id && self.refresh_open_pane_menu()
     }
 
-    fn jonggrang_notice_with(
+    pub(super) fn jonggrang_notice_with(
         &mut self,
         kind: ClientEndpointNoticeKind,
         title: &str,

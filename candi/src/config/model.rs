@@ -981,6 +981,14 @@ pub struct UiConfig {
     pub sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     /// Terminal width at or below which Candi uses the mobile single-column layout. Default: 64.
     pub mobile_width_threshold: u16,
+    /// Enter compact mode on a small terminal: collapse the sidebar and, in a
+    /// jonggrang project, run `jonggrang compact on` (workers hidden, board in
+    /// its own tab); undone when the terminal grows again. Default: true.
+    pub auto_compact: bool,
+    /// Compact mode below this terminal width (columns). Default: 140.
+    pub auto_compact_width: u16,
+    /// Compact mode below this terminal height (rows). Default: 35.
+    pub auto_compact_height: u16,
     /// Capture mouse input for Candi's mouse UI. Default: true.
     pub mouse_capture: bool,
     /// Copy text selected with the mouse. Default: true.
@@ -1248,6 +1256,9 @@ impl Default for UiConfig {
             sidebar_start_collapsed: false,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
+            auto_compact: true,
+            auto_compact_width: 140,
+            auto_compact_height: 35,
             mouse_capture: true,
             copy_on_select: true,
             host_cursor: HostCursorModeConfig::Auto,
@@ -1739,6 +1750,25 @@ mobile_width_threshold = 96
         assert_eq!(config.ui.sidebar_min_width, 12);
         assert_eq!(config.ui.sidebar_max_width, 80);
         assert_eq!(config.ui.mobile_width_threshold, 96);
+    }
+
+    #[test]
+    fn auto_compact_defaults_and_parses() {
+        let default_config = Config::default();
+        assert!(default_config.ui.auto_compact);
+        assert_eq!(default_config.ui.auto_compact_width, 140);
+        assert_eq!(default_config.ui.auto_compact_height, 35);
+
+        let toml = r#"
+[ui]
+auto_compact = false
+auto_compact_width = 120
+auto_compact_height = 30
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(!config.ui.auto_compact);
+        assert_eq!(config.ui.auto_compact_width, 120);
+        assert_eq!(config.ui.auto_compact_height, 30);
     }
 
     #[test]
