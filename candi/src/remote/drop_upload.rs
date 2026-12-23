@@ -320,6 +320,29 @@ pub(crate) trait DropUploader {
     fn upload(&mut self, local: &Path, remote: &str, deadline: Instant) -> io::Result<()>;
 }
 
+/// What the client shell is told about a drop upload. The stdin reader sends
+/// these on the client loop's event queue, so the shell can show a toast
+/// while the upload blocks the reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DropUploadEvent {
+    /// Uploading began; the shell shows progress only if it is still going
+    /// after a moment. `label` names the file (or "3 files").
+    Started { label: String },
+    /// The upload finished and the paste was rewritten.
+    Finished,
+    /// Nothing was uploaded; the local paste was forwarded. `reason` reads
+    /// as a short sentence fragment, e.g. "x.png is 73 MB (max 50 MB)".
+    Failed { reason: String },
+}
+
+/// Base name of `path` for user-facing text.
+fn display_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// What became of a paste.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DropRewrite {
@@ -348,7 +371,18 @@ fn unique_prefix() -> String {
 }
 
 /// Rewrite `data` when it is one bracketed paste of existing local files.
-pub(crate) fn rewrite_drop(data: &[u8], uploader: &mut dyn DropUploader) -> DropRewrite {
+#[cfg(test)]
+fn rewrite_drop(data: &[u8], uploader: &mut dyn DropUploader) -> DropRewrite {
+    rewrite_drop_with(data, uploader, &mut |_| {})
+}
+
+/// Rewrite `data` when it is one bracketed paste of existing local files,
+/// reporting `Started` to `notify` once an upload begins.
+fn rewrite_drop_with(
+    data: &[u8],
+    uploader: &mut dyn DropUploader,
+    notify: &mut dyn FnMut(DropUploadEvent),
+) -> DropRewrite {
     let Some(text) = crate::raw_input::complete_text_bracketed_paste(data) else {
         return DropRewrite::NotADrop;
     };
@@ -369,12 +403,18 @@ pub(crate) fn rewrite_drop(data: &[u8], uploader: &mut dyn DropUploader) -> Drop
         .find(|(_, size)| **size > MAX_DROP_FILE_BYTES)
     {
         return DropRewrite::Failed(format!(
-            "{} is {} MB; dropped files are uploaded up to {} MB",
-            dropped.path.display(),
-            size / (1024 * 1024),
+            "{} is {} MB (max {} MB)",
+            display_name(&dropped.path),
+            size.div_ceil(1024 * 1024),
             MAX_DROP_FILE_BYTES / (1024 * 1024)
         ));
     }
+    notify(DropUploadEvent::Started {
+        label: match payload.paths.as_slice() {
+            [only] => display_name(&only.path),
+            many => format!("{} files", many.len()),
+        },
+    });
     let deadline = Instant::now() + DROP_UPLOAD_TIMEOUT;
     let dir = match uploader.prepare(deadline) {
         Ok(dir) if safe_remote_dir(&dir) => dir,
@@ -388,7 +428,7 @@ pub(crate) fn rewrite_drop(data: &[u8], uploader: &mut dyn DropUploader) -> Drop
         }
         let remote = format!("{dir}/{}-{}", unique_prefix(), safe_basename(&dropped.path));
         if let Err(err) = uploader.upload(&dropped.path, &remote, deadline) {
-            return DropRewrite::Failed(format!("upload {}: {err}", dropped.path.display()));
+            return DropRewrite::Failed(format!("{}: {err}", display_name(&dropped.path)));
         }
         remote_paths.push(remote);
     }
@@ -449,10 +489,37 @@ fn remote_identity() -> Option<&'static (String, String)> {
         .as_ref()
 }
 
+/// Upload a drop through `uploader` and return the bytes to forward: the
+/// rewritten paste, or `data` unchanged. Every upload that starts ends with
+/// `Finished` or `Failed` sent to `notify`; a drop refused before uploading
+/// (file too big) sends only `Failed`.
+pub(crate) fn upload_drop(
+    data: Vec<u8>,
+    uploader: &mut dyn DropUploader,
+    notify: &mut dyn FnMut(DropUploadEvent),
+) -> Vec<u8> {
+    match rewrite_drop_with(&data, uploader, notify) {
+        DropRewrite::NotADrop => data,
+        DropRewrite::Rewritten(rewritten) => {
+            tracing::info!("uploaded dropped files to the remote server");
+            notify(DropUploadEvent::Finished);
+            rewritten
+        }
+        DropRewrite::Failed(reason) => {
+            tracing::warn!(%reason, "dropped files were not uploaded; pasting the local paths");
+            notify(DropUploadEvent::Failed { reason });
+            data
+        }
+    }
+}
+
 /// Stdin reader hook: in a remote attach client, upload a drop of local
-/// files and return the rewritten paste; otherwise (or on failure, which is
-/// logged) return `data` unchanged.
-pub(crate) fn rewrite_remote_drop(data: Vec<u8>) -> Vec<u8> {
+/// files and return the rewritten paste; otherwise (or on failure) return
+/// `data` unchanged. Progress and failures go to `notify` for the shell.
+pub(crate) fn rewrite_remote_drop(
+    data: Vec<u8>,
+    notify: &mut dyn FnMut(DropUploadEvent),
+) -> Vec<u8> {
     if !data.starts_with(PASTE_START) {
         return data;
     }
@@ -468,17 +535,7 @@ pub(crate) fn rewrite_remote_drop(data: Vec<u8>) -> Vec<u8> {
     let Ok(mut uploader) = uploader.lock() else {
         return data;
     };
-    match rewrite_drop(&data, &mut *uploader) {
-        DropRewrite::NotADrop => data,
-        DropRewrite::Rewritten(rewritten) => {
-            tracing::info!(target = %target, "uploaded dropped files to the remote server");
-            rewritten
-        }
-        DropRewrite::Failed(reason) => {
-            tracing::warn!(%reason, "dropped files were not uploaded; pasting the local paths");
-            data
-        }
-    }
+    upload_drop(data, &mut *uploader, notify)
 }
 
 #[cfg(test)]
@@ -760,6 +817,72 @@ mod tests {
             rewrite_drop(&data, &mut fake),
             DropRewrite::Failed(_)
         ));
+    }
+
+    fn upload_events(data: Vec<u8>, fake: &mut FakeUploader) -> (Vec<u8>, Vec<DropUploadEvent>) {
+        let mut events = Vec::new();
+        let out = upload_drop(data, fake, &mut |event| events.push(event));
+        (out, events)
+    }
+
+    #[test]
+    fn failed_uploads_tell_the_shell_why() {
+        let scratch = Scratch::new("notify-fail");
+        let file = scratch.file("x.png", 4);
+        let data = paste(&file.display().to_string());
+        let mut fake = FakeUploader {
+            fail_upload: true,
+            ..uploader()
+        };
+        let (out, events) = upload_events(data.clone(), &mut fake);
+        assert_eq!(out, data, "the local paste is forwarded");
+        assert_eq!(
+            events,
+            [
+                DropUploadEvent::Started {
+                    label: "x.png".into()
+                },
+                DropUploadEvent::Failed {
+                    reason: "x.png: broken pipe".into()
+                },
+            ]
+        );
+
+        let big = scratch.file("big.png", MAX_DROP_FILE_BYTES + 3 * 1024 * 1024);
+        let data = paste(&big.display().to_string());
+        let (out, events) = upload_events(data.clone(), &mut uploader());
+        assert_eq!(out, data);
+        assert_eq!(
+            events,
+            [DropUploadEvent::Failed {
+                reason: "big.png is 53 MB (max 50 MB)".into()
+            }],
+            "an oversized drop fails before any upload starts"
+        );
+    }
+
+    #[test]
+    fn successful_uploads_start_then_finish_and_non_drops_say_nothing() {
+        let scratch = Scratch::new("notify-ok");
+        let a = scratch.file("a.png", 1);
+        let b = scratch.file("b.png", 1);
+        let (out, events) = upload_events(
+            paste(&format!("{} {}", a.display(), b.display())),
+            &mut uploader(),
+        );
+        assert_ne!(out, paste(&format!("{} {}", a.display(), b.display())));
+        assert_eq!(
+            events,
+            [
+                DropUploadEvent::Started {
+                    label: "2 files".into()
+                },
+                DropUploadEvent::Finished,
+            ]
+        );
+        let (out, events) = upload_events(paste("hello"), &mut uploader());
+        assert_eq!(out, paste("hello"));
+        assert!(events.is_empty());
     }
 
     #[test]

@@ -247,6 +247,7 @@ mod clone_menu;
 mod close_pane;
 mod close_tab;
 mod copy;
+mod drop_upload;
 mod endpoint_requests;
 mod endpoints;
 mod graphics;

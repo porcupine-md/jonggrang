@@ -1041,6 +1041,19 @@ async fn run_client_loop(
                 }
             }
             #[cfg(unix)]
+            ClientLoopEvent::DropUpload(event) => {
+                let (width, height) = state.reported_size;
+                let frame = state.shell.as_mut().and_then(|shell| {
+                    shell
+                        .drop_upload_event(event, now)
+                        .then(|| shell.compose(width, height))
+                        .flatten()
+                });
+                if let Some(frame) = frame {
+                    state.present_frame(frame);
+                }
+            }
+            #[cfg(unix)]
             ClientLoopEvent::DirectGraphicsResponse(response) => {
                 let pending_key = state
                     .pending_surface_graphics
@@ -2350,6 +2363,7 @@ async fn run_client_loop(
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
+                            | shell.tick_drop_upload(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now);
                         let frame = outcome

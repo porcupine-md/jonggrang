@@ -327,7 +327,11 @@ fn send_unix_input_chunks(
         }
         // attach --remote: a drop of local files is uploaded and its paste
         // rewritten here, so later input stays queued behind it in order.
-        let data = crate::remote::drop_upload::rewrite_remote_drop(data);
+        // Its progress and failures reach the shell as toasts; they are queued
+        // before the paste, so the shell hears of a failure first.
+        let data = crate::remote::drop_upload::rewrite_remote_drop(data, &mut |event| {
+            let _ = event_tx.blocking_send(ClientLoopEvent::DropUpload(event));
+        });
         let Some(event) = classify_unix_input(data, sgr_pixels, geometry) else {
             continue;
         };

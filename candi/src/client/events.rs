@@ -8,6 +8,9 @@ pub(super) enum ClientLoopEvent {
     PixelMouse(Vec<u8>, crate::input::mouse::HostGeometry),
     #[cfg(unix)]
     DirectGraphicsResponse(direct_graphics::Response),
+    /// attach --remote: progress or failure of a dropped-file upload.
+    #[cfg(unix)]
+    DropUpload(crate::remote::drop_upload::DropUploadEvent),
     #[cfg(windows)]
     StdinEvents(Vec<crate::protocol::ClientInputEvent>),
     #[cfg(windows)]

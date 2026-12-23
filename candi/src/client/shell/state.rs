@@ -984,6 +984,9 @@ pub(crate) struct ClientShellState {
     pub(super) queued_notifications: VecDeque<ClientVisibleNotification>,
     pub(super) endpoint_notice_seen: HashSet<ClientEndpointNoticeKey>,
     pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
+    /// attach --remote: a running drop upload's label and when its progress
+    /// toast is due (see `drop_upload.rs`).
+    pub(super) drop_upload_progress: Option<(String, std::time::Instant)>,
     /// jonggrang commands running on the server, polled by `tick_jonggrang`.
     pub(super) jonggrang_jobs: Vec<super::jonggrang::JonggrangJob>,
     /// Hidden-agent ledger rows per project root, as the server last reported them.
@@ -1137,6 +1140,7 @@ impl ClientShellState {
             queued_notifications: VecDeque::new(),
             endpoint_notice_seen: HashSet::new(),
             visible_endpoint_notice: None,
+            drop_upload_progress: None,
             jonggrang_jobs: Vec::new(),
             jonggrang_ledgers: HashMap::new(),
             jonggrang_ledger_refresh: Vec::new(),
