@@ -527,6 +527,7 @@ impl ClientShellState {
             }
             (
                 PendingEndpointKind::Generic
+                | PendingEndpointKind::Jonggrang(_)
                 | PendingEndpointKind::PopupCommand
                 | PendingEndpointKind::BoardSplit
                 | PendingEndpointKind::ReloadConfig

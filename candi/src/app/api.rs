@@ -4,6 +4,7 @@ mod agent_view;
 mod agents;
 mod env;
 mod integrations;
+mod jonggrang;
 mod layouts;
 mod panes;
 pub(crate) mod plugins;
@@ -1187,6 +1188,10 @@ impl App {
                 };
             }
             Method::PaneSendKeys(params) => return self.handle_pane_send_keys(request.id, params),
+            Method::JonggrangExec(params) => return self.handle_jonggrang_exec(request.id, params),
+            Method::JonggrangExecResult(params) => {
+                return self.handle_jonggrang_exec_result(request.id, params);
+            }
             Method::IntegrationList(_) => {
                 return self.handle_integration_list(request.id);
             }

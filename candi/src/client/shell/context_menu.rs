@@ -205,7 +205,13 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
-        let jonggrang = super::jonggrang::pane_context(snapshot, &pane_id);
+        let jonggrang = super::jonggrang::pane_context(snapshot, &pane_id, &self.jonggrang_ledgers);
+        if let Some(context) = &jonggrang {
+            // Hidden agents only the server's ledger knows arrive with its answer.
+            self.jonggrang_ledger_refresh
+                .retain(|root| root != &context.root);
+            self.jonggrang_ledger_refresh.push(context.root.clone());
+        }
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,

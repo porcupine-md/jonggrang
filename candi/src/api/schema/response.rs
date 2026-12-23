@@ -278,6 +278,16 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    /// `jonggrang.exec` started a job on the server: poll it with `jonggrang.exec.result`.
+    JonggrangExecStarted {
+        job: String,
+    },
+    /// `jonggrang.exec.result`: `outcome` is absent while the job still runs.
+    JonggrangExecResult {
+        job: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<super::jonggrang::JonggrangExecOutcome>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

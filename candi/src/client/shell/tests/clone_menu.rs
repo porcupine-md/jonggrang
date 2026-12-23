@@ -61,9 +61,12 @@ fn jobs(outcome: &ClientShellInput) -> Vec<(String, Vec<String>)> {
         .actions
         .iter()
         .filter_map(|action| match action {
-            ClientShellAction::RunJonggrangJob { cwd, args, .. } => {
-                Some((cwd.clone(), args.clone()))
-            }
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::JonggrangExec(params) => {
+                    Some((params.root.clone(), params.args.clone()))
+                }
+                _ => None,
+            },
             _ => None,
         })
         .collect()
@@ -120,10 +123,7 @@ fn new_clone_prompts_for_a_name_then_runs_jonggrang_clone() {
     assert!(state.overlay.is_none());
     assert_eq!(
         jobs(&run),
-        vec![(
-            "/repo".to_owned(),
-            strings(&["--root", "/repo", "clone", "feat-2"])
-        )]
+        vec![("/repo".to_owned(), strings(&["clone", "feat-2"]))]
     );
 }
 
@@ -132,10 +132,7 @@ fn new_clone_with_an_empty_name_lets_jonggrang_pick_one() {
     let mut state = state_with(clone_snapshot());
     activate(&mut state, "ws_1", "New clone…");
     let run = state.handle_input_bytes(b"\r");
-    assert_eq!(
-        jobs(&run),
-        vec![("/repo".to_owned(), strings(&["--root", "/repo", "clone"]))]
-    );
+    assert_eq!(jobs(&run), vec![("/repo".to_owned(), strings(&["clone"]))]);
 }
 
 #[test]
@@ -174,45 +171,150 @@ fn close_clone_confirms_then_runs_clone_close() {
         jobs(&confirm),
         vec![(
             "/repo.clones/feat".to_owned(),
-            strings(&[
-                "--root",
-                "/repo.clones/feat",
-                "clone",
-                "close",
-                "feat",
-                "--no-push",
-                "--yes"
-            ])
+            strings(&["clone", "close", "feat", "--no-push", "--yes"])
         )]
     );
     assert!(
-        !confirm
-            .actions
-            .iter()
-            .any(|action| matches!(action, ClientShellAction::Endpoint { .. })),
+        !confirm.actions.iter().any(|action| matches!(
+            action,
+            ClientShellAction::Endpoint { request, .. }
+                if !matches!(request.method, crate::api::schema::Method::JonggrangExec(_))
+        )),
         "confirming closes the clone, not the space"
     );
 }
 
+/// The request ids and methods of the endpoint actions in `outcome`.
+fn requests(outcome: &ClientShellInput) -> Vec<(String, crate::api::schema::Method)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => {
+                Some((request.id.clone(), request.method.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer(
+    state: &mut ClientShellState,
+    request_id: &str,
+    result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+) -> bool {
+    state.handle_endpoint_result("boot-1", request_id, result).0
+}
+
+fn tick(state: &mut ClientShellState, after: std::time::Duration) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now() + after, &mut outcome);
+    outcome
+}
+
 #[test]
-fn finished_jobs_become_notices() {
-    let mut state = state_with(snapshot());
-    let (tx, rx) = std::sync::mpsc::channel();
-    state
-        .jonggrang_jobs
-        .push(super::super::jonggrang::JonggrangJob {
-            title: "New clone feat".into(),
-            result: rx,
-        });
-    assert!(!state.tick_endpoint_error(std::time::Instant::now()));
-    tx.send(Err("branch clone/feat already exists".into()))
-        .unwrap();
-    assert!(state.tick_endpoint_error(std::time::Instant::now()));
+fn clone_runs_on_the_server_through_exec_and_poll() {
+    use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
+    let mut state = state_with(clone_snapshot());
+    activate(&mut state, "ws_1", "New clone…");
+    let run = state.handle_input_bytes(b"feat-2\r");
+    let sent = requests(&run);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (start_id, Method::JonggrangExec(params)) = &sent[0] else {
+        panic!("jonggrang.exec expected: {sent:?}");
+    };
+    assert_eq!(params.root, "/repo");
+    assert_eq!(params.args, strings(&["clone", "feat-2"]));
+    assert_eq!(
+        state
+            .visible_endpoint_notice
+            .as_ref()
+            .map(|notice| notice.body.as_str()),
+        Some("Working…")
+    );
+
+    answer(
+        &mut state,
+        start_id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-1".into() }),
+    );
+    assert!(
+        requests(&tick(&mut state, std::time::Duration::ZERO)).is_empty(),
+        "not due yet"
+    );
+    let poll = requests(&tick(&mut state, std::time::Duration::from_secs(1)));
+    let [(poll_id, Method::JonggrangExecResult(target))] = poll.as_slice() else {
+        panic!("one poll expected: {poll:?}");
+    };
+    assert_eq!(target.job, "jg-1");
+    assert!(
+        requests(&tick(&mut state, std::time::Duration::from_secs(2))).is_empty(),
+        "one poll in flight at a time"
+    );
+
+    // Still running: poll again later.
+    answer(
+        &mut state,
+        poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-1".into(),
+            outcome: None,
+        }),
+    );
+    let again = requests(&tick(&mut state, std::time::Duration::from_secs(1)));
+    let [(again_id, Method::JonggrangExecResult(_))] = again.as_slice() else {
+        panic!("second poll expected: {again:?}");
+    };
+    assert!(answer(
+        &mut state,
+        again_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-1".into(),
+            outcome: Some(JonggrangExecOutcome {
+                success: false,
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "Error: branch clone/feat-2 already exists\n".into(),
+            }),
+        }),
+    ));
     assert!(state.jonggrang_jobs.is_empty());
     let notice = state.visible_endpoint_notice.as_ref().expect("notice");
-    assert_eq!(notice.title, "New clone feat failed");
-    assert_eq!(notice.body, "branch clone/feat already exists");
+    assert_eq!(notice.title, "New clone feat-2 failed");
+    assert_eq!(notice.body, "branch clone/feat-2 already exists");
     assert_eq!(notice.key.kind, ClientEndpointNoticeKind::Rejected);
+}
+
+#[test]
+fn old_server_without_exec_gets_a_clear_notice() {
+    // A server that advertises its methods but not jonggrang.exec: nothing is sent.
+    let mut state = state_with(clone_snapshot());
+    state.set_endpoint_methods(Some(vec!["pane.focus".into()]));
+    activate(&mut state, "ws_2", "Close clone…");
+    let confirm = state.handle_input_bytes(b"\r");
+    assert!(requests(&confirm).is_empty());
+    let notice = state.visible_endpoint_notice.as_ref().expect("notice");
+    assert!(notice.body.contains("jonggrang.exec"), "{}", notice.body);
+    assert!(notice.body.contains("Update"), "{}", notice.body);
+
+    // A server that answers `unsupported_method`.
+    let mut state = state_with(clone_snapshot());
+    activate(&mut state, "ws_2", "Close clone…");
+    let confirm = state.handle_input_bytes(b"\r");
+    let sent = requests(&confirm);
+    assert_eq!(sent.len(), 1);
+    answer(
+        &mut state,
+        &sent[0].0,
+        Err(ClientShellEndpointError {
+            code: Some("unsupported_method".into()),
+            message: "method \"jonggrang.exec\" is not available on this machine".into(),
+        }),
+    );
+    let notice = state.visible_endpoint_notice.as_ref().expect("notice");
+    assert_eq!(notice.title, "Close clone feat failed");
+    assert!(notice.body.contains("too old"), "{}", notice.body);
+    assert!(state.jonggrang_jobs.is_empty());
 }
 
 #[test]

@@ -2209,6 +2209,39 @@
           ],
           "type": "object"
         },
+        "JonggrangExecParams": {
+          "description": "Start `jonggrang --root <root> <args…>` in `root` on the server.",
+          "properties": {
+            "args": {
+              "description": "Subcommand and operands, without `--root` (see [`jonggrang_exec_allowed`]).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "root": {
+              "description": "Project (or clone) directory: the command's cwd and `--root`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "root",
+            "args"
+          ],
+          "type": "object"
+        },
+        "JonggrangExecResultParams": {
+          "description": "Poll a job started by `jonggrang.exec`.",
+          "properties": {
+            "job": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "job"
+          ],
+          "type": "object"
+        },
         "LayoutApplyParams": {
           "properties": {
             "focus": {
@@ -6268,6 +6301,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "jonggrang.exec",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/JonggrangExecParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "jonggrang.exec.result",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/JonggrangExecResultParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7622,6 +7687,36 @@
           },
           "required": [
             "messages"
+          ],
+          "type": "object"
+        },
+        "JonggrangExecOutcome": {
+          "description": "Outcome of a `jonggrang.exec` job.",
+          "properties": {
+            "exit_code": {
+              "description": "Exit code; absent when the process was killed by a signal or did not start.",
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "stderr": {
+              "description": "Tail of stderr (bounded).",
+              "type": "string"
+            },
+            "stdout": {
+              "description": "Tail of stdout (bounded).",
+              "type": "string"
+            },
+            "success": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "success",
+            "stdout",
+            "stderr"
           ],
           "type": "object"
         },
@@ -10369,6 +10464,50 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`jonggrang.exec` started a job on the server: poll it with `jonggrang.exec.result`.",
+              "properties": {
+                "job": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "jonggrang_exec_started",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "job"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`jonggrang.exec.result`: `outcome` is absent while the job still runs.",
+              "properties": {
+                "job": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/JonggrangExecOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "jonggrang_exec_result",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "job"
               ],
               "type": "object"
             }

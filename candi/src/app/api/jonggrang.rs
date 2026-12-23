@@ -1,0 +1,301 @@
+//! `jonggrang.exec` / `jonggrang.exec.result`: the server runs allowlisted
+//! jonggrang commands for its clients (see `api::schema::jonggrang`).
+//!
+//! A job runs on its own thread; the request answers at once with a job id and
+//! the client polls. Jobs live in a process-wide table: finished jobs are
+//! removed when polled, or after `UNCLAIMED_TTL` when nobody polls them.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::api::schema::{
+    jonggrang_exec_allowed, JonggrangExecOutcome, JonggrangExecParams, JonggrangExecResultParams,
+    ResponseResult,
+};
+use crate::app::App;
+
+use super::responses::{encode_error, encode_success};
+
+/// Jobs running at once; more are refused with `jonggrang_busy`.
+const MAX_RUNNING_JOBS: usize = 16;
+/// A finished job nobody polled is dropped after this.
+const UNCLAIMED_TTL: Duration = Duration::from_secs(600);
+/// stdout is returned whole up to this size (the ledger query is JSON), then tailed.
+const STDOUT_MAX_BYTES: usize = 256 * 1024;
+const STDERR_MAX_BYTES: usize = 16 * 1024;
+
+/// jonggrang identity variables of the server process: they would point the
+/// command at whatever agent or project launched the server.
+const SCRUBBED_VARS: [&str; 4] = ["JG_ROOT", "JG_AGENT", "JG_ROLE", "JG_KIND"];
+
+#[derive(Default)]
+struct Jobs {
+    next: u64,
+    running: HashSet<String>,
+    finished: HashMap<String, (Instant, JonggrangExecOutcome)>,
+}
+
+static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(Mutex::default);
+
+type ExecError = (&'static str, String);
+
+fn lock_jobs() -> std::sync::MutexGuard<'static, Jobs> {
+    JOBS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The jonggrang executable this server runs inside.
+fn jonggrang_exe() -> Result<PathBuf, ExecError> {
+    let exe = std::env::current_exe().map_err(|err| {
+        (
+            "jonggrang_unavailable",
+            format!("cannot locate the jonggrang binary: {err}"),
+        )
+    })?;
+    let is_jonggrang = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("jonggrang"));
+    if !is_jonggrang {
+        return Err((
+            "jonggrang_unavailable",
+            "this server does not run inside the jonggrang binary".to_owned(),
+        ));
+    }
+    Ok(exe)
+}
+
+/// Validate and start a job; returns its id.
+pub(crate) fn start_job(params: &JonggrangExecParams) -> Result<String, ExecError> {
+    validate(params)?;
+    start_job_with(jonggrang_exe()?, params)
+}
+
+fn validate(params: &JonggrangExecParams) -> Result<(), ExecError> {
+    if !jonggrang_exec_allowed(&params.args) {
+        return Err((
+            "invalid_request",
+            format!(
+                "jonggrang.exec does not run `jonggrang {}`",
+                params.args.join(" ")
+            ),
+        ));
+    }
+    let root = Path::new(&params.root);
+    if !root.is_absolute() || !root.is_dir() {
+        return Err((
+            "invalid_request",
+            format!("{} is not a directory on the server", params.root),
+        ));
+    }
+    Ok(())
+}
+
+fn start_job_with(exe: PathBuf, params: &JonggrangExecParams) -> Result<String, ExecError> {
+    let job = {
+        let mut jobs = lock_jobs();
+        let now = Instant::now();
+        jobs.finished.retain(|_, (finished_at, _)| {
+            now.saturating_duration_since(*finished_at) < UNCLAIMED_TTL
+        });
+        if jobs.running.len() >= MAX_RUNNING_JOBS {
+            return Err((
+                "jonggrang_busy",
+                "too many jonggrang commands are running; retry shortly".to_owned(),
+            ));
+        }
+        jobs.next = jobs.next.wrapping_add(1);
+        let job = format!("jg-{}-{}", std::process::id(), jobs.next);
+        jobs.running.insert(job.clone());
+        job
+    };
+    let root = params.root.clone();
+    let args = params.args.clone();
+    let thread_job = job.clone();
+    let spawned = std::thread::Builder::new()
+        .name("jonggrang-exec".into())
+        .spawn(move || {
+            let outcome = run(&exe, &root, &args);
+            let mut jobs = lock_jobs();
+            jobs.running.remove(&thread_job);
+            jobs.finished.insert(thread_job, (Instant::now(), outcome));
+        });
+    if let Err(err) = spawned {
+        lock_jobs().running.remove(&job);
+        return Err((
+            "jonggrang_unavailable",
+            format!("could not start jonggrang: {err}"),
+        ));
+    }
+    Ok(job)
+}
+
+fn run(exe: &Path, root: &str, args: &[String]) -> JonggrangExecOutcome {
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null());
+    for name in SCRUBBED_VARS {
+        command.env_remove(name);
+    }
+    match command.output() {
+        Ok(output) => JonggrangExecOutcome {
+            success: output.status.success(),
+            exit_code: output.status.code(),
+            stdout: tail(&output.stdout, STDOUT_MAX_BYTES),
+            stderr: tail(&output.stderr, STDERR_MAX_BYTES),
+        },
+        Err(err) => JonggrangExecOutcome {
+            success: false,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: format!("run jonggrang: {err}"),
+        },
+    }
+}
+
+/// The last `max` bytes of `bytes` as text, cut at a line start when possible.
+fn tail(bytes: &[u8], max: usize) -> String {
+    if bytes.len() <= max {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let cut = &bytes[bytes.len() - max..];
+    let cut = cut
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(cut, |newline| &cut[newline + 1..]);
+    String::from_utf8_lossy(cut).into_owned()
+}
+
+/// `Ok(None)` while the job runs; a finished job is handed out once.
+pub(crate) fn poll_job(job: &str) -> Result<Option<JonggrangExecOutcome>, ExecError> {
+    let mut jobs = lock_jobs();
+    if let Some((_, outcome)) = jobs.finished.remove(job) {
+        return Ok(Some(outcome));
+    }
+    if jobs.running.contains(job) {
+        return Ok(None);
+    }
+    Err(("not_found", format!("no jonggrang job {job:?}")))
+}
+
+impl App {
+    pub(super) fn handle_jonggrang_exec(
+        &mut self,
+        id: String,
+        params: JonggrangExecParams,
+    ) -> String {
+        match start_job(&params) {
+            Ok(job) => encode_success(id, ResponseResult::JonggrangExecStarted { job }),
+            Err((code, message)) => encode_error(id, code, message),
+        }
+    }
+
+    pub(super) fn handle_jonggrang_exec_result(
+        &mut self,
+        id: String,
+        params: JonggrangExecResultParams,
+    ) -> String {
+        match poll_job(&params.job) {
+            Ok(outcome) => encode_success(
+                id,
+                ResponseResult::JonggrangExecResult {
+                    job: params.job,
+                    outcome,
+                },
+            ),
+            Err((code, message)) => encode_error(id, code, message),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(root: &str, args: &[&str]) -> JonggrangExecParams {
+        JonggrangExecParams {
+            root: root.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    fn wait(job: &str) -> JonggrangExecOutcome {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(outcome) = poll_job(job).expect("job known") {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "job {job} did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn exec_rejects_commands_off_the_allowlist_before_running_anything() {
+        let root = std::env::temp_dir().display().to_string();
+        let err = start_job(&params(&root, &["task", "done"])).unwrap_err();
+        assert_eq!(err.0, "invalid_request");
+        assert!(err.1.contains("task done"), "{}", err.1);
+        let err = start_job(&params("relative/dir", &["clone"])).unwrap_err();
+        assert_eq!(err.0, "invalid_request");
+        // The test binary is not jonggrang: an allowed command is refused, not run.
+        let err = start_job(&params(&root, &["clone", "list"])).unwrap_err();
+        assert_eq!(err.0, "jonggrang_unavailable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_runs_in_root_with_root_flag_and_reports_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("candi-jg-exec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-jonggrang");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\necho \"args: $*\"\necho \"cwd: $(pwd)\"\necho \"jg_root: ${JG_ROOT:-unset}\"\necho oops >&2\nexit 3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
+
+        let job = start_job_with(exe, &params(&root, &["clone", "feat"])).unwrap();
+        let outcome = wait(&job);
+        assert!(!outcome.success);
+        assert_eq!(outcome.exit_code, Some(3));
+        assert!(
+            outcome
+                .stdout
+                .contains(&format!("args: --root {root} clone feat")),
+            "{}",
+            outcome.stdout
+        );
+        assert!(
+            outcome.stdout.contains(&format!("cwd: {root}")),
+            "{}",
+            outcome.stdout
+        );
+        assert!(
+            outcome.stdout.contains("jg_root: unset"),
+            "{}",
+            outcome.stdout
+        );
+        assert_eq!(outcome.stderr.trim(), "oops");
+        // Handed out once.
+        assert_eq!(poll_job(&job).unwrap_err().0, "not_found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_keeps_the_end_at_a_line_start() {
+        assert_eq!(tail(b"a\nb\n", 10), "a\nb\n");
+        assert_eq!(tail(b"first line\nsecond\n", 9), "second\n");
+    }
+}

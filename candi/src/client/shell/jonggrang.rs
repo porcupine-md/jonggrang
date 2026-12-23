@@ -170,8 +170,17 @@ fn hidden_pane_name(
 /// A pane candi did not detect, or whose agent name is empty, still counts:
 /// its pane label, its title (`worker-2 · pi · …`) or the ledger supplies
 /// the name. Ledger rows are included even when the snapshot has no pane.
-pub(super) fn hidden_agents(snapshot: &ClientShellSnapshot, root: &str) -> Vec<String> {
-    hidden_agents_with(snapshot, root, &read_ledger_hidden(root))
+/// `ledgers` holds the rows the server last reported per project root.
+pub(super) fn hidden_agents(
+    snapshot: &ClientShellSnapshot,
+    root: &str,
+    ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+) -> Vec<String> {
+    hidden_agents_with(
+        snapshot,
+        root,
+        ledgers.get(root).map(Vec::as_slice).unwrap_or_default(),
+    )
 }
 
 pub(super) fn hidden_agents_with(
@@ -198,31 +207,9 @@ pub(super) fn hidden_agents_with(
     names
 }
 
-/// `jonggrang --json agent list`, hidden rows only. The client binary is
-/// jonggrang; tests (a different executable) skip the spawn.
-fn read_ledger_hidden(root: &str) -> Vec<LedgerHidden> {
-    let Ok(exe) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Some(file_name) = exe.file_name().and_then(|name| name.to_str()) else {
-        return Vec::new();
-    };
-    if !file_name.starts_with("jonggrang") {
-        return Vec::new();
-    }
-    let Ok(out) = std::process::Command::new(&exe)
-        .args(["--root", root, "--json", "agent", "list"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) else {
+/// Hidden rows of `jonggrang --json agent list` output.
+pub(super) fn parse_ledger_hidden(stdout: &str) -> Vec<LedgerHidden> {
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(stdout) else {
         return Vec::new();
     };
     rows.into_iter()
@@ -236,7 +223,16 @@ fn read_ledger_hidden(root: &str) -> Vec<LedgerHidden> {
         .collect()
 }
 
-pub(super) fn pane_context(snapshot: &ClientShellSnapshot, pane_id: &str) -> Option<JonggrangPane> {
+/// The ledger query `jonggrang.exec` runs for the hidden-agent list.
+pub(super) fn ledger_args() -> Vec<String> {
+    ["--json", "agent", "list"].map(str::to_owned).to_vec()
+}
+
+pub(super) fn pane_context(
+    snapshot: &ClientShellSnapshot,
+    pane_id: &str,
+    ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+) -> Option<JonggrangPane> {
     let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
     let root = project_of_pane(snapshot, pane)?;
     let agent = snapshot
@@ -245,7 +241,7 @@ pub(super) fn pane_context(snapshot: &ClientShellSnapshot, pane_id: &str) -> Opt
         .find(|agent| agent.pane_id == pane_id)
         .and_then(|agent| agent.name.clone())
         .filter(|name| !name.is_empty());
-    let hidden_agents = hidden_agents(snapshot, &root);
+    let hidden_agents = hidden_agents(snapshot, &root, ledgers);
     Some(JonggrangPane {
         hidden: in_hidden_tab(snapshot, &pane.tab_id),
         root,
@@ -331,45 +327,55 @@ pub(crate) struct CloneTarget {
     pub(super) name: String,
 }
 
-/// A jonggrang command running on its own thread: `Ok(summary)` or
-/// `Err(error text)`.
+/// What the client does with a `jonggrang.exec` job's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JonggrangPurpose {
+    /// Show "Working…", then the outcome, as notices titled `title`.
+    Report { title: String },
+    /// Show only a failure.
+    Quiet { title: String },
+    /// Refresh the hidden-agent ledger of `root`; failures stay silent.
+    Ledger { root: String },
+}
+
+/// A pending `jonggrang.exec` request or poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JonggrangRequest {
+    Start { purpose: JonggrangPurpose },
+    Poll { job: String },
+}
+
+/// A jonggrang command running on the server, polled until it ends.
+#[derive(Debug, Clone)]
 pub(crate) struct JonggrangJob {
-    pub(super) title: String,
-    pub(super) result: std::sync::mpsc::Receiver<Result<String, String>>,
+    pub(super) job: String,
+    pub(super) purpose: JonggrangPurpose,
+    /// Server the job runs on: it is polled only while that endpoint is active.
+    pub(super) endpoint_id: ClientEndpointId,
+    pub(super) next_poll: std::time::Instant,
+    pub(super) polling: bool,
 }
 
-impl std::fmt::Debug for JonggrangJob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JonggrangJob")
-            .field("title", &self.title)
-            .finish_non_exhaustive()
-    }
-}
+/// Delay between polls of a running job.
+pub(super) const JONGGRANG_POLL_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(300);
 
-/// `jonggrang --root <root> clone [name]`. `--root` keeps a `JG_ROOT`
-/// inherited by the client from pointing the command at another project.
-pub(super) fn clone_args(root: &str, name: &str) -> Vec<String> {
-    let mut args = vec!["--root".into(), root.to_owned(), "clone".into()];
+/// `clone [name]`; the server adds `--root <root>` (so a `JG_ROOT` it
+/// inherited cannot point the command at another project).
+pub(super) fn clone_args(name: &str) -> Vec<String> {
+    let mut args = vec!["clone".to_owned()];
     if !name.is_empty() {
         args.push(name.to_owned());
     }
     args
 }
 
-/// `jonggrang --root <root> clone close <name> --no-push --yes`: there is no
-/// terminal to answer its questions, and candi already asked.
+/// `clone close <name> --no-push --yes`: there is no terminal to answer its
+/// questions, and candi already asked.
 pub(super) fn close_clone_args(target: &CloneTarget) -> Vec<String> {
-    [
-        "--root",
-        &target.root,
-        "clone",
-        "close",
-        &target.name,
-        "--no-push",
-        "--yes",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    ["clone", "close", &target.name, "--no-push", "--yes"]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 /// Last non-empty lines of `text`, at most `max`.
@@ -408,26 +414,23 @@ pub(super) fn job_summary(success: bool, stdout: &str, stderr: &str) -> Result<S
     }
 }
 
-/// Run `jonggrang <args>` in `cwd` and wait for it (on a job thread).
-fn run_captured(cwd: &str, args: &[String]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|err| format!("jonggrang binary: {err}"))?;
-    let output = std::process::Command::new(exe)
-        .args(args)
-        .current_dir(cwd)
-        .env("NO_COLOR", "1")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("run jonggrang: {err}"))?;
-    job_summary(
-        output.status.success(),
-        &String::from_utf8_lossy(&output.stdout),
-        &String::from_utf8_lossy(&output.stderr),
-    )
-    .map_err(|err| {
-        if err.is_empty() {
-            format!("jonggrang exited with {}", output.status)
-        } else {
+/// Notice body for an error a server returned for `jonggrang.exec`.
+fn exec_error_text(error: &ClientShellEndpointError) -> String {
+    match error.code.as_deref() {
+        Some("unsupported_method" | "unknown_method") => "This server's jonggrang is too old to run jonggrang commands. Update jonggrang on the server and restart it.".to_owned(),
+        _ => error.message.clone(),
+    }
+}
+
+/// Notice body for a finished job.
+fn outcome_summary(outcome: &crate::api::schema::JonggrangExecOutcome) -> Result<String, String> {
+    job_summary(outcome.success, &outcome.stdout, &outcome.stderr).map_err(|err| {
+        if !err.is_empty() {
             err
+        } else if let Some(code) = outcome.exit_code {
+            format!("jonggrang exited with code {code}")
+        } else {
+            "jonggrang did not exit normally".to_owned()
         }
     })
 }
@@ -583,7 +586,7 @@ impl ClientShellState {
         let Some(pane_id) = snapshot.focused_pane_id.clone() else {
             return;
         };
-        match pane_context(snapshot, &pane_id) {
+        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers) {
             Some(JonggrangPane {
                 root,
                 agent: Some(name),
@@ -607,94 +610,243 @@ impl ClientShellState {
         let Some(pane_id) = snapshot.focused_pane_id.clone() else {
             return;
         };
-        match pane_context(snapshot, &pane_id) {
+        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers) {
             Some(context) if !context.hidden_agents.is_empty() => {
+                self.refresh_jonggrang_ledger(&context.root);
                 let (x, y) = self.pane_menu_origin(&pane_id);
                 self.open_hidden_agents_menu(context.root, context.hidden_agents, x, y);
             }
-            Some(_) => self.jonggrang_notice("No hidden agents."),
+            Some(context) => {
+                // The server's ledger may know agents the snapshot does not show.
+                self.refresh_jonggrang_ledger(&context.root);
+                self.jonggrang_notice("No hidden agents.")
+            }
             None => self.jonggrang_notice(NOT_PROJECT),
         }
         outcome.repaint = true;
     }
 
-    /// Run `jonggrang <args>` in `cwd` and report how it ended as a notice.
+    /// Run `jonggrang <args>` in `root` on the server and report how it ended.
     pub(super) fn run_jonggrang_job(
         &mut self,
-        cwd: String,
+        root: String,
         args: Vec<String>,
         title: String,
         outcome: &mut ClientShellInput,
     ) {
-        outcome
-            .actions
-            .push(ClientShellAction::RunJonggrangJob { cwd, args, title });
+        self.start_jonggrang(root, args, JonggrangPurpose::Report { title }, outcome);
+    }
+
+    /// Send `jonggrang.exec`; `tick_jonggrang` polls the job it starts.
+    pub(super) fn start_jonggrang(
+        &mut self,
+        root: String,
+        args: Vec<String>,
+        purpose: JonggrangPurpose,
+        outcome: &mut ClientShellInput,
+    ) {
+        let method =
+            crate::api::schema::Method::JonggrangExec(crate::api::schema::JonggrangExecParams {
+                root,
+                args,
+            });
+        if matches!(purpose, JonggrangPurpose::Ledger { .. })
+            && (!self.endpoint_is_online(&self.active_endpoint_id)
+                || !self.supports_endpoint_method(&method))
+        {
+            // A background refresh never raises an "unavailable" notice.
+            return;
+        }
+        let report = match &purpose {
+            JonggrangPurpose::Report { title } => Some(title.clone()),
+            _ => None,
+        };
+        let sent = self.push_endpoint_method_with_kind(
+            method,
+            PendingEndpointKind::Jonggrang(JonggrangRequest::Start { purpose }),
+            outcome,
+        );
+        if let (true, Some(title)) = (sent, report) {
+            self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, &title, "Working…", 60);
+        }
         outcome.repaint = true;
     }
 
-    /// Start a `RunJonggrangJob`: the command runs on its own thread; the
-    /// timer tick (`tick_jonggrang_jobs`) turns its result into a notice.
-    pub(crate) fn start_jonggrang_job(&mut self, cwd: String, args: Vec<String>, title: String) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("jonggrang-job".into())
-            .spawn(move || {
-                let _ = tx.send(run_captured(&cwd, &args));
-            });
-        match spawned {
-            Ok(_) => {
-                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, &title, "Working…", 60);
-                self.jonggrang_jobs.push(JonggrangJob { title, result: rx });
+    /// Timer tick: query queued ledgers and poll running jobs that are due.
+    pub(crate) fn tick_jonggrang(
+        &mut self,
+        now: std::time::Instant,
+        outcome: &mut ClientShellInput,
+    ) {
+        for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
+            self.start_jonggrang(
+                root.clone(),
+                ledger_args(),
+                JonggrangPurpose::Ledger { root },
+                outcome,
+            );
+        }
+        let due: Vec<String> = self
+            .jonggrang_jobs
+            .iter()
+            .filter(|job| {
+                !job.polling && now >= job.next_poll && self.endpoint_is_active(&job.endpoint_id)
+            })
+            .map(|job| job.job.clone())
+            .collect();
+        for job in due {
+            let sent = self.push_endpoint_method_with_kind(
+                crate::api::schema::Method::JonggrangExecResult(
+                    crate::api::schema::JonggrangExecResultParams { job: job.clone() },
+                ),
+                PendingEndpointKind::Jonggrang(JonggrangRequest::Poll { job: job.clone() }),
+                outcome,
+            );
+            if let Some(entry) = self
+                .jonggrang_jobs
+                .iter_mut()
+                .find(|entry| entry.job == job)
+            {
+                if sent {
+                    entry.polling = true;
+                } else {
+                    entry.next_poll = now + JONGGRANG_POLL_INTERVAL;
+                }
             }
-            Err(err) => self.jonggrang_notice_with(
-                ClientEndpointNoticeKind::Rejected,
-                &title,
-                &format!("could not start jonggrang: {err}"),
-                10,
-            ),
         }
     }
 
-    /// Report the jobs that ended. Returns whether a notice changed.
-    pub(super) fn tick_jonggrang_jobs(&mut self) -> bool {
-        if self.jonggrang_jobs.is_empty() {
-            return false;
+    /// Queue a ledger query for `root` (sent on the next tick).
+    pub(super) fn refresh_jonggrang_ledger(&mut self, root: &str) {
+        if !self
+            .jonggrang_ledger_refresh
+            .iter()
+            .any(|queued| queued == root)
+        {
+            self.jonggrang_ledger_refresh.push(root.to_owned());
         }
-        let mut changed = false;
-        let mut running = Vec::new();
-        for job in std::mem::take(&mut self.jonggrang_jobs) {
-            match job.result.try_recv() {
-                Ok(Ok(body)) => {
-                    self.jonggrang_notice_with(
-                        ClientEndpointNoticeKind::Info,
-                        &job.title,
-                        &body,
-                        6,
-                    );
-                    changed = true;
+    }
+
+    /// A `jonggrang.exec` or `jonggrang.exec.result` response arrived.
+    pub(super) fn complete_jonggrang_request(
+        &mut self,
+        request: JonggrangRequest,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        use crate::api::schema::ResponseResult;
+        match request {
+            JonggrangRequest::Start { purpose } => match result {
+                Ok(ResponseResult::JonggrangExecStarted { job }) => {
+                    self.jonggrang_jobs.push(JonggrangJob {
+                        job,
+                        purpose,
+                        endpoint_id: self.active_endpoint_id.clone(),
+                        next_poll: std::time::Instant::now() + JONGGRANG_POLL_INTERVAL,
+                        polling: false,
+                    });
+                    (false, Vec::new())
                 }
-                Ok(Err(body)) => {
-                    self.jonggrang_notice_with(
-                        ClientEndpointNoticeKind::Rejected,
-                        &format!("{} failed", job.title),
-                        &body,
-                        12,
-                    );
-                    changed = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => running.push(job),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.jonggrang_notice_with(
-                        ClientEndpointNoticeKind::Rejected,
-                        &format!("{} failed", job.title),
-                        "the command ended without a result",
-                        12,
-                    );
-                    changed = true;
+                Ok(_) => self.finish_jonggrang(
+                    &purpose,
+                    Err("the server returned an unexpected result".to_owned()),
+                ),
+                Err(error) => self.finish_jonggrang(&purpose, Err(exec_error_text(&error))),
+            },
+            JonggrangRequest::Poll { job } => {
+                let Some(index) = self
+                    .jonggrang_jobs
+                    .iter()
+                    .position(|entry| entry.job == job)
+                else {
+                    return (false, Vec::new());
+                };
+                match result {
+                    Ok(ResponseResult::JonggrangExecResult { outcome: None, .. }) => {
+                        let entry = &mut self.jonggrang_jobs[index];
+                        entry.polling = false;
+                        entry.next_poll = std::time::Instant::now() + JONGGRANG_POLL_INTERVAL;
+                        (false, Vec::new())
+                    }
+                    Ok(ResponseResult::JonggrangExecResult {
+                        outcome: Some(outcome),
+                        ..
+                    }) => {
+                        let entry = self.jonggrang_jobs.remove(index);
+                        if let JonggrangPurpose::Ledger { root } = &entry.purpose {
+                            let rows = if outcome.success {
+                                parse_ledger_hidden(&outcome.stdout)
+                            } else {
+                                Vec::new()
+                            };
+                            return (self.store_jonggrang_ledger(root, rows), Vec::new());
+                        }
+                        self.finish_jonggrang(&entry.purpose, outcome_summary(&outcome))
+                    }
+                    Ok(_) => {
+                        let entry = self.jonggrang_jobs.remove(index);
+                        self.finish_jonggrang(
+                            &entry.purpose,
+                            Err("the server returned an unexpected result".to_owned()),
+                        )
+                    }
+                    Err(error) => {
+                        let entry = self.jonggrang_jobs.remove(index);
+                        self.finish_jonggrang(&entry.purpose, Err(exec_error_text(&error)))
+                    }
                 }
             }
         }
-        self.jonggrang_jobs = running;
+    }
+
+    /// Report how a job ended. Returns whether to repaint.
+    fn finish_jonggrang(
+        &mut self,
+        purpose: &JonggrangPurpose,
+        result: Result<String, String>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let repaint = match (purpose, result) {
+            (JonggrangPurpose::Ledger { .. }, _) | (JonggrangPurpose::Quiet { .. }, Ok(_)) => false,
+            (JonggrangPurpose::Report { title }, Ok(body)) => {
+                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, title, &body, 6);
+                true
+            }
+            (JonggrangPurpose::Report { title } | JonggrangPurpose::Quiet { title }, Err(body)) => {
+                self.jonggrang_notice_with(
+                    ClientEndpointNoticeKind::Rejected,
+                    &format!("{title} failed"),
+                    &body,
+                    12,
+                );
+                true
+            }
+        };
+        (repaint, Vec::new())
+    }
+
+    /// Keep the server's ledger rows for `root` and update an open pane menu
+    /// of that project. Returns whether to repaint.
+    fn store_jonggrang_ledger(&mut self, root: &str, rows: Vec<LedgerHidden>) -> bool {
+        self.jonggrang_ledgers.insert(root.to_owned(), rows);
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target:
+                ClientContextMenuTarget::Pane {
+                    jonggrang: Some(context),
+                    ..
+                },
+            ..
+        })) = self.overlay.as_mut()
+        else {
+            return false;
+        };
+        if context.root != root {
+            return false;
+        }
+        let hidden_agents = hidden_agents(snapshot, root, &self.jonggrang_ledgers);
+        let changed = context.hidden_agents != hidden_agents;
+        context.hidden_agents = hidden_agents;
         changed
     }
 
@@ -733,7 +885,7 @@ impl ClientShellState {
         name: &str,
         outcome: &mut ClientShellInput,
     ) {
-        let args = clone_args(&root, name);
+        let args = clone_args(name);
         let title = if name.is_empty() {
             "New clone".to_owned()
         } else {
@@ -765,17 +917,15 @@ impl ClientShellState {
         self.run_jonggrang_job(target.root, args, title, outcome);
     }
 
-    /// Run `jonggrang <args>` in `root`, detached.
+    /// Run `jonggrang <args>` in `root` on the server; only a failure is shown.
     pub(super) fn run_jonggrang(
         &mut self,
         root: String,
         args: Vec<String>,
         outcome: &mut ClientShellInput,
     ) {
-        outcome
-            .actions
-            .push(ClientShellAction::RunJonggrang { cwd: root, args });
-        outcome.repaint = true;
+        let title = format!("jonggrang {}", args.join(" "));
+        self.start_jonggrang(root, args, JonggrangPurpose::Quiet { title }, outcome);
     }
 }
 
@@ -902,14 +1052,15 @@ mod tests {
 
         // The board pane has no cwd: it still belongs to the project, so the
         // menu (which lists `hidden_agents`) appears on it.
-        let context = pane_context(&snap, "p_board").expect("board context");
+        let ledgers = std::collections::HashMap::from([(root.clone(), ledger.clone())]);
+        let context = pane_context(&snap, "p_board", &ledgers).expect("board context");
         assert_eq!(context.root, root);
         assert!(
             !context.hidden_agents.is_empty(),
             "{:?}",
             context.hidden_agents
         );
-        let shell_context = pane_context(&snap, "p_shell").unwrap();
+        let shell_context = pane_context(&snap, "p_shell", &ledgers).unwrap();
         assert_eq!(shell_context.hidden_agents, context.hidden_agents);
         let _ = std::fs::remove_dir_all(&dir);
     }

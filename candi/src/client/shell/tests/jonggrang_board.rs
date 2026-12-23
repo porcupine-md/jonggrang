@@ -101,7 +101,12 @@ fn run_jonggrang(outcome: &ClientShellInput) -> Vec<(String, Vec<String>)> {
         .actions
         .iter()
         .filter_map(|action| match action {
-            ClientShellAction::RunJonggrang { cwd, args } => Some((cwd.clone(), args.clone())),
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::JonggrangExec(params) => {
+                    Some((params.root.clone(), params.args.clone()))
+                }
+                _ => None,
+            },
             _ => None,
         })
         .collect()
@@ -397,7 +402,9 @@ fn pane_menu_stop_agent_confirms_first() {
         )]
     );
     assert!(
-        endpoint_methods(&confirm).is_empty(),
+        !endpoint_methods(&confirm)
+            .iter()
+            .any(|method| matches!(method, Method::PaneClose(_))),
         "no pane close request"
     );
 }
@@ -467,8 +474,14 @@ fn hidden_agents_are_listed_per_project() {
     let mut snap = project_snapshot(&project.sub());
     hide_in_snapshot(&mut snap, &project, "pane_8", "worker-2");
     hide_in_snapshot(&mut snap, &other, "pane_9", "elsewhere");
-    assert_eq!(hidden_agents(&snap, &project.root()), vec!["worker-2"]);
-    assert_eq!(hidden_agents(&snap, &other.root()), vec!["elsewhere"]);
+    assert_eq!(
+        hidden_agents(&snap, &project.root(), &Default::default()),
+        vec!["worker-2"]
+    );
+    assert_eq!(
+        hidden_agents(&snap, &other.root(), &Default::default()),
+        vec!["elsewhere"]
+    );
 }
 
 #[test]
@@ -646,4 +659,78 @@ fn menu_key_opens_the_focused_pane_menu_at_the_pane() {
         state.overlay,
         Some(ClientShellOverlay::ContextMenu(_))
     ));
+}
+
+#[test]
+fn pane_menu_reads_the_hidden_agent_ledger_from_the_server() {
+    use crate::api::schema::{JonggrangExecOutcome, ResponseResult};
+    let project = Project::new("ledger");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(!labels.iter().any(|label| label == "Hidden agents ▸"));
+
+    // The next tick asks the server for the ledger; nothing runs on this machine.
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(std::time::Instant::now(), &mut outcome);
+    let start = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::JonggrangExec(params) => Some((request.id.clone(), params.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("ledger query");
+    assert_eq!(start.1.root, project.root());
+    assert_eq!(start.1.args, vec!["--json", "agent", "list"]);
+    state.handle_endpoint_result(
+        "boot-1",
+        &start.0,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-7".into() }),
+    );
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(
+        std::time::Instant::now() + std::time::Duration::from_secs(1),
+        &mut outcome,
+    );
+    let poll_id = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => {
+                matches!(request.method, Method::JonggrangExecResult(_)).then(|| request.id.clone())
+            }
+            _ => None,
+        })
+        .expect("poll");
+    let (repaint, _) = state.handle_endpoint_result(
+        "boot-1",
+        &poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-7".into(),
+            outcome: Some(JonggrangExecOutcome {
+                success: true,
+                exit_code: Some(0),
+                stdout: r#"[{"name":"worker-9","hidden":true,"pane_id":null},{"name":"worker-1","hidden":false}]"#.into(),
+                stderr: String::new(),
+            }),
+        }),
+    );
+    assert!(repaint, "the open menu gains the hidden agent");
+    let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
+        panic!("menu stays open");
+    };
+    let labels: Vec<String> = menu
+        .items()
+        .iter()
+        .map(|item| item.label.to_string())
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "Hidden agents ▸"),
+        "{labels:?}"
+    );
+    // A ledger failure is silent.
+    assert!(state.visible_endpoint_notice.is_none());
 }

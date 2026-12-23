@@ -245,18 +245,6 @@ pub(crate) enum ClientShellAction {
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
     Keybind(crate::input::KeybindAction),
-    /// Run the jonggrang CLI (`current_exe`) detached in `cwd`.
-    RunJonggrang {
-        cwd: String,
-        args: Vec<String>,
-    },
-    /// Run the jonggrang CLI in `cwd` and report how it ended as a notice
-    /// titled `title` (`ClientShellState::start_jonggrang_job`).
-    RunJonggrangJob {
-        cwd: String,
-        args: Vec<String>,
-        title: String,
-    },
 }
 
 #[derive(Default)]
@@ -666,6 +654,8 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    /// `jonggrang.exec` / `jonggrang.exec.result` (`jonggrang.rs`).
+    Jonggrang(super::jonggrang::JonggrangRequest),
     PopupCommand,
     /// jonggrang "show board" split: label the new pane and start the board.
     BoardSplit,
@@ -994,8 +984,12 @@ pub(crate) struct ClientShellState {
     pub(super) queued_notifications: VecDeque<ClientVisibleNotification>,
     pub(super) endpoint_notice_seen: HashSet<ClientEndpointNoticeKey>,
     pub(super) visible_endpoint_notice: Option<ClientVisibleEndpointNotice>,
-    /// jonggrang commands still running; their results become notices.
+    /// jonggrang commands running on the server, polled by `tick_jonggrang`.
     pub(super) jonggrang_jobs: Vec<super::jonggrang::JonggrangJob>,
+    /// Hidden-agent ledger rows per project root, as the server last reported them.
+    pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerHidden>>,
+    /// Project roots whose ledger `tick_jonggrang` should query.
+    pub(super) jonggrang_ledger_refresh: Vec<String>,
     pub(super) outer_focused: Option<bool>,
     pub(super) ascii_input_source_active: bool,
     pub(super) pending_input_source_changes: Vec<bool>,
@@ -1140,6 +1134,8 @@ impl ClientShellState {
             endpoint_notice_seen: HashSet::new(),
             visible_endpoint_notice: None,
             jonggrang_jobs: Vec::new(),
+            jonggrang_ledgers: HashMap::new(),
+            jonggrang_ledger_refresh: Vec::new(),
             outer_focused: None,
             ascii_input_source_active: false,
             pending_input_source_changes: Vec::new(),
@@ -1827,9 +1823,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn tick_endpoint_error(&mut self, now: std::time::Instant) -> bool {
-        // Finished jonggrang jobs report on the same timer tick.
-        let jobs = self.tick_jonggrang_jobs();
-        self.tick_endpoint_error_only(now) | jobs
+        self.tick_endpoint_error_only(now)
     }
 
     fn tick_endpoint_error_only(&mut self, now: std::time::Instant) -> bool {

@@ -532,6 +532,9 @@ impl ClientShellState {
         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
             return self.complete_link_hover(target, result);
         }
+        if let PendingEndpointKind::Jonggrang(request) = pending.kind {
+            return self.complete_jonggrang_request(request, result);
+        }
         if result.is_ok() {
             let timeout_key = ClientEndpointNoticeKey {
                 boot_id: boot_id.to_owned(),
@@ -584,7 +587,9 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PaneLinkResolve { .. } | PendingEndpointKind::Jonggrang(_) => {
+                unreachable!("handled above")
+            }
             PendingEndpointKind::PopupCommand => {
                 return match result {
                     Ok(_) => {
