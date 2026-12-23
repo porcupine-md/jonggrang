@@ -414,10 +414,14 @@ impl Server<'_> {
     }
 
     pub(crate) fn me(&self) -> std::result::Result<&str, String> {
-        self.id
-            .agent
-            .as_deref()
-            .ok_or_else(|| "JG_AGENT not set".to_string())
+        self.id.agent.as_deref().ok_or_else(|| {
+            "JG_AGENT not set: this MCP server runs without the agent's JG_* environment \
+                 and no ancestor process runs as an agent of this project. The harness \
+                 started it with a stripped environment; launch the agent with `jonggrang up` \
+                 / `jonggrang agent add`, or pass JG_AGENT, JG_ROLE and JG_ROOT in the \
+                 harness's MCP server config."
+                .to_string()
+        })
     }
 
     /// The caller's agent id: JG_AGENT may be an id, a name or an alias.

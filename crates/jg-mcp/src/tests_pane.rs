@@ -180,5 +180,5 @@ fn tools_run_as_the_caller() {
     );
     let (t, err) = call("pane_list", json!({}), &ident(None, None), &l, &i);
     assert!(err);
-    assert_eq!(t, "JG_AGENT not set");
+    assert!(t.starts_with("JG_AGENT not set"), "{t}");
 }

@@ -202,9 +202,13 @@ impl Caller {
 
 /// Identity found in this process's ancestors.
 #[derive(Debug, Default, PartialEq)]
-struct AncestorContext {
-    agent: Option<String>,
-    pane: Option<String>,
+pub(crate) struct AncestorContext {
+    pub(crate) agent: Option<String>,
+    pub(crate) pane: Option<String>,
+    /// The ancestor's `JG_ROLE`, as it was set at its exec.
+    pub(crate) role: Option<String>,
+    /// The ancestor's `JG_ROOT`, canonicalised.
+    pub(crate) root: Option<std::path::PathBuf>,
 }
 
 /// The nearest ancestor process that runs as an agent of the project at
@@ -212,14 +216,22 @@ struct AncestorContext {
 /// Ancestors' environments are fixed at their exec, so a cleared or
 /// overridden `JG_AGENT` in a shell command does not change this. Agents of
 /// other projects (e.g. the one running this project's tests) are skipped.
-fn ancestor_context(root: &std::path::Path) -> AncestorContext {
-    ancestor_context_from(std::os::unix::process::parent_id(), root)
+pub(crate) fn ancestor_context(root: &std::path::Path) -> AncestorContext {
+    ancestor_context_from(std::os::unix::process::parent_id(), Some(root))
+}
+
+/// The nearest ancestor process that runs as an agent of any project
+/// (`JG_AGENT` and `JG_ROOT` set): for a process started outside the
+/// project's directory with a stripped environment (an MCP server spawned
+/// by a harness), whose project is then the ancestor's `JG_ROOT`.
+pub(crate) fn ancestor_context_any() -> AncestorContext {
+    ancestor_context_from(std::os::unix::process::parent_id(), None)
 }
 
 #[cfg(target_os = "linux")]
-fn ancestor_context_from(mut pid: u32, root: &std::path::Path) -> AncestorContext {
+fn ancestor_context_from(mut pid: u32, root: Option<&std::path::Path>) -> AncestorContext {
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let root = canon(root);
+    let root = root.map(canon);
     for _ in 0..64 {
         if pid <= 1 {
             break;
@@ -237,10 +249,13 @@ fn ancestor_context_from(mut pid: u32, root: &std::path::Path) -> AncestorContex
                     .filter(|v| !v.is_empty())
             };
             if let (Some(agent), Some(r)) = (get("JG_AGENT"), get("JG_ROOT")) {
-                if canon(std::path::Path::new(&r)) == root {
+                let r = canon(std::path::Path::new(&r));
+                if root.as_ref().is_none_or(|root| *root == r) {
                     return AncestorContext {
                         agent: Some(agent),
                         pane: get("CANDI_PANE_ID"),
+                        role: get("JG_ROLE"),
+                        root: Some(r),
                     };
                 }
             }
@@ -265,7 +280,7 @@ fn ancestor_context_from(mut pid: u32, root: &std::path::Path) -> AncestorContex
 }
 
 #[cfg(not(target_os = "linux"))]
-fn ancestor_context_from(_pid: u32, _root: &std::path::Path) -> AncestorContext {
+fn ancestor_context_from(_pid: u32, _root: Option<&std::path::Path>) -> AncestorContext {
     AncestorContext::default()
 }
 
@@ -1037,6 +1052,7 @@ mod tests {
                 .env("JG_AGENT", "a2")
                 .env("JG_ROOT", root)
                 .env("CANDI_PANE_ID", "w1:p2")
+                .env("JG_ROLE", "reviewer")
                 .spawn()
                 .unwrap()
         };
@@ -1045,20 +1061,23 @@ mod tests {
         let want = AncestorContext {
             agent: Some("a2".into()),
             pane: Some("w1:p2".into()),
+            role: Some("reviewer".into()),
+            root: Some(std::fs::canonicalize(dir.path()).unwrap()),
         };
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut got = ancestor_context_from(child.id(), dir.path());
+        let mut got = ancestor_context_from(child.id(), Some(dir.path()));
         while got != want && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
-            got = ancestor_context_from(child.id(), dir.path());
+            got = ancestor_context_from(child.id(), Some(dir.path()));
         }
         assert_eq!(got, want);
+        assert_eq!(ancestor_context_from(child.id(), None), want);
         let _ = child.kill();
         let _ = child.wait();
 
         let mut child = spawn(other.path());
         std::thread::sleep(Duration::from_millis(100));
-        let got = ancestor_context_from(child.id(), dir.path());
+        let got = ancestor_context_from(child.id(), Some(dir.path()));
         assert_ne!(got.agent.as_deref(), Some("a2"));
         let _ = child.kill();
         let _ = child.wait();

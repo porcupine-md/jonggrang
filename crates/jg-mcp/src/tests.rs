@@ -712,7 +712,7 @@ fn caller_required() {
         let args = json!({"reason":"x","glob":"a","to":"b","message":"m"});
         let (t, err) = call(n, args, &anon, &l, &i);
         assert!(err, "{n}");
-        assert_eq!(t, "JG_AGENT not set", "{n}");
+        assert!(t.starts_with("JG_AGENT not set"), "{n}: {t}");
     }
 }
 
