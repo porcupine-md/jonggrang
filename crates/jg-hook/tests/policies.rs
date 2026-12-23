@@ -647,19 +647,30 @@ fn multi_path_edit_with_a_foreign_path_is_denied_before_any_change() {
     let o = decide_with_notes(&inp, &id, &l, &FakeInbox::default());
     assert_eq!(o.policy, Some("lease-guard"));
     let r = reason(&o);
-    assert!(r.contains("'src/b/x.rs'") && r.contains("t2") && r.contains("w2"), "{r}");
+    assert!(
+        r.contains("'src/b/x.rs'") && r.contains("t2") && r.contains("w2"),
+        "{r}"
+    );
     assert!(!r.contains("docs/free.md"), "{r}");
     assert!(r.contains("several files"), "{r}");
     assert_eq!(l.count("extend_lease"), 0);
     assert_eq!(l.count("record_base"), 0);
     let ev = l.events.borrow();
-    assert_eq!(ev[0].3["paths"], json!(["docs/free.md", "src/a/own.rs", "src/b/x.rs"]));
+    assert_eq!(
+        ev[0].3["paths"],
+        json!(["docs/free.md", "src/a/own.rs", "src/b/x.rs"])
+    );
 }
 
 #[test]
 fn multi_path_edit_extends_free_paths_and_records_every_base() {
     let (_d, root) = tmp();
-    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Claimed, &["src/a/**"]));
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Claimed,
+        &["src/a/**"],
+    ));
     let id = ident(Some("w1"), Some(Role::Worker), &root);
     let inp = multi_edit(&["src/a/own.rs", "docs/free.md", "docs/new.md"], &root);
     let o = decide_with_notes(&inp, &id, &l, &FakeInbox::default());
@@ -2110,8 +2121,9 @@ fn failed_bash_command_writes_still_captured() {
         l.bases.borrow().clone(),
         vec![("ta".into(), "src/a/x.rs".into(), Some("a\n".into()))]
     );
+    // Snapshot files only: `touched/` holds the touch log.
     let left = std::fs::read_dir(root.join(".jonggrang/bash"))
-        .map(|d| d.count())
+        .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
         .unwrap_or(0);
     assert_eq!(left, 0, "the pre snapshot is consumed");
 }
@@ -2130,7 +2142,10 @@ fn post_tool_failure_output_names_its_event() {
     .to_string();
     let out = run("claude", HookEvent::PostTool, &raw, &id, &l, &i);
     let v: Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure");
+    assert_eq!(
+        v["hookSpecificOutput"]["hookEventName"],
+        "PostToolUseFailure"
+    );
     assert!(v["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()
@@ -2204,7 +2219,10 @@ fn lease_guard_block_suggests_task_wait() {
         let o = decide_raw(kind, HookEvent::PreTool, &raw.to_string(), &id, &l, &i);
         let r = reason(&o);
         assert!(r.contains("call task_wait {on: \"t2\"}"), "{kind}: {r}");
-        assert!(r.contains("call lease_request {path: \"src/b/x.rs\""), "{kind}: {r}");
+        assert!(
+            r.contains("call lease_request {path: \"src/b/x.rs\""),
+            "{kind}: {r}"
+        );
     }
 }
 
@@ -2219,7 +2237,10 @@ fn hint_names_follow_the_tools_kind() {
     let mcp = harness::Tools::Mcp { prefix: "srv_" };
     assert_eq!(mcp.hint_name("task_wait"), "task_wait");
     assert!(mcp.has_lease_request());
-    assert_eq!(harness::tools_of("pi").hint_name("task_wait"), "jg_task_wait");
+    assert_eq!(
+        harness::tools_of("pi").hint_name("task_wait"),
+        "jg_task_wait"
+    );
     assert!(harness::tools_of("nosuch").has_lease_request());
 }
 
@@ -2304,4 +2325,150 @@ fn session_start_reads_candi_pane_id() {
     assert!(c.contains("task_wait"), "{c}");
     let a = &l.agents.borrow()[0];
     assert_eq!(a.pane_id.as_deref(), Some("w1:p7"));
+}
+
+/// Two tasks: w1 holds src/a, w2 holds src/b (y.rs and z.rs committed).
+fn two_task_repo() -> (tempfile::TempDir, std::path::PathBuf, FakeLedger) {
+    let (d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join("src/a")).unwrap();
+    std::fs::create_dir_all(root.join("src/b")).unwrap();
+    std::fs::write(root.join("src/a/x.py"), "a\n").unwrap();
+    std::fs::write(root.join("src/b/y.py"), "b\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root)
+        .with_task(task("ta", Some("w1"), TaskStatus::Running, &["src/a/**"]))
+        .with_task(task("tb", Some("w2"), TaskStatus::Running, &["src/b/**"]));
+    (d, root, l)
+}
+
+/// The holder (w2) edits its own file through the Edit tool while w1's
+/// command runs: what Claude Code does for an Edit (pre hook, then write).
+fn holder_edits(root: &Path, l: &FakeLedger, i: &FakeInbox, path: &str, body: &str) {
+    let w2 = ident(Some("w2"), Some(Role::Worker), root);
+    let o = decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &claude(
+            "Edit",
+            json!({"file_path": root.join(path), "old_string": "b", "new_string": body}),
+            root,
+        ),
+        &w2,
+        l,
+        i,
+    );
+    assert!(!is_block(&o), "{o:?}");
+    std::fs::write(root.join(path), body).unwrap();
+}
+
+fn bash_blame(l: &FakeLedger, path: &str) -> Vec<(String, Value)> {
+    l.events
+        .borrow()
+        .iter()
+        .filter(|e| e.0.starts_with("lease.") && e.3["path"] == path)
+        .map(|e| (e.0.clone(), e.3.clone()))
+        .collect()
+}
+
+/// A long ssh names the holder's file (it runs it remotely); the holder edits
+/// that file meanwhile. Not a violation, and not even a suspect: the holder
+/// recorded the edit.
+#[test]
+fn concurrent_holder_edit_during_ssh_is_not_blamed() {
+    let (_d, root, l) = two_task_repo();
+    let i = FakeInbox::default();
+    let w1 = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(
+        &root,
+        &w1,
+        &l,
+        &i,
+        "ssh l4 'cd /srv && python y.py'",
+        || holder_edits(&root, &l, &i, "src/b/y.py", "B\n"),
+    );
+    assert!(!is_block(&o), "{o:?}");
+    assert!(bash_blame(&l, "src/b/y.py").is_empty(), "{:?}", l.events);
+    assert!(!l.bases.borrow().iter().any(|b| b.0 == "ta"));
+}
+
+/// scp of the holder's file to a remote destination while it changes (no
+/// recorded edit, e.g. a holder's own script): a quiet suspect, "concurrent
+/// change", never a violation.
+#[test]
+fn scp_to_remote_with_a_concurrent_change_is_only_suspect() {
+    let (_d, root, l) = two_task_repo();
+    let i = FakeInbox::default();
+    let w1 = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(&root, &w1, &l, &i, "scp src/b/y.py l4:/srv/x/", || {
+        std::fs::write(root.join("src/b/y.py"), "B\n").unwrap()
+    });
+    assert!(!is_block(&o), "{o:?}");
+    let ev = bash_blame(&l, "src/b/y.py");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0].0, "lease.suspect");
+    assert_eq!(ev[0].1["reason"], "concurrent change");
+}
+
+/// `sed -i` on the other task's file is a violation, even when its holder
+/// also touched the file during the command.
+#[test]
+fn sed_in_place_on_other_task_file_still_blocks() {
+    let (_d, root, l) = two_task_repo();
+    let i = FakeInbox::default();
+    let w1 = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(&root, &w1, &l, &i, "sed -i s/b/B/ src/b/y.py", || {
+        std::fs::write(root.join("src/b/y.py"), "B\n").unwrap()
+    });
+    assert!(reason(&o).contains("LEASE VIOLATION"));
+    let o = bash_pair(&root, &w1, &l, &i, "sed -i s/B/C/ src/b/y.py", || {
+        holder_edits(&root, &l, &i, "src/b/y.py", "BB\n");
+        std::fs::write(root.join("src/b/y.py"), "C\n").unwrap()
+    });
+    assert!(reason(&o).contains("src/b/y.py"));
+    assert_eq!(
+        bash_blame(&l, "src/b/y.py")
+            .iter()
+            .filter(|e| e.0 == "lease.violation")
+            .count(),
+        2
+    );
+}
+
+/// An unknown script that names the holder's file: the holder's recorded
+/// concurrent edit is the holder's, not a violation. Without that record the
+/// same command is blocked.
+#[test]
+fn unknown_script_with_concurrent_holder_edit_is_attributed_to_holder() {
+    let (_d, root, l) = two_task_repo();
+    let i = FakeInbox::default();
+    let w1 = ident(Some("w1"), Some(Role::Worker), &root);
+    let o = bash_pair(
+        &root,
+        &w1,
+        &l,
+        &i,
+        "python tools/check.py src/b/y.py",
+        || holder_edits(&root, &l, &i, "src/b/y.py", "B\n"),
+    );
+    assert!(!is_block(&o), "{o:?}");
+    assert!(bash_blame(&l, "src/b/y.py").is_empty());
+    // A touch from before the command does not excuse a later change.
+    std::thread::sleep(std::time::Duration::from_millis(
+        (jg_hook_slack_ms() + 200) as u64,
+    ));
+    let o = bash_pair(
+        &root,
+        &w1,
+        &l,
+        &i,
+        "python tools/check.py src/b/y.py",
+        || std::fs::write(root.join("src/b/y.py"), "BB\n").unwrap(),
+    );
+    assert!(reason(&o).contains("LEASE VIOLATION"), "{o:?}");
+}
+
+fn jg_hook_slack_ms() -> i64 {
+    jg_hook::TOUCH_SLACK_MS
 }

@@ -22,6 +22,7 @@ mod normalize;
 mod render;
 pub mod security;
 
+pub use bashwatch::TOUCH_SLACK_MS;
 pub use decide::{
     decide_with_notes, glob_escape, real_rel, rel_to_root, skill_pointer, Outcome, BATCH_MAX_CHARS,
     BATCH_MAX_MSGS,

@@ -165,8 +165,25 @@ pub fn save_pre(root: &Path, agent: &str, key: &str) -> std::io::Result<()> {
             }
         }
     }
-    let body = serde_json::to_vec(&snap).map_err(std::io::Error::other)?;
+    let pre = Pre { at: now_ms(), snap };
+    let body = serde_json::to_vec(&pre).map_err(std::io::Error::other)?;
     std::fs::write(file(root, agent, key), body)
+}
+
+/// The stored pre snapshot: when it was taken (ms since the epoch) and the
+/// `git status` paths.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pre {
+    at: i64,
+    snap: Snap,
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// How a path changed between the pre and post snapshots.
@@ -181,17 +198,35 @@ pub enum Change {
     Removed,
 }
 
-/// post_tool: paths that changed since the pre snapshot for (agent, key),
-/// sorted, with how each changed. None when there is no pre snapshot (or no
-/// git). The snapshot file is consumed.
-pub fn changes_since_pre(
-    root: &Path,
-    agent: &str,
-    key: &str,
-) -> std::io::Result<Option<Vec<(String, Change)>>> {
+/// What changed while a Bash command ran.
+pub struct Changes {
+    /// When the pre snapshot was taken (ms since the epoch).
+    pub pre_at: i64,
+    /// Changed paths, sorted, with how each changed.
+    pub paths: Vec<(String, Change)>,
+}
+
+/// post_tool: paths that changed since the pre snapshot for (agent, key).
+/// None when there is no pre snapshot (or no git). The snapshot file is
+/// consumed.
+pub fn changes_since_pre(root: &Path, agent: &str, key: &str) -> std::io::Result<Option<Changes>> {
     let f = file(root, agent, key);
-    let pre: Snap = match std::fs::read(&f) {
-        Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
+    let (pre_at, pre): (i64, Snap) = match std::fs::read(&f) {
+        Ok(b) => match serde_json::from_slice::<Pre>(&b) {
+            Ok(p) => (p.at, p.snap),
+            // A snapshot written by an older binary: a bare map, timed by
+            // its file's mtime.
+            Err(_) => {
+                let snap = serde_json::from_slice(&b).map_err(std::io::Error::other)?;
+                let at = std::fs::metadata(&f)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                (at, snap)
+            }
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
@@ -216,7 +251,60 @@ pub fn changes_since_pre(
     }
     changed.sort_by(|a, b| a.0.cmp(&b.0));
     changed.dedup_by(|a, b| a.0 == b.0);
-    Ok(Some(changed))
+    Ok(Some(Changes {
+        pre_at,
+        paths: changed,
+    }))
+}
+
+// ───────────────────────────── touch log ─────────────────────────────
+
+/// A holder's recorded touch counts for a Bash command when it falls this
+/// long before the command's pre snapshot or later: an Edit hook records its
+/// touch just before the write lands.
+pub const TOUCH_SLACK_MS: i64 = 2000;
+
+fn touch_file(root: &Path, agent: &str) -> PathBuf {
+    dir(root)
+        .join("touched")
+        .join(format!("{}.json", safe(agent)))
+}
+
+fn read_touches(root: &Path, agent: &str) -> BTreeMap<String, i64> {
+    std::fs::read(touch_file(root, agent))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Record that `agent` changed `paths` (root-relative) now: an Edit/Write/
+/// apply_patch through the lease guard, or its own Bash capture. Kept per
+/// agent as path -> last touch (ms); entries older than an hour are dropped.
+pub fn record_touch(root: &Path, agent: &str, paths: &[String]) -> std::io::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let now = now_ms();
+    let mut m = read_touches(root, agent);
+    m.retain(|_, at| now - *at < STALE.as_millis() as i64);
+    for p in paths {
+        m.insert(p.clone(), now);
+    }
+    let f = touch_file(root, agent);
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&m).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, &f)
+}
+
+/// Did `agent` record touching `path` at or after `since` (ms, minus
+/// [`TOUCH_SLACK_MS`])?
+pub fn touched_since(root: &Path, agent: &str, path: &str, since: i64) -> bool {
+    read_touches(root, agent)
+        .get(path)
+        .is_some_and(|at| *at >= since - TOUCH_SLACK_MS)
 }
 
 /// The node id of a root-relative `.jonggrang/memory/nodes/<id>.md` path.
@@ -247,6 +335,14 @@ pub fn memory_write(command: &str, base: &Path, root: &Path) -> Option<String> {
 }
 
 fn segment_memory_write(seg: &str, base: &Path, root: &Path) -> Option<String> {
+    segment_write_targets(seg)
+        .iter()
+        .find_map(|t| memory_rel(t, base, root))
+}
+
+/// Files one shell segment writes: redirect targets plus the write operands
+/// of known commands (rm, cp, mv, tee, sed -i, …).
+fn segment_write_targets(seg: &str) -> Vec<String> {
     let toks: Vec<String> = seg
         .split_whitespace()
         .map(|t| t.trim_matches(|c| c == '\'' || c == '"').to_string())
@@ -257,7 +353,22 @@ fn segment_memory_write(seg: &str, base: &Path, root: &Path) -> Option<String> {
     if let Some((name, idx)) = command_name(&refs) {
         targets.extend(write_operands(name, &refs[idx + 1..]));
     }
-    targets.into_iter().find_map(|t| memory_rel(t, base, root))
+    targets.into_iter().map(str::to_string).collect()
+}
+
+/// Does `command` explicitly write root-relative `path` (a redirect into it,
+/// or a write operand of rm/cp/mv/tee/sed -i/…)? `base` is the session cwd.
+pub fn writes_path(command: &str, base: &Path, root: &Path, path: &str) -> bool {
+    const NOCLOBBER: &str = "\u{1}noclobber\u{1}";
+    let protected = command.replace(">|", NOCLOBBER);
+    crate::security::split_segments(&protected)
+        .iter()
+        .flat_map(|seg| segment_write_targets(&seg.replace(NOCLOBBER, ">|")))
+        .filter(|t| !t.contains('$') && !t.contains('`'))
+        .any(|t| {
+            crate::decide::rel_to_root(&t, base, root).as_deref() == Some(path)
+                || crate::decide::real_rel(&t, base, root).as_deref() == Some(path)
+        })
 }
 
 /// `Some(None)`: the token is a redirect operator and the file is the next
@@ -508,6 +619,356 @@ pub fn is_build_artifact(path: &str) -> bool {
         ".pyc", ".pyo", ".o", ".obj", ".class", ".so", ".dylib", ".log",
     ];
     path.split('/').any(|seg| DIRS.contains(&seg)) || EXTS.iter().any(|e| path.ends_with(e))
+}
+
+// ───────────────────────── local-write classification ─────────────────────────
+
+/// One shell word: its text with quotes removed, and whether any of it was
+/// quoted (a quoted `>` is not a redirect).
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+/// Split `command` into segments of words at unquoted `;`, `&`, `|`,
+/// newlines and parentheses, honouring quotes and backslashes. None when it
+/// holds a command substitution (`$(…)`, backticks) or an unterminated quote:
+/// such a command cannot be classified.
+fn shell_segments(command: &str) -> Option<Vec<Vec<Word>>> {
+    let mut segs: Vec<Vec<Word>> = vec![Vec::new()];
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    let mut chars = command.chars().peekable();
+    fn flush(segs: &mut [Vec<Word>], cur: &mut String, quoted: &mut bool, started: &mut bool) {
+        if *started {
+            segs.last_mut().unwrap().push(Word {
+                text: std::mem::take(cur),
+                quoted: *quoted,
+            });
+        }
+        *quoted = false;
+        *started = false;
+    }
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                quoted = true;
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        ch => cur.push(ch),
+                    }
+                }
+            }
+            '"' => {
+                quoted = true;
+                started = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => cur.push(chars.next()?),
+                        '`' => return None,
+                        '$' if chars.peek() == Some(&'(') => return None,
+                        ch => cur.push(ch),
+                    }
+                }
+            }
+            '\\' => {
+                quoted = true;
+                started = true;
+                if let Some(ch) = chars.next() {
+                    if ch != '\n' {
+                        cur.push(ch);
+                    }
+                }
+            }
+            '`' => return None,
+            '$' if chars.peek() == Some(&'(') => return None,
+            ';' | '&' | '|' | '\n' | '(' | ')' => {
+                // `2>&1`, `&>file` and `>&2` keep their `&`.
+                if c == '&' && (cur.ends_with('>') || chars.peek() == Some(&'>')) {
+                    cur.push(c);
+                    started = true;
+                    continue;
+                }
+                flush(&mut segs, &mut cur, &mut quoted, &mut started);
+                segs.push(Vec::new());
+            }
+            c if c.is_whitespace() => flush(&mut segs, &mut cur, &mut quoted, &mut started),
+            c => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    flush(&mut segs, &mut cur, &mut quoted, &mut started);
+    segs.retain(|s| !s.is_empty());
+    Some(segs)
+}
+
+/// An scp/rsync operand on a remote host: `host:path` or `user@host:path`
+/// (no `/` before the first `:`), or an `rsync://` URL.
+fn is_remote(op: &str) -> bool {
+    if op.starts_with("rsync://") || op.starts_with("scp://") {
+        return true;
+    }
+    match op.find(':') {
+        Some(i) => i > 0 && !op[..i].contains('/'),
+        None => false,
+    }
+}
+
+/// Non-option operands of a command whose options in `with_value` take the
+/// next word as their value.
+fn operands<'a>(args: &'a [String], with_value: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut opts = true;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if opts && a == "--" {
+            opts = false;
+        } else if opts && a.starts_with('-') && a != "-" {
+            if with_value.contains(&a) {
+                i += 1;
+            }
+        } else {
+            out.push(a);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Commands that only read local files (given no redirect).
+const READ_ONLY: &[&str] = &[
+    "cat",
+    "ls",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "head",
+    "tail",
+    "wc",
+    "echo",
+    "printf",
+    "pwd",
+    "which",
+    "type",
+    "sleep",
+    "true",
+    "false",
+    "stat",
+    "file",
+    "du",
+    "df",
+    "ps",
+    "date",
+    "id",
+    "whoami",
+    "hostname",
+    "uname",
+    "jq",
+    "less",
+    "more",
+    "tree",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "test",
+    "[",
+    "cd",
+    "ping",
+    "dig",
+    "nslookup",
+    "host",
+    "diff",
+    "cmp",
+    "comm",
+    "cut",
+    "tr",
+    "column",
+    "md5sum",
+    "sha1sum",
+    "sha256sum",
+    "nproc",
+    "uptime",
+    "free",
+    "top",
+    "htop",
+    "nvidia-smi",
+    "lsof",
+    "pgrep",
+    "watch",
+    "wait",
+    ":",
+];
+
+/// One segment cannot write a local file.
+fn segment_reads_only(words: &[Word]) -> bool {
+    // An unquoted redirect writes, unless into /dev/null or a descriptor.
+    let mut i = 0;
+    while i < words.len() {
+        let w = &words[i];
+        if !w.quoted {
+            match redir_file(&w.text) {
+                Some(Some(f)) if f != "/dev/null" => return false,
+                Some(None) => match words.get(i + 1) {
+                    Some(n) if n.text == "/dev/null" => i += 1,
+                    _ => return false,
+                },
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let texts: Vec<&str> = words
+        .iter()
+        .filter(|w| w.quoted || redir_file(&w.text).is_none())
+        .map(|w| w.text.as_str())
+        .collect();
+    let Some((name, idx)) = command_name(&texts) else {
+        // Only variable assignments.
+        return true;
+    };
+    let args: Vec<String> = texts[idx + 1..].iter().map(|s| s.to_string()).collect();
+    let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+    match name {
+        // The remote command runs on the remote host; -E/-y write a local log.
+        "ssh" | "mosh" => !has(&["-E", "-y"]),
+        "scp" => {
+            let ops = operands(
+                &args,
+                &["-P", "-i", "-o", "-F", "-l", "-c", "-J", "-S", "-D", "-X"],
+            );
+            ops.len() >= 2 && ops.last().is_some_and(|d| is_remote(d))
+        }
+        "rsync" => {
+            let ops = operands(
+                &args,
+                &[
+                    "-e",
+                    "--rsh",
+                    "--port",
+                    "-f",
+                    "--filter",
+                    "--exclude",
+                    "--include",
+                ],
+            );
+            ops.len() >= 2 && ops.last().is_some_and(|d| is_remote(d))
+        }
+        "curl" => !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--output"
+                    | "--remote-name"
+                    | "--remote-name-all"
+                    | "--dump-header"
+                    | "--cookie-jar"
+                    | "--output-dir"
+                    | "--create-dirs"
+                    | "--trace"
+                    | "--trace-ascii"
+                    | "--stderr"
+                    | "--etag-save"
+                    | "--hsts"
+                    | "--alt-svc"
+            ) || a.starts_with("--output=")
+                || a.starts_with("--dump-header=")
+                || a.starts_with("--cookie-jar=")
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a[1..].chars().any(|c| matches!(c, 'o' | 'O' | 'D' | 'c')))
+        }),
+        "git" => {
+            let ops = operands(&args, &["-C", "-c", "--git-dir", "--work-tree"]);
+            let sub = ops.first().copied().unwrap_or("");
+            matches!(
+                sub,
+                "fetch"
+                    | "ls-remote"
+                    | "status"
+                    | "log"
+                    | "diff"
+                    | "show"
+                    | "rev-parse"
+                    | "describe"
+                    | "blame"
+                    | "grep"
+                    | "shortlog"
+                    | "cat-file"
+                    | "ls-files"
+                    | "ls-tree"
+                    | "rev-list"
+                    | "remote"
+            ) && !args.iter().any(|a| a.starts_with("--output"))
+                && !(sub == "remote" && ops.len() > 1 && !matches!(ops[1], "show" | "get-url"))
+        }
+        "find" => !has(&[
+            "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf",
+            "-fls",
+        ]),
+        "sort" => !args.iter().any(|a| a == "-o" || a.starts_with("--output")),
+        n => READ_ONLY.contains(&n),
+    }
+}
+
+/// `command` cannot write local files: every segment is a read-only tool, or
+/// a remote-only transfer (ssh, scp/rsync to a remote destination, curl to
+/// stdout, git fetch), with no redirect into a file. False when unsure.
+pub fn no_local_writes(command: &str) -> bool {
+    let protected = command.replace(">|", ">");
+    match shell_segments(&protected) {
+        Some(segs) => !segs.is_empty() && segs.iter().all(|s| segment_reads_only(s)),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod local_write_tests {
+    use super::no_local_writes;
+
+    #[test]
+    fn remote_only_and_read_only_commands_write_nothing_locally() {
+        for c in [
+            "scp build_all.py schema.py l4:/srv/x/",
+            "scp -P 2222 -i ~/.ssh/k a.py user@l4:x",
+            "ssh l4 'cd /srv/x && python build_all.py > out.log'",
+            "ssh l4 \"python build_example.py; ls\" 2>&1 | tail -20",
+            "rsync -az -e ssh src/ l4:/srv/src/",
+            "curl -s https://example.com/api",
+            "git fetch origin && git status",
+            "grep -rn foo src | head",
+            "sleep 60; ssh l4 nvidia-smi",
+            "ls >/dev/null 2>&1",
+        ] {
+            assert!(no_local_writes(c), "{c}");
+        }
+        for c in [
+            "scp l4:/srv/x/out.json results/",
+            "rsync -az l4:/srv/x/ ./x/",
+            "ssh l4 cat x > local.txt",
+            "curl -sSLo out.bin https://example.com",
+            "curl https://example.com -o x",
+            "sed -i s/a/b/ src/b/y.rs",
+            "python gen.py",
+            "./run.sh",
+            "cat a | tee b",
+            "echo $(rm -rf x)",
+            "git pull",
+            "git checkout -- x",
+            "find . -name '*.pyc' -delete",
+            "ssh l4 'unterminated",
+        ] {
+            assert!(!no_local_writes(c), "{c}");
+        }
+    }
 }
 
 #[cfg(test)]

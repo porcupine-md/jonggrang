@@ -502,7 +502,9 @@ fn lease_guard(st: &mut St, agent: &str, paths: &[String], base: &Path) -> Block
         }
     }
     for t in &targets {
-        let Some(rel) = t.lands().cloned() else { continue };
+        let Some(rel) = t.lands().cloned() else {
+            continue;
+        };
         if free.contains(&rel) {
             match st.ledger.extend_lease(&task.id, &glob_escape(&rel)) {
                 Ok(_) => {}
@@ -537,6 +539,12 @@ fn lease_guard(st: &mut St, agent: &str, paths: &[String], base: &Path) -> Block
                 st.note("change-capture", e);
             }
         }
+    }
+    // touch log: the Bash guard of an agent whose command runs meanwhile
+    // must not be blamed for this edit.
+    let landed: Vec<String> = targets.iter().filter_map(|t| t.lands().cloned()).collect();
+    if let Err(e) = crate::bashwatch::record_touch(&root, agent, &landed) {
+        st.note("touch-log", e);
     }
     if task.status != TaskStatus::Running {
         if let Err(e) = st.ledger.mark_running(&task.id) {
@@ -744,7 +752,10 @@ fn post_tool(st: &mut St) -> Block {
 /// unless jonggrang wrote it meanwhile (see [`memory_blame`]).
 fn bash_guard(st: &mut St, agent: &str) -> Block {
     let root = st.ledger.root().to_path_buf();
-    let changed = match crate::bashwatch::changes_since_pre(&root, agent, &bash_key(st.input)) {
+    let crate::bashwatch::Changes {
+        pre_at,
+        paths: changed,
+    } = match crate::bashwatch::changes_since_pre(&root, agent, &bash_key(st.input)) {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => {
@@ -764,6 +775,10 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
         }
     };
     let tid = task.as_ref().map(|t| t.id.clone());
+    let base = st.base();
+    // Computed once: does the command write local files at all?
+    let mut remote_only: Option<bool> = None;
+    let mut captured_paths: Vec<String> = Vec::new();
     let mut violations: Vec<(String, Lease)> = Vec::new();
     let mut untracked: Vec<String> = Vec::new();
     let mut memory_hits: Vec<(String, crate::bashwatch::Change)> = Vec::new();
@@ -781,19 +796,37 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
         let named = crate::bashwatch::mentions(&command, &path);
         match st.ledger.check_path(tid.as_deref(), &path) {
             Ok(LeaseCheck::Other(l)) => {
-                let kind = if named {
+                // An explicit local write (redirect, cp/mv/sed -i/…) into the
+                // file is this command's, whoever else touched it.
+                let writes = crate::bashwatch::writes_path(&command, &base, &root, &path);
+                // The holder recorded changing it during the command: the
+                // holder's concurrent edit. Not reported, not attributed.
+                if !writes && crate::bashwatch::touched_since(&root, &l.holder, &path, pre_at) {
+                    continue;
+                }
+                let local = !*remote_only
+                    .get_or_insert_with(|| crate::bashwatch::no_local_writes(&command));
+                let violation = writes || (named && local);
+                let kind = if violation {
                     "lease.violation"
                 } else {
                     "lease.suspect"
                 };
-                let data = serde_json::json!({
+                let mut data = serde_json::json!({
                     "path": path, "owner_task": l.task_id, "holder": l.holder,
                     "command": command, "via": "bash",
                 });
+                if !violation {
+                    data["reason"] = serde_json::json!(if local {
+                        "not named"
+                    } else {
+                        "concurrent change"
+                    });
+                }
                 if let Err(e) = st.ledger.emit(kind, tid.as_deref(), Some(agent), data) {
                     st.note("bash-guard", e);
                 }
-                if named {
+                if violation {
                     violations.push((path, l));
                 }
             }
@@ -819,14 +852,18 @@ fn bash_guard(st: &mut St, agent: &str) -> Block {
                         }
                     }
                 }
-                let base = crate::bashwatch::head_content(&root, &path);
-                if let Err(e) = st.ledger.record_base(&t.id, &path, base) {
+                let head = crate::bashwatch::head_content(&root, &path);
+                if let Err(e) = st.ledger.record_base(&t.id, &path, head) {
                     st.note("bash-guard capture", e);
                 }
+                captured_paths.push(path);
                 captured = true;
             }
             Err(e) => st.note("bash-guard", e),
         }
+    }
+    if let Err(e) = crate::bashwatch::record_touch(&root, agent, &captured_paths) {
+        st.note("bash-guard touch", e);
     }
     if captured {
         if let Some(t) = task.as_ref().filter(|t| t.status != TaskStatus::Running) {
