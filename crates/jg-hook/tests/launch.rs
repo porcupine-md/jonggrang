@@ -294,3 +294,77 @@ fn unknown_kind_is_refused() {
     let err = harness::launch_in("nosuch", Path::new("/tmp"), Path::new(BIN), Path::new("/nonexistent")).unwrap_err();
     assert!(err.to_string().contains("unknown agent kind"), "{err}");
 }
+
+/// Files with nothing of jonggrang's in them, empty `{}` and `[]` values
+/// included, are not touched by migration: byte for byte, not reformatted.
+#[test]
+fn migrate_leaves_user_only_files_byte_identical() {
+    let (_d, root) = project();
+    let root = root.as_path();
+    let files: &[(&str, &str)] = &[
+        (".claude/settings.json", "{\"env\": {}, \"permissions\": {\"deny\": [], \"allow\": []},\n  \"model\": \"opus\", \"enabledMcpjsonServers\": []}"),
+        (".claude/settings.local.json", "{}"),
+        (".mcp.json", "{\"mcpServers\": {}}"),
+        (".codex/hooks.json", "{\"hooks\": {\"Stop\": [], \"PreToolUse\": [{\"hooks\": []}]}}"),
+        (".codex/config.toml", "[mcp_servers]\n"),
+        (".opencode/opencode.json", "{\"mcp\": {\"servers\": {}}}"),
+        (".opencode/package.json", "{\"dependencies\": {}}"),
+    ];
+    for (p, body) in files {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    // `{"hooks": {}}` alone must not be deleted either.
+    let lone = root.join(".claude/settings.json");
+    assert!(harness::migrate(root).unwrap().is_empty());
+    for (p, body) in files {
+        assert_eq!(&std::fs::read_to_string(root.join(p)).unwrap(), body, "{p}");
+    }
+    std::fs::write(&lone, "{\"hooks\": {}}").unwrap();
+    assert!(harness::migrate(root).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&lone).unwrap(), "{\"hooks\": {}}");
+}
+
+/// A file holding our entries and the user's empty values: ours go, the
+/// user's empties stay (only containers our removal emptied are dropped).
+#[test]
+fn migrate_keeps_user_empties_beside_our_entries() {
+    let (_d, root) = project();
+    let root = root.as_path();
+    let w = |p: &str, s: &str| {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    for k in ["claude", "codex"] {
+        harness::install(k, root, Path::new(BIN)).unwrap();
+    }
+    // The user's empty values, next to our entries (the old install merge
+    // would have dropped empty event arrays, so add them afterwards).
+    let add = |p: &str, f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = json(&root.join(p));
+        f(&mut v);
+        w(p, &v.to_string());
+    };
+    add(".claude/settings.json", &|v| {
+        v["env"] = serde_json::json!({});
+        v["permissions"]["deny"] = serde_json::json!([]);
+        v["hooks"]["Notification"] = serde_json::json!([]);
+    });
+    add(".codex/hooks.json", &|v| {
+        v["hooks"]["Stop"] = serde_json::json!([]);
+        v["extra"] = serde_json::json!({});
+    });
+    let changed = harness::migrate(root).unwrap();
+    assert!(changed.contains(&root.join(".claude/settings.json")), "{changed:?}");
+    assert_eq!(
+        json(&root.join(".claude/settings.json")),
+        serde_json::json!({"env": {}, "permissions": {"deny": []}, "hooks": {"Notification": []}})
+    );
+    assert_eq!(
+        json(&root.join(".codex/hooks.json")),
+        serde_json::json!({"hooks": {"Stop": []}, "extra": {}})
+    );
+    assert!(!root.join(".mcp.json").exists());
+}

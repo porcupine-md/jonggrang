@@ -240,16 +240,11 @@ fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
     if cfg_p.is_file() {
         let before = read_json(&cfg_p)?;
         let mut cfg = before.clone();
-        if let Some(servers) = cfg
-            .get_mut("mcp")
-            .and_then(|m| m.get_mut("servers"))
-            .and_then(Value::as_object_mut)
-        {
-            servers.remove("jonggrang");
-        }
-        crate::install::prune_empty(&mut cfg);
+        let removed = crate::install::in_object(&mut cfg, "mcp", |m| {
+            crate::install::in_object(m, "servers", |s| s.remove("jonggrang").is_some())
+        });
         // `$schema` alone (ours, from install) is nothing left.
-        if cfg.len() == 1 && cfg.contains_key("$schema") && cfg != before {
+        if removed && cfg.len() == 1 && cfg.contains_key("$schema") {
             cfg.clear();
         }
         if crate::install::rewrite_or_remove(&cfg_p, &before, cfg)? {
@@ -260,10 +255,7 @@ fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
     if had_plugin && pkg_p.is_file() {
         let before = read_json(&pkg_p)?;
         let mut pkg = before.clone();
-        if let Some(deps) = pkg.get_mut("dependencies").and_then(Value::as_object_mut) {
-            deps.remove(PLUGIN_PKG);
-        }
-        crate::install::prune_empty(&mut pkg);
+        crate::install::in_object(&mut pkg, "dependencies", |d| d.remove(PLUGIN_PKG).is_some());
         if crate::install::rewrite_or_remove(&pkg_p, &before, pkg)? {
             out.push(pkg_p);
         }

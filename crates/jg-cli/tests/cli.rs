@@ -200,6 +200,20 @@ fn init_writes_no_harness_files_and_is_idempotent() {
     assert_eq!(project_files(p.root()), expect);
 }
 
+/// The reviewer's repro: a user settings file with empty values and
+/// nothing of ours stays byte-identical through init.
+#[test]
+fn init_leaves_user_settings_untouched() {
+    let p = Proj::new();
+    let body = r#"{"env": {}, "permissions": {"deny": []}, "model": "opus"}"#;
+    p.write(".claude/settings.json", body);
+    p.ok(None, &["init"]);
+    assert_eq!(p.read(".claude/settings.json"), body);
+    p.write(".claude/settings.json", r#"{"hooks": {}}"#);
+    p.ok(None, &["init"]);
+    assert_eq!(p.read(".claude/settings.json"), r#"{"hooks": {}}"#);
+}
+
 /// Files an older init wrote are migrated away: ours removed (and said
 /// so), the user's own files and settings kept.
 #[test]

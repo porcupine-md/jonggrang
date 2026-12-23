@@ -4,7 +4,8 @@ use super::{
     Strategy, Tools,
 };
 use crate::install::{
-    obj, prune_empty, read_json, remove_empty_dirs, rewrite_or_remove, shell_word, write_json,
+    in_object, obj, read_json, remove_empty_dirs, remove_items, rewrite_or_remove, shell_word,
+    strip_hook_commands, write_json,
 };
 use crate::HookOutput;
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
@@ -336,28 +337,15 @@ fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
     if settings_p.is_file() {
         let before = read_json(&settings_p)?;
         let mut s = before.clone();
-        if let Some(hooks) = s.get_mut("hooks").and_then(Value::as_object_mut) {
-            for (_, v) in hooks.iter_mut() {
-                if let Some(groups) = v.as_array_mut() {
-                    strip_ours(groups, "--agent claude");
-                }
-            }
-        }
-        if let Some(allow) = s
-            .get_mut("permissions")
-            .and_then(|p| p.get_mut("allow"))
-            .and_then(Value::as_array_mut)
-        {
-            allow.retain(|v| {
-                v.as_str().is_none_or(|s| {
-                    !(s.starts_with("Bash(") && s.ends_with(" skill:*)") && s.contains("jonggrang"))
+        strip_hook_commands(&mut s, |c| is_ours(c, "--agent claude"));
+        in_object(&mut s, "permissions", |p| {
+            remove_items(p, "allow", |v| {
+                v.as_str().is_some_and(|s| {
+                    s.starts_with("Bash(") && s.ends_with(" skill:*)") && s.contains("jonggrang")
                 })
-            });
-        }
-        if let Some(en) = s.get_mut("enabledMcpjsonServers").and_then(Value::as_array_mut) {
-            en.retain(|v| v != "jonggrang");
-        }
-        prune_empty(&mut s);
+            })
+        });
+        remove_items(&mut s, "enabledMcpjsonServers", |v| v == "jonggrang");
         if rewrite_or_remove(&settings_p, &before, s)? {
             out.push(settings_p.clone());
         }
@@ -373,10 +361,7 @@ fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
             .and_then(|j| j.get("args"))
             .is_some_and(|a| a == &json!(["mcp"]));
         if ours {
-            if let Some(servers) = m.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                servers.remove("jonggrang");
-            }
-            prune_empty(&mut m);
+            in_object(&mut m, "mcpServers", |s| s.remove("jonggrang").is_some());
         }
         if rewrite_or_remove(&mcp_p, &before, m)? {
             out.push(mcp_p);

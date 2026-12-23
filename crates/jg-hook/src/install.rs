@@ -110,19 +110,77 @@ pub fn config_home() -> Option<PathBuf> {
     Some(base.join("jonggrang"))
 }
 
-/// Drop empty objects and arrays under `m` (recursively), as migration
-/// leaves them after taking our entries out.
-pub(crate) fn prune_empty(m: &mut Map<String, Value>) {
-    for v in m.values_mut() {
-        if let Value::Object(o) = v {
-            prune_empty(o);
-        }
+// Migration helpers. Each one removes only jonggrang's entries and drops a
+// container only when that removal emptied it: empty objects and arrays
+// the user had stay as they were.
+
+/// Remove the items `ours` matches from the array `doc[key]`; drop the key
+/// when that emptied it. Returns whether anything was removed.
+pub(crate) fn remove_items(
+    doc: &mut Map<String, Value>,
+    key: &str,
+    ours: impl Fn(&Value) -> bool,
+) -> bool {
+    let Some(a) = doc.get_mut(key).and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let n = a.len();
+    a.retain(|v| !ours(v));
+    if a.len() == n {
+        return false;
     }
-    m.retain(|_, v| match v {
-        Value::Object(o) => !o.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        _ => true,
-    });
+    if a.is_empty() {
+        doc.remove(key);
+    }
+    true
+}
+
+/// Run `f` on the object `doc[key]`; when `f` removed something (returns
+/// true) and left the object empty, drop the key. Returns what `f` did.
+pub(crate) fn in_object(
+    doc: &mut Map<String, Value>,
+    key: &str,
+    f: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> bool {
+    let Some(o) = doc.get_mut(key).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let changed = f(o);
+    if changed && o.is_empty() {
+        doc.remove(key);
+    }
+    changed
+}
+
+/// Remove hook handlers whose `command` `ours` matches from `doc.hooks`
+/// (`{event: [{matcher?, hooks: [{command}]}]}`, Claude and Codex). Only a
+/// group, event array or `hooks` object that removal emptied is dropped.
+/// Returns whether anything was removed.
+pub(crate) fn strip_hook_commands(doc: &mut Map<String, Value>, ours: impl Fn(&str) -> bool) -> bool {
+    in_object(doc, "hooks", |hooks| {
+        let mut any = false;
+        hooks.retain(|_, v| {
+            let Some(groups) = v.as_array_mut() else {
+                return true;
+            };
+            let mut ev = false;
+            groups.retain_mut(|g| {
+                let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let n = hs.len();
+                hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(&ours));
+                if hs.len() == n {
+                    return true;
+                }
+                ev = true;
+                !hs.is_empty()
+            });
+            any |= ev;
+            !(ev && groups.is_empty())
+        });
+        any
+    })
 }
 
 /// Write `m` back to `p`, or delete `p` when nothing is left in it.

@@ -453,10 +453,7 @@ fn uninstall(root: &Path) -> Result<Vec<PathBuf>> {
     if hooks_p.is_file() {
         let before = read_json(&hooks_p)?;
         let mut file = before.clone();
-        if let Some(hooks) = file.get_mut("hooks").and_then(Value::as_object_mut) {
-            strip_ours(hooks, "--agent codex");
-        }
-        crate::install::prune_empty(&mut file);
+        crate::install::strip_hook_commands(&mut file, |c| is_ours(c, "--agent codex"));
         if crate::install::rewrite_or_remove(&hooks_p, &before, file)? {
             out.push(hooks_p);
         }
