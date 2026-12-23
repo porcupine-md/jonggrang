@@ -101,22 +101,20 @@ fn on(p: &Project, json: bool) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let file = Team::load_or_default(&p.root)?;
-    if file.placement == crate::placement::Placement::Tab {
+    let tab_only = file.placement == crate::placement::Placement::Tab;
+    // Without a candi to talk to, a team-file `tab` still answers.
+    let r = match agentcmd::running(p) {
+        Ok(r) => r,
+        Err(_) if tab_only && !any_live_override(p) => return nothing_to_hide(json),
+        Err(e) => return Err(e),
+    };
+    let team = crate::placement::augment(p, &file);
+    let (hide, tabbed) = to_hide(p, &r, &team)?;
+    if hide.is_empty() && (tabbed > 0 || team.placement == crate::placement::Placement::Tab) {
         // Every agent has a tab of its own and the board stays with the
         // lead: compact mode only collapses the sidebar (candi does that).
-        if json {
-            print_json(&json!({"compact": false, "changed": false, "hid": [],
-                "board": null, "placement": "tab"}));
-        } else {
-            println!(
-                "{} placement tab: agents keep their own tabs, nothing to hide",
-                green("✔")
-            );
-        }
-        return Ok(0);
+        return nothing_to_hide(json);
     }
-    let r = agentcmd::running(p)?;
-    let team = crate::placement::augment(p, &file);
     let mut st = State {
         at: now(),
         ..State::default()
@@ -128,7 +126,8 @@ fn on(p: &Project, json: bool) -> anyhow::Result<i32> {
         touch(&mut tabs, &b.from_tab);
     }
     save(p, &st)?;
-    for (info, _pane, origin) in agentcmd::hide_visible(p, &r, &team)? {
+    for info in hide {
+        let (_pane, origin) = agentcmd::hide_one(p, &r, &team, &info)?;
         p.ledger.mark_compact_hidden(&info.id)?;
         st.hid.push(info.name.clone());
         touch(&mut tabs, &origin);
@@ -151,6 +150,64 @@ fn on(p: &Project, json: bool) -> anyhow::Result<i32> {
         println!("{} compact on: {}", green("✔"), on_summary(&st));
     }
     Ok(0)
+}
+
+fn nothing_to_hide(json: bool) -> anyhow::Result<i32> {
+    if json {
+        print_json(&json!({"compact": false, "changed": false, "hid": [],
+            "board": null, "placement": "tab"}));
+    } else {
+        println!(
+            "{} placement tab: agents keep their own tabs, nothing to hide",
+            green("✔")
+        );
+    }
+    Ok(0)
+}
+
+/// Whether some agent was placed at run time (`agent add --placement`,
+/// `agent place`): then the team file alone does not say how agents sit.
+fn any_live_override(p: &Project) -> bool {
+    p.ledger
+        .list_agents()
+        .unwrap_or_default()
+        .iter()
+        .any(|a| crate::placement::agent_override(p, &a.id).is_some())
+}
+
+/// Whether compact mode leaves `info` where it is: the lead, and any agent
+/// whose live placement (run-time choice, else team file) is `tab`.
+fn keeps_tab(p: &Project, team: &Team, info: &AgentInfo) -> bool {
+    info.role == Role::Lead
+        || crate::placement::of(p, team, info) == crate::placement::Placement::Tab
+}
+
+/// The visible workers and reviewers with a live pane that compact hides,
+/// and how many such agents it leaves in their own tabs.
+fn to_hide(p: &Project, r: &Running, team: &Team) -> anyhow::Result<(Vec<AgentInfo>, usize)> {
+    let hidden: std::collections::HashSet<String> = p
+        .ledger
+        .hidden_agents()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let panes = agentcmd::panes_in(r, &r.ws)?;
+    let mut hide = Vec::new();
+    let mut tabbed = 0;
+    for a in p.ledger.list_agents()? {
+        if a.role == Role::Lead || a.status == "gone" || hidden.contains(&a.id) {
+            continue;
+        }
+        if !a.pane_id.as_ref().is_some_and(|x| panes.contains_key(x)) {
+            continue;
+        }
+        if keeps_tab(p, team, &a) {
+            tabbed += 1;
+        } else {
+            hide.push(a);
+        }
+    }
+    Ok((hide, tabbed))
 }
 
 fn on_summary(st: &State) -> String {
@@ -354,7 +411,7 @@ pub(crate) fn hide_new(p: &Project, r: &Running, team: &Team, id: &str) {
     let Ok(info) = p.ledger.get_agent(id) else {
         return;
     };
-    if info.role == Role::Lead {
+    if keeps_tab(p, team, &info) {
         return;
     }
     if agentcmd::hide_one(p, r, team, &info).is_ok() {
@@ -662,6 +719,42 @@ mod tests {
             all_in("team", &["p1", "p2", "p3", "pboard"])
         );
         // Off: a new agent is not hidden.
+        hide_new(&p, &r, &team, "a3");
+        assert!(p.ledger.hidden_origin("a3").unwrap().is_none());
+    }
+
+    #[test]
+    fn agents_placed_in_their_own_tabs_at_run_time_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, tabs, panes) = serve(dir.path(), &["p1", "p2", "p3", "pboard"]);
+        let p = project(dir.path(), &c.socket, 2);
+        // As `agent place all --to tab` records it (the file still says pane).
+        for id in ["a2", "a3"] {
+            crate::placement::set_agent_override(&p, id, crate::placement::Placement::Tab)
+                .unwrap();
+        }
+        let before = layout(&tabs, &panes);
+        run(&p, "on", true).unwrap();
+        assert_eq!(layout(&tabs, &panes), before, "nothing hidden, board stays");
+        assert!(state(&p).unwrap().is_none(), "compact stays off");
+        assert!(p.ledger.compact_hidden().unwrap().is_empty());
+        assert!(c.calls("pane.move").is_empty());
+    }
+
+    #[test]
+    fn a_mixed_team_hides_only_the_agents_without_a_tab_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, tabs, panes) = serve(dir.path(), &["p1", "p2", "p3", "pboard"]);
+        let p = project(dir.path(), &c.socket, 2);
+        crate::placement::set_agent_override(&p, "a3", crate::placement::Placement::Tab).unwrap();
+        run(&p, "on", true).unwrap();
+        assert_eq!(p.ledger.compact_hidden().unwrap(), vec!["a2"]);
+        let got = layout(&tabs, &panes);
+        assert!(got.contains(&("p2".into(), "hidden".into())));
+        assert!(got.contains(&("p3".into(), "team".into())));
+        // A tab-placed agent added while compact is on is not hidden either.
+        let r = agentcmd::running(&p).unwrap();
+        let team = Team::load_or_default(&p.root).unwrap();
         hide_new(&p, &r, &team, "a3");
         assert!(p.ledger.hidden_origin("a3").unwrap().is_none());
     }

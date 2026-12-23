@@ -4,7 +4,6 @@
 name: compact-placed-tab
 description: compact on after agent place --to tab leaves the agents' own tabs
 timeout: 90
-known_fail: "compact reads only jonggrang.yaml's placement: after `agent place all --to tab` (placement pane in the file) `compact on` hides the agents that sit in their own tabs"
 steps:
   - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --placement pane --no-files --no-git --yes
   - run: jonggrang up --no-files --settle-secs 1
