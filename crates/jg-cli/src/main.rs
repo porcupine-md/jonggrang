@@ -10,6 +10,7 @@ mod agentcmd;
 mod automate;
 mod autoscale;
 mod board;
+mod clone;
 mod engine;
 #[cfg(test)]
 mod fakecandi;
@@ -114,6 +115,10 @@ enum Cmd {
     /// Start the team in a candi workspace (tabs and agents from
     /// jonggrang.yaml, else the default team).
     Up(orchestrate::UpArgs),
+    /// An isolated team on a fresh branch worktree beside the repository
+    /// (`<repo>.clones/<name>`, branch `clone/<name>` from the latest main,
+    /// own ledger and candi session). `clone list`, `clone close [name]`.
+    Clone(clone::CloneArgs),
     /// Show a tab's layout preset, or re-arrange its panes into one.
     Layout {
         tab: String,
@@ -421,6 +426,8 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             setup::auto_init(&root)?;
             orchestrate::up(&project::open(&root)?, a, json)
         }
+        // A clone is its own project: `up` there needs no JG_ROOT check.
+        Cmd::Clone(a) => clone::run(&root, a, json),
         Cmd::Files(a) => files::run(&root, a, json),
         Cmd::Git(a) => files::run_git(&root, a, json),
         Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
