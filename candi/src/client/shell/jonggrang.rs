@@ -748,7 +748,11 @@ impl ClientShellState {
             .jonggrang_jobs
             .iter()
             .filter(|job| {
-                !job.polling && now >= job.next_poll && self.endpoint_is_active(&job.endpoint_id)
+                // A poll whose answer was dropped (its server was switched
+                // away: boot mismatch) is no longer pending: poll again.
+                (!job.polling || !self.jonggrang_poll_pending(&job.job))
+                    && now >= job.next_poll
+                    && self.endpoint_is_active(&job.endpoint_id)
             })
             .map(|job| job.job.clone())
             .collect();
@@ -772,6 +776,17 @@ impl ClientShellState {
                 }
             }
         }
+    }
+
+    /// A `jonggrang.exec.result` poll for `job` awaits its answer.
+    fn jonggrang_poll_pending(&self, job: &str) -> bool {
+        self.pending_requests.values().any(|pending| {
+            matches!(
+                &pending.kind,
+                PendingEndpointKind::Jonggrang(JonggrangRequest::Poll { job: polled })
+                    if polled == job
+            )
+        })
     }
 
     /// Queue a ledger query for `root` (sent on the next tick).
@@ -1115,20 +1130,18 @@ impl ClientShellState {
 
     /// Space menu "Close clone…": confirm first.
     pub(super) fn confirm_close_clone(&mut self, target: CloneTarget) {
-        self.overlay = Some(ClientShellOverlay::ConfirmClose(
-            ClientConfirmCloseOverlay {
-                workspace_id: String::new(),
-                close_group: false,
-                tab_target: None,
-                title: format!("Close clone {}?", target.name),
-                detail: format!(
-                    "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
-                    target.name
-                ),
-                stop_agent: None,
-                close_clone: Some(target),
-            },
-        ));
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            workspace_id: String::new(),
+            close_group: false,
+            tab_target: None,
+            title: format!("Close clone {}?", target.name),
+            detail: format!(
+                "Stops its team and deletes its folder (uncommitted changes are lost); branch clone/{} stays.",
+                target.name
+            ),
+            stop_agent: None,
+            close_clone: Some(target),
+        }));
     }
 
     /// `jonggrang clone close <name> --no-push --yes`: the user confirmed.

@@ -358,3 +358,85 @@ fn compact_is_undone_on_a_server_that_was_switched_away_and_retried_after_a_fail
     let (outcome, _) = tick(&mut state, 200, 60, at(10));
     assert!(offs(&outcome).is_empty());
 }
+
+/// The `jonggrang.exec.result` polls `tick_jonggrang` sends at `at`.
+fn polls(state: &mut ClientShellState, at: Instant) -> Vec<String> {
+    let mut outcome = ClientShellInput::default();
+    state.tick_jonggrang(at, &mut outcome);
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::JonggrangExecResult(_) => Some(request.id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_poll_answer_dropped_by_a_server_switch_is_polled_again() {
+    use crate::api::schema::{JonggrangExecOutcome, ResponseResult};
+    let project = Project::new();
+    let mut remote = None;
+    let mut state = build_state(&project.root(), |state| {
+        remote = Some(remote_endpoint(state));
+    });
+    let remote = remote.unwrap();
+    let mut remote_snap = snapshot();
+    remote_snap.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&remote, Box::new(remote_snap));
+    let boot = state.snapshot.as_ref().unwrap().boot_id.clone();
+    let t0 = Instant::now();
+    let at = |secs| t0 + Duration::from_secs(secs);
+
+    // Compact on, then off, all on the local server: the off job starts.
+    tick(&mut state, 100, 30, at(0));
+    tick(&mut state, 100, 30, at(1));
+    tick(&mut state, 200, 60, at(2));
+    let (outcome, _) = tick(&mut state, 200, 60, at(3));
+    let sent = offs(&outcome);
+    let [(request_id, _)] = sent.as_slice() else {
+        panic!("one off expected: {sent:?}");
+    };
+    state.handle_endpoint_result(
+        &boot,
+        request_id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-1".into() }),
+    );
+    let first = polls(&mut state, Instant::now() + Duration::from_secs(1));
+    let [poll_id] = first.as_slice() else {
+        panic!("one poll expected: {first:?}");
+    };
+
+    // Switch away before the answer: it is dropped.
+    assert!(state.activate_endpoint_projection(&remote));
+    let done = || {
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-1".into(),
+            outcome: Some(JonggrangExecOutcome {
+                success: true,
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }),
+        })
+    };
+    state.handle_endpoint_result(&boot, poll_id, done());
+    assert_eq!(state.auto_compact.roots.len(), 1);
+    assert!(polls(&mut state, Instant::now() + Duration::from_secs(2)).is_empty());
+
+    // Back on the local server: polled again (no second off), and forgotten.
+    assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+    let (outcome, _) = tick(&mut state, 200, 60, at(4));
+    assert!(offs(&outcome).is_empty(), "the job is still in flight");
+    let again = polls(&mut state, Instant::now() + Duration::from_secs(3));
+    let [poll_id] = again.as_slice() else {
+        panic!("one poll expected: {again:?}");
+    };
+    state.handle_endpoint_result(&boot, poll_id, done());
+    assert!(state.auto_compact.roots.is_empty());
+    assert!(state.jonggrang_jobs.is_empty());
+}
