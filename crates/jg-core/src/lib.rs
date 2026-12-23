@@ -19,6 +19,8 @@ pub mod handoff;
 pub mod leasereq;
 pub mod review;
 
+pub use agents::{valid_profile_name, AgentModel};
+pub(crate) use agents::tx_agent_model;
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.
@@ -50,7 +52,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     assignee TEXT,
     note TEXT,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    profile TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE TABLE IF NOT EXISTS leases (
@@ -122,7 +125,15 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              UPDATE agents SET name = id;",
         )?;
     }
-    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS agents_name ON agents(name);")
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS agents_name ON agents(name);")?;
+    let task_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('tasks')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !task_cols.iter().any(|c| c == "profile") {
+        conn.execute_batch("ALTER TABLE tasks ADD COLUMN profile TEXT;")?;
+    }
+    Ok(())
 }
 
 /// Full-text index of the memory nodes (derived, rebuilt from the files).
@@ -134,7 +145,7 @@ const FTS_SCHEMA: &str =
 const MEM_SIG: &str = "mem_sig";
 
 const TASK_COLS: &str = "id, title, goal, role, paths, deps, agent, graph, accept, preview, \
-                         status, assignee, note, created_at, updated_at";
+                         status, assignee, note, created_at, updated_at, profile";
 
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
@@ -185,6 +196,7 @@ pub(crate) fn row_task(r: &Row) -> rusqlite::Result<Task> {
         paths: from_json(4, &r.get::<_, String>(4)?)?,
         deps: from_json(5, &r.get::<_, String>(5)?)?,
         agent: r.get(6)?,
+        profile: r.get(15)?,
         graph: graph.map(|g| from_json(7, &g)).transpose()?,
         accept: r.get(8)?,
         preview: preview.map(|p| from_json(9, &p)).transpose()?,
@@ -509,6 +521,14 @@ pub fn validate_new_task(t: &NewTask) -> Result<Vec<String>> {
             )));
         }
     }
+    if let Some(p) = &t.profile {
+        if !agents::valid_profile_name(p) {
+            return Err(Error::Invalid(format!(
+                "{}: profile {p:?} is not a profile name (letters, digits, `-`, `_`)",
+                what()
+            )));
+        }
+    }
     let paths: Vec<String> = t.paths.iter().map(|p| glob::normalize(p)).collect();
     for p in &paths {
         if p.starts_with('/') || p.split('/').any(|c| c == "..") {
@@ -608,7 +628,7 @@ pub(crate) fn tx_insert_task(
     tx.execute(
         &format!(
             "INSERT INTO tasks ({TASK_COLS}) VALUES \
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11)"
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', NULL, NULL, ?11, ?11, ?12)"
         ),
         params![
             id,
@@ -621,7 +641,8 @@ pub(crate) fn tx_insert_task(
             opt_json(&t.graph),
             t.accept,
             opt_json(&t.preview),
-            ts
+            ts,
+            t.profile
         ],
     )
     .ctx("add task")?;
@@ -1331,6 +1352,7 @@ impl Ledger for SqliteLedger {
                 )));
             }
             let leases = tx_leases(tx, "", &[])?;
+            let profile = tx_agent_model(tx, agent)?.and_then(|m| m.profile);
             // A rejected review stays with its previous assignee.
             let mut ready = Vec::new();
             for t in tx_ready(tx)? {
@@ -1343,6 +1365,7 @@ impl Ledger for SqliteLedger {
             let pick = ready.into_iter().find(|t| {
                 t.role == info.role
                     && t.agent.as_deref().is_none_or(|k| k == info.kind)
+                    && t.profile.as_deref().is_none_or(|p| profile.as_deref() == Some(p))
                     // Own lease rows do not block: a handoff keeps them with the task.
                     && !handoff::claim_blocked(&t.id, &t.paths, &leases)
             });

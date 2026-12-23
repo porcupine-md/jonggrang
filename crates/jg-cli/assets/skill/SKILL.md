@@ -138,7 +138,7 @@ it against the goal, then `review_approve {task}` (it becomes `done`) or
 ## Lead (`JG_ROLE=lead`)
 
 Plan and delegate; you may edit only `.jonggrang/` files. Add tasks with
-`task_add {id, title, goal, paths, deps, accept, agent?, role?}`. Pi leads use
+`task_add {id, title, goal, paths, deps, accept, agent?, profile?, role?}`. Pi leads use
 `jonggrang task add --id … --title … --paths a,b --deps … --accept "…"`, or
 write `.jonggrang/plan.yaml` and run `jonggrang task import .jonggrang/plan.yaml`.
 Give every task a short kebab-case `id` (`hidden-show`, not the default `t<N>`),

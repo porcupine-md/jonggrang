@@ -49,6 +49,8 @@ pub struct Worker {
     pub name: String,
     /// Harness: claude | pi.
     pub kind: String,
+    /// The jonggrang.yaml profile it was started with, if any.
+    pub profile: Option<String>,
     /// Registered but not kicked off yet (`up` / `agent add` is still
     /// starting it): it will take work soon, and is never stopped.
     pub starting: bool,
@@ -68,8 +70,10 @@ pub struct Worker {
 /// What one round should do.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Decision {
-    /// Harnesses of the workers to add, in order: one per ready task that
-    /// no idle or starting worker will take, as far as `max_agents` allows.
+    /// Harnesses or profile names (`autoscale.harnesses` entries, a task's
+    /// `agent` or `profile`) of the workers to add, in order: one per ready
+    /// task that no idle or starting worker will take, as far as
+    /// `max_agents` allows.
     pub add: Vec<String>,
     /// Ids of the workers to stop.
     pub stop: Vec<String>,
@@ -113,7 +117,9 @@ pub fn decide(
     let tasks: Vec<&Task> = ready.iter().filter(|t| t.role == Role::Worker).collect();
     d.ready = tasks.len();
     d.idle = workers.iter().filter(|w| w.idle).count();
-    let live = |kind: &str| workers.iter().filter(|w| w.live && w.kind == kind).count();
+    // A worker fills the slot of its profile, else of its harness.
+    let slot = |w: &Worker| w.profile.clone().unwrap_or_else(|| w.kind.clone());
+    let live = |s: &str| workers.iter().filter(|w| w.live && slot(w) == s).count();
     let len = cfg.harnesses.len();
     let mut added: HashMap<String, usize> = HashMap::new();
     // Position in `harnesses` of the last pick: on a tie, the next in turn wins.
@@ -134,13 +140,14 @@ pub fn decide(
         }
         d.demand += 1;
         let want = t.agent.as_deref().filter(|k| !k.is_empty());
-        if let Some(i) = free
-            .iter()
-            .position(|&i| want.is_none_or(|k| workers[i].kind == k))
-        {
+        let want_profile = t.profile.as_deref().filter(|k| !k.is_empty());
+        if let Some(i) = free.iter().position(|&i| {
+            want.is_none_or(|k| workers[i].kind == k)
+                && want_profile.is_none_or(|p| workers[i].profile.as_deref() == Some(p))
+        }) {
             free.remove(i);
         } else {
-            let h = want.map(str::to_string).unwrap_or_else(|| {
+            let h = want_profile.or(want).map(str::to_string).unwrap_or_else(|| {
                 let next = last.map(|l| (l + 1) % len);
                 let (pos, h) = cfg
                     .harnesses
@@ -198,8 +205,9 @@ pub struct Added {
 
 /// What applies a [`Decision`]: the `jonggrang agent add|stop` CLI.
 pub trait Actor {
-    /// Add a worker with this harness (`agent add` first reuses a gone one).
-    fn add(&self, harness: &str) -> anyhow::Result<Added>;
+    /// Add a worker with this harness, or this profile when `profile`
+    /// (`agent add` first reuses a gone one).
+    fn add(&self, harness: &str, profile: bool) -> anyhow::Result<Added>;
     /// Stop the agent `id`.
     fn stop(&self, id: &str) -> anyhow::Result<()>;
 }
@@ -241,8 +249,9 @@ impl Cli {
 }
 
 impl Actor for Cli {
-    fn add(&self, harness: &str) -> anyhow::Result<Added> {
-        let v = self.run(&["agent", "add", "--harness", harness])?;
+    fn add(&self, harness: &str, profile: bool) -> anyhow::Result<Added> {
+        let flag = if profile { "--profile" } else { "--harness" };
+        let v = self.run(&["agent", "add", flag, harness])?;
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Ok(Added {
             name: s("name"),
@@ -304,7 +313,7 @@ pub fn tick_with(
     let ready = p.ledger.ready_tasks()?;
     let leases = p.ledger.leases()?;
     let d = decide(&team.autoscale, room, &ready, &leases, &ws, t_now);
-    apply(p, agents, &d, &ws, actor, eng);
+    apply(p, &team, agents, &d, &ws, actor, eng);
     Ok(())
 }
 
@@ -328,6 +337,7 @@ fn worker_views(
             id: a.id.clone(),
             name: a.name.clone(),
             kind: a.kind.clone(),
+            profile: p.ledger.agent_model(&a.id)?.profile,
             starting,
             idle: !gone
                 && pane == PaneLive::Alive
@@ -359,6 +369,7 @@ fn track_idle(state: &mut State, ws: &mut [Worker], now: i64) {
 /// Do what `d` says through `actor`; log each change and tell the lead.
 fn apply(
     p: &Project,
+    team: &Team,
     agents: &[AgentInfo],
     d: &Decision,
     ws: &[Worker],
@@ -368,7 +379,7 @@ fn apply(
     let mut lines: Vec<String> = Vec::new();
     let who = |id: &str| ws.iter().find(|w| w.id == id);
     for harness in d.add.iter().take(MAX_ADDS_PER_ROUND) {
-        let line = match actor.add(harness) {
+        let line = match actor.add(harness, team.is_profile(harness)) {
             Ok(Added { name, reused, .. }) => format!(
                 "{} {name} ({harness}): {} ready task(s), {} can run now, {} idle",
                 if reused { "reused gone" } else { "added" },
@@ -475,6 +486,7 @@ mod tests {
             paths: paths.iter().map(|s| s.to_string()).collect(),
             deps: vec![],
             agent: agent.map(str::to_string),
+            profile: None,
             graph: None,
             accept: None,
             preview: None,
@@ -491,6 +503,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             kind: kind.into(),
+            profile: None,
             starting: false,
             idle: false,
             has_task: false,
@@ -630,6 +643,32 @@ mod tests {
         assert!(decide(&c, 6, &t, &[], &[pi], 0).add.is_empty());
     }
 
+    /// `harnesses` may name profiles; a worker fills its profile's slot, a
+    /// task's profile asks for a worker of it.
+    #[test]
+    fn profiles_are_slots_and_route_tasks() {
+        let mut c = cfg();
+        c.harnesses = vec!["deep".into(), "claude".into()];
+        let t = [task("t1", &["a/**"], None), task("t2", &["b/**"], None)];
+        let d = decide(&c, 6, &t, &[], &[], 0);
+        assert_eq!(harnesses(&d), ["deep", "claude"]);
+        // A live deep worker counts for `deep`, not for its harness.
+        let mut deep = worker("w1", "pi");
+        deep.profile = Some("deep".into());
+        let d = decide(&c, 6, &t[..1], &[], std::slice::from_ref(&deep), 0);
+        assert_eq!(harnesses(&d), ["claude"]);
+        // A task with a profile: only an idle worker of it takes it.
+        let mut pt = task("t3", &["c/**"], None);
+        pt.profile = Some("deep".into());
+        let mut idle_claude = worker("w2", "claude");
+        idle_claude.idle = true;
+        let d = decide(&c, 6, std::slice::from_ref(&pt), &[], &[idle_claude.clone()], 0);
+        assert_eq!(harnesses(&d), ["deep"]);
+        deep.idle = true;
+        let d = decide(&c, 6, std::slice::from_ref(&pt), &[], &[idle_claude, deep], 0);
+        assert!(d.add.is_empty());
+    }
+
     #[test]
     fn leases_block_and_room_caps() {
         let c = cfg();
@@ -753,6 +792,7 @@ mod tests {
                 paths: paths.iter().map(|s| s.to_string()).collect(),
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,
@@ -766,8 +806,9 @@ mod tests {
     struct FakeActor(std::sync::Arc<std::sync::Mutex<Vec<String>>>, bool);
 
     impl Actor for FakeActor {
-        fn add(&self, harness: &str) -> anyhow::Result<Added> {
-            self.0.lock().unwrap().push(format!("add {harness}"));
+        fn add(&self, harness: &str, profile: bool) -> anyhow::Result<Added> {
+            let what = if profile { "profile " } else { "" };
+            self.0.lock().unwrap().push(format!("add {what}{harness}"));
             Ok(Added {
                 name: "worker-9".into(),
                 reused: self.1,
@@ -790,6 +831,20 @@ mod tests {
             .iter()
             .map(|m| m.body.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_profile_slot_is_added_with_agent_add_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = ON.replace("harnesses: [pi]", "harnesses: [deep]")
+            + "profiles:\n  deep: {harness: pi, effort: high}\n";
+        let (p, _) = project(dir.path(), &yaml, "idle");
+        add_task(&p, "t1", &["a/**"]);
+        let h = crate::link::candi_at(&p.root).unwrap();
+        let actor = FakeActor::default();
+        let mut e = Engine::new(false);
+        tick_with(&p, &h, &p.ledger.list_agents().unwrap(), &mut e, &actor).unwrap();
+        assert_eq!(acts(&actor), ["add profile deep"]);
     }
 
     #[test]
@@ -941,7 +996,7 @@ mod tests {
     fn actor_failures_are_reported_not_raised() {
         struct Fails;
         impl Actor for Fails {
-            fn add(&self, _: &str) -> anyhow::Result<Added> {
+            fn add(&self, _: &str, _: bool) -> anyhow::Result<Added> {
                 bail!("team is at max_agents (4); stop an idle agent or raise max_agents\nmore")
             }
             fn stop(&self, _: &str) -> anyhow::Result<()> {

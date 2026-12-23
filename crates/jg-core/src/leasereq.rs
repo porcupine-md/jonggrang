@@ -406,6 +406,7 @@ mod tests {
                 paths: paths.into_iter().map(String::from).collect(),
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,

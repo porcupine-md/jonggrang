@@ -278,15 +278,19 @@ agents:                # the agents `up` starts, one pane each
     role: lead         # lead | worker | reviewer; at most one lead
     harness: claude    # claude | pi | codex | opencode
     tab: team
+    model: opus        # optional: the harness's model form
+    effort: high       # optional: off | minimal | low | medium | high | xhigh | max
   - name: checker
-    role: reviewer
-    harness: pi
+    role: reviewer     # any harness can be lead, worker or reviewer
+    profile: deep      # harness, model and effort from `profiles:` (own fields override)
     tab: review
+profiles:              # optional: named harness + model + effort
+  deep: {harness: pi, model: openai/gpt-5.5, effort: high}
 env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
 autoscale:             # optional: let the board size the team (off by default)
   enabled: true
   min_workers: 1       # never stop below this many workers
-  harnesses: [claude, pi]   # added workers take these in turn, balanced
+  harnesses: [claude, deep] # harnesses or profiles; added workers take these in turn, balanced
   idle_secs: 300       # an idle worker is stopped after this long without work
 ```
 
@@ -316,6 +320,8 @@ Change a running team:
 
 ```bash
 jonggrang agent add --harness pi --save   # next free worker-N, in the board's agents tab (else the first)
+jonggrang agent add --harness pi --model openai/gpt-5.5 --effort high
+jonggrang agent add --profile deep        # harness/model/effort from profiles: (flags override)
 jonggrang agent add --role reviewer --name checker --tab review
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
@@ -331,8 +337,8 @@ jonggrang compact off                     # ... undo exactly that (`compact stat
 ```
 
 `agent add` (and the lead's `agent_add`, the board's `a` and autoscale)
-first reuses a gone agent of the same role, and of the same harness when one
-is given, that holds no task. It picks the lowest-numbered one and restarts it
+first reuses a gone agent of the same role, and of the same harness (and
+model, effort and profile) when one is given, that holds no task. It picks the lowest-numbered one and restarts it
 like `agent restart`: same id, name and tab. The team hears
 `worker-3 rejoined …`. Pass `--fresh` to always add a new agent, or set
 `reuse_gone: false` at the top of `jonggrang.yaml` to turn reuse off. A
@@ -348,6 +354,25 @@ message to `*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its
 task t4 is back in the queue`, `worker-1 is now alice (id a2); messages to the
 old name still arrive`.
 
+**Model and effort.** Every agent can run its own model and thinking effort:
+`model:` / `effort:` on the agent in `jonggrang.yaml`, `agent add --model M
+--effort E`, the lead's `agent_add {model, effort}`, or a `profile`. The
+ledger records them, so `agent restart` keeps them, and `jonggrang status`
+and the board show them (`worker-2 pi openai/gpt-5.5@high`). Each harness maps
+them to its own flags and refuses levels it cannot express, at load time:
+
+| Harness | Model | Effort | Levels |
+|---|---|---|---|
+| `claude` | `--model M` | `--effort E` | low … max |
+| `pi` | `--model provider/id` | `--thinking E` | all |
+| `codex` | `-m M` | `-c model_reasoning_effort="E"` (`off` → `none`) | off … xhigh |
+| `opencode` | `--model provider/model` | `reasoningEffort` in a generated config (`OPENCODE_CONFIG`, under `.jonggrang/launch/opencode/models/`) | off … xhigh; needs a model |
+
+**Profiles** name a harness + model + effort. An agent's `profile:` fills
+what it leaves out; a task's `profile` (`task add --profile P`, `task_add
+{profile}`) is claimed only by agents started with that profile; autoscale's
+`harnesses` may list profiles. A profile cannot be named like a harness.
+
 Agents have a stable **id** (`a1`, `a2`, … in the ledger and in `JG_AGENT`)
 and an editable, unique **name**. Old names stay as aliases, so any command
 or tool takes a name, a former name or an id. Output shows the current name.
@@ -359,8 +384,10 @@ With an `autoscale:` block enabled, every orchestrator round sizes the team:
 
 - **Add**: while ready tasks whose `paths` are disjoint from each other and
   from the leases held outnumber the workers that are idle or still starting,
-  one worker is added per round (never past `max_agents`). A task's `agent`
-  picks the harness; otherwise `harnesses` are balanced over the live ones.
+  one worker is added per round (never past `max_agents`). A task's
+  `profile` or `agent` picks what to add; otherwise `harnesses` (harness or
+  profile names) are balanced over the live workers (a worker counts for its
+  profile, else its harness).
 - **Stop**: once no worker task is ready at all, workers idle for `idle_secs`
   are stopped, longest first — never below `min_workers`, never one holding a
   task, never a hidden or still-starting one.
@@ -434,6 +461,13 @@ or the hook dispatcher.
 | `pi` | `--extension jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
 | `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `.codex/hooks.json`, `.codex/config.toml` (MCP server) | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
 | `opencode` | `OPENCODE_CONFIG_DIR=<launch dir>` (plugin, `opencode.json`) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` (MCP server) | MCP `jonggrang_*` | not yet run against the real CLI |
+
+Other CLIs have stub slots in the registry (`available: false`, so `up`
+refuses them): gemini, qwen, copilot, droid, cursor, amp, kimi, crush, goose,
+omp, kilo, devin, hermes, mastracode, antigravity, grok, letta, qodercli.
+`jonggrang harness list [--json]` shows every harness: whether jonggrang
+supports it, whether its CLI is on PATH (and where), its `--version`, and
+where its integration lives (project files, launch flags or launch env).
 
 Each harness lists how its config can be handed over, in order of
 preference: launch flags, then an env variable pointing at an extra config,

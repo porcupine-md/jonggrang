@@ -11,6 +11,7 @@ fn nt(title: &str, paths: &[&str]) -> NewTask {
         paths: paths.iter().map(|s| s.to_string()).collect(),
         deps: vec![],
         agent: None,
+        profile: None,
         graph: None,
         accept: None,
         preview: None,

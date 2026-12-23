@@ -18,6 +18,9 @@ pub(crate) fn defs() -> Vec<Value> {
             json!({
                 "role": {"type": "string", "enum": ["worker", "reviewer"], "description": "worker or reviewer. Default worker."},
                 "harness": {"type": "string", "enum": jg_hook::harness::KINDS, "description": format!("{}. A new agent defaults to claude; given, only a gone agent of this harness is reused.", jg_hook::harness::or_list())},
+                "model": {"type": "string", "description": "Model for this agent, in its harness's form (claude: opus; pi: provider/id; codex: gpt-5.5; opencode: provider/model). Omit for the harness default (or the profile's)."},
+                "effort": {"type": "string", "enum": jg_hook::harness::Effort::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(), "description": "Thinking effort. Refused when the harness cannot express the level."},
+                "profile": {"type": "string", "description": "A jonggrang.yaml `profiles:` name: harness, model and effort from it (explicit harness/model/effort override). Tasks with this profile go to agents started with it."},
                 "name": {"type": "string", "description": "Display name. Omit for the next free worker-N."},
                 "tab": {"type": "string", "description": "Agents tab. Omit for the tab that holds the board."},
                 "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
@@ -119,6 +122,17 @@ fn agent_add(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     if let Some(h) = harness {
         argv.push("--harness".into());
         argv.push(h);
+    }
+    if let Some(e) = opt_str(args, "effort")? {
+        jg_hook::harness::Effort::parse(&e).map_err(fmt_err)?;
+        argv.push("--effort".into());
+        argv.push(e);
+    }
+    for key in ["model", "profile"] {
+        if let Some(v) = opt_str(args, key)?.filter(|s| !s.trim().is_empty()) {
+            argv.push(format!("--{key}"));
+            argv.push(v);
+        }
     }
     argv.push("--json".into());
     if let Some(name) = opt_str(args, "name")? {

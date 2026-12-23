@@ -1,5 +1,7 @@
 //! Pi harness. Behaviour matches the previous match arms.
-use super::{field, flatten_text, render_json, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
+use super::{
+    field, flatten_text, render_json, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy, Tools,
+};
 use crate::install::write;
 use jg_proto::{HookEvent, HookInput, Result, Tool};
 use serde_json::Value;
@@ -14,6 +16,7 @@ fn launch_args(_yolo: bool) -> &'static [&'static str] {
 pub const SPEC: Spec = Spec {
     name: "pi",
     available: true,
+    commands: &["pi"],
     tools: Tools::Extension { prefix: "jg_" },
     color: Color::Magenta,
     skill_note: " You are a Pi agent: use the `jg_` tool names.",
@@ -26,7 +29,23 @@ pub const SPEC: Spec = Spec {
     installed,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
     env_allow: super::PROVIDER_KEYS,
+    model_args,
 };
+
+/// `--model provider/id --thinking E`: Pi takes every level.
+fn model_args(m: &ModelCtx) -> Result<Launch> {
+    let mut args = Vec::new();
+    if let Some(model) = m.model {
+        args.extend(["--model".to_string(), model.to_string()]);
+    }
+    if let Some(e) = m.effort {
+        args.extend(["--thinking".to_string(), e.to_string()]);
+    }
+    Ok(Launch {
+        args,
+        ..Launch::default()
+    })
+}
 
 /// The Pi extension source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by
 /// the binary path as a JSON/TS string literal.

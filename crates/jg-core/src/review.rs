@@ -227,6 +227,7 @@ mod tests {
             paths: vec![format!("src/{id}/**")],
             deps: deps.iter().map(|d| d.to_string()).collect(),
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

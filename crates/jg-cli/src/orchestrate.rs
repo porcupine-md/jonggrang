@@ -69,6 +69,9 @@ pub struct Member {
     pub kind: String,
     /// The agents tab it runs in (jonggrang.yaml `tab`).
     pub tab: String,
+    /// Model, effort and profile it runs with (recorded in the ledger, so
+    /// a restart keeps them).
+    pub model: jg_core::AgentModel,
 }
 
 impl Member {
@@ -79,6 +82,7 @@ impl Member {
             role: a.role(),
             kind: a.harness.clone(),
             tab: a.tab.clone(),
+            model: a.model(),
         }
     }
 }
@@ -104,6 +108,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
             role: Role::Lead,
             kind: check(lead)?,
             tab: crate::team::DEFAULT_TAB.into(),
+            model: Default::default(),
         });
     }
     for (i, k) in workers.iter().filter(|k| !k.trim().is_empty()).enumerate() {
@@ -113,6 +118,7 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
             role: Role::Worker,
             kind: check(k)?,
             tab: crate::team::DEFAULT_TAB.into(),
+            model: Default::default(),
         });
     }
     if team.is_empty() {
@@ -181,12 +187,13 @@ pub struct AgentLaunch {
 /// restart`) goes through here.
 pub fn agent_launch(
     kind: &str,
+    model: &jg_core::AgentModel,
     yolo: bool,
     root: &std::path::Path,
     passthrough: &[String],
 ) -> anyhow::Result<AgentLaunch> {
     let bin = jg_hook::hook_bin()?;
-    let mut l = agent_launch_with(kind, yolo, root, &bin)?;
+    let mut l = agent_launch_with(kind, model, yolo, root, &bin)?;
     // The harness's own launch variables are never removed.
     let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
     l.scrub = scrub_env(kind, passthrough, &own);
@@ -277,15 +284,23 @@ pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runti
     }
 }
 
-/// [`agent_launch`] for hook binary `bin`.
+/// [`agent_launch`] for hook binary `bin`. The model and effort args
+/// ([`jg_hook::harness::model_launch`]) follow the hook/tool args.
 pub fn agent_launch_with(
     kind: &str,
+    model: &jg_core::AgentModel,
     yolo: bool,
     root: &std::path::Path,
     bin: &std::path::Path,
 ) -> anyhow::Result<AgentLaunch> {
-    let l = jg_hook::harness::launch(kind, root, bin)
+    let mut l = jg_hook::harness::launch(kind, root, bin)
         .with_context(|| format!("prepare {kind} hooks and tools for launch"))?;
+    let effort = crate::team::parse_effort(model.effort.as_deref())?;
+    let m = jg_hook::harness::model_launch(kind, root, model.model.as_deref(), effort)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .with_context(|| format!("set {kind} model and effort"))?;
+    l.args.extend(m.args);
+    l.env.extend(m.env);
     Ok(AgentLaunch {
         args: agent_args_with(kind, yolo, root, &l.args),
         env: l.env,
@@ -335,6 +350,9 @@ const TOOLS: &[&str] = &[
     "mem_add",
 ];
 
+/// A reviewer's tools, listed first in its kickoff.
+const REVIEW_TOOLS: &[&str] = &["review_next", "review_approve", "review_reject"];
+
 /// [`kickoff_text_for`] with the default `max_agents`.
 pub fn kickoff_text(m: &Member) -> String {
     kickoff_text_for(m, crate::team::DEFAULT_MAX_AGENTS)
@@ -353,6 +371,20 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
              workers (agent_stop, or `jonggrang agent stop <name>`). You get \
              `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
              wait on each other, resume, are reclaimed or deadlock."
+        )
+    } else if m.role == Role::Reviewer {
+        let t = jg_hook::harness::tools_of(&m.kind);
+        format!(
+            "You are {}, a {} reviewer in a jonggrang team. You review finished work: when the \
+             board prompts you with a task awaiting approval, call {} to claim it, see its change \
+             with `jonggrang diff tN`, check it against the task's goal, then call {} {{task}} or \
+             {} {{task, reason}}. Between reviews end your turn; you are prompted again when the \
+             next task needs review.",
+            m.name,
+            m.kind,
+            t.hint_name("review_next"),
+            t.hint_name("review_approve"),
+            t.hint_name("review_reject"),
         )
     } else {
         format!(
@@ -380,12 +412,21 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
         if m.role == Role::Lead {
             names.insert(0, format!("{prefix}task_add"));
         }
+        if m.role == Role::Reviewer {
+            for (i, t) in REVIEW_TOOLS.iter().enumerate() {
+                names.insert(i, format!("{prefix}{t}"));
+            }
+        }
         format!(
             "{base} (These are the jonggrang MCP tools: {}.)",
             names.join(", ")
         )
     } else {
-        let names: Vec<String> = TOOLS.iter().map(|t| format!("{prefix}{t}")).collect();
+        let review = REVIEW_TOOLS.iter().filter(|_| m.role == Role::Reviewer);
+        let names: Vec<String> = review
+            .chain(TOOLS)
+            .map(|t| format!("{prefix}{t}"))
+            .collect();
         format!("{base} (Your jonggrang tools: {}.)", names.join(", "))
     }
 }
@@ -977,7 +1018,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // project's or the user's harness config.
     let launches: Vec<AgentLaunch> = team
         .iter()
-        .map(|m| agent_launch(&m.kind, !a.ask, &p.root, &spec.env_passthrough))
+        .map(|m| agent_launch(&m.kind, &m.model, !a.ask, &p.root, &spec.env_passthrough))
         .collect::<anyhow::Result<_>>()?;
     let specs: Vec<PaneSpec> = team
         .iter()
@@ -1031,6 +1072,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         let _ = h.set_title(pane, &crate::engine::pane_title(&info, None));
         p.ledger.register_agent(info)?;
         p.ledger.set_agent_workspace(&m.id, &ws)?;
+        p.ledger.set_agent_model(&m.id, &m.model)?;
         if a.no_kickoff {
             p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
         } else {
@@ -1501,6 +1543,64 @@ mod tests {
         }
     }
 
+    /// Model and effort args follow the hook args and come before the
+    /// skill prompt; an effort the harness cannot express fails the launch.
+    #[test]
+    fn agent_launch_adds_model_and_effort() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let bin = std::path::Path::new("/opt/jg/jonggrang");
+        let m = jg_core::AgentModel {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            profile: Some("deep".into()),
+        };
+        let c = agent_launch_with("claude", &m, true, root, bin).unwrap();
+        let at = c.args.iter().position(|a| a == "--model").expect("model");
+        assert_eq!(c.args[at..at + 4], ["--model", "opus", "--effort", "high"]);
+        let sp = c.args.iter().position(|a| a == "--append-system-prompt").unwrap();
+        assert!(at < sp);
+        let pi = jg_core::AgentModel {
+            model: Some("openai/gpt-5.5".into()),
+            effort: Some("off".into()),
+            profile: None,
+        };
+        let p = agent_launch_with("pi", &pi, true, root, bin).unwrap();
+        assert!(p.args.windows(2).any(|w| w == ["--thinking", "off"]), "{:?}", p.args);
+        let e = agent_launch_with("claude", &pi, true, root, bin).unwrap_err();
+        assert!(format!("{e:#}").contains("claude cannot set effort off"), "{e:#}");
+        let o = agent_launch_with("opencode", &jg_core::AgentModel {
+            model: Some("openai/gpt-5.5".into()),
+            effort: Some("high".into()),
+            profile: None,
+        }, true, root, bin)
+        .unwrap();
+        assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG"), "{:?}", o.env);
+        assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_DIR"), "{:?}", o.env);
+    }
+
+    /// A reviewer of any harness is told the review tools by its own names.
+    #[test]
+    fn reviewer_kickoff_names_review_tools_per_harness() {
+        for k in jg_hook::harness::KINDS {
+            let m = Member {
+                id: "a3".into(),
+                name: "checker".into(),
+                role: Role::Reviewer,
+                kind: k.to_string(),
+                tab: "team".into(),
+                model: Default::default(),
+            };
+            let t = kickoff_text(&m);
+            assert!(t.contains(&format!("a {k} reviewer")), "{t}");
+            assert!(!t.contains("Loop: call task_next"), "{t}");
+            let tools = jg_hook::harness::tools_of(k);
+            assert!(t.contains(&tools.hint_name("review_next")), "{k}: {t}");
+            let prefix = tools.prefix();
+            assert!(t.contains(&format!("{prefix}review_approve")), "{k}: {t}");
+        }
+    }
+
     #[test]
     fn agent_launch_adds_hooks_and_tools() {
         let d = tempfile::tempdir().unwrap();
@@ -1509,7 +1609,7 @@ mod tests {
         let dir = |k: &str| jg_hook::harness::launch_dir(root, k);
         let sp = skill_system_prompt(&jg_hook::skill_command());
 
-        let c = agent_launch_with("claude", true, root, bin).unwrap();
+        let c = agent_launch_with("claude", &Default::default(), true, root, bin).unwrap();
         assert_eq!(
             c.args,
             [
@@ -1524,7 +1624,7 @@ mod tests {
         );
         assert!(c.env.is_empty());
 
-        let p = agent_launch_with("pi", false, root, bin).unwrap();
+        let p = agent_launch_with("pi", &Default::default(), false, root, bin).unwrap();
         assert_eq!(
             p.args,
             [
@@ -1536,7 +1636,7 @@ mod tests {
             ]
         );
 
-        let x = agent_launch_with("codex", true, root, bin).unwrap();
+        let x = agent_launch_with("codex", &Default::default(), true, root, bin).unwrap();
         let at = |pfx: &str| x.args.iter().position(|a| a.starts_with(pfx)).unwrap();
         assert!(
             at("projects=") < at("mcp_servers.jonggrang="),
@@ -1549,7 +1649,7 @@ mod tests {
             x.args
         );
 
-        let o = agent_launch_with("opencode", true, root, bin).unwrap();
+        let o = agent_launch_with("opencode", &Default::default(), true, root, bin).unwrap();
         assert!(o.args.is_empty(), "{:?}", o.args);
         assert_eq!(
             o.env,
@@ -1558,7 +1658,7 @@ mod tests {
                 dir("opencode").display().to_string()
             )]
         );
-        assert!(agent_launch_with("nosuch", true, root, bin).is_err());
+        assert!(agent_launch_with("nosuch", &Default::default(), true, root, bin).is_err());
     }
 
     /// What `up` prepares before any pane exists (init for a fresh project,
@@ -1582,7 +1682,7 @@ mod tests {
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         for k in jg_hook::harness::KINDS {
             for yolo in [true, false] {
-                agent_launch_with(k, yolo, root, bin).unwrap();
+                agent_launch_with(k, &Default::default(), yolo, root, bin).unwrap();
             }
         }
         let mut all = Vec::new();
@@ -2077,6 +2177,7 @@ agents:
             role: Role::Worker,
             kind: "claude".into(),
             tab: "team".into(),
+            model: Default::default(),
         };
         let k = kickoff_text(&w);
         assert!(k.starts_with("You are worker-1, a claude worker in a jonggrang team."));
@@ -2087,6 +2188,7 @@ agents:
             role: Role::Worker,
             kind: "pi".into(),
             tab: "team".into(),
+            model: Default::default(),
         };
         assert!(!kickoff_text(&p).contains("mcp__"));
         assert!(k.contains("mcp__jonggrang__mem_search") && k.contains("learnings to task_done"));

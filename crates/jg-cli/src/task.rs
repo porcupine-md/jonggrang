@@ -57,6 +57,9 @@ pub struct AddArgs {
     /// Route to an agent kind: claude | pi.
     #[arg(long)]
     pub agent: Option<String>,
+    /// Route to agents started with this jonggrang.yaml profile.
+    #[arg(long)]
+    pub profile: Option<String>,
     /// Gate command run from the project root by `task done`.
     #[arg(long)]
     pub accept: Option<String>,
@@ -123,6 +126,19 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
         }
         TaskCmd::Add(a) => {
             let role = Role::parse(&a.role).context("--role must be lead, worker or reviewer")?;
+            if let Some(prof) = a.profile.as_deref() {
+                let team = crate::team::Team::load_or_default(&p.root)?;
+                if !team.is_profile(prof) {
+                    anyhow::bail!(
+                        "unknown profile {prof:?}: the team's profiles are {}",
+                        if team.profiles.is_empty() {
+                            "none".to_string()
+                        } else {
+                            team.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+                        }
+                    );
+                }
+            }
             let t = l.add_task(NewTask {
                 id: a.id,
                 title: a.title,
@@ -131,6 +147,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 paths: a.paths,
                 deps: a.deps,
                 agent: a.agent,
+                profile: a.profile,
                 graph: None,
                 accept: a.accept,
                 preview: None,
@@ -729,6 +746,7 @@ mod tests {
             paths: vec![],
             deps: vec![],
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

@@ -13,8 +13,13 @@
 //! agents:
 //!   - name: lead
 //!     role: lead         # lead | worker | reviewer (at most one lead)
-//!     harness: claude    # claude | pi | codex | opencode
+//!     harness: claude    # claude | pi | codex | opencode (or a profile's)
 //!     tab: team
+//!     model: opus        # optional, the harness's model form
+//!     effort: high       # optional: off|minimal|low|medium|high|xhigh|max
+//!     profile: deep      # optional: harness/model/effort from `profiles:`
+//! profiles:              # optional: named harness + model + effort
+//!   deep: {harness: pi, model: openai/gpt-5.5, effort: high}
 //! autoscale:            # optional: the board sizes the team (off by default)
 //!   enabled: true
 //!   min_workers: 1
@@ -29,7 +34,9 @@
 use anyhow::{bail, Context};
 use jg_proto::{valid_agent_name, Role};
 use jg_runtime::layout::{Board, Preset};
+use jg_hook::harness::Effort;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const TEAM_FILE: &str = "jonggrang.yaml";
@@ -86,14 +93,80 @@ pub struct AgentSpec {
     pub name: String,
     #[serde(default = "default_role")]
     pub role: String,
+    /// Empty in the file when `profile` gives it ([`Team::parse`] fills it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub harness: String,
     pub tab: String,
+    /// Model, in the harness's own form (`opus`, `openai/gpt-5.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Thinking effort: off | minimal | low | medium | high | xhigh | max.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// A `profiles:` name: harness, model and effort come from it unless
+    /// set here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl AgentSpec {
     pub fn role(&self) -> Role {
         Role::parse(&self.role).unwrap_or(Role::Worker)
     }
+
+    /// Model, effort and profile, as the ledger records them.
+    pub fn model(&self) -> jg_core::AgentModel {
+        jg_core::AgentModel {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            profile: self.profile.clone(),
+        }
+    }
+}
+
+/// One `profiles:` entry: a harness with a model and effort.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// What an agent runs: harness plus model, effort and profile (resolved
+/// from a profile and/or explicit values, checked against the harness).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub harness: String,
+    pub model: jg_core::AgentModel,
+}
+
+/// `pi gpt-5.5@high`, or the bare harness without a model or effort.
+pub fn kind_label(kind: &str, m: &jg_core::AgentModel) -> String {
+    match m.label() {
+        l if l.is_empty() => kind.to_string(),
+        l => format!("{kind} {l}"),
+    }
+}
+
+/// Parse an effort level, if given.
+pub fn parse_effort(e: Option<&str>) -> anyhow::Result<Option<Effort>> {
+    e.map(|e| Effort::parse(e).map_err(|x| anyhow::anyhow!("{x}")))
+        .transpose()
+}
+
+/// Check that `harness` is available and can run `model` at `effort`.
+pub fn check_selection(harness: &str, model: Option<&str>, effort: Option<&str>) -> anyhow::Result<()> {
+    if !crate::setup::KINDS.contains(&harness) {
+        bail!(
+            "unknown harness {harness:?}: use {}",
+            jg_hook::harness::or_list()
+        );
+    }
+    let e = parse_effort(effort)?;
+    jg_hook::harness::check_model(harness, model, e).map_err(|x| anyhow::anyhow!("{x}"))
 }
 
 /// Default `max_agents` (the lead counts).
@@ -181,6 +254,10 @@ pub struct Team {
     /// except what the agent's harness needs to authenticate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_passthrough: Vec<String>,
+    /// Named harness + model + effort (`profile:` on an agent, a task's
+    /// `profile`, an autoscale `harnesses` entry).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Profile>,
 }
 
 fn yes() -> bool {
@@ -215,10 +292,26 @@ pub const EXAMPLE: &str = "\
 #   role:    lead | worker | reviewer; at most one lead
 #   harness: claude | pi | codex | opencode
 #   tab:     an agents tab above
+#   model:   optional, in the harness's form (claude: opus; pi: provider/id;
+#            codex: gpt-5.5; opencode: provider/model)
+#   effort:  optional thinking effort: off | minimal | low | medium | high |
+#            xhigh | max (a harness refuses levels it cannot express:
+#            claude low..max, codex and opencode off..xhigh, pi all)
+#   profile: optional, a name under profiles: (harness, model and effort
+#            come from it; the agent's own fields override)
+# Any harness can be lead, worker or reviewer.
+#
+# profiles: named harness + model + effort. `agent add --profile P`, a
+#   task's `profile` (only agents of that profile take it) and autoscale
+#   `harnesses` entries use them.
+# profiles:
+#   deep: {harness: pi, model: openai/gpt-5.5, effort: high}
+#   quick: {harness: claude, model: sonnet, effort: low}
 #
 # autoscale: let the board size the team (off by default). A round with ready
 #   worker tasks whose paths are disjoint adds workers up to max_agents (the
-#   harnesses in turn, balanced; a task's `agent` picks its own), and workers
+#   harnesses in turn, balanced; a task's `agent` or `profile` picks its
+#   own; `harnesses` may list profile names too), and workers
 #   idle longer than idle_secs are stopped once no ready task remains, never
 #   below min_workers and never one holding a task.
 # autoscale:
@@ -458,7 +551,7 @@ impl Team {
     /// ([`Team::active_path`]), else the project's `jonggrang.yaml`.
     /// Comments are not kept.
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {
-        let src = serde_yaml::to_string(self)?;
+        let src = serde_yaml::to_string(&self.compacted())?;
         Team::parse(&src)?;
         let p = Team::active_path(root).unwrap_or_else(|| path(root));
         std::fs::write(&p, src).with_context(|| format!("write {}", p.display()))
@@ -470,8 +563,101 @@ impl Team {
             Some(l) => anyhow::anyhow!("{TEAM_FILE} line {}: {e}", l.line()),
             None => anyhow::anyhow!("{TEAM_FILE}: {e}"),
         })?;
+        let mut team = team;
+        team.resolve_profiles();
         team.validate(src)?;
         Ok(team)
+    }
+
+    /// Fill each agent's harness, model and effort from its profile where
+    /// the agent leaves them out. An unknown profile is left for
+    /// [`Team::validate`] to report.
+    fn resolve_profiles(&mut self) {
+        for a in &mut self.agents {
+            let Some(p) = a.profile.as_ref().and_then(|n| self.profiles.get(n)) else {
+                continue;
+            };
+            if a.harness.is_empty() {
+                a.harness = p.harness.clone();
+            }
+            if a.model.is_none() {
+                a.model = p.model.clone();
+            }
+            if a.effort.is_none() {
+                a.effort = p.effort.clone();
+            }
+        }
+    }
+
+    /// The team as written to the file: fields an agent inherits from its
+    /// profile are left out again, so editing the profile changes it.
+    fn compacted(&self) -> Team {
+        let mut t = self.clone();
+        for a in &mut t.agents {
+            let Some(p) = a.profile.as_ref().and_then(|n| self.profiles.get(n)) else {
+                continue;
+            };
+            if a.harness == p.harness {
+                a.harness.clear();
+            }
+            if a.model == p.model {
+                a.model = None;
+            }
+            if a.effort == p.effort {
+                a.effort = None;
+            }
+        }
+        t
+    }
+
+    /// Harness, model, effort and profile for a new agent: `profile`'s
+    /// values (it must exist), overridden by the explicit ones; harness
+    /// defaults to claude. Checked against the harness.
+    pub fn select(
+        &self,
+        harness: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        profile: Option<&str>,
+    ) -> anyhow::Result<Selection> {
+        let blank = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        let prof = match blank(profile) {
+            Some(n) => {
+                let p = self.profiles.get(&n).with_context(|| {
+                    let names: Vec<&str> = self.profiles.keys().map(String::as_str).collect();
+                    if names.is_empty() {
+                        format!("unknown profile {n:?}: {TEAM_FILE} has no profiles:")
+                    } else {
+                        format!("unknown profile {n:?}: use {}", names.join(", "))
+                    }
+                })?;
+                Some((n, p.clone()))
+            }
+            None => None,
+        };
+        let harness = blank(harness)
+            .or_else(|| prof.as_ref().map(|(_, p)| p.harness.clone()))
+            .unwrap_or_else(|| "claude".into());
+        let model = blank(model).or_else(|| prof.as_ref().and_then(|(_, p)| p.model.clone()));
+        let effort = match blank(effort) {
+            Some(e) => Some(Effort::parse(&e).map_err(|x| anyhow::anyhow!("{x}"))?.to_string()),
+            None => prof.as_ref().and_then(|(_, p)| p.effort.clone()),
+        };
+        check_selection(&harness, model.as_deref(), effort.as_deref())?;
+        Ok(Selection {
+            harness,
+            model: jg_core::AgentModel {
+                model,
+                effort,
+                profile: prof.map(|(n, _)| n),
+            },
+        })
+    }
+
+    /// An autoscale `harnesses` entry as what to add: a profile name, else
+    /// a harness.
+    pub fn is_profile(&self, name: &str) -> bool {
+        self.profiles.contains_key(name)
     }
 
     fn validate(&self, src: &str) -> anyhow::Result<()> {
@@ -538,6 +724,7 @@ impl Team {
                  found {placed} placed and {own} board tab(s)"
             );
         }
+        self.validate_profiles(src)?;
         for (i, a) in self.agents.iter().enumerate() {
             if !valid_agent_name(&a.name) {
                 return Err(err(
@@ -566,6 +753,24 @@ impl Team {
             if a.role() == Role::Lead && self.agents[..i].iter().any(|o| o.role() == Role::Lead) {
                 return Err(err("agents", i, "role", "at most one lead".into()));
             }
+            if let Some(n) = &a.profile {
+                if !self.profiles.contains_key(n) {
+                    return Err(err(
+                        "agents",
+                        i,
+                        "profile",
+                        format!("no profile named {n:?} under profiles:"),
+                    ));
+                }
+            }
+            if a.harness.is_empty() {
+                return Err(err(
+                    "agents",
+                    i,
+                    "harness",
+                    "missing: give a harness or a profile".into(),
+                ));
+            }
             if !crate::setup::KINDS.contains(&a.harness.as_str()) {
                 return Err(err(
                     "agents",
@@ -593,9 +798,36 @@ impl Team {
                 Some(_) => {}
             }
         }
+        for (i, a) in self.agents.iter().enumerate() {
+            if let Err(e) = check_selection(&a.harness, a.model.as_deref(), None) {
+                return Err(err("agents", i, "model", e.to_string()));
+            }
+            if let Err(e) = check_selection(&a.harness, a.model.as_deref(), a.effort.as_deref()) {
+                return Err(err("agents", i, "effort", e.to_string()));
+            }
+        }
         self.validate_autoscale(src)?;
         self.validate_env_passthrough(src)?;
         crate::automate::validate(&self.automations, src)?;
+        Ok(())
+    }
+
+    /// Each profile: a name that is not a harness, an available harness, and
+    /// a model and effort that harness can take.
+    fn validate_profiles(&self, src: &str) -> anyhow::Result<()> {
+        for (name, p) in &self.profiles {
+            let at = key_line(src, "profiles", name)
+                .map(|n| format!(" line {n}"))
+                .unwrap_or_default();
+            if !jg_core::valid_profile_name(name) {
+                bail!("{TEAM_FILE}{at}: profiles.{name}: not a profile name (letters, digits, `-`, `_`)");
+            }
+            if jg_hook::harness::get(name).is_some() {
+                bail!("{TEAM_FILE}{at}: profiles.{name}: a profile cannot be named like a harness");
+            }
+            check_selection(&p.harness, p.model.as_deref(), p.effort.as_deref())
+                .map_err(|e| anyhow::anyhow!("{TEAM_FILE}{at}: profiles.{name}: {e}"))?;
+        }
         Ok(())
     }
 
@@ -639,11 +871,14 @@ impl Team {
         if let Some(bad) = a
             .harnesses
             .iter()
-            .find(|h| !crate::setup::KINDS.contains(&h.as_str()))
+            .find(|h| !crate::setup::KINDS.contains(&h.as_str()) && !self.is_profile(h))
         {
             return Err(err(
                 "harnesses",
-                format!("unknown harness {bad:?}: use {}", jg_hook::harness::or_list()),
+                format!(
+                    "unknown harness or profile {bad:?}: use {} or a name under profiles:",
+                    jg_hook::harness::or_list()
+                ),
             ));
         }
         if a.idle_secs < 1 {
@@ -703,6 +938,9 @@ impl Team {
                 role: m.role.as_str().into(),
                 harness: m.kind,
                 tab: tab.clone(),
+                model: m.model.model,
+                effort: m.model.effort,
+                profile: m.model.profile,
             })
             .collect();
         // Flags asking for more agents than max_agents raise it.
@@ -805,6 +1043,116 @@ mod tests {
         let bad = "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: nosuch\n    tab: team\n";
         let err = Team::parse(bad).unwrap_err().to_string();
         assert!(err.contains(&jg_hook::harness::or_list()), "{err}");
+    }
+
+    const HEAD: &str = "tabs:\n  - name: team\n    board: right\nagents:\n";
+
+    /// An agent inherits harness, model and effort from its profile; its
+    /// own fields override; saving leaves the inherited ones out again.
+    #[test]
+    fn profiles_resolve_override_and_compact() {
+        let src = format!(
+            "{HEAD}  - name: lead\n    role: lead\n    profile: deep\n    tab: team\n  \
+             - name: worker-1\n    profile: deep\n    effort: low\n    tab: team\n  \
+             - name: worker-2\n    harness: claude\n    model: opus\n    effort: max\n    tab: team\n\
+             profiles:\n  deep: {{harness: pi, model: openai/gpt-5.5, effort: high}}\n"
+        );
+        let t = Team::parse(&src).unwrap();
+        let lead = &t.agents[0];
+        assert_eq!(lead.harness, "pi");
+        assert_eq!(lead.model.as_deref(), Some("openai/gpt-5.5"));
+        assert_eq!(lead.effort.as_deref(), Some("high"));
+        assert_eq!(t.agents[1].effort.as_deref(), Some("low"));
+        assert_eq!(
+            kind_label(&t.agents[1].harness, &t.agents[1].model()),
+            "pi openai/gpt-5.5@low"
+        );
+        assert_eq!(t.agents[2].model().label(), "opus@max");
+        let saved = serde_yaml::to_string(&t.compacted()).unwrap();
+        assert_eq!(saved.matches("openai/gpt-5.5").count(), 1, "{saved}");
+        assert!(saved.contains("effort: low"), "{saved}");
+        assert_eq!(Team::parse(&saved).unwrap(), t);
+    }
+
+    #[test]
+    fn profile_and_effort_errors_name_the_field() {
+        let agent = |extra: &str| {
+            format!("{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n{extra}")
+        };
+        let e = Team::parse(&agent("    effort: turbo\n")).unwrap_err().to_string();
+        assert!(e.contains("agents[0].effort") && e.contains("unknown effort"), "{e}");
+        // claude cannot turn thinking off.
+        let e = Team::parse(&agent("    effort: off\n")).unwrap_err().to_string();
+        assert!(e.contains("agents[0].effort") && e.contains("claude cannot set effort off"), "{e}");
+        let e = Team::parse(&agent("    profile: nope\n")).unwrap_err().to_string();
+        assert!(e.contains("agents[0].profile") && e.contains("no profile named"), "{e}");
+        let no_harness = format!("{HEAD}  - name: lead\n    role: lead\n    tab: team\n");
+        let e = Team::parse(&no_harness).unwrap_err().to_string();
+        assert!(e.contains("agents[0].harness") && e.contains("profile"), "{e}");
+        let bad_prof = |p: &str| format!("{}profiles:\n  {p}\n", agent(""));
+        let e = Team::parse(&bad_prof("x: {harness: codex, effort: max}")).unwrap_err().to_string();
+        assert!(e.contains("profiles.x") && e.contains("codex cannot set effort max"), "{e}");
+        let e = Team::parse(&bad_prof("pi: {harness: pi}")).unwrap_err().to_string();
+        assert!(e.contains("named like a harness"), "{e}");
+        let e = Team::parse(&bad_prof("x: {harness: gemini}")).unwrap_err().to_string();
+        assert!(e.contains("unknown harness"), "{e}");
+        // autoscale may name a profile, not an unknown name.
+        let auto = |h: &str| {
+            format!(
+                "{}profiles:\n  deep: {{harness: pi}}\nautoscale:\n  enabled: true\n  harnesses: [{h}]\n",
+                agent("")
+            )
+        };
+        Team::parse(&auto("deep, claude")).unwrap();
+        let e = Team::parse(&auto("nosuch")).unwrap_err().to_string();
+        assert!(e.contains("unknown harness or profile"), "{e}");
+    }
+
+    #[test]
+    fn select_merges_profile_and_flags() {
+        let t = Team::parse(&format!(
+            "{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n\
+             profiles:\n  deep: {{harness: pi, model: openai/gpt-5.5, effort: high}}\n"
+        ))
+        .unwrap();
+        let s = t.select(None, None, None, None).unwrap();
+        assert_eq!((s.harness.as_str(), s.model.is_empty()), ("claude", true));
+        let s = t.select(None, None, Some("XHIGH"), Some("deep")).unwrap();
+        assert_eq!(s.harness, "pi");
+        assert_eq!(s.model.label(), "openai/gpt-5.5@xhigh");
+        assert_eq!(s.model.profile.as_deref(), Some("deep"));
+        let e = t.select(None, None, None, Some("nope")).unwrap_err().to_string();
+        assert!(e.contains("unknown profile") && e.contains("deep"), "{e}");
+        let e = t.select(Some("claude"), None, Some("minimal"), None).unwrap_err().to_string();
+        assert!(e.contains("claude cannot set effort minimal"), "{e}");
+    }
+
+    /// Any available harness can be lead, worker or reviewer.
+    #[test]
+    fn every_harness_takes_every_role() {
+        for k in jg_hook::harness::KINDS {
+            let src = format!(
+                "{HEAD}  - name: lead\n    role: lead\n    harness: {k}\n    tab: team\n  \
+                 - name: w\n    role: worker\n    harness: {k}\n    tab: team\n  \
+                 - name: r\n    role: reviewer\n    harness: {k}\n    tab: team\n"
+            );
+            let t = Team::parse(&src).unwrap_or_else(|e| panic!("{k}: {e}"));
+            assert_eq!(t.agents[2].role(), Role::Reviewer, "{k}");
+        }
+    }
+
+    /// The commented `profiles:` example in EXAMPLE, uncommented, is valid.
+    #[test]
+    fn example_profiles_block_is_valid() {
+        let lines: Vec<&str> = EXAMPLE.lines().collect();
+        let start = lines.iter().position(|l| *l == "# profiles:").expect("block");
+        let block: Vec<&str> = lines[start..]
+            .iter()
+            .take_while(|l| l.len() > 1)
+            .map(|l| l.strip_prefix("# ").unwrap_or(l))
+            .collect();
+        let t = Team::parse(&format!("{EXAMPLE}{}\n", block.join("\n"))).unwrap();
+        assert_eq!(t.profiles.len(), 2);
     }
 
     /// The commented `automations:` example in EXAMPLE, uncommented, is a

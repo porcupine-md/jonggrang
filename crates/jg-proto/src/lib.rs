@@ -179,6 +179,10 @@ pub struct NewTask {
     /// Route to an agent kind: "claude" | "pi". None = any.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Route to agents started with this profile (jonggrang.yaml
+    /// `profiles:`). None = any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(default)]
     pub graph: Option<Graph>,
     /// Gate command run from the project root. None = no gate.
@@ -201,6 +205,9 @@ pub struct Task {
     pub paths: Vec<String>,
     pub deps: Vec<TaskId>,
     pub agent: Option<String>,
+    /// Only agents of this profile claim it ([`NewTask::profile`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub graph: Option<Graph>,
     pub accept: Option<String>,
     pub preview: Option<Preview>,

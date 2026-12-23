@@ -79,6 +79,7 @@ pub fn trust_args(root: &Path) -> Vec<String> {
 pub const SPEC: Spec = Spec {
     name: "codex",
     available: true,
+    commands: &["codex"],
     tools: Tools::Mcp {
         prefix: "mcp__jonggrang__",
     },
@@ -96,7 +97,40 @@ pub const SPEC: Spec = Spec {
     installed,
     strategies: &[Strategy::Flags(launch_flags), Strategy::ProjectFiles],
     env_allow: &["OPENAI_API_KEY", "CODEX_API_KEY", "AZURE_OPENAI_API_KEY"],
+    model_args,
 };
+
+/// Levels Codex's `model_reasoning_effort` takes (`off` is its `none`).
+const EFFORTS: &[super::Effort] = &[
+    super::Effort::Off,
+    super::Effort::Minimal,
+    super::Effort::Low,
+    super::Effort::Medium,
+    super::Effort::High,
+    super::Effort::Xhigh,
+];
+
+/// `-m M -c model_reasoning_effort="E"`.
+fn model_args(m: &super::ModelCtx) -> Result<Launch> {
+    let mut args = Vec::new();
+    if let Some(model) = m.model {
+        args.extend(["-m".to_string(), model.to_string()]);
+    }
+    if let Some(e) = m.effort {
+        if !EFFORTS.contains(&e) {
+            return Err(super::effort_refused("codex", e, EFFORTS));
+        }
+        let v = match e {
+            super::Effort::Off => "none",
+            e => e.as_str(),
+        };
+        args.extend(["-c".to_string(), format!("model_reasoning_effort={v:?}")]);
+    }
+    Ok(Launch {
+        args,
+        ..Launch::default()
+    })
+}
 
 // ───────────────────────────── normalize ─────────────────────────────
 

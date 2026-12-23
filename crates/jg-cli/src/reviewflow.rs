@@ -20,15 +20,20 @@ pub struct State {
     seen_seq: i64,
 }
 
-/// What a reviewer is told about task `t`.
-pub fn prompt_text(t: &Task) -> String {
+/// What a reviewer of harness `kind` is told about task `t`. Tools are
+/// named as that harness calls them (`review_next`, Pi's `jg_review_next`).
+pub fn prompt_text(t: &Task, kind: &str) -> String {
+    let tools = jg_hook::harness::tools_of(kind);
     format!(
         "Task {id} ({title}) passed its gate and awaits your review. See its change: \
-         `jonggrang diff {id}`. Call review_next to claim it, check the change against \
-         the task's goal, then review_approve {{task: \"{id}\"}} or review_reject \
+         `jonggrang diff {id}`. Call {next} to claim it, check the change against \
+         the task's goal, then {approve} {{task: \"{id}\"}} or {reject} \
          {{task: \"{id}\", reason}}.",
         id = t.id,
-        title = t.title
+        title = t.title,
+        next = tools.hint_name("review_next"),
+        approve = tools.hint_name("review_approve"),
+        reject = tools.hint_name("review_reject"),
     )
 }
 
@@ -110,7 +115,7 @@ pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> a
             continue;
         };
         let pane = a.pane_id.as_deref().unwrap_or_default();
-        match h.prompt(pane, &prompt_text(&t)) {
+        match h.prompt(pane, &prompt_text(&t, &a.kind)) {
             Ok(()) => {
                 eng.reviewflow
                     .prompted
@@ -158,6 +163,7 @@ mod tests {
             paths: vec![],
             deps: vec![],
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,
@@ -238,9 +244,22 @@ mod tests {
 
     #[test]
     fn prompt_names_the_diff_command() {
-        let s = prompt_text(&approval_task("t7", 0));
+        let s = prompt_text(&approval_task("t7", 0), "claude");
         assert!(s.contains("`jonggrang diff t7`"), "{s}");
         assert!(s.contains("review_approve"), "{s}");
+    }
+
+    /// Every harness's reviewer is told its own tool names.
+    #[test]
+    fn prompt_names_review_tools_per_harness() {
+        for k in jg_hook::harness::KINDS {
+            let s = prompt_text(&approval_task("t7", 0), k);
+            let tools = jg_hook::harness::tools_of(k);
+            for name in ["review_next", "review_approve", "review_reject"] {
+                assert!(s.contains(&tools.hint_name(name)), "{k}: {s}");
+            }
+        }
+        assert!(prompt_text(&approval_task("t7", 0), "pi").contains("jg_review_next"));
     }
 
     /// End to end against a real ledger and a fake candi: the idle reviewer
@@ -261,6 +280,7 @@ mod tests {
                 paths: vec![],
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,

@@ -201,6 +201,7 @@ mod tests {
             paths: vec![],
             deps: vec![],
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

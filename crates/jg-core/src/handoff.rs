@@ -301,6 +301,7 @@ fn build_parts(cur: &Task, parts: &[SplitPart]) -> Result<Vec<(NewTask, Vec<Stri
             paths: p.paths.clone(),
             deps: p.deps.clone(),
             agent: None,
+            profile: None,
             graph: None,
             accept: Some(p.accept.clone()),
             preview: None,

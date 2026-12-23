@@ -18,10 +18,22 @@ pub struct AddArgs {
     /// worker | reviewer.
     #[arg(long, default_value = "worker")]
     pub role: String,
-    /// claude | pi (default claude). Given, only a gone agent of this
-    /// harness is reused.
+    /// claude | pi | codex | opencode (default claude, or the profile's).
+    /// Given, only a gone agent of this harness is reused.
     #[arg(long)]
     pub harness: Option<String>,
+    /// Model, in the harness's form (claude: opus; pi: provider/id; codex:
+    /// gpt-5.5; opencode: provider/model).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Thinking effort: off | minimal | low | medium | high | xhigh | max
+    /// (refused when the harness cannot express it).
+    #[arg(long)]
+    pub effort: Option<String>,
+    /// A jonggrang.yaml `profiles:` name: harness, model and effort from it;
+    /// --harness/--model/--effort override.
+    #[arg(long)]
+    pub profile: Option<String>,
     /// Display name (default: the next free worker-N).
     #[arg(long)]
     pub name: Option<String>,
@@ -279,6 +291,19 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     let mut team = Team::load_or_default(&p.root)?;
+    let sel = team.select(
+        a.harness.as_deref(),
+        a.model.as_deref(),
+        a.effort.as_deref(),
+        a.profile.as_deref(),
+    )?;
+    // Asked for a harness (itself or through a profile) or a model: only a
+    // gone agent that ran exactly that is reused.
+    let want_kind = (a.harness.is_some() || a.profile.is_some()).then_some(sel.harness.as_str());
+    let want_model = [&a.model, &a.effort, &a.profile]
+        .iter()
+        .any(|x| x.is_some())
+        .then_some(&sel.model);
     let tab = team_tab(&team, a.tab.as_deref())?.clone();
     if !a.fresh {
         let only_tab = a.tab.is_some().then_some(tab.name.as_str());
@@ -286,7 +311,8 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             p,
             &team,
             role,
-            a.harness.as_deref(),
+            want_kind,
+            want_model,
             a.name.as_deref(),
             only_tab,
         )?;
@@ -295,7 +321,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             return rejoin(p, &mut team, info, a.save, json);
         }
     }
-    let harness = a.harness.unwrap_or_else(|| "claude".into());
+    let harness = sel.harness.clone();
     let name = match a.name {
         Some(n) => n,
         None => next_worker_name(p, &team)?,
@@ -314,6 +340,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
         role,
         kind: harness,
         tab: tab.name.clone(),
+        model: sel.model.clone(),
     };
     orchestrate::assign_ids(p, std::slice::from_mut(&mut m))?;
 
@@ -324,7 +351,8 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
         None,
         Some(&m.id),
         json!({"name": m.name, "role": role.as_str(), "harness": m.kind, "tab": tab.name,
-               "pane": pane, "candi_name": hname}),
+               "pane": pane, "candi_name": hname, "model": m.model.model,
+               "effort": m.model.effort, "profile": m.model.profile}),
     );
     relayout(&r, p, &team, &tab, json);
     if a.save {
@@ -333,16 +361,21 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             role: role.as_str().into(),
             harness: m.kind.clone(),
             tab: tab.name.clone(),
+            model: m.model.model.clone(),
+            effort: m.model.effort.clone(),
+            profile: m.model.profile.clone(),
         });
         team.save(&p.root)?;
     }
+    let label = crate::team::kind_label(&m.kind, &m.model);
     announce(
         p,
-        &format!("{} joined as {} ({})", m.name, role.as_str(), m.kind),
+        &format!("{} joined as {} ({label})", m.name, role.as_str()),
     );
     if json {
         print_json(&json!({"id": m.id, "name": m.name, "role": role.as_str(),
-            "harness": m.kind, "tab": tab.name, "pane_id": pane, "saved": a.save,
+            "harness": m.kind, "model": m.model.model, "effort": m.model.effort,
+            "profile": m.model.profile, "tab": tab.name, "pane_id": pane, "saved": a.save,
             "reused": false}));
     } else {
         println!(
@@ -350,7 +383,7 @@ pub fn add(p: &Project, a: AddArgs, json: bool) -> anyhow::Result<i32> {
             green("✔"),
             bold(&m.name),
             role.as_str(),
-            m.kind,
+            label,
             tab.name,
             pane,
             if a.save {
@@ -397,17 +430,25 @@ fn name_number(name: &str) -> (u64, String) {
 
 /// The gone agent `agent add` restarts instead of adding a new one, if any.
 /// An explicit `name` of a gone agent picks that one (it must have `role`,
-/// and `harness` when given; its task, if any, stays its own). Otherwise,
-/// with `reuse_gone` on: the lowest-numbered gone agent of `role` (and
-/// `harness`, and home tab `only_tab`, when given) that holds no task.
+/// and `harness` and `model` when given; its task, if any, stays its own).
+/// Otherwise, with `reuse_gone` on: the lowest-numbered gone agent of
+/// `role` (and `harness`, model selection and home tab `only_tab`, when
+/// given) that holds no task.
 fn reusable(
     p: &Project,
     team: &Team,
     role: Role,
     harness: Option<&str>,
+    model: Option<&jg_core::AgentModel>,
     name: Option<&str>,
     only_tab: Option<&str>,
 ) -> anyhow::Result<Option<AgentInfo>> {
+    let model_ok = |info: &AgentInfo| -> anyhow::Result<bool> {
+        Ok(match model {
+            None => true,
+            Some(m) => p.ledger.agent_model(&info.id)? == *m,
+        })
+    };
     if let Some(n) = name {
         if p.ledger.resolve_agent(n)?.is_none() {
             return Ok(None);
@@ -416,13 +457,13 @@ fn reusable(
         if info.status != "gone" {
             return Ok(None);
         }
-        if info.role != role || harness.is_some_and(|h| h != info.kind) {
+        if info.role != role || harness.is_some_and(|h| h != info.kind) || !model_ok(&info)? {
             bail!(
                 "{} is a gone {} ({}): `agent restart {}` brings it back as that, \
                  or pick another name",
                 info.name,
                 info.role.as_str(),
-                info.kind,
+                crate::team::kind_label(&info.kind, &p.ledger.agent_model(&info.id)?),
                 info.name
             );
         }
@@ -436,6 +477,7 @@ fn reusable(
         if info.status != "gone"
             || info.role != role
             || harness.is_some_and(|h| h != info.kind)
+            || !model_ok(&info)?
             || p.ledger.current_task(&info.id)?.is_some()
         {
             continue;
@@ -462,12 +504,16 @@ fn rejoin(
     let r = running(p)?;
     ensure_gone(&r, &info)?;
     let back = relaunch(p, &r, team, &info, json)?;
+    let model = p.ledger.agent_model(&info.id)?;
     if save && !team.agents.iter().any(|x| x.name == info.name) {
         team.agents.push(AgentSpec {
             name: info.name.clone(),
             role: info.role.as_str().into(),
             harness: info.kind.clone(),
             tab: back.tab.clone(),
+            model: model.model.clone(),
+            effort: model.effort.clone(),
+            profile: model.profile.clone(),
         });
         team.save(&p.root)?;
     }
@@ -475,7 +521,7 @@ fn rejoin(
         "{} rejoined as {} ({})",
         info.name,
         info.role.as_str(),
-        info.kind
+        crate::team::kind_label(&info.kind, &model)
     );
     if let Some(t) = &back.task {
         text.push_str(&format!(", still on task {t}"));
@@ -484,7 +530,8 @@ fn rejoin(
     if json {
         print_json(
             &json!({"id": info.id, "name": info.name, "role": info.role.as_str(),
-            "harness": info.kind, "tab": back.tab, "pane_id": back.pane, "saved": save,
+            "harness": info.kind, "model": model.model, "effort": model.effort,
+            "profile": model.profile, "tab": back.tab, "pane_id": back.pane, "saved": save,
             "reused": true, "task": back.task}),
         );
     } else {
@@ -521,7 +568,8 @@ fn launch(
         .find(|x| panes.get(x) == Some(&tid))
         .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
         .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
-    let launch = orchestrate::agent_launch(&m.kind, true, &p.root, &team.env_passthrough)?;
+    let launch =
+        orchestrate::agent_launch(&m.kind, &m.model, true, &p.root, &team.env_passthrough)?;
     let pane = orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?;
     let hname = orchestrate::candi_name(&r.h, &r.ws, &p.name(), &m.name);
     p.ledger.register_agent(AgentInfo {
@@ -536,6 +584,7 @@ fn launch(
         last_seen: now(),
     })?;
     p.ledger.set_agent_workspace(&m.id, &r.ws)?;
+    p.ledger.set_agent_model(&m.id, &m.model)?;
     let info = p.ledger.get_agent(&m.id)?;
     let task = p.ledger.current_task(&m.id)?;
     let _ =
@@ -564,19 +613,14 @@ pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
     ensure_gone(&r, &info)?;
     let team = Team::load_or_default(&p.root)?;
     let Back { tab, pane, task } = relaunch(p, &r, &team, &info, json)?;
+    let label = crate::team::kind_label(&info.kind, &p.ledger.agent_model(&info.id)?);
     let text = match &task {
         Some(t) => format!(
-            "{} is back as {} ({}), still on task {t}",
+            "{} is back as {} ({label}), still on task {t}",
             info.name,
             info.role.as_str(),
-            info.kind
         ),
-        None => format!(
-            "{} is back as {} ({})",
-            info.name,
-            info.role.as_str(),
-            info.kind
-        ),
+        None => format!("{} is back as {} ({label})", info.name, info.role.as_str()),
     };
     announce(p, &text);
     if json {
@@ -632,6 +676,8 @@ fn relaunch(
         role: info.role,
         kind: info.kind.clone(),
         tab: tab.name.clone(),
+        // A restart runs the model, effort and profile it started with.
+        model: p.ledger.agent_model(&info.id)?,
     };
     let kickoff = if m.role == Role::Lead {
         orchestrate::kickoff_text_for(&m, team.max_agents)

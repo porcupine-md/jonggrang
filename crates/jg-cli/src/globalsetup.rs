@@ -227,6 +227,9 @@ impl Answers {
             role: "lead".into(),
             harness: self.lead.clone(),
             tab: DEFAULT_TAB.into(),
+            model: None,
+            effort: None,
+            profile: None,
         }];
         for (i, w) in self.workers.iter().enumerate() {
             agents.push(AgentSpec {
@@ -234,6 +237,9 @@ impl Answers {
                 role: "worker".into(),
                 harness: w.clone(),
                 tab: DEFAULT_TAB.into(),
+                model: None,
+                effort: None,
+                profile: None,
             });
         }
         Team {
@@ -244,6 +250,7 @@ impl Answers {
             automations: Default::default(),
             reuse_gone: self.reuse_gone,
             env_passthrough: Vec::new(),
+            profiles: Default::default(),
         }
     }
 

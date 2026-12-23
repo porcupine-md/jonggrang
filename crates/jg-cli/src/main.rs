@@ -17,6 +17,7 @@ mod engine;
 mod fakecandi;
 mod files;
 mod globalsetup;
+mod harnesscmd;
 mod hook;
 mod link;
 mod memory;
@@ -214,6 +215,17 @@ enum Cmd {
     /// Agent registry (for scripts and tests).
     #[command(subcommand, hide = true)]
     Agent(AgentCmd),
+    /// Agent harnesses: `harness list` shows each one, whether it is
+    /// supported, installed (path, version) and where its integration lives.
+    #[command(subcommand)]
+    Harness(HarnessCmd),
+}
+
+#[derive(Subcommand)]
+pub enum HarnessCmd {
+    /// Every harness: kind, available, installed on PATH (path), version,
+    /// integration.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -436,6 +448,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::Skill { topic, list } = &cli.cmd {
         return skill::run(topic.as_deref(), *list, json);
     }
+    if let Cmd::Harness(HarnessCmd::List) = &cli.cmd {
+        let root = project::resolve_root(cli.root.as_deref());
+        return harnesscmd::list(&root, json);
+    }
     let cmd = match cli.cmd {
         Cmd::Setup(a) => return globalsetup::run(a, json),
         c => c,
@@ -518,6 +534,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Machine(a) => remote::machine(a, json),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
+        Cmd::Harness(_) => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(

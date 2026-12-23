@@ -207,6 +207,7 @@ mod tests {
             paths: paths.iter().map(|s| s.to_string()).collect(),
             deps: deps.iter().map(|s| s.to_string()).collect(),
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

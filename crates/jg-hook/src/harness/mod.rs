@@ -14,10 +14,28 @@
 //! writes. Generated launch files live under `.jonggrang/launch/<kind>/`
 //! (git-ignored); nothing is ever written to the user's home config.
 
+mod amp;
+mod antigravity;
 mod claude;
 mod codex;
+mod copilot;
+mod crush;
+mod cursor;
+mod devin;
+mod droid;
+mod gemini;
+mod goose;
+mod grok;
+mod hermes;
+mod kilo;
+mod kimi;
+mod letta;
+mod mastracode;
+mod omp;
 mod opencode;
 mod pi;
+mod qodercli;
+mod qwen;
 
 use jg_proto::{Error, HookDecision, HookEvent, HookInput, Result};
 use serde_json::Value;
@@ -109,6 +127,136 @@ pub struct Launch {
     pub files: Vec<PathBuf>,
 }
 
+/// Thinking effort of an agent's model, harness-neutral. Each harness maps
+/// it to its own flag or config ([`Spec::model_args`]) and refuses the
+/// levels it cannot express.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Effort {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: &'static [Effort] = &[
+        Effort::Off,
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Off => "off",
+            Effort::Minimal => "minimal",
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+
+    /// Parse a level (case-insensitive); the error lists the valid ones.
+    pub fn parse(s: &str) -> Result<Effort> {
+        let t = s.trim().to_ascii_lowercase();
+        Effort::ALL
+            .iter()
+            .copied()
+            .find(|e| e.as_str() == t)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "unknown effort {s:?}: use {}",
+                    Effort::ALL
+                        .iter()
+                        .map(|e| e.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
+    }
+}
+
+impl std::fmt::Display for Effort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What [`Spec::model_args`] gets: the model and effort of one agent.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelCtx<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<Effort>,
+    /// Where a generated config file goes (`.jonggrang/launch/<kind>/`).
+    /// `None` = check only ([`check_model`]): validate, write nothing.
+    pub dir: Option<&'a Path>,
+}
+
+/// The error a harness returns for an effort level it cannot express.
+pub(crate) fn effort_refused(kind: &str, e: Effort, ok: &[Effort]) -> Error {
+    let ok: Vec<&str> = ok.iter().map(|e| e.as_str()).collect();
+    Error::Invalid(format!(
+        "{kind} cannot set effort {e}: use {}",
+        ok.join(", ")
+    ))
+}
+
+/// Model args of a harness that cannot take a model or effort yet.
+pub(crate) fn model_not_supported(kind: &str, m: &ModelCtx) -> Result<Launch> {
+    if m.model.is_none() && m.effort.is_none() {
+        return Ok(Launch::default());
+    }
+    Err(Error::Invalid(format!(
+        "{kind}: model/effort selection is not supported yet"
+    )))
+}
+
+/// Model and effort for one launch of harness `kind` in project `root`
+/// (args, env, files under `.jonggrang/launch/<kind>/`). Nothing when both
+/// are `None`.
+pub fn model_launch(
+    kind: &str,
+    root: &Path,
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> Result<Launch> {
+    let spec = require(kind)?;
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    if model.is_none() && effort.is_none() {
+        return Ok(Launch::default());
+    }
+    let dir = launch_dir(root, kind);
+    (spec.model_args)(&ModelCtx {
+        model,
+        effort,
+        dir: Some(&dir),
+    })
+}
+
+/// Check that harness `kind` can run `model` at `effort` (config load,
+/// `agent add`), writing nothing.
+pub fn check_model(kind: &str, model: Option<&str>, effort: Option<Effort>) -> Result<()> {
+    let spec = require(kind)?;
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    if model.is_none() && effort.is_none() {
+        return Ok(());
+    }
+    (spec.model_args)(&ModelCtx {
+        model,
+        effort,
+        dir: None,
+    })
+    .map(|_| ())
+}
+
 /// One way to hand a harness the hooks and tools. A spec lists them in
 /// order of preference; [`launch`] uses the first that succeeds.
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +277,9 @@ pub struct Spec {
     /// False until the adapter is real. Omitted from [`KINDS`]; [`normalize`]
     /// and [`install`] return "not supported yet".
     pub available: bool,
+    /// Executable names, in order; the first found on PATH runs
+    /// (`jonggrang harness list`).
+    pub commands: &'static [&'static str],
     pub tools: Tools,
     pub color: Color,
     /// Managed-agent skill header sentence, including the leading space.
@@ -158,6 +309,10 @@ pub struct Spec {
     /// authenticate (provider API keys). Agent panes start with every other
     /// secret-looking variable blanked; these pass through.
     pub env_allow: &'static [&'static str],
+    /// Model and thinking effort for one agent ([`ModelCtx`]): launch args,
+    /// pane env and/or a generated config file. Refuses an effort level
+    /// (or model form) the harness cannot express, with a clear error.
+    pub model_args: fn(&ModelCtx) -> Result<Launch>,
 }
 
 /// Provider keys a multi-provider harness (Pi, opencode) may authenticate with.
@@ -187,7 +342,30 @@ pub fn env_allow(kind: &str) -> &'static [&'static str] {
 }
 
 /// Every harness, available or not, registry order.
-pub const ALL: &[Spec] = &[claude::SPEC, pi::SPEC, codex::SPEC, opencode::SPEC];
+pub const ALL: &[Spec] = &[
+    claude::SPEC,
+    pi::SPEC,
+    codex::SPEC,
+    opencode::SPEC,
+    gemini::SPEC,
+    qwen::SPEC,
+    copilot::SPEC,
+    droid::SPEC,
+    cursor::SPEC,
+    amp::SPEC,
+    kimi::SPEC,
+    crush::SPEC,
+    goose::SPEC,
+    omp::SPEC,
+    kilo::SPEC,
+    devin::SPEC,
+    hermes::SPEC,
+    mastracode::SPEC,
+    antigravity::SPEC,
+    grok::SPEC,
+    letta::SPEC,
+    qodercli::SPEC,
+];
 
 const fn count_available() -> usize {
     let mut n = 0;
@@ -349,6 +527,28 @@ pub fn launch(kind: &str, root: &Path, bin: &Path) -> Result<Launch> {
     }
 }
 
+/// Where harness `kind`'s jonggrang integration (hooks + tools) lives for
+/// project `root`: the project files from `jonggrang init` when present,
+/// else the first launch strategy (`jonggrang harness list`).
+pub fn integration(kind: &str, root: &Path) -> String {
+    let Some(s) = get(kind) else {
+        return "unknown".into();
+    };
+    if !s.available {
+        return "none (not supported yet)".into();
+    }
+    if (s.installed)(root) {
+        return "project files (jonggrang init)".into();
+    }
+    let dir = format!(".jonggrang/launch/{kind}/");
+    match s.strategies.first() {
+        Some(Strategy::Flags(_)) => format!("launch flags ({dir})"),
+        Some(Strategy::Env(_)) => format!("launch env ({dir})"),
+        Some(Strategy::ProjectFiles) => "project files (written at launch)".into(),
+        None => "none".into(),
+    }
+}
+
 /// Whether `kind` needs project files (its only strategy is
 /// [`Strategy::ProjectFiles`]); false for an unknown kind.
 pub fn needs_project_files(kind: &str) -> bool {
@@ -407,7 +607,113 @@ mod tests {
             assert!(err.to_string().contains("not supported yet"), "{err}");
             let err = (s.install)(Path::new("/tmp"), Path::new("jonggrang")).unwrap_err();
             assert!(err.to_string().contains("not supported yet"), "{err}");
+            let m = ModelCtx {
+                model: Some("m"),
+                effort: Some(Effort::High),
+                dir: None,
+            };
+            let err = (s.model_args)(&m).unwrap_err();
+            assert!(err.to_string().contains("not supported yet"), "{err}");
+            assert!(!KINDS.contains(&name));
         }
+    }
+
+    #[test]
+    fn new_harness_slots_are_registered_stubs() {
+        for k in [
+            "gemini", "qwen", "copilot", "droid", "cursor", "amp", "kimi", "crush", "goose", "omp",
+            "kilo", "devin", "hermes", "mastracode", "antigravity", "grok", "letta", "qodercli",
+        ] {
+            let s = get(k).unwrap_or_else(|| panic!("{k} registered"));
+            assert!(!s.available, "{k}");
+        }
+    }
+
+    #[test]
+    fn effort_parses_every_level_and_names_them_on_error() {
+        for e in Effort::ALL {
+            assert_eq!(Effort::parse(e.as_str()).unwrap(), *e);
+            assert_eq!(Effort::parse(&e.as_str().to_uppercase()).unwrap(), *e);
+        }
+        let err = Effort::parse("turbo").unwrap_err().to_string();
+        assert!(err.contains("off, minimal, low, medium, high, xhigh, max"), "{err}");
+    }
+
+    fn args_of(kind: &str, model: Option<&str>, effort: Option<Effort>) -> Result<Vec<String>> {
+        let d = tempfile::tempdir().unwrap();
+        model_launch(kind, d.path(), model, effort).map(|l| l.args)
+    }
+
+    #[test]
+    fn claude_maps_model_and_effort_and_refuses_off() {
+        assert_eq!(
+            args_of("claude", Some("opus"), Some(Effort::High)).unwrap(),
+            ["--model", "opus", "--effort", "high"]
+        );
+        assert_eq!(
+            args_of("claude", None, Some(Effort::Max)).unwrap(),
+            ["--effort", "max"]
+        );
+        for e in [Effort::Off, Effort::Minimal] {
+            let err = check_model("claude", None, Some(e)).unwrap_err().to_string();
+            assert!(err.contains("claude cannot set effort") && err.contains("low"), "{err}");
+        }
+        assert!(args_of("claude", None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pi_takes_every_level() {
+        for e in Effort::ALL {
+            assert_eq!(
+                args_of("pi", Some("openai/gpt-5.5"), Some(*e)).unwrap(),
+                ["--model", "openai/gpt-5.5", "--thinking", e.as_str()]
+            );
+        }
+    }
+
+    #[test]
+    fn codex_maps_effort_to_a_config_override() {
+        assert_eq!(
+            args_of("codex", Some("gpt-5.5"), Some(Effort::Xhigh)).unwrap(),
+            ["-m", "gpt-5.5", "-c", "model_reasoning_effort=\"xhigh\""]
+        );
+        assert_eq!(
+            args_of("codex", None, Some(Effort::Off)).unwrap(),
+            ["-c", "model_reasoning_effort=\"none\""]
+        );
+        let err = check_model("codex", None, Some(Effort::Max)).unwrap_err().to_string();
+        assert!(err.contains("codex cannot set effort max"), "{err}");
+    }
+
+    #[test]
+    fn opencode_writes_reasoning_effort_into_its_own_config() {
+        let d = tempfile::tempdir().unwrap();
+        let l = model_launch(
+            "opencode",
+            d.path(),
+            Some("openai/gpt-5.5"),
+            Some(Effort::High),
+        )
+        .unwrap();
+        assert_eq!(l.args, ["--model", "openai/gpt-5.5"]);
+        let (k, v) = &l.env[0];
+        assert_eq!(k, "OPENCODE_CONFIG");
+        let cfg: Value = serde_json::from_str(&std::fs::read_to_string(v).unwrap()).unwrap();
+        assert_eq!(
+            cfg["provider"]["openai"]["models"]["gpt-5.5"]["options"]["reasoningEffort"],
+            "high"
+        );
+        assert!(Path::new(v).starts_with(launch_dir(d.path(), "opencode")));
+        // A check writes nothing; effort needs provider/model; max is refused.
+        check_model("opencode", Some("anthropic/claude"), Some(Effort::Low)).unwrap();
+        let err = check_model("opencode", Some("gpt"), None).unwrap_err().to_string();
+        assert!(err.contains("provider/model"), "{err}");
+        let err = check_model("opencode", None, Some(Effort::Low)).unwrap_err().to_string();
+        assert!(err.contains("provider/model"), "{err}");
+        let err = check_model("opencode", Some("a/b"), Some(Effort::Max))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("opencode cannot set effort max"), "{err}");
     }
 
     fn empty_input() -> HookInput {

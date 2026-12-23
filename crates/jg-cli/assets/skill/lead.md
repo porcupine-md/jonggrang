@@ -28,8 +28,9 @@ files**. Each task needs:
 
 How to add tasks:
 
-- Claude: call `task_add {id, title, goal, paths, deps, accept, agent, role}`
-  once per task.
+- Claude: call `task_add {id, title, goal, paths, deps, accept, agent, profile, role}`
+  once per task. `profile` (a `profiles:` name in `jonggrang.yaml`) routes
+  the task to agents started with that profile only.
 - Give every task a short, descriptive kebab-case `id` (`hidden-show`,
   `sidebar-menu`): deps, commits (`hidden-show: …`), messages and the board
   read far better than `t7`. Omitted, it is the next `t<N>`; a duplicate id
@@ -72,9 +73,12 @@ the board do it (autoscale, below).
   will become ready soon (no task about to finish unblocks one). Keep one
   worker while tasks remain in flight. Stop everyone but yourself when all
   tasks are done.
-- `agent_add {harness?, role?, name?, tab?, save?, fresh?}` (Claude) /
-  `jg_agent_add` (Pi). `role` is `worker` (default) or `reviewer`; `save`
-  also writes it to `jonggrang.yaml`. It first **reuses a gone agent** of
+- `agent_add {harness?, model?, effort?, profile?, role?, name?, tab?, save?, fresh?}`
+  (Claude) / `jg_agent_add` (Pi). `role` is `worker` (default) or
+  `reviewer`, on any harness; `save` also writes it to `jonggrang.yaml`.
+  `model` / `effort` (off … max) pick the agent's model and thinking effort;
+  a harness refuses a level it cannot express. `profile` takes harness,
+  model and effort from `profiles:` (explicit values override). It first **reuses a gone agent** of
   that role (and harness, if given) holding no task, the lowest-numbered:
   restarted like `agent_restart` (same id, name, tab; result `reused: true`,
   broadcast "worker-3 rejoined"). Only when none matches is a new `worker-N`

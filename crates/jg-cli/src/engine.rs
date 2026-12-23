@@ -524,7 +524,8 @@ impl Engine {
                 .filter(|t| !offered.contains(&t.id))
                 .cloned()
                 .collect();
-            let Some(t) = candidate(a, &rest, &leases) else {
+            let profile = p.ledger.agent_model(&a.id)?.profile;
+            let Some(t) = candidate(a, profile.as_deref(), &rest, &leases) else {
                 continue;
             };
             offered.insert(t.id.clone());
@@ -1042,11 +1043,18 @@ pub fn lead_line(e: &Event) -> Option<String> {
 /// The ready task `info` would get from `next_task`, without claiming it.
 /// A queued task whose assignee is set is reserved (handoff, rejected review):
 /// only that agent is offered it, and it is offered before other ready tasks.
-/// The task's own lease rows do not block — a handoff keeps them.
-pub fn candidate<'a>(info: &AgentInfo, ready: &'a [Task], leases: &[Lease]) -> Option<&'a Task> {
+/// The task's own lease rows do not block — a handoff keeps them. A task
+/// with a profile goes only to an agent of that `profile`.
+pub fn candidate<'a>(
+    info: &AgentInfo,
+    profile: Option<&str>,
+    ready: &'a [Task],
+    leases: &[Lease],
+) -> Option<&'a Task> {
     let fits = |t: &&Task| {
         t.role == info.role
             && t.agent.as_deref().is_none_or(|k| k == info.kind)
+            && t.profile.as_deref().is_none_or(|p| profile == Some(p))
             && t.assignee.as_deref().is_none_or(|a| a == info.id)
             && !jg_core::handoff::claim_blocked(&t.id, &t.paths, leases)
     };
@@ -1069,6 +1077,7 @@ mod tests {
             paths: vec![],
             deps: vec![],
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,
@@ -1282,6 +1291,7 @@ mod tests {
                 paths: vec!["src/**".into()],
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,
@@ -1322,6 +1332,7 @@ mod tests {
                 paths: vec!["src/**".into()],
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,
@@ -1764,6 +1775,7 @@ mod tests {
                 paths: paths.iter().map(|s| s.to_string()).collect(),
                 deps: vec![],
                 agent: None,
+                profile: None,
                 graph: None,
                 accept: None,
                 preview: None,

@@ -1,5 +1,8 @@
 //! Claude Code harness. Behaviour matches the previous match arms.
-use super::{field, flatten_text, Color, Launch, LaunchCtx, Spec, Strategy, Tools};
+use super::{
+    effort_refused, field, flatten_text, Color, Effort, Launch, LaunchCtx, ModelCtx, Spec,
+    Strategy, Tools,
+};
 use crate::install::{obj, read_json, shell_word, write_json};
 use crate::HookOutput;
 use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
@@ -17,6 +20,7 @@ fn launch_args(yolo: bool) -> &'static [&'static str] {
 pub const SPEC: Spec = Spec {
     name: "claude",
     available: true,
+    commands: &["claude"],
     tools: Tools::Mcp {
         prefix: "mcp__jonggrang__",
     },
@@ -35,7 +39,35 @@ pub const SPEC: Spec = Spec {
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_OAUTH_TOKEN",
     ],
+    model_args,
 };
+
+/// Levels `claude --effort` takes.
+const EFFORTS: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
+];
+
+/// `--model M --effort E`.
+fn model_args(m: &ModelCtx) -> Result<Launch> {
+    let mut args = Vec::new();
+    if let Some(model) = m.model {
+        args.extend(["--model".to_string(), model.to_string()]);
+    }
+    if let Some(e) = m.effort {
+        if !EFFORTS.contains(&e) {
+            return Err(effort_refused("claude", e, EFFORTS));
+        }
+        args.extend(["--effort".to_string(), e.to_string()]);
+    }
+    Ok(Launch {
+        args,
+        ..Launch::default()
+    })
+}
 
 pub fn claude_tool(name: &str) -> Tool {
     match name {

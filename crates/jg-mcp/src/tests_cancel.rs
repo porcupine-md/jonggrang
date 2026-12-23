@@ -44,6 +44,7 @@ fn setup() -> (tempfile::TempDir, SqliteLedger) {
             paths: vec![format!("src/{id}/**")],
             deps,
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

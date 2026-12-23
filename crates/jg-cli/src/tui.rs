@@ -771,6 +771,12 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         if show_kind {
             let kc = kind_color(&a.kind);
             spans.push(Span::styled(padr(&a.kind, 7), Style::new().fg(kc)));
+            let label = d.snap.kind_label(a);
+            if let Some(m) = label.strip_prefix(a.kind.as_str()).map(str::trim) {
+                if !m.is_empty() {
+                    spans.push(Span::styled(format!("{m} "), dim()));
+                }
+            }
         }
         spans.push(Span::styled(padr(&st, 8), Style::new().fg(col)));
         match current.get(a.name.as_str()) {
@@ -2005,6 +2011,9 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
                             .unwrap_or("claude")
                             .into(),
                     ),
+                    model: None,
+                    effort: None,
+                    profile: None,
                     name: {
                         let n = name.trim();
                         (!n.is_empty()).then(|| n.to_string())
@@ -2361,6 +2370,7 @@ mod tests {
             paths: vec![format!("src/{id}/**"), format!("test/{id}/**")],
             deps: deps.iter().map(|d| d.to_string()).collect(),
             agent: None,
+            profile: None,
             graph: None,
             accept: Some(format!("cargo test {id}")),
             preview: None,
@@ -2543,6 +2553,7 @@ mod tests {
                 ],
                 leases,
                 events,
+                models: Default::default(),
                 waits: vec![],
                 hidden: HashSet::new(),
             },

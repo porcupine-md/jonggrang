@@ -28,6 +28,7 @@ fn launch_args(_yolo: bool) -> &'static [&'static str] {
 pub const SPEC: Spec = Spec {
     name: "opencode",
     available: true,
+    commands: &["opencode"],
     tools: Tools::Mcp {
         prefix: "jonggrang_",
     },
@@ -42,7 +43,72 @@ pub const SPEC: Spec = Spec {
     installed,
     strategies: &[Strategy::Env(launch_env), Strategy::ProjectFiles],
     env_allow: super::PROVIDER_KEYS,
+    model_args,
 };
+
+/// Levels opencode's `reasoningEffort` provider option takes (`off` is `none`).
+const EFFORTS: &[super::Effort] = &[
+    super::Effort::Off,
+    super::Effort::Minimal,
+    super::Effort::Low,
+    super::Effort::Medium,
+    super::Effort::High,
+    super::Effort::Xhigh,
+];
+
+/// `--model provider/model`, and the effort as the model's
+/// `reasoningEffort` option in a generated config file that
+/// `OPENCODE_CONFIG` points at (merged over the other configs, so it
+/// works with project files from `jonggrang init` too). One file per
+/// model and effort, so agents with different settings never share one.
+fn model_args(m: &super::ModelCtx) -> Result<Launch> {
+    let split = |model: &str| -> Option<(String, String)> {
+        let (p, id) = model.split_once('/')?;
+        (!p.is_empty() && !id.is_empty()).then(|| (p.to_string(), id.to_string()))
+    };
+    let parts = match m.model {
+        Some(model) => Some(split(model).ok_or_else(|| {
+            jg_proto::Error::Invalid(format!(
+                "opencode model {model:?} must be provider/model (e.g. openai/gpt-5.5)"
+            ))
+        })?),
+        None => None,
+    };
+    let mut l = Launch::default();
+    if let Some(model) = m.model {
+        l.args.extend(["--model".to_string(), model.to_string()]);
+    }
+    let Some(e) = m.effort else { return Ok(l) };
+    if !EFFORTS.contains(&e) {
+        return Err(super::effort_refused("opencode", e, EFFORTS));
+    }
+    let Some((provider, id)) = parts else {
+        return Err(jg_proto::Error::Invalid(
+            "opencode sets effort per model: give a provider/model with the effort".into(),
+        ));
+    };
+    let Some(dir) = m.dir else { return Ok(l) };
+    let v = match e {
+        super::Effort::Off => "none",
+        e => e.as_str(),
+    };
+    let slug: String = format!("{provider}-{id}-{v}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
+        .collect();
+    let p = dir.join("models").join(format!("{slug}.json"));
+    let mut cfg = serde_json::Map::new();
+    cfg.insert("$schema".into(), json!("https://opencode.ai/config.json"));
+    cfg.insert(
+        "provider".into(),
+        json!({ provider: { "models": { id: { "options": { "reasoningEffort": v } } } } }),
+    );
+    write_json(&p, cfg)?;
+    l.env
+        .push(("OPENCODE_CONFIG".into(), p.display().to_string()));
+    l.files.push(p);
+    Ok(l)
+}
 
 /// The plugin source; `"__JONGGRANG_BIN__"` (with quotes) is replaced by the
 /// binary path as a JSON/TS string literal.

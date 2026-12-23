@@ -44,6 +44,18 @@ pub struct Snapshot {
     pub waits: Vec<Wait>,
     /// Agent ids whose panes are on the background `hidden` tab.
     pub hidden: HashSet<String>,
+    /// Model selection by agent id (agents started without one are absent).
+    pub models: HashMap<String, jg_core::AgentModel>,
+}
+
+impl Snapshot {
+    /// `pi gpt-5.5@high`, or the bare harness.
+    pub fn kind_label(&self, a: &AgentInfo) -> String {
+        match self.models.get(&a.id) {
+            Some(m) => crate::team::kind_label(&a.kind, m),
+            None => a.kind.clone(),
+        }
+    }
 }
 
 impl Snapshot {
@@ -128,6 +140,13 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
+    let models = agents
+        .iter()
+        .filter_map(|a| {
+            let m = l.agent_model(&a.id).ok()?;
+            (!m.is_empty()).then(|| (a.id.clone(), m))
+        })
+        .collect();
     Ok(Snapshot {
         tasks,
         ready,
@@ -136,6 +155,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         events,
         waits,
         hidden,
+        models,
     })
 }
 
@@ -239,7 +259,15 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
         "root": p.root,
         "counts": counts,
         "tasks": tasks,
-        "agents": s.agents,
+        "agents": s.agents.iter().map(|a| {
+            let mut v = json!(a);
+            if let Some(m) = s.models.get(&a.id) {
+                v["model"] = json!(m.model);
+                v["effort"] = json!(m.effort);
+                v["profile"] = json!(m.profile);
+            }
+            v
+        }).collect::<Vec<_>>(),
         "leases": s.leases,
         "events": s.events,
         "deadlock": s.deadlock(now()).map(|(c, woke)| json!({"cycle": c, "woke": woke})),
@@ -445,7 +473,10 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     .unwrap_or_else(|| a.status.clone())
             };
             let name = if hidden { dim(&a.name) } else { bold(&a.name) };
-            let kind = paint_kind(&a.kind);
+            let kind = match s.models.get(&a.id).map(|m| m.label()) {
+                Some(l) if !l.is_empty() => format!("{} {}", paint_kind(&a.kind), dim(&l)),
+                _ => paint_kind(&a.kind),
+            };
             let task = current
                 .get(a.name.as_str())
                 .map(|t| bold(t))
@@ -660,6 +691,7 @@ mod tests {
             paths: vec![],
             deps: vec![],
             agent: None,
+            profile: None,
             graph: None,
             accept: None,
             preview: None,

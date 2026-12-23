@@ -32,6 +32,7 @@ pub(crate) fn task(id: &str, status: TaskStatus) -> Task {
         paths: vec![format!("src/{id}/**")],
         deps: vec![],
         agent: None,
+        profile: None,
         graph: None,
         accept: Some("cargo test".into()),
         preview: None,
@@ -77,6 +78,7 @@ impl Ledger for FakeLedger {
             paths: t.paths,
             deps: t.deps,
             agent: t.agent,
+            profile: None,
             graph: t.graph,
             accept: t.accept,
             preview: t.preview,
@@ -903,6 +905,25 @@ fn task_add_lead_only() {
     assert!(err && t.contains("invalid role"));
     let (t, err) = call("task_add", json!({"title":"x","paths":[1]}), &lead, &l, &i);
     assert!(err && t.contains("list of strings"));
+}
+
+#[test]
+fn task_add_takes_a_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let l = jg_core::SqliteLedger::open(d.path()).unwrap();
+    let i = FakeInbox::default();
+    let lead = ident(Some("lead"), Some(Role::Lead));
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "deep-work", "title": "x", "profile": "deep"}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err && t.contains("\"profile\": \"deep\""), "{t}");
+    assert_eq!(l.get_task("deep-work").unwrap().profile.as_deref(), Some("deep"));
+    let (t, err) = call("task_add", json!({"title": "y", "profile": "a b"}), &lead, &l, &i);
+    assert!(err && t.contains("profile"), "{t}");
 }
 
 #[test]
