@@ -53,9 +53,10 @@ fn ensure_remote_server_running() -> io::Result<()> {
         {
             return Ok(());
         }
-        return Err(io::Error::other(
-            "remote candi server needs one final update before this bridge can attach; rerun `candi --remote` from an interactive terminal to approve it",
-        ));
+        return Err(io::Error::other(format!(
+            "remote candi server needs one final update before this bridge can attach; rerun `{}` from an interactive terminal to approve it",
+            super::args::RemoteProgram::current().local_remote_command()
+        )));
     }
 
     crate::server::autodetect::spawn_server_daemon()?;

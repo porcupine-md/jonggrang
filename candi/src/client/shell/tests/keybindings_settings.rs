@@ -108,6 +108,11 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
 
 #[test]
 fn remote_client_preferences_keep_the_same_identity_across_bridge_processes() {
+    // preferences_path reads XDG_STATE_HOME, which other tests (manifest
+    // loader) swap under this lock; without it the paths race.
+    let _guard = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let first = ClientShellConfig::from_config(&Config::default()).with_endpoint_preferences(
         std::path::Path::new("/tmp/candi-remote-100-dev-agents.sock"),
         Some(r#"["dev", "agents"]"#),

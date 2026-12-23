@@ -370,17 +370,24 @@ impl RemoteExecutable {
     }
 
     fn command(&self, args: &[&str]) -> String {
+        self.command_for(RemoteProgram::current(), args)
+    }
+
+    /// `<path> [prefix…] <args>`: an embedded host's program needs its
+    /// launch prefix (`jonggrang runtime …`).
+    fn command_for(&self, program: &RemoteProgram, args: &[&str]) -> String {
+        let args = program.args(args);
         match self {
             Self::PosixShellPath(path) => {
                 let mut command = path.clone();
-                for arg in args {
+                for arg in &args {
                     command.push(' ');
                     command.push_str(&shell_quote(arg));
                 }
                 command
             }
             Self::WindowsPath(path) => windows_powershell_script_command(
-                &windows_powershell_application_script(path, args),
+                &windows_powershell_application_script(path, &args),
             ),
         }
     }
@@ -433,9 +440,10 @@ impl RemoteExecutable {
             Self::PosixShellPath(_) => {
                 posix_remote_output_command(&format!("exec {}", self.command(&args)))
             }
-            Self::WindowsPath(path) => {
-                windows_powershell_streaming_application_command(path, &args)
-            }
+            Self::WindowsPath(path) => windows_powershell_streaming_application_command(
+                path,
+                &RemoteProgram::current().args(&args),
+            ),
         }
     }
 
@@ -443,9 +451,10 @@ impl RemoteExecutable {
         let args = Self::session_args(session_name, &["remote-client-bridge"]);
         match self {
             Self::PosixShellPath(_) => format!("exec {} </dev/null", self.command(&args)),
-            Self::WindowsPath(path) => {
-                windows_powershell_streaming_application_command(path, &args)
-            }
+            Self::WindowsPath(path) => windows_powershell_streaming_application_command(
+                path,
+                &RemoteProgram::current().args(&args),
+            ),
         }
     }
 
@@ -495,13 +504,17 @@ impl RemoteCandi {
     }
 
     fn for_platform(platform: RemotePlatform) -> Self {
+        Self::for_platform_program(platform, RemoteProgram::current())
+    }
+
+    fn for_platform_program(platform: RemotePlatform, program: &RemoteProgram) -> Self {
         let (install_suffix, executable) = if platform.is_windows() {
             (
                 String::new(),
-                RemoteExecutable::WindowsPath("candi.exe".to_string()),
+                RemoteExecutable::WindowsPath(program.exe()),
             )
         } else {
-            let install_suffix = ".local/bin/candi".to_string();
+            let install_suffix = format!(".local/bin/{}", program.name);
             let shell_path = format!("\"$HOME/{install_suffix}\"");
             (install_suffix, RemoteExecutable::PosixShellPath(shell_path))
         };
@@ -1602,8 +1615,10 @@ pub(super) fn find_installed_remote_candi(ssh: &RemoteSsh) -> io::Result<RemoteC
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!(
-            "matching Candi is not ready on {}; run `candi --remote {}` interactively to install or update it",
+            "matching {} is not ready on {}; run `{} {}` interactively to install or update it",
+            RemoteProgram::current().name,
             ssh.target(),
+            RemoteProgram::current().local_remote_command(),
             ssh.target()
         ),
     ))
@@ -1920,6 +1935,35 @@ fn push_if_new_remote_binary_candidate(candidates: &mut Vec<RemoteCandi>, candid
 }
 
 fn known_remote_binary_candidate_script(platform: &RemotePlatform) -> String {
+    known_remote_binary_candidate_script_for(platform, RemoteProgram::current())
+}
+
+/// Where a remote program may be installed. An embedded host's program
+/// (`jonggrang`) is looked up in the install dir this client uses
+/// (`~/.local/bin`) and cargo's; candi's package-manager paths are candi's.
+fn known_remote_binary_candidate_script_for(
+    platform: &RemotePlatform,
+    program: &RemoteProgram,
+) -> String {
+    if !program.is_standalone() {
+        let name = shell_quote(&program.name);
+        let _ = platform;
+        return format!(
+            r#"home=${{HOME:-}}
+emit() {{
+    path=$1
+    if [ -n "$path" ] && [ -x "$path" ]; then
+        printf '%s\n' "$path"
+    fi
+}}
+if [ -n "$home" ]; then
+    emit "$home/.local/bin/"{name}
+    emit "$home/.cargo/bin/"{name}
+fi
+emit /usr/local/bin/{name}
+"#
+        );
+    }
     let mut script = String::from(
         r#"home=${HOME:-}
 user=${USER:-}
@@ -1973,7 +2017,8 @@ fn remote_binary_on_path_any(
     ssh: &RemoteSsh,
     remote_candi: &RemoteCandi,
 ) -> io::Result<Option<RemoteCandi>> {
-    let output = ssh.posix_user_shell_output("command -v candi")?;
+    let lookup = format!("command -v {}", shell_quote(&RemoteProgram::current().name));
+    let output = ssh.posix_user_shell_output(&lookup)?;
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(candidate) = remote_candi_from_path_discovery(remote_candi, &stdout) {
@@ -1983,7 +2028,7 @@ fn remote_binary_on_path_any(
 
     // Non-POSIX login shells such as xonsh reject `command -v`; retry through
     // /bin/sh while retaining the login-shell probe for shell-initialized PATHs.
-    let output = ssh.sh_output("command -v candi\n")?;
+    let output = ssh.sh_output(&format!("{lookup}\n"))?;
     if !output.status.success() {
         return Ok(None);
     }
@@ -2020,7 +2065,7 @@ fn remote_candi_from_path(remote_candi: &RemoteCandi, path: &str) -> Option<Remo
 }
 
 fn is_mise_shim_path(path: &str) -> bool {
-    path.ends_with("/mise/shims/candi")
+    path.ends_with(&format!("/mise/shims/{}", RemoteProgram::current().name))
 }
 
 fn remote_client_status(
@@ -2112,7 +2157,7 @@ fn install_source_description_for(
     }
 
     if local_binary_can_seed_remote {
-        "the current local candi binary".to_string()
+        format!("the current local {} binary", RemoteProgram::current().name)
     } else {
         format!(
             "the {} {} asset for {}",
@@ -2133,9 +2178,9 @@ fn resolve_install_source(
 
     if *platform == RemotePlatform::local() {
         let path = crate::platform::launch_executable()?;
-        if crate::launch_prefix().is_empty()
-            && !crate::install_info::is_package_manager_managed_exe_path(&path)
-        {
+        // An embedded host (jonggrang) copies itself: it is installed under
+        // its own name and called with its launch prefix (RemoteProgram).
+        if !crate::install_info::is_package_manager_managed_exe_path(&path) {
             return Ok(InstallSource::persistent(path));
         }
     }
@@ -2148,10 +2193,9 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
         return false;
     }
 
-    crate::launch_prefix().is_empty()
-        && crate::platform::launch_executable()
-            .map(|path| !crate::install_info::is_package_manager_managed_exe_path(&path))
-            .unwrap_or(false)
+    crate::platform::launch_executable()
+        .map(|path| !crate::install_info::is_package_manager_managed_exe_path(&path))
+        .unwrap_or(false)
 }
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
@@ -2667,7 +2711,8 @@ fn version_label(version: Option<&str>) -> &str {
 }
 
 fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
-    let output = ssh.posix_user_shell_output("command -v candi")?;
+    let name = &RemoteProgram::current().name;
+    let output = ssh.posix_user_shell_output(&format!("command -v {}", shell_quote(name)))?;
     if output.status.success()
         && remote_shell_resolves_managed_install(&String::from_utf8_lossy(&output.stdout))
     {
@@ -2675,23 +2720,25 @@ fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
     }
 
     eprintln!(
-        "candi: installed remote binary to ~/.local/bin/candi, but the remote shell does not resolve `candi` to that path"
+        "{name}: installed remote binary to ~/.local/bin/{name}, but the remote shell does not resolve `{name}` to that path"
     );
     Ok(())
 }
 
 fn remote_shell_resolves_managed_install(stdout: &str) -> bool {
+    let suffix = format!("/.local/bin/{}", RemoteProgram::current().name);
     stdout
         .lines()
         .next()
         .map(str::trim)
-        .is_some_and(|path| path.ends_with("/.local/bin/candi"))
+        .is_some_and(|path| path.ends_with(&suffix))
 }
 
 fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource> {
     if crate::install_info::RELEASE_DOWNLOADS_DISABLED {
+        let name = &RemoteProgram::current().name;
         return Err(io::Error::other(format!(
-            "candi does not download release binaries; set {REMOTE_BINARY_ENV_VAR}=<path to a candi build for {}> or install candi on the remote host manually",
+            "{name} does not download release binaries; set {REMOTE_BINARY_ENV_VAR}=<path to a {name} build for {}> or install {name} on the remote host manually",
             platform.asset_key()
         )));
     }
@@ -2904,30 +2951,40 @@ fn confirm_remote_install(
 }
 
 fn posix_remote_api_discovery_script(platform: &RemotePlatform, session: &str) -> String {
+    posix_remote_api_discovery_script_for(platform, session, RemoteProgram::current())
+}
+
+fn posix_remote_api_discovery_script_for(
+    platform: &RemotePlatform,
+    session: &str,
+    program: &RemoteProgram,
+) -> String {
     format!(
         r#"set -f
 candidates=$(
-command -v candi
+command -v {name}
 {discovery}
 )
 IFS='
 '
 for candidate in $candidates; do
     case "$candidate" in
-        */mise/shims/candi) continue ;;
+        */mise/shims/{name}) continue ;;
         /*) ;;
         *) continue ;;
     esac
     [ -x "$candidate" ] || continue
-    if capability=$("$candidate" --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ "$capability" = candi-api-bridge-v1 ]; then
+    if capability=$("$candidate"{prefix} --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ "$capability" = candi-api-bridge-v1 ]; then
         printf '%s\n' "$candidate"
         exit 0
     fi
 done
 printf '%s\n' 'remote Candi does not support machine API forwarding; update Candi on this machine' >&2
 exit 2"#,
-        discovery = known_remote_binary_candidate_script(platform),
+        discovery = known_remote_binary_candidate_script_for(platform, program),
         session = shell_quote(session),
+        name = shell_quote(&program.name),
+        prefix = program.shell_prefix(),
     )
 }
 
@@ -2937,21 +2994,34 @@ pub(super) fn cached_remote_api_command(
     metadata: &crate::client::endpoint::SshMachineMetadata,
     session: &str,
 ) -> String {
+    cached_remote_api_command_for(metadata, session, RemoteProgram::current())
+}
+
+fn cached_remote_api_command_for(
+    metadata: &crate::client::endpoint::SshMachineMetadata,
+    session: &str,
+    program: &RemoteProgram,
+) -> String {
     if metadata.os == "windows" {
         let path = crate::platform::quote_powershell_arg(&metadata.executable);
         let session_arg = crate::platform::quote_powershell_arg(session);
+        let prefix: String = program
+            .prefix
+            .iter()
+            .map(|a| format!(" {}", crate::platform::quote_powershell_arg(a)))
+            .collect();
         let probe = format!(
-            "$capability = & {path} --session {session_arg} remote-api-bridge --check 2>$null; if ($LASTEXITCODE -ne 0 -or $capability -ne 'candi-api-bridge-v1') {{ [Console]::Error.WriteLine('{STALE_API_METADATA}'); exit 78 }}; "
+            "$capability = & {path}{prefix} --session {session_arg} remote-api-bridge --check 2>$null; if ($LASTEXITCODE -ne 0 -or $capability -ne 'candi-api-bridge-v1') {{ [Console]::Error.WriteLine('{STALE_API_METADATA}'); exit 78 }}; "
         );
         return windows_powershell_script_command(&format!(
             "{probe}{}",
             windows_powershell_streaming_application_script(
                 &metadata.executable,
-                &["--session", session, "remote-api-bridge"]
+                &program.args(&["--session", session, "remote-api-bridge"])
             ),
         ));
     }
-    let path = shell_quote(&metadata.executable);
+    let path = format!("{}{}", shell_quote(&metadata.executable), program.shell_prefix());
     let session = shell_quote(session);
     let script = format!(
         "if capability=$({path} --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ \"$capability\" = candi-api-bridge-v1 ]; then\n{}\nelse\n    printf '%s\\n' '{STALE_API_METADATA}' >&2\n    exit 78\nfi",
@@ -2975,9 +3045,10 @@ pub(super) fn remote_api_bridge_command(
         RemoteExecutable::PosixShellPath(_) => {
             posix_remote_output_command(&format!("exec {}", remote_candi.executable.command(&args)))
         }
-        RemoteExecutable::WindowsPath(path) => {
-            windows_powershell_streaming_application_command(path, &args)
-        }
+        RemoteExecutable::WindowsPath(path) => windows_powershell_streaming_application_command(
+            path,
+            &RemoteProgram::current().args(&args),
+        ),
     }
 }
 fn reattach_command(
@@ -6269,5 +6340,100 @@ function Get-Process {
         InstallSource::temporary(path, dir.clone()).cleanup();
 
         assert!(!dir.exists());
+    }
+}
+
+/// The embedded (jonggrang) remote program: every remote call is
+/// `jonggrang runtime …`, installed and discovered as `jonggrang`, never as
+/// `candi` or `herdr`.
+#[cfg(test)]
+mod remote_embedded_program_tests {
+    use super::*;
+
+    fn jg() -> RemoteProgram {
+        RemoteProgram::for_host(Some("jonggrang"), &["runtime".to_string()])
+    }
+
+    fn linux() -> RemotePlatform {
+        RemotePlatform {
+            os: "linux",
+            arch: "x86_64",
+        }
+    }
+
+    #[test]
+    fn remote_embedded_commands_carry_the_runtime_prefix() {
+        let rc = RemoteCandi::for_platform_program(linux(), &jg());
+        assert_eq!(rc.install_suffix, ".local/bin/jonggrang");
+        assert_eq!(
+            rc.executable.command_for(&jg(), &["status", "client", "--json"]),
+            "\"$HOME/.local/bin/jonggrang\" runtime status client --json"
+        );
+        assert_eq!(
+            rc.executable.command_for(&jg(), &["--session", "my-proj", "remote-client-bridge"]),
+            "\"$HOME/.local/bin/jonggrang\" runtime --session my-proj remote-client-bridge"
+        );
+        // Standalone candi is unchanged.
+        let candi = RemoteCandi::for_platform_program(linux(), &RemoteProgram::standalone());
+        assert_eq!(candi.install_suffix, ".local/bin/candi");
+        assert_eq!(
+            candi
+                .executable
+                .command_for(&RemoteProgram::standalone(), &["status"]),
+            "\"$HOME/.local/bin/candi\" status"
+        );
+        let win = RemoteCandi::for_platform_program(
+            RemotePlatform {
+                os: "windows",
+                arch: "x86_64",
+            },
+            &jg(),
+        );
+        assert_eq!(win.executable.display(), "jonggrang.exe");
+    }
+
+    #[test]
+    fn remote_embedded_discovery_looks_for_jonggrang_only() {
+        let s = known_remote_binary_candidate_script_for(&linux(), &jg());
+        assert!(s.contains("emit \"$home/.local/bin/\"jonggrang"), "{s}");
+        assert!(s.contains("emit \"$home/.cargo/bin/\"jonggrang"), "{s}");
+        assert!(!s.contains("candi") && !s.contains("herdr"), "{s}");
+        let d = posix_remote_api_discovery_script_for(&linux(), "proj", &jg());
+        assert!(d.contains("command -v jonggrang\n"), "{d}");
+        assert!(d.contains("*/mise/shims/jonggrang) continue"), "{d}");
+        assert!(
+            d.contains("\"$candidate\" runtime --session proj remote-api-bridge --check"),
+            "{d}"
+        );
+        assert!(!d.contains("command -v candi"), "{d}");
+    }
+
+    #[test]
+    fn remote_embedded_cached_api_command_has_the_prefix() {
+        let meta = crate::client::endpoint::SshMachineMetadata {
+            os: "linux".into(),
+            executable: "/home/u/.local/bin/jonggrang".into(),
+        };
+        let cmd = cached_remote_api_command_for(&meta, "proj", &jg());
+        // The script is base64-encoded into a /bin/sh call: decode it.
+        let encoded = cmd
+            .split("echo ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next())
+            .unwrap();
+        let script = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            script.contains("/home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge --check"),
+            "{script}"
+        );
+        assert!(
+            script.contains("exec /home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge <&3"),
+            "{script}"
+        );
     }
 }

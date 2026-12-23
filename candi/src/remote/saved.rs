@@ -146,7 +146,8 @@ impl SavedSshApiBridge {
 
 pub(crate) fn saved_ssh_bootstrap_command(target: &str, session: &str) -> String {
     format!(
-        "candi --remote {} --session {}",
+        "{} {} --session {}",
+        super::args::RemoteProgram::current().local_remote_command(),
         super::shell_quote(target),
         super::shell_quote(session)
     )

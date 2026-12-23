@@ -125,3 +125,119 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
     }
     Ok(target)
 }
+
+/// The program that runs candi on the remote host, and how to call it.
+///
+/// Standalone candi: `candi <args>`. Embedded in a host binary (jonggrang,
+/// [`crate::set_launch_prefix`] non-empty): the remote runs a copy of that
+/// same binary, so the program is the local executable's file name and every
+/// call carries the launch prefix: `jonggrang runtime <args>`. Install paths,
+/// PATH discovery and hints all follow this name; nothing assumes `candi`
+/// (or `herdr`) on an embedded host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteProgram {
+    /// File name on the remote (`candi`, `jonggrang`).
+    pub(crate) name: String,
+    /// Arguments before candi's own (`["runtime"]` for jonggrang).
+    pub(crate) prefix: Vec<String>,
+}
+
+impl RemoteProgram {
+    pub(crate) fn standalone() -> Self {
+        Self {
+            name: "candi".to_string(),
+            prefix: Vec::new(),
+        }
+    }
+
+    /// For a host whose local executable is `exe_name` and launch prefix `prefix`.
+    pub(crate) fn for_host(exe_name: Option<&str>, prefix: &[String]) -> Self {
+        if prefix.is_empty() {
+            return Self::standalone();
+        }
+        let name = exe_name
+            .map(|n| n.trim_end_matches(".exe"))
+            .filter(|n| {
+                !n.is_empty()
+                    && n.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            })
+            .unwrap_or("jonggrang");
+        Self {
+            name: name.to_string(),
+            prefix: prefix.to_vec(),
+        }
+    }
+
+    /// This process's remote program (computed once).
+    pub(crate) fn current() -> &'static RemoteProgram {
+        static CURRENT: std::sync::OnceLock<RemoteProgram> = std::sync::OnceLock::new();
+        CURRENT.get_or_init(|| {
+            let exe = crate::platform::launch_executable().ok();
+            let name = exe
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_string);
+            Self::for_host(name.as_deref(), crate::launch_prefix())
+        })
+    }
+
+    /// Whether this is the standalone candi binary.
+    pub(crate) fn is_standalone(&self) -> bool {
+        self.prefix.is_empty()
+    }
+
+    /// `args` with the prefix in front.
+    pub(crate) fn args<'a>(&'a self, args: &[&'a str]) -> Vec<&'a str> {
+        self.prefix
+            .iter()
+            .map(String::as_str)
+            .chain(args.iter().copied())
+            .collect()
+    }
+
+    /// The prefix as shell words after a path (` runtime`), or empty.
+    pub(crate) fn shell_prefix(&self) -> String {
+        self.prefix
+            .iter()
+            .map(|a| format!(" {}", super::shell_quote(a)))
+            .collect()
+    }
+
+    /// The local command line that reaches `--remote` (`candi --remote`,
+    /// `jonggrang runtime --remote`), for hints.
+    pub(crate) fn local_remote_command(&self) -> String {
+        let mut words = vec![self.name.clone()];
+        words.extend(self.prefix.iter().cloned());
+        words.push("--remote".to_string());
+        words.join(" ")
+    }
+
+    /// The Windows executable name.
+    pub(crate) fn exe(&self) -> String {
+        format!("{}.exe", self.name)
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::RemoteProgram;
+
+    #[test]
+    fn remote_program_standalone_and_embedded() {
+        assert_eq!(RemoteProgram::for_host(Some("candi"), &[]), RemoteProgram::standalone());
+        let jg = RemoteProgram::for_host(Some("jonggrang"), &["runtime".to_string()]);
+        assert_eq!(jg.name, "jonggrang");
+        assert_eq!(jg.args(&["status", "client"]), ["runtime", "status", "client"]);
+        assert_eq!(jg.shell_prefix(), " runtime");
+        assert_eq!(jg.local_remote_command(), "jonggrang runtime --remote");
+        assert_eq!(jg.exe(), "jonggrang.exe");
+        let odd = RemoteProgram::for_host(Some("my tool"), &["runtime".to_string()]);
+        assert_eq!(odd.name, "jonggrang");
+        assert_eq!(
+            RemoteProgram::for_host(Some("jonggrang.exe"), &["runtime".to_string()]).name,
+            "jonggrang"
+        );
+    }
+}

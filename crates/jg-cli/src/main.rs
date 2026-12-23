@@ -22,6 +22,7 @@ mod memory;
 mod orchestrate;
 mod project;
 mod relayout;
+mod remote;
 mod rename;
 mod report;
 mod reviewflow;
@@ -168,11 +169,21 @@ enum Cmd {
     },
     /// Attach this terminal to the team's candi session (`--session`, else
     /// the one `up` recorded for this project, else the project's default).
+    /// `--remote <ssh-target>`: a team running on another machine, over SSH.
     Attach {
-        /// candi session name.
+        /// candi session name (with --remote: default this project's
+        /// directory name, the session `up` picks there).
         #[arg(long)]
         session: Option<String>,
+        /// SSH target (user@host or an ssh config host) whose team to
+        /// attach to. The remote runs this same jonggrang binary
+        /// (`jonggrang runtime`), installed to ~/.local/bin when missing.
+        #[arg(long, value_name = "SSH_TARGET")]
+        remote: Option<String>,
     },
+    /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
+    /// (also status, reconnect, rename, enable, disable).
+    Machine(remote::MachineArgs),
     /// The embedded candi runtime (terminal workspaces, sessions, socket
     /// API): `jonggrang runtime <candi args…>`, e.g. `runtime session list`.
     #[command(alias = "candi")]
@@ -464,7 +475,15 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             save,
             json,
         ),
-        Cmd::Attach { session } => runtime::attach(&root, session),
+        Cmd::Attach {
+            session,
+            remote: Some(target),
+        } => remote::attach(&root, &target, session.as_deref()),
+        Cmd::Attach {
+            session,
+            remote: None,
+        } => runtime::attach(&root, session),
+        Cmd::Machine(a) => remote::machine(a, json),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
