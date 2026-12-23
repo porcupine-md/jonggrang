@@ -239,6 +239,8 @@ pub struct Engine {
     /// State kept across rounds by `automate::tick`.
     #[allow(dead_code)] // read once the `automations` feature fills it in
     pub automate: crate::automate::State,
+    /// State kept across rounds by `restale::tick`.
+    pub restale: crate::restale::State,
 }
 
 impl Engine {
@@ -293,6 +295,7 @@ impl Engine {
             crate::reviewflow::tick(p, h, &agents, self)?;
             crate::autoscale::tick(p, h, &agents, self)?;
             crate::automate::tick(p, h, &agents, self)?;
+            crate::restale::tick(p, &agents, &live, self)?;
         }
         Ok(Round {
             live,

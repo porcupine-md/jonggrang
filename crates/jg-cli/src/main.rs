@@ -26,6 +26,7 @@ mod orchestrate;
 mod pane;
 mod project;
 mod relayout;
+mod restale;
 mod remote;
 mod rename;
 mod report;

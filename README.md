@@ -387,6 +387,17 @@ like `agent restart`: same id, name and tab. The team hears
 `reuse_gone: false` at the top of `jonggrang.yaml` to turn reuse off. A
 `--name` of a gone agent restarts that agent.
 
+**After a reinstall.** Upgrading jonggrang (or a session upgrade, which
+keeps the panes) leaves each agent's `jonggrang mcp` running the old binary,
+and that agent's `task_done` is refused. The board notices. It stops and
+restarts every idle worker and reviewer still on the old binary (same id,
+name, harness, model and tab; a hidden one stays hidden), once per upgrade,
+and tells the lead `worker-2 restarted on the new binary`. A busy agent is
+restarted once its task is out of its hands (done, approval or review). The
+lead is never restarted: it gets one message saying how to reconnect its own
+server (`/mcp` in Claude Code). Set `auto_restart_stale: false` in
+`jonggrang.yaml` to restart by hand instead (`agent stop` + `agent restart`).
+
 `agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
 the lead without `--force`. `--save` writes the change to the team file `up`
 used. The lead does the same with its `agent_add`, `agent_stop`,

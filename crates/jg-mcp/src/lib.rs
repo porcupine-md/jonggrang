@@ -416,7 +416,9 @@ impl Server<'_> {
         let body = format!(
             "[jonggrang] agent {name} (id {me}) still runs the jonggrang binary that was \
              replaced by a reinstall; its task_done is refused until it restarts. \
-             Restart it: agent_stop then agent_restart {{agent: \"{name}\"}} (its task stays its own)."
+             The board restarts it on the new binary once it is idle (unless \
+             `auto_restart_stale: false`); to do it now: agent_stop then \
+             agent_restart {{agent: \"{name}\"}}."
         );
         if let Ok(msg) = self.inbox.send("jonggrang", &lead.id, &body) {
             if let Some(d) = self.deliver {

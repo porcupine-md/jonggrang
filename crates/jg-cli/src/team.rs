@@ -27,6 +27,7 @@
 //!   harnesses: [claude, pi]
 //!   idle_secs: 300
 //! reuse_gone: true      # agent add restarts a gone agent first (default)
+//! auto_restart_stale: true   # restart idle agents left on a replaced binary
 //! env_passthrough: [DATABASE_URL, AWS_*]   # secrets agents may still see
 //! ```
 //!
@@ -278,6 +279,10 @@ pub struct Team {
     /// the file); `--fresh` / `fresh: true` skips it for one call.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub reuse_gone: bool,
+    /// After a reinstall the board restarts idle agents still running the
+    /// old binary (see `crate::restale`). On by default (then left out).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub auto_restart_stale: bool,
     /// Secret-looking environment variables agents still get (names, `*`
     /// wildcards allowed). Every other one is removed from agent panes,
     /// except what the agent's harness needs to authenticate.
@@ -423,6 +428,11 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   the board and autoscale) restart a gone agent of the same role and
 #   harness that holds no task (same id, name, tab) before adding a new
 #   worker-N. `false` always adds new ones; `agent add --fresh` does once.
+#
+# auto_restart_stale: true (default): after jonggrang is reinstalled the
+#   board restarts each idle worker/reviewer still on the old binary (same
+#   id, name, harness, tab), a busy one once its task is out of its hands,
+#   and tells the lead; the lead is only told how to reconnect its own.
 #
 # Agents start with secret-looking variables (*TOKEN*, *SECRET*,
 #   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) removed, except the API keys their

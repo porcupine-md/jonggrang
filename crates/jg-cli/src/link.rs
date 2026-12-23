@@ -332,6 +332,8 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
         return Ok(0);
     }
     let p = crate::project::open(root)?;
+    // The binary this server runs: the board restarts it after a reinstall.
+    crate::restale::record(&p, id.agent.as_deref());
     let deliver = |to: &str, _text: &str| -> Result<()> {
         let h = candi_at(&p.root).ok_or_else(|| Error::Other("candi not reachable".into()))?;
         if deliver_pending(&h, &p, to)? {

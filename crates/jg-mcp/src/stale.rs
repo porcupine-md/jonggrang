@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Prefix line on every tool result of a stale server, and the refusal text
 /// of `task_done`.
-pub const STALE_WARNING: &str = "⚠ jonggrang was reinstalled after this agent started; this agent still runs the old binary. Lead: restart it (agent_restart, or `jonggrang agent stop` + `agent add`).";
+pub const STALE_WARNING: &str = "⚠ jonggrang was reinstalled after this agent started; this agent still runs the old binary. The board restarts it once it is idle (auto_restart_stale), or the lead can: agent_stop + agent_restart.";
 
 /// Suffix Linux appends to `/proc/self/exe` once the file was unlinked.
 const DELETED_SUFFIX: &str = " (deleted)";
