@@ -51,8 +51,6 @@ operations::define_operations! {
     ServerAgentManifests(EmptyParams) => "server.agent_manifests", false, false;
     ServerReloadAgentManifests(EmptyParams) => "server.reload_agent_manifests", true, false;
     NotificationShow(NotificationShowParams) => "notification.show", true, false;
-    ProductAnnouncementDismiss(ProductAnnouncementDismissParams) => "product_announcement.dismiss", true, true;
-    ReleaseNotesDismiss(ReleaseNotesDismissParams) => "release_notes.dismiss", true, true;
     CommandInvoke(CommandInvokeParams) => "command.invoke", true, true;
     ClientWindowTitleSet(ClientWindowTitleSetParams) => "client.window_title.set", false, false;
     ClientWindowTitleClear(EmptyParams) => "client.window_title.clear", false, false;

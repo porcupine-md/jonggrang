@@ -1166,7 +1166,10 @@ impl RemoteSsh {
     ) -> io::Result<RemoteCandi> {
         let installer_dir = private_download_dir("windows-installer")?;
         let local_installer_path = installer_dir.join("install.ps1");
-        if let Err(err) = fs::write(&local_installer_path, crate::update::WINDOWS_INSTALLER) {
+        if let Err(err) = fs::write(
+            &local_installer_path,
+            crate::install_info::WINDOWS_INSTALLER,
+        ) {
             let _ = fs::remove_dir_all(&installer_dir);
             return Err(err);
         }
@@ -2131,7 +2134,7 @@ fn resolve_install_source(
     if *platform == RemotePlatform::local() {
         let path = crate::platform::launch_executable()?;
         if crate::launch_prefix().is_empty()
-            && !crate::update::is_package_manager_managed_exe_path(&path)
+            && !crate::install_info::is_package_manager_managed_exe_path(&path)
         {
             return Ok(InstallSource::persistent(path));
         }
@@ -2147,7 +2150,7 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
 
     crate::launch_prefix().is_empty()
         && crate::platform::launch_executable()
-            .map(|path| !crate::update::is_package_manager_managed_exe_path(&path))
+            .map(|path| !crate::install_info::is_package_manager_managed_exe_path(&path))
             .unwrap_or(false)
 }
 
@@ -2686,7 +2689,7 @@ fn remote_shell_resolves_managed_install(stdout: &str) -> bool {
 }
 
 fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource> {
-    if crate::update::UPDATES_DISABLED {
+    if crate::install_info::RELEASE_DOWNLOADS_DISABLED {
         return Err(io::Error::other(format!(
             "candi does not download release binaries; set {REMOTE_BINARY_ENV_VAR}=<path to a candi build for {}> or install candi on the remote host manually",
             platform.asset_key()
@@ -2721,7 +2724,7 @@ fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource
 }
 
 fn fetch_remote_manifest(url: &str) -> io::Result<Vec<u8>> {
-    if crate::update::UPDATES_DISABLED || url.is_empty() {
+    if crate::install_info::RELEASE_DOWNLOADS_DISABLED || url.is_empty() {
         return Err(io::Error::other(
             "candi does not fetch release manifests; set CANDI_REMOTE_BINARY or install candi on the remote host manually",
         ));

@@ -26,6 +26,7 @@ mod events;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod input;
+mod install_info;
 mod integration;
 mod ipc;
 mod kitty_graphics;
@@ -41,11 +42,9 @@ mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
 mod popup_size;
-mod product_announcements;
 mod protocol;
 mod pty;
 mod raw_input;
-mod release_notes;
 mod remote;
 mod render_prof;
 mod render_signal;
@@ -60,7 +59,6 @@ mod terminal_notify;
 mod terminal_theme;
 mod thread_spawn;
 mod ui;
-mod update;
 mod workspace;
 mod worktree;
 
@@ -121,13 +119,8 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # kitty_graphics = true
 
 [update]
-# Update channel used by background version checks and `candi update`.
-# Stable builds default to "stable". Windows preview builds default to "preview"
-# so existing preview installs stay there until explicitly switched.
-# channel = "stable"
-
-# Ignored by candi: update checks are disabled in this fork (no network calls).
-# version_check = true
+# candi has no self-update: rebuild it from source. `channel` and
+# `version_check` are accepted for herdr config compatibility and ignored.
 
 # Ignored by candi: remote agent-detection manifest updates are disabled (no network calls).
 # manifest_check = true
@@ -651,32 +644,6 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         return client::run_client();
     }
 
-    if args.get(1).map(|s| s.as_str()) == Some("update") {
-        let options = match update::parse_self_update_args(&args[2..]) {
-            Ok(options) => options,
-            Err(err) if err.starts_with("usage:") => {
-                eprintln!("{err}");
-                std::process::exit(0);
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                eprintln!("usage: jonggrang runtime update [--handoff]");
-                std::process::exit(2);
-            }
-        };
-        match update::self_update(options) {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                if e.starts_with("self-update is disabled") {
-                    eprintln!("{e}");
-                } else {
-                    eprintln!("update failed: {e}");
-                }
-                std::process::exit(1);
-            }
-        }
-    }
-
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
         println!("candi — terminal workspace manager for AI coding agents");
@@ -687,15 +654,12 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         println!("       jonggrang runtime --remote <ssh-target> [--session <name>]");
         println!("       jonggrang runtime session attach <name>");
         println!("       jonggrang runtime completion zsh");
-        println!("       jonggrang runtime update [--handoff]");
-        println!("       jonggrang runtime channel set <stable|preview>");
         println!("       jonggrang runtime machine <subcommand> ...");
         println!("       jonggrang runtime server stop");
         println!("       jonggrang runtime server reload-config");
         println!("       jonggrang runtime api <subcommand> ...");
         println!("       jonggrang runtime completion <shell>");
         println!("       jonggrang runtime config <subcommand> ...");
-        println!("       jonggrang runtime channel <subcommand> ...");
         println!("       jonggrang runtime workspace <subcommand> ...");
         println!("       jonggrang runtime worktree <subcommand> ...");
         println!("       jonggrang runtime tab <subcommand> ...");
@@ -713,10 +677,6 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                 "Show local client and running server status",
             ),
             (
-                "jonggrang runtime update",
-                "Download and install the latest version",
-            ),
-            (
                 "jonggrang runtime completion zsh",
                 "Generate shell completions for zsh",
             ),
@@ -725,20 +685,12 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                 "Stop the running server via the API socket",
             ),
             (
-                "jonggrang runtime channel set <stable|preview>",
-                "Choose the stable or preview update channel",
-            ),
-            (
                 "jonggrang runtime server reload-config",
                 "Reload config.toml in the running server",
             ),
             (
                 "jonggrang runtime config reset-keys",
                 "Back up config.toml and remove custom keybindings",
-            ),
-            (
-                "jonggrang runtime channel <subcommand>",
-                "Manage the stable or preview update channel",
             ),
             (
                 "jonggrang runtime machine <subcommand>",
@@ -796,7 +748,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         println!("  --remote <target>   Attach through SSH to a remote Candi server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
-        println!("  --handoff           Opt into live handoff for update or remote attach");
+        println!("  --handoff           Opt into live handoff for remote attach");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
         println!("  --version, -V       Print version and exit");
@@ -854,10 +806,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                 "server",
                 "client",
                 "remote-client-bridge",
-                "update",
                 "status",
                 "config",
-                "channel",
                 "machine",
                 "workspace",
                 "worktree",

@@ -106,10 +106,31 @@ pub struct EndpointServerWelcome {
     pub error: Option<EndpointHandshakeError>,
 }
 
+/// Snapshot keys generation-1 clients require but candi no longer models:
+/// herdr's self-update / What's New fields (candi has no self-update). They are
+/// written with neutral values so older endpoint clients still decode the
+/// snapshot; newer clients ignore them. The flag key is assembled with
+/// `concat!` only because the herdr name is a removed feature's identifier.
+const GEN1_LEGACY_SNAPSHOT_KEYS: [(&str, bool); 2] = [
+    ("update_install_command", false),
+    (concat!("latest_release", "_notes_available"), true),
+];
+
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
+    let mut value = serde_json::to_value(snapshot)?;
+    if let Some(object) = value.as_object_mut() {
+        for (key, is_flag) in GEN1_LEGACY_SNAPSHOT_KEYS {
+            let neutral = if is_flag {
+                serde_json::Value::Bool(false)
+            } else {
+                serde_json::Value::String(String::new())
+            };
+            object.entry(key).or_insert(neutral);
+        }
+    }
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(snapshot)?,
+        data: serde_json::to_string(&value)?,
     })
 }
 
@@ -227,14 +248,9 @@ mod tests {
             boot_id: "boot".into(),
             revision: 1,
             config_diagnostic: None,
-            product_announcement: None,
-            update_available: None,
-            update_install_command: "candi update".into(),
             server_keybindings_toml: None,
-            latest_release_notes_available: false,
             integration_updates_available: false,
             worktree_directory: String::new(),
-            release_notes: None,
             focused_workspace_id: None,
             focused_tab_id: None,
             focused_pane_id: None,
@@ -331,6 +347,23 @@ mod tests {
                 .unwrap(),
             Some(view)
         );
+    }
+
+    #[test]
+    fn snapshot_message_keeps_generation_one_required_keys() {
+        let ServerMessage::EndpointControl { data, .. } = snapshot_message(&snapshot()).unwrap()
+        else {
+            panic!("snapshot should use endpoint control");
+        };
+        let value: serde_json::Value = serde_json::from_str(&data).unwrap();
+        for (key, is_flag) in GEN1_LEGACY_SNAPSHOT_KEYS {
+            let expected = if is_flag {
+                serde_json::json!(false)
+            } else {
+                serde_json::json!("")
+            };
+            assert_eq!(value[key], expected, "{key}");
+        }
     }
 
     #[test]

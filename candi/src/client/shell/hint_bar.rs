@@ -495,7 +495,6 @@ pub(super) fn render_hint_bar(buffer: &mut Buffer, bar: Rect, ctx: HintBarContex
             ctx.mode,
             ctx.copy_mode,
             ctx.endpoint_error,
-            false,
             ctx.keybinds,
             palette,
         );
@@ -562,24 +561,6 @@ pub(super) fn render_hint_bar(buffer: &mut Buffer, bar: Rect, ctx: HintBarContex
                 )],
             });
         }
-    }
-    if ctx.mode == ClientShellMode::Navigate
-        && ctx
-            .snapshot
-            .is_some_and(|snapshot| snapshot.update_available.is_some())
-    {
-        items.push(Item {
-            zone: Zone::Right,
-            fallback_for: None,
-            priority: 4,
-            spans: vec![(
-                "update ready".to_owned(),
-                Style::default()
-                    .fg(palette.accent)
-                    .bg(palette.panel_bg)
-                    .add_modifier(Modifier::BOLD),
-            )],
-        });
     }
     items.push(Item {
         zone: Zone::Right,

@@ -153,8 +153,6 @@ mod tests {
             "server.reload_config",
             "server.reload_agent_manifests",
             "notification.show",
-            "product_announcement.dismiss",
-            "release_notes.dismiss",
             "command.invoke",
             "workspace.create",
             "workspace.focus",

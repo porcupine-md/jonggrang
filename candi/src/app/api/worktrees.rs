@@ -1071,9 +1071,8 @@ mod tests {
         app.state.worktree_directory = worktree_root.clone();
         while app
             .event_tx
-            .try_send(AppEvent::UpdateReady {
-                version: "9.9.9".into(),
-                install_command: "candi update".into(),
+            .try_send(AppEvent::ClipboardWrite {
+                content: Vec::new(),
             })
             .is_ok()
         {}
