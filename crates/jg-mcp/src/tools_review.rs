@@ -71,6 +71,17 @@ fn review_next(srv: &Server) -> ToolOut {
                 .into(),
         );
     };
+    if lane == jg_hook::review_guard::SECURITY_LANE {
+        return Ok(format!(
+            "Claimed review of task {id} (lane {lane}).\n{task}\n{steps}",
+            id = t.id,
+            task = crate::pretty(&srv.task_json(&t)),
+            steps = jg_hook::review_guard::security_steps(
+                &t.id,
+                &srv.ledger.get_agent(&me).map(|a| a.kind).unwrap_or_default(),
+            ),
+        ));
+    }
     Ok(format!(
         "Claimed review of task {id} (lane {lane}).\n{task}\nSee its change: `{diff}` (bash). Check it against the goal{focus}, then call review_approve {{task: \"{id}\"}} or review_reject {{task: \"{id}\", reason}}.",
         id = t.id,

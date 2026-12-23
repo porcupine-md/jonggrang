@@ -1184,6 +1184,21 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("review.lanes.code.paths"), "{e}");
+        // The security lane's gate policy.
+        let t = Team::parse(&format!(
+            "{base}review:\n  required: [security]\n  lanes:\n    security: {{fail_on: high, min_confidence: low}}\n"
+        ))
+        .unwrap();
+        assert_eq!(t.review.lanes["security"].fail_on.as_deref(), Some("high"));
+        assert_eq!(t.review.lanes["security"].min_confidence.as_deref(), Some("low"));
+        for bad in ["fail_on: always", "min_confidence: sure"] {
+            let e = Team::parse(&format!(
+                "{base}review:\n  required: [security]\n  lanes:\n    security: {{{bad}}}\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(e.contains(bad.split(':').next().unwrap()), "{e}");
+        }
     }
 
     #[test]

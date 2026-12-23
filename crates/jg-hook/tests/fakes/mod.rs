@@ -17,6 +17,8 @@ pub struct FakeLedger {
     pub fail: Cell<bool>,
     /// extend_lease returns Conflict.
     pub conflict_on_extend: Cell<bool>,
+    /// What review_claims returns.
+    pub claims: RefCell<Vec<ReviewClaim>>,
 }
 
 pub fn task(id: &str, assignee: Option<&str>, status: TaskStatus, paths: &[&str]) -> Task {
@@ -62,6 +64,7 @@ impl FakeLedger {
             heartbeats: RefCell::default(),
             fail: Cell::new(false),
             conflict_on_extend: Cell::new(false),
+            claims: RefCell::default(),
         }
     }
     /// Add a task assigned to `agent`, with leases for its paths.
@@ -99,6 +102,9 @@ impl FakeLedger {
 }
 
 impl Ledger for FakeLedger {
+    fn review_claims(&self) -> Result<Vec<ReviewClaim>> {
+        Ok(self.claims.borrow().clone())
+    }
     fn root(&self) -> &Path {
         &self.root
     }

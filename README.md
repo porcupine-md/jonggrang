@@ -27,7 +27,8 @@ PREFIX=/usr/local scripts/install.sh
 `PREFIX` defaults to `~/.local`. The script copies the binary into
 `$PREFIX/bin` atomically. Put that directory on `PATH` so agent hooks can call
 `jonggrang`. Check with `jonggrang --version` (prints `jonggrang X (candi Y)`)
-and `jonggrang doctor` (candi socket, agent CLIs, hooks, database, gitignore).
+and `jonggrang doctor` (candi socket, agent CLIs, hooks, database, gitignore,
+and for the security lane git, node and the security-audit skill).
 
 Every command takes `--root DIR` (else `$JG_ROOT`, else the nearest ancestor
 with `.jonggrang/`, else the git toplevel) and most take `--json`.
@@ -712,6 +713,49 @@ back to its assignee and clears the other lanes' approvals (the next commit
 is a new revision). A task can override the lanes with `reviews: [..]`
 (`task add --reviews code,security`; `[]` = no review). The board shows each
 lane, e.g. `◇ code ✔ · security …`.
+
+**Security lane.** A reviewer with `focus: security` runs the diff review
+of the [security-audit skill](https://github.com/cloudflare/security-audit-skill)
+(MIT, by Cloudflare). jonggrang runs the skill's own node scripts (Node.js
+18+ and git needed) and does not reimplement them:
+
+```bash
+jonggrang security install            # the pinned commit, into ~/.config/jonggrang/skills/security-audit
+jonggrang security install --ref <sha> --force   # another reviewed commit
+jonggrang doctor                      # checks node, git and the installed copy (content hash)
+```
+
+The reviewer is prompted with the steps: `jonggrang security packet tN`
+builds the review packet of the task's commits (`build-packet.cjs`, with the
+repository's threat model and `.jonggrang/security/baseline.json` when there
+is one) into `.jonggrang/reviews/tN/`; the reviewer follows the packet with
+read-only tools and writes its JSON reply to `review-output.txt`; `jonggrang
+security gate tN` runs `gate.cjs` and approves the lane (exit 0) or rejects
+it with the findings (1). A change with nothing to review (packet exit 10) is
+approved at once. An incomplete review (2: no or malformed reply; 4: the
+packet did not hold the whole diff) is never approved: the lead is told.
+Exit 3 asks for the skill's optional second check (one read-only
+sub-agent with `review-check.md`, then `gate tN --verdicts …`, or `gate tN
+--no-check` when the harness cannot start one). While it holds a security
+review the hooks keep the reviewer read-only: no edits but its reply files,
+no shell but `jonggrang security …`, `jonggrang diff …` and read-only
+commands (`cat`, `rg`, `grep`, `ls`, `git show/log/diff`, …).
+
+```yaml
+review:
+  required: [code, security]
+  lanes:
+    security:
+      fail_on: never          # critical | high | medium | low | never (default never; then high)
+      min_confidence: medium  # high | medium | low (default medium)
+```
+
+Start with `fail_on: never` (the skill's advice): read the comments, write
+the `Not wanted` entries of `THREAT-MODEL.md`, then switch to `high`.
+`jonggrang security audit [--dry-run]` prints the skill's plan and cost
+estimate for a full audit of the repository (`advise.cjs`); the full
+multi-agent audit is documented in the skill's `UNIT-REVIEW.md`, not started
+by jonggrang.
 
 **Other policies.** Managed agents cannot read `.env` or `.env.*`, including
 through inline interpreter code (`python -c`, `node -e`, …) or git content

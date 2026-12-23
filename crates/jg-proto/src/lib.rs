@@ -309,7 +309,21 @@ pub struct ReviewLane {
     /// these globs. Empty = every task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Lane `security` (the security-audit skill's diff-review gate): the
+    /// lowest severity that blocks, `critical|high|medium|low|never`
+    /// (default `never` while the threat model is new; then `high`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_on: Option<String>,
+    /// Lane `security`: the lowest confidence that blocks,
+    /// `high|medium|low` (default `medium`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_confidence: Option<String>,
 }
+
+/// Values of [`ReviewLane::fail_on`].
+pub const FAIL_ON: &[&str] = &["critical", "high", "medium", "low", "never"];
+/// Values of [`ReviewLane::min_confidence`].
+pub const MIN_CONFIDENCE: &[&str] = &["high", "medium", "low"];
 
 /// The team file's `review:` block: which lanes a task in `approval` needs.
 /// A lane is required only while a live reviewer with that focus exists.
@@ -344,6 +358,24 @@ impl ReviewConfig {
             if !valid_lane(l) {
                 return Err(Error::Invalid(format!(
                     "review lane {l:?}: use lowercase letters, digits, `-` or `_`"
+                )));
+            }
+        }
+        for (name, l) in &self.lanes {
+            if let Some(v) = l.fail_on.as_deref().filter(|v| !FAIL_ON.contains(v)) {
+                return Err(Error::Invalid(format!(
+                    "review lane {name}: fail_on {v:?}: use {}",
+                    FAIL_ON.join(", ")
+                )));
+            }
+            if let Some(v) = l
+                .min_confidence
+                .as_deref()
+                .filter(|v| !MIN_CONFIDENCE.contains(v))
+            {
+                return Err(Error::Invalid(format!(
+                    "review lane {name}: min_confidence {v:?}: use {}",
+                    MIN_CONFIDENCE.join(", ")
                 )));
             }
         }

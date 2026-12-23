@@ -13,6 +13,10 @@ Add the global `--json` flag for machine output.
 | `jonggrang task get tN` | One task: goal, paths, deps, gate, note (gate output after a failure, the commit once the gate passed) |
 | `jonggrang task current` | My current task |
 | `jonggrang diff tN` | Everything task tN changed (base → current file) |
+| `jonggrang security install [--ref SHA] [--force]` | Fetch the security-audit skill (cloudflare/security-audit-skill) at a pinned commit into `~/.config/jonggrang/skills/security-audit`; `doctor` checks it, node 18+ and git |
+| `jonggrang security packet tN` | Security reviewer: build the diff-review packet of tN's commits into `.jonggrang/reviews/tN/` (exit 10: nothing to review, the security lane is approved) |
+| `jonggrang security gate tN [--verdicts FILE \| --no-check]` | Security reviewer: check the JSON reply (`review-output.txt`) and approve (0) or reject (1) the security lane; 2/4 (incomplete) tell the lead; 3 asks for the second check |
+| `jonggrang security audit [--dry-run]` | Lead: the skill's plan and cost estimate for a full audit (`advise.cjs`, reads only) |
 | `jonggrang lease list` | Which task/agent holds which glob |
 | `jonggrang link list` | Agents: role, kind, live status, current task, context use |
 | `jonggrang memory search <words> --path <glob>` | Project memory matches (current nodes and their links) |

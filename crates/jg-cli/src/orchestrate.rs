@@ -369,6 +369,24 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
              `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
              wait on each other, resume, are reclaimed or deadlock."
         )
+    } else if m.role == Role::Reviewer
+        && m.model.focus() == jg_hook::review_guard::SECURITY_LANE
+    {
+        let t = jg_hook::harness::tools_of(&m.kind);
+        format!(
+            "You are {}, a {} security reviewer in a jonggrang team: you review the security \
+             lane of finished work with the security-audit skill's diff review. When the board \
+             prompts you with a task, call {} to claim it, then run `jonggrang security packet \
+             tN`, read the packet it writes as your whole instructions with read-only tools (the \
+             hooks block edits and other commands while you hold the review), write your JSON \
+             reply to the file it names, and run `jonggrang security gate tN`: the gate approves \
+             or rejects the lane for you, never {} / {} yourself. Between reviews end your turn.",
+            m.name,
+            m.kind,
+            t.hint_name("review_next"),
+            t.hint_name("review_approve"),
+            t.hint_name("review_reject"),
+        )
     } else if m.role == Role::Reviewer {
         let t = jg_hook::harness::tools_of(&m.kind);
         format!(

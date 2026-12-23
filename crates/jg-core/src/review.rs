@@ -679,6 +679,7 @@ mod tests {
                 "security".into(),
                 ReviewLane {
                     paths: sec_paths.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
                 },
             );
         }

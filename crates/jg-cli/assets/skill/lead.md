@@ -251,6 +251,19 @@ security reviewer, `security` is skipped). A task is `done` once every lane
 it needs is approved; a reject in any lane sends it back and clears the
 other lanes' approvals. Override per task with `task_add {reviews: [..]}`
 (`[]` = no review). The board shows each lane: `◇ code ✔ · security …`.
+
+**Security lane.** A `security` reviewer runs the diff review of the
+security-audit skill (cloudflare/security-audit-skill, MIT; needs node 18+):
+`jonggrang security install` once (a pinned commit in jonggrang's config dir),
+then the reviewer works by `jonggrang security packet tN` → read-only review →
+`jonggrang security gate tN`, and the gate approves or rejects the lane. The
+gate's policy is `review.lanes.security.fail_on` (default `never`: findings
+are reported, nothing blocks; switch to `high` once the threat model in
+`THREAT-MODEL.md` has its `Wanted`/`Not wanted` entries) and `min_confidence`
+(default `medium`). An incomplete review (gate exit 2 or 4) is never
+approved: you get a message; rerun it or approve by hand. `jonggrang security
+audit` shows the plan and cost of a full audit (a multi-agent run you start
+by following the skill's `UNIT-REVIEW.md`).
 Lines you get:
 
 - `◇ t3 awaits review (worker-1, commit 4f2a9c1)`; later `✔ t3 done` when

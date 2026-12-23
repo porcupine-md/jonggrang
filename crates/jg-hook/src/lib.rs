@@ -20,6 +20,7 @@ mod identity;
 mod install;
 mod normalize;
 mod render;
+pub mod review_guard;
 pub mod security;
 
 pub use bashwatch::TOUCH_SLACK_MS;

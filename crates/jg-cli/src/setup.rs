@@ -396,6 +396,11 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         },
     );
 
+    // The security lane: git, node and the pinned security-audit skill.
+    for (n, ok, d) in crate::security::doctor_checks() {
+        add(&n, ok, d);
+    }
+
     let all_ok = checks.iter().all(|c| c.1);
     if json {
         let v: Vec<_> = checks

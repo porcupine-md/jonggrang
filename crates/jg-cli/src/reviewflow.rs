@@ -49,6 +49,16 @@ pub fn sync_config(
 /// `jg_review_next`).
 pub fn prompt_text(t: &Task, lane: &str, kind: &str) -> String {
     let tools = jg_hook::harness::tools_of(kind);
+    if lane == jg_hook::review_guard::SECURITY_LANE {
+        return format!(
+            "Task {id} ({title}) passed its gate and awaits your security review. Call {next} to \
+             claim it. {steps}",
+            id = t.id,
+            title = t.title,
+            next = tools.hint_name("review_next"),
+            steps = jg_hook::review_guard::security_steps(&t.id, kind),
+        );
+    }
     let what = if lane == DEFAULT_LANE {
         "your review".to_string()
     } else {
@@ -357,6 +367,10 @@ mod tests {
         assert!(s.contains("review_approve"), "{s}");
         let s = prompt_text(&approval_task("t7", 0), "security", "claude");
         assert!(s.contains("awaits your security review"), "{s}");
+        assert!(s.contains("`jonggrang security packet t7`"), "{s}");
+        assert!(s.contains("`jonggrang security gate t7`"), "{s}");
+        let s = prompt_text(&approval_task("t7", 0), "perf", "claude");
+        assert!(s.contains("awaits your perf review") && s.contains("jonggrang diff t7"), "{s}");
     }
 
     /// Every harness's reviewer is told its own tool names.

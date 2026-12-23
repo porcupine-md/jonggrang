@@ -31,6 +31,7 @@ mod rename;
 mod report;
 mod reviewflow;
 mod runtime;
+mod security;
 mod setup;
 mod skill;
 mod style;
@@ -99,6 +100,11 @@ enum Cmd {
     Lease(LeaseCmd),
     /// Diff of everything a task touched (base -> current file).
     Diff { task: String },
+    /// The security review lane (the security-audit skill, run with node):
+    /// install the pinned skill, build a task's review packet, gate the
+    /// reviewer's reply, advise a full audit.
+    #[command(subcommand)]
+    Security(security::SecurityCmd),
     /// Project memory: what agents learned, committed with the code.
     #[command(subcommand)]
     Memory(memory::MemoryCmd),
@@ -489,6 +495,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         }
         Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
+        Cmd::Security(c) => security::run(&root, c, json),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),

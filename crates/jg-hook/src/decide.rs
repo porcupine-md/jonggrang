@@ -263,6 +263,15 @@ fn pre_tool(st: &mut St) -> Block {
     let role = st.id.role.unwrap_or(Role::Worker);
     let targets = st.targets();
 
+    // 4d. security-review: a reviewer holding a security review works
+    // read-only (the skill's rule for its reviewer): reads, its reply
+    // files, and a few read-only shell commands.
+    if role == Role::Reviewer {
+        if let Some(task) = security_claim(st, &agent) {
+            return security_review_guard(st, &task, &targets, command.as_deref(), &base);
+        }
+    }
+
     // 4b. memory-guard: project memory changes only through the tools
     // (task_done learnings / mem_add), which validate, never overwrite and
     // commit the nodes with the task.
@@ -323,6 +332,53 @@ fn pre_tool(st: &mut St) -> Block {
         if let Err(e) = crate::bashwatch::save_pre(&root, &agent, &bash_key(st.input)) {
             st.note("bash-guard snapshot", e);
         }
+    }
+    None
+}
+
+/// The task whose security lane `agent` has claimed and not yet approved.
+fn security_claim(st: &mut St, agent: &str) -> Option<String> {
+    match st.ledger.review_claims() {
+        Ok(cs) => cs
+            .into_iter()
+            .find(|c| c.reviewer == agent && c.lane == crate::review_guard::SECURITY_LANE)
+            .map(|c| c.task_id),
+        Err(e) => {
+            st.note("security-review", e);
+            None
+        }
+    }
+}
+
+/// The read-only policy of a security review of `task` (see
+/// `crate::review_guard`). Edits only to its reply files (which skip the
+/// lease guard: a reviewer holds no task); Bash only the allowlist.
+fn security_review_guard(
+    st: &mut St,
+    task: &str,
+    targets: &[String],
+    command: Option<&str>,
+    base: &Path,
+) -> Block {
+    let why = |what: String| {
+        format!(
+            "SECURITY REVIEW: you hold the security review of {task}, which is read-only: {what}.              Read and search with your tools, write your JSON reply to {}, then run              `jonggrang security gate {task}`.",
+            crate::review_guard::reply_file(task)
+        )
+    };
+    for path in targets {
+        let ok = |r: Option<String>| r.is_some_and(|r| crate::review_guard::may_write(task, &r));
+        if !(ok(rel_to_root(path, base, &st.id.root)) && ok(real_rel(path, base, &st.id.root))) {
+            return Some(("security-review", why(format!("you may not edit '{path}'"))));
+        }
+    }
+    if let Some(cmd) = command {
+        if let Err(e) = crate::review_guard::check_bash(cmd) {
+            return Some(("security-review", why(format!("`{cmd}` is not allowed ({e})"))));
+        }
+    }
+    if st.is_edit() && targets.is_empty() {
+        return Some(("security-review", why("this edit names no file".into())));
     }
     None
 }
