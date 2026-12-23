@@ -990,6 +990,10 @@ pub(crate) struct ClientShellState {
     pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerHidden>>,
     /// Project roots whose ledger `tick_jonggrang` should query.
     pub(super) jonggrang_ledger_refresh: Vec<String>,
+    /// What each server reported about jonggrang projects (`jonggrang.root`).
+    pub(super) jonggrang_servers: HashMap<ClientEndpointId, super::jonggrang::JonggrangServer>,
+    /// Directories `tick_jonggrang` should ask the server about again.
+    pub(super) jonggrang_root_refresh: Vec<String>,
     pub(super) outer_focused: Option<bool>,
     pub(super) ascii_input_source_active: bool,
     pub(super) pending_input_source_changes: Vec<bool>,
@@ -1136,6 +1140,8 @@ impl ClientShellState {
             jonggrang_jobs: Vec::new(),
             jonggrang_ledgers: HashMap::new(),
             jonggrang_ledger_refresh: Vec::new(),
+            jonggrang_servers: HashMap::new(),
+            jonggrang_root_refresh: Vec::new(),
             outer_focused: None,
             ascii_input_source_active: false,
             pending_input_source_changes: Vec::new(),
