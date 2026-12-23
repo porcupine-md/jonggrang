@@ -89,7 +89,8 @@ The same flags exist on `task add`: `--title` (required), `--goal`, `--paths`
 A task is ready when it is queued and every dependency is done. `task list
 --status queued` filters the board. Statuses: `queued`, `claimed`, `running`,
 `waiting`, `approval` (gate passed, awaiting a reviewer), `review` (gate
-failed), `blocked`, `done`.
+failed), `blocked`, `done`, `cancelled` (dropped by the lead with `task cancel
+tN --reason "…"`; its queued dependents become blocked).
 
 ### Start the team
 
@@ -494,7 +495,7 @@ files) and call `jonggrang hook`. They are the real boundary, not the prompt.
 **Leases.** Claiming a task leases its `paths`. An edit to a path another task
 leases is blocked, and the block names the owner. A path nobody leases is
 added to the agent's own lease (auto-extend), so unplanned files are still
-tracked. Leases drop on done, review, blocked or retry. `jonggrang lease list`
+tracked. Leases drop on done, review, blocked, retry or cancel. `jonggrang lease list`
 shows who holds what. Symlinks are checked both as written and as the real
 target. Two tasks may not hold overlapping globs. Overlap is decided segment
 by segment, so `tests/codex*.rs` and `tests/policies.rs`, or `assets/codex*`
@@ -630,7 +631,7 @@ jonggrang report --html report.html     # also write one self-contained page (li
 |---|---|
 | `jonggrang init` | create `.jonggrang/` and the team file; `--agents` also writes project hook files |
 | `jonggrang setup` | create or update the global team config |
-| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry` |
+| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
 | `jonggrang up` / `attach` | start the team / join the session (`attach --remote <ssh-target>`: on another machine) |

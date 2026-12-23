@@ -30,6 +30,7 @@ fn rank(s: TaskStatus) -> u8 {
         TaskStatus::Blocked => 4,
         TaskStatus::Queued => 5,
         TaskStatus::Done => 6,
+        TaskStatus::Cancelled => 7,
     }
 }
 
@@ -182,9 +183,24 @@ pub fn status(p: &Project, watch: bool, json: bool) -> anyhow::Result<i32> {
     }
 }
 
-/// Every task done (and there is at least one).
+/// Every task finished, done or cancelled (and there is at least one).
 pub fn all_done(tasks: &[Task]) -> bool {
-    !tasks.is_empty() && tasks.iter().all(|t| t.status == TaskStatus::Done)
+    !tasks.is_empty() && tasks.iter().all(|t| t.status.is_finished())
+}
+
+/// Finished tasks (done + cancelled) and the progress label, e.g.
+/// "69/71 (2 cancelled)" or "3/5".
+pub fn progress_text(tasks: &[Task]) -> (usize, String) {
+    let finished = tasks.iter().filter(|t| t.status.is_finished()).count();
+    let cancelled = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Cancelled)
+        .count();
+    let mut s = format!("{finished}/{}", tasks.len());
+    if cancelled > 0 {
+        s.push_str(&format!(" ({cancelled} cancelled)"));
+    }
+    (finished, s)
 }
 
 pub fn counts(tasks: &[Task]) -> HashMap<TaskStatus, usize> {
@@ -256,8 +272,12 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     if n(TaskStatus::Queued) > 0 {
         parts.push(dim(&format!("○ {} queued", n(TaskStatus::Queued))));
     }
+    if n(TaskStatus::Cancelled) > 0 {
+        parts.push(dim(&format!("⊘ {} cancelled", n(TaskStatus::Cancelled))));
+    }
     let total = s.tasks.len().max(1);
-    let progress = progress_bar(n(TaskStatus::Done), total, 20);
+    let (finished, label) = progress_text(&s.tasks);
+    let progress = format!("{} {}", progress_bar(finished, total, 20), dim(&label));
     o.push('\n');
     o.push_str(&format!(
         " {} {}  {}\n",

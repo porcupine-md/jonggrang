@@ -77,6 +77,9 @@ pub enum TaskStatus {
     Review,
     Blocked,
     Done,
+    /// Dropped by the lead (`task cancel`): terminal like `done`, but its
+    /// dependents become blocked. No leases, no assignee.
+    Cancelled,
 }
 
 impl TaskStatus {
@@ -90,6 +93,7 @@ impl TaskStatus {
             TaskStatus::Review => "review",
             TaskStatus::Blocked => "blocked",
             TaskStatus::Done => "done",
+            TaskStatus::Cancelled => "cancelled",
         }
     }
     pub fn parse(s: &str) -> Option<TaskStatus> {
@@ -102,6 +106,7 @@ impl TaskStatus {
             "review" => TaskStatus::Review,
             "blocked" => TaskStatus::Blocked,
             "done" => TaskStatus::Done,
+            "cancelled" => TaskStatus::Cancelled,
             _ => return None,
         })
     }
@@ -114,7 +119,7 @@ impl TaskStatus {
         )
     }
     /// Every status, in lifecycle order.
-    pub const ALL: [TaskStatus; 8] = [
+    pub const ALL: [TaskStatus; 9] = [
         TaskStatus::Queued,
         TaskStatus::Claimed,
         TaskStatus::Running,
@@ -123,7 +128,12 @@ impl TaskStatus {
         TaskStatus::Review,
         TaskStatus::Blocked,
         TaskStatus::Done,
+        TaskStatus::Cancelled,
     ];
+    /// Done or cancelled: nothing more will happen to the task.
+    pub fn is_finished(&self) -> bool {
+        matches!(self, TaskStatus::Done | TaskStatus::Cancelled)
+    }
 }
 
 /// Optional call graph from OPT_GRAPH_PROTOCOL: what the task must implement.

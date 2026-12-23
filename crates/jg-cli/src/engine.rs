@@ -839,6 +839,10 @@ pub fn lead_line(e: &Event) -> Option<String> {
             s("note").unwrap_or_else(|| "no reason".into())
         ),
         "task.review" => format!("✖ {t} review ({who}): gate failed"),
+        "task.cancelled" => format!(
+            "⊘ {t} cancelled ({})",
+            s("reason").unwrap_or_else(|| "no reason".into())
+        ),
         "task.waiting" => {
             let on = [s("on"), s("path").map(|p| format!("`{p}`"))]
                 .into_iter()
@@ -1092,6 +1096,15 @@ mod tests {
                 json!({"to": "worker-2"})
             )),
             "⇄ t3 handed off by worker-1 to worker-2"
+        );
+        assert_eq!(
+            line(&ev(
+                "task.cancelled",
+                Some("t3"),
+                Some("lead"),
+                json!({"reason": "replaced by t9", "from": "blocked"})
+            )),
+            "⊘ t3 cancelled (replaced by t9)"
         );
         assert_eq!(
             line(&ev(

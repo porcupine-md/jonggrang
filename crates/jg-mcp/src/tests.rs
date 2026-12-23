@@ -664,6 +664,7 @@ fn tools_list_has_all_tools_with_valid_schemas() {
         crate::tests_review::TOOLS,
         crate::tests_handoff::TOOLS,
         crate::tests_lease::TOOLS,
+        crate::tests_cancel::TOOLS,
     ]
     .concat();
     assert_eq!(names, expected);

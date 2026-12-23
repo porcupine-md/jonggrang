@@ -21,6 +21,7 @@ pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 // `call()` (tried after the core tools), so features do not share this file.
 mod stale;
 mod tools_agent;
+mod tools_cancel;
 mod tools_handoff;
 mod tools_lease;
 mod tools_review;
@@ -351,8 +352,8 @@ impl Server<'_> {
              e.g. id: \"sidebar-menu\", not the default t<N>), size the team with agent_add / agent_stop (or an \
              autoscale: block in jonggrang.yaml; agent_add restarts a gone worker of that role \
              and harness holding no task before adding a new one, fresh: true forces new), \
-             restart or forget dead agents with agent_restart / agent_forget, and do not edit \
-             files yourself."
+             restart or forget dead agents with agent_restart / agent_forget, drop a task that is \
+             no longer needed with task_cancel {task, reason}, and do not edit files yourself."
         } else {
             ""
         };
@@ -464,6 +465,7 @@ impl Server<'_> {
                     .or_else(|| tools_review::call(self, name, args))
                     .or_else(|| tools_handoff::call(self, name, args))
                     .or_else(|| tools_lease::call(self, name, args))
+                    .or_else(|| tools_cancel::call(self, name, args))
             }
         })
     }
@@ -1146,6 +1148,7 @@ pub fn tool_defs() -> Vec<Value> {
     defs.extend(tools_review::defs());
     defs.extend(tools_handoff::defs());
     defs.extend(tools_lease::defs());
+    defs.extend(tools_cancel::defs());
     defs
 }
 
@@ -1176,7 +1179,7 @@ fn core_tool_defs() -> Vec<Value> {
             "List tasks on the board (id, title, status, assignee).",
             json!({"status": {
                 "type": "string",
-                "enum": ["queued", "claimed", "running", "waiting", "approval", "review", "blocked", "done"],
+                "enum": ["queued", "claimed", "running", "waiting", "approval", "review", "blocked", "done", "cancelled"],
                 "description": "Only list tasks in this status. Omit for all tasks.",
             }}),
             &[],
@@ -1299,6 +1302,8 @@ fn core_tool_defs() -> Vec<Value> {
 mod tests;
 #[cfg(test)]
 mod tests_agent;
+#[cfg(test)]
+mod tests_cancel;
 #[cfg(test)]
 mod tests_handoff;
 #[cfg(test)]

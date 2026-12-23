@@ -290,6 +290,8 @@ pub struct TaskReport {
     pub rejections: Vec<Value>,
     pub blocks: usize,
     pub commit: Option<String>,
+    /// `task cancel`: who and why.
+    pub cancel: Option<Value>,
 }
 
 impl TaskReport {
@@ -346,6 +348,7 @@ fn ends_hold(kind: &str) -> bool {
             | "task.queued"
             | "task.handed"
             | "task.reclaimed"
+            | "task.cancelled"
     )
 }
 
@@ -484,6 +487,13 @@ pub fn build(
                 }));
             }
             "task.blocked" => tr.blocks += 1,
+            "task.cancelled" => {
+                tr.cancel = Some(json!({
+                    "at": e.at,
+                    "by": who,
+                    "reason": d["reason"],
+                }))
+            }
             _ => {}
         }
         if ends_hold(&e.kind) {
@@ -550,6 +560,7 @@ fn window_label(w: &Window) -> String {
 struct Totals {
     tasks: usize,
     done: usize,
+    cancelled: usize,
     gate_runs: usize,
     gate_failures: usize,
     waits: usize,
@@ -563,6 +574,7 @@ fn totals(r: &Report) -> Totals {
     Totals {
         tasks: r.tasks.len(),
         done: r.tasks.iter().filter(|t| t.done_at.is_some()).count(),
+        cancelled: r.tasks.iter().filter(|t| t.status == "cancelled").count(),
         gate_runs: sum(|t| t.gate_runs),
         gate_failures: sum(|t| t.gate_failures),
         waits: sum(|t| t.waits.len()),
@@ -605,6 +617,7 @@ pub fn to_json(r: &Report) -> Value {
             "rejections": t.rejections,
             "blocks": t.blocks,
             "commit": t.commit,
+            "cancel": t.cancel,
         })).collect::<Vec<_>>(),
         "agents": r.agents.iter().map(|a| json!({
             "name": a.name,
@@ -615,6 +628,7 @@ pub fn to_json(r: &Report) -> Value {
         "totals": {
             "tasks": t.tasks,
             "done": t.done,
+            "cancelled": t.cancelled,
             "gate_runs": t.gate_runs,
             "gate_failures": t.gate_failures,
             "waits": t.waits,
@@ -675,7 +689,7 @@ pub fn text(r: &Report) -> String {
             bold(&format!(
                 "{} {} {} {} {} {} {} {} {} {} TITLE",
                 pad("TASK", iw),
-                pad("STATUS", 8),
+                pad("STATUS", 9),
                 pad("ASSIGNEE", aw),
                 pad("WALL", 7),
                 pad("GATES", 5),
@@ -692,7 +706,7 @@ pub fn text(r: &Report) -> String {
                 o,
                 "{} {} {} {} {} {} {} {} {} {} {}",
                 pad(&t.id, iw),
-                pad(&t.status, 8),
+                pad(&t.status, 9),
                 pad(&trunc(&t.assignees.join(","), aw), aw),
                 pad(&t.wall().map(fmt_dur).unwrap_or_else(|| "-".into()), 7),
                 pad(&t.gate_runs.to_string(), 5),
@@ -719,6 +733,7 @@ pub fn text(r: &Report) -> String {
                     || !t.waits.is_empty()
                     || !t.handoffs.is_empty()
                     || !t.rejections.is_empty()
+                    || t.cancel.is_some()
             })
             .collect();
         if !details.is_empty() {
@@ -748,6 +763,14 @@ pub fn text(r: &Report) -> String {
                     "  rejected by {}: {}",
                     j["by"].as_str().unwrap_or("?"),
                     j["reason"].as_str().unwrap_or("")
+                );
+            }
+            if let Some(c) = &t.cancel {
+                let _ = writeln!(
+                    o,
+                    "  ⊘ cancelled by {}: {}",
+                    c["by"].as_str().unwrap_or("?"),
+                    c["reason"].as_str().unwrap_or("")
                 );
             }
             if let Some(tail) = &t.failure_tail {
@@ -784,10 +807,15 @@ pub fn text(r: &Report) -> String {
     let t = totals(r);
     let _ = writeln!(
         o,
-        "\n{} {} tasks, {} done, {} commits · gates {} run / {} failed · {} waits · {} handoffs · {} rejections",
+        "\n{} {} tasks, {} done{}, {} commits · gates {} run / {} failed · {} waits · {} handoffs · {} rejections",
         bold("Totals:"),
         t.tasks,
         t.done,
+        if t.cancelled > 0 {
+            format!(", ⊘ {} cancelled", t.cancelled)
+        } else {
+            String::new()
+        },
         t.commits,
         t.gate_runs,
         t.gate_failures,
@@ -876,6 +904,7 @@ pub fn html(r: &Report, project: &str) -> String {
     for (k, v) in [
         ("tasks", t.tasks),
         ("done", t.done),
+        ("cancelled", t.cancelled),
         ("commits", t.commits),
         ("gate runs", t.gate_runs),
         ("gate failures", t.gate_failures),
@@ -905,7 +934,7 @@ pub fn html(r: &Report, project: &str) -> String {
             let start = tr.claimed_at.unwrap_or(tr.first_at);
             let end = tr
                 .done_at
-                .unwrap_or(if tr.status == "done" {
+                .unwrap_or(if tr.status == "done" || tr.status == "cancelled" {
                     tr.last_at
                 } else {
                     r.to_at

@@ -205,7 +205,7 @@ pub enum TaskCmd {
     Add(task::AddArgs),
     /// List tasks.
     List {
-        /// queued | claimed | running | review | blocked | done
+        /// queued | claimed | running | waiting | approval | review | blocked | done | cancelled
         #[arg(long)]
         status: Option<String>,
     },
@@ -259,6 +259,17 @@ pub enum TaskCmd {
     },
     /// Put a review/blocked task back in the queue.
     Retry { id: String },
+    /// Drop a task that is no longer needed (lead or human only): its
+    /// leases are released, its agent goes idle and is told, and queued
+    /// tasks that depend on it become blocked. Not for done/approval tasks.
+    Cancel {
+        id: String,
+        /// Why (shown to the lead, the assignee and on the board).
+        #[arg(long, allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
 }
 
 #[derive(Subcommand)]

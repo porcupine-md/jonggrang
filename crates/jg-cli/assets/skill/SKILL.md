@@ -45,7 +45,7 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 | review (role `reviewer`) | `review_next`, `review_approve`, `review_reject` | none yet: reviewers run as Claude agents |
 | search / read / record memory | `mem_search`, `mem_get`, `mem_add` | `jg_mem_search`, `jg_mem_get`, `jg_mem_add` |
 | report context use | `heartbeat` | automatic |
-| add a task (lead only) | `task_add` | `jonggrang task add …` |
+| add / cancel a task (lead only) | `task_add`, `task_cancel` | `jonggrang task add …`, `jg_task_cancel` |
 | manage the team (lead only) | `agent_add`, `agent_stop`, `agent_restart`, `agent_forget`, `agent_hide`, `agent_show`, `agent_rename` | `jg_agent_add`, `jg_agent_stop`, `jg_agent_rename`, else `jonggrang agent …` |
 
 ## Work loop (worker)

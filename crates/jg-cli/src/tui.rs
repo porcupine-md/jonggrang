@@ -160,6 +160,7 @@ pub fn task_glyph(s: TaskStatus) -> (&'static str, Color) {
         TaskStatus::Waiting => ("◔", Color::LightBlue),
         TaskStatus::Approval => ("◇", Color::Magenta),
         TaskStatus::Done => ("✔", Color::Green),
+        TaskStatus::Cancelled => ("⊘", Color::DarkGray),
         TaskStatus::Review | TaskStatus::Blocked => ("✖", Color::Red),
     }
 }
@@ -367,11 +368,9 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
     let total = d.snap.tasks.len();
     let cells = (w / 5).clamp(8, 24);
     let mut l2 = vec![Span::raw(" ")];
-    l2.extend(progress(n(TaskStatus::Done), total, cells));
-    l2.push(Span::styled(
-        format!(" {}/{}", n(TaskStatus::Done), total),
-        dim(),
-    ));
+    let (finished, label) = board::progress_text(&d.snap.tasks);
+    l2.extend(progress(finished, total, cells));
+    l2.push(Span::styled(format!(" {label}"), dim()));
     let groups = [
         (TaskStatus::Done, n(TaskStatus::Done), "done"),
         (TaskStatus::Running, n(TaskStatus::Running), "running"),
@@ -384,6 +383,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
             "attention",
         ),
         (TaskStatus::Queued, n(TaskStatus::Queued), "queued"),
+        (TaskStatus::Cancelled, n(TaskStatus::Cancelled), "cancelled"),
     ];
     let wide = w >= 90;
     for (st, k, label) in groups {
@@ -532,7 +532,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             Span::styled(padr(&t.id, id_w), Style::new().bold()),
             Span::raw("  "),
         ];
-        let title_style = if t.status == TaskStatus::Done {
+        let title_style = if t.status.is_finished() {
             dim()
         } else {
             Style::new()
@@ -627,6 +627,8 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             .note
             .as_deref()
             .map(|c| Span::styled(trunc(&format!("   commit {c}"), w), dim())),
+        TaskStatus::Cancelled => last_line(t.note.as_deref())
+            .map(|n| Span::styled(trunc(&format!("   ⊘ cancelled: {n}"), w), dim())),
         TaskStatus::Waiting => d.snap.wait_of(&t.id).map(|wt| {
             Span::styled(
                 trunc(
@@ -1177,6 +1179,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         TaskStatus::Approval,
         TaskStatus::Done,
         TaskStatus::Review,
+        TaskStatus::Cancelled,
     ]
     .iter()
     .map(|s| {
@@ -2552,6 +2555,26 @@ mod tests {
             got, want,
             "snapshot {name} differs (UPDATE_SNAPSHOTS=1 to accept):\n{got}"
         );
+    }
+
+    /// A cancelled task: ⊘ in the list, its reason under it when selected,
+    /// and progress counting it as finished.
+    #[test]
+    fn board_with_a_cancelled_task() {
+        let mut d = data();
+        let t6 = d.snap.tasks.iter_mut().find(|t| t.id == "t6").unwrap();
+        t6.status = TaskStatus::Cancelled;
+        t6.note = Some("covered by t5".into());
+        let ui = Ui {
+            sel: Some("t6".into()),
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 60, 34);
+        snapshot("board_cancelled_60", &out);
+        assert!(widest(&out) <= 60);
+        for want in ["⊘ t6", "2/7 (1 cancelled)", "⊘ cancelled: covered by t5"] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
     }
 
     fn widest(s: &str) -> usize {

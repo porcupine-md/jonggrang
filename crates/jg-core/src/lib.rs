@@ -14,6 +14,7 @@ pub mod wait;
 // Feature modules: each adds `impl SqliteLedger` blocks and its own schema
 // through `migrate`, so features do not have to share this file.
 pub mod agents;
+pub mod cancel;
 pub mod handoff;
 pub mod leasereq;
 pub mod review;
@@ -657,6 +658,7 @@ impl SqliteLedger {
                 .and_then(|_| review::migrate(&conn))
                 .and_then(|_| handoff::migrate(&conn))
                 .and_then(|_| leasereq::migrate(&conn))
+                .and_then(|_| cancel::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {
@@ -1609,7 +1611,7 @@ impl Ledger for SqliteLedger {
                         }
                         _ => format!("{on} is already done"),
                     }),
-                    TaskStatus::Blocked | TaskStatus::Review => {
+                    TaskStatus::Blocked | TaskStatus::Review | TaskStatus::Cancelled => {
                         return Err(Error::Refused(format!(
                             "{on} is {}{}: waiting on it would not end. Ask the lead (link_send), \
                              work around it, or task_block with a reason",

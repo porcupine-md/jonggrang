@@ -174,6 +174,11 @@ automations:
 - **blocked**: answer the reason by `link_send` to the worker, or add the
   missing task. Then `jonggrang task retry tN`.
 - **deadlock** `t3 → t4 → t3`: tell one side to proceed differently or block.
+- A task no longer needed (replaced, obsolete): `task_cancel {task, reason}` /
+  `jonggrang task cancel tN --reason "…"`. ⊘ cancelled is terminal (the id
+  stays taken): its leases go, its agent goes idle and is told, and queued
+  tasks depending on it become blocked ("dep tN cancelled"): retry or cancel
+  those. Not for done or approval tasks.
 - A worker asking for scope changes: add a task or say no. Don't let workers
   widen their own scope.
 - Watch with `jonggrang status --json`, `jonggrang lease list` and

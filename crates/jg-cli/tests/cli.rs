@@ -1100,3 +1100,62 @@ fn agent_ids_resolve_names_show_and_broadcast() {
     let v = p.json(Some("w1"), &["task", "done", "--json"]);
     assert_eq!(v["task"]["status"], "done", "{v}");
 }
+
+#[test]
+fn task_cancel_from_the_cli() {
+    let p = Proj::demo();
+    p.json(Some("worker-1"), &["task", "next", "--json"]);
+    // Only the lead (or a human) may cancel.
+    let o = p.run(
+        Some("worker-2"),
+        &["task", "cancel", "t1", "--reason", "mine now"],
+        None,
+    );
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("only the lead"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // A reason is required.
+    assert!(!p
+        .run(None, &["task", "cancel", "t1", "--reason", " "], None)
+        .status
+        .success());
+
+    let out = p.ok(None, &["task", "cancel", "t1", "--reason", "replaced by t9"]);
+    assert!(out.contains("⊘ t1 cancelled (was claimed): replaced by t9"), "{out}");
+    assert!(out.contains("worker-1 is idle now and was told"), "{out}");
+    assert!(out.contains("t3 blocked: dep t1 cancelled"), "{out}");
+
+    let list = p.ok(None, &["task", "list"]);
+    let t1 = list.lines().find(|l| l.contains(" t1 ")).unwrap();
+    assert!(t1.starts_with('⊘') && t1.contains("cancelled"), "{list}");
+    let s = p.json(None, &["status", "--json"]);
+    assert_eq!(s["counts"]["cancelled"], 1);
+    assert_eq!(s["counts"]["blocked"], 1);
+    assert!(s["leases"].as_array().unwrap().is_empty(), "{s}");
+    let status = p.ok(None, &["status"]);
+    assert!(status.contains("1/3 (1 cancelled)"), "{status}");
+    assert!(status.contains("⊘ 1 cancelled"), "{status}");
+    assert_eq!(
+        p.json(Some("worker-1"), &["task", "current", "--json"]),
+        Value::Null
+    );
+    let inbox = p.ok(Some("worker-1"), &["link", "inbox"]);
+    assert!(
+        inbox.contains("Your task t1 was cancelled by human: replaced by t9"),
+        "{inbox}"
+    );
+
+    // Terminal: not again, and the id stays taken.
+    let o = p.run(None, &["task", "cancel", "t1", "--reason", "x"], None);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("already cancelled"));
+    assert!(!p
+        .run(None, &["task", "add", "--id", "t1", "--title", "again"], None)
+        .status
+        .success());
+    let report = p.ok(None, &["report"]);
+    assert!(report.contains("⊘ cancelled by human: replaced by t9"), "{report}");
+    assert!(report.contains("⊘ 1 cancelled"), "{report}");
+}

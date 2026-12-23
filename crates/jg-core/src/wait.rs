@@ -102,7 +102,7 @@ pub enum Wake {
 }
 
 /// Should the waiting task of `w` wake up now? Every condition given must be
-/// met (`on_task` done, `on_path` free); bad news about `on_task` (blocked,
+/// met (`on_task` done, `on_path` free); bad news about `on_task` (blocked, cancelled,
 /// review, reclaimed) wakes it at once so its agent can decide.
 pub fn wake_reason(w: &Wait, tasks: &[Task], leases: &[Lease]) -> Option<Wake> {
     let mut task_done: Option<Wake> = None;
@@ -116,7 +116,7 @@ pub fn wake_reason(w: &Wait, tasks: &[Task], leases: &[Lease]) -> Option<Wake> {
                         commit: t.note.clone().filter(|n| !n.trim().is_empty()),
                     })
                 }
-                TaskStatus::Blocked | TaskStatus::Review => {
+                TaskStatus::Blocked | TaskStatus::Review | TaskStatus::Cancelled => {
                     return Some(Wake::Stopped {
                         task: on.clone(),
                         status: t.status,

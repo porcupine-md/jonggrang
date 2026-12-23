@@ -301,7 +301,69 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        TaskCmd::Cancel { id, reason, who } => cancel(p, &id, &reason, who.agent, json),
     }
+}
+
+/// `task cancel`: lead (or a human, no agent set) only. The assignee of an
+/// active task gets a link message, delivered at once when candi runs.
+fn cancel(
+    p: &Project,
+    id: &str,
+    reason: &str,
+    agent: Option<String>,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let by = crate::project::agent_opt(agent).unwrap_or_else(|| "human".into());
+    if let Ok(a) = p.ledger.get_agent(&by) {
+        if a.role != Role::Lead {
+            bail!("task cancel refused: only the lead may cancel tasks ({by} is a {}); link_send the lead to propose it", a.role.as_str());
+        }
+    }
+    let r = p.ledger.cancel_task(id, &by, reason)?;
+    let names = AgentNames::of(&p.ledger);
+    let mut told = None;
+    if let Some(a) = &r.assignee {
+        let body = jg_core::cancel::assignee_notice(&r.task, names.name(&by));
+        let msg = p.inbox.send(crate::engine::JONGGRANG, &a.id, &body)?;
+        let _ = p.ledger.emit(
+            "link.sent",
+            None,
+            Some(crate::engine::JONGGRANG),
+            json!({"to": a.id, "message_id": msg.id}),
+        );
+        if let Some(h) = crate::link::candi_at(&p.root) {
+            let _ = crate::link::deliver_pending(&h, p, &a.id);
+        }
+        told = Some(a.name.clone());
+    }
+    if json {
+        print_json(&json!({
+            "task": named(&p.ledger, &r.task),
+            "from": r.from.as_str(),
+            "released": r.released,
+            "assignee": told,
+            "blocked": r.blocked,
+        }));
+        return Ok(0);
+    }
+    println!(
+        "{} {} cancelled (was {}): {}",
+        dim("⊘"),
+        bold(&r.task.id),
+        r.from.as_str(),
+        r.task.note.as_deref().unwrap_or("")
+    );
+    if r.released > 0 {
+        println!("  {}", dim(&format!("{} lease(s) released", r.released)));
+    }
+    if let Some(n) = told {
+        println!("  {}", dim(&format!("{n} is idle now and was told")));
+    }
+    for b in &r.blocked {
+        println!("  {} {} blocked: {}", red("■"), bold(b), jg_core::cancel::dep_note(id));
+    }
+    Ok(0)
 }
 
 /// `task done`: refused while the agent has unread link messages (the batch
@@ -474,7 +536,7 @@ fn with_ready(t: &Task, ready: bool) -> Value {
 
 fn task_line(t: &Task, ready: bool, id_w: usize) -> String {
     let icon = status_color(t.status, status_icon(t.status));
-    let st = status_color(t.status, &format!("{:<8}", t.status.as_str()));
+    let st = status_color(t.status, &format!("{:<9}", t.status.as_str()));
     let who = t
         .assignee
         .as_deref()

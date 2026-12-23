@@ -322,6 +322,16 @@ export default function (pi: ExtensionAPI) {
     }),
     (p) => ["agent", "rename", String(p.agent ?? ""), String(p.name ?? ""), "--json"],
   );
+  cliTool(
+    "task_cancel",
+    "Task: cancel",
+    "Cancel a task that is no longer needed (lead only). Its leases are released, its assignee goes idle and is told, and queued tasks that depend on it become blocked. Refused for done and approval tasks; the id stays taken.",
+    Type.Object({
+      task: Type.String({ description: "Id of the task to cancel" }),
+      reason: Type.String({ description: "Why it is dropped (shown to the assignee and on the board)" }),
+    }),
+    (p) => ["task", "cancel", String(p.task ?? ""), `--reason=${String(p.reason ?? "")}`, "--json"],
+  );
   cliTool("link_inbox", "Link: inbox", "Read (and acknowledge) unread link messages for this agent, as JSON.", none, () => ["link", "inbox", "--json"]);
   cliTool("link_list", "Link: list", "List jonggrang agents in this project, as JSON.", none, () => ["link", "list", "--json"]);
 }
