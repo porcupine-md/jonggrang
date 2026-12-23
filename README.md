@@ -38,14 +38,23 @@ From a git checkout:
 
 ```bash
 cd your-project
-jonggrang init                  # .jonggrang/, gitignore it, hooks + MCP (claude,pi)
+jonggrang init                  # .jonggrang/ (git-ignored) and the team file
 jonggrang doctor
 ```
 
-`init --agents claude,pi` is the default; add `codex` or `opencode` to the list
-to wire those up too (`up` runs `init` for every harness on a fresh project). State lives in `.jonggrang/state.db`
-(git-ignored). Project memory under `.jonggrang/memory/` is the exception: it
-is committed with the code.
+`up` (and `task add` / `task import`) runs `init` on a fresh project by
+itself. State lives in `.jonggrang/state.db` (git-ignored). Project memory
+under `.jonggrang/memory/` is the exception: it is committed with the code.
+
+Agents get jonggrang's hooks and tools when they launch: `up`, `agent add`
+and `agent restart` write each harness's config under
+`.jonggrang/launch/<harness>/` and pass it with launch flags or env (see
+[Harnesses](#harnesses)). Nothing is written to the repository's harness
+config or to your home directory (`~/.claude`, `~/.codex`, …). `jonggrang
+init --agents claude,pi` (or `codex`, `opencode`) still writes project files
+(`.claude/settings.json`, `.mcp.json`, `.pi/extensions/`, …) on purpose, for
+people who run a bare harness outside `up`. When those files are present
+they win, and the launch adds nothing, so hooks never run twice.
 
 ### Add work
 
@@ -103,6 +112,33 @@ automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
 the team it would start.
 
 `attach` joins the session `up` recorded for this project (or `--session`).
+`attach --remote <ssh-target>` joins a team on another machine (see
+[Remote teams](#remote-teams-ssh)).
+
+### Clones: a second team on its own branch
+
+```bash
+jonggrang clone                 # generated name, e.g. brisk-otter
+jonggrang clone fix-login       # named
+jonggrang clone list            # name, branch, path, session running?
+jonggrang clone close fix-login # push or drop, then stop and remove
+```
+
+`clone [name]` fetches, then adds a git worktree beside the repository at
+`<repo-parent>/<repo>.clones/<name>` on a new branch `clone/<name>`. The
+branch starts from the latest main branch (origin's default branch after the
+fetch; without a remote, local `main` or `master`). The clone is a separate
+project: a fresh `.jonggrang/` ledger (the committed memory comes with the
+checkout) and its own candi session `<repo>-<name>`. Its team starts with
+`up`, so `clone` takes `up`'s flags (`--lead`, `--workers`, `--config`,
+`--ask`, `--dry-run`, …). `--no-team` only creates the worktree.
+
+`clone close [name]` (no name: the clone you are in) asks whether to push the
+branch (`git push -u origin clone/<name>`). If not, it warns that the
+worktree folder will be deleted, lists uncommitted changes, and asks you to
+confirm. It then stops the clone's session and removes the worktree. The
+branch always stays in the repository. Without a terminal, pass `--push`, or
+`--no-push --yes`.
 
 Each agent is told its role and the work loop: claim a task, edit only leased
 paths, run the gate, finish. You can watch without the TUI:
@@ -218,6 +254,7 @@ agents:                # the agents `up` starts, one pane each
     role: reviewer
     harness: pi
     tab: review
+env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
 autoscale:             # optional: let the board size the team (off by default)
   enabled: true
   min_workers: 1       # never stop below this many workers
@@ -357,17 +394,25 @@ once per trigger key, even across board restarts or with several boards. A
 Each agent's `harness` picks the coding agent CLI that runs in its pane. Every
 harness is one module in `crates/jg-hook/src/harness/` (a registry): how its
 hook payloads become jonggrang's universal input, how decisions are rendered
-back, what `init` installs, and its launch flags. Adding a harness does not
-touch the CLI, the MCP schema or the hook dispatcher.
+back, how its hooks and tools are handed over at launch, what `init` writes,
+and its launch flags. Adding a harness does not touch the CLI, the MCP schema
+or the hook dispatcher.
 
-| Harness | `init` writes | Jonggrang tools | Notes |
-|---|---|---|---|
-| `claude` | `.claude/settings.json` hooks, `.mcp.json` | MCP `mcp__jonggrang__*` | |
-| `pi` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
-| `codex` | `.codex/hooks.json`, `.codex/config.toml` (MCP server) | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
-| `opencode` | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` (MCP server) | MCP `jonggrang_*` | not yet run against the real CLI |
+| Harness | At launch (files under `.jonggrang/launch/<harness>/`) | `init --agents` writes | Jonggrang tools | Notes |
+|---|---|---|---|---|
+| `claude` | `--settings settings.json --mcp-config mcp.json` | `.claude/settings.json` hooks, `.mcp.json` | MCP `mcp__jonggrang__*` | |
+| `pi` | `--extension jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `jg_*` | |
+| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `.codex/hooks.json`, `.codex/config.toml` (MCP server) | MCP `mcp__jonggrang__*` | not yet run against the real CLI |
+| `opencode` | `OPENCODE_CONFIG_DIR=<launch dir>` (plugin, `opencode.json`) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` (MCP server) | MCP `jonggrang_*` | not yet run against the real CLI |
 
-Codex loads a project's `.codex/` (our hooks and MCP server) only in a
+Each harness lists how its config can be handed over, in order of
+preference: launch flags, then an env variable pointing at an extra config,
+then project files. The launch uses the first that works. Project files from
+`init` that are already present win over all of them. The Codex and opencode
+launch wiring was built from their docs and has not been checked against the
+real CLIs.
+
+Codex loads a project's `.codex/` (hooks and MCP servers from `init`) only in a
 trusted directory, and it would normally ask about that once per directory.
 An unattended agent can't answer that question. Agents started by `up`
 without `--ask`, by `agent add` or by autoscale therefore get a per-run
@@ -443,8 +488,8 @@ ssh-agent.
 
 ## How agents are guarded
 
-Hooks are installed by `init` and call `jonggrang hook`. They are the real
-boundary, not the prompt.
+Hooks are handed to every agent at launch (or come from `init`'s project
+files) and call `jonggrang hook`. They are the real boundary, not the prompt.
 
 **Leases.** Claiming a task leases its `paths`. An edit to a path another task
 leases is blocked, and the block names the owner. A path nobody leases is
@@ -508,10 +553,30 @@ the task note and a link message. Without a live reviewer a passed gate is
 `done` at once. The board shows `◇` for tasks awaiting review and who is
 reviewing them.
 
-**Other policies.** Managed agents cannot read `.env` or `.env.*`. The lead
-role may not edit project files (only `.jonggrang/`). Nobody edits
-`.jonggrang/memory/` directly. Stopping is blocked while a claimed or running
-task is unfinished, or while messages are unread. A waiting task may stop.
+**Other policies.** Managed agents cannot read `.env` or `.env.*`, including
+through inline interpreter code (`python -c`, `node -e`, …) or git content
+commands (`git show HEAD:.env`). Environment dumps are blocked for everyone:
+`env`, `printenv`, `set`, `export -p`, `declare -x`/`-p`, `compgen -e`,
+reads of `/proc/*/environ`, and inline interpreter dumps (`os.environ`,
+`process.env`, `%ENV`, `ENV`, awk `ENVIRON`). The check normalises quoting,
+paths and wrappers (`sudo`, `env`, `timeout`, `xargs`, …) first. Reading one
+variable (`echo $X`, `os.environ["X"]`) is allowed. A script on disk that
+prints the environment can't be detected. The lead role may not edit project
+files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
+Stopping is blocked while a claimed or running task is unfinished, or while
+messages are unread. A waiting task may stop.
+
+**Secrets in the environment.** Agent panes start without secret-looking
+variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `*API_KEY*`,
+`*_KEY`, `*_PAT`, `*_DSN`, `AWS_*`, `GH_*`, `DATABASE_URL`). candi removes
+them when it creates the pane, and again in the pane's shell right before the
+agent starts, so values exported by shell rc files are gone too. Each harness
+keeps the keys it signs in with (claude: `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; codex: `OPENAI_API_KEY`,
+`CODEX_API_KEY`; pi and opencode: the provider API keys). List others agents
+still need under `env_passthrough:` in `jonggrang.yaml` (names or `*` globs),
+for example `env_passthrough: [DATABASE_URL, AWS_*]`. A candi server started
+by an older build only blanks them (`VAR=""`) until it restarts.
 
 Agents talk with `jonggrang link send <name> <message>` (or their MCP /
 `jg_` tools). `link inbox` reads and acknowledges the next batch. `link list`
@@ -560,12 +625,14 @@ jonggrang report --html report.html     # also write one self-contained page (li
 
 | Command | What |
 |---|---|
-| `jonggrang init` | create `.jonggrang/`, hooks, MCP |
+| `jonggrang init` | create `.jonggrang/` and the team file; `--agents` also writes project hook files |
 | `jonggrang setup` | create or update the global team config |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
-| `jonggrang up` / `attach` | start the team / join the session |
+| `jonggrang up` / `attach` | start the team / join the session (`attach --remote <ssh-target>`: on another machine) |
+| `jonggrang clone …` | `[name]`, `list`, `close`: a second team on its own branch worktree |
+| `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
 | `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |
 | `jonggrang layout <tab> [preset]` | show or change a tab's layout |
 | `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
@@ -574,7 +641,7 @@ jonggrang report --html report.html     # also write one self-contained page (li
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
 | `jonggrang events` | event log |
 | `jonggrang report` | session report: tasks, times, gate failures, commits (`--json`, `--html FILE`) |
-| `jonggrang doctor` | candi, CLIs, hooks, database |
+| `jonggrang doctor` | candi, CLIs, hooks (project files or passed at launch), database |
 | `jonggrang skill` | the playbook agents read first (`skill --list`) |
 | `jonggrang runtime …` | the embedded candi CLI |
 

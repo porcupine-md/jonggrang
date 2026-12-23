@@ -65,13 +65,32 @@ There is no separate `candi` binary. `jg-cli` links candi as a library
   `CANDI_BIN_ARGS` between the two. User-facing candi hints and help say
   `jonggrang runtime …`.
 - `jonggrang attach [--session S]` attaches this terminal: `--session`, else
-  the session `.jonggrang/runtime.json` records for the project, else
-  `jonggrang`.
-- `jonggrang up` uses `--session`, else `$CANDI_SESSION`, else `jonggrang`
-  (never herdr, never an inherited `CANDI_SOCKET_PATH`), and starts that
+  the session `.jonggrang/runtime.json` records for the project, else the
+  project's default session.
+- `jonggrang up` uses `--session`, else `$CANDI_SESSION`, else the session
+  recorded in `runtime.json` while its server still answers, else one
+  session per project (`runtime::default_session`: the slug of the
+  directory name, or `<slug>-<hash6>` when a claim file
+  `<candi config>/sessions/<name>/jonggrang-root` names another root). It
+  never uses herdr or an inherited `CANDI_SOCKET_PATH`. It starts that
   session's server when none is listening (`jonggrang runtime --session S
   server`, detached with `setsid`, waits up to 15 s for the socket). So the
-  flow is `jonggrang up`, then `jonggrang attach`.
+  flow is `jonggrang up`, then `jonggrang attach`. Without `--root`, `up`
+  refuses when `$JG_ROOT` names another project than the cwd's (a command
+  typed in another project's agent pane).
+- Remote (SSH): `jonggrang attach --remote <target> [--session S]` runs
+  candi's thin client (`--remote`), and `jonggrang machine …` is candi's
+  saved-machine CLI (`rm` maps to `remove`), both in `jg-cli/src/remote.rs`.
+  On the remote host candi calls the same binary: `remote::args::RemoteProgram`
+  is `candi` when standalone, else the local executable's name plus the
+  launch prefix (`jonggrang runtime …`). Every remote command line, PATH
+  lookup, install path (`~/.local/bin/jonggrang`) and hint goes through it.
+  A missing or incompatible remote binary is seeded from this binary on an
+  interactive attach (same OS/arch), or from `CANDI_REMOTE_BINARY`. Nothing
+  is downloaded.
+- candi's self-update, release notes and product announcements are removed
+  (`update`/`channel` subcommands, update checks, their overlays and API
+  methods); it never fetches herdr's release channel.
 - `scripts/install.sh` installs `$PREFIX/bin/jonggrang` only, and removes an
   old standalone `$PREFIX/bin/candi` (only if it reports `candi X`).
 
@@ -341,7 +360,7 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 
 | Policy | Event | From |
 |---|---|---|
-| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`) | v1 + new |
+| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`), `.env` named in inline interpreter code and in git content commands (`show`, `log`, `diff`, `cat-file`, `blame`, `grep`, `archive`). Environment dumps for every session: `env`/`printenv`/`set`/`export`, `declare`/`typeset -x`/`-p`, `compgen -v`/`-e`, any `/proc/*/environ` read, inline interpreter dumps. Words are normalised first (quotes, backslashes, program basename, redirections) and the real program is found past wrappers (`sudo`, `command`, `exec`, `nice`, `timeout`, `xargs`, `env -u X FOO=1`) | v1 + new |
 | `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | v1 + new |
 | `sanitize-output` | post_tool | v1 |
 | `commit-convention` | pre_tool (Bash git commit) | v1 |
@@ -361,17 +380,34 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 `Spec`: `name`, `available`, its tools (`Tools::Mcp {prefix}` or Pi's `jg_`
 tools), pane color, skill note, `launch_args(yolo)`, an optional
 `trust_args(root)`, `normalize` (native payload → `HookInput`), `render`
-(`HookDecision` → native stdout/exit code) and `install` (hooks + MCP config
-files). `harness::KINDS` lists the available specs. The CLI, the MCP schema,
+(`HookDecision` → native stdout/exit code), `install` (project hook + MCP
+files, for `init --agents`), `installed(root)` (those files are already
+there), `strategies` (how hooks and tools reach the agent at launch, in
+order of preference) and `env_allow` (the secret-looking variables it signs
+in with). `harness::KINDS` lists the available specs. The CLI, the MCP schema,
 `init`, `up`, the team-file validation and the skill text all take their
-lists from it, so a new harness is one module plus its assets and tests.
+lists from it, so a new harness is one module plus its strategy, assets and
+tests.
 
-| Harness | Payload / reply | Installed | Launch |
-|---|---|---|---|
-| claude | Claude Code hook JSON / exit code + JSON | `.claude/settings.json`, `.mcp.json` | `--dangerously-skip-permissions` (yolo), else `--permission-mode acceptEdits` |
-| pi | the jonggrang Pi extension's payload / serialized decision | `.pi/extensions/jonggrang.ts` | `--approve` |
-| codex | Claude-shaped hook JSON (`.codex/hooks.json`) / `permissionDecision` or `decision: block` | `.codex/hooks.json`, `.codex/config.toml` block | approval/sandbox flags, `--dangerously-bypass-hook-trust`; yolo adds the trust override |
-| opencode | plugin V2 (`.opencode/plugins/jonggrang.ts`) / serialized decision | plugin, `.opencode/opencode.json` | none (opencode allows every tool) |
+Hooks at launch. `harness::launch(kind, root, bin)` returns extra args, pane
+env and the files it wrote. It uses the first `Strategy` that succeeds:
+`Flags` (launch flags pointing at files in `.jonggrang/launch/<kind>/`, or
+inline values), `Env` (an env variable pointing at an extra config there),
+`ProjectFiles` (`install`, the fallback for a harness that takes neither).
+When `installed(root)` is true it returns nothing: the project's committed
+files already wire the harness, and passing both would run every hook twice.
+`orchestrate::agent_launch` wraps it for every spawn (`up`, `agent add`,
+`agent restart`, autoscale): permission args, trust args, launch args, then
+the skill prompt; launch env and the env scrub go into the pane env.
+`.jonggrang/` is git-ignored, and nothing is written to the user's home
+config.
+
+| Harness | Payload / reply | At launch | `init --agents` writes | Launch flags |
+|---|---|---|---|---|
+| claude | Claude Code hook JSON / exit code + JSON | `--settings <dir>/settings.json --mcp-config <dir>/mcp.json` | `.claude/settings.json`, `.mcp.json` | `--dangerously-skip-permissions` (yolo), else `--permission-mode acceptEdits` |
+| pi | the jonggrang Pi extension's payload / serialized decision | `--extension <dir>/jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `--approve` |
+| codex | Claude-shaped hook JSON / `permissionDecision` or `decision: block` | `-c mcp_servers.jonggrang={…}` and `-c hooks={…}` (hooks.json shape inline, nothing written) | `.codex/hooks.json`, `.codex/config.toml` block | approval/sandbox flags, `--dangerously-bypass-hook-trust`; yolo adds the trust override |
+| opencode | plugin V2 / serialized decision | `OPENCODE_CONFIG_DIR=<dir>` (plugins/, opencode.json, package.json) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` | none (opencode allows every tool) |
 
 Codex trust: Codex disables a project's `.codex/` layers (our hooks and MCP)
 in an untrusted directory and asks once per directory. Without `--ask`
@@ -384,7 +420,22 @@ patched path in `file_paths`.
 
 Status: codex and opencode were built from their documentation and tested
 with recorded payloads (`crates/jg-hook/tests/fakes/`). They have not been
-run against the real CLIs yet.
+run against the real CLIs yet, and neither has their launch wiring (inline
+`-c hooks`, `OPENCODE_CONFIG_DIR`).
+
+Secrets in the agent env. Panes inherit the candi server's environment, so
+`orchestrate::scrub_env` gives every spawn removal patterns
+(`SECRET_PATTERNS`: `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`,
+`*API_KEY*`, `*_KEY`, `*_PAT`, `*_DSN`, `AWS_*`, `GH_*`, `DATABASE_URL`, plus
+lowercase word forms) and keep patterns (the harness's `env_allow`, the
+team's `env_passthrough:`, the launch's own variables). candi
+(`pane/env_scrub.rs`) removes matching inherited variables at pane creation.
+The patterns travel in the pane env map under the reserved keys `=remove` and
+`=keep`, which can't be real names. `agent.start` (`env_remove`/`env_keep`)
+runs the agent through an `sh -c` wrapper that unsets matches again right
+before `exec`, which covers shell rc exports (the names come from awk
+`ENVIRON`). Against an older server that answers `invalid_env`, jg-runtime
+retries once with blank values instead.
 
 ## Project memory
 
@@ -497,7 +548,9 @@ carries its own memory and later tasks start from it.
 `jonggrang.yaml` (`jg-cli/src/team.rs`): `max_agents` (default 6, the lead
 included; at least the agents listed), `tabs` (`name`, `kind`
 agents|files|git, `layout` preset, `board` right|bottom|none on exactly one
-agents tab) and `agents` (`name`, `role`, `harness`, `tab`). Unknown fields
+agents tab), `agents` (`name`, `role`, `harness`, `tab`) and
+`env_passthrough` (secret-looking variable names or `*` globs agents still
+get; see "Harnesses", secrets in the agent env). Unknown fields
 and bad values are errors with the line. `up` picks the config with
 `team::choose`: `--config project|global|<path>` wins; else the project file
 and `$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml` (default `~/.config/…`) →
@@ -635,16 +688,42 @@ ones by id; `name_map` folds both.
 
 ## Init
 
-`jonggrang init` runs each harness's `install` (default `--agents claude,pi`):
-Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi extension,
-Codex `.codex/hooks.json` + `.codex/config.toml`, and the opencode plugin +
-`.opencode/opencode.json`. They call the bare command `jonggrang` when `jonggrang` on `PATH`
-resolves (canonical path) to the binary running `init`, else its absolute
-path. `jonggrang up` runs `init` (all agent kinds) first when the project has
-no `.jonggrang/state.db`, saying so in one line on stderr. `.claude/settings.json`
-also gets `permissions.allow` `Bash(<bin> skill:*)` (an older rule for another
-binary path is replaced), so reading the skill never prompts, even with
-`up --ask`.
+`jonggrang init` creates `.jonggrang/` (state database, git-ignore lines) and
+the team file, and runs each listed harness's `install` (default `--agents
+claude,pi`): Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi
+extension, Codex `.codex/hooks.json` + `.codex/config.toml`, and the opencode
+plugin + `.opencode/opencode.json`. These project files are for people who
+run a bare harness outside `up`. Agents started by jonggrang get the same
+wiring at launch (see "Harnesses"). Hook commands call the bare command
+`jonggrang` when `jonggrang` on `PATH` resolves (canonical path) to the
+running binary, else its absolute path. `jonggrang up` (and `task add` /
+`task import`) runs `init` first when the project has no
+`.jonggrang/state.db`, saying so in one line on stderr. That auto-init writes
+harness files only for kinds that cannot take them at launch
+(`harness::needs_project_files`; none today). The Claude settings (project
+or launch) also get `permissions.allow` `Bash(<bin> skill:*)` (an older rule
+for another binary path is replaced), so reading the skill never prompts,
+even with `up --ask`. `doctor` reports hooks as "passed at launch" when the
+project files are absent.
+
+## Clones
+
+`jonggrang clone [name]` (`jg-cli/src/clone.rs`) runs an isolated team on a
+fresh branch. It runs `git fetch origin`, takes origin's HEAD branch (`git
+ls-remote --symref origin HEAD`; without origin, local `main`/`master`), and
+runs `git worktree add -b clone/<name> <repo-parent>/<repo>.clones/<name>
+<base>`. It then runs `init` and `orchestrate::up` there with `--session
+<repo>-<name>`. The clone is its own project root: a fresh ledger, its own
+session, the committed memory from the checkout. Files `init` generated in
+the clone are listed in `.jonggrang/clone-generated.json`, so `close` does
+not count them as the user's changes while they are unchanged. `clone list`
+reads `git worktree list --porcelain` for `refs/heads/clone/*`; `main_repo()`
+goes through `--git-common-dir`, so every subcommand works from inside a
+clone. `clone close` pushes (`git push -u origin clone/<name>`) or, after a
+confirmed warning that lists uncommitted changes, drops the worktree. It
+sends `server.stop` to the session and runs `git worktree remove --force` +
+prune; the branch stays. Run from inside the clone's own session, the
+worktree goes first, because stopping the server ends the calling pane.
 
 ## Agent skill
 
@@ -680,4 +759,7 @@ the Pi extension registers (parsed from its source), so it cannot drift.
 ## Not in scope yet
 
 Device tunnels, web dashboard. Codex and opencode run end to end against the
-real CLIs (the adapters exist but have only been tested with recorded payloads).
+real CLIs (the adapters and their launch wiring exist but have only been
+tested with recorded payloads and generated command lines). Remote (SSH)
+attach end to end: the remote command lines are unit-tested, but no real SSH
+session has been run.
