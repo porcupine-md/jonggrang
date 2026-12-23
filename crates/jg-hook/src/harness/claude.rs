@@ -66,9 +66,11 @@ fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
         .or_else(|| field(ti, "notebook_path"))
         .or_else(|| field(ti, "path"));
     inp.command = field(ti, "command");
+    // PostToolUseFailure carries `error` in place of `tool_response`.
     inp.output = v
         .get("tool_response")
         .filter(|r| !r.is_null())
+        .or_else(|| v.get("error").filter(|r| !r.is_null()))
         .map(flatten_text);
     inp.prompt = field(v, "prompt");
     Ok(())
@@ -124,10 +126,35 @@ fn render(event: HookEvent, d: &HookDecision) -> HookOutput {
     out(v.to_string())
 }
 
+/// Claude reports a tool call that ended in an error (a Bash command with a
+/// non-zero exit included) as `PostToolUseFailure`, never as `PostToolUse`.
+/// It runs the same post_tool hook, else a failed command's file changes are
+/// never attributed (bash-guard post half) and its snapshot is left behind.
+/// The rendered `hookEventName` must then name that event: see [`retarget`].
+pub const POST_TOOL_FAILURE: &str = "PostToolUseFailure";
+
+/// Point a rendered post_tool output at the event Claude actually sent
+/// (`hook_event_name` in `raw`), so a `PostToolUseFailure` answer is not
+/// labelled `PostToolUse`.
+pub fn retarget(out: &mut HookOutput, raw: &Value) {
+    if raw.get("hook_event_name").and_then(Value::as_str) != Some(POST_TOOL_FAILURE) {
+        return;
+    }
+    let Ok(mut v) = serde_json::from_str::<Value>(&out.stdout) else {
+        return;
+    };
+    let Some(name) = v.pointer_mut("/hookSpecificOutput/hookEventName") else {
+        return;
+    };
+    *name = json!(POST_TOOL_FAILURE);
+    out.stdout = v.to_string();
+}
+
 /// (Claude event name, universal event, matcher)
 const CLAUDE_EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("PreToolUse", "pre_tool", Some("*")),
     ("PostToolUse", "post_tool", Some("*")),
+    (POST_TOOL_FAILURE, "post_tool", Some("*")),
     ("UserPromptSubmit", "prompt_submit", None),
     ("Stop", "stop", None),
     ("SessionStart", "session_start", None),

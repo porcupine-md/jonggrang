@@ -234,37 +234,75 @@ fn non_empty(root: &Path, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// Tracked paths deleted relative to HEAD (in the worktree, or already staged
-/// with `git rm`), plus index entries missing from the worktree. Root-relative.
-/// Empty outside a work tree or without a HEAD.
-pub fn deleted_paths(root: &Path) -> Vec<String> {
+/// Every path with a change git can see, root-relative: tracked paths that
+/// differ from HEAD in the worktree or the index (modified, added, deleted,
+/// already-staged `git rm` included), index entries changed or missing in the
+/// worktree, and untracked files that are neither ignored nor build output
+/// ([`is_build_artifact`]). task_done commits those under the task's own
+/// leases even when no hook recorded them as touched. Empty outside a work tree.
+pub fn changed_paths(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let lists = [
-        vec![
+    let mut seen = std::collections::HashSet::new();
+    let lists: [&[&str]; 3] = [
+        &[
             "diff",
             "-z",
             "--relative",
             "--name-only",
             "--no-renames",
-            "--diff-filter=D",
             "HEAD",
             "--",
         ],
-        vec!["ls-files", "-z", "--deleted"],
+        // Without a HEAD (no commit yet) the diff above fails; these still work.
+        &["ls-files", "-z", "--modified", "--deleted"],
+        &["ls-files", "-z", "--others", "--exclude-standard"],
     ];
-    for args in &lists {
+    for (i, args) in lists.iter().enumerate() {
         let Ok(o) = git(root, args) else { continue };
         if !o.status.success() {
             continue;
         }
         for p in o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let p = String::from_utf8_lossy(p).into_owned();
-            if !out.contains(&p) {
+            // Untracked build output is a side effect of running the gate.
+            if i == 2 && is_build_artifact(&p) {
+                continue;
+            }
+            if seen.insert(p.clone()) {
                 out.push(p);
             }
         }
     }
     out
+}
+
+/// Build output that a project forgot to ignore (bytecode, deps, dist dirs).
+/// Mirrors `is_build_artifact` in jg-hook's bashwatch (jg-hook does not
+/// depend on jg-core); keep the two lists in step.
+pub fn is_build_artifact(path: &str) -> bool {
+    const DIRS: &[&str] = &[
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "node_modules",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".parcel-cache",
+        "dist",
+        "build",
+        "target",
+        "coverage",
+        ".gradle",
+        ".DS_Store",
+    ];
+    const EXTS: &[&str] = &[
+        ".pyc", ".pyo", ".o", ".obj", ".class", ".so", ".dylib", ".log",
+    ];
+    path.split('/').any(|seg| DIRS.contains(&seg)) || EXTS.iter().any(|e| path.ends_with(e))
 }
 
 /// Cargo writes `Cargo.lock` itself when a `Cargo.toml` dependency changes,

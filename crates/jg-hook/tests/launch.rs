@@ -84,7 +84,13 @@ fn claude_gets_settings_and_mcp_config_flags() {
         s["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         format!("\"{BIN}\" hook pre_tool --agent claude")
     );
-    for ev in ["PostToolUse", "UserPromptSubmit", "Stop", "SessionStart"] {
+    for ev in [
+        "PostToolUse",
+        "PostToolUseFailure",
+        "UserPromptSubmit",
+        "Stop",
+        "SessionStart",
+    ] {
         assert!(s["hooks"][ev].is_array(), "{ev}");
     }
     assert_eq!(s["permissions"]["allow"][0], format!("Bash({BIN} skill:*)"));

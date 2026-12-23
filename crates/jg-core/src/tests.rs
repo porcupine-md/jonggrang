@@ -761,6 +761,89 @@ fn finish_leaves_staged_deletion_outside_lease() {
     );
 }
 
+/// Paths listed by the `task.commit_extra` events, in order.
+fn commit_extra(l: &SqliteLedger) -> Vec<String> {
+    l.events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "task.commit_extra")
+        .flat_map(|e| {
+            e.data["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A tracked file modified under the lease that no hook recorded (a Bash
+/// command whose post hook never ran) is committed; one outside the lease is
+/// not. The extra path is reported as `task.commit_extra`.
+#[test]
+fn finish_commits_unrecorded_modification_under_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    std::fs::write(root.join("lib/a.rs"), "changed\n").unwrap();
+    std::fs::write(root.join("other/x.rs"), "changed\n").unwrap();
+    l.record_base(&id, "lib/b.rs", None).unwrap();
+    std::fs::write(root.join("lib/b.rs"), "y\n").unwrap();
+    let (t, g) = l.finish(&id, "w1").unwrap();
+    assert!(g.passed);
+    assert_eq!(t.status, TaskStatus::Done);
+    assert_eq!(git(root, &["show", "HEAD:lib/a.rs"]), "changed\n");
+    assert_eq!(git(root, &["show", "HEAD:lib/b.rs"]), "y\n");
+    assert_eq!(git(root, &["show", "HEAD:other/x.rs"]), "x\n");
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "M other/x.rs");
+    assert_eq!(commit_extra(&l), vec!["lib/a.rs".to_string()]);
+}
+
+/// A modification already staged (index only) under the lease is committed.
+#[test]
+fn finish_commits_staged_modification_under_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    std::fs::write(root.join("lib/c.rs"), "staged\n").unwrap();
+    git(root, &["add", "lib/c.rs"]);
+    l.finish(&id, "w1").unwrap();
+    assert_eq!(git(root, &["show", "HEAD:lib/c.rs"]), "staged\n");
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "");
+}
+
+/// An untracked new file under the lease is committed; an ignored one, build
+/// output, and an untracked file outside the lease are not.
+#[test]
+fn finish_commits_untracked_file_under_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n*.tmp\n").unwrap();
+    git(root, &["commit", "-q", "-am", "ignore tmp"]);
+    std::fs::write(root.join("lib/new.rs"), "n\n").unwrap();
+    std::fs::write(root.join("lib/scratch.tmp"), "t\n").unwrap();
+    std::fs::create_dir_all(root.join("lib/__pycache__")).unwrap();
+    std::fs::write(root.join("lib/__pycache__/m.pyc"), "b").unwrap();
+    std::fs::write(root.join("other/new.rs"), "o\n").unwrap();
+    l.finish(&id, "w1").unwrap();
+    assert!(in_head(root, "lib/new.rs"));
+    assert!(!in_head(root, "lib/scratch.tmp"));
+    assert!(!in_head(root, "lib/__pycache__/m.pyc"));
+    assert!(!in_head(root, "other/new.rs"));
+    assert!(root.join("lib/scratch.tmp").exists());
+    assert_eq!(commit_extra(&l), vec!["lib/new.rs".to_string()]);
+}
+
+/// Nothing changed outside touched: no `task.commit_extra` event.
+#[test]
+fn finish_without_extras_emits_no_commit_extra() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    l.record_base(&id, "lib/b.rs", None).unwrap();
+    std::fs::write(root.join("lib/b.rs"), "y\n").unwrap();
+    l.finish(&id, "w1").unwrap();
+    assert!(commit_extra(&l).is_empty());
+}
+
 fn ids(ts: &[Task]) -> Vec<&str> {
     ts.iter().map(|t| t.id.as_str()).collect()
 }

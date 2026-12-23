@@ -1444,6 +1444,7 @@ fn install_claude_is_idempotent_and_preserves_keys() {
     );
     for (ev, name) in [
         ("PostToolUse", "post_tool"),
+        ("PostToolUseFailure", "post_tool"),
         ("UserPromptSubmit", "prompt_submit"),
         ("Stop", "stop"),
         ("SessionStart", "session_start"),
@@ -2063,6 +2064,82 @@ fn bash_write_own_and_free_paths_captured() {
     std::fs::write(root.join("src/a/x.rs"), "AA\n").unwrap();
     decide_raw("claude", HookEvent::PostTool, &raw, &id, &l, &i);
     assert_eq!(l.count("record_base"), n);
+}
+
+/// A Bash command that fails (non-zero exit) after writing a file reaches the
+/// hook as `PostToolUseFailure` with `error` instead of `tool_response`: its
+/// own-lease writes are still captured and the snapshot is consumed. (Real
+/// case: a python script edited state.rs, then hit an assert on a later file;
+/// the change was never recorded and task_done left it out of the commit.)
+#[test]
+fn failed_bash_command_writes_still_captured() {
+    let (_d, root) = tmp();
+    git_init(&root);
+    std::fs::write(root.join(".gitignore"), ".jonggrang/\n").unwrap();
+    std::fs::create_dir_all(root.join("src/a")).unwrap();
+    std::fs::write(root.join("src/a/x.rs"), "a\n").unwrap();
+    git_commit_all(&root);
+    let l = FakeLedger::new(&root).with_task(task(
+        "ta",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let cmd = "cd src && python3 /tmp/edit.py a/x.rs && cargo build";
+    let pre = json!({"cwd": root, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                     "tool_use_id": "tu9", "tool_input": {"command": cmd}})
+    .to_string();
+    assert!(!is_block(&decide_raw(
+        "claude",
+        HookEvent::PreTool,
+        &pre,
+        &id,
+        &l,
+        &i
+    )));
+    std::fs::write(root.join("src/a/x.rs"), "A\n").unwrap();
+    let post = json!({"cwd": root, "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                      "tool_use_id": "tu9", "tool_input": {"command": cmd},
+                      "error": "Exit code 1\nAssertionError"})
+    .to_string();
+    let o = decide_raw("claude", HookEvent::PostTool, &post, &id, &l, &i);
+    assert!(!is_block(&o), "{o:?}");
+    assert_eq!(
+        l.bases.borrow().clone(),
+        vec![("ta".into(), "src/a/x.rs".into(), Some("a\n".into()))]
+    );
+    let left = std::fs::read_dir(root.join(".jonggrang/bash"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "the pre snapshot is consumed");
+}
+
+/// The answer to a `PostToolUseFailure` names that event, not `PostToolUse`,
+/// and the failure's `error` text is scanned like a tool response.
+#[test]
+fn post_tool_failure_output_names_its_event() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(None, None, &root);
+    let raw = json!({"cwd": root, "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                     "tool_use_id": "tu1", "tool_input": {"command": "cat k"},
+                     "error": "Exit code 1\nAKIAIOSFODNN7EXAMPLE"})
+    .to_string();
+    let out = run("claude", HookEvent::PostTool, &raw, &id, &l, &i);
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure");
+    assert!(v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains("SECRET LEAK DETECTED"));
+    // An ordinary PostToolUse keeps its name.
+    let raw = raw.replace("PostToolUseFailure", "PostToolUse");
+    let out = run("claude", HookEvent::PostTool, &raw, &id, &l, &i);
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
 }
 
 // ───────────────────────── task_wait ─────────────────────────

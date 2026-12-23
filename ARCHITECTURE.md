@@ -290,7 +290,10 @@ anywhere, so it is checked *after* the fact, for managed agents only:
 - `pre_tool` (Bash) stores a `git status --porcelain -z --untracked-files=all`
   snapshot (status, size, mtime per path) in
   `.jonggrang/bash/<agent>.<tool_use_id>.json`.
-- `post_tool` (Bash) takes a second snapshot; every path that is new in the
+- `post_tool` (Bash) takes a second snapshot. For Claude it also runs on
+  `PostToolUseFailure`, which Claude sends instead of `PostToolUse` when a
+  tool call errors (any Bash command with a non-zero exit); without it a
+  failed command's writes were never attributed. Every path that is new in the
   list or whose status/size/mtime changed counts as changed by the command.
   - In the agent's own lease, or free: captured like an Edit. The base is the
     `HEAD` content (`git show HEAD:<path>`, absent if untracked), since the
@@ -320,11 +323,15 @@ path. `jonggrang diff <task>` is the diff from each base to the current file
 empty file is listed as `new file <path> (empty)` / `deleted file <path>
 (empty)`).
 `done` commits only the task's touched paths: `git commit -- <paths>`.
-Deletions are added: a tracked file missing relative to HEAD (deleted in the
-worktree, or already staged with `git rm`) whose path matches one of the
-task's own lease globs joins the commit, since no Edit/Write ever records it
-as touched. Staged deletions skip `git add` (it rejects a path in neither the
-index nor the worktree) and are left staged if the commit fails.
+Unrecorded changes under the task's own lease globs are added
+(`gate::changed_paths`): tracked paths that differ from HEAD in the worktree
+or the index (modified, added, deleted, already staged with `git rm`), and
+untracked files that are neither ignored nor build output. No Edit/Write ever
+records a deletion as touched, and a Bash write is lost when its post hook
+never runs; leases are exclusive, so these changes are the task's. The extras
+are listed in a `task.commit_extra` event (`{commit, paths}`). Staged
+deletions skip `git add` (it rejects a path in neither the index nor the
+worktree) and are left staged if the commit fails.
 
 Commits are serialised per project with an exclusive `flock` on
 `.jonggrang/commit.lock`, and every index-writing git call retries for up to

@@ -296,6 +296,14 @@ pub fn render(kind: &str, event: HookEvent, d: &HookDecision) -> crate::HookOutp
     }
 }
 
+/// Harness-specific touch-up of a rendered output that depends on the raw
+/// payload (Claude: the `PostToolUseFailure` event name).
+pub fn retarget(kind: &str, out: &mut crate::HookOutput, raw: &serde_json::Value) {
+    if kind == "claude" {
+        claude::retarget(out, raw);
+    }
+}
+
 pub fn install(kind: &str, root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     let spec = require(kind)?;
     (spec.install)(root, bin)

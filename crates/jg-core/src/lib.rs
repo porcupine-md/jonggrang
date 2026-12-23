@@ -1342,21 +1342,25 @@ impl Ledger for SqliteLedger {
         let mut note: Option<String> = None;
         if gate.passed && gate::is_work_tree(&self.root) {
             let mut paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
-            // A deleted file is never "touched" through Edit/Write; leases are
-            // exclusive, so a tracked file deleted under this task's own leases
-            // is this task's deletion and goes into its commit.
+            // Safety net for changes no hook recorded as touched: a deleted
+            // file (Edit/Write never touch one), or a write by a Bash command
+            // whose post hook never ran. Leases are exclusive, so every change
+            // under this task's own leases is this task's and goes into its
+            // commit. The extras are reported as `task.commit_extra`.
             let globs: Vec<String> = self
                 .read(|tx| tx_leases(tx, "WHERE task_id = ?1", &[&id]))?
                 .into_iter()
                 .map(|l| l.glob)
                 .collect();
+            let mut extra: Vec<String> = Vec::new();
             if !globs.is_empty() {
-                for p in gate::deleted_paths(&self.root) {
+                for p in gate::changed_paths(&self.root) {
                     if !paths.contains(&p) && globs.iter().any(|g| glob::matches(g, &p)) {
-                        paths.push(p);
+                        extra.push(p);
                     }
                 }
             }
+            paths.extend(extra.iter().cloned());
             if !paths.is_empty() {
                 // The trailer names the agent by its current name.
                 let mut shown = task.clone();
@@ -1377,6 +1381,14 @@ impl Ledger for SqliteLedger {
                         task.status.as_str()
                     ))
                 })?;
+                if note.is_some() && !extra.is_empty() {
+                    let _ = self.emit(
+                        "task.commit_extra",
+                        Some(id),
+                        Some(agent),
+                        json!({ "commit": note, "paths": extra }),
+                    );
+                }
             }
         }
 

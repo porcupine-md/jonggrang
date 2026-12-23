@@ -82,6 +82,7 @@ pub fn run(
     };
     let o = decide_with_notes(&input, id, ledger, inbox);
     let mut out = render(kind, event, &o.decision);
+    harness::retarget(kind, &mut out, &input.raw);
     out.stderr = o.notes.iter().map(|n| format!("{n}\n")).collect();
     out
 }
