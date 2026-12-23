@@ -1341,7 +1341,22 @@ impl Ledger for SqliteLedger {
         // Phase 3: commit touched paths.
         let mut note: Option<String> = None;
         if gate.passed && gate::is_work_tree(&self.root) {
-            let paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
+            let mut paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
+            // A deleted file is never "touched" through Edit/Write; leases are
+            // exclusive, so a tracked file deleted under this task's own leases
+            // is this task's deletion and goes into its commit.
+            let globs: Vec<String> = self
+                .read(|tx| tx_leases(tx, "WHERE task_id = ?1", &[&id]))?
+                .into_iter()
+                .map(|l| l.glob)
+                .collect();
+            if !globs.is_empty() {
+                for p in gate::deleted_paths(&self.root) {
+                    if !paths.contains(&p) && globs.iter().any(|g| glob::matches(g, &p)) {
+                        paths.push(p);
+                    }
+                }
+            }
             if !paths.is_empty() {
                 // The trailer names the agent by its current name.
                 let mut shown = task.clone();

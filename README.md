@@ -511,7 +511,8 @@ does not revert it (the holder may have uncommitted work there). Do not
 
 **Gate.** `accept` is a shell command run from the project root when the task
 is finished. Pass: the task is done and jonggrang commits **only the paths
-that task touched**, as `tN: <title>`, with `Jonggrang-Task` and
+that task touched** (plus tracked files deleted under its leases, in the
+worktree or already staged), as `tN: <title>`, with `Jonggrang-Task` and
 `Jonggrang-Agent` trailers — or, while the team has a live reviewer, the task
 waits in `approval` until a reviewer approves it (see Review). Fail: the task
 goes to `review` and its leases are released. Done is also refused while link

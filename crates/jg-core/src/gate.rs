@@ -182,33 +182,89 @@ pub fn commit_paths_wait(
     let _lock = commit_lock(root)?;
     let locks = cargo_locks(root, paths);
     let mut keep: Vec<&str> = Vec::new();
+    // Paths whose deletion is already staged (in HEAD, gone from the index and
+    // the worktree): `git add` rejects them, but `git commit -- p` commits them.
+    let mut staged_gone: Vec<&str> = Vec::new();
     for p in paths.iter().chain(&locks) {
+        if keep.contains(&p.as_str()) {
+            continue;
+        }
         let exists = root.join(p).symlink_metadata().is_ok();
-        let tracked = !exists
-            && git(root, &["ls-files", "--", p])
-                .map(|o| !o.stdout.trim_ascii().is_empty())
-                .unwrap_or(false);
-        if !exists && !tracked {
+        let in_index = !exists && non_empty(root, &["ls-files", "--", p]);
+        let in_head =
+            !exists && !in_index && non_empty(root, &["ls-tree", "--name-only", "HEAD", "--", p]);
+        if !exists && !in_index && !in_head {
             continue;
         }
         let ignored = git(root, &["check-ignore", "-q", "--", p])
             .map(|o| o.status.success())
             .unwrap_or(false);
-        if !ignored {
+        if !ignored || in_head {
             keep.push(p);
+            if in_head {
+                staged_gone.push(p);
+            }
         }
     }
     if keep.is_empty() {
         return Ok(None);
     }
-    let mut add = vec!["add", "-A", "--"];
-    add.extend(&keep);
-    git_retry(root, &add, wait)?;
+    let add_paths: Vec<&str> = keep
+        .iter()
+        .copied()
+        .filter(|p| !staged_gone.contains(p))
+        .collect();
+    if !add_paths.is_empty() {
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(&add_paths);
+        git_retry(root, &add, wait)?;
+    }
     let r = commit_staged(root, &keep, message, wait);
     if r.is_err() {
-        unstage(root, &keep, wait);
+        // A deletion that was staged before we started stays staged.
+        unstage(root, &add_paths, wait);
     }
     r
+}
+
+/// Does `git <args>` succeed with non-empty output?
+fn non_empty(root: &Path, args: &[&str]) -> bool {
+    git(root, args)
+        .map(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+        .unwrap_or(false)
+}
+
+/// Tracked paths deleted relative to HEAD (in the worktree, or already staged
+/// with `git rm`), plus index entries missing from the worktree. Root-relative.
+/// Empty outside a work tree or without a HEAD.
+pub fn deleted_paths(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let lists = [
+        vec![
+            "diff",
+            "-z",
+            "--relative",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            "HEAD",
+            "--",
+        ],
+        vec!["ls-files", "-z", "--deleted"],
+    ];
+    for args in &lists {
+        let Ok(o) = git(root, args) else { continue };
+        if !o.status.success() {
+            continue;
+        }
+        for p in o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let p = String::from_utf8_lossy(p).into_owned();
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// Cargo writes `Cargo.lock` itself when a `Cargo.toml` dependency changes,

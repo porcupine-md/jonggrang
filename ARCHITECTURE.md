@@ -320,6 +320,11 @@ path. `jonggrang diff <task>` is the diff from each base to the current file
 empty file is listed as `new file <path> (empty)` / `deleted file <path>
 (empty)`).
 `done` commits only the task's touched paths: `git commit -- <paths>`.
+Deletions are added: a tracked file missing relative to HEAD (deleted in the
+worktree, or already staged with `git rm`) whose path matches one of the
+task's own lease globs joins the commit, since no Edit/Write ever records it
+as touched. Staged deletions skip `git add` (it rejects a path in neither the
+index nor the worktree) and are left staged if the commit fails.
 
 Commits are serialised per project with an exclusive `flock` on
 `.jonggrang/commit.lock`, and every index-writing git call retries for up to

@@ -678,6 +678,89 @@ fn d1_failed_commit_unstages_and_can_rerun() {
     assert!(t.note.is_some());
 }
 
+/// A repo with tracked `lib/{a,b,c}.rs` and `other/x.rs`, and a ledger where
+/// `w1` holds task `t` leasing `lib/**`.
+fn deletion_repo() -> (tempfile::TempDir, SqliteLedger, String) {
+    let d = repo();
+    let root = d.path();
+    for f in ["lib/a.rs", "lib/b.rs", "lib/c.rs", "other/x.rs"] {
+        std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+        std::fs::write(root.join(f), "x\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "files"]);
+    let l = SqliteLedger::open(root).unwrap();
+    agent(&l, "w1", Role::Worker, "claude");
+    let t = l.add_task(nt("t", &["lib/**"])).unwrap();
+    l.next_task("w1").unwrap();
+    (d, l, t.id)
+}
+
+fn in_head(root: &Path, p: &str) -> bool {
+    !git(root, &["ls-tree", "--name-only", "HEAD", "--", p])
+        .trim()
+        .is_empty()
+}
+
+/// A tracked file deleted in the worktree under the task's lease is
+/// committed as a deletion though no hook recorded it as touched.
+#[test]
+fn finish_commits_worktree_deletion_under_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    std::fs::remove_file(root.join("lib/a.rs")).unwrap();
+    let (t, g) = l.finish(&id, "w1").unwrap();
+    assert!(g.passed);
+    assert_eq!(t.status, TaskStatus::Done);
+    assert!(!in_head(root, "lib/a.rs"));
+    assert!(in_head(root, "lib/b.rs"));
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "");
+}
+
+/// A deletion already staged with `git rm` (gone from index and worktree)
+/// is committed too, alongside an ordinary touched edit.
+#[test]
+fn finish_commits_staged_deletion_under_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    git(root, &["rm", "-q", "lib/a.rs"]);
+    l.record_base(&id, "lib/b.rs", None).unwrap();
+    std::fs::write(root.join("lib/b.rs"), "y\n").unwrap();
+    l.finish(&id, "w1").unwrap();
+    assert!(!in_head(root, "lib/a.rs"));
+    assert_eq!(git(root, &["show", "HEAD:lib/b.rs"]), "y\n");
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "");
+}
+
+/// Deletions outside the task's leases stay out of its commit, as they were.
+#[test]
+fn finish_leaves_deletions_outside_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    std::fs::remove_file(root.join("other/x.rs")).unwrap();
+    git(root, &["rm", "-q", "lib/c.rs"]);
+    l.finish(&id, "w1").unwrap();
+    assert!(!in_head(root, "lib/c.rs"));
+    assert!(in_head(root, "other/x.rs"));
+    assert_eq!(git(root, &["status", "--porcelain"]).trim(), "D other/x.rs");
+}
+
+/// A staged deletion outside every lease is left staged, not committed.
+#[test]
+fn finish_leaves_staged_deletion_outside_lease() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    git(root, &["rm", "-q", "other/x.rs"]);
+    std::fs::remove_file(root.join("lib/a.rs")).unwrap();
+    l.finish(&id, "w1").unwrap();
+    assert!(!in_head(root, "lib/a.rs"));
+    assert!(in_head(root, "other/x.rs"));
+    assert_eq!(
+        git(root, &["status", "--porcelain"]).trim(),
+        "D  other/x.rs"
+    );
+}
+
 fn ids(ts: &[Task]) -> Vec<&str> {
     ts.iter().map(|t| t.id.as_str()).collect()
 }
