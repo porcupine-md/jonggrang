@@ -373,6 +373,7 @@ pub struct Keybinds {
     pub hide_agent: ActionKeybinds,
     pub show_hidden_agent: ActionKeybinds,
     pub pane_menu: ActionKeybinds,
+    pub sessions: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -561,6 +562,7 @@ impl Config {
             hide_agent: empty_action!(),
             show_hidden_agent: empty_action!(),
             pane_menu: empty_action!(),
+            sessions: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -699,6 +701,7 @@ impl Config {
             apply_action!(keybinds.hide_agent, hide_agent, source);
             apply_action!(keybinds.show_hidden_agent, show_hidden_agent, source);
             apply_action!(keybinds.pane_menu, pane_menu, source);
+            apply_action!(keybinds.sessions, sessions, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,
@@ -2490,6 +2493,37 @@ switch_tab = "prefix+?"
         assert!(!kb.hide_agent.matches_prefix(&shift_i));
         assert!(kb.show_hidden_agent.matches_prefix(&shift_i));
         assert!(kb.pane_menu.matches_prefix(&m));
+    }
+
+    #[test]
+    fn default_sessions_key_is_prefix_shift_s_and_conflict_free() {
+        let config = Config::default();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            !diagnostics.iter().any(|diag| diag.contains("sessions")),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.sessions),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('s'),
+                KeyModifiers::SHIFT
+            ))]
+        );
+        let shift_s = KeyEvent::new(KeyCode::Char('S'), KeyModifiers::empty());
+        let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::empty());
+        assert!(kb.sessions.matches_prefix(&shift_s));
+        assert!(!kb.sessions.matches_prefix(&s));
+        for (name, other) in [
+            ("split_vertical", &kb.split_vertical),
+            ("show_board", &kb.show_board),
+            ("hide_agent", &kb.hide_agent),
+            ("pane_menu", &kb.pane_menu),
+            ("help", &kb.help),
+        ] {
+            assert!(!other.matches_prefix(&shift_s), "{name} also matches S");
+        }
     }
 
     #[test]

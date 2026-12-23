@@ -356,6 +356,7 @@ pub(crate) fn keybind_help_groups(
         "show a hidden jonggrang agent",
     );
     help.action(AGENTS, &k.pane_menu, "pane menu (right-click menu)");
+    help.action(AGENTS, &k.sessions, "sessions: status, jump, stop, remove");
     help.indexed(AGENTS, &k.focus_agent, "focus agent 1-9");
     help.action(AGENTS, &k.goto, "find agent, pane or workspace");
     help.action(AGENTS, &k.open_notification_target, "jump to notification");

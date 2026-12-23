@@ -159,6 +159,7 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # hide_agent = "prefix+i" # hide the focused jonggrang agent pane (it keeps running)
 # show_hidden_agent = "prefix+shift+i" # pick a hidden jonggrang agent to show
 # pane_menu = ["prefix+m", "shift+f10", "menu"] # the right-click pane menu, from the keyboard
+# sessions = "prefix+shift+s" # session list: status, jump, stop, remove
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
 # remote_image_paste = "ctrl+v" # only active in jonggrang runtime --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"

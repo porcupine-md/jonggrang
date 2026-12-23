@@ -2,6 +2,18 @@ use super::*;
 
 impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
+        let mut items = self.target_items();
+        if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
+            // Every space menu reaches the session list.
+            items.push(ClientContextMenuItem {
+                label: "Sessions…".into(),
+                action: ClientContextMenuAction::OpenSessions,
+            });
+        }
+        items
+    }
+
+    fn target_items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
         let item = |label: &'static str, action| ClientContextMenuItem {
@@ -125,6 +137,10 @@ impl ClientContextMenuOverlay {
                     .collect::<Vec<_>>();
                 items.push(item("New tab", Action::MovePaneToNewTab));
                 items
+            }
+            ClientContextMenuTarget::Sessions { view } => super::sessions::session_menu_items(view),
+            ClientContextMenuTarget::SessionActions { entry } => {
+                super::sessions::session_action_items(entry)
             }
         }
     }
@@ -257,7 +273,16 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        if action == ClientContextMenuAction::OpenSessions {
+            self.open_sessions_overlay_at(menu.x, menu.y, outcome);
+            return;
+        }
+        let origin = (menu.x, menu.y);
         match menu.target {
+            target @ (ClientContextMenuTarget::Sessions { .. }
+            | ClientContextMenuTarget::SessionActions { .. }) => {
+                self.activate_sessions_action(target, origin, action, outcome);
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -675,6 +700,7 @@ impl ClientShellState {
                             detail: "Closes its pane; its task goes back to the queue.".to_owned(),
                             stop_agent: Some(jonggrang),
                             close_clone: None,
+                            session_action: None,
                         },
                     ));
                 }

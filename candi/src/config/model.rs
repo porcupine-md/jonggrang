@@ -396,6 +396,8 @@ pub struct KeysConfig {
     /// Open the focused pane's context menu from the keyboard.
     /// Default: ["prefix+m", "shift+f10", "menu"].
     pub pane_menu: BindingConfig,
+    /// Open the session list (status, jump, stop, remove). Default: "prefix+shift+s".
+    pub sessions: BindingConfig,
     /// Focus an agent by index 1-9. Unset by default.
     pub focus_agent: BindingConfig,
     /// Local-client shortcut that sends a clipboard image to a remote Candi session. Default: "ctrl+v".
@@ -543,6 +545,8 @@ pub(crate) struct KeysConfigOverlay {
     show_hidden_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_menu: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -695,6 +699,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(hide_agent);
         apply_field!(show_hidden_agent);
         apply_field!(pane_menu);
+        apply_field!(sessions);
         apply_field!(focus_agent);
         apply_field!(remote_image_paste);
         apply_field!(new_tab);
@@ -805,6 +810,7 @@ impl KeysConfig {
         copy_effective_action_field!(hide_agent, keybinds.hide_agent);
         copy_effective_action_field!(show_hidden_agent, keybinds.show_hidden_agent);
         copy_effective_action_field!(pane_menu, keybinds.pane_menu);
+        copy_effective_action_field!(sessions, keybinds.sessions);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
         copy_user_field!(remote_image_paste);
         copy_effective_action_field!(new_tab, keybinds.new_tab);
@@ -1196,6 +1202,7 @@ impl Default for KeysConfig {
                 "shift+f10".into(),
                 "menu".into(),
             ]),
+            sessions: BindingConfig::one("prefix+shift+s"),
             focus_agent: BindingConfig::empty(),
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),

@@ -78,6 +78,10 @@ impl ClientShellState {
                     self.open_focused_pane_menu(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::Sessions {
+                    self.open_sessions_overlay(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;

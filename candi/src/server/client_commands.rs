@@ -266,6 +266,22 @@ mod tests {
             actual.remove("jonggrang.root").as_deref(),
             Some("bbf61f9d5671c6285964a16bbbbf33fc9c636591b45e66a11f9f156579bf7215")
         );
+        assert_eq!(
+            actual.remove("session.list").as_deref(),
+            Some("a7b179d3558d3c545282b547a029d90027fc57a6b622e3a40a80c0adeaf056e1")
+        );
+        assert_eq!(
+            actual.remove("session.stop").as_deref(),
+            Some("d68257af9c2526075ad670948b8a62b17ecf6368c0f5194c519d9e8e14e01702")
+        );
+        assert_eq!(
+            actual.remove("session.delete").as_deref(),
+            Some("4c3a9b1cb6fca35a43729712f41d6661a649155eb149e7465c772f3f2a254553")
+        );
+        assert_eq!(
+            actual.remove("session.job.result").as_deref(),
+            Some("44f6cebac36535a3a7c96a09b21751d5c20a052d2f6513d81e4b6c529275f66c")
+        );
 
         assert_eq!(
             actual, expected,

@@ -10,6 +10,7 @@ mod panes;
 pub(crate) mod plugins;
 pub(super) mod responses;
 mod session;
+mod session_jobs;
 mod tabs;
 mod workspaces;
 mod worktrees;
@@ -1193,6 +1194,25 @@ impl App {
                 return self.handle_jonggrang_exec_result(request.id, params);
             }
             Method::JonggrangRoot(params) => return self.handle_jonggrang_root(request.id, params),
+            Method::SessionList(_) => {
+                return self
+                    .handle_session_job_start(request.id, session_jobs::SessionAction::List);
+            }
+            Method::SessionStop(params) => {
+                return self.handle_session_job_start(
+                    request.id,
+                    session_jobs::SessionAction::Stop(params.name),
+                );
+            }
+            Method::SessionDelete(params) => {
+                return self.handle_session_job_start(
+                    request.id,
+                    session_jobs::SessionAction::Delete(params.name),
+                );
+            }
+            Method::SessionJobResult(params) => {
+                return self.handle_session_job_result(request.id, params);
+            }
             Method::IntegrationList(_) => {
                 return self.handle_integration_list(request.id);
             }

@@ -250,6 +250,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             detail: "confirm".into(),
             stop_agent: None,
             close_clone: None,
+            session_action: None,
         }),
         ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),

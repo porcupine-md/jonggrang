@@ -2220,7 +2220,7 @@
               "type": "array"
             },
             "root": {
-              "description": "Project (or clone) directory: the command's cwd and `--root`.",
+              "description": "Project (or branch) directory: the command's cwd and `--root`.",
               "type": "string"
             }
           },
@@ -3927,6 +3927,31 @@
           },
           "required": [
             "socket_path"
+          ],
+          "type": "object"
+        },
+        "SessionJobParams": {
+          "description": "Poll a job started by `session.list`, `session.stop` or `session.delete`.",
+          "properties": {
+            "job": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "job"
+          ],
+          "type": "object"
+        },
+        "SessionNameParams": {
+          "description": "`session.stop` / `session.delete`: a candi session on the server's machine.",
+          "properties": {
+            "name": {
+              "description": "Session name as `session.list` reports it (`default` for the default session).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
           ],
           "type": "object"
         },
@@ -6358,6 +6383,70 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/JonggrangRootParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.stop",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/SessionNameParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.delete",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/SessionNameParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.job.result",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/SessionJobParams"
             }
           },
           "required": [
@@ -10592,6 +10681,50 @@
                 "roots"
               ],
               "type": "object"
+            },
+            {
+              "description": "`session.list`, `session.stop` or `session.delete` started a job on the\nserver: poll it with `session.job.result`.",
+              "properties": {
+                "job": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "session_job_started",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "job"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "`session.job.result`: `outcome` is absent while the job still runs.",
+              "properties": {
+                "job": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/SessionJobOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": {
+                  "const": "session_job_result",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "job"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -10631,6 +10764,123 @@
           },
           "required": [
             "live_handoff"
+          ],
+          "type": "object"
+        },
+        "SessionEntryInfo": {
+          "description": "One candi session on the server's machine.",
+          "properties": {
+            "current": {
+              "default": false,
+              "description": "The session of the server that answered.",
+              "type": "boolean"
+            },
+            "default": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "panes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "projects": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/SessionProjectInfo"
+              },
+              "type": "array"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "workspaces": {
+              "description": "Counts of a running session; absent when it did not answer in time.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "default",
+            "running"
+          ],
+          "type": "object"
+        },
+        "SessionJobOutcome": {
+          "description": "Outcome of a session job: the session list after the action.",
+          "properties": {
+            "error": {
+              "description": "Why the action failed (the list is still the current one).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/SessionEntryInfo"
+              },
+              "type": "array"
+            },
+            "stopping_current": {
+              "description": "`session.stop` named the answering server's own session: it stops\nshortly after this outcome is handed out, and clients should detach.",
+              "type": "boolean"
+            },
+            "success": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "success",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        "SessionProjectInfo": {
+          "description": "A jonggrang project whose `.jonggrang/runtime.json` names a session.",
+          "properties": {
+            "agents_live": {
+              "description": "Agents of the team that are not gone (`jonggrang status`).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "root": {
+              "description": "Project root on the server's machine.",
+              "type": "string"
+            },
+            "tasks_done": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tasks_total": {
+              "description": "Tasks on the board, cancelled ones left out.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "root"
           ],
           "type": "object"
         },

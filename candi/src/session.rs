@@ -481,6 +481,16 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Make `name` the session this process attaches to from now on (a client
+/// "jump"): like `--session <name>`, and inherited socket overrides no longer
+/// apply.
+pub(crate) fn switch_to(name: &str) -> Result<(), String> {
+    apply_explicit_name(name)?;
+    std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+    std::env::remove_var(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR);
+    Ok(())
+}
+
 fn apply_explicit_name(name: &str) -> Result<(), String> {
     let session = normalize_name(name)?;
     if let Some(session) = session {

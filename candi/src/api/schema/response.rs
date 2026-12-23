@@ -298,6 +298,17 @@ pub enum ResponseResult {
         #[serde(default)]
         exe_on_path: bool,
     },
+    /// `session.list`, `session.stop` or `session.delete` started a job on the
+    /// server: poll it with `session.job.result`.
+    SessionJobStarted {
+        job: String,
+    },
+    /// `session.job.result`: `outcome` is absent while the job still runs.
+    SessionJobResult {
+        job: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<super::session::SessionJobOutcome>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

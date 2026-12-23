@@ -253,6 +253,8 @@ pub(crate) enum ClientShellAction {
 #[derive(Default)]
 pub(crate) struct ClientShellInput {
     pub detach: bool,
+    /// Detach, then attach to this session ("Sessions…" jump).
+    pub session_switch: Option<String>,
     pub repaint: bool,
     pub resize: bool,
     pub query_host_appearance: bool,
@@ -545,6 +547,17 @@ pub(super) enum ClientContextMenuAction {
     /// Index into `ClientContextMenuTarget::MoveToTab::tabs`.
     MovePaneToTab(usize),
     MovePaneToNewTab,
+    /// Space menu "Sessions…": open the session list.
+    OpenSessions,
+    /// Index into `ClientContextMenuTarget::Sessions` rows: a click opens its actions.
+    SessionRow(usize),
+    SessionsRefresh,
+    /// A line of the session list that does nothing (loading, error, key hint).
+    SessionsInfo,
+    SessionJump,
+    SessionStop,
+    SessionDelete,
+    SessionsBack,
 }
 
 #[derive(Debug)]
@@ -586,6 +599,12 @@ pub(super) enum ClientContextMenuTarget {
         tabs: Vec<(String, String)>,
         new_tab_label: Option<String>,
     },
+    /// "Sessions…": the candi sessions of the server's machine.
+    Sessions { view: super::sessions::SessionsView },
+    /// What a clicked session row can do: jump, stop, remove.
+    SessionActions {
+        entry: crate::api::schema::SessionEntryInfo,
+    },
 }
 
 #[derive(Debug)]
@@ -619,6 +638,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) stop_agent: Option<super::jonggrang::JonggrangPane>,
     /// Confirming runs `jonggrang branch close` instead of closing anything.
     pub(super) close_clone: Option<super::jonggrang::CloneTarget>,
+    /// Confirming stops or removes a candi session ("Sessions…").
+    pub(super) session_action: Option<Box<super::sessions::SessionConfirm>>,
 }
 
 #[derive(Debug)]
@@ -992,6 +1013,12 @@ pub(crate) struct ClientShellState {
     pub(super) drop_upload_progress: Option<(String, std::time::Instant)>,
     /// jonggrang commands running on the server, polled by `tick_jonggrang`.
     pub(super) jonggrang_jobs: Vec<super::jonggrang::JonggrangJob>,
+    /// Session jobs ("Sessions…") running on the server, polled by `tick_sessions`.
+    pub(super) session_jobs: Vec<super::sessions::SessionJob>,
+    /// The session list the server last reported, shown while a refresh runs.
+    pub(super) sessions_last: Option<super::sessions::SessionsView>,
+    /// The current session is stopping: detach on the next tick.
+    pub(super) session_detach_requested: bool,
     /// Hidden-agent ledger rows per project root, as the server last reported them.
     pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerHidden>>,
     /// Project roots whose ledger `tick_jonggrang` should query.
@@ -1147,6 +1174,9 @@ impl ClientShellState {
             visible_endpoint_notice: None,
             drop_upload_progress: None,
             jonggrang_jobs: Vec::new(),
+            session_jobs: Vec::new(),
+            sessions_last: None,
+            session_detach_requested: false,
             jonggrang_ledgers: HashMap::new(),
             jonggrang_ledger_refresh: Vec::new(),
             jonggrang_servers: HashMap::new(),

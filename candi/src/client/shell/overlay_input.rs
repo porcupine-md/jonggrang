@@ -351,6 +351,9 @@ impl ClientShellState {
         }
 
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
+            if self.route_sessions_key(key, outcome) {
+                return;
+            }
             match key.code {
                 KeyCode::Esc => {
                     self.overlay = None;
@@ -636,6 +639,20 @@ impl ClientShellState {
         }
 
         if matches!(self.overlay, Some(ClientShellOverlay::ConfirmClose(_))) {
+            if key.code == KeyCode::Esc
+                && matches!(
+                    &self.overlay,
+                    Some(ClientShellOverlay::ConfirmClose(
+                        ClientConfirmCloseOverlay {
+                            session_action: Some(_),
+                            ..
+                        }
+                    ))
+                )
+            {
+                self.cancel_session_confirm(outcome);
+                return;
+            }
             if key.code == KeyCode::Enter {
                 self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc
@@ -862,6 +879,10 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        if let Some(action) = confirm.session_action {
+            self.accept_session_confirm(*action, outcome);
+            return;
+        }
         if let Some(target) = confirm.close_clone {
             self.close_clone(target, outcome);
             return;
@@ -1010,6 +1031,7 @@ impl ClientShellState {
                 detail: format!("{} — {scope}", workspace.label),
                 stop_agent: None,
                 close_clone: None,
+                session_action: None,
             },
         ));
         true

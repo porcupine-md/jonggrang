@@ -304,6 +304,18 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
 /// 2. If no server → spawn server daemon → wait for socket readiness
 /// 3. Run the thin client (which connects to the server)
 pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
+    loop {
+        attach_once(saved_federation)?;
+        // "Sessions…" jump: the client detached to attach to another session.
+        let Some(name) = crate::client::session_switch::take() else {
+            return Ok(());
+        };
+        crate::session::switch_to(&name).map_err(io::Error::other)?;
+        info!(session = %name, "switching to another session");
+    }
+}
+
+fn attach_once(saved_federation: bool) -> io::Result<()> {
     // The client requires terminal geometry before it can attach. Reject an
     // unusable terminal before socket lookup creates directories or starts a daemon.
     crate::platform::terminal_grid_size().map_err(|err| {

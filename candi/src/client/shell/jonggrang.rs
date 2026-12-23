@@ -414,6 +414,14 @@ pub(crate) enum JonggrangRequest {
         endpoint_id: ClientEndpointId,
         cwds: Vec<String>,
     },
+    /// `session.list` / `session.stop` / `session.delete` ("Sessions…").
+    SessionStart {
+        intent: super::sessions::SessionIntent,
+    },
+    /// `session.job.result` for `job`.
+    SessionPoll {
+        job: String,
+    },
 }
 
 /// A jonggrang command running on the server, polled until it ends.
@@ -787,6 +795,7 @@ impl ClientShellState {
         now: std::time::Instant,
         outcome: &mut ClientShellInput,
     ) {
+        self.tick_sessions(now, outcome);
         self.request_jonggrang_roots(outcome);
         for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
             self.start_jonggrang(
@@ -864,6 +873,10 @@ impl ClientShellState {
                 self.complete_jonggrang_roots(endpoint_id, cwds, result),
                 Vec::new(),
             ),
+            JonggrangRequest::SessionStart { intent } => {
+                self.complete_session_start(intent, result)
+            }
+            JonggrangRequest::SessionPoll { job } => self.complete_session_poll(job, result),
             JonggrangRequest::Start { purpose } => match result {
                 Ok(ResponseResult::JonggrangExecStarted { job }) => {
                     self.jonggrang_jobs.push(JonggrangJob {
@@ -1221,6 +1234,7 @@ impl ClientShellState {
             ),
                 stop_agent: None,
                 close_clone: Some(target),
+                session_action: None,
             },
         ));
     }

@@ -148,6 +148,10 @@ operations::define_operations! {
     JonggrangExec(JonggrangExecParams) => "jonggrang.exec", false, true;
     JonggrangExecResult(JonggrangExecResultParams) => "jonggrang.exec.result", false, true;
     JonggrangRoot(JonggrangRootParams) => "jonggrang.root", false, true;
+    SessionList(EmptyParams) => "session.list", false, true;
+    SessionStop(SessionNameParams) => "session.stop", false, true;
+    SessionDelete(SessionNameParams) => "session.delete", false, true;
+    SessionJobResult(SessionJobParams) => "session.job.result", false, true;
 }
 
 #[cfg(test)]

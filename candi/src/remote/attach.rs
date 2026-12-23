@@ -55,8 +55,31 @@ const WINDOWS_REMOTE_INSTALL_DIR_MARKER: &str = "candi-remote-install-dir:1:";
 const WINDOWS_REMOTE_INSTALL_RESULT_MARKER: &str = "candi-remote-install-result:1:";
 const SSH_CONTROL_SOCKET_NAME: &str = "ctl";
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
-    let session_name = crate::session::active_name()
+    let mut session_name = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
+    let switch_file = std::env::temp_dir().join(format!(
+        "candi-remote-switch-{}-{}",
+        std::process::id(),
+        short_socket_hash(&remote.target, "switch")
+    ));
+    loop {
+        let _ = std::fs::remove_file(&switch_file);
+        run_remote_session(&remote, &session_name, &switch_file)?;
+        // "Sessions…" jump: the client asked for another session on this host.
+        let Some(next) = crate::client::session_switch::take_from_file(&switch_file) else {
+            return Ok(());
+        };
+        eprintln!("switching to session {next} on {}", remote.target);
+        session_name = next;
+    }
+}
+
+fn run_remote_session(
+    remote: &RemoteLaunch,
+    session_name: &str,
+    switch_file: &Path,
+) -> io::Result<()> {
+    let session_name = session_name.to_owned();
     let local_socket = local_forward_socket_path(&remote.target, &session_name);
     let program = crate::process_args()
         .into_iter()
@@ -107,6 +130,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         remote.keybindings,
         &remote.target,
         &session_name,
+        switch_file,
     )
 }
 
@@ -3735,10 +3759,15 @@ fn run_client_process(
     keybindings: RemoteKeybindings,
     target: &str,
     session: &str,
+    switch_file: &Path,
 ) -> io::Result<()> {
     let exe = crate::platform::launch_executable()?;
     let mut command = Command::new(exe);
     command.args(crate::launch_prefix()).arg("client");
+    command.env(
+        crate::client::session_switch::SWITCH_FILE_ENV_VAR,
+        switch_file,
+    );
     configure_remote_client_environment(
         &mut command,
         local_socket,

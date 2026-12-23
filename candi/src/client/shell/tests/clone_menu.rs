@@ -104,7 +104,14 @@ fn linked_checkout_outside_the_clones_folder_has_no_close_clone() {
     snap.workspaces[1].new_workspace_cwd = "/elsewhere/feature".into();
     let mut state = state_with(snap);
     let items = labels(&mut state, "ws_2");
-    assert_eq!(items, vec!["Rename".to_owned(), "Close".to_owned()]);
+    assert_eq!(
+        items,
+        vec![
+            "Rename".to_owned(),
+            "Close".to_owned(),
+            "Sessions…".to_owned()
+        ]
+    );
 }
 
 /// A clone on the user's own branch (`feat/login`, folder `feat-login`) is

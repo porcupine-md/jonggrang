@@ -1,0 +1,42 @@
+# Sessions…
+
+The session list shows every candi session on the server's machine and lets
+you jump to one, stop it, or remove it.
+
+Open it with:
+
+- **`prefix+shift+s`** (default keybinding `keys.sessions`; rebind or unbind it in
+  `config.toml`),
+- **Sessions…** at the bottom of any space's right-click menu,
+- **sessions…** in the sidebar's launcher menu.
+
+Each row shows:
+
+- `●` running or `○` stopped, and the session name,
+- `(current)` for the session this client is attached to,
+- the number of spaces and panes of a running session,
+- for a jonggrang team (a project whose `.jonggrang/runtime.json` names the
+  session), the project path, the live agents and the done/total tasks.
+
+| Key | Action |
+| --- | --- |
+| `↵` | Jump: detach, then attach this terminal to that session (a stopped session is started) |
+| `s` | Stop the session, after a confirmation. Stopping the session you are in asks twice, then detaches |
+| `d` | Remove a stopped session's saved state, after a confirmation. Running and `default` sessions are refused |
+| `r` | Refresh the list |
+| `↑` `↓` / `j` `k` | Move |
+| `esc` | Close (on a confirmation: back to the list) |
+
+With the mouse, clicking a row opens its actions: **Jump to**, **Stop…** or
+**Remove…**, and **Back**.
+
+## Remote attach
+
+All listing, stopping and removing runs on the server, through the API methods
+`session.list`, `session.stop`, `session.delete` and `session.job.result`. Under
+`jonggrang attach --remote <host>` the list is the remote machine's, and a jump
+reconnects the SSH bridge to the chosen session on the same host.
+
+A client viewing a saved SSH machine as a secondary endpoint can list and
+manage that machine's sessions, but it only jumps from the server it was started
+for.

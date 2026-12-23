@@ -190,6 +190,7 @@ pub(super) fn prefix_hints(keybinds: &LiveKeybindConfig) -> Vec<KeyHint> {
         single(&k.pane_menu, "menu", 4),
         single(&k.hide_agent, "hide", 4),
         single(&k.show_hidden_agent, "unhide", 4),
+        single(&k.sessions, "sessions", 16),
     ];
     hints.extend(entries.into_iter().flatten());
     hints.push(KeyHint {
@@ -794,6 +795,7 @@ mod tests {
                 "m menu",
                 "i hide",
                 "I unhide",
+                "S sessions",
                 "esc cancel",
             ]
         );
