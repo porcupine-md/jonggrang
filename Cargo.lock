@@ -1135,6 +1135,7 @@ dependencies = [
  "jg-view",
  "libc",
  "ratatui",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 similar.workspace = true
+regex.workspace = true
 libc = "0.2"
 ratatui = "0.30"
 jg-view = { path = "../jg-view" }

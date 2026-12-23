@@ -12,6 +12,7 @@ mod autoscale;
 mod board;
 mod clone;
 mod compact;
+mod e2e;
 mod engine;
 #[cfg(test)]
 mod fakecandi;
@@ -244,6 +245,11 @@ enum Cmd {
     /// Agent registry (for scripts and tests).
     #[command(subcommand, hide = true)]
     Agent(AgentCmd),
+    /// End-to-end scenarios (e2e/*.yaml), each in a throwaway sandbox with
+    /// its own candi session: `e2e run [SCENARIO...] [--real claude|pi]
+    /// [--keep]`, `e2e list`.
+    #[command(subcommand)]
+    E2e(e2e::E2eCmd),
     /// Agent harnesses: `harness list` shows each one, whether it is
     /// supported, installed (path, version) and where its integration lives.
     #[command(subcommand)]
@@ -481,6 +487,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::Skill { topic, list } = &cli.cmd {
         return skill::run(topic.as_deref(), *list, json);
     }
+    let cli = match cli.cmd {
+        Cmd::E2e(c) => return e2e::run(c, json),
+        cmd => Cli { cmd, ..cli },
+    };
     if let Cmd::Harness(HarnessCmd::List) = &cli.cmd {
         let root = project::resolve_root(cli.root.as_deref());
         return harnesscmd::list(&root, json);
@@ -577,6 +587,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
         Cmd::Harness(_) => unreachable!("handled above"),
+        Cmd::E2e(_) => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(

@@ -1,0 +1,80 @@
+# `jonggrang attach --remote` and drop-upload against a real SSH host
+# ($JG_E2E_REMOTE, default `l4`; SKIP when key auth to it fails).
+#
+# Nothing outside one private temp dir on the host is touched: the binary
+# under test is uploaded to ~/.cache/jg-e2e/<id>/bin (never ~/.local/bin),
+# and the sandbox's ssh wrapper prefixes every remote command with
+# $E2E_REMOTE_PREFIX, which puts that bin first on PATH (so attach finds it
+# and installs nothing) and points XDG_CONFIG_HOME / XDG_STATE_HOME /
+# XDG_RUNTIME_DIR into the temp dir (the session `jg-e2e-<id>`, its data and
+# the drop-upload dir live there; `candi` links to `candi-dev`, as in the
+# local sandbox, for debug builds). Teardown stops that session, kills only
+# processes running from the temp dir and removes it.
+name: remote-attach
+description: attach --remote to a throwaway session on an SSH host, drop-upload a file
+timeout: 420
+requires:
+  - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
+    reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)
+  - run: command -v script && command -v gzip
+    reason: needs `script` (util-linux) and gzip
+env:
+  E2E_REMOTE_PREFIX: 'D="$HOME/.cache/jg-e2e/${E2E_ID}"; PATH="$D/bin:$PATH"; XDG_CONFIG_HOME="$D/config"; XDG_STATE_HOME="$D/state"; XDG_RUNTIME_DIR="$D/run"; export D PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR; '
+steps:
+  - name: a private temp dir on the host
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'mkdir -p "$D/bin" "$D/config/candi-dev" "$D/state/candi-dev" "$D/run" && chmod 700 "$D" "$D/run" &&
+      ln -s candi-dev "$D/config/candi" && ln -s candi-dev "$D/state/candi" && echo "dir $D"'
+    expect: 'dir (/\S+/\.cache/jg-e2e/${E2E_ID})'
+    save: RDIR
+  - name: upload the binary under test (stripped, gzipped)
+    run: >-
+      (strip -o "$E2E_SANDBOX/jg-up" "$E2E_BIN" 2>/dev/null || cp "$E2E_BIN" "$E2E_SANDBOX/jg-up") &&
+      gzip -1c "$E2E_SANDBOX/jg-up" | ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'gunzip > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" && "$D/bin/jonggrang" --version'
+    expect: '(?m)^jonggrang '
+    timeout: 300
+  - name: the remote side resolves jonggrang to the temp copy
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'command -v jonggrang'
+    expect: '(?m)^${RDIR}/bin/jonggrang$'
+  - name: a file to drop
+    run: head -c 4096 /dev/urandom > "$E2E_SANDBOX/drop-${E2E_ID}.png" && sha256sum "$E2E_SANDBOX/drop-${E2E_ID}.png"
+    expect: '^([0-9a-f]{64})'
+    save: DROP_SHA
+  - name: attach (client here, server on the host) in a pty fed from a fifo
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in" && (sleep 600 > "$E2E_SANDBOX/in" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" /dev/null < "$E2E_SANDBOX/in"
+    env: {TERM: xterm-256color}
+  - name: the session runs on the host with a pane
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list'
+    expect: '"pane_id": "([^"]+)"'
+    save: RPANE
+    timeout: 45
+  - name: the pane's shell is up
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e screen --session jg-e2e-${E2E_ID} ${RPANE}'
+    expect: '\S'
+    timeout: 60
+  - name: drop the file (a bracketed paste of its local path)
+    run: printf '\033[200~%s\033[201~' "$E2E_SANDBOX/drop-${E2E_ID}.png" > "$E2E_SANDBOX/in"
+  - name: the paste reached the pane rewritten to a server path
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e screen --session jg-e2e-${E2E_ID} ${RPANE}'
+    expect: '(/\S*jonggrang-drop-\S*?drop-${E2E_ID}\S*?\.png)'
+    not_expect: '${E2E_SANDBOX}/drop-'
+    save: RPATH
+    timeout: 60
+  - name: the uploaded file is on the host, same bytes, inside the temp dir
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "sha256sum '${RPATH}'"
+    expect: '^${DROP_SHA}\s+${RDIR}/'
+  - name: nothing was installed outside the temp dir
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'test ! -e "$HOME/.local/bin/jonggrang"'
+teardown:
+  - name: stop the session on the host, kill its leftovers, remove the temp dir
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'case "$D" in */.cache/jg-e2e/*) ;; *) exit 3;; esac;
+      [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
+      pkill -f "^$D/bin/jonggrang " ; sleep 1; pkill -9 -f "^$D/bin/jonggrang ";
+      rm -rf "$D"; rmdir "$HOME/.cache/jg-e2e" 2>/dev/null; test ! -e "$D"'
+    timeout: 60

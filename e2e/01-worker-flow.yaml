@@ -1,0 +1,35 @@
+# The whole team flow with fake harnesses (no LLM): `up` starts the lead and
+# a reviewer, the lead adds a worker, the worker claims the task, edits its
+# leased file and calls task_done; the gate passes, the task waits in
+# approval, the reviewer approves it and the task commit exists.
+name: worker-flow
+description: up, lead adds a worker, claim, edit, gate, approval, review, commit
+real_ok: true
+timeout: 180
+files:
+  src/a.txt: "a\n"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: >-
+      jonggrang task add --id edit-a --title "Edit a" --goal "Append a line to src/a.txt."
+      --paths src/a.txt --accept "grep -q edited src/a.txt"
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - agent: {name: lead, role: lead, kind: claude}
+  - agent: {name: reviewer, role: reviewer}
+  - pane: {agent: reviewer}
+    expect: "e2e-fake: claude agent \\S+ role reviewer ready"
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - agent: {name: worker-1, role: worker}
+  - pane: {agent: worker-1}
+    expect: "e2e-fake: claimed edit-a"
+  - task: {id: edit-a, status: done, assignee: worker-1}
+    timeout: 60
+  - pane: {agent: reviewer}
+    expect: "e2e-fake: approved edit-a"
+  - run: git log --format=%s -n 5
+    expect: "edit-a"
+  - run: cat src/a.txt
+    expect: "edited by e2e fake for edit-a"
+  - lease: {glob: src/a.txt, held: false}

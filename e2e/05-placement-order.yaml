@@ -1,0 +1,22 @@
+# Tab order with placement `tab`: the main tab, workers by number,
+# reviewers, then files/git, hidden last (jonggrang.yaml docs).
+name: placement-order
+description: tabs ordered main, workers by number, reviewers, hidden last
+timeout: 90
+known_fail: "after a second `agent add` the tabs are [team, worker-2, worker-1, reviewer]: sort_tabs (placement.rs) leaves worker-2 before worker-1"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - layout:
+      tabs: [team, worker-1, worker-2, reviewer]
+    timeout: 10
+  - run: jonggrang agent hide worker-2
+    as: lead
+  - layout:
+      tabs: [team, worker-1, reviewer, hidden]
+    timeout: 10
