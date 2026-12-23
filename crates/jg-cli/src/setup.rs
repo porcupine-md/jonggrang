@@ -315,6 +315,22 @@ pub fn init(root: &Path, a: InitArgs, json: bool) -> anyhow::Result<i32> {
 
 use jg_hook::on_path;
 
+/// The command names harness `kind` may be installed as (its spec's
+/// `commands`, as `jonggrang harness list` uses them; e.g. qodercli is
+/// `qoder` or `qodercli`), else the kind itself.
+fn harness_commands(kind: &str) -> Vec<&str> {
+    match jg_hook::harness::get(kind) {
+        Some(spec) if !spec.commands.is_empty() => spec.commands.to_vec(),
+        _ => vec![kind],
+    }
+}
+
+/// The first of [`harness_commands`] that `lookup` finds.
+fn harness_on_path(kind: &str, lookup: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    harness_commands(kind).into_iter().find_map(lookup)
+}
+
+
 pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
     let mut checks: Vec<(String, bool, String)> = Vec::new();
     let mut add = |name: &str, ok: bool, detail: String| checks.push((name.into(), ok, detail));
@@ -331,9 +347,13 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         Err(e) => add("candi", false, e.to_string()),
     }
     for k in KINDS {
-        match on_path(k) {
+        match harness_on_path(k, on_path) {
             Some(p) => add(&format!("{k} on PATH"), true, p.display().to_string()),
-            None => add(&format!("{k} on PATH"), false, "not found".into()),
+            None => add(
+                &format!("{k} on PATH"),
+                false,
+                format!("not found (looked for {})", harness_commands(k).join(", ")),
+            ),
         }
     }
     let db = jg_core::db_path(root);
@@ -390,4 +410,31 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(if all_ok { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod doctor_tests {
+    use super::*;
+
+    #[test]
+    fn doctor_looks_for_every_command_name_of_a_harness() {
+        let only = |name: &'static str| {
+            move |cmd: &str| (cmd == name).then(|| PathBuf::from(format!("/bin/{cmd}")))
+        };
+        assert_eq!(
+            harness_on_path("qodercli", only("qoder")),
+            Some(PathBuf::from("/bin/qoder"))
+        );
+        assert_eq!(
+            harness_on_path("qodercli", only("qodercli")),
+            Some(PathBuf::from("/bin/qodercli"))
+        );
+        assert_eq!(harness_on_path("claude", only("qoder")), None);
+        assert_eq!(
+            harness_on_path("claude", only("claude")),
+            Some(PathBuf::from("/bin/claude"))
+        );
+        assert!(harness_commands("qodercli").contains(&"qoder"));
+        assert_eq!(harness_commands("nosuch"), ["nosuch"]);
+    }
 }

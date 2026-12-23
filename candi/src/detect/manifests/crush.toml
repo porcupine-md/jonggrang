@@ -1,0 +1,38 @@
+id = "crush"
+version = "2026.12.23.1"
+min_engine_version = 3
+updated_at = "2026-12-23T00:00:00Z"
+aliases = []
+
+# UNVERIFIED: written from Crush's source (charmbracelet/crush, internal/tui),
+# not from live pane reads; Crush was not installed where this was written.
+#
+# Tool permission requests open a dialog titled "Permission Required" with
+# "Allow", "Allow for Session" and "Deny" buttons. While a turn runs, the
+# chat shows a spinner with "Thinking…" (or "Thinking...") above the editor.
+# PTY activity stays the main working signal; these rules only add the
+# blocked state and a visible-working hint.
+
+[[rules]]
+id = "permission_dialog_blocked"
+state = "blocked"
+priority = 1200
+region = "whole_recent"
+visible_blocker = true
+contains = ["Permission Required"]
+
+[[rules]]
+id = "permission_buttons_blocked"
+state = "blocked"
+priority = 1190
+region = "bottom_non_empty_lines(12)"
+visible_blocker = true
+contains = ["Allow for Session", "Deny"]
+
+[[rules]]
+id = "thinking_working"
+state = "working"
+priority = 800
+region = "bottom_non_empty_lines(8)"
+visible_working = true
+line_regex = ['^\s*\S?\s*Thinking(?:…|\.\.\.)\s*$']

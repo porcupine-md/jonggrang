@@ -72,10 +72,11 @@ pub enum Agent {
     Letta,
     Maki,
     Muse,
+    Crush,
 }
 
 impl Agent {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -100,9 +101,10 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Crush,
     ];
 
-    pub const SCREEN_MANIFEST_AGENTS: [Self; 22] = [
+    pub const SCREEN_MANIFEST_AGENTS: [Self; 23] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -125,6 +127,7 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Crush,
     ];
 }
 
@@ -154,6 +157,7 @@ pub fn agent_label(agent: Agent) -> &'static str {
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Crush => "crush",
     }
 }
 
@@ -184,12 +188,30 @@ pub fn interactive_agent_executable(agent: Agent) -> &'static str {
         Agent::Grok => "grok",
         Agent::Hermes => "hermes",
         Agent::Kilo => "kilo",
-        Agent::Qodercli => "qodercli",
+        Agent::Qodercli => qodercli_executable(command_on_path),
         Agent::Qwen => "qwen",
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Crush => "crush",
     }
+}
+
+/// Qoder's CLI installs as `qodercli`; its docs also name the binary
+/// `qoder`. Use `qodercli` unless only `qoder` is on PATH.
+pub(crate) fn qodercli_executable(on_path: impl Fn(&str) -> bool) -> &'static str {
+    if !on_path("qodercli") && on_path("qoder") {
+        "qoder"
+    } else {
+        "qodercli"
+    }
+}
+
+/// An executable file named `cmd` in a `PATH` directory.
+fn command_on_path(cmd: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| dir.join(cmd).is_file())
+    })
 }
 
 pub fn parse_agent_label(agent: &str) -> Option<Agent> {
@@ -229,6 +251,7 @@ fn lookup_agent(name: &str) -> Option<Agent> {
         "letta" | "letta-code" | "letta code" => Some(Agent::Letta),
         "maki" => Some(Agent::Maki),
         "muse" | "muse-code" | "muse-cli" => Some(Agent::Muse),
+        "crush" => Some(Agent::Crush),
         _ if is_muse_versioned_binary(name) => Some(Agent::Muse),
         _ => None,
     }
@@ -1022,6 +1045,9 @@ mod tests {
         assert_eq!(identify_agent("ghcs"), Some(Agent::GithubCopilot));
         assert_eq!(identify_agent("grok"), Some(Agent::Grok));
         assert_eq!(identify_agent("grok-build"), Some(Agent::Grok));
+        assert_eq!(identify_agent("crush"), Some(Agent::Crush));
+        assert_eq!(parse_agent_label("crush"), Some(Agent::Crush));
+        assert_eq!(parse_canonical_agent_label("crush"), Some(Agent::Crush));
         assert_eq!(identify_agent("hermes"), Some(Agent::Hermes));
         assert_eq!(identify_agent("hermes-agent"), Some(Agent::Hermes));
         assert_eq!(identify_agent("kilo"), Some(Agent::Kilo));
@@ -1112,16 +1138,34 @@ mod tests {
             (Agent::Grok, "grok"),
             (Agent::Hermes, "hermes"),
             (Agent::Kilo, "kilo"),
-            (Agent::Qodercli, "qodercli"),
+            (Agent::Qodercli, qodercli_executable(command_on_path)),
             (Agent::Qwen, "qwen"),
             (Agent::Letta, "letta"),
             (Agent::Maki, "maki"),
             (Agent::Muse, "muse"),
+            (Agent::Crush, "crush"),
         ];
         assert_eq!(expected.len(), Agent::ALL.len());
         for (agent, executable) in expected {
             assert_eq!(interactive_agent_executable(agent), executable);
         }
+    }
+
+    #[test]
+    fn qodercli_falls_back_to_qoder_on_path() {
+        assert_eq!(qodercli_executable(|_| true), "qodercli");
+        assert_eq!(qodercli_executable(|_| false), "qodercli", "neither: the canonical name");
+        assert_eq!(qodercli_executable(|cmd| cmd == "qoder"), "qoder");
+        assert_eq!(qodercli_executable(|cmd| cmd == "qodercli"), "qodercli");
+    }
+
+    #[test]
+    fn crush_has_a_manifest_for_blocked_and_working() {
+        assert!(Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Crush));
+        let blocked = "Permission Required\n  bash: rm -rf build\n  Allow   Allow for Session   Deny\n";
+        assert_eq!(detect_state(Some(Agent::Crush), blocked), AgentState::Blocked);
+        let working = "> fix the tests\n\n⠋ Thinking…\n";
+        assert_eq!(detect_state(Some(Agent::Crush), working), AgentState::Working);
     }
 
     #[test]
