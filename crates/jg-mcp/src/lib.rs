@@ -138,6 +138,17 @@ pub fn serve_live(
     serve_watched(input, output, id, ledger, inbox, deliver, probe, watch)
 }
 
+/// The caller's role is its agent's ledger row, whatever the caller was
+/// given (e.g. a spoofed `JG_ROLE`). An agent without a row keeps the given
+/// role: the CLI already took it from the ledger, or there is none.
+fn ledger_role(id: &Identity, ledger: &dyn Ledger) -> Identity {
+    let mut id = id.clone();
+    if let Some(row) = id.agent.as_deref().and_then(|a| ledger.get_agent(a).ok()) {
+        id.role = Some(row.role);
+    }
+    id
+}
+
 /// [`serve_live`] watching `watch` for a replaced binary (tests inject one).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_watched(
@@ -150,6 +161,7 @@ pub(crate) fn serve_watched(
     probe: Option<Probe>,
     watch: stale::ExeWatch,
 ) -> Result<()> {
+    let id = &ledger_role(id, ledger);
     let server = Server {
         id,
         ledger,

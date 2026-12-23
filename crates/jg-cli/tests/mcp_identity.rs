@@ -60,10 +60,21 @@ fn project() -> tempfile::TempDir {
 /// a shell (the fake ancestor) whose environment is `outer`. The shell
 /// waits for it, so it stays the server's parent.
 fn mcp(cwd: &Path, outer: &[(&str, &Path)], inner: &[(&str, &str)]) -> (Vec<Value>, String) {
+    mcp_call(cwd, outer, inner, "task_current", json!({}))
+}
+
+/// [`mcp`] calling `tool` with `args`.
+fn mcp_call(
+    cwd: &Path,
+    outer: &[(&str, &Path)],
+    inner: &[(&str, &str)],
+    tool: &str,
+    args: Value,
+) -> (Vec<Value>, String) {
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "task_current", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args}}),
     ]
     .iter()
     .map(|v| v.to_string() + "\n")
@@ -161,32 +172,66 @@ fn stripped_env_outside_the_project_takes_the_ancestors_root() {
     assert!(!err, "{text}");
 }
 
-/// Explicit JG_* env wins over the ancestor.
+/// A spoofed JG_AGENT/JG_ROLE under an agent's process (THREAT-MODEL W2):
+/// the ancestor's agent wins, its ledger role (reviewer) applies, the
+/// mismatch is reported, and lead-only tools are refused.
 #[test]
-fn explicit_env_wins_over_the_ancestor() {
+fn spoofed_env_under_an_agent_ancestor_is_ignored() {
     let d = project();
     jg(
         d.path(),
-        &[
-            "agent", "register", "--name", "worker-2", "--role", "worker", "--kind", "claude",
-        ],
+        &["agent", "register", "--name", "boss", "--role", "lead", "--kind", "claude"],
     );
     let root = d.path().to_str().unwrap();
-    let (replies, _) = mcp(
+    let inner = [
+        ("PATH", "/usr/bin:/bin"),
+        ("JG_AGENT", "boss"),
+        ("JG_ROLE", "lead"),
+        ("JG_ROOT", root),
+    ];
+    let outer = [("JG_AGENT", Path::new("worker-1")), ("JG_ROOT", d.path())];
+    let (replies, stderr) = mcp_call(
         d.path(),
-        &[("JG_AGENT", Path::new("worker-1")), ("JG_ROOT", d.path())],
-        &[
-            ("PATH", "/usr/bin:/bin"),
-            ("JG_AGENT", "worker-2"),
-            ("JG_ROLE", "worker"),
-            ("JG_ROOT", root),
-        ],
+        &outer,
+        &inner,
+        "task_add",
+        json!({"title": "escalate", "goal": "x", "paths": ["a"]}),
     );
     let ins = instructions(&replies);
     assert!(
-        ins.contains("You are agent \"worker-2\" with role worker."),
+        ins.contains("You are agent \"worker-1\" with role reviewer."),
         "{ins}"
     );
+    let (text, err) = tool_text(&replies);
+    assert!(err && text.contains("only the lead"), "{text}");
+    assert!(stderr.contains("JG_AGENT=boss ignored"), "{stderr}");
+}
+
+/// No agent ancestor (a human's shell or script): JG_AGENT names the
+/// agent, but JG_ROLE=lead does not make a reviewer row a lead.
+#[test]
+fn without_an_ancestor_env_names_the_agent_and_the_ledger_the_role() {
+    let d = project();
+    let root = d.path().to_str().unwrap();
+    let (replies, _) = mcp_call(
+        d.path(),
+        &[],
+        &[
+            ("PATH", "/usr/bin:/bin"),
+            ("JG_AGENT", "worker-1"),
+            ("JG_ROLE", "lead"),
+            ("JG_ROOT", root),
+        ],
+        "task_add",
+        json!({"title": "escalate", "goal": "x", "paths": ["a"]}),
+    );
+    let ins = instructions(&replies);
+    assert!(
+        ins.contains("You are agent \"worker-1\" with role reviewer."),
+        "{ins}"
+    );
+    let (text, err) = tool_text(&replies);
+    assert!(err && text.contains("only the lead"), "{text}");
 }
 
 /// No ancestor runs as an agent of the project: tools fail with an error

@@ -154,17 +154,16 @@ impl Caller {
         }
     }
 
-    /// The caller of this process. An agent cannot shed its identity by
-    /// clearing `JG_AGENT`: the `JG_AGENT` an ancestor process of this
-    /// project started with wins over the own env, and the candi pane the
+    /// The caller of this process ([`crate::identity::resolve`]). An agent
+    /// cannot shed its identity by clearing or changing `JG_AGENT`: the
+    /// `JG_AGENT` an ancestor process of this project started with wins
+    /// over the own env (a disagreement is recorded as `identity.mismatch`), and the candi pane the
     /// process runs in (`CANDI_PANE_ID`, own or an ancestor's) names its
     /// agent too. See [`Caller::resolve`].
     pub fn from_env(p: &Project) -> anyhow::Result<Caller> {
-        let nonempty = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-        let anc = ancestor_context(&p.root);
-        let agent = anc.agent.or_else(|| nonempty("JG_AGENT"));
-        let pane = anc.pane.or_else(|| nonempty("CANDI_PANE_ID"));
-        Caller::resolve(p, agent.as_deref(), pane.as_deref())
+        let who = crate::identity::resolve(&p.root, None, false);
+        who.report_mismatch(&p.ledger, "pane");
+        Caller::resolve(p, who.agent.as_deref(), who.pane.as_deref())
     }
 
     /// The caller from an agent id/name/alias and the candi pane the process

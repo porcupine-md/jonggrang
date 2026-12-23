@@ -874,6 +874,31 @@ fn task_block() {
     assert!(l.leases.borrow().is_empty());
 }
 
+/// The role is the agent's ledger row, not the role the caller was given
+/// (a spoofed `JG_ROLE=lead` on a worker).
+#[test]
+fn the_ledger_row_overrides_a_claimed_role() {
+    let l = FakeLedger::new();
+    l.register_agent(AgentInfo {
+        id: "worker-1".into(),
+        name: "worker-1".into(),
+        aliases: vec![],
+        role: Role::Worker,
+        kind: "claude".into(),
+        pane_id: None,
+        status: "idle".into(),
+        context_used: None,
+        last_seen: 0,
+    })
+    .unwrap();
+    let i = FakeInbox::default();
+    let spoof = ident(Some("worker-1"), Some(Role::Lead));
+    let args = json!({"title":"x","goal":"y","paths":["a"]});
+    let (t, err) = call("task_add", args, &spoof, &l, &i);
+    assert!(err && t.contains("only the lead"), "{t}");
+    assert!(l.tasks.borrow().is_empty());
+}
+
 #[test]
 fn task_add_lead_only() {
     let l = FakeLedger::new();

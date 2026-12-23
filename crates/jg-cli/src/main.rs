@@ -31,6 +31,7 @@ mod rename;
 mod report;
 mod reviewflow;
 mod runtime;
+mod identity;
 mod security;
 mod setup;
 mod skill;

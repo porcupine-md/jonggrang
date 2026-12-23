@@ -277,55 +277,37 @@ pub fn rows_with_live(
 
 /// `jonggrang mcp`: serve on stdio. Uses the real ledger when the project is
 /// initialised; otherwise tools fail with a clear error.
-/// Who `jonggrang mcp` serves: `--agent` / `JG_AGENT` / `JG_ROLE` when set.
+/// Who `jonggrang mcp` serves ([`crate::identity::resolve`]): the agent of
+/// the nearest ancestor process that runs as an agent (of the project at
+/// `root`, or, when no `JG_ROOT` named it, of any project, whose `JG_ROOT`
+/// is then the root), else `--agent` / `JG_AGENT`. An ancestor that
+/// disagrees with them wins and an `identity.mismatch` event is recorded.
 /// Some harnesses spawn stdio MCP servers with a minimal environment (kimi
-/// via fastmcp, others on the MCP Python/TS SDKs), so without them the agent
-/// is read from the nearest ancestor process that runs as an agent: of the
-/// project at `root`, or, when no `JG_ROOT` named it, of any project (whose
-/// `JG_ROOT` is then the root). Ancestors' environments are fixed at their
-/// exec; tool arguments never name the caller. The role comes from the
-/// agent's ledger row, else the ancestor's `JG_ROLE`.
+/// via fastmcp, others on the MCP Python/TS SDKs): the ancestor covers
+/// them. The role is the agent's ledger row, never `JG_ROLE`; tool
+/// arguments never name the caller.
 fn mcp_identity(root: &std::path::Path, agent: Option<String>) -> Identity {
-    let env_role = std::env::var("JG_ROLE")
-        .ok()
-        .and_then(|r| Role::parse(r.trim()));
-    let mut id = Identity {
-        agent: agent_opt(agent),
-        role: env_role,
-        root: root.to_path_buf(),
-    };
-    if id.agent.is_some() {
-        return id;
-    }
-    let mut anc = crate::pane::ancestor_context(root);
-    if anc.agent.is_none()
-        && std::env::var_os("JG_ROOT").is_none_or(|r| r.is_empty())
-        && crate::project::resolve_root(None) == root
-    {
-        anc = crate::pane::ancestor_context_any();
-        if let Some(r) = anc.root.clone().filter(|_| anc.agent.is_some()) {
-            id.root = r;
-        }
-    }
-    let Some(agent) = anc.agent else {
+    let who = crate::identity::resolve(root, agent, true);
+    let ledger = crate::project::is_initialised(&who.root)
+        .then(|| crate::project::open(&who.root).ok())
+        .flatten();
+    if who.agent.is_none() {
         eprintln!(
             "jonggrang mcp: no agent: JG_AGENT is not set and no ancestor process runs as an \
              agent of {}; the harness started this MCP server without the agent's JG_* \
              environment",
-            id.root.display()
+            who.root.display()
         );
-        return id;
-    };
-    if id.role.is_none() {
-        id.role = crate::project::is_initialised(&id.root)
-            .then(|| crate::project::open(&id.root).ok())
-            .flatten()
-            .and_then(|p| p.ledger.get_agent(&agent).ok())
-            .map(|a| a.role)
-            .or_else(|| anc.role.as_deref().and_then(|r| Role::parse(r.trim())));
     }
-    id.agent = Some(agent);
-    id
+    let role = ledger.as_ref().and_then(|p| {
+        who.report_mismatch(&p.ledger, "mcp");
+        who.role(&p.ledger)
+    });
+    Identity {
+        agent: who.agent,
+        role,
+        root: who.root,
+    }
 }
 
 pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32> {

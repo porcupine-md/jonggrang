@@ -49,7 +49,11 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
   blocked: path tricks, symlinks, Bash forms the hook does not parse. Where: S1, S6. Why: A1, A2. (assumed)
 - W2 An agent gains lead or human rights: spoofs `JG_AGENT`/`JG_ROLE`, starts its own `jonggrang mcp` or
   `jonggrang pane` with a forged identity, reaches pane_run / pane_send on another pane, or another
-  project's panes. Where: S2, S3. Why: A4, A6. (assumed)
+  project's panes. Where: S2, S3. Why: A4, A6. (assumed) Status: env spoofing of `jonggrang mcp` fixed
+  (task mcp-identity-ancestor-wins): `mcp` and `pane` share one resolver in which an agent ancestor wins
+  over `JG_AGENT`/`--agent` (a disagreement is recorded as `identity.mismatch`) and the role is always the
+  resolved agent's ledger row, never `JG_ROLE` (I8, I11). Still open: a process with no agent ancestor
+  (e.g. started via candi outside the hooks, S5/W3) is trusted to name its agent through env.
 - W3 An agent reaches the candi socket API directly (bypassing `jonggrang pane` space checks) to send
   input to the human's or another agent's pane, or to call `jonggrang.exec`. Where: S5, S1. Why: A6. (assumed)
 - W4 A remote host (P5) or a crafted paste makes the local client upload or run something the user did not
@@ -108,7 +112,8 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 - invariants:
   - I8 The caller is taken from the nearest ancestor process of this project with `JG_AGENT` (fixed at
     exec), before the own env; an agent named in another live agent's pane is refused. Enforced:
-    `crates/jg-cli/src/pane.rs` `Caller::from_env`, `Caller::resolve`, `ancestor_context`.
+    `crates/jg-cli/src/identity.rs` `resolve`, `crates/jg-cli/src/pane.rs` `Caller::from_env`,
+    `Caller::resolve`, `ancestor_context`.
   - I9 Every target resolves inside the team's recorded workspace; panes of other workspaces or sessions are
     refused even by exact id. Enforced: `crates/jg-cli/src/pane.rs` (space resolution against `pane.list`).
   - I10 Workers and reviewers may send / key only to their own agent pane; `run` is lead only; `close`
@@ -118,11 +123,13 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 ### S3 MCP server (task, lease, link, memory, agent tools) and stale-binary guard
 - paths: `crates/jg-mcp/src/**`, `crates/jg-cli/src/link.rs`, `crates/jg-core/src/lib.rs`, `crates/jg-core/src/review.rs`, `crates/jg-core/src/leasereq.rs`
 - reached by: P2, P3
-- input: JSON-RPC tool arguments over stdio; caller identity from `JG_AGENT`/`JG_ROLE` env, else the
-  nearest agent ancestor process and its ledger role.
+- input: JSON-RPC tool arguments over stdio; caller from the nearest agent ancestor process, else
+  `JG_AGENT`/`--agent`; role from the agent's ledger row (`JG_ROLE` is ignored).
 - invariants:
-  - I11 Tool arguments never name the caller; identity comes from env or ancestor process. Enforced:
-    `crates/jg-cli/src/link.rs` `mcp_identity`.
+  - I11 Tool arguments never name the caller; the agent comes from the nearest agent ancestor process
+    (winning over env, a mismatch recorded as `identity.mismatch`), else env; the role always from the
+    agent's ledger row. Enforced: `crates/jg-cli/src/identity.rs` `resolve`, `crates/jg-cli/src/link.rs`
+    `mcp_identity`, `crates/jg-mcp/src/lib.rs` `ledger_role`.
   - I12 task_add and agent-management tools are refused unless the caller's role is lead. Enforced:
     `crates/jg-mcp/src/lib.rs` `task_add`, `lead_only`.
   - I13 Once the binary at the server's exe path changes (dev/ino/mtime/len), every result carries the
