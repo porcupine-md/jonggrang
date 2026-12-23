@@ -270,6 +270,10 @@ pub struct SessionConfig {
     pub resume_agents_on_restore: bool,
     /// Milliseconds between automatic agent restores. Zero disables spacing.
     pub startup_per_agent_delay_ms: u32,
+    /// Opening a session whose server runs an older build upgrades that server
+    /// in place (live handoff, panes keep running). Default: true. `false`
+    /// keeps the old server and prints how to restart it instead.
+    pub auto_upgrade: bool,
 }
 
 impl Default for SessionConfig {
@@ -277,6 +281,7 @@ impl Default for SessionConfig {
         Self {
             resume_agents_on_restore: true,
             startup_per_agent_delay_ms: 100,
+            auto_upgrade: true,
         }
     }
 }
@@ -1540,6 +1545,13 @@ agent_panel_scope = "current"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.ui.agent_panel_sort, AgentPanelSortConfig::Spaces);
+    }
+
+    #[test]
+    fn session_auto_upgrade_defaults_on_and_parses_off() {
+        assert!(Config::default().session.auto_upgrade);
+        let config: Config = toml::from_str("[session]\nauto_upgrade = false\n").unwrap();
+        assert!(!config.session.auto_upgrade);
     }
 
     #[test]

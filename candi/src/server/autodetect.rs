@@ -187,6 +187,45 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
     )))
 }
 
+/// Opening a session whose server runs an older build: hand its panes to this
+/// binary (live handoff) before attaching. See [`super::upgrade`]. A failure
+/// leaves the old server running; the attach then goes on against it.
+fn upgrade_running_server() {
+    let status = match read_server_status() {
+        Ok(Some(status)) => status,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(%error, "no server status for the upgrade check");
+            return;
+        }
+    };
+    let import_exe = crate::platform::launch_executable().ok();
+    let client_build = import_exe
+        .as_deref()
+        .and_then(super::upgrade::build_of_path);
+    let plan = super::upgrade::plan(
+        status.version.as_deref(),
+        status.capabilities.as_ref(),
+        &crate::build_info::version(),
+        client_build.as_ref(),
+    );
+    let enabled =
+        super::upgrade::enabled(crate::config::Config::load().config.session.auto_upgrade);
+    let mut handoff = super::upgrade::LocalHandoff {
+        api_socket: crate::api::socket_path(),
+        client_socket: client_socket_path(),
+        ready_timeout: SERVER_READY_TIMEOUT,
+    };
+    let outcome = super::upgrade::run(
+        plan,
+        enabled,
+        import_exe,
+        crate::session::active_restart_after_update_guidance,
+        &mut handoff,
+    );
+    super::upgrade::report(&outcome);
+}
+
 // ---------------------------------------------------------------------------
 // Server spawning
 // ---------------------------------------------------------------------------
@@ -330,6 +369,7 @@ fn attach_once(saved_federation: bool) -> io::Result<()> {
     let startup = is_server_listening().and_then(|listening| {
         if listening {
             info!("server already running, attaching as client");
+            upgrade_running_server();
             if saved_federation {
                 Ok(())
             } else {

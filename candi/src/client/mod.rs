@@ -32,6 +32,7 @@ mod input;
 mod loop_config;
 mod notifications;
 pub(crate) mod session_switch;
+pub(crate) mod startup_notice;
 mod shell;
 mod shell_runtime;
 mod startup;

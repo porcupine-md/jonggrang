@@ -10728,8 +10728,39 @@
             }
           ]
         },
+        "ServerBuild": {
+          "description": "Which build of the binary a process runs: compared on attach to decide\nwhether the running server is older than the binary opening the session.",
+          "properties": {
+            "exe_mtime_ms": {
+              "description": "Modification time of the executable, milliseconds since the Unix epoch.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fingerprint": {
+              "description": "Changes with every build: the compile-time build id when set, else\nthe executable's size and modification time.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "fingerprint",
+            "exe_mtime_ms"
+          ],
+          "type": "object"
+        },
         "ServerCapabilities": {
           "properties": {
+            "build": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ServerBuild"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identity of the binary this server process runs, taken when it started.\nAbsent from servers built before sessions upgraded themselves in place."
+            },
             "detached_server_daemon": {
               "default": false,
               "type": "boolean"

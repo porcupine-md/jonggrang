@@ -75,6 +75,7 @@ fn default_capabilities() -> Option<ServerCapabilities> {
         surface_interest: true,
         health_check: true,
         ssh_agent_registration: false,
+        build: crate::server::upgrade::own_build(),
     })
 }
 
@@ -1406,6 +1407,7 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                build: None,
             }),
             None,
             None,

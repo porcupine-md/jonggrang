@@ -104,14 +104,20 @@ fn run_remote_session(
         manage_ssh_config,
         session_name.clone(),
     );
+    // Live handoff is the default where the server supports it: `--handoff`
+    // forces it, `--no-upgrade` / `[session] auto_upgrade = false` opt out.
+    let auto_upgrade =
+        crate::server::upgrade::enabled(crate::config::Config::load().config.session.auto_upgrade);
+    let live_handoff = remote.live_handoff || auto_upgrade;
     let prepared_remote =
-        prepare_remote_candi(&remote_ssh, remote.live_handoff, require_surface_interest)?;
-    ensure_remote_server_ready(
+        prepare_remote_candi(&remote_ssh, live_handoff, require_surface_interest)?;
+    let startup_notice = ensure_remote_server_ready(
         &remote_ssh,
         &prepared_remote.remote_candi,
         prepared_remote.stop_after_install_approved,
-        remote.live_handoff,
+        live_handoff,
         require_surface_interest,
+        auto_upgrade,
     )?;
 
     let _bridge = SshStdioBridge::start(
@@ -131,6 +137,7 @@ fn run_remote_session(
         &remote.target,
         &session_name,
         switch_file,
+        startup_notice.as_ref(),
     )
 }
 
@@ -253,12 +260,14 @@ impl SavedSshSetup {
         } = self;
         let prepared =
             prepare_discovered_remote_candi(&ssh, remote_candi, &candidates, false, true)?;
+        // Saved machines prepare in the background: no in-place upgrade here.
         ensure_remote_server_ready(
             &ssh,
             &prepared.remote_candi,
             prepared.stop_after_install_approved,
             false,
             true,
+            false,
         )?;
 
         // The bridge already owns daemon startup. EOF closes only this temporary attachment,
@@ -2298,6 +2307,8 @@ enum RemoteServerStatus {
         health_check: bool,
         live_handoff: bool,
         detached_server_daemon: bool,
+        /// Build the running server reports (absent before in-place upgrades).
+        build: Option<crate::api::schema::ServerBuild>,
     },
     NotRunning,
 }
@@ -2320,13 +2331,16 @@ impl RemoteServerStatus {
     }
 }
 
+/// Make the remote session's server usable before attaching. Returns the
+/// toast for the client (`title`, `body`) when the server was upgraded in place.
 fn ensure_remote_server_ready(
     ssh: &RemoteSsh,
     remote_candi: &RemoteCandi,
     stop_after_install_approved: bool,
     live_handoff_enabled: bool,
     require_surface_interest: bool,
-) -> io::Result<()> {
+    auto_upgrade: bool,
+) -> io::Result<Option<(String, String)>> {
     let status = remote_server_status(ssh, remote_candi, require_surface_interest)?;
     let RemoteServerStatus::Running {
         version,
@@ -2335,9 +2349,10 @@ fn ensure_remote_server_ready(
         health_check,
         live_handoff,
         detached_server_daemon,
+        build,
     } = status
     else {
-        return Ok(());
+        return Ok(None);
     };
 
     let Some(reason) = remote_server_restart_reason(
@@ -2347,12 +2362,20 @@ fn ensure_remote_server_ready(
         surface_interest,
         health_check,
     ) else {
-        return Ok(());
+        // Compatible, but maybe an older build than the one installed there.
+        return Ok(upgrade_remote_server(
+            ssh,
+            remote_candi,
+            version.as_deref(),
+            build.as_ref(),
+            live_handoff,
+            auto_upgrade,
+        ));
     };
 
     if live_handoff_enabled && live_handoff {
         match live_handoff_remote_server(ssh, remote_candi) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(None),
             Err(err) => {
                 eprintln!("remote live handoff failed: {err}");
                 eprintln!("falling back to remote server restart.");
@@ -2362,13 +2385,107 @@ fn ensure_remote_server_ready(
 
     if stop_after_install_approved {
         stop_remote_server(ssh, remote_candi)?;
-        return Ok(());
+        return Ok(None);
     }
 
     if confirm_remote_server_stop(&ssh.destination(), version.as_deref(), reason)? {
         stop_remote_server(ssh, remote_candi)?;
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Live handoff of the remote session's server to the binary prepared on the
+/// remote host (the server host's newest installed build, not this laptop's).
+struct RemoteHandoff<'a> {
+    ssh: &'a RemoteSsh,
+    remote_candi: &'a RemoteCandi,
+}
+
+impl crate::server::upgrade::Handoff for RemoteHandoff<'_> {
+    fn live_handoff(
+        &mut self,
+        _params: crate::api::schema::ServerLiveHandoffParams,
+    ) -> io::Result<()> {
+        // The prepared remote binary's own protocol and version, not ours.
+        live_handoff_remote_server(self.ssh, self.remote_candi)
+    }
+
+    fn wait_ready(&mut self) -> io::Result<()> {
+        // `server live-handoff` returns once the replacement serves; the
+        // bridge then starts or reaches it.
+        Ok(())
+    }
+}
+
+/// A compatible remote server on an older build than the prepared remote
+/// binary: upgrade it in place. Also warns when this laptop's binary is older
+/// than the remote one. Returns the toast on success.
+fn upgrade_remote_server(
+    ssh: &RemoteSsh,
+    remote_candi: &RemoteCandi,
+    server_version: Option<&str>,
+    server_build: Option<&crate::api::schema::ServerBuild>,
+    live_handoff: bool,
+    auto_upgrade: bool,
+) -> Option<(String, String)> {
+    let prepared = match remote_client_status(ssh, remote_candi) {
+        Ok(Some(status)) => status,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::debug!(%error, "no prepared remote binary status for the upgrade check");
+            return None;
+        }
+    };
+    let prepared_version = prepared.version.as_deref()?;
+    if let Some(warning) = local_client_older_warning(&current_version(), prepared_version) {
+        eprintln!("{warning}");
+    }
+    let plan = crate::server::upgrade::plan_parts(
+        server_version,
+        server_build,
+        live_handoff,
+        prepared_version,
+        prepared.build.as_ref(),
+    );
+    if matches!(
+        plan,
+        crate::server::upgrade::UpgradePlan::ServerNewer { .. }
+    ) {
+        // The remote server already runs something newer than what is installed there.
+        return None;
+    }
+    let stop = remote_candi
+        .executable
+        .session_command(&ssh.session_name, &["server", "stop"]);
+    let target = ssh.target().to_owned();
+    let guidance = move || {
+        format!(
+            "To use the new build on {target}, stop its server (this exits its pane processes): `{stop}`, then attach again."
+        )
+    };
+    let mut handoff = RemoteHandoff { ssh, remote_candi };
+    let outcome = crate::server::upgrade::run(plan, auto_upgrade, None, guidance, &mut handoff);
+    match outcome {
+        crate::server::upgrade::UpgradeOutcome::Upgraded { from, to } => Some((
+            crate::server::upgrade::UPGRADED_TITLE.to_owned(),
+            crate::server::upgrade::upgraded_body(&from, &to),
+        )),
+        other => {
+            crate::server::upgrade::report(&other);
+            None
+        }
+    }
+}
+
+/// Warning when this (local) binary is an older release than the remote's.
+fn local_client_older_warning(local: &str, remote: &str) -> Option<String> {
+    (crate::server::upgrade::compare_versions(local, remote) == Some(std::cmp::Ordering::Less))
+        .then(|| {
+            format!(
+                "warning: this machine's {} (v{local}) is older than the remote's (v{remote}); update it here too.",
+                RemoteProgram::current().name
+            )
+        })
 }
 
 fn confirm_remote_install_with_running_server(
@@ -2411,6 +2528,7 @@ fn confirm_remote_install_with_running_server(
         health_check,
         live_handoff,
         detached_server_daemon,
+        ..
     } = &status
     else {
         return Ok(false);
@@ -2549,6 +2667,9 @@ fn probe_remote_endpoint(
 struct RemoteClientStatusJson {
     #[serde(default)]
     version: Option<String>,
+    /// Build of the prepared binary (absent before in-place upgrades).
+    #[serde(default)]
+    build: Option<crate::api::schema::ServerBuild>,
     #[serde(default)]
     protocol: Option<u32>,
     #[serde(default)]
@@ -2594,6 +2715,8 @@ struct RemoteServerStatusJson {
 
 #[derive(Debug, Deserialize)]
 struct RemoteServerCapabilitiesJson {
+    #[serde(default)]
+    build: Option<crate::api::schema::ServerBuild>,
     live_handoff: bool,
     #[serde(default)]
     detached_server_daemon: bool,
@@ -2648,6 +2771,7 @@ fn parse_remote_server_status_json(status: &str) -> io::Result<RemoteServerStatu
         detached_server_daemon: capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.detached_server_daemon),
+        build: capabilities.and_then(|capabilities| capabilities.build),
     })
 }
 
@@ -3760,6 +3884,7 @@ fn run_client_process(
     target: &str,
     session: &str,
     switch_file: &Path,
+    startup_notice: Option<&(String, String)>,
 ) -> io::Result<()> {
     let exe = crate::platform::launch_executable()?;
     let mut command = Command::new(exe);
@@ -3768,6 +3893,12 @@ fn run_client_process(
         crate::client::session_switch::SWITCH_FILE_ENV_VAR,
         switch_file,
     );
+    if let Some((title, body)) = startup_notice {
+        command.env(
+            crate::client::startup_notice::STARTUP_NOTICE_ENV_VAR,
+            crate::client::startup_notice::env_value(title, body),
+        );
+    }
     configure_remote_client_environment(
         &mut command,
         local_socket,
@@ -4750,6 +4881,7 @@ mod tests {
         };
         let mut status = RemoteClientStatusJson {
             version: Some("0.1.0".into()),
+            build: None,
             protocol: Some(1),
             endpoint_protocol_generation: Some(
                 crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
@@ -6068,7 +6200,8 @@ function Get-Process {
                 surface_interest: true,
                 health_check: true,
                 live_handoff: true,
-                detached_server_daemon: true
+                detached_server_daemon: true,
+                build: None,
             }
         );
     }
@@ -6086,9 +6219,59 @@ function Get-Process {
                 surface_interest: false,
                 health_check: false,
                 live_handoff: false,
-                detached_server_daemon: false
+                detached_server_daemon: false,
+                build: None,
             }
         );
+    }
+
+    #[test]
+    fn remote_status_carries_the_build_and_plans_an_in_place_upgrade() {
+        let RemoteServerStatus::Running {
+            version,
+            build,
+            live_handoff,
+            ..
+        } = parse_remote_server_status_json(
+            r#"{"running":true,"version":"0.9.5","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true,"build":{"fingerprint":"10-1000","exe_mtime_ms":1000}}}"#,
+        )
+        .unwrap()
+        else {
+            panic!("running server expected");
+        };
+        let server_build = build.expect("server build parsed");
+        let prepared = parse_client_status_json(
+            r#"{"version":"0.9.5","protocol":22,"endpoint_protocol_generation":1,"build":{"fingerprint":"11-2000","exe_mtime_ms":2000}}"#,
+        )
+        .unwrap();
+        let plan = crate::server::upgrade::plan_parts(
+            version.as_deref(),
+            Some(&server_build),
+            live_handoff,
+            prepared.version.as_deref().unwrap(),
+            prepared.build.as_ref(),
+        );
+        assert!(
+            matches!(plan, crate::server::upgrade::UpgradePlan::Upgrade { .. }),
+            "{plan:?}"
+        );
+        // The same build installed and running: nothing to do.
+        let plan = crate::server::upgrade::plan_parts(
+            version.as_deref(),
+            Some(&server_build),
+            live_handoff,
+            "0.9.5",
+            Some(&server_build),
+        );
+        assert_eq!(plan, crate::server::upgrade::UpgradePlan::UpToDate);
+    }
+
+    #[test]
+    fn older_local_client_than_the_remote_gets_a_warning() {
+        assert!(local_client_older_warning("0.9.4", "0.9.5")
+            .is_some_and(|warning| warning.contains("older than the remote")));
+        assert!(local_client_older_warning("0.9.5", "0.9.5").is_none());
+        assert!(local_client_older_warning("1.0.0", "0.9.5").is_none());
     }
 
     #[test]

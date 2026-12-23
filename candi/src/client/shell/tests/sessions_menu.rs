@@ -425,3 +425,18 @@ fn refresh_relists_and_errors_show_in_the_list() {
     state.handle_input_bytes(b"\x1b");
     assert!(state.overlay.is_none());
 }
+
+#[test]
+fn queued_session_upgrade_notice_shows_once_on_the_first_snapshot() {
+    crate::client::startup_notice::set("Session upgraded", "v0.9.4 → v0.9.5, panes kept");
+    let state = state_with(snapshot());
+    assert_eq!(notice(&state), "v0.9.4 → v0.9.5, panes kept");
+    assert_eq!(
+        state
+            .visible_endpoint_notice
+            .as_ref()
+            .map(|notice| notice.title.as_str()),
+        Some("Session upgraded")
+    );
+    assert!(crate::client::startup_notice::take().is_none());
+}

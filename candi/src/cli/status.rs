@@ -259,6 +259,8 @@ struct ClientStatusJson {
     remote_host_bridge: bool,
     remote_bridge_idle_timeout: bool,
     binary: String,
+    /// Build of this binary: compared with a running server's to upgrade it in place.
+    build: Option<crate::api::schema::ServerBuild>,
     session: Option<String>,
 }
 
@@ -285,6 +287,8 @@ struct ServerCapabilitiesJson {
     surface_interest: bool,
     health_check: bool,
     ssh_agent_registration: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<crate::api::schema::ServerBuild>,
 }
 
 #[derive(Serialize)]
@@ -307,6 +311,7 @@ fn client_status_json() -> ClientStatusJson {
         remote_host_bridge: true,
         remote_bridge_idle_timeout: crate::platform::REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED,
         binary: current_exe_label(),
+        build: crate::server::upgrade::own_build(),
         session: crate::session::active_name(),
     }
 }
@@ -331,6 +336,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     surface_interest: capabilities.surface_interest,
                     health_check: capabilities.health_check,
                     ssh_agent_registration: capabilities.ssh_agent_registration,
+                    build: capabilities.build.clone(),
                 }),
             compatible: protocol.map(|value| value == crate::protocol::PROTOCOL_VERSION),
             endpoint_compatible: capabilities.as_ref().and_then(|capabilities| {
@@ -431,6 +437,7 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                build: None,
             }),
         }
     }

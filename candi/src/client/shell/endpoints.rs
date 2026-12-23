@@ -684,6 +684,7 @@ impl ClientShellState {
     ) {
         self.cache_endpoint_snapshot(endpoint_id, snapshot);
         self.apply_cached_endpoint_snapshot(endpoint_id);
+        self.show_startup_notice();
     }
 
     pub(crate) fn set_endpoint_snapshot_for_generation(
@@ -694,6 +695,23 @@ impl ClientShellState {
     ) {
         self.cache_endpoint_snapshot_for_generation(endpoint_id, generation, snapshot);
         self.apply_cached_endpoint_snapshot(endpoint_id);
+        self.show_startup_notice();
+    }
+
+    /// Show the notice the launcher queued before attaching (a session
+    /// upgrade), once the first snapshot of the attached server is in.
+    fn show_startup_notice(&mut self) {
+        if self.snapshot.is_none() {
+            return;
+        }
+        if let Some((title, body)) = crate::client::startup_notice::take() {
+            self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Info,
+                "session-upgraded",
+                title,
+                body,
+            );
+        }
     }
 
     fn apply_cached_endpoint_snapshot(&mut self, endpoint_id: &ClientEndpointId) {

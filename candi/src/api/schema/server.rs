@@ -55,4 +55,19 @@ pub struct ServerCapabilities {
     /// Supports connection-scoped `server.ssh_agent.register` on the local JSON API.
     #[serde(default)]
     pub ssh_agent_registration: bool,
+    /// Identity of the binary this server process runs, taken when it started.
+    /// Absent from servers built before sessions upgraded themselves in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<ServerBuild>,
+}
+
+/// Which build of the binary a process runs: compared on attach to decide
+/// whether the running server is older than the binary opening the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ServerBuild {
+    /// Changes with every build: the compile-time build id when set, else
+    /// the executable's size and modification time.
+    pub fingerprint: String,
+    /// Modification time of the executable, milliseconds since the Unix epoch.
+    pub exe_mtime_ms: u64,
 }

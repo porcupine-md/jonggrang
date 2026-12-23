@@ -350,6 +350,9 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # distinct static glyphs for blocked, working, done, idle, and unknown states.
 # status_indicators = "dots"
 
+# Agent status badge on each tab label (working ●, needs attention !, idle ○, done ✓).
+# tab_badges = true
+
 # Accent color for highlights, borders, and navigation UI.
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"
@@ -411,6 +414,10 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
+# Opening a session whose server runs an older build upgrades it in place with a
+# live handoff (panes keep running). false keeps the old server and prints how to
+# restart it. `--no-upgrade` (or CANDI_NO_UPGRADE=1) skips it for one attach.
+# auto_upgrade = true
 
 [remote]
 # Whether candi manages the ssh config used for `candi --remote`.
@@ -617,6 +624,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    let args = strip_no_upgrade(args);
 
     if remote_launch.is_some()
         && args.get(1).is_some()
@@ -758,7 +766,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
         println!("  --remote <target>   Attach through SSH to a remote Candi server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
-        println!("  --handoff           Opt into live handoff for remote attach");
+        println!("  --handoff           Live handoff for remote attach (default when supported)");
+        println!("  --no-upgrade        Attach without upgrading an older session server in place");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
         println!("  --version, -V       Print version and exit");
@@ -855,9 +864,38 @@ pub fn run(args: Vec<std::ffi::OsString>) -> io::Result<()> {
     Ok(())
 }
 
+/// `--no-upgrade` on the default launch command (attach): attach without
+/// upgrading an older session server in place. Removed from `args`.
+fn strip_no_upgrade(args: Vec<String>) -> Vec<String> {
+    let default_launch = args.iter().skip(1).all(|arg| arg.starts_with('-'));
+    if !default_launch || !args.iter().skip(1).any(|arg| arg == "--no-upgrade") {
+        return args;
+    }
+    server::upgrade::request_no_upgrade();
+    args.into_iter()
+        .enumerate()
+        .filter(|(index, arg)| *index == 0 || arg != "--no-upgrade")
+        .map(|(_, arg)| arg)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_upgrade_is_removed_from_the_default_launch_only() {
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            strip_no_upgrade(strs(&["candi", "--no-upgrade"])),
+            strs(&["candi"])
+        );
+        // A subcommand keeps its own arguments.
+        assert_eq!(
+            strip_no_upgrade(strs(&["candi", "pane", "--no-upgrade"])),
+            strs(&["candi", "pane", "--no-upgrade"])
+        );
+    }
 
     #[test]
     fn default_config_lists_ui_accent_before_nested_tables() {
