@@ -156,7 +156,7 @@ impl App {
         };
 
         if let Some(name) = normalized_name.as_deref() {
-            let conflicts = self.agent_name_conflicts(name, &resolved.terminal_id);
+            let conflicts = self.agent_name_conflicts(name, &resolved.terminal_id, resolved.ws_idx);
             if !conflicts.is_empty() {
                 return Err(AgentRenameError::DuplicateName {
                     name: name.to_string(),
@@ -221,16 +221,16 @@ impl App {
         .map_err(|_| AgentStartError::InvalidArgument)?;
         let persisted_agent_session =
             crate::agent_resume::persisted_session_from_launch_args(kind, &params.args);
-        let conflicts = self.agent_name_conflicts(&name, "");
+        let Some((ws_idx, pane_id)) = self.parse_current_public_pane_id(&params.pane_id) else {
+            return Err(AgentStartError::TargetNotFound(params.pane_id));
+        };
+        let conflicts = self.agent_name_conflicts(&name, "", ws_idx);
         if !conflicts.is_empty() {
             return Err(AgentStartError::DuplicateName {
                 name,
                 candidates: conflicts,
             });
         }
-        let Some((ws_idx, pane_id)) = self.parse_current_public_pane_id(&params.pane_id) else {
-            return Err(AgentStartError::TargetNotFound(params.pane_id));
-        };
         let terminal_id = self
             .state
             .workspaces
@@ -467,15 +467,22 @@ impl App {
         })
     }
 
+    /// Agents in workspace `ws_idx` already called `name`. Names are
+    /// unique per workspace (each workspace can hold its own team, each with
+    /// a `worker-1`); `<workspace_id>/<name>` targets one of them.
     fn agent_name_conflicts(
         &self,
         name: &str,
         except_terminal_id: &str,
+        ws_idx: usize,
     ) -> Vec<crate::api::schema::AgentInfo> {
+        let workspace_id = self.public_workspace_id(ws_idx);
         self.collect_agent_infos()
             .into_iter()
             .filter(|agent| {
-                agent.name.as_deref() == Some(name) && agent.terminal_id != except_terminal_id
+                agent.name.as_deref() == Some(name)
+                    && agent.terminal_id != except_terminal_id
+                    && agent.workspace_id == workspace_id
             })
             .collect()
     }

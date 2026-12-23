@@ -134,7 +134,12 @@ pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String>
 
 /// [`agent_args`] with `launch` (the harness's hook/tool args) after the
 /// permission and trust args, before the system prompt.
-fn agent_args_with(kind: &str, yolo: bool, root: &std::path::Path, launch: &[String]) -> Vec<String> {
+fn agent_args_with(
+    kind: &str,
+    yolo: bool,
+    root: &std::path::Path,
+    launch: &[String],
+) -> Vec<String> {
     let Some(spec) = jg_hook::harness::get(kind).filter(|s| s.available) else {
         return vec![];
     };
@@ -254,7 +259,8 @@ pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runti
     let valid = |p: &String| {
         !p.is_empty()
             && p.chars().any(|c| c != '*')
-            && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
     };
     let mut keep: Vec<String> = jg_hook::harness::env_allow(kind)
         .iter()
@@ -558,12 +564,25 @@ pub fn pane_spec(
     }
 }
 
-/// candi agent names are unique per session: use ours, or prefix with the
-/// project when it is taken.
-pub fn candi_name(h: &Candi, project: &str, name: &str) -> String {
-    let taken = |n: &str| h.call("agent.get", json!({"target": n})).is_ok();
-    if !taken(name) {
-        return name.to_string();
+/// The candi agent name for `name` in team workspace `ws`. candi names are
+/// unique per workspace (each workspace holds its own team), so every team
+/// keeps a plain `worker-1`. Prefixed with the project only when the name
+/// is taken in our own workspace, or by an older candi that still keeps
+/// names unique per session (it does not resolve `<ws>/<name>`).
+pub fn candi_name(h: &Candi, ws: &str, project: &str, name: &str) -> String {
+    let get = |t: &str| h.call("agent.get", json!({ "target": t }));
+    if get(&format!("{ws}/{name}")).is_err() {
+        match get(name) {
+            // Free everywhere, or ambiguous (only a per-workspace candi
+            // lets two workspaces share a name).
+            Err(_) => return name.to_string(),
+            Ok(r) => {
+                let other = r["agent"]["workspace_id"].as_str().unwrap_or_default();
+                if !other.is_empty() && other != ws && get(&format!("{other}/{name}")).is_ok() {
+                    return name.to_string();
+                }
+            }
+        }
     }
     let slug: String = project
         .to_lowercase()
@@ -969,7 +988,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // them until the kickoff is done), title, start.
     let hnames: Vec<String> = team
         .iter()
-        .map(|m| candi_name(&h, &project, &m.name))
+        .map(|m| candi_name(&h, &ws, &project, &m.name))
         .collect();
     let mut started = Vec::new();
     for ((m, pane), hname) in team.iter().zip(&panes).zip(&hnames) {
@@ -986,6 +1005,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         };
         let _ = h.set_title(pane, &crate::engine::pane_title(&info, None));
         p.ledger.register_agent(info)?;
+        p.ledger.set_agent_workspace(&m.id, &ws)?;
         if a.no_kickoff {
             p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
         } else {
@@ -1196,10 +1216,7 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
     let mut engine = Engine::new(json);
     loop {
         // A failed round must not stop the orchestrator (see tui::survive).
-        let (round, snap) = match engine
-            .tick(p)
-            .and_then(|r| Ok((r, board::snapshot(p, 8)?)))
-        {
+        let (round, snap) = match engine.tick(p).and_then(|r| Ok((r, board::snapshot(p, 8)?))) {
             Ok(v) => v,
             Err(e) => {
                 engine.note(format!("watch round failed (retrying): {e:#}"));
@@ -1290,6 +1307,47 @@ pub fn clock(at: i64) -> String {
 mod tests {
     use super::*;
 
+    /// A fake candi whose `agent.get` answers `known` targets (target →
+    /// workspace) and refuses everything else.
+    fn names_candi(
+        dir: &std::path::Path,
+        known: &'static [(&'static str, &'static str)],
+    ) -> crate::fakecandi::FakeCandi {
+        crate::fakecandi::FakeCandi::start(dir, move |method, params| match method {
+            "agent.get" => match known.iter().find(|(t, _)| params["target"] == *t) {
+                Some((_, ws)) => Ok(json!({"type": "agent_info", "agent": {"workspace_id": ws}})),
+                None => Err(("agent_not_found", "no".into())),
+            },
+            _ => Ok(json!({"type": "ok"})),
+        })
+    }
+
+    /// Two teams in one session each keep a plain `worker-1`; the project
+    /// prefix is only for a name taken in our own workspace, or an older
+    /// candi that keeps names unique per session.
+    #[test]
+    fn candi_names_are_per_workspace() {
+        let name = |known: &'static [(&'static str, &'static str)]| {
+            let dir = tempfile::tempdir().unwrap();
+            let c = names_candi(dir.path(), known);
+            let h = Candi::with_socket(&c.socket);
+            candi_name(&h, "w1", "jonggrang2", "worker-1")
+        };
+        assert_eq!(name(&[]), "worker-1");
+        // Team B's worker-1 in w2, on a candi that scopes names per workspace.
+        assert_eq!(
+            name(&[("worker-1", "w2"), ("w2/worker-1", "w2")]),
+            "worker-1"
+        );
+        // The same on an older candi (no `<ws>/<name>` targets).
+        assert_eq!(name(&[("worker-1", "w2")]), "jonggrang2-worker-1");
+        // Taken in our own workspace (a stale pane): prefixed.
+        assert_eq!(
+            name(&[("worker-1", "w1"), ("w1/worker-1", "w1")]),
+            "jonggrang2-worker-1"
+        );
+    }
+
     #[test]
     fn team_names_and_args() {
         let t = plan_team("claude", &["claude".into(), "pi".into()]).unwrap();
@@ -1323,11 +1381,20 @@ mod tests {
         );
         // Codex: the per-run trust override for the root only when trust
         // is granted; --ask leaves the dialog to the human.
-        let trusted = format!("projects={{\"{}\"={{trust_level=\"trusted\"}}}}", root.display());
+        let trusted = format!(
+            "projects={{\"{}\"={{trust_level=\"trusted\"}}}}",
+            root.display()
+        );
         let yolo = agent_args("codex", true, root);
-        assert!(yolo.windows(2).any(|w| w == ["-c", trusted.as_str()]), "{yolo:?}");
+        assert!(
+            yolo.windows(2).any(|w| w == ["-c", trusted.as_str()]),
+            "{yolo:?}"
+        );
         let ask = agent_args("codex", false, root);
-        assert!(!ask.iter().any(|a| a == "-c" || a.starts_with("projects=")), "{ask:?}");
+        assert!(
+            !ask.iter().any(|a| a == "-c" || a.starts_with("projects=")),
+            "{ask:?}"
+        );
         // Claude and Pi pass no trust args.
         assert!(!agent_args("claude", true, root).contains(&"-c".to_string()));
         assert!(!agent_args("pi", true, root).contains(&"-c".to_string()));
@@ -1403,7 +1470,9 @@ mod tests {
         // candi accepts every pattern (its charset, never a bare `*`).
         for p in SECRET_PATTERNS {
             assert!(p.chars().any(|c| c != '*'));
-            assert!(p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*'));
+            assert!(p
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*'));
         }
     }
 
@@ -1444,8 +1513,16 @@ mod tests {
 
         let x = agent_launch_with("codex", true, root, bin).unwrap();
         let at = |pfx: &str| x.args.iter().position(|a| a.starts_with(pfx)).unwrap();
-        assert!(at("projects=") < at("mcp_servers.jonggrang="), "{:?}", x.args);
-        assert!(x.args.iter().any(|a| a.starts_with("hooks={")), "{:?}", x.args);
+        assert!(
+            at("projects=") < at("mcp_servers.jonggrang="),
+            "{:?}",
+            x.args
+        );
+        assert!(
+            x.args.iter().any(|a| a.starts_with("hooks={")),
+            "{:?}",
+            x.args
+        );
 
         let o = agent_launch_with("opencode", true, root, bin).unwrap();
         assert!(o.args.is_empty(), "{:?}", o.args);

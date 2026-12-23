@@ -73,24 +73,25 @@ pub(crate) fn running(p: &Project) -> anyhow::Result<Running> {
     })
 }
 
-/// A candi tab, with the workspace it actually lives in. The `hidden`
-/// tab and a home tab can sit outside the workspace `up` recorded.
+/// A candi tab of the team's workspace (the one `up` recorded). Each
+/// workspace holds its own team, so tab lookups never leave it: another
+/// team's `hidden` or `team` tab is not ours.
 pub(crate) struct OpenTab {
     pub(crate) tab_id: String,
     pub(crate) workspace_id: String,
 }
 
+/// The tabs of the team's workspace.
 pub(crate) fn all_tabs(r: &Running) -> anyhow::Result<Vec<jg_runtime::TabSummary>> {
-    r.h.tab_list(None).context("tab.list")
+    r.h.tab_list(Some(&r.ws)).context("tab.list")
 }
 
-/// `label` in the runtime workspace, else the same label in any workspace.
+/// The tab labelled `label` in the team's workspace.
 pub(crate) fn open_tab(r: &Running, label: &str) -> anyhow::Result<Option<OpenTab>> {
     let tabs = all_tabs(r)?;
     let tab = tabs
         .iter()
-        .find(|t| t.label == label && t.workspace_id == r.ws)
-        .or_else(|| tabs.iter().find(|t| t.label == label));
+        .find(|t| t.label == label && t.workspace_id == r.ws);
     Ok(tab.map(|t| OpenTab {
         tab_id: t.tab_id.clone(),
         workspace_id: t.workspace_id.clone(),
@@ -522,7 +523,7 @@ fn launch(
         .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
     let launch = orchestrate::agent_launch(&m.kind, true, &p.root, &team.env_passthrough)?;
     let pane = orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?;
-    let hname = orchestrate::candi_name(&r.h, &p.name(), &m.name);
+    let hname = orchestrate::candi_name(&r.h, &r.ws, &p.name(), &m.name);
     p.ledger.register_agent(AgentInfo {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -534,6 +535,7 @@ fn launch(
         context_used: None,
         last_seen: now(),
     })?;
+    p.ledger.set_agent_workspace(&m.id, &r.ws)?;
     let info = p.ledger.get_agent(&m.id)?;
     let task = p.ledger.current_task(&m.id)?;
     let _ =
@@ -1373,13 +1375,19 @@ mod tests {
         );
     }
 
+    /// Another team's `team` tab in another workspace of the same session is
+    /// never ours: show goes back to our own workspace's tab.
     #[test]
-    fn show_uses_a_home_tab_in_another_workspace() {
+    fn show_never_uses_another_workspaces_tab() {
         let dir = tempfile::tempdir().unwrap();
         let c = serve(
             dir.path(),
-            vec![("th", "w2", "hidden"), ("tt", "w2", "team")],
-            vec![("p9", "th"), ("pboard", "tt")],
+            vec![
+                ("th", "w1", "hidden"),
+                ("tt", "w1", "team"),
+                ("tb", "w2", "team"),
+            ],
+            vec![("p9", "th"), ("pboard", "tt"), ("pother", "tb")],
             false,
         );
         let p = project_with(dir.path(), &c.socket);
@@ -1405,6 +1413,12 @@ mod tests {
             moves.iter().any(|m| {
                 m["params"]["destination"]["tab_id"] == "tt" && m["params"]["pane_id"] == "p9"
             }),
+            "{moves:?}"
+        );
+        assert!(
+            !moves
+                .iter()
+                .any(|m| m["params"]["destination"]["tab_id"] == "tb"),
             "{moves:?}"
         );
         assert!(p.ledger.hidden_origin("a2").unwrap().is_none());
@@ -1453,8 +1467,10 @@ mod tests {
         );
     }
 
+    /// The `hidden` tab is per workspace: another team's `hidden` tab (w2)
+    /// is left alone; ours is opened in the team's workspace.
     #[test]
-    fn hide_parks_in_a_hidden_tab_on_another_workspace() {
+    fn hide_parks_in_its_own_workspaces_hidden_tab() {
         let dir = tempfile::tempdir().unwrap();
         let c = serve(
             dir.path(),
@@ -1485,10 +1501,104 @@ mod tests {
         );
         let moves = c.calls("pane.move");
         assert!(
-            moves.iter().any(|m| {
-                m["params"]["pane_id"] == "p9" && m["params"]["destination"]["tab_id"] == "th"
-            }),
-            "expected a move into the other workspace's hidden tab, got {moves:?}"
+            !moves
+                .iter()
+                .any(|m| m["params"]["destination"]["tab_id"] == "th"),
+            "never into another workspace's hidden tab: {moves:?}"
         );
+        assert!(
+            moves.iter().any(|m| {
+                m["params"]["pane_id"] == "p9"
+                    && m["params"]["destination"]["type"] == "new_tab"
+                    && m["params"]["destination"]["workspace_id"] == "w1"
+                    && m["params"]["destination"]["label"] == "hidden"
+            }),
+            "{moves:?}"
+        );
+    }
+
+    /// Two teams in two workspaces of one session, each with its own
+    /// `worker-1`. `hide --all`, `compact on/off` and `show --all` in team A
+    /// (w1) never move, list or open anything of team B (w2).
+    #[test]
+    fn two_teams_in_one_session_never_touch_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = serve(
+            dir.path(),
+            vec![
+                ("ta", "w1", "team"),
+                ("tb", "w2", "team"),
+                ("hb", "w2", "hidden"),
+            ],
+            vec![
+                ("w1:p1", "ta"),
+                ("w1:p2", "ta"),
+                ("w2:p1", "tb"),
+                ("w2:p2", "tb"),
+                ("w2:p3", "hb"),
+            ],
+            false,
+        );
+        let team_dir = |ws: &str, board: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let p = crate::project::open_unchecked(d.path()).unwrap();
+            std::fs::write(
+                crate::link::runtime_file(d.path()),
+                json!({"socket": c.socket, "workspace": ws, "session": "test",
+                       "board_pane": board})
+                .to_string(),
+            )
+            .unwrap();
+            (d, p)
+        };
+        let (_da, a) = team_dir("w1", "w1:p1");
+        let (_db, b) = team_dir("w2", "w2:p1");
+        for (p, pane) in [(&a, "w1:p2"), (&b, "w2:p2")] {
+            p.ledger
+                .register_agent(agent("a2", "worker-1", pane))
+                .unwrap();
+            p.ledger.set_home_tab("a2", "team").unwrap();
+        }
+
+        assert_eq!(hide_all(&a, true).unwrap(), 0);
+        assert_eq!(
+            show(
+                &a,
+                ShowArgs {
+                    agent: None,
+                    all: true
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(crate::compact::run(&a, "on", true).unwrap(), 0);
+        assert_eq!(crate::compact::run(&a, "off", true).unwrap(), 0);
+
+        let reqs = c.requests.lock().unwrap().clone();
+        assert!(!reqs.is_empty());
+        for r in &reqs {
+            let p = &r["params"];
+            let text = p.to_string();
+            assert!(
+                !text.contains("w2"),
+                "team A touched team B: {} {text}",
+                r["method"]
+            );
+            assert!(
+                !["tb", "hb"]
+                    .iter()
+                    .any(|t| p["destination"]["tab_id"] == *t || p["tab_id"] == *t),
+                "{r}"
+            );
+        }
+        assert!(
+            c.calls("pane.move")
+                .iter()
+                .any(|m| m["params"]["pane_id"] == "w1:p2"),
+            "team A's worker-1 was hidden"
+        );
+        assert!(b.ledger.hidden_agents().unwrap().is_empty());
     }
 }

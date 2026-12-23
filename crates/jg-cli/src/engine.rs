@@ -1499,6 +1499,62 @@ mod tests {
     /// `agent add`: registered "starting" with a kickoff recorded; the
     /// session-start hook marks it idle; candi keeps the launch pending a
     /// moment, then the board sends the kickoff and the agent claims.
+    /// Two teams in two workspaces of one candi session, each with its own
+    /// `worker-1` and a pending kickoff: each board kicks off and nudges only
+    /// its own workspace's pane (by pane id, never by the shared name).
+    #[test]
+    fn two_teams_kick_off_only_their_own_worker_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Arc::new(Mutex::new(claude_pane("idle", false, true)));
+        let c = candi_with(dir.path(), status, Arc::new(Mutex::new(vec![])));
+        let team = |ws: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let p = crate::project::open_unchecked(d.path()).unwrap();
+            c.record_for(d.path());
+            ready_task(&p);
+            let mut a = agent(now());
+            a.pane_id = Some(format!("{ws}:p1"));
+            a.status = "starting".into();
+            p.ledger.register_agent(a).unwrap();
+            p.ledger.set_agent_workspace("worker-1", ws).unwrap();
+            set_kickoff(&p, "worker-1", &format!("kickoff {ws}"), "worker-1").unwrap();
+            // The hook's session start.
+            p.ledger.heartbeat("worker-1", Some("idle"), None).unwrap();
+            (d, p)
+        };
+        let (_da, a) = team("w1");
+        let (_db, b) = team("w2");
+        let targets = || -> Vec<String> {
+            c.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r["params"]["target"].as_str().map(str::to_string))
+                .collect()
+        };
+        let mut e = Engine::new(false);
+        e.tick(&a).unwrap();
+        e.tick(&a).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent[0]["params"]["text"], "kickoff w1", "{sent:?}");
+        let seen = sent.len();
+        assert!(
+            targets().iter().all(|t| t.starts_with("w1:")),
+            "{:?}",
+            targets()
+        );
+        assert!(
+            kickoff_pending(&b, "worker-1"),
+            "team B's kickoff untouched"
+        );
+
+        let mut e = Engine::new(false);
+        e.tick(&b).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent[seen]["params"]["target"], "w2:p1");
+        assert_eq!(sent[seen]["params"]["text"], "kickoff w2");
+    }
+
     #[test]
     fn added_agent_gets_its_kickoff_then_claims() {
         let dir = tempfile::tempdir().unwrap();

@@ -886,6 +886,55 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    /// Agent names are unique per workspace: two teams in one session each
+    /// have their own `worker-1`, but one workspace cannot hold two.
+    #[test]
+    fn agent_names_are_unique_per_workspace() {
+        let mut app = app_with_agent();
+        app.state.workspaces.push(Workspace::test_new("other-team"));
+        app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let ids: Vec<(usize, crate::layout::PaneId)> = app
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs[0]
+                    .layout
+                    .pane_ids()
+                    .into_iter()
+                    .map(move |pane| (ws_idx, pane))
+            })
+            .collect();
+        let mut panes = Vec::new();
+        for (ws_idx, pane) in ids {
+            let terminal_id = app.state.workspaces[ws_idx]
+                .terminal_id(pane)
+                .unwrap()
+                .clone();
+            app.state
+                .terminals
+                .get_mut(&terminal_id)
+                .unwrap()
+                .set_detected_state(Some(Agent::Claude), AgentState::Idle);
+            panes.push(app.public_pane_id(ws_idx, pane).unwrap());
+        }
+        // ws 0 has two panes, ws 1 one.
+        assert_eq!(panes.len(), 3);
+        app.rename_agent_target(&panes[0], Some("worker-1".into()))
+            .unwrap_or_else(|_| panic!("first worker-1"));
+        assert!(
+            app.rename_agent_target(&panes[2], Some("worker-1".into()))
+                .is_ok(),
+            "another workspace may have its own worker-1"
+        );
+        assert!(matches!(
+            app.rename_agent_target(&panes[1], Some("worker-1".into())),
+            Err(crate::app::agents::AgentRenameError::DuplicateName { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn the_server_loop_promotes_a_launch_that_went_idle_during_its_settle_delay() {
         // `jonggrang agent add`: Claude reached its idle prompt before the

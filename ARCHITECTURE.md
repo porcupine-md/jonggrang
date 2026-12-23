@@ -594,7 +594,7 @@ sized to the parallel work, up to `max_agents`, and to stop idle ones when the
 queue is empty.
 
 Hidden agents. `jonggrang agent hide <agent>` moves the agent's pane to a
-background `hidden` tab in the session workspace (created on demand) and
+background `hidden` tab in the team's workspace (created on demand) and
 re-lays out the team tab without it; `agent show <agent>|--all` moves it back
 to the team tab it came from and re-lays that tab out. The pane id and the
 process survive, so a hidden agent is still live: it keeps its task and
@@ -717,6 +717,32 @@ or launch) also get `permissions.allow` `Bash(<bin> skill:*)` (an older rule
 for another binary path is replaced), so reading the skill never prompts,
 even with `up --ask`. `doctor` reports hooks as "passed at launch" when the
 project files are absent.
+
+## Spaces: one team per candi workspace
+
+A candi session can hold several teams, one per workspace ("space"): two
+projects started in one session each get their own workspace, each with its
+own lead, workers, reviewer and board. Nothing is shared between them:
+
+- `runtime.json` records the team's workspace; the ledger records every
+  agent's workspace (`meta agent.ws.<id>`, set by `up`, `agent add` and
+  restart).
+- candi agent names are unique **per workspace** (`agent_name_conflicts`
+  only looks at the target pane's workspace), so every team keeps a plain
+  `worker-1`. A bare name still resolves when it is unique in the session;
+  `<workspace_id>/<name>` (e.g. `w2/worker-1`) picks one workspace's agent
+  (`resolve_agent_target`, `resolve_terminal_target`). Names cannot contain
+  `/`, so the old API is unchanged. `orchestrate::candi_name` prefixes the
+  project (`jonggrang2-worker-1`) only when the name is taken in our own
+  workspace, or by an older candi that keeps names unique per session.
+- jonggrang reaches agents by pane id (`w1:p2`, which names the workspace),
+  never by a bare name.
+- Every tab lookup (`agentcmd::all_tabs` / `open_tab`, `layout`) lists only
+  the team's workspace: the `hidden` tab is per workspace, and `agent hide
+  --all` / `show --all`, `compact`, `layout`, board placement, kickoffs and
+  nudges never touch another team's tabs or panes.
+- `jonggrang clone` teams run in their own session (`<repo>-<name>`), so
+  they are isolated already.
 
 ## Clones
 

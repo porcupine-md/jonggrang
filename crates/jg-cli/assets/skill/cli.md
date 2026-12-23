@@ -47,6 +47,7 @@ Add the global `--json` flag for machine output.
 | `jonggrang agent restart <agent>` | Re-spawn a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab; a task it still holds stays its own |
 | `jonggrang agent forget <agent>` / `jonggrang agent prune` | Remove gone agents from the team, freeing their names (`prune`: every gone agent not holding a task) |
 | `jonggrang agent list` | Agents, with `hidden` on a parked pane |
+| `jonggrang runtime agent get w2/worker-1` | One candi session can hold several teams, one per workspace, each with its own plain `worker-1`: `<workspace>/<name>` picks one; jonggrang itself only touches its own workspace |
 | `jonggrang compact on` / `off` / `status [--json]` | Small-screen mode: `on` hides every worker and reviewer (never the lead) and moves the board to its own `board` tab; agents added meanwhile start hidden. `off` undoes only that: agents shown, stopped or re-hidden by hand stay as they are. Both are idempotent |
 
 Don't run `jonggrang up`, `board`, `watch`, `attach`, `files`, `git`, `init` or

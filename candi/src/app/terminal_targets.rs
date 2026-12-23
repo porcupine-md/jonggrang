@@ -49,17 +49,23 @@ impl App {
             }
         }
 
+        let (in_ws, name) = match target.split_once('/') {
+            Some((ws, name)) => (Some(ws), name),
+            None => (None, target),
+        };
         let agent_matches: Vec<_> = self
             .terminal_targets()
             .into_iter()
             .filter(|candidate| {
-                self.state
-                    .terminals
-                    .get(candidate.terminal_id.as_str())
-                    .is_some_and(|terminal| {
-                        terminal.agent_name.as_deref() == Some(target)
-                            || terminal.effective_agent_label() == Some(target)
-                    })
+                in_ws.is_none_or(|ws| self.public_workspace_id(candidate.ws_idx) == ws)
+                    && self
+                        .state
+                        .terminals
+                        .get(candidate.terminal_id.as_str())
+                        .is_some_and(|terminal| {
+                            terminal.agent_name.as_deref() == Some(name)
+                                || terminal.effective_agent_label() == Some(name)
+                        })
             })
             .collect();
         if let Some(resolved) = self.single_terminal_match(target, agent_matches)? {
@@ -84,14 +90,23 @@ impl App {
             }
         }
 
+        // Agent names are unique per workspace: `<workspace_id>/<name>`
+        // picks one workspace's agent; a bare name must be unique in the
+        // whole session (else it is ambiguous).
+        let (in_ws, name) = match target.split_once('/') {
+            Some((ws, name)) => (Some(ws), name),
+            None => (None, target),
+        };
         let name_matches: Vec<_> = self
             .terminal_targets()
             .into_iter()
             .filter(|candidate| {
-                self.state
-                    .terminals
-                    .get(candidate.terminal_id.as_str())
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
+                in_ws.is_none_or(|ws| self.public_workspace_id(candidate.ws_idx) == ws)
+                    && self
+                        .state
+                        .terminals
+                        .get(candidate.terminal_id.as_str())
+                        .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(name))
             })
             .collect();
         if let Some(resolved) = self.single_terminal_match(target, name_matches)? {
@@ -268,6 +283,40 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
         }
+    }
+
+    /// Two workspaces, two teams, each with its own `worker-1`: the bare
+    /// name is ambiguous, `<workspace_id>/worker-1` picks one.
+    #[test]
+    fn workspace_qualified_names_pick_one_team() {
+        let mut app = test_app();
+        app.state.workspaces = vec![
+            crate::workspace::Workspace::test_new("team-a"),
+            crate::workspace::Workspace::test_new("team-b"),
+        ];
+        app.state.ensure_test_terminals();
+        let targets = app.terminal_targets();
+        assert_eq!(targets.len(), 2);
+        for target in &targets {
+            app.state
+                .terminals
+                .get_mut(target.terminal_id.as_str())
+                .unwrap()
+                .set_agent_name("worker-1".into());
+        }
+        assert!(matches!(
+            app.resolve_agent_target("worker-1"),
+            Err(TerminalTargetError::Ambiguous { .. })
+        ));
+        for target in &targets {
+            let qualified = format!("{}/worker-1", app.public_workspace_id(target.ws_idx));
+            assert_eq!(app.resolve_agent_target(&qualified).unwrap(), *target);
+            assert_eq!(app.resolve_terminal_target(&qualified).unwrap(), *target);
+        }
+        assert!(matches!(
+            app.resolve_agent_target("w99/worker-1"),
+            Err(TerminalTargetError::NotFound { .. })
+        ));
     }
 
     #[test]

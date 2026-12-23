@@ -794,6 +794,20 @@ impl SqliteLedger {
         self.take_meta(&format!("{}{id}", Self::HIDDEN_META_PREFIX))
     }
 
+    /// Ledger key prefix of an agent's candi workspace (`agent.ws.<id>`).
+    pub const AGENT_WS_META_PREFIX: &'static str = "agent.ws.";
+
+    /// Record the candi workspace `id`'s pane lives in. Each workspace
+    /// holds one team; `up`, `agent add` and restart record it.
+    pub fn set_agent_workspace(&self, id: &str, ws: &str) -> Result<()> {
+        self.set_meta(&format!("{}{id}", Self::AGENT_WS_META_PREFIX), ws)
+    }
+
+    /// The candi workspace recorded for `id`, if any.
+    pub fn agent_workspace(&self, id: &str) -> Result<Option<String>> {
+        self.get_meta(&format!("{}{id}", Self::AGENT_WS_META_PREFIX))
+    }
+
     /// Ledger key prefix marking an agent `jonggrang compact on` hid.
     pub const COMPACT_HID_META_PREFIX: &'static str = "compact.hid.";
 

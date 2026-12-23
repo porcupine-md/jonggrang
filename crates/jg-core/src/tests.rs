@@ -1633,6 +1633,14 @@ fn hidden_origin_is_remembered_until_shown() {
 }
 
 #[test]
+fn agent_workspace_round_trips() {
+    let (_d, l) = setup();
+    assert_eq!(l.agent_workspace("a1").unwrap(), None);
+    l.set_agent_workspace("a1", "w2").unwrap();
+    assert_eq!(l.agent_workspace("a1").unwrap().as_deref(), Some("w2"));
+}
+
+#[test]
 fn unhiding_drops_the_compact_mark() {
     let (_d, l) = setup();
     l.hide_agent("a2", "team").unwrap();

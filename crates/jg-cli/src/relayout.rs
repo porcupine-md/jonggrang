@@ -74,10 +74,13 @@ pub fn run_with(
 
     let h = candi_at(&p.root)
         .context("candi is not running for this project: start the team with `jonggrang up`")?;
-    let tabs = h.tab_list(None).context("tab.list")?;
+    // Only the team's own workspace: another team in this session may have
+    // a tab with the same label.
+    let ws = crate::link::team_workspace(&p.root);
+    let tabs = h.tab_list(ws.as_deref()).context("tab.list")?;
     let live = tabs
         .iter()
-        .find(|t| t.label == tab)
+        .find(|t| t.label == tab && ws.as_deref().is_none_or(|w| t.workspace_id == w))
         .with_context(|| format!("no running tab labelled {tab:?}"))?;
     let listed = h
         .call("pane.list", json!({ "workspace_id": live.workspace_id }))

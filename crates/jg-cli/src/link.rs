@@ -36,6 +36,15 @@ fn recorded_socket(root: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// The team's candi workspace (`up` records it): each workspace holds its
+/// own team, so tab and agent lookups stay inside it.
+pub fn team_workspace(root: &std::path::Path) -> Option<String> {
+    runtime_json(root)?
+        .get("workspace")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// The board pane `up` created, if any.
 pub fn board_pane(root: &std::path::Path) -> Option<String> {
     runtime_json(root)?
