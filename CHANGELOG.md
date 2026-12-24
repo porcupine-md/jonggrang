@@ -1,0 +1,98 @@
+# Changelog
+
+All notable changes to jonggrang are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/). How a release is cut:
+[docs/release.md](docs/release.md).
+
+## [0.31.0] - 2026-12-24
+
+### Added
+
+- `jonggrang onboard` (alias `setup`): a full-screen setup wizard with the
+  steps Checks, Harnesses, Team, Integrations, Preferences and Summary. Each
+  step is pre-filled from the global team file and candi's config; change
+  or skip it, review the diff, and `w` writes (comments kept).
+  `onboard --check` reports tools, harnesses (installed, version, how to
+  install), candi integrations, the global config and `PATH`, as text or
+  `--json`.
+- The installer (`install.sh`) offers to run `jonggrang onboard` after
+  installing, and a first run points to it.
+- `jonggrang up` first-run wizard in a project without `jonggrang.yaml`:
+  pick the Default team (the lead alone, max 6 agents, no file written) or
+  Customize (writes `jonggrang.yaml`), and a new or an existing candi
+  session. `--setup` opens it again; `--default`, `--no-interactive` and a
+  non-terminal never prompt; `--no-start` sets up and starts nothing.
+- `jonggrang attach` (local and `--remote`) shows a session picker when
+  there are several sessions, with the project's session preselected;
+  `--session` skips it.
+- `attach --remote` warns, in both directions, when the jonggrang on this
+  machine and the one on the host differ (also as a toast in the session).
+  `JONGGRANG_NO_VERSION_WARNING=1` silences it.
+- Space menu **Reset layout…** and `jonggrang layout reset [--dry-run]`:
+  put the workspace back to what `jonggrang.yaml` and `up` build (board,
+  files and git reopened, agents in their tabs, your own shells gathered in
+  `extra`), without stopping an agent.
+- Space menu **Apply team config…** and `jonggrang team apply [--dry-run]
+  [--now]`: make the running team match an edited `jonggrang.yaml`
+  (restart changed agents, add new ones, stop removed ones); busy agents are
+  changed when they go idle.
+- Space menu **Restart agents…** and `jonggrang agent restart --idle |
+  --all [--include-lead] [--dry-run]`: a fresh context for running agents;
+  with `--all`, working agents keep their task and leases.
+- Default keys `alt+left` / `alt+right` (option on macOS) switch to the
+  previous / next tab; `ctrl+left` / `ctrl+right` still reach the pane
+  (word jump).
+- End-to-end scenarios for every feature above (`jonggrang e2e run`).
+
+### Changed
+
+- `jonggrang up` attaches to the project's team when its session already
+  runs, instead of starting a second team.
+- The README is a short front page; the documentation moved to `docs/`.
+
+### Removed
+
+- `jonggrang init`: `jonggrang up` sets a project up (`up --no-start` to
+  set up without starting).
+
+### Fixed
+
+- CI: the qwen integration test no longer depends on the machine's
+  `~/.qwen`.
+
+## [0.30.0] - 2026-12-24
+
+The first release of jonggrang as one Rust binary: many coding agents in
+one checkout with a task board, file leases, a link bus, guardrail hooks,
+review lanes (code, security, e2e) and the embedded candi terminal runtime.
+The JavaScript/npm line (0.20.2 and older) is no longer developed.
+
+### Added
+
+- `curl | sh` installer that downloads the release binary for Linux and
+  macOS and checks its checksum.
+- `jonggrang update`: self-update from GitHub Releases.
+- CI and release workflows build Linux x86_64/aarch64 and macOS
+  x86_64/arm64 binaries with the pinned Rust toolchain.
+- Sessions menu as a compact table (columns, detail line, stopped sessions
+  folded).
+
+### Changed
+
+- The board and `watch` re-exec themselves on the new binary after an
+  upgrade.
+- A live handoff drains every pane's output again after the upgrade.
+
+### Fixed
+
+- The board survives a failed first ledger read instead of exiting or
+  freezing silently after a re-exec.
+- An idle reviewer is prompted when a task reaches approval.
+
+### Known issues
+
+- macOS binaries are not signed yet.
+
+[0.31.0]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.0
+[0.30.0]: https://github.com/porcupine-md/jonggrang/releases/tag/v0.30.0

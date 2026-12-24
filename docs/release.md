@@ -10,8 +10,14 @@ Releases.
 
 1. Bump `version` under `[workspace.package]` in the root `Cargo.toml`
    (for example `0.31.0`). Run `cargo build` so `Cargo.lock` picks up the
-   new version, then commit both files on `main`.
-2. Create an annotated tag. Its message becomes the release notes:
+   new version.
+2. Add the version's entry to [CHANGELOG.md](../CHANGELOG.md) (Keep a
+   Changelog style: Added / Changed / Removed / Fixed, user-facing changes
+   since the last tag, from `git log vPREV..HEAD`), and its compare link
+   at the bottom. Commit `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` on
+   `main`.
+3. Create an annotated tag. Its message becomes the release notes (paste
+   the CHANGELOG entry):
 
    ```sh
    git tag -a v0.31.0 -m "Jonggrang v0.31.0
@@ -23,7 +29,7 @@ Releases.
 
    With a lightweight tag, or an empty annotation, GitHub generates the
    notes from the commits and PRs since the previous release.
-3. The tag push starts the `Release` workflow:
+4. The tag push starts the `Release` workflow:
    - **Check version** fails the run if the tag is not `v` followed by the
      workspace version.
    - **build** runs four jobs, one per target. Each builds
