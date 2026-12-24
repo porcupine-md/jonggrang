@@ -1,0 +1,40 @@
+ 1 Team• · 2 Session• · 3 Summary
+ What would be written, and where the team starts. w goes ahead.
+╭ 3 · Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ create .jonggrang/ (board, leases, link bus; git-ignored)                                                            │
+│ harness hooks + MCP come at launch: nothing written into the project                                                 │
+│                                                                                                                      │
+│ --- /work/demo/jonggrang.yaml                                                                                        │
+│ +++ /work/demo/jonggrang.yaml                                                                                        │
+│ @@ -0,0 +1,116 @@                                                                                                    │
+│ +# jonggrang team: what `jonggrang up` starts. Commit this file.                                                     │
+│ +# A personal default for every project can live in                                                                  │
+│ +# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with                                          │
+│ +# both, `up` asks which to use (or pass --config project|global|<path>).                                            │
+│ +#                                                                                                                   │
+│ +# max_agents: the most agents the team may have, the lead included. The lead                                        │
+│ +#   starts alone and adds workers sized to the parallel work (agent_add, or                                         │
+│ +#   `jonggrang agent add`), up to this many.                                                                        │
+│ +# placement: where workers' and reviewers' panes go (the lead stays in its                                          │
+│ +#   tab with the board):                                                                                            │
+│ +#   tab  (default) a tab each, named after the agent                                                                │
+│ +#   role a `workers` tab and a `reviewers` tab (laid out by a tab of that                                           │
+│ +#        name below, else grid)                                                                                     │
+│ +#   pane the agents tab their entry names, shared, laid out by its layout                                           │
+│ +#   An agent's own `placement:` overrides it; `jonggrang agent place` (the                                          │
+│ +#   lead's agent_place) moves running agents. Tab order: the main tab,                                              │
+│ +#   workers by number, reviewers, files, git, hidden.                                                               │
+│ +# tabs: one per candi tab, in order.                                                                                │
+│ +#   name:   unique; lowercase letters, digits and '-'                                                               │
+│ +#   kind:   agents (default) | files (file viewer) | git (git view) | board                                         │
+│ +#           (the board TUI, full-size, one such tab at most)                                                        │
+│ +#   layout: rows | columns | grid | main-top | main-left (agents tabs)                                              │
+│ +#   board:  right | bottom | none. Exactly one tab holds the board: an                                              │
+│ +#           agents tab with `board: right|bottom`, or one `kind: board` tab,                                        │
+│ +#           never both. A `kind: board` tab does not set `board:`.                                                  │
+│ +# agents: the agents `up` starts, one pane each.                                                                    │
+│ +#   name:    display name, unique (lowercase letters, digits, '-')                                                  │
+│ +#   role:    lead | worker | reviewer; at most one lead                                                             │
+│ +#   harness: claude | pi | codex | opencode | gemini | qwen | copilot | kimi | crush | omp | kilo | qodercli        │
+╰ jonggrang up · demo ─────────────────────────────────────────────────────────────────────────────────────────────────╯
+ w write + start  ↑↓ scroll  b back  q quit  ? help

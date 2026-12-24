@@ -8,7 +8,7 @@
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
-| `jonggrang up` / `attach` | start the team / join the session (`attach --remote <ssh-target>`: on another machine) |
+| `jonggrang up` / `attach` | start the team (first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`, `--no-start`) / join the session (`attach --remote <ssh-target>`: on another machine) |
 | `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
 | `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |

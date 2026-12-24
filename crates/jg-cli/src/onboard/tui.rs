@@ -220,7 +220,7 @@ fn checks_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
     out
 }
 
-fn field_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
+pub(crate) fn field_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
     let fields = o.fields();
     if fields.is_empty() {
         let msg = match o.step {

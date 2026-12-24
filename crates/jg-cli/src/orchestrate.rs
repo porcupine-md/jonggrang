@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-#[derive(Args)]
+#[derive(Args, Debug, Default)]
 pub struct UpArgs {
     /// Lead: KIND[:MODEL][@EFFORT] (e.g. `claude:opus@max`) or none. With
     /// --workers, replaces the agents of jonggrang.yaml (default team: lead
@@ -58,6 +58,40 @@ pub struct UpArgs {
     /// Seconds to wait for each agent to become idle.
     #[arg(long, default_value_t = 90, hide = true)]
     pub settle_secs: u64,
+    /// Open the setup wizard even though jonggrang.yaml exists (pre-filled
+    /// from it; edited in place, comments kept).
+    #[arg(long, conflicts_with_all = ["default", "no_interactive"])]
+    pub setup: bool,
+    /// No wizard: take the defaults (the global team when there is one,
+    /// else the lead alone).
+    #[arg(long, conflicts_with = "no_interactive")]
+    pub default: bool,
+    /// No screens at all, as without a terminal: the flags on top of the
+    /// existing config (CI, scripts).
+    #[arg(long)]
+    pub no_interactive: bool,
+    /// Set the project up (.jonggrang/, .gitignore, harness wiring, and
+    /// jonggrang.yaml when the flags or the wizard ask for it) and exit
+    /// without starting the team. --lead/--workers are then written to
+    /// jonggrang.yaml.
+    #[arg(long)]
+    pub no_start: bool,
+    /// Harnesses to wire into the project, comma separated (only those
+    /// that take no launch flags get project files).
+    #[arg(long, value_delimiter = ',', value_name = "KINDS")]
+    pub agents: Option<Vec<String>>,
+    /// The reviewer, KIND[:MODEL][@EFFORT] or none: written to
+    /// jonggrang.yaml.
+    #[arg(long, value_name = "SPEC|none")]
+    pub reviewer: Option<String>,
+    /// The most agents the team may have, the lead included: written to
+    /// jonggrang.yaml.
+    #[arg(long, value_name = "N")]
+    pub max_agents: Option<usize>,
+    /// Where workers and reviewers go: tab | role | pane: written to
+    /// jonggrang.yaml.
+    #[arg(long, value_name = "tab|role|pane")]
+    pub placement: Option<String>,
 }
 
 pub struct Member {

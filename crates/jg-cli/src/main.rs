@@ -575,8 +575,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             if cli.root.is_none() {
                 project::check_env_root_matches_cwd()?;
             }
-            setup::auto_init(&root)?;
-            orchestrate::up(&project::open(&root)?, a, json)
+            onboard::up::up(&root, a, json)
         }
         // A clone is its own project: `up` there needs no JG_ROOT check.
         Cmd::Clone(a) => clone::run(&root, a, json),

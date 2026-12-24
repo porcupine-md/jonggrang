@@ -45,11 +45,30 @@ const IGNORED: &[(&str, &[&str])] = &[
 /// Returns true when the file changed.
 fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
     let p = root.join(".gitignore");
-    let cur = match std::fs::read_to_string(&p) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
-    };
+    let cur = read_gitignore(root)?;
+    match gitignore_next(&cur) {
+        Some(next) => {
+            std::fs::write(&p, next).with_context(|| format!("write {}", p.display()))?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// `<root>/.gitignore`, empty when there is none.
+fn read_gitignore(root: &Path) -> anyhow::Result<String> {
+    let p = root.join(".gitignore");
+    match std::fs::read_to_string(&p) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e).with_context(|| format!("read {}", p.display())),
+    }
+}
+
+/// `.gitignore` text `cur` with the [`IGNORED`] lines it lacks (the legacy
+/// whole-directory rule migrated), or `None` when nothing changes.
+fn gitignore_next(cur: &str) -> Option<String> {
+    let cur = cur.to_string();
     // Migrate the old whole-directory rule (it would hide the memory): the
     // first such line becomes the two new ones, later copies are dropped.
     const LEGACY: &[&str] = &[".jonggrang", ".jonggrang/", "/.jonggrang", "/.jonggrang/"];
@@ -82,7 +101,7 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
         .map(|(line, _)| *line)
         .collect();
     if missing.is_empty() && !migrated {
-        return Ok(false);
+        return None;
     }
     let mut next = cur;
     if !next.is_empty() && !next.ends_with('\n') {
@@ -92,8 +111,7 @@ fn ensure_gitignore(root: &Path) -> anyhow::Result<bool> {
         next.push_str(line);
         next.push('\n');
     }
-    std::fs::write(&p, next).with_context(|| format!("write {}", p.display()))?;
-    Ok(true)
+    Some(next)
 }
 
 /// Remove the harness files an older `jonggrang init` wrote into the project
@@ -120,6 +138,17 @@ pub fn migrate_project_files(root: &Path, quiet: bool) -> anyhow::Result<Vec<Pat
 /// cannot take them at launch ([`jg_hook::harness::needs_project_files`]);
 /// the others get them from jonggrang's config dir when they start.
 fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBuf>, PathBuf)> {
+    apply_init_with(root, kinds, true)
+}
+
+/// [`apply_init`]; `team_example` false leaves out the example team file
+/// (`up`'s wizard: Default writes no jonggrang.yaml, Customize writes its
+/// own).
+fn apply_init_with(
+    root: &Path,
+    kinds: &[String],
+    team_example: bool,
+) -> anyhow::Result<(bool, Vec<PathBuf>, PathBuf)> {
     std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
     let fresh = !crate::project::is_initialised(root);
     let p = crate::project::open_unchecked(root)?;
@@ -130,7 +159,7 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
     }
     // The team file (`up` reads it): a commented example, never overwritten.
     let team = crate::team::path(root);
-    if !team.exists() {
+    if team_example && !team.exists() {
         std::fs::write(&team, crate::team::EXAMPLE.text())
             .with_context(|| format!("write {}", team.display()))?;
         written.push(team);
@@ -153,15 +182,80 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
 /// at launch ([`jg_hook::harness::needs_project_files`]); the others get
 /// them from `up` / `agent add` under `.jonggrang/launch/`.
 pub fn auto_init(root: &Path) -> anyhow::Result<()> {
-    if crate::project::is_initialised(root) {
+    auto_init_with(root, None, true)
+}
+
+/// The harnesses `up` wires into the project: `agents` (validated), else
+/// every harness that can only take project files.
+pub fn wire_kinds(agents: Option<&[String]>) -> anyhow::Result<Vec<String>> {
+    let kinds: Vec<String> = match agents {
+        Some(a) => a
+            .iter()
+            .map(|k| k.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect(),
+        None => KINDS.iter().map(|k| k.to_string()).collect(),
+    };
+    if let Some(bad) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
+        bail!(
+            "unknown agent kind {bad:?}: use {}",
+            jg_hook::harness::and_or_list()
+        );
+    }
+    Ok(kinds
+        .into_iter()
+        .filter(|k| jg_hook::harness::needs_project_files(k))
+        .collect())
+}
+
+/// What setting the project up would write, one line each (`up`'s wizard
+/// Summary): `.jonggrang/`, the `.gitignore` diff, harness wiring.
+pub fn init_preview(root: &Path, kinds: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    if !crate::project::is_initialised(root) {
+        out.push(format!(
+            "create {} (board, leases, link bus; git-ignored)",
+            rel(root, &root.join(".jonggrang/"))
+        ));
+    }
+    let cur = read_gitignore(root)?;
+    if let Some(next) = gitignore_next(&cur) {
+        let d = crate::wizard::diff(&root.join(".gitignore"), &cur, &next);
+        out.extend(d.lines().map(str::to_string));
+    }
+    let wired: Vec<&String> = kinds
+        .iter()
+        .filter(|k| !jg_hook::harness::get(k).is_some_and(|s| (s.installed)(root)))
+        .collect();
+    if wired.is_empty() {
+        out.push("harness hooks + MCP come at launch: nothing written into the project".into());
+    } else {
+        for k in wired {
+            out.push(format!(
+                "write {k} hooks + MCP into the project: {k} takes no launch flags or env"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// `up`: set the project up when it is not yet (and wire `agents`, when
+/// given, even when it is). `team_example`: write the commented example
+/// jonggrang.yaml when there is none.
+pub fn auto_init_with(
+    root: &Path,
+    agents: Option<&[String]>,
+    team_example: bool,
+) -> anyhow::Result<()> {
+    if crate::project::is_initialised(root) && agents.is_none() {
         return Ok(());
     }
-    let kinds: Vec<String> = KINDS
-        .iter()
-        .filter(|k| jg_hook::harness::needs_project_files(k))
-        .map(|k| k.to_string())
-        .collect();
-    apply_init(root, &kinds)?;
+    let kinds = wire_kinds(agents)?;
+    let fresh = !crate::project::is_initialised(root);
+    apply_init_with(root, &kinds, team_example)?;
+    if !fresh {
+        return Ok(());
+    }
     let hooks = if kinds.is_empty() {
         "hooks + MCP are passed to agents at launch".to_string()
     } else {

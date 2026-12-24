@@ -1,0 +1,24 @@
+ 1 Team• · 2 Session · 3 Summary
+ Where the team runs: a new candi session, or one that exists.
+╭ 2 · Session ─────────────────────────────────────────────────────────────────╮
+│› ● New session: [ demo ]                                                     │
+│                                                                              │
+│  Existing sessions (the team opens as a workspace; a stopped one is started):│
+│  ○ demo  running  1 space · 1 pane                                           │
+│  ○ work  running  2 spaces · 5 panes  team: api, web                         │
+│  ○ old   stopped                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
+ space/↵ choose  s skip  n next  b back  q quit  ? help

@@ -94,6 +94,54 @@ tab. `--ask` leaves Claude permission prompts on; the default is full
 automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
 the team it would start.
 
+### The first-run wizard
+
+In a project without its own `jonggrang.yaml`, `up` on a terminal opens a
+wizard before it writes or starts anything:
+
+1. **Team**: pick one of these:
+   - **Default**: your global team (from `jonggrang onboard`) when you have
+     one, else the lead alone. The lead adds workers itself, up to
+     `max_agents` 6. No `jonggrang.yaml` is written.
+   - **Customize**: set the lead, workers and reviewer as
+     `KIND[:MODEL][@EFFORT]`, the review lanes, autoscale and placement.
+     These are written to the project's `jonggrang.yaml`.
+   - **Quit**.
+2. **Session**: pick where the team runs:
+   - a new candi session, in a name field pre-filled with the name `up`
+     would pick;
+   - any existing session, running ones first, shown with their spaces,
+     panes and teams. The team opens as a workspace in the session you
+     pick. A stopped session is started first.
+
+   This step is hidden when `--session`, `$CANDI_SESSION` or a branch sets
+   the session.
+3. **Summary**: shows what would be written (`.jonggrang/`, the `.gitignore`
+   diff, harness wiring, the `jonggrang.yaml` diff for Customize) and where
+   the team starts. Press `w` to write and start.
+
+Keys are the same as in [onboarding](onboarding.md#keys):
+- `↑↓` moves;
+- `space`/`↵` chooses (`↵` edits a text field);
+- `s` skips a step and keeps what is there;
+- `b` goes back;
+- `q` quits and writes nothing.
+
+Choosing Default is remembered, so later runs of `up` start straight away.
+A project that has a `jonggrang.yaml` starts as before, with no wizard.
+
+| Flag | What |
+|---|---|
+| `--setup` | open the wizard even when `jonggrang.yaml` exists, pre-filled from it (edited in place, comments kept) |
+| `--default` | no wizard: take the defaults |
+| `--no-interactive` | no screens at all; without a terminal this is automatic, so CI and scripts never block |
+| `--no-start` | set the project up (`.jonggrang/`, `.gitignore`, harness wiring, `jonggrang.yaml` when the flags or the wizard ask for it) and exit without starting the team; `--lead`/`--workers` are then written to `jonggrang.yaml` |
+| `--agents KINDS` | harnesses to wire into the project (only those that take no launch flags get project files) |
+| `--reviewer SPEC\|none`, `--max-agents N`, `--placement tab\|role\|pane` | written to `jonggrang.yaml` (they pre-fill Customize in the wizard) |
+
+`--lead` and `--workers` without `--no-start` still apply to this run
+only, and pre-fill Customize.
+
 `attach` joins the session `up` recorded for this project (or `--session`).
 `attach --remote <ssh-target>` joins a team on another machine (see
 [Remote teams](remote.md)).

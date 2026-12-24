@@ -280,6 +280,9 @@ pub struct Onboard {
     pub confirm_quit: bool,
     /// One line of feedback (errors, "copied").
     pub flash: Option<String>,
+    /// The rows, whatever the step (`up`'s wizard edits a project team
+    /// with a subset of the fields).
+    pub only: Option<Vec<Field>>,
 }
 
 /// What the terminal side must do after a key.
@@ -331,6 +334,7 @@ impl Onboard {
             help: false,
             confirm_quit: false,
             flash: None,
+            only: None,
         })
     }
 
@@ -385,6 +389,9 @@ impl Onboard {
     }
 
     pub fn fields(&self) -> Vec<Field> {
+        if let Some(f) = &self.only {
+            return f.clone();
+        }
         match self.step {
             Step::Checks | Step::Summary => vec![],
             Step::Harnesses => vec![Field::Lead, Field::Worker, Field::Reviewer],

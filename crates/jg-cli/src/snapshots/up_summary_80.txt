@@ -1,0 +1,24 @@
+ 1 Team• · 2 Session• · 3 Summary
+ What would be written, and where the team starts. w goes ahead.
+╭ 3 · Summary ─────────────────────────────────────────────────────────────────╮
+│ create .jonggrang/ (board, leases, link bus; git-ignored)                    │
+│ harness hooks + MCP come at launch: nothing written into the project         │
+│                                                                              │
+│ --- /work/demo/jonggrang.yaml                                                │
+│ +++ /work/demo/jonggrang.yaml                                                │
+│ @@ -0,0 +1,116 @@                                                            │
+│ +# jonggrang team: what `jonggrang up` starts. Commit this file.             │
+│ +# A personal default for every project can live in                          │
+│ +# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with  │
+│ +# both, `up` asks which to use (or pass --config project|global|<path>).    │
+│ +#                                                                           │
+│ +# max_agents: the most agents the team may have, the lead included. The lead│
+│ +#   starts alone and adds workers sized to the parallel work (agent_add, or │
+│ +#   `jonggrang agent add`), up to this many.                                │
+│ +# placement: where workers' and reviewers' panes go (the lead stays in its  │
+│ +#   tab with the board):                                                    │
+│ +#   tab  (default) a tab each, named after the agent                        │
+│ +#   role a `workers` tab and a `reviewers` tab (laid out by a tab of that   │
+│ +#        name below, else grid)                                             │
+╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
+ w write + start  ↑↓ scroll  b back  q quit  ? help

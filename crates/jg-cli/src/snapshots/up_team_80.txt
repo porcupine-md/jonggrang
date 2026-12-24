@@ -1,0 +1,24 @@
+ 1 Team · 2 Session · 3 Summary
+ Who starts: the default team, or a team of your own for this project.
+╭ 1 · Team ────────────────────────────────────────────────────────────────────╮
+│› ● Default: your global team (lead claude · 1 worker (pi) · max_agents 4)    │
+│  ○ Customize: lead, workers, reviewer lanes, autoscale, placement (written…  │
+│  ○ Quit: write nothing, start nothing                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
+ space/↵ choose  s skip  n next  b back  q quit  ? help

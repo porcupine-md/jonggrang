@@ -13,6 +13,7 @@ pub mod candi_cfg;
 pub mod checks;
 pub mod model;
 pub mod tui;
+pub mod up;
 
 use crate::wizard::{self, Target, WizardArgs};
 use std::io::IsTerminal;

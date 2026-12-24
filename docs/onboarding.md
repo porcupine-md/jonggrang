@@ -46,6 +46,11 @@ installing another harness, when candi integrations are outdated, or to
 resize the team. Every step opens with the current values, so you can skip
 through to the one you want.
 
+`onboard` is once per machine. Each project has its own short wizard: the
+first `jonggrang up` in a project without a `jonggrang.yaml` asks for that
+project's team and candi session (see
+[Getting started](guide.md#the-first-run-wizard)).
+
 ## Keys
 
 | Key | What |
