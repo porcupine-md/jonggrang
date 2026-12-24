@@ -72,7 +72,7 @@ To run a team you also need the CLI of each harness you use on `PATH`
 (prints `jonggrang X (candi Y)`), `jonggrang onboard` (a setup wizard that
 checks the machine, shows install commands for missing harnesses, and sets up
 the team, candi integrations and preferences; see
-[Onboarding](docs/onboard.md)) and `jonggrang doctor` (candi socket, agent
+[Onboarding](docs/onboarding.md)) and `jonggrang doctor` (candi socket, agent
 CLIs, hooks, database, gitignore, and for the security lane git, node and the
 security-audit skill).
 
@@ -81,7 +81,13 @@ with `.jonggrang/`, else the git toplevel) and most take `--json`.
 
 ## Quick start
 
-From a git checkout:
+Once per machine (re-run any time; see [Onboarding](docs/onboarding.md)):
+
+```bash
+jonggrang onboard               # check dependencies, pick harnesses and team, candi integrations
+```
+
+Then from a git checkout:
 
 ```bash
 cd your-project
@@ -127,7 +133,7 @@ Next: [Getting started](docs/guide.md) has the full tour, and
 All pages live in [docs/](docs/README.md).
 
 - Using jonggrang
-  - [Onboarding](docs/onboard.md): `jonggrang onboard`, the setup wizard (alias `setup`)
+  - [Onboarding](docs/onboarding.md): `jonggrang onboard`, the setup wizard (alias `setup`)
   - [Getting started](docs/guide.md): init, harness config, tasks and plans, starting and watching a team
   - [Teams](docs/teams.md): `jonggrang.yaml`, placement, compact mode, autoscale, automations, harnesses, global team config
   - [Keybindings](docs/keybindings.md): terminal, pane menu and board keys

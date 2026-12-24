@@ -24,8 +24,27 @@ with changes is marked `•` in the step bar, and a changed value shows
 jonggrang onboard                     # the wizard
 jonggrang onboard --check             # step 1 only, as text (exit 1 if a required tool is missing)
 jonggrang --json onboard --check      # the same as JSON
-jonggrang setup --lead claude:opus@max --workers 2 --yes   # no wizard: flags edit the global team file
+jonggrang onboard --lead claude:opus@max --workers 2 --yes # no wizard: flags edit the global team file
 ```
+
+## First run and re-running
+
+After installing, run `jonggrang onboard` before `jonggrang init` and
+`jonggrang up`. Until the global team file exists, `init`, `up`, `attach`
+and `branch` print one reminder line on a terminal:
+
+```
+First time? Run `jonggrang onboard` to check dependencies and set up your team.
+```
+
+This reminder goes to stderr, at most once per run. It never shows without a
+terminal (scripts, CI, agents) or for `--help`, `--version`, `update`, the
+hook or the MCP server. It stops once the file exists.
+
+Run `jonggrang onboard` again whenever something changes, for example after
+installing another harness, when candi integrations are outdated, or to
+resize the team. Every step opens with the current values, so you can skip
+through to the one you want.
 
 ## Keys
 

@@ -498,6 +498,25 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The commands that start or shape a team from the global config: before
+/// it exists, they hint at `onboard` ([`first_run_hint`]).
+fn wants_global_config(c: &Cmd) -> bool {
+    matches!(
+        c,
+        Cmd::Init(_) | Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_)
+    )
+}
+
+const FIRST_RUN: &str =
+    "First time? Run `jonggrang onboard` to check dependencies and set up your team.";
+
+/// The first-run line, only for a person at a terminal (`interactive`) on
+/// a machine without the global team file. Printed by [`dispatch`], which
+/// runs once per process.
+fn first_run_hint(interactive: bool, global_exists: bool) -> Option<&'static str> {
+    (interactive && !global_exists).then_some(FIRST_RUN)
+}
+
 /// Exit code on success paths; `Err` prints and exits 1.
 fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     let json = cli.json;
@@ -516,6 +535,15 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::Harness(HarnessCmd::List) = &cli.cmd {
         let root = project::resolve_root(cli.root.as_deref());
         return harnesscmd::list(&root, json);
+    }
+    if wants_global_config(&cli.cmd) {
+        use std::io::IsTerminal;
+        let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let agent = std::env::var_os("JG_AGENT").is_some_and(|v| !v.is_empty());
+        let exists = team::global_path().is_some_and(|p| p.exists());
+        if let Some(line) = first_run_hint(tty && !json && !agent, exists) {
+            eprintln!("{}", style::dim(line));
+        }
     }
     let cmd = match cli.cmd {
         Cmd::Onboard(a) => return onboard::run(a, json),
@@ -618,5 +646,40 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
                 .chain(args.into_iter().map(Into::into))
                 .collect(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+
+    #[test]
+    fn first_run_hint_only_interactive_without_global_config() {
+        assert_eq!(first_run_hint(true, false), Some(FIRST_RUN));
+        assert_eq!(first_run_hint(true, true), None);
+        assert_eq!(first_run_hint(false, false), None);
+        assert!(FIRST_RUN.contains("jonggrang onboard"));
+    }
+
+    #[test]
+    fn first_run_hint_commands() {
+        let cmd = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("jonggrang").chain(args.iter().copied()))
+                .unwrap()
+                .cmd
+        };
+        for yes in [&["init"][..], &["up"], &["attach"], &["branch", "list"]] {
+            assert!(wants_global_config(&cmd(yes)), "{yes:?}");
+        }
+        for no in [
+            &["onboard"][..],
+            &["update", "--check"],
+            &["doctor"],
+            &["skill"],
+            &["task", "list"],
+            &["mcp"],
+        ] {
+            assert!(!wants_global_config(&cmd(no)), "{no:?}");
+        }
     }
 }

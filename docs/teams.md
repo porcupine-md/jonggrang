@@ -43,7 +43,7 @@ autoscale:             # optional: let the board size the team (off by default)
 One tab holds the board in total: either `board: right|bottom` on one agents
 tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
 never both. With a board tab, new agents (`agent add`, `--workers`,
-autoscale) go to the first agents tab. `jonggrang setup` offers the board
+autoscale) go to the first agents tab. `jonggrang onboard` offers the board
 `right`, `bottom` or `tab`.
 
 **Placement.** Where workers and reviewers go; the lead and the board stay
@@ -311,10 +311,10 @@ with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 
 ## Global team config
 
-`jonggrang setup` (an alias of `jonggrang onboard`) creates or edits
+`jonggrang onboard` (alias `setup`) creates or edits
 `~/.config/jonggrang/jonggrang.yaml` (`$XDG_CONFIG_HOME`), the team `up` uses
 in projects without their own file. On a terminal it opens the full-screen
-onboarding wizard ([Onboarding](onboard.md)); without one, or with `--yes`,
+onboarding wizard ([Onboarding](onboarding.md)); without one, or with `--yes`,
 `--print` or `--json`, the flags below drive it.
 `jonggrang init` runs the same team wizard on the project's `jonggrang.yaml`
 (after asking which harnesses to wire, defaulting to the ones on PATH), with
@@ -336,8 +336,8 @@ the defaults (for `init`, the commented example).
 
 ```bash
 jonggrang onboard                                 # the full-screen wizard (also: setup)
-jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
-jonggrang setup --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
+jonggrang onboard --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
+jonggrang onboard --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
 jonggrang init --agents claude,codex --lead claude@high --workers 1 --yes
 jonggrang team show [--global] [--json]           # the config as the wizard sees it
 jonggrang team set [--global] --reviewer none     # the same flags, no questions, writes
@@ -350,7 +350,7 @@ workers are cut or the last one repeated), `--reviewer SPEC|none`,
 `--profile NAME=SPEC` (repeat; `NAME=none` removes one), `--max-agents N`,
 `--layout`, `--board right|bottom|tab`, `--files`/`--no-files`,
 `--git`/`--no-git`, `--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
-`init` adds `--agents` (harnesses to wire). Without a terminal: `setup`
+`init` adds `--agents` (harnesses to wire). Without a terminal: `onboard`
 writes only with `--yes` (else it prints the YAML); `init` and `team set`
 write. A bad SPEC is refused naming its flag. The file is validated like
 `jonggrang.yaml` and written atomically. `up --lead/--workers` and
