@@ -188,6 +188,52 @@ fn completed_handoff_disables_only_old_server_session_persistence() {
     assert!(server.app.policy.background_updates);
 }
 
+/// The post-handoff watchdog runs in the server loop: a pane whose PTY actor
+/// never answers must not stall it. It only reads the mirrored reader state
+/// and re-sends the resume request without waiting for a reply.
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_reader_watchdog_never_waits_on_a_wedged_pane() {
+    use std::os::fd::OwnedFd;
+    let mut server = test_headless_server();
+    let (actor_socket, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let (handle, _wedged) =
+        crate::pty::actor::PtyIoActor::spawn_wedged_for_test(crate::pty::actor::PtyIoActorConfig {
+            pane_id: 1,
+            master_fd: OwnedFd::from(actor_socket),
+            initially_quiesced: true,
+            on_read: Box::new(|_| crate::pty::actor::PtyReadResult::empty()),
+            on_reader_exit: None,
+        })
+        .expect("wedged actor");
+    let terminal_id = crate::terminal::TerminalId::alloc();
+    server.app.terminal_runtimes.insert(
+        terminal_id.clone(),
+        crate::terminal::TerminalRuntime::test_with_actor(handle),
+    );
+
+    let start = Instant::now();
+    server.app.unpause_handoff_readers();
+    server.start_handoff_reader_watch(start);
+    for second in 1..=5 {
+        server.check_handoff_reader_watch(start + Duration::from_secs(second));
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(100),
+        "the watchdog waited on the wedged actor: {:?}",
+        start.elapsed()
+    );
+    // Still stalled (its runner never ran), and still watched.
+    assert_eq!(
+        server.app.terminal_runtimes.stalled_handoff_readers(),
+        vec![terminal_id]
+    );
+    assert!(server.handoff_reader_watch.is_some());
+    // The watch ends after its window.
+    server.check_handoff_reader_watch(start + Duration::from_secs(31));
+    assert!(server.handoff_reader_watch.is_none());
+}
+
 #[test]
 fn default_headless_size_is_effective_without_clients() {
     let server = test_headless_server();

@@ -2,10 +2,6 @@ use std::collections::HashMap;
 
 use super::{TerminalId, TerminalRuntime};
 
-/// Extra resume attempts for a pane whose handoff resume did not take.
-#[cfg(unix)]
-const HANDOFF_RESUME_RETRIES: usize = 2;
-
 /// Server-owned live terminal runtimes, keyed by durable terminal id.
 ///
 /// This sits outside `AppState` so pure state can stay focused on workspace,
@@ -46,44 +42,35 @@ impl TerminalRuntimeRegistry {
         self.runtimes.iter()
     }
 
-    /// Resume the PTY reader of every runtime after a handoff import (each
-    /// pane, whatever tab it is in or whether a client shows it), retrying a
-    /// pane whose resume did not take. Returns the terminals still stalled.
+    /// Ask the PTY reader of every runtime to resume after a handoff import
+    /// (each pane, whatever tab it is in or whether a client shows it). Never
+    /// waits on a reader: a wedged one is left to the server's watchdog.
     #[cfg(unix)]
-    pub(crate) fn resume_handoff_readers(&self) -> Vec<TerminalId> {
-        let all: Vec<TerminalId> = self.runtimes.keys().cloned().collect();
+    pub(crate) fn resume_handoff_readers(&self) {
         for runtime in self.runtimes.values() {
-            runtime.set_handoff_reader_paused(false);
+            runtime.request_handoff_resume();
         }
-        self.retry_stalled_handoff_readers(&all, HANDOFF_RESUME_RETRIES)
     }
 
-    /// Of `terminal_ids`, the runtimes whose reader is still stalled after
-    /// up to `retries` more resume attempts.
+    /// The runtimes whose reader is still stalled after a handoff
+    /// (non-blocking: reads each actor's mirrored state).
     #[cfg(unix)]
-    pub(crate) fn retry_stalled_handoff_readers(
-        &self,
-        terminal_ids: &[TerminalId],
-        retries: usize,
-    ) -> Vec<TerminalId> {
-        let stalled = |id: &&TerminalId| {
-            self.runtimes
-                .get(*id)
-                .is_some_and(|runtime| runtime.handoff_reader_stalled())
-        };
-        let mut left: Vec<TerminalId> = terminal_ids.iter().filter(stalled).cloned().collect();
-        for _ in 0..retries {
-            if left.is_empty() {
-                break;
+    pub(crate) fn stalled_handoff_readers(&self) -> Vec<TerminalId> {
+        self.runtimes
+            .iter()
+            .filter(|(_, runtime)| runtime.handoff_reader_stalled())
+            .map(|(terminal_id, _)| terminal_id.clone())
+            .collect()
+    }
+
+    /// Ask the readers of `terminal_ids` to resume again, without waiting.
+    #[cfg(unix)]
+    pub(crate) fn request_handoff_resume(&self, terminal_ids: &[TerminalId]) {
+        for terminal_id in terminal_ids {
+            if let Some(runtime) = self.runtimes.get(terminal_id) {
+                runtime.request_handoff_resume();
             }
-            for id in &left {
-                if let Some(runtime) = self.runtimes.get(id) {
-                    runtime.set_handoff_reader_paused(false);
-                }
-            }
-            left = left.iter().filter(stalled).cloned().collect();
         }
-        left
     }
 
     #[cfg(unix)]

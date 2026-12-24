@@ -2263,13 +2263,12 @@ mod tests {
             );
         }
         new.assume_handoff_ownership();
-        assert!(
-            new.resume_handoff_readers().is_empty(),
-            "no reader left paused"
+        new.resume_handoff_readers();
+        wait_for(
+            "every reader to resume",
+            std::time::Duration::from_secs(5),
+            || new.stalled_handoff_readers().is_empty(),
         );
-        for (_, runtime) in new.iter() {
-            assert!(!runtime.handoff_reader_stalled());
-        }
 
         // Both writers flow again: the PTYs are drained.
         let flood_resumed = read_counter(&flood_counter);

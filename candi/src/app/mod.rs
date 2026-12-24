@@ -729,19 +729,12 @@ impl App {
         Ok(app)
     }
 
-    /// Resume every imported pane's PTY reader after a handoff commit.
-    /// Returns the terminals whose reader is still stalled, for the server's
-    /// watchdog to retry and report.
+    /// Ask every imported pane's PTY reader to resume after a handoff
+    /// commit. Never blocks: the server's handoff reader watchdog checks that
+    /// each one did, retries and reports.
     #[cfg(unix)]
-    pub fn unpause_handoff_readers(&self) -> Vec<crate::terminal::TerminalId> {
-        let stalled = self.terminal_runtimes.resume_handoff_readers();
-        for terminal_id in &stalled {
-            tracing::warn!(
-                terminal = %terminal_id,
-                "PTY reader still paused after handoff; the watchdog keeps retrying"
-            );
-        }
-        stalled
+    pub fn unpause_handoff_readers(&self) {
+        self.terminal_runtimes.resume_handoff_readers();
     }
 
     #[cfg(unix)]

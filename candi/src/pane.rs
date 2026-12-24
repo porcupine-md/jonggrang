@@ -1675,6 +1675,15 @@ impl PaneRuntimeIo {
     }
 
     #[cfg(unix)]
+    fn request_handoff_resume(&self) {
+        match self {
+            PaneRuntimeIo::Actor(actor) => actor.request_handoff_resume(),
+            #[cfg(test)]
+            PaneRuntimeIo::TestChannel { .. } => {}
+        }
+    }
+
+    #[cfg(unix)]
     fn handoff_stalled(&self) -> bool {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.handoff_stalled(),
@@ -2385,6 +2394,12 @@ impl PaneRuntime {
 
     /// After a handoff: this pane's PTY is still not drained, or its input
     /// is still refused. See `PtyIoActorHandle::handoff_stalled`.
+    /// Ask the PTY reader to resume after a handoff commit, without waiting.
+    #[cfg(unix)]
+    pub fn request_handoff_resume(&self) {
+        self.io.request_handoff_resume();
+    }
+
     #[cfg(unix)]
     pub fn handoff_reader_stalled(&self) -> bool {
         self.io.handoff_stalled()

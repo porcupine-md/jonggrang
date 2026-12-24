@@ -373,6 +373,21 @@ impl PtyIoActorHandle {
         }
     }
 
+    /// Resume after a handoff commit without waiting: ask the runner to read
+    /// again (it reopens the input gate when it does). Safe to call from the
+    /// server loop, and again while the pane stays stalled; a wedged runner
+    /// just leaves the request queued.
+    pub(crate) fn request_handoff_resume(&self) {
+        let (reply_tx, _reply_rx) = std_mpsc::channel();
+        if self
+            .control_tx
+            .send(PtyIoControlCommand::RollbackHandoff(reply_tx))
+            .is_ok()
+        {
+            self.wake_actor();
+        }
+    }
+
     /// The PTY is not being drained or user input is still refused after a
     /// handoff: the reader is quiesced, or the input gate stayed closed (a
     /// rollback reply that timed out). A released or exited actor is not stalled.
@@ -413,6 +428,29 @@ impl PtyIoActor {
         config: PtyIoActorConfig,
         poll_observer: Option<std_mpsc::Sender<()>>,
     ) -> std::io::Result<PtyIoActorHandle> {
+        let pane_id = config.pane_id;
+        let (handle, mut runner) = Self::build(config, poll_observer)?;
+        std::thread::Builder::new()
+            .name(format!("candi-pty-{pane_id}"))
+            .spawn(move || runner.run())
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(handle)
+    }
+
+    /// An actor whose runner never runs: it never answers a control command
+    /// (a wedged actor). Keep the returned guard alive while using the handle.
+    #[cfg(test)]
+    pub(crate) fn spawn_wedged_for_test(
+        config: PtyIoActorConfig,
+    ) -> std::io::Result<(PtyIoActorHandle, Box<dyn std::any::Any>)> {
+        let (handle, runner) = Self::build(config, None)?;
+        Ok((handle, Box::new(runner)))
+    }
+
+    fn build(
+        config: PtyIoActorConfig,
+        poll_observer: Option<std_mpsc::Sender<()>>,
+    ) -> std::io::Result<(PtyIoActorHandle, PtyIoActorRunner)> {
         fd::set_cloexec(config.master_fd.as_raw_fd())?;
         fd::set_nonblocking(config.master_fd.as_raw_fd())?;
 
@@ -432,13 +470,13 @@ impl PtyIoActor {
             data_tx,
             control_tx,
             wake: wake_pipe.writer,
-            user_writes,
+            user_writes: Arc::clone(&user_writes),
             controls: Arc::clone(&controls),
             response_order: Arc::clone(&response_order),
             input_guard: crate::platform::PtyInputGuard::new(&file),
         };
 
-        let mut runner = PtyIoActorRunner {
+        let runner = PtyIoActorRunner {
             pane_id: config.pane_id,
             file,
             data_rx,
@@ -453,18 +491,14 @@ impl PtyIoActor {
             active_submission: None,
             pending_handoff: None,
             wake_read_fd: wake_pipe.read_fd,
+            user_writes,
             controls,
             response_order,
             on_read: config.on_read,
             on_reader_exit: config.on_reader_exit,
             poll_observer,
         };
-        std::thread::Builder::new()
-            .name(format!("candi-pty-{}", config.pane_id))
-            .spawn(move || runner.run())
-            .map_err(|err| std::io::Error::other(err.to_string()))?;
-
-        Ok(handle)
+        Ok((handle, runner))
     }
 
     #[cfg(test)]
@@ -487,6 +521,8 @@ struct PtyIoActorRunner {
     active_submission: Option<ActiveSubmission>,
     pending_handoff: Option<std_mpsc::Sender<std::io::Result<()>>>,
     wake_read_fd: OwnedFd,
+    /// The handle's input gate: reopened when a handoff rollback resumes reading.
+    user_writes: Arc<Mutex<UserWriteGate>>,
     controls: Arc<Mutex<SharedPtyControls>>,
     response_order: Arc<Mutex<()>>,
     on_read: ReadCallback,
@@ -744,6 +780,12 @@ impl PtyIoActorRunner {
                     ))
                 } else {
                     self.set_state(ActorState::Running);
+                    // Reading again: accept user input again, even if the
+                    // handle stopped waiting for this reply.
+                    self.user_writes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .accepting = true;
                     Ok(())
                 };
                 let _ = reply.send(result);
@@ -1163,6 +1205,7 @@ mod tests {
             active_submission: None,
             pending_handoff: None,
             wake_read_fd: wake_pipe.read_fd,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
             on_read: Box::new(|_| PtyReadResult::empty()),
@@ -1632,6 +1675,40 @@ mod tests {
     }
 
     #[test]
+    fn requested_handoff_resume_reads_again_and_reopens_input_without_waiting() {
+        let (handle, mut peer, read_rx) = actor_with_socket_pair(true);
+        assert!(
+            handle.handoff_stalled(),
+            "an imported actor starts quiesced"
+        );
+        assert!(handle
+            .try_write_user_input(Bytes::from_static(b"early"))
+            .is_err());
+
+        handle.request_handoff_resume();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while handle.handoff_stalled() {
+            assert!(Instant::now() < deadline, "the actor never resumed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The runner reopened the input gate itself.
+        handle
+            .try_write_user_input(Bytes::from_static(b"typed"))
+            .expect("input accepted after resume");
+        let mut buf = [0u8; 5];
+        peer.read_exact(&mut buf).expect("peer receives input");
+        assert_eq!(&buf, b"typed");
+        peer.write_all(b"out").expect("peer write");
+        assert_eq!(
+            read_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("read resumed"),
+            Bytes::from_static(b"out")
+        );
+        handle.shutdown();
+    }
+
+    #[test]
     fn duplicate_for_handoff_requires_quiesced_actor() {
         let (handle, mut peer, read_rx) = actor_with_socket_pair(false);
 
@@ -1759,6 +1836,7 @@ mod tests {
             active_submission: None,
             pending_handoff: None,
             wake_read_fd: wake_pipe.read_fd,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls: Arc::clone(&controls),
             response_order: Arc::clone(&response_order),
             on_read: Box::new(move |_| PtyReadResult {
@@ -1896,6 +1974,7 @@ mod tests {
             active_submission: None,
             pending_handoff: None,
             wake_read_fd: fd::create_wake_pipe().expect("wake pipe").read_fd,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
             on_read: Box::new(|_| PtyReadResult::empty()),

@@ -67,6 +67,8 @@ impl HeadlessServer {
         let pane_by_terminal = crate::server::handoff::pane_terminals(&self.app.state.workspaces);
 
         self.handoff_in_progress = true;
+        // No resume request may follow this handoff's pause.
+        self.handoff_reader_watch = None;
         self.disconnect_all_clients_for_handoff();
         let _ = reject_pending_client_connections(&self.client_listener);
 
@@ -298,33 +300,25 @@ impl HeadlessServer {
         let _ = std::fs::remove_file(socket_path);
     }
 
-    /// Start watching the imported panes' readers; `stalled` are those the
-    /// import could not resume.
+    /// Start watching the imported panes' readers, just after they were
+    /// asked to resume.
     #[cfg(unix)]
-    pub(super) fn start_handoff_reader_watch(
-        &mut self,
-        stalled: Vec<crate::terminal::TerminalId>,
-        now: Instant,
-    ) {
+    pub(super) fn start_handoff_reader_watch(&mut self, now: Instant) {
         info!(
             panes = self.app.terminal_runtimes.len(),
-            stalled = stalled.len(),
-            "handoff: pane readers resumed"
+            "handoff: pane readers asked to resume"
         );
         self.handoff_reader_watch = Some(HandoffReaderWatch {
             started: now,
-            next_check: if stalled.is_empty() {
-                now + HANDOFF_READER_CHECK_INTERVAL
-            } else {
-                now
-            },
+            next_check: now + HANDOFF_READER_CHECK_INTERVAL,
             reported: HashSet::new(),
         });
     }
 
-    /// Retry any pane reader still stalled after a handoff, report one stalled
-    /// longer than `HANDOFF_READER_STALL_REPORT`, and stop after
-    /// `HANDOFF_READER_WATCH`.
+    /// Ask any pane reader still stalled after a handoff to resume again,
+    /// report one stalled longer than `HANDOFF_READER_STALL_REPORT`, and stop
+    /// after `HANDOFF_READER_WATCH`. Never waits on a reader: this runs in the
+    /// server loop, and a wedged pane must not stall every other pane.
     #[cfg(unix)]
     pub(super) fn check_handoff_reader_watch(&mut self, now: Instant) {
         let Some(watch) = self.handoff_reader_watch.as_mut() else {
@@ -334,16 +328,8 @@ impl HeadlessServer {
             return;
         }
         watch.next_check = now + HANDOFF_READER_CHECK_INTERVAL;
-        let terminal_ids: Vec<crate::terminal::TerminalId> = self
-            .app
-            .terminal_runtimes
-            .iter()
-            .map(|(terminal_id, _)| terminal_id.clone())
-            .collect();
-        let stalled = self
-            .app
-            .terminal_runtimes
-            .retry_stalled_handoff_readers(&terminal_ids, 1);
+        let stalled = self.app.terminal_runtimes.stalled_handoff_readers();
+        self.app.terminal_runtimes.request_handoff_resume(&stalled);
         let elapsed = now.saturating_duration_since(watch.started);
         for terminal_id in &stalled {
             if elapsed >= HANDOFF_READER_STALL_REPORT && watch.reported.insert(terminal_id.clone())

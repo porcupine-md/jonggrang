@@ -42,6 +42,11 @@ impl TerminalRuntime {
     }
 
     #[cfg(unix)]
+    pub fn request_handoff_resume(&self) {
+        self.0.request_handoff_resume();
+    }
+
+    #[cfg(unix)]
     pub fn handoff_reader_stalled(&self) -> bool {
         self.0.handoff_reader_stalled()
     }
