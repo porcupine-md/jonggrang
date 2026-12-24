@@ -996,6 +996,13 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let tty = std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal();
+    // This project's team already runs (or is stopped) in its recorded
+    // session: join it, never start a second team or show the wizard.
+    if !a.no_start && !a.dry_run {
+        if let Some(code) = crate::orchestrate::join_running(root, a.session.as_deref(), tty, json)? {
+            return Ok(code);
+        }
+    }
     let file = team::path(root);
     let has_file = file.is_file();
     let chose_default = crate::project::is_initialised(root)

@@ -92,6 +92,21 @@ plans, then adds workers sized to the work. `--lead SPEC|none` and
 `--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
 a SPEC is `KIND[:MODEL][@EFFORT]`, e.g. `--lead claude:opus@max --workers
 pi:openai/gpt-5.5@high,codex`.
+
+**`up` never starts a second team.** When this project's team already runs
+(the session recorded in `.jonggrang/runtime.json` answers and still has
+the team's workspace), `up` starts no agents and shows no wizard. It prints
+`team already running in session <name>, attaching` and attaches to that
+session with the team workspace focused. When the recorded session exists
+but is stopped, `up` starts it (which restores the team's workspace) and
+attaches. Only when no session for the project exists does `up` start a
+team. Without a terminal `up` only says the team is running and points at
+`jonggrang attach`. Inside a candi pane it focuses the team workspace.
+`--json` reports `"already_running": true`. `--session NAME` naming
+another session while the team runs asks on a terminal: attach to the
+running team, or start a second team in `NAME`. Off a terminal that is an
+error, with a hint to attach or to stop the running session first.
+
 `--no-kickoff` does not send the opening prompts. `--no-files` skips the files
 tab. `--ask` leaves Claude permission prompts on; the default is full
 automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints

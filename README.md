@@ -96,6 +96,9 @@ jonggrang up                    # first run: a short wizard (team, session), the
 jonggrang attach
 ```
 
+Running `up` again while the team runs starts nothing new: it attaches to
+the team's session (a stopped one is restored first).
+
 Add work, one task at a time or a whole plan (the board and the lead pick
 it up):
 

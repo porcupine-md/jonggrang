@@ -241,6 +241,113 @@ pub fn up_place(
     }
 }
 
+/// This project's team as `up` finds it before starting one, from the
+/// session and workspace recorded in `.jonggrang/runtime.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeamState {
+    /// The recorded session's server answers and still has the team's workspace.
+    Running { session: String, workspace: String },
+    /// The recorded session exists but its server is stopped (restorable).
+    Stopped { session: String, workspace: String },
+    /// No team for this project: `up` starts one.
+    Absent,
+}
+
+/// [`TeamState`] from the recorded `session` / `workspace`: `alive(s)` asks
+/// whether a server answers, `ws_live(s, w)` whether it still has the
+/// workspace, `exists(s)` whether a stopped session is on disk. A recorded
+/// default session (no name) never counts: `up` only joins named sessions.
+pub fn team_state(
+    session: Option<Option<String>>,
+    workspace: Option<String>,
+    alive: impl Fn(&str) -> bool,
+    ws_live: impl Fn(&str, &str) -> bool,
+    exists: impl Fn(&str) -> bool,
+) -> TeamState {
+    let (Some(session), Some(workspace)) =
+        (session.flatten().filter(|s| !s.is_empty()), workspace)
+    else {
+        return TeamState::Absent;
+    };
+    if alive(&session) {
+        if ws_live(&session, &workspace) {
+            TeamState::Running { session, workspace }
+        } else {
+            // The team's workspace was closed: a new team goes there.
+            TeamState::Absent
+        }
+    } else if exists(&session) {
+        TeamState::Stopped { session, workspace }
+    } else {
+        TeamState::Absent
+    }
+}
+
+/// What `up` does about [`TeamState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpAction {
+    /// Start a team (no team yet, or the user asked for a second one).
+    Start,
+    /// Join the team: start (restore) the session first when `restore`.
+    Attach {
+        session: String,
+        workspace: String,
+        restore: bool,
+    },
+}
+
+/// The `up` decision. A running or stopped team in the recorded session is
+/// joined, never started again. `--session` (`flag`) naming another session
+/// while the team runs asks on a terminal (`ask(running, flag)`: true =
+/// attach to the running team, false = start a second team there) and is an
+/// error off one. A stopped team with another `--session` starts there.
+pub fn up_action(
+    state: &TeamState,
+    flag: Option<&str>,
+    tty: bool,
+    ask: impl FnOnce(&str, &str) -> anyhow::Result<bool>,
+) -> anyhow::Result<UpAction> {
+    let flag = flag.filter(|s| !s.is_empty());
+    match state {
+        TeamState::Absent => Ok(UpAction::Start),
+        TeamState::Running { session, workspace } => {
+            let attach = UpAction::Attach {
+                session: session.clone(),
+                workspace: workspace.clone(),
+                restore: false,
+            };
+            match flag {
+                None => Ok(attach),
+                Some(f) if f == session => Ok(attach),
+                Some(f) if tty => Ok(if ask(session, f)? {
+                    attach
+                } else {
+                    UpAction::Start
+                }),
+                Some(f) => bail!(
+                    "this project's team already runs in session `{session}`; `--session {f}` would start a second team.\n\
+                     hint: attach to it with `jonggrang attach`, or stop it first \
+                     (`jonggrang runtime session stop {session}`), then run `up --session {f}` again \
+                     (on a terminal `up` asks instead)"
+                ),
+            }
+        }
+        TeamState::Stopped { session, workspace } => match flag {
+            Some(f) if f != session => Ok(UpAction::Start),
+            _ => Ok(UpAction::Attach {
+                session: session.clone(),
+                workspace: workspace.clone(),
+                restore: true,
+            }),
+        },
+    }
+}
+
+/// A named candi session on disk (running or stopped).
+pub fn session_exists(name: &str) -> bool {
+    jg_runtime::sessions_dir().is_some_and(|d| d.join(name).is_dir())
+}
+
 /// `jonggrang attach`: `--session`; else, on a terminal with more than one
 /// candi session, the session picker (the project's session preselected);
 /// exactly one session is attached to directly; else (or off a terminal)
@@ -357,6 +464,112 @@ pub fn ensure_server(session: &str, cwd: &Path) -> anyhow::Result<(Candi, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn st(
+        session: Option<Option<&str>>,
+        ws: Option<&str>,
+        alive: bool,
+        live: bool,
+        exists: bool,
+    ) -> TeamState {
+        team_state(
+            session.map(|s| s.map(str::to_string)),
+            ws.map(str::to_string),
+            |_| alive,
+            |_, _| live,
+            |_| exists,
+        )
+    }
+
+    fn running() -> TeamState {
+        TeamState::Running {
+            session: "proj".into(),
+            workspace: "w1".into(),
+        }
+    }
+
+    fn never_ask(_: &str, _: &str) -> anyhow::Result<bool> {
+        panic!("must not ask")
+    }
+
+    #[test]
+    fn up_team_state_from_the_recorded_session() {
+        assert_eq!(st(Some(Some("proj")), Some("w1"), true, true, true), running());
+        assert_eq!(
+            st(Some(Some("proj")), Some("w1"), false, false, true),
+            TeamState::Stopped {
+                session: "proj".into(),
+                workspace: "w1".into()
+            }
+        );
+        // Running server whose team workspace was closed: start a team.
+        assert_eq!(st(Some(Some("proj")), Some("w1"), true, false, true), TeamState::Absent);
+        // Session gone from disk, nothing recorded, default session, no workspace.
+        assert_eq!(st(Some(Some("proj")), Some("w1"), false, false, false), TeamState::Absent);
+        assert_eq!(st(None, None, true, true, true), TeamState::Absent);
+        assert_eq!(st(Some(None), Some("w1"), true, true, true), TeamState::Absent);
+        assert_eq!(st(Some(Some("proj")), None, true, true, true), TeamState::Absent);
+    }
+
+    #[test]
+    fn up_attaches_to_a_running_team() {
+        let want = UpAction::Attach {
+            session: "proj".into(),
+            workspace: "w1".into(),
+            restore: false,
+        };
+        assert_eq!(up_action(&running(), None, false, never_ask).unwrap(), want);
+        assert_eq!(up_action(&running(), Some("proj"), false, never_ask).unwrap(), want);
+        assert_eq!(up_action(&running(), Some(""), true, never_ask).unwrap(), want);
+    }
+
+    #[test]
+    fn up_restores_a_stopped_team() {
+        let stopped = TeamState::Stopped {
+            session: "proj".into(),
+            workspace: "w1".into(),
+        };
+        assert_eq!(
+            up_action(&stopped, None, false, never_ask).unwrap(),
+            UpAction::Attach {
+                session: "proj".into(),
+                workspace: "w1".into(),
+                restore: true
+            }
+        );
+        // Another session asked for: the stopped team is not in the way.
+        assert_eq!(up_action(&stopped, Some("other"), false, never_ask).unwrap(), UpAction::Start);
+    }
+
+    #[test]
+    fn up_starts_when_no_team_exists() {
+        assert_eq!(up_action(&TeamState::Absent, None, true, never_ask).unwrap(), UpAction::Start);
+        assert_eq!(
+            up_action(&TeamState::Absent, Some("x"), false, never_ask).unwrap(),
+            UpAction::Start
+        );
+    }
+
+    #[test]
+    fn up_other_session_asks_on_a_tty_and_errors_off_one() {
+        let mut asked = None;
+        let a = up_action(&running(), Some("other"), true, |r, f| {
+            asked = Some((r.to_string(), f.to_string()));
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(asked, Some(("proj".into(), "other".into())));
+        assert!(matches!(a, UpAction::Attach { restore: false, .. }));
+        assert_eq!(
+            up_action(&running(), Some("other"), true, |_, _| Ok(false)).unwrap(),
+            UpAction::Start
+        );
+        let e = up_action(&running(), Some("other"), false, never_ask)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("already runs in session `proj`"), "{e}");
+        assert!(e.contains("jonggrang attach") && e.contains("hint:"), "{e}");
+    }
 
     fn v(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()

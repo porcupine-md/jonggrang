@@ -7,7 +7,7 @@
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
-| `jonggrang up` / `attach` | set the project up and start the team (first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
+| `jonggrang up` / `attach` | set the project up and start the team, or attach to it when it already runs (a stopped team session is restored; first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
 | `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
 | `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |

@@ -1,0 +1,41 @@
+# `up` while this project's team already runs joins it: the second `up`
+# says so and starts nothing (no second workspace, no new agents or panes).
+# Off a terminal it does not attach; it points at `jonggrang attach`.
+name: up-twice
+description: a second up while the team runs joins it (one team, one workspace)
+timeout: 90
+covers:
+  - "crates/jg-cli/src/{orchestrate,runtime}.rs"
+  - "crates/jg-cli/src/onboard/up.rs"
+  - "e2e/14-up-twice.yaml"
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - layout:
+      tabs: [team]
+      panes: {team: 2}
+      agents: {lead: team}
+  - name: the second up joins the running team
+    run: jonggrang up --no-files --settle-secs 1
+    expect: 'team already running in session ${E2E_SESSION}'
+    not_expect: '▶ lead'
+  - name: still one team tab with the lead and the board
+    layout:
+      tabs: [team]
+      panes: {team: 2}
+      agents: {lead: team}
+  - name: one jonggrang workspace in the session
+    run: "jonggrang e2e api workspace.list | grep -o '\"label\": *\"jonggrang:' | wc -l"
+    expect: '^\s*1\s*$'
+  - name: no new agents in the ledger
+    run: jonggrang --json status
+    expect: '"name": "lead"'
+    not_expect: '(?s)"name": "lead".*"name": "lead"'
+  - name: --json reports it
+    run: jonggrang --json up --no-files
+    expect: '"already_running": true'
+  - name: --session naming another session is refused off a terminal
+    run: jonggrang up --session other-session --no-files
+    exit: nonzero
+    expect: 'already runs in session `${E2E_SESSION}`(?s:.*)hint:'

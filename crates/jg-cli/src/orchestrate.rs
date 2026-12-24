@@ -1022,6 +1022,90 @@ pub(crate) fn sh_quote(s: &str) -> String {
     }
 }
 
+/// Ask on the terminal whether `up --session <flag>` attaches to the team
+/// running in `running` (true) or starts a second team in `flag`.
+fn ask_second_team(running: &str, flag: &str) -> anyhow::Result<bool> {
+    eprint!(
+        "This project's team already runs in session {running}.\n  1) attach to it\n  2) start a second team in session {flag}\nWhich? [1/2, default 1] "
+    );
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim() != "2")
+}
+
+/// `up` while this project's team already exists: join it instead of
+/// starting agents again. `None`: no team (or the user chose a second one),
+/// so `up` goes on. A running team is attached to on a terminal (inside a
+/// candi pane its workspace is only focused; without a terminal or with
+/// `--json` `up` says so and exits); a stopped session is started first,
+/// which restores the team's workspace.
+pub fn join_running(
+    root: &std::path::Path,
+    flag: Option<&str>,
+    tty: bool,
+    json: bool,
+) -> anyhow::Result<Option<i32>> {
+    use crate::runtime::{self, UpAction};
+    let ws_live = |s: &str, w: &str| {
+        Candi::for_session(s)
+            .and_then(|h| h.call("workspace.get", json!({ "workspace_id": w })))
+            .is_ok()
+    };
+    let state = runtime::team_state(
+        runtime::recorded_session(root),
+        runtime::recorded_workspace(root),
+        |s| Candi::for_session(s).and_then(|h| h.ping()).is_ok(),
+        ws_live,
+        runtime::session_exists,
+    );
+    let UpAction::Attach {
+        session,
+        workspace,
+        restore,
+    } = runtime::up_action(&state, flag, tty && !json, ask_second_team)?
+    else {
+        return Ok(None);
+    };
+    if restore {
+        if !json {
+            eprintln!(
+                "{} team session {} is stopped: starting it",
+                dim("·"),
+                bold(&session)
+            );
+        }
+        runtime::ensure_server(&session, root)
+            .with_context(|| format!("candi session `{session}`"))?;
+    }
+    if let Ok(h) = Candi::for_session(&session) {
+        let _ = h.call("workspace.focus", json!({ "workspace_id": workspace }));
+    }
+    if json {
+        print_json(&json!({"already_running": true, "session": session,
+            "workspace": workspace, "restored": restore, "attach": "jonggrang attach"}));
+        return Ok(Some(0));
+    }
+    let inside = std::env::var("CANDI_SESSION").is_ok_and(|s| !s.is_empty());
+    if inside {
+        println!(
+            "team already running in session {} (its workspace is focused)",
+            bold(&session)
+        );
+        return Ok(Some(0));
+    }
+    if !tty {
+        println!(
+            "team already running in session {}; attach with {}",
+            bold(&session),
+            cyan("jonggrang attach")
+        );
+        return Ok(Some(0));
+    }
+    println!("team already running in session {}, attaching", bold(&session));
+    runtime::attach(root, Some(session)).map(Some)
+}
+
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
     let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
