@@ -2515,7 +2515,9 @@ fn warn_version_mismatch(ssh: &RemoteSsh, remote_candi: &RemoteCandi) -> Option<
     let local = super::version_check::Side {
         version: Some(crate::host_version().map_or_else(current_version, str::to_owned)),
         build: crate::server::upgrade::own_build(),
+        platform: Some(RemotePlatform::local().asset_key()),
     };
+    let platform = Some(remote_candi.platform.asset_key());
     let installed = match remote_client_status(ssh, remote_candi) {
         Ok(Some(status)) => Some(super::version_check::Side {
             // Embedded, candi's own version says nothing about the host program's.
@@ -2525,8 +2527,13 @@ fn warn_version_mismatch(ssh: &RemoteSsh, remote_candi: &RemoteCandi) -> Option<
                 status.version
             },
             build: status.build,
+            platform,
         }),
-        Ok(None) => None,
+        // The binary answered but could not report its status: an old one.
+        Ok(None) => Some(super::version_check::Side {
+            platform,
+            ..Default::default()
+        }),
         Err(error) => {
             tracing::debug!(%error, "no remote client status for the version check");
             None

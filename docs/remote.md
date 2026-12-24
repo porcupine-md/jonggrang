@@ -40,8 +40,11 @@ warning: jonggrang versions differ: this machine 0.30.0, me@buildbox 0.31.0
 When the host is older, it says to run `ssh <host> jonggrang update`
 instead; the remote session then upgrades in place on the next attach. The
 same release with a different build (a dev build on one side) gets a softer
-one-line note, and a host whose jonggrang is too old to report its version
-gets a note that the version could not be checked. The warning never blocks
+one-line note. Builds are compared only when both sides are the same
+platform (OS and CPU) or both binaries carry a build id, so a macOS laptop
+and a Linux server on one release stay silent. When the host's version
+cannot be checked (its jonggrang is too old to report it, or it did not
+answer), `attach` prints a note saying so. The warning never blocks
 the attach; `JONGGRANG_NO_VERSION_WARNING=1` silences it.
 
 The remote side runs the same `jonggrang` binary, as `jonggrang runtime …`.
