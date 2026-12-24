@@ -83,36 +83,6 @@ in tabs of your own stay where they are. `--dry-run` prints the plan
 structured. candi's space menu (right-click a space in the sidebar) has
 **Reset layout…**, which shows that plan in a confirmation before it runs.
 
-`jonggrang team apply` makes the running team match its team file (the one
-`up` used) after you edited it. It matches each agent of the file with the
-running agent of the same name:
-
-- **Restart**: its harness, model, effort, role or review focus changed. It
-  is stopped and started again with the new spec, keeping its id, name,
-  task and leases (the new process gets the kickoff and picks its task
-  back up).
-- **Later (busy)**: the same change for an agent that holds a task or is
-  working. It is queued, and the board restarts the agent once it is idle.
-  `--now` restarts busy agents at once; they lose their current context but
-  keep their task and leases.
-- **Add**: in the file but not running (never started, or gone).
-- **Stop**: running but no longer in the file. Workers added at runtime
-  (autoscale, `agent add`, the lead) are kept while the team stays within
-  `max_agents`, and the plan lists them as **Keep**. A busy agent is not
-  interrupted: it is listed as `Later (busy): worker-4 → stop` and the board
-  stops it once it is idle (`--now` stops it at once, and its task goes back
-  to the queue).
-- **Move**: agents not in their placement's tab are moved (`layout apply`).
-
-The lead is never restarted (it may be the one running the command); a
-changed lead is listed with "restart it yourself". `--dry-run` prints the
-plan (`Restart: worker-1 claude → claude:opus@high`, `Add: reviewer (pi)`,
-`Stop: worker-4`, `Later (busy): worker-2 …`) and changes nothing; with
-`--json` it is structured (`lines`, `restart`, `add`, `stop`, `later`,
-`keep`, `lead`, `moves`, `changes`). candi's space menu has **Apply team
-config…**: it shows that plan in a confirmation. Apply, or **apply now**
-(`--now`) when busy agents would wait ([keybindings](keybindings.md)).
-
 Errors name the field and its line. Layout presets:
 
 | Preset | Panes |
@@ -129,20 +99,50 @@ use; without a terminal it takes the project file. `--config
 project|global|<path>` picks one without asking. With neither, the lead
 starts alone.
 
-`jonggrang agent restart --idle` restarts every idle agent (no task, not
-working) and every gone one with a fresh context: same id, name, harness,
-model, effort and home tab; a hidden agent is parked again. `--all` also
-restarts working agents. They lose their current context, but their task
-and leases stay theirs, and each gets a `▶ resume` message to call
-`task_current` and carry on. The lead is left out unless `--include-lead`.
-`--dry-run` prints the plan (`Restart: …`, `Restart (working, loses its
-current context; task and leases kept): …`, `Keep: …`) and changes nothing;
-with `--json` it is structured (`restart`, `skip`, `working`, `lines`,
-`changes`). candi's space menu has **Restart agents…**: idle only, or all
-with the number of working agents named, each confirmed with its plan
+## Apply an edited team file
+
+![A reviewer entry added to jonggrang.yaml, shown with git diff; team apply --dry-run prints "Add: reviewer"; team apply opens the reviewer's pane next to worker-1 and the board lists it](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/team-apply.gif)
+
+A reviewer added to `jonggrang.yaml`, previewed with `--dry-run`, then
+applied. Its pane opens in the team tab.
+
+`jonggrang team apply` makes the running team match its team file (the one
+`up` used) after you edit it. It pairs each agent in the file with the
+running agent of the same name:
+
+- **Restart**: its harness, model, effort, role or review focus changed. It
+  is stopped and started with the new spec. It keeps its id, name, task and
+  leases. The new process gets the kickoff and picks its task back up.
+- **Later (busy)**: the same change, for an agent that holds a task or is
+  working. The board restarts it once it is idle.
+- **Add**: in the file but not running (never started, or gone).
+- **Stop**: running but no longer in the file. Workers added at runtime
+  (autoscale, `agent add`, the lead) stay while the team is within
+  `max_agents`. The plan lists them as **Keep**. A busy agent is not
+  interrupted. It is listed as `Later (busy): worker-4 → stop`, and the
+  board stops it once it is idle.
+- **Move**: agents outside their placement's tab are moved, as `layout
+  apply` does.
+
+The lead is never restarted, because it may be the one running the
+command. A changed lead is listed with "restart it yourself".
+
+| Flag | Does |
+|---|---|
+| `--dry-run` | prints the plan and changes nothing: `Restart: worker-1 claude → claude:opus@high`, `Add: reviewer (pi)`, `Stop: worker-4`, `Later (busy): worker-2 …` |
+| `--json` | the plan as JSON: `lines`, `restart`, `add`, `stop`, `later`, `keep`, `lead`, `moves`, `changes` |
+| `--now` | acts on busy agents at once. A restarted one loses its current context but keeps its task and leases. A stopped one's task goes back to the queue. |
+
+candi's space menu has **Apply team config…**. It shows the plan in a
+confirmation: Apply, or **apply now** (`--now`) when busy agents would wait
 ([keybindings](keybindings.md)).
 
-Change a running team:
+## Change a running team
+
+![jonggrang agent add: worker-2 joins and its claude pane opens below worker-1, then finds no task and goes idle; jonggrang agent stop worker-2 closes the pane and the board shows it gone](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/agent-add-stop.gif)
+
+`agent add` opens worker-2's pane in the team tab. `agent stop worker-2`
+closes it.
 
 ```bash
 jonggrang agent add --harness pi --save   # next free worker-N, in the board's agents tab (else the first)
@@ -172,15 +172,52 @@ jonggrang compact on                      # small screen: hide workers/reviewers
 jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
 ```
 
-`agent add` (and the lead's `agent_add`, the board's `a` and autoscale)
-first reuses a gone agent of the same role, and of the same harness (and
-model, effort and profile) when one is given, that holds no task. It picks the lowest-numbered one and restarts it
-like `agent restart`: same id, name and tab. The team hears
-`worker-3 rejoined …`. Pass `--fresh` to always add a new agent, or set
-`reuse_gone: false` at the top of `jonggrang.yaml` to turn reuse off. A
-`--name` of a gone agent restarts that agent.
+**Reuse.** `agent add` first looks for a gone agent that holds no task and
+has the same role. When a harness, model, effort or profile is given, those
+must match too. It restarts the lowest-numbered match like `agent restart`:
+same id, name and tab. The team hears `worker-3 rejoined …`. The lead's
+`agent_add`, the board's `a` and autoscale do the same.
 
-**After a reinstall.** Upgrading jonggrang (or a session upgrade, which
+- `--fresh` always adds a new agent.
+- `reuse_gone: false` at the top of `jonggrang.yaml` turns reuse off.
+- `--name` of a gone agent restarts that agent.
+
+**Limits.** `agent add` stops at `max_agents`. `--force` overrides it.
+`agent stop` refuses the lead without `--force`. `--save` writes the change
+to the team file `up` used.
+
+The lead has the same commands as tools: `agent_add`, `agent_stop`,
+`agent_restart`, `agent_forget`, `agent_hide`, `agent_show` and
+`agent_rename`. Other roles are refused. The lead cannot pass `--force`, so
+`max_agents` is its hard cap.
+
+Every change is broadcast to all agents (a message to `*`), for example:
+
+- `worker-3 joined as worker (pi)`
+- `worker-2 left; its task t4 is back in the queue`
+- `worker-1 is now alice (id a2); messages to the old name still arrive`
+
+**Fresh context.** `jonggrang agent restart --idle` restarts every idle
+agent (no task, not working) and every gone one with a fresh context. Each
+keeps its id, name, harness, model, effort and home tab. A hidden agent is
+parked again.
+
+- `--all` also restarts working agents. They lose their current context but
+  keep their task and leases. Each gets a `▶ resume` message to call
+  `task_current` and carry on.
+- `--include-lead` includes the lead, which is left out by default.
+- `--dry-run` prints the plan and changes nothing: `Restart: …`,
+  `Restart (working, loses its current context; task and leases kept): …`,
+  `Keep: …`. With `--json` it is structured: `restart`, `skip`, `working`,
+  `lines`, `changes`.
+
+candi's space menu has **Restart agents…**: idle only, or all, with the
+number of working agents named. Each shows its plan for confirmation
+([keybindings](keybindings.md)).
+
+## After a reinstall
+
+Upgrading jonggrang (or a session upgrade, which
 keeps the panes) leaves each agent's `jonggrang mcp` running the old binary,
 and that agent's `task_done` is refused. The board notices. It stops and
 restarts every idle worker and reviewer still on the old binary (same id,
@@ -206,15 +243,7 @@ nudges, reviewer prompts) on their own thread. A pane whose output is not
 being read therefore no longer stops orchestration. A failing round or read,
 or rounds that stall, is shown in red in the board header.
 
-`agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
-the lead without `--force`. `--save` writes the change to the team file `up`
-used. The lead does the same with its `agent_add`, `agent_stop`,
-`agent_restart`, `agent_forget`, `agent_hide`, `agent_show` and `agent_rename`
-tools (refused for other roles; the lead cannot pass `--force`, so
-`max_agents` is its hard cap). Every change is broadcast to all agents (a
-message to `*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its
-task t4 is back in the queue`, `worker-1 is now alice (id a2); messages to the
-old name still arrive`.
+## Models, profiles and names
 
 **Model and effort.** Every agent can run its own model and thinking effort:
 `model:` / `effort:` on the agent in `jonggrang.yaml`, `agent add --model M
