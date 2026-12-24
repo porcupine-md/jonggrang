@@ -1,7 +1,7 @@
-//! The "‹ Back" / "Next ›" buttons at the bottom of every onboard and `up`
-//! wizard step: drawn in their own row, focused with Tab / Shift-Tab,
-//! pressed with ↵ or a mouse click. The first step has no Back; the
-//! Summary's Next is the write ("Apply").
+//! The buttons at the bottom of every onboard and `up` wizard step: a left
+//! button ("‹ Back", onboard's "Use defaults" on the first step, or the
+//! Summary's "‹ Go to <step>" after an error) and "Next ›" (the Summary's
+//! "Apply"). Focused with Tab / Shift-Tab, pressed with ↵ or a mouse click.
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -11,21 +11,25 @@ use ratatui::Frame;
 /// A navigation button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
+    /// Back a step (or, on a Summary with an error, to the step to fix).
     Back,
+    /// Onboard's first step: keep every value and go to the Summary.
+    Defaults,
     Next,
 }
 
 /// The buttons a step shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nav {
-    /// Back is shown (not on the first step).
-    pub back: bool,
+    /// The left button and its label, when the step has one.
+    pub left: Option<(Button, String)>,
     /// Next's label: "Next ›", or the Summary's "Apply".
     pub next: String,
 }
 
 pub const BACK: &str = "‹ Back";
 pub const NEXT: &str = "Next ›";
+pub const DEFAULTS: &str = "Use defaults";
 
 fn label(text: &str) -> String {
     format!("[ {text} ]")
@@ -36,8 +40,21 @@ fn width(text: &str) -> u16 {
 }
 
 impl Nav {
-    /// The rectangles of Back (when shown) and Next in `row`: Back on the
-    /// left, Next on the right, one column in from the edges.
+    /// Back on the left (when `back`), then `next`.
+    pub fn back_next(back: bool, next: &str) -> Nav {
+        Nav {
+            left: back.then(|| (Button::Back, BACK.to_string())),
+            next: next.into(),
+        }
+    }
+
+    /// The left button, if any.
+    pub fn left_button(&self) -> Option<Button> {
+        self.left.as_ref().map(|(b, _)| *b)
+    }
+
+    /// The rectangles of the left button (when shown) and Next in `row`:
+    /// one column in from the edges.
     pub fn rects(&self, row: Rect) -> (Option<Rect>, Rect) {
         let nw = width(&self.next).min(row.width);
         let next = Rect {
@@ -46,13 +63,13 @@ impl Nav {
             width: nw,
             height: row.height.min(1),
         };
-        let back = self.back.then(|| Rect {
+        let left = self.left.as_ref().map(|(_, l)| Rect {
             x: row.x + 1.min(row.width),
             y: row.y,
-            width: width(BACK).min(row.width.saturating_sub(1)),
+            width: width(l).min(row.width.saturating_sub(1)),
             height: row.height.min(1),
         });
-        (back, next)
+        (left, next)
     }
 
     /// The button at a click (`col`, `row` in terminal cells), if any.
@@ -60,9 +77,9 @@ impl Nav {
         let inside = |r: Rect| {
             r.width > 0 && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
         };
-        let (back, next) = self.rects(area);
-        if back.is_some_and(inside) {
-            Some(Button::Back)
+        let (left, next) = self.rects(area);
+        if left.is_some_and(inside) {
+            self.left_button()
         } else if inside(next) {
             Some(Button::Next)
         } else {
@@ -70,24 +87,23 @@ impl Nav {
         }
     }
 
-    /// Tab (or Shift-Tab when `rev`): rows → Back → Next → rows (Back
-    /// skipped when not shown).
+    /// Tab (or Shift-Tab when `rev`): rows → left button → Next → rows.
     pub fn tab(&self, focus: Option<Button>, rev: bool) -> Option<Button> {
-        let ring: Vec<Option<Button>> = if self.back {
-            vec![None, Some(Button::Back), Some(Button::Next)]
-        } else {
-            vec![None, Some(Button::Next)]
-        };
+        let mut ring = vec![None];
+        if let Some(b) = self.left_button() {
+            ring.push(Some(b));
+        }
+        ring.push(Some(Button::Next));
         let i = ring.iter().position(|f| *f == focus).unwrap_or(0);
         let n = ring.len();
         ring[if rev { (i + n - 1) % n } else { (i + 1) % n }]
     }
 
-    /// `focus` as it stays valid on this step (Back on a step without it
-    /// moves to Next).
+    /// `focus` as it stays valid on this step: a left button the step does
+    /// not show moves to Next.
     pub fn fix(&self, focus: Option<Button>) -> Option<Button> {
         match focus {
-            Some(Button::Back) if !self.back => Some(Button::Next),
+            Some(b) if b != Button::Next && self.left_button() != Some(b) => Some(Button::Next),
             f => f,
         }
     }
@@ -104,10 +120,10 @@ impl Nav {
                 Style::default().fg(accent).add_modifier(Modifier::BOLD)
             }
         };
-        let (back, next) = self.rects(row);
-        if let Some(r) = back {
+        let (left, next) = self.rects(row);
+        if let (Some(r), Some((b, l))) = (left, &self.left) {
             f.render_widget(
-                Paragraph::new(Line::from(Span::styled(label(BACK), style(Button::Back)))),
+                Paragraph::new(Line::from(Span::styled(label(l), style(*b)))),
                 r,
             );
         }
@@ -126,10 +142,7 @@ mod tests {
     use super::*;
 
     fn nav(back: bool) -> Nav {
-        Nav {
-            back,
-            next: NEXT.into(),
-        }
+        Nav::back_next(back, NEXT)
     }
 
     #[test]
@@ -143,6 +156,13 @@ mod tests {
         assert_eq!(first.tab(None, false), Some(Button::Next));
         assert_eq!(first.tab(Some(Button::Next), false), None);
         assert_eq!(first.fix(Some(Button::Back)), Some(Button::Next));
+        let defaults = Nav {
+            left: Some((Button::Defaults, DEFAULTS.into())),
+            next: NEXT.into(),
+        };
+        assert_eq!(defaults.tab(None, false), Some(Button::Defaults));
+        assert_eq!(defaults.fix(Some(Button::Back)), Some(Button::Next));
+        assert_eq!(n.fix(Some(Button::Defaults)), Some(Button::Next));
     }
 
     #[test]

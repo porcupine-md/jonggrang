@@ -1,6 +1,10 @@
  1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
- What this machine has. Missing tools show how to install them.
-╭ 1 · Checks ──────────────────────────────────────────────────────────────────╮
+ Step 1 of 6 · Checks
+ What this machine has. Nothing to change here; install anything marked
+ missing, then press Next.
+ New here? Press ↵ on Next through every step, then Apply. The defaults work.
+ (Use defaults skips to the Summary.)
+╭ Checks ──────────────────────────────────────────────────────────────────────╮
 │› ✔ git      required    git version 2.43.0                                   │
 │  ✔ shell    required    /bin/sh                                              │
 │  ! ssh      recommended not found (looked for ssh)                           │
@@ -14,11 +18,7 @@
 │  · copilot  missing     npm i -g @github/copilot                             │
 │  · kimi     missing     uv tool install --python 3.13 kimi-cli               │
 │  · crush    missing     npm i -g @charmland/crush                            │
-│  · omp      missing     bun install -g @oh-my-pi/pi-coding-agent             │
-│  · kilo     missing     npm i -g @kilocode/cli                               │
-│  · qodercli missing     curl -fsSL https://qoder.com/install | bash          │
-│                                                                              │
-│  team file  none yet (/home/u/.config/jonggrang/jonggrang.yaml)              │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
-                                                                     [ Next › ]
- r recheck  c copy install  n next  tab buttons  q quit  ? help
+ ↵: next step (Harnesses) · ↑↓: choose a row of this step to change it
+ [ Use defaults ]                                                    [ Next › ]
+ r recheck  c copy install  tab buttons  ? all keys  q quit

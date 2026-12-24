@@ -1,6 +1,10 @@
  1 Checks · 2 Harnesses · 3 Team• · 4 Integrations• · 5 Preferences• · 6 Summary
- Every file that would change. w writes; nothing is written before.
-╭ 6 · Summary ─────────────────────────────────────────────────────────────────╮
+ Step 6 of 6 · Summary
+ Every change, before anything is written. Nothing is written until you press
+ Apply.
+ Apply writes: /home/u/.config/jonggrang/jonggrang.yaml,
+ /home/u/.config/candi/config.toml, runs 1 command
+╭ Summary ─────────────────────────────────────────────────────────────────────╮
 │ --- /home/u/.config/jonggrang/jonggrang.yaml                                 │
 │ +++ /home/u/.config/jonggrang/jonggrang.yaml                                 │
 │ @@ -6,27 +6,31 @@                                                            │
@@ -14,11 +18,7 @@
 │ -    tab: team                                                               │
 │ -  - name: worker-1                                                          │
 │ -    role: worker                                                            │
-│ -    harness: pi                                                             │
-│ -    tab: team                                                               │
-│ -  - name: worker-2                                                          │
-│ -    role: worker                                                            │
-│ -    harness: pi                                                             │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ ↵: apply: write every change listed above
  [ ‹ Back ]                                                           [ Apply ]
- w apply  ↑↓ scroll  b back  tab buttons  q quit  ? help
+ w apply  ↑↓ scroll  tab buttons  ? all keys  q quit

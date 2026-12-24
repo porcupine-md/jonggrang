@@ -1,15 +1,14 @@
  1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
- What the lead, the workers and the reviewer run.
-╭ 2 · Harnesses ───────────────────────────────────────────────────────────────╮
+ Step 2 of 6 · Harnesses
+ Which AI CLI the lead, workers and reviewer run. The defaults are fine; press
+ Next to keep them.
+╭ Harnesses ───────────────────────────────────────────────────────────────────╮
 │› Lead         claude:opus@max                                                │
 │  Workers run  pi                                                             │
 │  Reviewer     codex                                                          │
 │                                                                              │
-│  space cycles the harnesses found (claude, pi, codex); ↵ types a SPEC:       │
-│  KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.        │
-│                                                                              │
-│                                                                              │
-│                                                                              │
+│  Harnesses found on this machine: claude, pi, codex.                         │
+│  A SPEC is KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@…  │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -20,5 +19,6 @@
 │                                                                              │
 │                                                                              │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ ↵: next step (Team) · ↑↓: choose a row of this step to change it
  [ ‹ Back ]                                                          [ Next › ]
- space change  ↵ edit  s skip  b back  n next  tab buttons  q quit  ? help
+ tab buttons  ? all keys  q quit

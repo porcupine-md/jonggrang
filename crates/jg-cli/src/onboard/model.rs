@@ -48,25 +48,47 @@ impl Step {
         }
     }
 
-    /// One line under the step bar.
+    /// The step's intro under its header: what it is for, and what most
+    /// people should do. (The Summary's second line, the paths Apply
+    /// writes, is added by the TUI.)
     pub fn about(self) -> &'static str {
         match self {
-            Step::Checks => "What this machine has. Missing tools show how to install them.",
-            Step::Harnesses => "What the lead, the workers and the reviewer run.",
-            Step::Team => "How many workers, which review lanes, autoscale and placement.",
-            Step::Integrations => {
-                "candi agent-state hooks (agent status in candi) to install or update."
+            Step::Checks => {
+                "What this machine has. Nothing to change here; install anything marked missing, then press Next."
             }
-            Step::Preferences => "candi theme and prefix key, upgrades, restarts, an SSH machine.",
-            Step::Summary => "Every file that would change. w writes; nothing is written before.",
+            Step::Harnesses => {
+                "Which AI CLI the lead, workers and reviewer run. The defaults are fine; press Next to keep them."
+            }
+            Step::Team => {
+                "How many workers start beside the lead, which review lanes run, autoscale and placement. The defaults are fine; press Next."
+            }
+            Step::Integrations => {
+                "candi hooks that show each agent's state (working, idle) in candi. Turn on the ones marked missing or outdated, or press Next."
+            }
+            Step::Preferences => {
+                "candi's theme and prefix key, session upgrades, restarts and an SSH machine. All optional; press Next to keep them."
+            }
+            Step::Summary => {
+                "Every change, before anything is written. Nothing is written until you press Apply."
+            }
         }
     }
 
-    fn next(self) -> Step {
+    /// "Step N of 6 · Title".
+    pub fn header(self) -> String {
+        format!(
+            "Step {} of {} · {}",
+            self.index() + 1,
+            Step::ALL.len(),
+            self.title()
+        )
+    }
+
+    pub fn next(self) -> Step {
         Step::ALL[(self.index() + 1).min(Step::ALL.len() - 1)]
     }
 
-    fn prev(self) -> Step {
+    pub fn prev(self) -> Step {
         Step::ALL[self.index().saturating_sub(1)]
     }
 }
@@ -351,7 +373,9 @@ impl Onboard {
             confirm_quit: false,
             flash: None,
             only: None,
-            focus: None,
+            // Next is focused from the start: ↵ through every step, then
+            // Apply, is the quick path.
+            focus: Some(super::nav::Button::Next),
         })
     }
 
@@ -688,11 +712,7 @@ impl Onboard {
     /// lead, the reviewers and any other agents of the team.
     pub fn workers_cap(&self) -> usize {
         let t = self.new_team();
-        let others = t
-            .agents
-            .iter()
-            .filter(|a| a.role() != Role::Worker)
-            .count();
+        let others = t.agents.iter().filter(|a| a.role() != Role::Worker).count();
         MAX_WORKERS.min(self.agent_limit().saturating_sub(others))
     }
 
@@ -929,8 +949,36 @@ impl Onboard {
     pub fn summary_lines(&self) -> Vec<String> {
         match self.changes() {
             Ok(c) => c.lines(),
-            Err(e) => vec![format!("error: {e:#}"), "b goes back to fix it.".into()],
+            Err(e) => {
+                let s = error_step(&format!("{e:#}")).title();
+                vec![
+                    format!("error: {s}: {e:#}"),
+                    format!(
+                        "Fix it on the {s} step: press ‹ Go to {s} below (b goes back one step)."
+                    ),
+                ]
+            }
         }
+    }
+
+    /// The step to fix the Summary's error on, when there is one.
+    pub fn error_step(&self) -> Option<Step> {
+        self.changes().err().map(|e| error_step(&format!("{e:#}")))
+    }
+}
+
+/// The step whose values an error message is about: candi's config is the
+/// Preferences step, harness specs the Harnesses step, the rest (agent
+/// counts, max_agents, lanes) the Team step.
+fn error_step(msg: &str) -> Step {
+    let m = msg.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| m.contains(w));
+    if has(&["candi", "config.toml", "prefix", "theme", "machine"]) {
+        Step::Preferences
+    } else if has(&["harness", "model", "effort", "spec", "profile"]) {
+        Step::Harnesses
+    } else {
+        Step::Team
     }
 }
 

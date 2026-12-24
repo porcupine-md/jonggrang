@@ -3,12 +3,15 @@
 # s skips a step, q with no change quits writing nothing, and the Summary's
 # w writes the global team file, keeping its comments. The global file
 # lives in the sandbox ($XDG_CONFIG_HOME), pre-filled so the wizard shows
-# its values. A last run moves with the Next / Back buttons (tab, enter)
-# and picks 9 workers, which raises max_agents to 10. Pane commands call ${E2E_BIN} by path: the pane's login shell
-# may put another jonggrang first on PATH.
+# its values. Each step opens with `Step N of 6 · <Title>` and a hint line.
+# A later run moves with the Next / Back buttons (Next is focused, so
+# enter walks the steps; tab focuses) and picks 9 workers, which raises
+# max_agents to 10; the last one uses Use defaults, straight to the Summary.
+# Pane commands call ${E2E_BIN} by path: the pane's login shell may put
+# another jonggrang first on PATH.
 name: onboard
-description: onboard --check (text and JSON), and the onboard TUI in a pane (n, s, q, w, Next/Back buttons, max_agents auto-fit)
-timeout: 120
+description: onboard --check (text and JSON), and the onboard TUI in a pane (n, s, q, w, step headers, hints, Next/Back/Use defaults buttons, max_agents auto-fit)
+timeout: 180
 covers:
   - "crates/jg-cli/src/onboard/**"
   - "crates/jg-cli/src/onboard.rs"
@@ -55,7 +58,7 @@ steps:
   - name: n goes to Harnesses, pre-filled from the global file
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)What the lead, the workers and the reviewer run.*pi'
+    expect: '(?s)Step 2 of 6 · Harnesses.*Which AI CLI the lead.*pi'
   - name: s skips Harnesses (kept) to Team
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["s"]}'
   - wait: jonggrang e2e screen "$P"
@@ -65,7 +68,7 @@ steps:
   - name: s, s, s to the Summary
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["s"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["s"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)Every file that would change.*jonggrang\.yaml'
+    expect: '(?s)Step 6 of 6 · Summary.*Nothing is written until you press Apply.*Apply writes: \S*jonggrang\.yaml'
   - name: w writes
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["w"]}'
   - wait: jonggrang e2e screen "$P"
@@ -76,27 +79,31 @@ steps:
   - name: and changed
     run: cmp -s "$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml" "$E2E_SANDBOX/global.before"
     exit: nonzero
-  - name: again, moving with the Next / Back buttons (tab focuses, enter presses)
+  - name: again; Next is focused, so enter walks the steps
     run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"clear; ${E2E_BIN} onboard; echo onboard-exit=$?","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)What this machine has.*\[ Next › \]'
+    expect: '(?s)Step 1 of 6 · Checks.*New here\? Press ↵ on Next.*↵: next step \(Harnesses\).*\[ Use defaults \].*\[ Next › \].*\? all keys'
     timeout: 30
-  - name: tab + enter presses Next (Checks to Harnesses)
-    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - name: enter presses Next (Checks to Harnesses)
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)What the lead, the workers and the reviewer run.*\[ ‹ Back \]'
+    expect: '(?s)Step 2 of 6 · Harnesses.*\[ ‹ Back \]'
   - name: Next keeps the focus; enter again goes to Team
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: 'How many workers'
+    expect: 'Step 3 of 6 · Team'
   - name: tab tab focuses Back; enter goes back to Harnesses
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: 'What the lead, the workers and the reviewer run'
+    expect: 'Step 2 of 6 · Harnesses'
   - name: tab to Next, enter, back on Team
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: 'How many workers'
+    expect: 'Step 3 of 6 · Team'
+  - name: up returns to the rows; the hint says what space and enter do there
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["up"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'space or \+: one more · -: one fewer · ↵: type a number \(0 to 9\)'
   - name: + past the cap stops at 9 workers (the lead is the tenth agent)
     run: for i in 1 2 3 4 5 6 7 8 9 10; do jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["+"]}' >/dev/null; sleep 0.1; done
   - wait: jonggrang e2e screen "$P"
@@ -104,11 +111,30 @@ steps:
   - name: n, n, n to the Summary, which raises max_agents to fit
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)max_agents \d+ → 10 \(fits the 10 agents chosen\).*\[ Apply \]'
-  - name: the focused button is now Apply; enter writes
-    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+    expect: '(?s)Step 6 of 6 · Summary.*max_agents \d+ → 10 \(fits the 10 agents chosen\).*\[ Apply \]'
+  - name: tab tab focuses Apply; enter writes
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
     expect: 'onboard-exit=0'
   - name: the file has 9 workers and max_agents 10, and it validates
     run: cat "$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml" && jonggrang team show --global
     expect: '(?s)max_agents: 10.*worker-9'
+  - run: cp "$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml" "$E2E_SANDBOX/global.nine"
+  - name: once more; tab tab focuses Use defaults
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"clear; ${E2E_BIN} onboard; echo onboard-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Step 1 of 6 · Checks'
+    timeout: 30
+  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'keep every value as it is and go straight to the Summary'
+  - name: Use defaults jumps straight to the Summary
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)Step 6 of 6 · Summary.*Nothing to change: Apply closes without writing'
+  - name: Apply (focused) closes, writing nothing
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'onboard-exit=0'
+  - run: cmp "$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml" "$E2E_SANDBOX/global.nine" && echo same
+    expect: same

@@ -71,19 +71,7 @@ fn keys_line(o: &Onboard) -> Line<'static> {
         v.extend(k("esc", "cancel"));
         return Line::from(v);
     }
-    if let Some(b) = o.focus {
-        v.extend(k(
-            "↵",
-            match b {
-                Button::Back => "back",
-                Button::Next if o.step == Step::Summary => "apply",
-                Button::Next => "next",
-            },
-        ));
-        v.extend(k("tab", "move"));
-        v.extend(k("q", "quit"));
-        return Line::from(v);
-    }
+    // Only what matters now; every key is behind `?`.
     match o.step {
         Step::Checks => {
             v.extend(k("r", "recheck"));
@@ -93,22 +81,157 @@ fn keys_line(o: &Onboard) -> Line<'static> {
             v.extend(k("w", "apply"));
             v.extend(k("↑↓", "scroll"));
         }
-        _ => {
-            v.extend(k("space", "change"));
-            v.extend(k("↵", "edit"));
-            v.extend(k("s", "skip"));
-        }
-    }
-    if o.step != Step::Checks {
-        v.extend(k("b", "back"));
-    }
-    if o.step != Step::Summary {
-        v.extend(k("n", "next"));
+        _ => {}
     }
     v.extend(k("tab", "buttons"));
+    v.extend(k("?", "all keys"));
     v.extend(k("q", "quit"));
-    v.extend(k("?", "help"));
     Line::from(v)
+}
+
+/// What ↵ / space do right now: on the focused button, the selected row,
+/// or the text being typed.
+pub fn hint(o: &Onboard) -> String {
+    if let Some((f, _)) = &o.editing {
+        let what = match f {
+            Field::Lead | Field::Worker => "a SPEC like claude:opus@max or pi",
+            Field::Reviewer => "a SPEC like codex, or none",
+            Field::Workers => "a number",
+            Field::Prefix => "a key like ctrl+b (empty: candi's default)",
+            Field::Machine => "an SSH target like user@host (empty: none)",
+            _ => "the value",
+        };
+        return format!("Type {what}, then ↵ to keep it or esc to cancel.");
+    }
+    if let Some(b) = o.focus {
+        return match (b, o.step) {
+            (Button::Defaults, _) => {
+                "↵: keep every value as it is and go straight to the Summary".into()
+            }
+            (Button::Back, Step::Summary) if o.error_step().is_some() => {
+                let s = o.error_step().unwrap_or(Step::Team);
+                format!("↵: go to the {} step to fix the error", s.title())
+            }
+            (Button::Back, s) => format!("↵: back to {}", s.prev().title()),
+            (Button::Next, Step::Summary) => "↵: apply: write every change listed above".into(),
+            (Button::Next, s) => format!(
+                "↵: next step ({}) · ↑↓: choose a row of this step to change it",
+                s.next().title()
+            ),
+        };
+    }
+    match o.step {
+        Step::Checks => match o.selected_hint() {
+            Some(_) => "c: copy its install command · r: check again after installing".into(),
+            None => "Nothing to do on this row · r: check again after installing something".into(),
+        },
+        Step::Summary => "↑↓: scroll · ‹ Back to change something · Apply writes".into(),
+        _ => match o.fields().get(o.cursor) {
+            Some(f) => row_hint(o, f),
+            None => "Nothing to set here: press Next.".into(),
+        },
+    }
+}
+
+/// What space / ↵ do on a row.
+fn row_hint(o: &Onboard, f: &Field) -> String {
+    let harnesses = |cur: &str, none: bool| {
+        let mut ch = o.choices(cur);
+        ch.retain(|k| k != "none");
+        if none {
+            ch.push("none".into());
+        }
+        let mut s = ch.join(" → ");
+        if ch.len() > 1 {
+            s.push_str(" → …");
+        }
+        s
+    };
+    let on_off = |on: bool| if on { "off" } else { "on" };
+    match f {
+        Field::Lead => format!(
+            "space: switch harness ({}) · ↵: type a model like claude:opus@max",
+            harnesses(&o.cur.lead.harness, false)
+        ),
+        Field::Worker => format!(
+            "space: switch harness ({}) · ↵: type a model like pi:openai/gpt-5.5@high",
+            harnesses(&o.cur.worker.harness, false)
+        ),
+        Field::Reviewer => {
+            let cur = o
+                .cur
+                .reviewer
+                .as_ref()
+                .map_or("none", |r| r.harness.as_str());
+            format!(
+                "space: switch harness ({}) · ↵: type a model like codex:gpt-5.5@high",
+                harnesses(cur, true)
+            )
+        }
+        Field::Workers => format!(
+            "space or +: one more · -: one fewer · ↵: type a number (0 to {})",
+            o.workers_cap()
+        ),
+        Field::Lane(l) => format!(
+            "space: turn the {l} review lane {}",
+            on_off(o.cur.lanes.contains(*l))
+        ),
+        Field::Autoscale => format!("space: turn autoscale {}", on_off(o.cur.autoscale)),
+        Field::Placement => "space: switch placement (tab → role → pane)".into(),
+        Field::Integration(k) => {
+            if o.cur.integrations.contains(*k) {
+                format!("space: keep the {k} integration as it is")
+            } else {
+                format!("space: install (or update) the {k} integration")
+            }
+        }
+        Field::Theme => "space: next theme".into(),
+        Field::Prefix => "↵: type a key like ctrl+b or ctrl+a (empty: candi's default)".into(),
+        Field::AutoUpgrade => format!(
+            "space: turn session upgrades {}",
+            on_off(o.cur.prefs.auto_upgrade_on())
+        ),
+        Field::AutoRestartStale => format!(
+            "space: turn stale-agent restarts {}",
+            on_off(o.cur.auto_restart_stale)
+        ),
+        Field::Machine => "↵: type an SSH target like user@host (empty: none)".into(),
+    }
+}
+
+/// The intro under the step header: the step's sentences, then the quick
+/// path (Checks) or what Apply writes (Summary).
+pub fn intro(o: &Onboard) -> Vec<String> {
+    let mut v = vec![o.step.about().to_string()];
+    match o.step {
+        Step::Checks => v.push(
+            "New here? Press ↵ on Next through every step, then Apply. The defaults work. (Use defaults skips to the Summary.)"
+                .into(),
+        ),
+        Step::Summary => v.push(match o.changes() {
+            Err(_) => "Fix the error below first; Apply writes nothing while it is there.".into(),
+            Ok(c) if c.is_empty() => "Nothing to change: Apply closes without writing.".into(),
+            Ok(c) => {
+                let mut what: Vec<String> = Vec::new();
+                if let Some(p) = &c.team {
+                    what.push(p.path.display().to_string());
+                }
+                if let Some((p, _, _)) = &c.candi {
+                    what.push(p.display().to_string());
+                }
+                let runs = c.installs.len() + usize::from(c.machine.is_some());
+                if runs > 0 {
+                    what.push(format!(
+                        "runs {runs} command{}",
+                        if runs == 1 { "" } else { "s" }
+                    ));
+                }
+                format!("Apply writes: {}", what.join(", "))
+            }
+        }),
+        _ => {}
+    }
+    v
 }
 
 /// Keep the cursor row visible in `h` rows: the first row to show.
@@ -154,7 +277,10 @@ fn checks_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
         let mut spans = vec![
             Span::styled(if sel { "› " } else { "  " }, Style::default().fg(ACCENT)),
             Span::styled(mark, Style::default().fg(color)),
-            Span::styled(format!(" {:<9}", t.name), row_style(sel)),
+            Span::styled(
+                format!(" {:<9}", t.name),
+                row_style(sel && o.focus.is_none()),
+            ),
             Span::styled(format!("{need:<12}"), dim()),
             Span::raw(crate::style::trunc(&detail, w.saturating_sub(28))),
         ];
@@ -186,7 +312,10 @@ fn checks_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
         let mut spans = vec![
             Span::styled(if sel { "› " } else { "  " }, Style::default().fg(ACCENT)),
             Span::styled(mark, Style::default().fg(color)),
-            Span::styled(format!(" {:<9}", h.kind), row_style(sel)),
+            Span::styled(
+                format!(" {:<9}", h.kind),
+                row_style(sel && o.focus.is_none()),
+            ),
         ];
         if h.installed {
             spans.push(Span::styled(
@@ -263,7 +392,10 @@ pub(crate) fn field_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
         let was = o.value(f, &o.orig);
         let mut spans = vec![
             Span::styled(if sel { "› " } else { "  " }, Style::default().fg(ACCENT)),
-            Span::styled(format!("{:<lw$}", f.label()), row_style(sel)),
+            Span::styled(
+                format!("{:<lw$}", f.label()),
+                row_style(sel && o.focus.is_none()),
+            ),
         ];
         match &o.editing {
             Some((ef, text)) if ef == f => {
@@ -324,11 +456,11 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
     };
     match f {
         Field::Lead | Field::Worker | Field::Reviewer => vec![
-            format!("space cycles the harnesses found ({}); ↵ types a SPEC:", kinds()),
-            "KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.".into(),
+            format!("Harnesses found on this machine: {}.", kinds()),
+            "A SPEC is KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.".into(),
         ],
         Field::Workers => vec![
-            "Starter workers `up` starts; space, + and - change it, ↵ types it.".into(),
+            "Starter workers `up` starts beside the lead.".into(),
             format!(
                 "max_agents adjusts automatically to fit the team (at most {} agents).",
                 o.agent_limit()
@@ -348,7 +480,7 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
                 .iter()
                 .find(|h| h.kind == *k)
                 .and_then(|h| h.candi_path.clone());
-            let mut v = vec![format!("space: run `jonggrang runtime integration install {k}`.")];
+            let mut v = vec![format!("Apply runs `jonggrang runtime integration install {k}`.")];
             if let Some(p) = at {
                 v.push(format!("writes {}", p.display()));
             }
@@ -362,7 +494,7 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
         Field::AutoRestartStale => vec![
             "After a reinstall the board restarts idle agents on the old binary (auto_restart_stale).".into(),
         ],
-        Field::Machine => vec!["↵ types an SSH target (user@host) to save with `jonggrang machine add`.".into()],
+        Field::Machine => vec!["An SSH target (user@host) Apply saves with `jonggrang machine add`.".into()],
     }
 }
 
@@ -398,11 +530,15 @@ const HELP: &[(&str, &str)] = &[
     ("s", "skip the step: keep what is there"),
     ("n / →", "next step"),
     ("b / ←", "previous step"),
-    ("tab", "focus ‹ Back / Next ›; ↵ or a click presses"),
+    (
+        "tab",
+        "focus the buttons (‹ Back, Next ›, Use defaults); ↵ or a click presses",
+    ),
     ("r", "Checks: check again"),
     ("c", "Checks: copy the selected install command"),
-    ("w", "Summary: write every change"),
+    ("w", "Summary: write every change (the Apply button)"),
     ("q / esc", "quit without writing"),
+    ("?", "this list"),
 ];
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -418,8 +554,16 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 /// The buttons this step shows.
 pub fn nav(o: &Onboard) -> Nav {
+    let left = match o.step {
+        Step::Checks => (Button::Defaults, nav::DEFAULTS.to_string()),
+        Step::Summary => match o.error_step() {
+            Some(s) => (Button::Back, format!("‹ Go to {}", s.title())),
+            None => (Button::Back, nav::BACK.to_string()),
+        },
+        _ => (Button::Back, nav::BACK.to_string()),
+    };
     Nav {
-        back: o.step != Step::Checks,
+        left: Some(left),
         next: if o.step == Step::Summary {
             "Apply".into()
         } else {
@@ -428,12 +572,46 @@ pub fn nav(o: &Onboard) -> Nav {
     }
 }
 
-/// The screen's rows: step bar, about line, body, buttons, key line.
-pub fn areas(area: Rect) -> [Rect; 5] {
+/// The buttons' row in [`areas`].
+pub const BUTTONS: usize = 5;
+
+/// Greedy word wrap of `text` into lines of at most `width` characters.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(10);
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let n = line.chars().count();
+        if n > 0 && n + 1 + word.chars().count() > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// The intro, wrapped to the screen width (one column in from each edge).
+fn intro_lines(o: &Onboard, area: Rect) -> Vec<String> {
+    let w = area.width.saturating_sub(2) as usize;
+    intro(o).iter().flat_map(|l| wrap(l, w)).collect()
+}
+
+/// The screen's rows: step bar, step header, intro, body, hint line,
+/// buttons, key line. The intro takes the lines it needs (at most 4).
+pub fn areas(o: &Onboard, area: Rect) -> [Rect; 7] {
+    let n = intro_lines(o, area).len().clamp(1, 4) as u16;
     Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
+        Constraint::Length(n),
         Constraint::Min(3),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -442,18 +620,26 @@ pub fn areas(area: Rect) -> [Rect; 5] {
 
 pub fn draw(f: &mut Frame, o: &Onboard) {
     let area = f.area();
-    let [bar, about, body, buttons, keys] = areas(area);
+    let [bar, header, about, body, hint_row, buttons, keys] = areas(o, area);
     f.render_widget(Paragraph::new(step_bar(o)), bar);
     f.render_widget(
-        Paragraph::new(Line::styled(format!(" {}", o.step.about()), dim())),
-        about,
+        Paragraph::new(Line::styled(
+            format!(" {}", o.step.header()),
+            bold().fg(ACCENT),
+        )),
+        header,
     );
+    let intro: Vec<Line> = intro_lines(o, area)
+        .into_iter()
+        .map(|l| Line::raw(format!(" {l}")))
+        .collect();
+    f.render_widget(Paragraph::new(intro), about);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(dim())
         .title(Span::styled(
-            format!(" {} · {} ", o.step.index() + 1, o.step.title()),
+            format!(" {} ", o.step.title()),
             bold().fg(ACCENT),
         ))
         .title_bottom(Line::styled(
@@ -476,6 +662,18 @@ pub fn draw(f: &mut Frame, o: &Onboard) {
     };
     let shown: Vec<Line> = lines.into_iter().skip(skip).take(h).collect();
     f.render_widget(Paragraph::new(shown), inner);
+    if !o.help && !o.confirm_quit {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!(
+                    " {}",
+                    crate::style::trunc(&hint(o), area.width.saturating_sub(2) as usize)
+                ),
+                Style::default().fg(Color::Yellow),
+            )),
+            hint_row,
+        );
+    }
     nav(o).render(f, buttons, o.focus, ACCENT);
     f.render_widget(Paragraph::new(keys_line(o)), keys);
 
@@ -564,8 +762,16 @@ pub fn key(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
 /// Press a navigation button: Back, Next, or on the Summary Apply (as w).
 pub fn press(o: &mut Onboard, b: Button) -> Option<Action> {
     let act = match b {
+        // On a Summary with an error, Back is "Go to <the step to fix>".
         Button::Back => {
-            o.back();
+            match o.error_step().filter(|_| o.step == Step::Summary) {
+                Some(s) => o.go(s),
+                None => o.back(),
+            }
+            None
+        }
+        Button::Defaults => {
+            o.go(Step::Summary);
             None
         }
         Button::Next if o.step == Step::Summary => match o.changes() {
@@ -590,7 +796,7 @@ pub fn click(o: &mut Onboard, area: Rect, col: u16, row: u16) -> Option<Action> 
     if o.help || o.confirm_quit || o.editing.is_some() {
         return None;
     }
-    let b = nav(o).hit(areas(area)[3], col, row)?;
+    let b = nav(o).hit(areas(o, area)[BUTTONS], col, row)?;
     o.flash = None;
     o.focus = Some(b);
     press(o, b)
@@ -617,9 +823,20 @@ fn key_rows(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
             o.focus = None;
             o.down()
         }
-        KeyCode::Char('n') | KeyCode::Right => o.next(),
-        KeyCode::Char('b') | KeyCode::Left => o.back(),
-        KeyCode::Char('s') => o.skip(),
+        // Moving by key lands on the rows (↵ edits them, as before);
+        // only a pressed button keeps the focus.
+        KeyCode::Char('n') | KeyCode::Right => {
+            o.focus = None;
+            o.next()
+        }
+        KeyCode::Char('b') | KeyCode::Left => {
+            o.focus = None;
+            o.back()
+        }
+        KeyCode::Char('s') => {
+            o.focus = None;
+            o.skip()
+        }
         KeyCode::Char(' ') => o.toggle(),
         KeyCode::Enter => match o.step {
             Step::Checks => o.next(),

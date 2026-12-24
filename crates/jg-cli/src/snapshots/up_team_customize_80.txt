@@ -15,8 +15,8 @@
 │  Autoscale              off                                                  │
 │  Placement              tab                                                  │
 │                                                                              │
-│  space cycles the harnesses found (claude, pi, codex); ↵ types a SPEC:       │
-│  KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.        │
+│  Harnesses found on this machine: claude, pi, codex.                         │
+│  A SPEC is KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@…  │
 │                                                                              │
 │                                                                              │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯

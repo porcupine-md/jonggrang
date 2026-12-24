@@ -515,7 +515,11 @@ fn onboard_raises_max_agents_to_fit_the_team() {
     press(&mut o, "\n\x1b");
     o.editing = Some((Field::Workers, "10".into()));
     o.commit();
-    assert!(o.flash.as_deref().unwrap().contains("at most 9"), "{:?}", o.flash);
+    assert!(
+        o.flash.as_deref().unwrap().contains("at most 9"),
+        "{:?}",
+        o.flash
+    );
     o.editing = None;
     o.flash = None;
     press(&mut o, "nnn");
@@ -563,24 +567,26 @@ fn onboard_a_review_lane_lowers_workers_that_no_longer_fit() {
 #[test]
 fn onboard_back_next_buttons_take_tab_enter_and_clicks() {
     let mut o = onboard();
-    // The first step has no Back: Tab focuses Next, ↵ presses it.
-    assert!(!nav(&o).back);
-    press(&mut o, "\t");
+    // Next is focused from the start: ↵ alone walks the quick path.
     assert_eq!(o.focus, Some(Button::Next));
+    // The first step's left button is Use defaults, not Back.
+    assert_eq!(nav(&o).left_button(), Some(Button::Defaults));
     press(&mut o, "\n");
     assert_eq!(o.step, Step::Harnesses);
     assert_eq!(o.focus, Some(Button::Next));
-    // Shift-Tab goes back to Back; ↵ presses it.
+    // Shift-Tab goes to Back; ↵ presses it.
     o.focus = nav(&o).tab(o.focus, true);
     assert_eq!(o.focus, Some(Button::Back));
     press(&mut o, "\n");
     assert_eq!(o.step, Step::Checks);
-    // Back is gone on the first step: the focus moves to Next.
+    // Back is not on the first step: the focus moves to Next.
     assert_eq!(o.focus, Some(Button::Next));
-    // ↓ returns to the rows; ↵ then acts on them again.
+    // ↓ returns to the rows; Tab comes back to the buttons.
     press(&mut o, "v");
     assert_eq!(o.focus, None);
-    // Clicks: Next at the right of the buttons row (row 22 of 24).
+    press(&mut o, "\t");
+    assert_eq!(o.focus, Some(Button::Defaults));
+    // Clicks on the buttons row (row 22 of 24).
     let area = Rect::new(0, 0, 80, 24);
     assert_eq!(click(&mut o, area, 75, 22), None);
     assert_eq!(o.step, Step::Harnesses);
@@ -593,5 +599,118 @@ fn onboard_back_next_buttons_take_tab_enter_and_clicks() {
     assert_eq!(nav(&o).next, "Apply");
     assert_eq!(click(&mut o, area, 75, 22), Some(Action::Write));
     let shown = render(&o, 80, 24);
-    assert!(shown.contains("[ ‹ Back ]") && shown.contains("[ Apply ]"), "{shown}");
+    assert!(
+        shown.contains("[ ‹ Back ]") && shown.contains("[ Apply ]"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn onboard_quick_path_enter_through_every_step_then_apply() {
+    let mut o = onboard();
+    let shown = render(&o, 100, 30);
+    assert!(shown.contains("Step 1 of 6 · Checks"), "{shown}");
+    assert!(shown.contains("New here? Press ↵ on Next"), "{shown}");
+    assert!(shown.contains("[ Use defaults ]"), "{shown}");
+    for _ in 0..5 {
+        assert_eq!(press(&mut o, "\n"), None);
+    }
+    assert_eq!(o.step, Step::Summary);
+    assert_eq!(press(&mut o, "\n"), Some(Action::Write));
+}
+
+#[test]
+fn onboard_use_defaults_jumps_to_the_summary() {
+    let mut o = onboard();
+    o.focus = Some(Button::Defaults);
+    assert_eq!(press(&mut o, "\n"), None);
+    assert_eq!(o.step, Step::Summary);
+    // On the Summary the focus is on Apply.
+    assert_eq!(o.focus, Some(Button::Next));
+    let shown = render(&o, 100, 30);
+    assert!(shown.contains("Step 6 of 6 · Summary"), "{shown}");
+    assert!(
+        shown.contains("Nothing is written until you press Apply"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn onboard_summary_says_what_apply_writes() {
+    let mut o = onboard();
+    o.cur.workers = 3;
+    o.go(Step::Summary);
+    let intro = intro(&o).join("\n");
+    assert!(
+        intro.contains(&format!("Apply writes: {TEAM_PATH}")),
+        "{intro}"
+    );
+    let mut same = onboard();
+    same.go(Step::Summary);
+    assert!(intro_has(
+        &same,
+        "Nothing to change: Apply closes without writing."
+    ));
+}
+
+fn intro_has(o: &Onboard, s: &str) -> bool {
+    intro(o).iter().any(|l| l.contains(s))
+}
+
+#[test]
+fn onboard_row_hints_say_what_space_and_enter_do() {
+    let mut o = onboard();
+    o.focus = None;
+    o.go(Step::Harnesses);
+    o.focus = None;
+    let h = hint(&o);
+    assert!(h.starts_with("space: switch harness (claude → "), "{h}");
+    assert!(h.contains("↵: type a model like claude:opus@max"), "{h}");
+    o.go(Step::Team);
+    o.focus = None;
+    assert!(hint(&o).starts_with("space or +: one more"), "{}", hint(&o));
+    press(&mut o, "v");
+    assert_eq!(hint(&o), "space: turn the code review lane off");
+    o.focus = Some(Button::Next);
+    assert!(
+        hint(&o).starts_with("↵: next step (Integrations)"),
+        "{}",
+        hint(&o)
+    );
+    // While typing, the hint says how to finish.
+    o.focus = None;
+    o.go(Step::Harnesses);
+    o.focus = None;
+    press(&mut o, "\n");
+    assert!(hint(&o).starts_with("Type a SPEC"), "{}", hint(&o));
+}
+
+#[test]
+fn onboard_summary_error_offers_the_step_to_fix() {
+    let d = tempfile::tempdir().unwrap();
+    let mut o = onboard_file(&d.path().join("jonggrang.yaml"), LEAD_ONLY);
+    // Past the cap (set directly; the Team keys never allow it): the lead,
+    // 9 workers and 3 reviewers do not fit under max_agents 10.
+    o.cur.workers = 9;
+    o.cur.reviewer = Some(o.cur.lead.clone());
+    o.cur.lanes = LANES.iter().map(|l| l.to_string()).collect();
+    o.go(Step::Summary);
+    assert_eq!(o.error_step(), Some(Step::Team));
+    let lines = o.summary_lines().join("\n");
+    assert!(lines.starts_with("error: Team: "), "{lines}");
+    assert!(
+        lines.contains("Fix it on the Team step: press ‹ Go to Team below"),
+        "{lines}"
+    );
+    assert!(!lines.contains("b goes back to fix it"), "{lines}");
+    assert_eq!(nav(&o).left.unwrap().1, "‹ Go to Team");
+    assert!(render(&o, 100, 30).contains("[ ‹ Go to Team ]"));
+    assert!(intro_has(&o, "Fix the error below first"));
+    // Apply refuses; the left button goes straight to Team.
+    assert_eq!(press(&mut o, "\n"), None);
+    assert!(o.flash.as_deref().unwrap().starts_with("cannot apply"));
+    o.focus = Some(Button::Back);
+    assert!(hint(&o).contains("go to the Team step"), "{}", hint(&o));
+    press(&mut o, "\n");
+    assert_eq!(o.step, Step::Team);
 }

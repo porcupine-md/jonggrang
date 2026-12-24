@@ -14,6 +14,19 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   Summary Next is **Apply** (`up`: **Apply + start**). `tab` /
   `shift+tab` focus the buttons, and `↵` or a mouse click presses one.
   Before, `tab` went to the next step; `n` / `→` and `b` / `←` still do.
+- `jonggrang onboard` explains itself, so a first run needs no docs:
+  - each step opens with `Step N of 6 · <Title>` and a sentence or two on
+    what it is for and what most people should do;
+  - a hint line says what `space` and `↵` do on the selected row;
+  - the bottom line shows only the keys that matter now, with the full
+    list behind `?`;
+  - Next has the focus from the start, so `↵` through every step, then on
+    Apply, takes the defaults. The first step's **Use defaults** button
+    goes straight to the Summary;
+  - the Summary says that nothing is written until Apply, and which files
+    Apply writes;
+  - a Summary error names the step to fix, and **‹ Go to <step>** goes
+    there (it used to say only "b goes back").
 
 ### Fixed
 

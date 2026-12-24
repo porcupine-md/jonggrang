@@ -452,7 +452,10 @@ fn up_no_start_takes_a_worker_count_and_the_viewer_tabs() {
     assert!(file.worker.is_empty());
     assert!(file.no_files && file.no_git, "written with --no-start");
     let run = team_flags(&a, false);
-    assert!(!run.no_files && !run.no_git, "a run only leaves the tabs out");
+    assert!(
+        !run.no_files && !run.no_git,
+        "a run only leaves the tabs out"
+    );
 }
 
 #[test]
@@ -479,7 +482,7 @@ fn up_customize_raises_max_agents_to_fit() {
 fn up_back_next_buttons_take_tab_enter_and_clicks() {
     let mut w = wiz(None, None, &WizardArgs::default(), Some(sessions()));
     // Team is the first step: no Back.
-    assert!(!nav_of(&w).back);
+    assert!(nav_of(&w).left.is_none());
     press(&mut w, "\t");
     assert_eq!(w.focus, Some(Button::Next));
     press(&mut w, "\n");

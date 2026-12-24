@@ -10,7 +10,11 @@ full-screen wizard with six steps:
 4. **Integrations**: candi's agent-state hooks for installed harnesses
 5. **Preferences**: candi theme and prefix key, session upgrades, stale-agent
    restarts, a saved SSH machine
-6. **Summary**: the diff of every file that would change; `w` writes
+6. **Summary**: the diff of every file that would change; Apply (or `w`)
+   writes
+
+New here? Press `↵` on **Next** through every step, then on **Apply**: the
+defaults work (see [The screen](#the-screen)).
 
 Each step starts from what is already there: the global team file
 `~/.config/jonggrang/jonggrang.yaml` (`$XDG_CONFIG_HOME`), candi's
@@ -51,15 +55,38 @@ first `jonggrang up` in a project without a `jonggrang.yaml` asks for that
 project's team and candi session (see
 [Getting started](guide.md#the-first-run-wizard)).
 
+## The screen
+
+Each step opens with a header, `Step N of 6 · <Title>`, and one or two
+plain sentences: what the step is for and what most people should do
+(usually: keep the defaults and press Next). Under the step's rows a hint
+line says exactly what `space` and `↵` do on the selected row, for example
+`space: switch harness (claude → pi → …) · ↵: type a model like
+claude:opus@max`. While a button has the focus, the hint says what `↵`
+does there. The bottom line shows only the keys that matter now; `?`
+lists them all.
+
+**Quick path.** **Next ›** has the focus when the wizard opens, so `↵` on
+every step, then `↵` on **Apply**, sets you up with the defaults. The
+first step's **Use defaults** button goes straight to the Summary.
+
+The **Summary** says in one line that nothing is written until Apply, and
+what Apply writes: the file paths (the global team file, candi's
+`config.toml`) and how many commands it runs. When the values do not make
+a valid team, the error names the step to fix (for example `error: Team:
+…`), and the left button becomes **‹ Go to Team**, which goes straight
+there.
+
 ## Keys
 
 Every step has a **‹ Back** and a **Next ›** button under its rows. The
-first step (Checks) has no Back. On the Summary, Next is **Apply**, which
-writes like `w`. `tab` focuses Back, then Next, then the rows again
-(`shift+tab` goes the other way). `↵` presses the focused button, and a
-mouse click presses a button directly. After a press the focus stays on
-the button, so `↵` again keeps going. `↑` / `↓` return to the rows. The
-key line at the bottom shows what `↵` does while a button has the focus.
+first step (Checks) has **Use defaults** instead of Back. On the Summary,
+Next is **Apply**, which writes like `w`. `tab` focuses the left button,
+then Next, then the rows again (`shift+tab` goes the other way). `↵`
+presses the focused button, and a mouse click presses a button directly.
+After a press the focus stays on the button, so `↵` again keeps going.
+`↑` / `↓`, and moving with `n`, `b` or `s`, return the focus to the rows,
+where `↵` edits as before.
 
 | Key | What |
 |---|---|
@@ -70,7 +97,7 @@ key line at the bottom shows what `↵` does while a button has the focus.
 | `s` | skip the step (keep what is there) |
 | `n` / `→` | next step |
 | `b` / `←` | previous step |
-| `tab` / `shift+tab` | focus the ‹ Back / Next › buttons; `↵` or a click presses one |
+| `tab` / `shift+tab` | focus the buttons (‹ Back or Use defaults, Next ›); `↵` or a click presses one |
 | `r` | Checks: check again (after installing something) |
 | `c` | Checks: copy the selected row's install command (OSC 52) |
 | `w` | Summary: write (the Apply button) |

@@ -26,7 +26,7 @@ use jg_proto::Role;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
@@ -271,6 +271,7 @@ impl UpWizard {
     ) -> anyhow::Result<UpWizard> {
         let mut o = Onboard::new(team_path, team, None, report, flags)?;
         o.only = Some(team_fields());
+        o.focus = None;
         o.cursor = usize::MAX;
         let choice = if flags.changes_team() {
             TeamChoice::Customize
@@ -595,20 +596,18 @@ pub fn key(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
 
 /// The buttons this step shows.
 pub fn nav_of(w: &UpWizard) -> Nav {
-    Nav {
-        back: w.step != UpStep::Team,
-        next: match (w.step, w.no_start) {
-            (UpStep::Summary, true) => "Apply".into(),
-            (UpStep::Summary, false) => "Apply + start".into(),
-            _ => nav::NEXT.into(),
-        },
-    }
+    let next = match (w.step, w.no_start) {
+        (UpStep::Summary, true) => "Apply",
+        (UpStep::Summary, false) => "Apply + start",
+        _ => nav::NEXT,
+    };
+    Nav::back_next(w.step != UpStep::Team, next)
 }
 
 /// Press a navigation button: Back, Next, or on the Summary Apply (as w).
 pub fn press(w: &mut UpWizard, b: Button) -> Option<UpAction> {
     let act = match b {
-        Button::Back => {
+        Button::Back | Button::Defaults => {
             w.back();
             None
         }
@@ -837,7 +836,7 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
         v.extend(k(
             "↵",
             match b {
-                Button::Back => "back",
+                Button::Back | Button::Defaults => "back",
                 Button::Next if w.step == UpStep::Summary => apply,
                 Button::Next => "next",
             },
@@ -891,7 +890,14 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 /// The screen's rows: step bar, about line, body, buttons, key line.
 pub fn areas(area: Rect) -> [Rect; 5] {
-    super::tui::areas(area)
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area)
 }
 
 pub fn draw(f: &mut Frame, w: &UpWizard) {
@@ -1103,7 +1109,8 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // This project's team already runs (or is stopped) in its recorded
     // session: join it, never start a second team or show the wizard.
     if !a.no_start && !a.dry_run {
-        if let Some(code) = crate::orchestrate::join_running(root, a.session.as_deref(), tty, json)? {
+        if let Some(code) = crate::orchestrate::join_running(root, a.session.as_deref(), tty, json)?
+        {
             return Ok(code);
         }
     }
