@@ -63,7 +63,12 @@ fn world(team: &str) -> World {
         p.ledger.register_agent(a.clone()).unwrap();
         record_at(&p, &a.id, &exe);
     }
-    World { _d: d, p, exe, agents }
+    World {
+        _d: d,
+        p,
+        exe,
+        agents,
+    }
 }
 
 /// A reinstall: a new file at the same path.
@@ -75,7 +80,9 @@ fn upgrade(w: &World, version: &str) {
 const TEAM: &str = "tabs:\n  - name: team\n    board: right\nagents:\n  - {name: lead, role: lead, harness: claude, tab: team}\n";
 
 fn idle(ids: &[&str]) -> HashMap<String, String> {
-    ids.iter().map(|i| (i.to_string(), "idle".to_string())).collect()
+    ids.iter()
+        .map(|i| (i.to_string(), "idle".to_string()))
+        .collect()
 }
 
 fn round(w: &World, live: &HashMap<String, String>, eng: &mut Engine, f: &Fake) {
@@ -83,7 +90,12 @@ fn round(w: &World, live: &HashMap<String, String>, eng: &mut Engine, f: &Fake) 
 }
 
 fn inbox(w: &World, id: &str) -> Vec<String> {
-    w.p.inbox.unread(id).unwrap().into_iter().map(|m| m.body).collect()
+    w.p.inbox
+        .unread(id)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.body)
+        .collect()
 }
 
 #[test]
@@ -100,7 +112,10 @@ fn an_idle_stale_agent_is_restarted_once_per_upgrade() {
     round(&w, &live, &mut eng, &f);
     assert_eq!(f.take(), ["restart a2", "restart a3"]);
     let told = inbox(&w, "a1");
-    assert!(told.contains(&"worker-1 restarted on the new binary".to_string()), "{told:?}");
+    assert!(
+        told.contains(&"worker-1 restarted on the new binary".to_string()),
+        "{told:?}"
+    );
     // Its restarted server has not recorded the new binary yet: still
     // stale, but never restarted twice for one upgrade.
     round(&w, &live, &mut eng, &f);
@@ -143,12 +158,17 @@ fn a_busy_agent_waits_until_its_task_is_out_of_its_hands() {
     assert!(f.take().is_empty());
     let notes: Vec<&String> = eng.log.iter().map(|(_, s)| s).collect();
     assert_eq!(
-        notes.iter().filter(|s| s.contains("restart after its task t1")).count(),
+        notes
+            .iter()
+            .filter(|s| s.contains("restart after its task t1"))
+            .count(),
         1,
         "noted once: {notes:?}"
     );
     // t1 goes to review, worker-2's turn ends: both restart.
-    w.p.ledger.set_status("t1", TaskStatus::Review, Some("gate failed")).unwrap();
+    w.p.ledger
+        .set_status("t1", TaskStatus::Review, Some("gate failed"))
+        .unwrap();
     round(&w, &idle(&["a1", "a2", "a3"]), &mut eng, &f);
     assert_eq!(f.take(), ["restart a2", "restart a3"]);
 }
@@ -191,7 +211,95 @@ fn opt_out_restarts_and_tells_nobody() {
     let t = Team::load_or_default(w.p.root.as_path()).unwrap();
     assert!(!t.auto_restart_stale);
     // The default is left out of a written file.
-    assert!(!serde_yaml::to_string(&Team::parse(TEAM).unwrap().compacted())
+    assert!(
+        !serde_yaml::to_string(&Team::parse(TEAM).unwrap().compacted())
+            .unwrap()
+            .contains("auto_restart_stale")
+    );
+}
+
+/// The board's own binary at `d/jonggrang`, stamped at "startup".
+fn self_watch(d: &tempfile::TempDir) -> SelfWatch {
+    let exe = d.path().join("jonggrang");
+    std::fs::write(&exe, "v1").unwrap();
+    let start = stamp(&exe);
+    SelfWatch::at(exe, start)
+}
+
+fn reinstall(w: &SelfWatch, body: &str) {
+    // A new file (new inode), as an installer's rename does.
+    let tmp = w.path().with_extension("new");
+    std::fs::write(&tmp, body).unwrap();
+    std::fs::rename(&tmp, w.path()).unwrap();
+}
+
+#[test]
+fn board_on_its_installed_build_does_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = self_watch(&d);
+    assert_eq!(w.check(true), SelfStep::Fine);
+    assert_eq!(w.check(false), SelfStep::Fine);
+    assert!(w.notice.is_none());
+}
+
+#[test]
+fn board_reexecs_once_per_new_build() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = self_watch(&d);
+    reinstall(&w, "v2-build");
+    assert_eq!(w.check(true), SelfStep::Reexec);
+    // Same fingerprint again (the exec did not happen): no loop.
+    assert_eq!(w.check(true), SelfStep::Notice);
+    assert_eq!(w.notice.as_deref(), Some(SELF_NOTICE));
+    // Another build: one more try.
+    reinstall(&w, "v3-build-longer");
+    assert_eq!(w.check(true), SelfStep::Reexec);
+}
+
+#[test]
+fn board_with_auto_restart_off_only_shows_the_notice() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = self_watch(&d);
+    reinstall(&w, "v2-build");
+    assert_eq!(w.check(false), SelfStep::Notice);
+    assert!(w.notice.as_deref().unwrap().contains("press R"));
+    // R restarts by hand.
+    assert_eq!(w.force(), SelfStep::Reexec);
+}
+
+#[test]
+fn board_keeps_running_when_exec_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = self_watch(&d);
+    reinstall(&w, "v2-build");
+    assert_eq!(w.check(true), SelfStep::Reexec);
+    let e = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "nope");
+    w.exec_failed(&e);
+    assert!(w
+        .notice
+        .as_deref()
         .unwrap()
-        .contains("auto_restart_stale"));
+        .contains("restart failed: nope"));
+    assert_eq!(w.check(true), SelfStep::Notice);
+    assert!(w.notice.as_deref().unwrap().contains("restart failed"));
+}
+
+#[test]
+fn board_started_from_a_replaced_binary_is_stale_and_half_installs_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("jonggrang");
+    let mut w = SelfWatch::at(exe.clone(), None);
+    // Nothing installed yet: wait.
+    assert_eq!(w.check(true), SelfStep::Fine);
+    std::fs::write(&exe, "v2").unwrap();
+    assert_eq!(w.check(true), SelfStep::Reexec);
+}
+
+#[test]
+fn self_restart_follows_the_team_file() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(self_enabled(d.path()));
+    let team = format!("auto_restart_stale: false\n{TEAM}");
+    std::fs::write(d.path().join("jonggrang.yaml"), team).unwrap();
+    assert!(!self_enabled(d.path()));
 }

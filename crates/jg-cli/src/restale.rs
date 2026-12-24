@@ -183,8 +183,13 @@ pub fn tick_with(
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let lead = agents.iter().find(|a| a.role == Role::Lead && a.status != "gone");
-    for a in agents.iter().filter(|a| a.status != "gone" && a.pane_id.is_some()) {
+    let lead = agents
+        .iter()
+        .find(|a| a.role == Role::Lead && a.status != "gone");
+    for a in agents
+        .iter()
+        .filter(|a| a.status != "gone" && a.pane_id.is_some())
+    {
         let Some(now) = stale(p, &a.id) else {
             eng.restale.deferred.remove(&a.id);
             continue;
@@ -201,7 +206,10 @@ pub fn tick_with(
                  binary (its task_done is refused). Reconnect it: in Claude Code run /mcp and \
                  reconnect jonggrang (other harnesses: restart your session).",
             )?;
-            eng.note(format!("{} told to reconnect its MCP server (old binary)", a.name));
+            eng.note(format!(
+                "{} told to reconnect its MCP server (old binary)",
+                a.name
+            ));
             continue;
         }
         let busy = p.ledger.current_task(&a.id)?;
@@ -238,10 +246,149 @@ pub fn tick_with(
                 }
                 eng.note(text);
             }
-            Err(e) => eng.note(format!("restart {} on the new binary failed: {e:#}", a.name)),
+            Err(e) => eng.note(format!(
+                "restart {} on the new binary failed: {e:#}",
+                a.name
+            )),
         }
     }
     Ok(())
+}
+
+/// The board's own binary: `jonggrang board` and `jonggrang watch` run for
+/// days, so a reinstall leaves them on the old code (orchestrator fixes
+/// never take effect). They check between rounds with [`SelfWatch::check`]
+/// and re-exec the installed binary ([`reexec`]) with the same argv, cwd
+/// and env, so the board pane keeps its place.
+pub struct SelfWatch {
+    path: PathBuf,
+    /// Stamp of the file at `path` when this process started; `None` when
+    /// it was already replaced then (`/proc/self/exe` "(deleted)").
+    start: Option<String>,
+    /// The stamp a re-exec was last attempted for: once per new build.
+    tried: Option<String>,
+    /// Why the board still runs the old build, for its header.
+    pub notice: Option<String>,
+}
+
+/// What the board does after a round.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SelfStep {
+    /// Still on the installed build (or an install is half done).
+    Fine,
+    /// Restore the terminal and call [`reexec`].
+    Reexec,
+    /// Stay on the old build; [`SelfWatch::notice`] says why.
+    Notice,
+}
+
+/// Header notice when the board stays on the old build.
+pub const SELF_NOTICE: &str = "jonggrang was updated — press R to restart the board";
+
+/// Env var a re-exec'd board finds at startup, to log that it restarted.
+pub const REEXEC_ENV: &str = "JG_BOARD_REEXEC";
+
+/// The line (and event) logged by a board that re-exec'd itself.
+pub const REEXEC_NOTE: &str = "board restarted on the new jonggrang build";
+
+impl SelfWatch {
+    /// For this process: the installed binary as it is now.
+    pub fn new() -> Self {
+        let replaced = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(|s| s.ends_with(" (deleted)")))
+            .unwrap_or(false);
+        let path = installed_exe();
+        let start = if replaced { None } else { stamp(&path) };
+        Self::at(path, start)
+    }
+
+    /// Watch `path`, whose stamp at startup was `start`.
+    pub fn at(path: PathBuf, start: Option<String>) -> Self {
+        SelfWatch {
+            path,
+            start,
+            tried: None,
+            notice: None,
+        }
+    }
+
+    /// The installed binary to re-exec.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Between rounds: has the binary been replaced, and what to do.
+    /// `enabled` is the team file's `auto_restart_stale`.
+    pub fn check(&mut self, enabled: bool) -> SelfStep {
+        // A missing file is an install half done: the next round decides.
+        let Some(now) = stamp(&self.path) else {
+            return SelfStep::Fine;
+        };
+        if self.start.as_deref() == Some(now.as_str()) {
+            self.notice = None;
+            return SelfStep::Fine;
+        }
+        if enabled && self.tried.as_deref() != Some(now.as_str()) {
+            self.tried = Some(now);
+            return SelfStep::Reexec;
+        }
+        if self.notice.is_none() {
+            self.notice = Some(SELF_NOTICE.to_string());
+        }
+        SelfStep::Notice
+    }
+
+    /// `R` on the board: re-exec now, whatever was tried before.
+    pub fn force(&mut self) -> SelfStep {
+        self.tried = stamp(&self.path);
+        SelfStep::Reexec
+    }
+
+    /// [`reexec`] returned: keep running on the old build and say so.
+    pub fn exec_failed(&mut self, e: &std::io::Error) {
+        self.notice = Some(format!("{SELF_NOTICE} (restart failed: {e})"));
+    }
+}
+
+impl Default for SelfWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Whether the team file allows restarting on a new build (default yes).
+pub fn self_enabled(root: &Path) -> bool {
+    Team::load_or_default(root).map_or(true, |t| t.auto_restart_stale)
+}
+
+/// Replace this process with `exe`, same argv, cwd and env (plus
+/// [`REEXEC_ENV`]). Returns only on failure.
+#[cfg(unix)]
+pub fn reexec(exe: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let mut cmd = Command::new(exe);
+    if let Some(a0) = args.next() {
+        cmd.arg0(a0);
+    }
+    cmd.args(args).env(REEXEC_ENV, "1").exec()
+}
+
+#[cfg(not(unix))]
+pub fn reexec(_exe: &Path) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Unsupported, "re-exec needs unix")
+}
+
+/// At board startup: if this process is a re-exec, log it once.
+pub fn note_reexec(p: &Project, eng: &mut Engine) {
+    if std::env::var_os(REEXEC_ENV).is_none() {
+        return;
+    }
+    // Commands the board spawns must not inherit it.
+    std::env::remove_var(REEXEC_ENV);
+    let _ = p.ledger.emit("board.reexec", None, None, json!({}));
+    eng.note(REEXEC_NOTE.to_string());
 }
 
 #[cfg(test)]

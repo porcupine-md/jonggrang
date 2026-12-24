@@ -398,6 +398,21 @@ lead is never restarted: it gets one message saying how to reconnect its own
 server (`/mcp` in Claude Code). Set `auto_restart_stale: false` in
 `jonggrang.yaml` to restart by hand instead (`agent stop` + `agent restart`).
 
+The board (`jonggrang board`) and `jonggrang watch` restart themselves too.
+Between two rounds they check whether their own binary was replaced: either
+`/proc/self/exe` shows "(deleted)", or the installed file's fingerprint is
+not the one seen at startup. If so they re-exec the installed binary with the
+same arguments, directory and environment, so the board pane stays where it
+is. The board leaves the alternate screen first. The new process logs `board
+restarted on the new jonggrang build` and emits a `board.reexec` event. They
+try once per new build: if the exec fails they keep running and the header
+says `jonggrang was updated — press R to restart the board`. With
+`auto_restart_stale: false` they only show that notice. `R` on the board
+restarts it at any time. The board runs its rounds (kickoffs, wake-ups,
+nudges, reviewer prompts) on their own thread. A pane whose output is not
+being read therefore no longer stops orchestration. A failing round or read,
+or rounds that stall, is shown in red in the board header.
+
 `agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
 the lead without `--force`. `--save` writes the change to the team file `up`
 used. The lead does the same with its `agent_add`, `agent_stop`,

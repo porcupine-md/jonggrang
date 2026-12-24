@@ -21,6 +21,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::HashMap;
 use std::io::IsTerminal;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Panes at least this wide get the detail panel.
@@ -106,6 +107,12 @@ pub struct Ui {
     flash_at: Option<Instant>,
     /// Body height of the last full-screen view, for paging.
     page: usize,
+    /// The board still runs a replaced binary ([`crate::restale::SelfWatch`]).
+    /// Header alert (text, urgent): a failing round or read, stalled
+    /// rounds, or a board left on a replaced binary.
+    pub alert: Option<(String, bool)>,
+    /// The last ledger read failed with this.
+    read_error: Option<String>,
 }
 
 impl Default for Ui {
@@ -118,6 +125,8 @@ impl Default for Ui {
             flash: None,
             flash_at: None,
             page: 20,
+            alert: None,
+            read_error: None,
         }
     }
 }
@@ -297,7 +306,7 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
         Constraint::Length(hint.len() as u16),
     ])
     .areas(area);
-    draw_header(f, head, d);
+    draw_header(f, head, d, ui.alert.as_ref());
     if let Some((cycle, woke)) = &deadlock {
         let woke = woke
             .as_ref()
@@ -341,7 +350,7 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
     f.render_widget(Paragraph::new(hint), foot);
 }
 
-fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
+fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>) {
     let w = r.width as usize;
     let c = board::counts(&d.snap.tasks);
     let n = |s: TaskStatus| c.get(&s).copied().unwrap_or(0);
@@ -355,15 +364,20 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data) {
         Span::styled(d.project.clone(), Style::new().bold()),
     ];
     let used = 13 + d.project.chars().count();
-    let tail = if d.candi { "" } else { "candi offline" };
+    let (tail, urgent) = match alert {
+        Some((n, u)) => (trunc(n, w.saturating_sub(used + 3)), *u),
+        None if d.candi => (String::new(), false),
+        None => ("candi offline".to_string(), false),
+    };
     let room = w.saturating_sub(used + 2 + tail.chars().count() + 2);
     if room > 8 {
         l1.push(Span::styled(format!("  {}", trunc(&d.root, room)), dim()));
     }
-    if !d.candi {
-        let pad = w.saturating_sub(Line::from(l1.clone()).width() + tail.len() + 1);
+    if !tail.is_empty() {
+        let pad = w.saturating_sub(Line::from(l1.clone()).width() + tail.chars().count() + 1);
         l1.push(Span::raw(" ".repeat(pad)));
-        l1.push(Span::styled(tail, Style::new().fg(Color::Yellow)));
+        let color = if urgent { Color::Red } else { Color::Yellow };
+        l1.push(Span::styled(tail, Style::new().fg(color).bold()));
     }
     let total = d.snap.tasks.len();
     let cells = (w / 5).clamp(8, 24);
@@ -1164,6 +1178,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("f", "the task's file in the viewer"),
         ("D", "uncommitted changes (diffs)"),
         ("r", "retry (review/blocked → queued)"),
+        ("R", "restart the board (on a new jonggrang build)"),
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
         ("m", "project memory (⏎ shows a node)"),
@@ -1601,7 +1616,7 @@ fn memory_key(p: &Project, ui: &mut Ui, k: KeyEvent) -> Flow {
 
 fn gather(
     p: &Project,
-    engine: &Engine,
+    log: Vec<(i64, String)>,
     round: &crate::engine::Round,
     ui: &Ui,
 ) -> anyhow::Result<Data> {
@@ -1620,7 +1635,7 @@ fn gather(
         snap,
         live: round.live.clone(),
         messages: p.inbox.recent(100)?,
-        log: engine.log.iter().cloned().collect(),
+        log,
         candi: round.candi,
         now: now(),
         touched,
@@ -1633,6 +1648,8 @@ enum Flow {
     /// Something changed: run a round now.
     Refresh,
     Quit,
+    /// `R`: restart the board on the installed binary.
+    Restart,
 }
 
 fn move_sel(d: &Data, ui: &mut Ui, to: impl FnOnce(usize, usize) -> usize) {
@@ -1746,6 +1763,7 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             ));
         }
         KeyCode::Char('D') => ui.flash(crate::files::open_from_board(&p.root, None, true)),
+        KeyCode::Char('R') => return Flow::Restart,
         KeyCode::Enter => match sel {
             Some(t) => ui.flash(jump(p, d, &t)),
             None => ui.flash("no task selected"),
@@ -2235,59 +2253,306 @@ pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
     if !std::io::stdout().is_terminal() {
         anyhow::bail!("board needs a terminal: use `jonggrang watch` or `status --json`");
     }
-    let mut term = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableMouseCapture);
-    let res = event_loop(&mut term, p, interval);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
-    ratatui::restore();
-    res.map(|_| 0)
+    let interval = Duration::from_secs(interval.max(1));
+    let mut engine = Engine::new(false);
+    crate::restale::note_reexec(p, &mut engine);
+    let mut me = crate::restale::SelfWatch::new();
+    let exe = me.path().to_path_buf();
+    let status = Mutex::new(Status::new());
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|s| {
+        let st = &status;
+        s.spawn(move || {
+            let enabled = || crate::restale::self_enabled(&p.root);
+            ticker(
+                rx,
+                st,
+                interval,
+                &mut engine,
+                &mut |e| e.tick(p),
+                &mut me,
+                &enabled,
+            );
+        });
+        let res = ui_loop(p, interval, &tx, &status, &exe);
+        let _ = tx.send(Cmd::Stop);
+        res
+    })
 }
 
-/// A failed board round or ledger read (a locked database, a ledger written
-/// by a newer jonggrang, a candi hiccup) must not end the board: its pane
-/// would close and nobody would deliver kickoffs, wake-ups or nudges any
-/// more. Log it once, flash it, keep the last good state and retry.
-fn survive<T>(engine: &mut Engine, ui: &mut Ui, what: &str, r: anyhow::Result<T>) -> Option<T> {
+/// The terminal side: init, run, restore; re-exec when the ticker says so.
+fn ui_loop(
+    p: &Project,
+    interval: Duration,
+    tx: &mpsc::Sender<Cmd>,
+    status: &Mutex<Status>,
+    exe: &std::path::Path,
+) -> anyhow::Result<i32> {
+    let mut ui = Ui::default();
+    loop {
+        let mut term = ratatui::init();
+        let _ = execute!(std::io::stdout(), EnableMouseCapture);
+        let res = event_loop(&mut term, p, interval, tx, status, &mut ui);
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        ratatui::restore();
+        match res? {
+            Exit::Quit => return Ok(0),
+            Exit::Reexec => {
+                // Terminal restored and the ticker paused between rounds:
+                // nothing in flight, swap the process.
+                let _ = p.ledger.emit(
+                    "board.reexec_start",
+                    None,
+                    None,
+                    serde_json::json!({"exe": exe}),
+                );
+                let e = crate::restale::reexec(exe);
+                let _ = tx.send(Cmd::Note(format!(
+                    "board restart on the new jonggrang build failed: {e}"
+                )));
+                let _ = tx.send(Cmd::ExecFailed(e));
+                lock(status).reexec = false;
+            }
+        }
+    }
+}
+
+/// Why [`event_loop`] returned.
+enum Exit {
+    Quit,
+    /// The installed binary was replaced: re-exec it (terminal restored).
+    Reexec,
+}
+
+/// Requests from the terminal side to the ticker.
+enum Cmd {
+    /// Run a round now (a board action changed something).
+    Refresh,
+    /// Add a line to the board log.
+    Note(String),
+    /// `R`: restart the board on the installed binary.
+    Restart,
+    /// The re-exec failed: keep running on this build and say so.
+    ExecFailed(std::io::Error),
+    Stop,
+}
+
+/// What the ticker last did, read by the terminal side every frame.
+struct Status {
+    round: Option<crate::engine::Round>,
+    log: Vec<(i64, String)>,
+    /// The last round failed with this (cleared by a good round).
+    error: Option<String>,
+    /// When the last round ended (well or not).
+    last_round: Instant,
+    /// Rounds completed (tests watch it move).
+    rounds: u64,
+    /// The board runs a replaced binary and stays on it.
+    notice: Option<String>,
+    /// Paused between rounds: the terminal side should re-exec now.
+    reexec: bool,
+}
+
+impl Status {
+    fn new() -> Self {
+        Status {
+            round: None,
+            log: Vec::new(),
+            error: None,
+            last_round: Instant::now(),
+            rounds: 0,
+            notice: None,
+            reexec: false,
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The orchestrator loop, on its own thread: one round every `interval`
+/// (or on [`Cmd::Refresh`]), whatever the terminal does. A board whose pane
+/// output is not drained (candi busy, a session handoff) blocks in its
+/// terminal writes; with rounds on the drawing thread that froze kickoffs,
+/// wake-ups and reviewer prompts with it, silently.
+fn ticker(
+    rx: mpsc::Receiver<Cmd>,
+    status: &Mutex<Status>,
+    interval: Duration,
+    engine: &mut Engine,
+    tick: &mut dyn FnMut(&mut Engine) -> anyhow::Result<crate::engine::Round>,
+    me: &mut crate::restale::SelfWatch,
+    enabled: &dyn Fn() -> bool,
+) {
+    use crate::restale::SelfStep;
+    let mut next = Instant::now();
+    // Waiting for the terminal side to re-exec: no rounds meanwhile.
+    let mut paused = false;
+    loop {
+        let cmd = if paused {
+            match rx.recv() {
+                Ok(c) => Some(c),
+                Err(_) => return,
+            }
+        } else {
+            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(c) => Some(c),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        };
+        match cmd {
+            Some(Cmd::Stop) => return,
+            Some(Cmd::Note(s)) => {
+                engine.note(s);
+                lock(status).log = engine.log.iter().cloned().collect();
+                continue;
+            }
+            Some(Cmd::ExecFailed(e)) => {
+                me.exec_failed(&e);
+                paused = false;
+                lock(status).notice = me.notice.clone();
+                continue;
+            }
+            Some(Cmd::Restart) => {
+                me.force();
+                paused = true;
+                lock(status).reexec = true;
+                continue;
+            }
+            Some(Cmd::Refresh) | None => {}
+        }
+        if paused {
+            continue;
+        }
+        let r = tick(engine);
+        let step = me.check(enabled());
+        let mut st = lock(status);
+        match r {
+            Ok(r) => {
+                st.round = Some(r);
+                st.error = None;
+            }
+            Err(e) => {
+                let msg = format!("board round failed (retrying): {e:#}");
+                if st.error.as_deref() != Some(msg.as_str()) {
+                    engine.note(msg.clone());
+                }
+                st.error = Some(msg);
+            }
+        }
+        st.rounds += 1;
+        st.last_round = Instant::now();
+        st.log = engine.log.iter().cloned().collect();
+        st.notice = me.notice.clone();
+        // Between rounds, nothing in flight: a safe point to swap.
+        if step == SelfStep::Reexec {
+            paused = true;
+            st.reexec = true;
+        }
+        next = Instant::now() + interval;
+    }
+}
+
+/// The header's alert, most urgent first: a failing round or read, rounds
+/// that stopped coming, the board left on a replaced binary.
+fn alert(st: &Status, read_error: Option<&str>, interval: Duration) -> Option<(String, bool)> {
+    if let Some(e) = st.error.as_deref().or(read_error) {
+        return Some((e.to_string(), true));
+    }
+    let late = st.last_round.elapsed();
+    if late > (interval * 3).max(Duration::from_secs(30)) {
+        return Some((
+            format!("board rounds stalled for {}s", late.as_secs()),
+            true,
+        ));
+    }
+    st.notice.clone().map(|n| (n, false))
+}
+
+/// A failed ledger read (a locked database, a ledger written by a newer
+/// jonggrang) must not end the board: its pane would close. Log it once,
+/// show it in the header, keep the last good state and retry.
+fn survive<T>(
+    note: &mut dyn FnMut(String),
+    ui: &mut Ui,
+    what: &str,
+    r: anyhow::Result<T>,
+) -> Option<T> {
     match r {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            ui.read_error = None;
+            Some(v)
+        }
         Err(e) => {
             let msg = format!("board {what} failed (retrying): {e:#}");
-            if ui.flash.as_deref() != Some(msg.as_str()) {
-                engine.note(msg.clone());
+            if ui.read_error.as_deref() != Some(msg.as_str()) {
+                note(msg.clone());
             }
-            ui.flash = Some(msg);
-            ui.flash_at = Some(Instant::now());
+            ui.read_error = Some(msg);
             None
         }
+    }
+}
+
+/// The ticker's last round, or an empty one before the first.
+fn round_of(st: &Status) -> crate::engine::Round {
+    match &st.round {
+        Some(r) => crate::engine::Round {
+            live: r.live.clone(),
+            candi: r.candi,
+        },
+        None => crate::engine::Round {
+            live: HashMap::new(),
+            candi: true,
+        },
     }
 }
 
 fn event_loop(
     term: &mut ratatui::DefaultTerminal,
     p: &Project,
-    interval: u64,
-) -> anyhow::Result<()> {
-    let interval = Duration::from_secs(interval.max(1));
-    let mut engine = Engine::new(false);
-    let mut ui = Ui::default();
-    let mut round = engine.tick(p)?;
-    let mut data = gather(p, &engine, &round, &ui)?;
-    ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
-    let mut last_round = Instant::now();
+    interval: Duration,
+    tx: &mpsc::Sender<Cmd>,
+    status: &Mutex<Status>,
+    ui: &mut Ui,
+) -> anyhow::Result<Exit> {
+    let read = |ui: &Ui| {
+        let (round, log) = {
+            let st = lock(status);
+            (round_of(&st), st.log.clone())
+        };
+        gather(p, log, &round, ui)
+    };
+    let mut note = |s: String| {
+        let _ = tx.send(Cmd::Note(s));
+    };
+    let mut data = read(ui)?;
+    if ui.sel.is_none() {
+        ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
+    }
     let mut last_read = Instant::now();
     loop {
         if ui.flash_at.is_some_and(|t| t.elapsed() > FLASH_FOR) {
             ui.flash = None;
             ui.flash_at = None;
         }
+        {
+            let st = lock(status);
+            if st.reexec {
+                return Ok(Exit::Reexec);
+            }
+            ui.alert = alert(&st, ui.read_error.as_deref(), interval);
+        }
         ui.page = (term.size()?.height as usize).saturating_sub(3);
-        term.draw(|f| draw(f, &data, &ui))?;
+        term.draw(|f| draw(f, &data, ui))?;
         let mut flow = Flow::Continue;
         let mut dirty = false;
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
-                    flow = handle_key(p, &data, &mut ui, k);
+                    flow = handle_key(p, &data, ui, k);
                     dirty = true;
                 }
                 TermEvent::Mouse(m)
@@ -2297,9 +2562,9 @@ fn event_loop(
                 {
                     let size = term.size()?;
                     let area = Rect::new(0, 0, size.width, size.height);
-                    if let Some(i) = agent_at(area, &data, selected(&data, &ui), m.column, m.row) {
+                    if let Some(i) = agent_at(area, &data, selected(&data, ui), m.column, m.row) {
                         ui.agent_sel = i;
-                        open_agent_menu(&data, &mut ui);
+                        open_agent_menu(&data, ui);
                         dirty = true;
                     }
                 }
@@ -2308,30 +2573,20 @@ fn event_loop(
             }
         }
         match flow {
-            Flow::Quit => return Ok(()),
+            Flow::Quit => return Ok(Exit::Quit),
+            Flow::Restart => {
+                let _ = tx.send(Cmd::Restart);
+            }
             Flow::Refresh => {
                 // Team actions (agentcmd / rename / relayout) print to
                 // stdout under the board: repaint everything next frame.
                 term.clear()?;
-                let r = engine.tick(p);
-                if let Some(r) = survive(&mut engine, &mut ui, "round", r) {
-                    round = r;
-                }
-                last_round = Instant::now();
-            }
-            Flow::Continue if last_round.elapsed() >= interval => {
-                let r = engine.tick(p);
-                if let Some(r) = survive(&mut engine, &mut ui, "round", r) {
-                    round = r;
-                }
-                last_round = Instant::now();
-                dirty = true;
+                let _ = tx.send(Cmd::Refresh);
             }
             Flow::Continue => {}
         }
-        if dirty || matches!(flow, Flow::Refresh) || last_read.elapsed() >= Duration::from_secs(1) {
-            let d = gather(p, &engine, &round, &ui);
-            if let Some(d) = survive(&mut engine, &mut ui, "read", d) {
+        if dirty || last_read.elapsed() >= Duration::from_secs(1) {
+            if let Some(d) = survive(&mut note, ui, "read", read(ui)) {
                 data = d;
             }
             last_read = Instant::now();
@@ -2352,29 +2607,163 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
-    /// A failed round (here: a task status this build cannot read, as when
-    /// an old board met `cancelled`) keeps the board alive and says so once.
+    /// A failed read (here: a task status this build cannot read, as when
+    /// an old board met `cancelled`) keeps the board alive, logs it once and
+    /// keeps it in the header until a read succeeds.
     #[test]
-    fn a_failed_round_does_not_end_the_board() {
-        let mut engine = Engine::new(false);
+    fn a_failed_read_does_not_end_the_board() {
         let mut ui = Ui::default();
+        let mut log = Vec::new();
+        let mut note = |s: String| log.push(s);
         let bad = || -> anyhow::Result<u8> { anyhow::bail!("unknown task status \"cancelled\"") };
-        assert_eq!(survive(&mut engine, &mut ui, "round", bad()), None);
-        assert_eq!(survive(&mut engine, &mut ui, "round", bad()), None);
-        assert!(ui
-            .flash
-            .as_deref()
-            .unwrap()
-            .contains("board round failed (retrying)"));
+        assert_eq!(survive(&mut note, &mut ui, "read", bad()), None);
+        assert_eq!(survive(&mut note, &mut ui, "read", bad()), None);
+        let st = Status::new();
+        let (text, urgent) = alert(&st, ui.read_error.as_deref(), Duration::from_secs(2)).unwrap();
+        assert!(text.contains("board read failed (retrying)"));
+        assert!(urgent);
+        assert_eq!(survive(&mut note, &mut ui, "read", Ok(7)), Some(7));
+        assert!(ui.read_error.is_none());
+        assert_eq!(log.iter().filter(|l| l.contains("cancelled")).count(), 1);
+    }
+
+    fn no_self_watch() -> crate::restale::SelfWatch {
+        crate::restale::SelfWatch::at("/nonexistent/jonggrang".into(), None)
+    }
+
+    /// The freeze seen on a long-running board: rounds ran on the drawing
+    /// thread, so a terminal write that blocked (pane output not drained)
+    /// stopped every round, silently. Rounds now run on their own thread:
+    /// here the "terminal side" never reads the status at all, and rounds
+    /// (all-done or not) keep coming.
+    #[test]
+    fn rounds_keep_running_while_the_terminal_is_blocked() {
+        let status = Mutex::new(Status::new());
+        let (tx, rx) = mpsc::channel();
+        let mut engine = Engine::new(false);
+        let mut me = no_self_watch();
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|s| {
+            let st = &status;
+            let calls = &calls;
+            s.spawn(move || {
+                let mut tick = |_: &mut Engine| {
+                    let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 1 {
+                        anyhow::bail!("ledger locked");
+                    }
+                    Ok(crate::engine::Round {
+                        live: HashMap::new(),
+                        candi: false,
+                    })
+                };
+                ticker(
+                    rx,
+                    st,
+                    Duration::from_millis(10),
+                    &mut engine,
+                    &mut tick,
+                    &mut me,
+                    &|| true,
+                );
+            });
+            let t0 = Instant::now();
+            while lock(&status).rounds < 4 && t0.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            tx.send(Cmd::Stop).unwrap();
+        });
+        let st = lock(&status);
+        assert!(st.rounds >= 4, "rounds: {}", st.rounds);
+        // The failed round was logged once and cleared by the next good one.
+        assert!(st.error.is_none());
         assert_eq!(
-            engine
-                .log
+            st.log
                 .iter()
-                .filter(|(_, l)| l.contains("cancelled"))
+                .filter(|(_, l)| l.contains("ledger locked"))
                 .count(),
             1
         );
-        assert_eq!(survive(&mut engine, &mut ui, "round", Ok(7)), Some(7));
+    }
+
+    /// A failing round shows in the header (red) instead of only a flash;
+    /// rounds that stop coming say so too.
+    #[test]
+    fn round_errors_and_stalls_show_in_the_header() {
+        let i = Duration::from_secs(2);
+        let mut st = Status::new();
+        assert_eq!(alert(&st, None, i), None);
+        st.error = Some("board round failed (retrying): boom".into());
+        assert!(alert(&st, None, i).unwrap().1);
+        st.error = None;
+        st.last_round = Instant::now() - Duration::from_secs(90);
+        let (t, urgent) = alert(&st, None, i).unwrap();
+        assert!(t.contains("stalled for 9"), "{t}");
+        assert!(urgent);
+        st.last_round = Instant::now();
+        st.notice = Some(crate::restale::SELF_NOTICE.into());
+        assert!(!alert(&st, None, i).unwrap().1);
+        // The header draws it.
+        let mut term = Terminal::new(TestBackend::new(140, 30)).unwrap();
+        let ui = Ui {
+            alert: alert(&st, None, i),
+            ..Ui::default()
+        };
+        term.draw(|f| draw(f, &data(), &ui)).unwrap();
+        let buf = format!("{:?}", term.backend().buffer());
+        assert!(buf.contains("press R to restart the board"));
+    }
+
+    /// `R` (or a new build) pauses rounds until the terminal side re-execs;
+    /// a failed exec resumes them with the notice.
+    #[test]
+    fn restart_pauses_rounds_and_a_failed_exec_resumes_them() {
+        let status = Mutex::new(Status::new());
+        let (tx, rx) = mpsc::channel();
+        let mut engine = Engine::new(false);
+        let mut me = no_self_watch();
+        std::thread::scope(|s| {
+            let st = &status;
+            s.spawn(move || {
+                let mut tick = |_: &mut Engine| {
+                    Ok(crate::engine::Round {
+                        live: HashMap::new(),
+                        candi: true,
+                    })
+                };
+                ticker(
+                    rx,
+                    st,
+                    Duration::from_millis(5),
+                    &mut engine,
+                    &mut tick,
+                    &mut me,
+                    &|| true,
+                );
+            });
+            let wait = |f: &dyn Fn(&Status) -> bool| {
+                let t0 = Instant::now();
+                while !f(&lock(&status)) && t0.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            wait(&|s| s.rounds >= 1);
+            tx.send(Cmd::Restart).unwrap();
+            wait(&|s| s.reexec);
+            let paused_at = lock(&status).rounds;
+            std::thread::sleep(Duration::from_millis(40));
+            assert_eq!(lock(&status).rounds, paused_at, "no rounds while paused");
+            lock(&status).reexec = false;
+            tx.send(Cmd::ExecFailed(std::io::Error::other("ENOENT")))
+                .unwrap();
+            wait(&|s| s.rounds > paused_at + 1);
+            assert!(lock(&status)
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("restart failed: ENOENT"));
+            tx.send(Cmd::Stop).unwrap();
+        });
     }
 
     fn task(id: &str, title: &str, status: TaskStatus, who: Option<&str>, deps: &[&str]) -> Task {

@@ -113,7 +113,12 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
         team.push(member("--lead", lead, "lead".into(), Role::Lead)?);
     }
     for (i, k) in workers.iter().filter(|k| !k.trim().is_empty()).enumerate() {
-        team.push(member("--workers", k, format!("worker-{}", i + 1), Role::Worker)?);
+        team.push(member(
+            "--workers",
+            k,
+            format!("worker-{}", i + 1),
+            Role::Worker,
+        )?);
     }
     if team.is_empty() {
         bail!("nobody to start: give --lead and/or --workers");
@@ -369,9 +374,7 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
              `[jonggrang] board update` messages when tasks finish, block, fail their gate, \
              wait on each other, resume, are reclaimed or deadlock."
         )
-    } else if m.role == Role::Reviewer
-        && m.model.focus() == jg_hook::review_guard::SECURITY_LANE
-    {
+    } else if m.role == Role::Reviewer && m.model.focus() == jg_hook::review_guard::SECURITY_LANE {
         let t = jg_hook::harness::tools_of(&m.kind);
         format!(
             "You are {}, a {} security reviewer in a jonggrang team: you review the security \
@@ -1324,7 +1327,21 @@ fn board_spec(p: &Project, session: Option<&str>, socket: &std::path::Path) -> P
 pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
     let interval = Duration::from_secs(interval.max(1));
     let mut engine = Engine::new(json);
+    crate::restale::note_reexec(p, &mut engine);
+    let mut me = crate::restale::SelfWatch::new();
     loop {
+        // Between rounds, nothing in flight: re-exec on a new build (same
+        // argv, cwd, env) unless `auto_restart_stale: false`.
+        if me.check(crate::restale::self_enabled(&p.root)) == crate::restale::SelfStep::Reexec {
+            let _ = p
+                .ledger
+                .emit("board.reexec_start", None, None, json!({"exe": me.path()}));
+            let e = crate::restale::reexec(me.path());
+            me.exec_failed(&e);
+            engine.note(format!(
+                "watch restart on the new jonggrang build failed: {e}"
+            ));
+        }
         // A failed round must not stop the orchestrator (see tui::survive).
         let (round, snap) = match engine.tick(p).and_then(|r| Ok((r, board::snapshot(p, 8)?))) {
             Ok(v) => v,
@@ -1342,11 +1359,16 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
                     frame.push_str(&format!("   {} {l}\n", dim(&clock(*at))));
                 }
             }
-            let candi_note = if round.candi {
+            let mut candi_note = if round.candi {
                 String::new()
             } else {
                 format!("  {}", yellow("candi not reachable: board only"))
             };
+            if let Some(n) = &me.notice {
+                // No keys in watch: restart it by hand instead of `R`.
+                let n = n.replace("press R to restart the board", "restart `jonggrang watch`");
+                candi_note.push_str(&format!("\n  {}", yellow(&n)));
+            }
             let mut o = std::io::stdout();
             let _ = writeln!(
                 o,
@@ -1615,7 +1637,11 @@ mod tests {
         let c = agent_launch_with("claude", &m, true, root, bin, &home).unwrap();
         let at = c.args.iter().position(|a| a == "--model").expect("model");
         assert_eq!(c.args[at..at + 4], ["--model", "opus", "--effort", "high"]);
-        let sp = c.args.iter().position(|a| a == "--append-system-prompt").unwrap();
+        let sp = c
+            .args
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .unwrap();
         assert!(at < sp);
         let pi = jg_core::AgentModel {
             model: Some("openai/gpt-5.5".into()),
@@ -1624,18 +1650,40 @@ mod tests {
             focus: None,
         };
         let p = agent_launch_with("pi", &pi, true, root, bin, &home).unwrap();
-        assert!(p.args.windows(2).any(|w| w == ["--thinking", "off"]), "{:?}", p.args);
+        assert!(
+            p.args.windows(2).any(|w| w == ["--thinking", "off"]),
+            "{:?}",
+            p.args
+        );
         let e = agent_launch_with("claude", &pi, true, root, bin, &home).unwrap_err();
-        assert!(format!("{e:#}").contains("claude cannot set effort off"), "{e:#}");
-        let o = agent_launch_with("opencode", &jg_core::AgentModel {
-            model: Some("openai/gpt-5.5".into()),
-            effort: Some("high".into()),
-            profile: None,
-            focus: None,
-        }, true, root, bin, &home)
+        assert!(
+            format!("{e:#}").contains("claude cannot set effort off"),
+            "{e:#}"
+        );
+        let o = agent_launch_with(
+            "opencode",
+            &jg_core::AgentModel {
+                model: Some("openai/gpt-5.5".into()),
+                effort: Some("high".into()),
+                profile: None,
+                focus: None,
+            },
+            true,
+            root,
+            bin,
+            &home,
+        )
         .unwrap();
-        assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG"), "{:?}", o.env);
-        assert!(o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_DIR"), "{:?}", o.env);
+        assert!(
+            o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG"),
+            "{:?}",
+            o.env
+        );
+        assert!(
+            o.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_DIR"),
+            "{:?}",
+            o.env
+        );
     }
 
     /// A reviewer of any harness is told the review tools by its own names.
@@ -2274,8 +2322,14 @@ agents:
             },
         };
         let k = kickoff_text(&r);
-        assert!(k.starts_with("You are reviewer-2, a pi e2e reviewer"), "{k}");
-        assert!(k.contains("`jonggrang e2e review tN`") && k.contains("jg_review_next"), "{k}");
+        assert!(
+            k.starts_with("You are reviewer-2, a pi e2e reviewer"),
+            "{k}"
+        );
+        assert!(
+            k.contains("`jonggrang e2e review tN`") && k.contains("jg_review_next"),
+            "{k}"
+        );
         assert!(k.contains("never call jg_review_approve yourself"), "{k}");
     }
 }
