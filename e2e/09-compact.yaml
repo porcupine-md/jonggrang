@@ -1,0 +1,37 @@
+# Compact mode (placement `pane`: agents share the team tab): `on` hides
+# every worker and reviewer and moves the board to its own `board` tab;
+# `off` undoes exactly that. With placement `tab` it has nothing to hide.
+name: compact
+description: compact on hides workers/reviewers and gives the board a tab; off restores
+timeout: 90
+covers:
+  - "crates/jg-cli/src/{compact,relayout,placement,board}.rs"
+  - "crates/jg-runtime/**"
+  - "e2e/09-compact.yaml"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --placement pane --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - layout:
+      tabs: [team]
+      panes: {team: 4}
+      agents: {lead: team, worker-1: team, reviewer: team}
+  - run: jonggrang compact on
+  - layout:
+      has_tabs: [team, board, hidden]
+      panes: {team: 1, board: 1, hidden: 2}
+      agents: {lead: team, worker-1: hidden, reviewer: hidden}
+  - run: jonggrang compact status
+    expect: 'compact: on'
+  - name: hidden agents keep running
+    pane: {agent: worker-1}
+    expect: "e2e-fake: claude agent \\S+ role worker ready"
+  - run: jonggrang compact off
+  - layout:
+      tabs: [team]
+      panes: {team: 4}
+      agents: {lead: team, worker-1: team, reviewer: team}
+  - run: jonggrang compact status
+    expect: 'compact: off'

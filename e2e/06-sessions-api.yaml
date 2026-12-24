@@ -1,0 +1,40 @@
+# The Sessions menu's backend: session.list / session.stop / session.delete
+# on the server API (jobs polled with session.job.result), with a second
+# throwaway session `<sandbox session>-b` beside the sandbox's own.
+name: sessions-api
+description: session.list/stop/delete through the server API (Sessions menu backend)
+timeout: 90
+covers:
+  - "candi/src/server/**"
+  - "candi/src/api/**"
+  - "candi/src/session.rs"
+  - "candi/src/persist/**"
+  - "e2e/06-sessions-api.yaml"
+steps:
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - spawn: jonggrang runtime --session "$E2E_SESSION-b" server
+  - name: list shows both sessions running, the sandbox's as current
+    wait: jonggrang e2e api session.list
+    expect: '"current": true,\s+"default": false,\s+"name": "${E2E_SESSION}",(?s:.*)"name": "${E2E_SESSION}-b",\s+"panes": \d+,\s+"running": true'
+  - name: stop the other session
+    run: jonggrang e2e api session.stop '{"name":"'"$E2E_SESSION-b"'"}'
+    expect: '"success": true'
+  - name: list shows it stopped
+    wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}-b",\s+"running": false'
+  - name: its server is gone (the CLI agrees)
+    wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}-b"[^}]*"running":\s*false'
+  - name: delete it
+    run: jonggrang e2e api session.delete '{"name":"'"$E2E_SESSION-b"'"}'
+    expect: '"success": true'
+  - name: list no longer has it
+    wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+    not_expect: '"name": "${E2E_SESSION}-b"'
+  - name: the session the call runs on cannot be deleted
+    run: jonggrang e2e api session.delete '{"name":"'"$E2E_SESSION"'"}'
+    exit: any
+    not_expect: '"success": true'
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}",\s+"panes": \d+,\s+"running": true'

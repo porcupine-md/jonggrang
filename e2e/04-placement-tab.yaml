@@ -1,0 +1,60 @@
+# Placement `tab` (the default): every worker and reviewer gets a tab of its
+# own. hide parks the pane in the `hidden` tab, show brings it back,
+# `agent place --to pane` moves agents into a shared tab and `--to tab`
+# back, stop closes the agent's tab. (Tab order: 05-placement-order.)
+name: placement-tab
+description: own tab per agent, hide/show, agent place to pane and back, stop closes the tab
+timeout: 120
+covers:
+  - "crates/jg-cli/src/{agentcmd,placement,relayout,team,pane}.rs"
+  - "crates/jg-cli/src/placement/**"
+  - "crates/jg-runtime/**"
+  - "candi/src/server/**"
+  - "candi/src/api/**"
+  - "e2e/04-placement-tab.yaml"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - layout:
+      has_tabs: [team, worker-1, worker-2, reviewer]
+      agents: {lead: team, worker-1: worker-1, worker-2: worker-2, reviewer: reviewer}
+      panes: {worker-1: 1, worker-2: 1, reviewer: 1}
+  - run: jonggrang agent hide worker-1
+    as: lead
+  - layout:
+      has_tabs: [team, worker-2, reviewer, hidden]
+      no_tabs: [worker-1]
+      agents: {worker-1: hidden}
+  - pane: {agent: worker-1}
+    expect: "e2e-fake: claude agent \\S+ role worker ready"
+  - run: jonggrang agent show worker-1
+    as: lead
+  - layout:
+      has_tabs: [team, worker-1, worker-2, reviewer]
+      agents: {worker-1: worker-1}
+      no_tabs: [hidden]
+  - name: place both workers into one shared tab, columns
+    run: jonggrang agent place worker-1 worker-2 --to pane --tab workers --layout columns
+    as: lead
+  - layout:
+      has_tabs: [team, workers, reviewer]
+      no_tabs: [worker-1, worker-2]
+      agents: {worker-1: workers, worker-2: workers}
+      panes: {workers: 2}
+  - run: jonggrang agent place worker-1 worker-2 --to tab
+    as: lead
+  - layout:
+      has_tabs: [team, worker-1, worker-2, reviewer]
+      no_tabs: [workers]
+      agents: {worker-1: worker-1, worker-2: worker-2}
+  - run: jonggrang agent stop worker-2
+    as: lead
+  - agent: {name: worker-2, status: gone}
+  - layout:
+      has_tabs: [team, worker-1, reviewer]
+      no_tabs: [worker-2]

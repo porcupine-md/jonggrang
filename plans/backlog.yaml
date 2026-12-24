@@ -1,0 +1,105 @@
+# Jonggrang v2 backlog — maintained with jonggrang itself.
+#   jonggrang task import plans/backlog.yaml     (re-import is idempotent: known ids are skipped)
+#   jonggrang up --workers claude,pi             (then: jonggrang attach)
+# Gates run from the repo root. Leases are per path: tasks on the same crate are chained with deps.
+tasks:
+  - id: readme
+    title: README for users
+    goal: >
+      Write README.md at the repo root for people trying jonggrang: what it is (multi-agent orchestrator,
+      one binary, candi runtime inside, no worktrees), install (scripts/install.sh, PREFIX), a 5-minute
+      tour (task add/import, up, attach, board keys, files, git), how agents are guarded (hooks, leases,
+      gate, task_wait), project memory, and links to ARCHITECTURE.md / ROADMAP.md. Only document commands
+      that exist: check `jonggrang --help` and each subcommand's --help. Keep it under ~250 lines.
+    paths: ["README.md"]
+    accept: test -s README.md && ! grep -n "relief\|druk" README.md
+
+  - id: mcp-liveness
+    title: link_list uses runtime liveness
+    goal: >
+      MCP `link_list` reports agent status from the ledger only, so a dead agent still shows "working".
+      Use the same liveness rule as the board / `jonggrang link list` (pane gone → gone, see engine.rs
+      live_view / reclaim_reason) — move the shared bit into a crate both can use without jg-mcp depending
+      on jg-cli. Add tests with a fake runtime.
+    paths: ["crates/jg-mcp/**", "crates/jg-runtime/**"]
+    accept: cargo test -p jg-mcp -p jg-runtime && cargo clippy -p jg-mcp -p jg-runtime --all-targets -- -D warnings
+
+  - id: memory-bash-guard
+    title: Block Bash writes into .jonggrang/memory
+    goal: >
+      memory-guard blocks Write/Edit into .jonggrang/memory/ but a Bash redirect, tee, cp, mv, sed -i or rm
+      there still works. Extend the bash write guard (decide.rs + bashwatch.rs) so managed agents can change
+      memory only through mem_add / task_done learnings; reads stay allowed. Also: when a lease extension
+      is refused because a glob overlaps another task's lease, append the same task_wait hint the path-level
+      lease guard gives. Tests in crates/jg-hook/tests/policies.rs.
+    paths: ["crates/jg-hook/**"]
+    accept: cargo test -p jg-hook && cargo clippy -p jg-hook --all-targets -- -D warnings
+
+  - id: barrier-test
+    title: Barrier end-to-end test (M4)
+    goal: >
+      Add crates/jg-cli/tests/barrier.rs: a scripted multi-agent run with the fake runtime and fake agents —
+      4 tasks with deps (two parallel, one waiting via task_wait, one depending on both), each agent edits
+      only its leased paths, gates pass/fail once, and at the end every commit contains exactly its task's
+      touched paths, the waiting task was woken once, and the ledger shows all done. No real claude/pi.
+    paths: ["crates/jg-cli/tests/barrier.rs"]
+    accept: cargo test -p jg-cli --test barrier
+
+  - id: view-syntax
+    title: Viewer syntaxes for TOML and TypeScript
+    goal: >
+      syntect's bundled set lacks TOML and TypeScript (TS shows as JS, .toml plain). Add them (e.g. the
+      two-face crate's extra syntaxes, or load .sublime-syntax files via include_str!), keep the binary-size
+      cost small and report it in the commit Tradeoff. Snapshot a .toml and a .ts file.
+    paths: ["crates/jg-view/src/highlight.rs", "crates/jg-view/Cargo.toml", "Cargo.lock", "crates/jg-view/src/snapshots/**"]
+    accept: cargo test -p jg-view && cargo clippy -p jg-view --all-targets -- -D warnings
+
+  - id: view-wrap-scroll
+    title: Viewer scrolls inside very long wrapped lines
+    goal: >
+      In wrap mode the code view scrolls per source line, so one line taller than the screen (minified
+      files) shows only its first screen. Scroll by visual rows when wrapping; keep line targets
+      (path:LINE) and search hits correct. Tests for a 5000-char line at 80 cols.
+    paths: ["crates/jg-view/src/text.rs", "crates/jg-view/src/draw.rs", "crates/jg-view/src/app.rs", "crates/jg-view/src/tests.rs"]
+    deps: [view-syntax]
+    accept: cargo test -p jg-view && cargo clippy -p jg-view --all-targets -- -D warnings
+
+  - id: git-autostash
+    title: Git view pull --rebase with autostash
+    goal: >
+      In the Git view, choosing "rebase" after a non-fast-forward pull fails when there are local changes.
+      Offer pull --rebase --autostash (confirm dialog says the changes are stashed and re-applied; show a
+      conflict note if the re-apply conflicts). Temp-repo tests with a bare remote.
+    paths: ["crates/jg-view/src/gitview.rs", "crates/jg-view/src/gitdata.rs", "crates/jg-view/src/gittests.rs"]
+    deps: [view-wrap-scroll]
+    accept: cargo test -p jg-view && cargo clippy -p jg-view --all-targets -- -D warnings
+
+  - id: hook-startup
+    title: Trim hook startup time
+    goal: >
+      `jonggrang hook` runs on every agent tool call and got ~0.8 ms slower (6.3 → 7.1 ms) when candi was
+      embedded, from relocations of the bigger binary. Measure (avg of 200 `jonggrang hook pre_tool --agent
+      claude </dev/null` runs) before/after linking with -Wl,-z,pack-relative-relocs (and other cheap wins,
+      e.g. lazy statics), wire the winner into the release build (scripts/install.sh or .cargo/config.toml,
+      Linux only, with a fallback when the linker lacks the flag). Put the numbers in the commit.
+    paths: [".cargo/**", "scripts/install.sh", "crates/jg-cli/src/main.rs"]
+    accept: cargo build --release -p jg-cli && ./target/release/jonggrang --version
+
+  - id: candi-next-blocked
+    title: candi key to jump to the next blocked agent
+    goal: >
+      Add a default keybinding (prefix + `n`-style, check for conflicts in the keymap) that focuses the next
+      agent whose status is blocked, cycling; show it in the hint bar and the ctrl+b ? cheat-sheet. Tests in
+      candi's keymap/hint-bar modules. Never read or write ~/.config/herdr.
+    paths: ["candi/src/**"]
+    accept: cd candi && cargo test --lib -- keybind hint_bar && cargo clippy --all-targets -- -D warnings
+
+  - id: task-list-columns
+    title: Align task list for long task ids
+    goal: >
+      `jonggrang task list` (and `status`) assume short ids like t1, so ids such as
+      `memory-bash-guard` push the status/title columns out of line. Size the id column to the longest
+      id (cap ~20 chars, ellipsis beyond) in both the CLI tables and the board TUI task list; keep the
+      board fitting 60 columns. Update snapshots.
+    paths: ["crates/jg-cli/src/task.rs", "crates/jg-cli/src/style.rs", "crates/jg-cli/src/board.rs", "crates/jg-cli/src/tui.rs", "crates/jg-cli/src/snapshots/**"]
+    accept: cargo test -p jg-cli && cargo clippy -p jg-cli --all-targets -- -D warnings

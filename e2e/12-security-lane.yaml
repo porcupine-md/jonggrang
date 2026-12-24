@@ -1,0 +1,91 @@
+# The security review lane with a stub security-audit skill (no network):
+# a local git repo holding two tiny node scripts is installed through the
+# dev-only `security install --from` path, a fake worker finishes a task
+# that needs the `security` lane, and the steps act as the security
+# reviewer: packet, an incomplete reply (gate exit 2: never approved), a
+# clean reply (gate exit 0: lane approved, task done, commit kept).
+name: security-lane
+description: security lane with a stub skill dir; packet, gate exit 2, gate exit 0 approves
+timeout: 120
+covers:
+  - "crates/jg-cli/src/{security,reviewflow}.rs"
+  - "crates/jg-cli/src/security/**"
+  - "crates/jg-hook/src/{review_guard,security}.rs"
+  - "crates/jg-core/src/review.rs"
+  - "e2e/12-security-lane.yaml"
+requires:
+  - run: >-
+      node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'
+    reason: needs node 18 or later on PATH
+files:
+  src/app.js: "module.exports = 1;\n"
+steps:
+  - name: a stub skill repository outside the project
+    run: |
+      set -e
+      d="$E2E_SANDBOX/skill-src/skills/security-audit/diff-review"
+      mkdir -p "$d"
+      cat > "$d/build-packet.cjs" <<'JS'
+      const a = process.argv.slice(2), get = (k) => a[a.indexOf(k) + 1];
+      const fs = require("fs");
+      fs.writeFileSync(get("--out"), "# stub packet\nbase " + get("--base") + " head " + get("--head") + "\n");
+      fs.writeFileSync(get("--meta"), JSON.stringify({ stub: true, base: get("--base"), head: get("--head") }));
+      console.log("stub packet built");
+      JS
+      cat > "$d/gate.cjs" <<'JS'
+      const a = process.argv.slice(2), get = (k) => a[a.indexOf(k) + 1];
+      const fs = require("fs");
+      let reply = "";
+      try { reply = fs.readFileSync(get("--input"), "utf8"); } catch (e) {}
+      let code = 0, md = "## Security review\nNo blocking findings.\n";
+      if (!reply.trim().startsWith("{")) { code = 2; md = "## Security review\nThe reply is missing or malformed.\n"; }
+      else if (reply.includes("BLOCK")) { code = 1; md = "## Security review\nBlocking finding: stub.\n"; }
+      fs.writeFileSync(get("--markdown"), md);
+      fs.writeFileSync(get("--json"), JSON.stringify({ exit: code }));
+      process.exit(code);
+      JS
+      cd "$E2E_SANDBOX/skill-src"
+      git init -q -b main && git add -A && git -c user.name=e2e -c user.email=e2e@invalid commit -qm stub
+  - run: git -C "$E2E_SANDBOX/skill-src" rev-parse HEAD
+    expect: '([0-9a-f]{40})'
+    save: SKILL_SHA
+  - name: --from is refused without the developer opt-in
+    run: jonggrang security install --from "$E2E_SANDBOX/skill-src" --ref "${SKILL_SHA}"
+    exit: nonzero
+    expect: JONGGRANG_SKILL_FROM_OK
+  - run: jonggrang security install --from "$E2E_SANDBOX/skill-src" --ref "${SKILL_SHA}"
+    env: {JONGGRANG_SKILL_FROM_OK: "1"}
+    expect: installed in .*/config/jonggrang/skills/security-audit
+  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang task add --id edit-app --title "Edit app" --paths src/app.js --reviews security --accept true
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --role reviewer --focus security --name sec --harness claude
+    as: lead
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - task: {id: edit-app, status: approval}
+    timeout: 40
+  - pane: {agent: sec}
+    expect: "security review of edit-app claimed"
+  - name: the packet of the task's commit
+    run: jonggrang security packet edit-app
+    as: sec
+    expect: "stub packet built(?s:.*)Packet: .jonggrang/reviews/edit-app/review-packet.md"
+  - run: grep -q "stub packet" .jonggrang/reviews/edit-app/review-packet.md
+  - name: no reply yet -> gate exit 2, never approved
+    run: jonggrang security gate edit-app
+    as: sec
+    exit: 2
+    expect: did not complete
+  - task: {id: edit-app, status: approval}
+    timeout: 2
+  - name: a clean reply -> gate exit 0 approves the lane
+    run: >-
+      printf '{"findings": []}' > .jonggrang/reviews/edit-app/review-output.txt &&
+      jonggrang security gate edit-app
+    as: sec
+    expect: security gate passed
+  - task: {id: edit-app, status: done}
+  - run: git log --format=%B -n 3
+    expect: "Jonggrang-Task: edit-app"

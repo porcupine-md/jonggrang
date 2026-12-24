@@ -1,0 +1,11 @@
+{
+  "session_id": "019b-codex-session",
+  "transcript_path": null,
+  "cwd": "__CWD__",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5-codex",
+  "turn_id": "turn-3",
+  "tool_name": "exec_command",
+  "tool_use_id": "call_exec_2",
+  "tool_input": { "command": ["bash", "-lc", "cat .env"], "workdir": "__CWD__" }
+}

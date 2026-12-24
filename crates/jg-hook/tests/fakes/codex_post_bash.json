@@ -1,0 +1,12 @@
+{
+  "session_id": "019b-codex-session",
+  "transcript_path": null,
+  "cwd": "__CWD__",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-5-codex",
+  "turn_id": "turn-3",
+  "tool_name": "Bash",
+  "tool_use_id": "call_bash_1",
+  "tool_input": { "command": "ls" },
+  "tool_response": { "output": "Cargo.toml\nsrc\n", "exit_code": 0 }
+}

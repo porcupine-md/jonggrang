@@ -1,0 +1,44 @@
+ 1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
+── 1 Status ───────────────────────────────────────────── demo ─│── todo/store.py ──────────────────────────────────────────────────────── unstaged · hunk 2/2 ─
+ main (no upstream)                                             │  diff --git a/todo/store.py b/todo/store.py
+ 1 staged · 1 changed · 1 untracked                             │  index 0ff3bbb..2bba218 100644
+── 2 Files ────────────────────────────────────────── tree · 3 ─│  --- a/todo/store.py
+ Staged 1                                                       │  +++ b/todo/store.py
+   ▾ todo/                                                      │  @@ -1,5 +1,5 @@
+     M fmt.py                                                   │   1
+ Changes 1                                                      │  -2
+   ▾ todo/                                                      │  +two
+     M store.py                                                 │   3
+ Untracked 1                                                    │   4
+   ? notes.md                                                   │   5
+                                                                │▌ @@ -16,5 +16,6 @@
+                                                                │▌  16
+                                                                │▌  17
+                                                                │▌  18
+                                                                │▌ -19
+                                                                │▌ +nineteen
+                                                                │▌ +extra
+                                                                │▌  20
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+── 3 Branches ────────────────────────────────────────────── 3 ─│
+ * main  Merge branch 'feat'                                    │
+   feat  t2: Todo formatter                                     │
+   origin/main  t1: Todo store                                  │
+── 4 Stash ───────────────────────────────────────────────── 1 ─│
+ 0 On main: readme tweak                                        │
+── 5 Log ─────────────────────────────────────────────────── 4 ─│
+ ● 9f01243  HEAD→main  Merge branch 'feat'  Ada                 │
+ │╲                                                             │
+ │ ● bd332ad  feat   ⚙ t2 claude-2  Todo formatter  Ada         │
+ ● │ e8a4070  tag v0.1   origin/main   ⚙ t1 claude-1  Todo stor…│
+ │╱                                                             │
+ ● 83927e2 chore: init  Ada                                     │
+ 1-19/19 lines
+ j/k hunk · Space stage hunk · ⏎ lines · d discard hunk · Esc/h files · c commit · ? help

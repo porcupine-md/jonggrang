@@ -1,0 +1,13 @@
+{
+  "session_id": "019b-codex-session",
+  "transcript_path": null,
+  "cwd": "__CWD__",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5-codex",
+  "turn_id": "turn-5",
+  "tool_name": "apply_patch",
+  "tool_use_id": "call_patch_2",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: src/a/new file.rs\n+pub fn f() {}\n*** Update File: src/a/lib.rs\n*** Move to: src/a/core.rs\n@@\n-mod old;\n+mod new;\n*** Delete File: src/a/gone.rs\n*** End Patch\n"
+  }
+}

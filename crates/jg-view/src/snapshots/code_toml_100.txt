@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                                                   5 changed
+── demo ─────────────────│── Cargo.toml ────────────────────────────────────── 11 lines · TOML · U ─
+ ▸ src                   │   1 ▎ [package]
+ ▸ todo                • │   2 ▎ name = "demo"
+ ▸ web                 • │   3 ▎ version = "0.1.0"
+   Cargo.toml          U │   4 ▎ edition = "2021"
+   README.md             │   5 ▎
+                         │   6 ▎ [dependencies]
+                         │   7 ▎ serde = { version = "1", features = ["derive"] }
+                         │   8 ▎
+                         │   9 ▎ # Release builds
+                         │  10 ▎ [profile.release]
+                         │  11 ▎ lto = true
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+ 1-11/11 lines
+ j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  w wrap  d diff  Tab tree  ? help
+ q quit

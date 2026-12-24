@@ -1,0 +1,13 @@
+{
+  "session_id": "019b-codex-session",
+  "transcript_path": null,
+  "cwd": "__CWD__",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5-codex",
+  "turn_id": "turn-4",
+  "tool_name": "apply_patch",
+  "tool_use_id": "call_patch_1",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Update File: src/b/x.rs\n@@ fn main() {\n-    old();\n+    new();\n }\n*** End Patch\n"
+  }
+}

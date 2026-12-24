@@ -1,0 +1,51 @@
+# `jonggrang branch`: an isolated team on its own branch in a worktree
+# beside the repository (`<repo>.clones/<slug>`), as a workspace of the same
+# session; `branch close` stops it and removes the worktree, keeping the
+# branch. The main team is untouched.
+name: branch
+description: branch create (worktree, own ledger, workspace in the session) and close
+timeout: 120
+covers:
+  - "crates/jg-cli/src/{clone,orchestrate,project}.rs"
+  - "candi/src/worktree.rs"
+  - "candi/src/workspace/**"
+  - "e2e/08-branch.yaml"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: git add -A && git commit -qm "e2e team file"
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang branch feat/e2e --no-team
+  - name: start the branch's team from its worktree
+    run: cd "$E2E_ROOT.clones/feat-e2e" && jonggrang --root "$PWD" up --no-files --settle-secs 1
+    timeout: 60
+  - name: the worktree exists on its branch
+    run: git worktree list
+    expect: 'repo\.clones/feat-e2e\s+\w+\s+\[feat/e2e\]'
+  - name: listed as live
+    wait: jonggrang --json branch list
+    expect: '"branch": "feat/e2e"'
+  - name: a workspace of the same session
+    wait: jonggrang e2e api workspace.list
+    expect: '"label": "feat-e2e"'
+  - name: its own ledger, with its own lead
+    wait: jonggrang --root "$E2E_ROOT.clones/feat-e2e" --json agent list
+    expect: '"name": "lead"'
+  - name: the clone's lead runs (fake harness) in the clone
+    wait: grep -l "repo.clones/feat-e2e" "$E2E_RECORDS"/agent-*.json
+  - run: jonggrang branch close feat/e2e --no-push --yes
+    timeout: 60
+  - name: worktree removed
+    wait: git worktree list
+    not_expect: 'repo\.clones/feat-e2e'
+  - run: test ! -e "$E2E_ROOT.clones/feat-e2e"
+  - name: the branch stays
+    run: git branch --list feat/e2e
+    expect: feat/e2e
+  - name: its workspace is closed
+    wait: jonggrang e2e api workspace.list
+    not_expect: '"label": "feat-e2e"'
+  - name: the main team is untouched
+    layout:
+      agents: {lead: team}
+  - agent: {name: lead, status: "^(idle|working|unknown|starting|done)$"}

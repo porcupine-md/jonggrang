@@ -1,0 +1,44 @@
+ 1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
+── 1 Status ───────────────────────────────────────────── demo ─│── 9f01243 Merge branch 'feat' ────────────────────────────────────────────────────────────────
+ main (no upstream)                                             │ commit 9f01243b71068a254de8e20065ebd3b2dd75405b
+ 1 staged · 1 changed · 1 untracked                             │ Merge: e8a4070 bd332ad
+── 2 Files ────────────────────────────────────────── tree · 3 ─│ Author:     Ada <ada@example.com>
+ Staged 1                                                       │ AuthorDate: Fri Jan 2 03:04:05 2026 +0000
+   ▾ todo/                                                      │ Commit:     Ada <ada@example.com>
+     M fmt.py                                                   │ CommitDate: Fri Jan 2 03:04:05 2026 +0000
+ Changes 1                                                      │
+   ▾ todo/                                                      │     Merge branch 'feat'
+     M store.py                                                 │
+ Untracked 1                                                    │  todo/fmt.py | 2 ++
+   ? notes.md                                                   │  1 file changed, 2 insertions(+)
+── 3 Branches ────────────────────────────────────────────── 3 ─│
+ * main  Merge branch 'feat'                                    │
+   feat  t2: Todo formatter                                     │
+   origin/main  t1: Todo store                                  │
+── 4 Stash ───────────────────────────────────────────────── 1 ─│
+ 0 On main: readme tweak                                        │
+── 5 Log ─────────────────────────────────────────────────── 4 ─│
+ ● 9f01243  HEAD→main  Merge branch 'feat'  Ada                 │
+ │╲                                                             │
+ │ ● bd332ad  feat   ⚙ t2 claude-2  Todo formatter  Ada         │
+ ● │ e8a4070  tag v0.1   origin/main   ⚙ t1 claude-1  Todo stor…│
+ │╱                                                             │
+ ● 83927e2 chore: init  Ada                                     │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+                                                                │
+ 1-12/12 lines                                                                                                                                 commit cancelled
+ j/k commit · ⏎ diff · c commit · A amend · P push · Tab panel · ? help · q quit

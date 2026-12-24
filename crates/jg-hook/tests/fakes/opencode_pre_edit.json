@@ -1,0 +1,1 @@
+{"cwd": "__CWD__", "event": "execute.before", "tool": "edit", "input": {"path": "src/b/x.rs", "oldString": "old()", "newString": "new()", "replaceAll": false}, "session_id": "ses_01", "call_id": "call_2"}

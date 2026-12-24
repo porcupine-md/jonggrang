@@ -1,0 +1,21 @@
+# Compact with placement `tab` in the team file: nothing to hide.
+name: compact-file-tab
+description: compact on with placement tab in the team file is a no-op
+timeout: 90
+covers:
+  - "crates/jg-cli/src/{compact,relayout,placement,team}.rs"
+  - "e2e/11-compact-file-tab.yaml"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - run: jonggrang compact on
+    expect: nothing to hide
+  - run: jonggrang compact status
+    expect: 'compact: off'
+  - layout:
+      has_tabs: [team, worker-1, reviewer]
+      no_tabs: [hidden, board]
+      agents: {worker-1: worker-1, reviewer: reviewer}

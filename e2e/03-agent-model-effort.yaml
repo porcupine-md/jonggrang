@@ -1,0 +1,31 @@
+# `agent add --model --effort` starts the harness with them: the fake
+# harness records its argv, and the ledger keeps the model for restarts.
+name: agent-model-effort
+description: agent add --model/--effort reaches the harness argv (claude and pi)
+timeout: 90
+covers:
+  - "crates/jg-cli/src/{agentcmd,orchestrate,team}.rs"
+  - "crates/jg-hook/src/harness/**"
+  - "crates/jg-runtime/**"
+  - "e2e/03-agent-model-effort.yaml"
+steps:
+  - run: jonggrang init --agents claude,pi --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude --model sonnet --effort high
+    as: lead
+  - run: jonggrang agent add --harness pi --model openai/gpt-5.5 --effort low
+    as: lead
+  - agent: {name: worker-1, kind: claude}
+  - agent: {name: worker-2, kind: pi}
+  - pane: {agent: worker-2}
+    expect: "e2e-fake: pi agent \\S+ role worker ready"
+  - name: claude got --model sonnet --effort high
+    wait: cat "$E2E_RECORDS"/agent-*.json
+    expect: '"cmdline": "claude .*--model sonnet --effort high'
+  - name: pi got --model openai/gpt-5.5 --thinking low
+    wait: cat "$E2E_RECORDS"/agent-*.json
+    expect: '"cmdline": "pi .*--model openai/gpt-5.5 --thinking low'
+  - name: the worker runs as itself (JG_AGENT, JG_ROLE, JG_ROOT in its env)
+    run: cat "$E2E_RECORDS"/agent-*.json
+    expect: '"JG_ROLE": "worker"'

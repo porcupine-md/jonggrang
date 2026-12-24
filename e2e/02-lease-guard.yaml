@@ -1,0 +1,47 @@
+# The lease guard (the pre_tool hook every harness runs) on real tasks and
+# leases: an agent may edit its own leased file, not one another task
+# leases, and nothing without a task. No candi session needed.
+name: lease-guard
+description: pre_tool hook allows own lease, blocks another task's lease and task-less edits
+timeout: 60
+covers:
+  - "crates/jg-hook/**"
+  - "crates/jg-cli/src/hook.rs"
+  - "crates/jg-core/src/{lib,glob}.rs"
+  - "e2e/02-lease-guard.yaml"
+files:
+  src/a.txt: "a\n"
+  src/b.txt: "b\n"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang agent register --name w1 --role worker --kind claude
+  - run: jonggrang agent register --name w2 --role worker --kind claude
+  - run: jonggrang agent register --name idle --role worker --kind claude
+  - run: jonggrang task add --id ta --title A --paths src/a.txt --accept true
+  - run: jonggrang task next
+    as: w1
+    expect: ta
+  - run: jonggrang task add --id tb --title B --paths src/b.txt --accept true
+  - run: jonggrang task next
+    as: w2
+    expect: tb
+  - lease: {glob: src/a.txt, task: ta}
+  - lease: {glob: src/b.txt, task: tb}
+  - name: w1 edits its own leased file -> allowed
+    run: jonggrang hook pre_tool --agent claude
+    as: w1
+    stdin: '{"hook_event_name":"PreToolUse","tool_name":"Edit","cwd":"${E2E_ROOT}","tool_input":{"file_path":"${E2E_ROOT}/src/a.txt","old_string":"a","new_string":"A"}}'
+    not_expect: "LEASE GUARD|deny"
+  - name: w1 edits tb's file -> LEASE GUARD
+    run: jonggrang hook pre_tool --agent claude
+    as: w1
+    exit: any
+    stdin: '{"hook_event_name":"PreToolUse","tool_name":"Edit","cwd":"${E2E_ROOT}","tool_input":{"file_path":"${E2E_ROOT}/src/b.txt","old_string":"b","new_string":"B"}}'
+    expect: "LEASE GUARD.*src/b.txt.*tb"
+  - name: an agent without a task -> blocked
+    run: jonggrang hook pre_tool --agent claude
+    as: idle
+    exit: any
+    stdin: '{"hook_event_name":"PreToolUse","tool_name":"Write","cwd":"${E2E_ROOT}","tool_input":{"file_path":"${E2E_ROOT}/src/c.txt","content":"c"}}'
+    expect: "no current task"
+  - lease: {glob: src/b.txt, task: tb}

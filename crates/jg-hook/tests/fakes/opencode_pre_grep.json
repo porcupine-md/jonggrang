@@ -1,0 +1,1 @@
+{"cwd": "__CWD__", "event": "execute.before", "tool": "grep", "input": {"pattern": "BEGIN PRIVATE KEY", "path": "src", "include": "*.key"}, "session_id": "ses_01", "call_id": "call_5"}

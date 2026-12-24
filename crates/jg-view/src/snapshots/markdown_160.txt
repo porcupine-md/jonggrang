@@ -1,0 +1,44 @@
+ 1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
+── demo ────────────────────────────────│── README.md ───────────────────────────────────────────────────────────────────────────────────── 30 lines · preview ─
+ ▸ src                                  │  Todo app
+ ▸ todo                               • │  ━━━━━━━━
+   README.md                            │
+                                        │  A small python project with inline code, old and a link (https://example.com/docs).
+                                        │
+                                        │  Features
+                                        │  ────────
+                                        │
+                                        │  • add tasks
+                                        │  • list tasks
+                                        │    ◦ nested item
+                                        │  ☑ done task
+                                        │  ☐ open task
+                                        │
+                                        │  1. first
+                                        │  2. second
+                                        │
+                                        │  │ A quote that is long enough to wrap around the pane at narrow widths, surely.
+                                        │
+                                        │                                                                                                                python
+                                        │   def add(title):
+                                        │       return {"title": title}
+                                        │
+                                        │  Command │ Effect │ Notes
+                                        │  ────────┼────────┼──────
+                                        │  add     │  adds  │     1
+                                        │  list    │ shows  │    22
+                                        │
+                                        │  ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                        │
+                                        │  Autolink https://example.org stays once.
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+ 1-31/31 rows
+ j/k scroll · PgUp/PgDn page · g/G top/end · / search · n/N next/prev · m source/preview · d diff · Tab tree · ? help · q quit

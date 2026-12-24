@@ -1,0 +1,18 @@
+[package]
+name = "jg-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jg-proto.workspace = true
+jg-hook.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+globset.workspace = true
+similar.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

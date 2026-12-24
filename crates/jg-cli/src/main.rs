@@ -1,0 +1,600 @@
+//! `jonggrang`: the one binary. Wires jg-core (board, leases), jg-link (bus),
+//! jg-hook (policies), jg-runtime (candi) and jg-mcp (agent tools).
+//!
+//! Every read/act command takes `--json` for machine output. Errors print
+//! `error: ...` on stderr and exit 1.
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+mod agentcmd;
+mod automate;
+mod autoscale;
+mod board;
+mod clone;
+mod compact;
+mod e2e;
+mod e2elane;
+mod engine;
+#[cfg(test)]
+mod fakecandi;
+mod files;
+mod globalsetup;
+mod wizard;
+mod harnesscmd;
+mod hook;
+mod link;
+mod memory;
+mod orchestrate;
+mod pane;
+mod project;
+mod relayout;
+mod restale;
+mod remote;
+mod rename;
+mod report;
+mod reviewflow;
+mod runtime;
+mod identity;
+mod placement;
+mod security;
+mod setup;
+mod skill;
+mod style;
+mod task;
+mod team;
+mod tui;
+
+#[derive(Parser)]
+#[command(
+    name = "jonggrang",
+    version,
+    about = "Many coding agents, one checkout: tasks, file leases, a link bus and guardrail hooks."
+)]
+struct Cli {
+    /// Project root (default: $JG_ROOT, else the nearest ancestor with
+    /// `.jonggrang/`, else the git toplevel, else the current directory).
+    #[arg(long, global = true, value_name = "DIR")]
+    root: Option<PathBuf>,
+    /// Machine-readable JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+/// `--agent <name>`: who is acting (default $JG_AGENT).
+#[derive(Args, Clone, Default)]
+pub struct AgentArg {
+    /// Agent name (default: $JG_AGENT).
+    #[arg(long = "agent", value_name = "NAME")]
+    pub agent: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create or edit the global team config
+    /// (~/.config/jonggrang/jonggrang.yaml) with the team wizard: asks on a
+    /// terminal (pre-filled from the file, diff shown before writing), else
+    /// flags (written with --yes). Agents are KIND[:MODEL][@EFFORT].
+    ///
+    /// Examples:
+    ///   jonggrang setup
+    ///   jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
+    ///   jonggrang setup --reviewer codex@high --profile deep=pi@high --print
+    #[command(verbatim_doc_comment)]
+    Setup(wizard::WizardArgs),
+    /// Create .jonggrang/, git-ignore it, wire harnesses, and create or edit
+    /// the project's jonggrang.yaml with the team wizard (the flags of
+    /// `setup`; asks on a terminal).
+    ///
+    /// Examples:
+    ///   jonggrang init
+    ///   jonggrang init --agents claude,codex --lead claude:opus@high --workers 2 --yes
+    ///   jonggrang init --reviewer none --max-agents 8
+    #[command(verbatim_doc_comment)]
+    Init(setup::InitArgs),
+    /// The team config: `team show [--global]`, or change it without
+    /// questions with the flags of `setup` (comments are kept).
+    #[command(subcommand)]
+    Team(wizard::TeamCmd),
+    /// The task board.
+    #[command(subcommand)]
+    Task(TaskCmd),
+    /// File leases.
+    #[command(subcommand)]
+    Lease(LeaseCmd),
+    /// Diff of everything a task touched (base -> current file).
+    Diff { task: String },
+    /// The security review lane (the security-audit skill, run with node):
+    /// install the pinned skill, build a task's review packet, gate the
+    /// reviewer's reply, advise a full audit.
+    #[command(subcommand)]
+    Security(security::SecurityCmd),
+    /// Project memory: what agents learned, committed with the code.
+    #[command(subcommand)]
+    Memory(memory::MemoryCmd),
+    /// The link bus: messages between agents.
+    #[command(subcommand)]
+    Link(LinkCmd),
+    /// Event log as NDJSON.
+    Events {
+        /// Only events with seq > N.
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+        /// Keep streaming new events.
+        #[arg(long, short)]
+        follow: bool,
+    },
+    /// The board: tasks, agents, leases, recent events.
+    Status {
+        /// Redraw every second until Ctrl-C.
+        #[arg(long, short)]
+        watch: bool,
+    },
+    /// Hook entry point for agents: native JSON on stdin, decision on stdout.
+    Hook {
+        /// pre_tool | post_tool | prompt_submit | stop | session_start
+        event: String,
+        /// Agent kind (a harness name).
+        #[arg(long = "agent", value_name = "KIND", help = kinds_help("Agent kind"))]
+        kind: String,
+    },
+    /// MCP server on stdin/stdout (task_*, lease_*, link_* tools).
+    Mcp {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Start the team in a candi workspace (tabs and agents from
+    /// jonggrang.yaml, else the default team).
+    Up(orchestrate::UpArgs),
+    /// An isolated team on its own branch, in a worktree beside the
+    /// repository: `branch feat/login` keeps the branch name verbatim, folder
+    /// `<repo>.clones/feat-login`, own ledger and candi workspace.
+    /// `branch list`, `branch close [branch-or-slug]`. (`clone` is the old name.)
+    #[command(name = "branch", alias = "clone")]
+    Clone(clone::CloneArgs),
+    /// Show a tab's layout preset, or re-arrange its panes into one.
+    /// `jonggrang layout apply`: move running agents to the tabs their
+    /// placement gives them (after `placement` changed), lay out and order
+    /// the tabs.
+    Layout {
+        tab: String,
+        /// rows | columns | grid | main-top | main-left. Omit to print the current preset.
+        preset: Option<String>,
+        /// right | bottom | none. Default: the tab's board in jonggrang.yaml.
+        #[arg(long, value_name = "PLACE")]
+        board: Option<String>,
+        /// Also write it to jonggrang.yaml.
+        #[arg(long)]
+        save: bool,
+    },
+    /// Compact mode for small screens: `on` hides every worker and reviewer
+    /// and moves the board to its own `board` tab; `off` undoes exactly
+    /// that; `status` shows it.
+    Compact {
+        /// on | off | status.
+        #[arg(default_value = "status")]
+        action: String,
+    },
+    /// Control candi inside the team's own space: list and read panes, send
+    /// input and keys, prompt agents, split / close / move / focus panes,
+    /// create / close / rename tabs, run a command in a new pane. Agents
+    /// (`JG_AGENT`) are checked: workers may read anywhere in the space but
+    /// only type into their own panes; the lead may do everything.
+    #[command(subcommand)]
+    Pane(pane::PaneCmd),
+    /// Orchestrator loop, plain text: board + reclaim dead workers + nudge
+    /// idle workers + deliver messages; exits when every task is done.
+    Watch {
+        /// Seconds between rounds.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
+    /// Interactive board (TUI): tasks, agents, links, diffs; runs the
+    /// orchestrator loop like `watch` but stays open when all is done.
+    Board {
+        /// Seconds between orchestrator rounds.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
+    /// Read-only file viewer (tree, code, markdown preview, diffs): in a
+    /// `files` tab of the jonggrang candi session when run inside it, else
+    /// in this terminal.
+    Files(files::FilesArgs),
+    /// Git view (lazygit-style: stage files/hunks/lines, commit, branches,
+    /// stash, push/pull): a `git` tab in the jonggrang candi session when
+    /// run inside it, else in this terminal.
+    Git(files::GitArgs),
+    /// Check candi, agent CLIs, hooks and the database.
+    Doctor,
+    /// Session report: tasks, times, gate failures, commits.
+    Report(report::ReportArgs),
+    /// The agents' playbook (read it first): how to work in a jonggrang
+    /// team. `skill <topic>` for details, `--list` for topics.
+    Skill {
+        /// tools | hooks | cli | lead | memory (default: the playbook).
+        topic: Option<String>,
+        /// List the topics.
+        #[arg(long)]
+        list: bool,
+    },
+    /// Attach this terminal to the team's candi session (`--session`, else
+    /// the one `up` recorded for this project, else the project's default).
+    /// `--remote <ssh-target>`: a team running on another machine, over SSH.
+    Attach {
+        /// candi session name (with --remote: default this project's
+        /// directory name, the session `up` picks there).
+        #[arg(long)]
+        session: Option<String>,
+        /// SSH target (user@host or an ssh config host) whose team to
+        /// attach to. The remote runs this same jonggrang binary
+        /// (`jonggrang runtime`), installed to ~/.local/bin when missing.
+        #[arg(long, value_name = "SSH_TARGET")]
+        remote: Option<String>,
+    },
+    /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
+    /// (also status, reconnect, rename, enable, disable).
+    Machine(remote::MachineArgs),
+    /// The embedded candi runtime (terminal workspaces, sessions, socket
+    /// API): `jonggrang runtime <candi args…>`, e.g. `runtime session list`.
+    #[command(alias = "candi")]
+    Runtime {
+        /// Arguments for candi, e.g. `--session S server`, `session list`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Agent registry (for scripts and tests).
+    #[command(subcommand, hide = true)]
+    Agent(AgentCmd),
+    /// End-to-end scenarios (e2e/*.yaml), each in a throwaway sandbox with
+    /// its own candi session: `e2e run [SCENARIO...] [--real claude|pi]
+    /// [--keep]`, `e2e list`.
+    #[command(subcommand)]
+    E2e(e2e::E2eCmd),
+    /// Agent harnesses: `harness list` shows each one, whether it is
+    /// supported, installed (path, version) and where its integration lives.
+    #[command(subcommand)]
+    Harness(HarnessCmd),
+}
+
+#[derive(Subcommand)]
+pub enum HarnessCmd {
+    /// Every harness: kind, available, installed on PATH (path), version,
+    /// integration.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum TaskCmd {
+    /// Import tasks from a plan YAML file.
+    Import { plan: PathBuf },
+    /// Add one task.
+    Add(task::AddArgs),
+    /// List tasks.
+    List {
+        /// queued | claimed | running | waiting | approval | review | blocked | done | cancelled
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show one task.
+    Get { id: String },
+    /// Claim the next ready task for the agent (acquires its leases).
+    Next {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// The agent's current (claimed/running) task.
+    Current {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Finish a task: run its gate; pass -> done + commit, fail -> review.
+    Done {
+        /// Task id (default: the agent's current task).
+        id: Option<String>,
+        /// Learnings for project memory: a JSON list of {kind, title, body,
+        /// about?, links?, supersedes?}, or @FILE. Committed with the task.
+        #[arg(long, value_name = "JSON")]
+        learnings: Option<String>,
+        #[command(flatten)]
+        commit: task::CommitArgs,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Block the agent's current task with a reason (releases its leases).
+    Block {
+        #[arg(allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Wait for another task (`--on tN`) and/or a path leased by another
+    /// task (`--path P`): the current task becomes `waiting`, keeps its
+    /// leases, and the board wakes the agent when the wait ends.
+    Wait {
+        /// Task id to wait for.
+        #[arg(long, value_name = "TASK")]
+        on: Option<String>,
+        /// Path or glob another task leases.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        /// What you need from it.
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Put a review/blocked task back in the queue.
+    Retry { id: String },
+    /// Drop a task that is no longer needed (lead or human only): its
+    /// leases are released, its agent goes idle and is told, and queued
+    /// tasks that depend on it become blocked. Not for done/approval tasks.
+    Cancel {
+        id: String,
+        /// Why (shown to the lead, the assignee and on the board).
+        #[arg(long, allow_hyphen_values = true)]
+        reason: String,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum LeaseCmd {
+    /// Who holds which glob.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum LinkCmd {
+    /// Send a message (from --agent / $JG_AGENT, else "human"). `--agent`
+    /// may come anywhere; put `--` before a message that starts with `-`.
+    Send {
+        /// Recipient: agent name, id or former name; `*` = every other agent.
+        to: String,
+        #[arg(required = true, num_args = 1..)]
+        message: Vec<String>,
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Read (and acknowledge) the next batch of unread messages.
+    Inbox {
+        #[command(flatten)]
+        who: AgentArg,
+    },
+    /// Agents with status, current task and context use.
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Register (or update) an agent in the ledger.
+    Register {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long, default_value = "claude")]
+        kind: String,
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Add an agent to the running team (spawned with the same kickoff as
+    /// `up`); the tab's layout is re-applied.
+    Add(agentcmd::AddArgs),
+    /// Stop a running agent: close its pane, put its task back in the queue.
+    Stop(agentcmd::StopArgs),
+    /// Re-spawn a gone agent with the same id, name, harness, role and home
+    /// tab; a task it still holds stays its own.
+    Restart(agentcmd::RestartArgs),
+    /// Remove a gone agent with no current task from the ledger, freeing its
+    /// name and aliases.
+    Forget(agentcmd::ForgetArgs),
+    /// Forget every gone agent (ones still holding a task are kept).
+    Prune,
+    /// Move an agent's pane to the background `hidden` tab. The agent keeps running.
+    Hide(agentcmd::HideCmd),
+    /// Bring a hidden agent's pane back to its team tab.
+    Show(agentcmd::ShowArgs),
+    /// Registered agents, with a marker for hidden panes.
+    List,
+    /// Lead: move running agents to a placement now: `--to tab` (a tab
+    /// each), `role` (workers / reviewers tabs) or `pane` (share `--tab`,
+    /// laid out by `--layout`). `--save` writes it to jonggrang.yaml.
+    Place(placement::PlaceArgs),
+    /// Rename an agent; the old name stays as an alias.
+    Rename {
+        agent: String,
+        new_name: String,
+        /// Also update the name in jonggrang.yaml.
+        #[arg(long)]
+        save: bool,
+    },
+}
+
+/// `jonggrang hook <event> --agent <kind>` with no other flags. Skips clap:
+/// the hook runs on every agent tool call, and parsing the full CLI is pure
+/// overhead there. `--help`, `--root`, `--json` and a missing argument fall
+/// through to clap.
+///
+/// With `-Wl,-z,pack-relative-relocs` (see `.cargo/config.toml`) this cut the
+/// avg of 200 `hook pre_tool --agent claude </dev/null` runs from 3.46 ms to
+/// 2.72 ms (RELR alone was 3.36 ms).
+fn hook_fast() -> Option<i32> {
+    let mut args = std::env::args();
+    let _argv0 = args.next();
+    if args.next().as_deref() != Some("hook") {
+        return None;
+    }
+    let mut event = None;
+    let mut kind = None;
+    while let Some(a) = args.next() {
+        if a == "--agent" {
+            kind = args.next();
+        } else if let Some(k) = a.strip_prefix("--agent=") {
+            kind = Some(k.to_string());
+        } else if a.starts_with('-') {
+            return None;
+        } else if event.is_none() {
+            event = Some(a);
+        } else {
+            return None;
+        }
+    }
+    Some(hook::run(&event?, &kind?))
+}
+
+/// `--help` text naming the available harnesses from the registry:
+/// "Agent kind: claude | pi | codex | opencode".
+fn kinds_help(what: &str) -> String {
+    format!("{what}: {}", jg_hook::harness::KINDS.join(" | "))
+}
+
+fn main() {
+    // The common hook invocation never touches clap or the candi router.
+    if let Some(code) = hook_fast() {
+        std::process::exit(code);
+    }
+    // `runtime …` (candi) and --version are routed before clap; the hook
+    // path pays nothing for the embedded runtime.
+    match runtime::route(&std::env::args_os().collect::<Vec<_>>()) {
+        runtime::Route::Candi(args) => std::process::exit(runtime::run_candi(args)),
+        runtime::Route::Version => {
+            println!("{}", runtime::version_line());
+            return;
+        }
+        runtime::Route::Jonggrang => {}
+    }
+    let cli = Cli::parse();
+    // `hook` handles its own errors: it must never fail closed by accident.
+    if let Cmd::Hook { event, kind } = &cli.cmd {
+        std::process::exit(hook::run(event, kind));
+    }
+    style::init(cli.json);
+    let code = match dispatch(cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{} {e:#}", style::red(&style::bold("error:")));
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+/// Exit code on success paths; `Err` prints and exits 1.
+fn dispatch(cli: Cli) -> anyhow::Result<i32> {
+    let json = cli.json;
+    // Needs no project: works anywhere, for anyone.
+    if let Cmd::Skill { topic, list } = &cli.cmd {
+        return skill::run(topic.as_deref(), *list, json);
+    }
+    let cli = match cli.cmd {
+        Cmd::E2e(c) => return e2e::run(c, cli.root.as_deref(), json),
+        cmd => Cli { cmd, ..cli },
+    };
+    if let Cmd::Harness(HarnessCmd::List) = &cli.cmd {
+        let root = project::resolve_root(cli.root.as_deref());
+        return harnesscmd::list(&root, json);
+    }
+    let cmd = match cli.cmd {
+        Cmd::Setup(a) => return globalsetup::run(a, json),
+        c => c,
+    };
+    let root = project::resolve_root(cli.root.as_deref());
+    match cmd {
+        Cmd::Setup(_) => unreachable!("handled above"),
+        Cmd::Init(a) => setup::init(&root, a, json),
+        Cmd::Team(c) => wizard::team_cmd(&root, c, json),
+        Cmd::Doctor => setup::doctor(&root, json),
+        Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
+        Cmd::Task(c) => {
+            // Creating work is how a project starts: set it up first, as `up` does.
+            if matches!(c, TaskCmd::Import { .. } | TaskCmd::Add { .. }) {
+                setup::auto_init(&root)?;
+            }
+            task::run(&project::open(&root)?, c, json)
+        }
+        Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
+        Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
+        Cmd::Security(c) => security::run(&root, c, json),
+        Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
+        Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
+        Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
+        Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
+        Cmd::Mcp { who } => link::mcp(&root, who.agent),
+        Cmd::Up(a) => {
+            if cli.root.is_none() {
+                project::check_env_root_matches_cwd()?;
+            }
+            setup::auto_init(&root)?;
+            orchestrate::up(&project::open(&root)?, a, json)
+        }
+        // A clone is its own project: `up` there needs no JG_ROOT check.
+        Cmd::Clone(a) => clone::run(&root, a, json),
+        Cmd::Files(a) => files::run(&root, a, json),
+        Cmd::Git(a) => files::run_git(&root, a, json),
+        Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
+        Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
+        Cmd::Agent(AgentCmd::Register {
+            name,
+            role,
+            kind,
+            pane,
+        }) => task::register(&project::open(&root)?, name, &role, kind, pane, json),
+        Cmd::Agent(AgentCmd::Add(a)) => agentcmd::add(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Stop(a)) => agentcmd::stop(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Hide(a)) => agentcmd::hide_cmd(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Restart(a)) => agentcmd::restart(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Forget(a)) => agentcmd::forget(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Prune) => agentcmd::prune(&project::open(&root)?, json),
+        Cmd::Agent(AgentCmd::Show(a)) => agentcmd::show(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::List) => agentcmd::list(&project::open(&root)?, json),
+        Cmd::Agent(AgentCmd::Place(a)) => placement::place(&project::open(&root)?, a, json),
+        Cmd::Agent(AgentCmd::Rename {
+            agent,
+            new_name,
+            save,
+        }) => rename::run_with(&project::open(&root)?, &agent, &new_name, save, json),
+        Cmd::Pane(cmd) => pane::run(&project::open(&root)?, cmd, json),
+        Cmd::Compact { action } => compact::run(&project::open(&root)?, &action, json),
+        Cmd::Layout {
+            tab,
+            preset: None,
+            board: None,
+            save: false,
+        } if tab == "apply" => placement::apply_cmd(&project::open(&root)?, json),
+        Cmd::Layout {
+            tab,
+            preset,
+            board,
+            save,
+        } => relayout::run_with(
+            &project::open(&root)?,
+            &tab,
+            preset.as_deref().unwrap_or(""),
+            board.as_deref(),
+            save,
+            json,
+        ),
+        Cmd::Attach {
+            session,
+            remote: Some(target),
+        } => remote::attach(&root, &target, session.as_deref()),
+        Cmd::Attach {
+            session,
+            remote: None,
+        } => runtime::attach(&root, session),
+        Cmd::Machine(a) => remote::machine(a, json),
+        Cmd::Hook { .. } => unreachable!("handled in main"),
+        Cmd::Skill { .. } => unreachable!("handled above"),
+        Cmd::Harness(_) => unreachable!("handled above"),
+        Cmd::E2e(_) => unreachable!("handled above"),
+        // Normally routed before clap; reached with global flags in front
+        // (`jonggrang --json runtime …`).
+        Cmd::Runtime { args } => Ok(runtime::run_candi(
+            std::iter::once(std::env::args_os().next().unwrap_or_default())
+                .chain(args.into_iter().map(Into::into))
+                .collect(),
+        )),
+    }
+}

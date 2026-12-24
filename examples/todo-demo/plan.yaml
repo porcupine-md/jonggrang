@@ -1,0 +1,40 @@
+# Demo plan: three tasks, two agents (claude + pi), one shared checkout.
+# Python stdlib only, so the gates need no installs.
+tasks:
+  - id: t1
+    title: Todo store
+    goal: >
+      Create todo/__init__.py (empty) and todo/store.py with a class Store(path) that keeps
+      items as dicts {"id": int, "text": str, "done": bool} in a JSON file: add(text) -> item,
+      list() -> [item], done(id) -> item. Write tests/__init__.py (empty) and tests/test_store.py
+      with unittest. When finished, link_send worker-2 a two-line summary of the Store API.
+    paths: ["todo/__init__.py", "todo/store.py", "tests/__init__.py", "tests/test_store.py"]
+    agent: claude
+    graph:
+      nodes: [Store.add, Store.list, Store.done, Store._save]
+      edges: ["Store.add -> Store._save", "Store.done -> Store._save"]
+    accept: python3 -m unittest tests.test_store -v
+
+  - id: t2
+    title: Todo formatter
+    goal: >
+      Create todo/fmt.py with render(items) -> str: one line per item, "[x] 3 buy milk" when done,
+      "[ ] 3 buy milk" otherwise, and "(empty)" for no items. Write tests/test_fmt.py with unittest.
+      Do not create todo/__init__.py or tests/__init__.py: task t1 owns them.
+    paths: ["todo/fmt.py", "tests/test_fmt.py"]
+    agent: pi
+    graph:
+      nodes: [render]
+    accept: python3 -m unittest tests.test_fmt -v
+
+  - id: t3
+    title: Todo CLI
+    goal: >
+      Create todo/cli.py: `python3 -m todo.cli add <text>`, `list`, `done <id>`, using Store and render,
+      data file from env TODO_FILE (default todo.json). Write tests/test_cli.py with unittest.
+    paths: ["todo/cli.py", "tests/test_cli.py"]
+    deps: [t1, t2]
+    graph:
+      nodes: [main, Store, render]
+      edges: ["main -> Store.add", "main -> Store.list", "main -> render"]
+    accept: python3 -m unittest discover -s tests -v

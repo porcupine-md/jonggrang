@@ -1,0 +1,57 @@
+# Session auto-upgrade by live handoff. The session's server runs from a
+# copy of the binary under test with an old mtime (an "older build": builds
+# compare by release, then exe mtime); the team runs in it. Attaching with
+# the binary under test (in a pty, via `script`) must hand the panes to a
+# new server process of the newer build: panes and the agent process
+# inside them survive.
+name: live-handoff
+description: attach upgrades an older session server in place; panes and processes survive
+timeout: 120
+covers:
+  - "candi/src/handoff_runtime.rs"
+  - "candi/src/server/**"
+  - "candi/src/client/**"
+  - "candi/src/session.rs"
+  - "crates/jg-cli/src/runtime.rs"
+  - "e2e/07-live-handoff.yaml"
+requires:
+  - run: command -v script
+    reason: needs `script` (util-linux) for a pty
+steps:
+  - run: mkdir -p "$E2E_SANDBOX/old" && cp "$E2E_BIN" "$E2E_SANDBOX/old/jonggrang" && touch -d @1500000000 "$E2E_SANDBOX/old/jonggrang"
+  - spawn: exec "$E2E_SANDBOX/old/jonggrang" runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api ping
+    expect: '"exe_mtime_ms": 1500000000000'
+  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - pane: {agent: lead}
+    expect: "e2e-fake: claude agent (\\S+) role lead ready"
+    save: LEAD
+  - name: the lead's process before
+    run: |-
+      sed -n 's/.*"pid": \([0-9]*\).*/\1/p' "$E2E_RECORDS/agent-${LEAD}.json"
+    expect: '(\d+)'
+    save: LEAD_PID
+  - name: attach in a pty with the newer binary (triggers the upgrade)
+    spawn: sleep 300 | script -qfec "stty rows 40 cols 120; exec jonggrang attach --session $E2E_SESSION" /dev/null
+    env: {TERM: xterm-256color}
+  - name: the server now runs the newer build
+    wait: jonggrang e2e api ping
+    not_expect: '"exe_mtime_ms": 1500000000000'
+    expect: '"live_handoff": true'
+    timeout: 60
+  - name: the old server process is gone
+    wait: "! pgrep -f \"$E2E_SANDBOX/old/jonggrang runtime --session\""
+  - name: the agent process survived
+    run: kill -0 "${LEAD_PID}"
+  - pane: {agent: lead}
+    expect: "e2e-fake: claude agent ${LEAD} role lead ready"
+  - layout:
+      has_tabs: [team]
+      agents: {lead: team}
+  - name: the team still works through the new server
+    run: jonggrang agent add --harness claude
+    as: lead
+  - pane: {agent: worker-1}
+    expect: "e2e-fake: claude agent \\S+ role worker ready"

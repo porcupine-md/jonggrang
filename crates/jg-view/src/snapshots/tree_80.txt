@@ -1,0 +1,24 @@
+ 1 Files  2 Changes  3 Git  demo · main                               3 changed
+── demo ────────────────────────────────────────────────────────────────────────
+ ▸ src
+ ▾ todo                                                                       •
+     main.py                                                                  M
+     store.py                                                                 U
+   README.md
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ todo/main.py
+ j/k move  ⏎/l open  h close  / find  Tab view  . hidden  D changes  ? help
+ q quit

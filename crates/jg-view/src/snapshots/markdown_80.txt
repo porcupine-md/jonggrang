@@ -1,0 +1,40 @@
+ 1 Files  2 Changes  3 Git  demo · main                               3 changed
+── README.md ────────────────────────────────────────────── 30 lines · preview ─
+  Todo app
+  ━━━━━━━━
+
+  A small python project with inline code, old and a link
+  (https://example.com/docs).
+
+  Features
+  ────────
+
+  • add tasks
+  • list tasks
+    ◦ nested item
+  ☑ done task
+  ☐ open task
+
+  1. first
+  2. second
+
+  │ A quote that is long enough to wrap around the pane at narrow widths,
+  │ surely.
+
+                                                                         python
+   def add(title):
+       return {"title": title}
+
+  Command │ Effect │ Notes
+  ────────┼────────┼──────
+  add     │  adds  │     1
+  list    │ shows  │    22
+
+  ──────────────────────────────────────────────────────────────────────────────
+
+  Autolink https://example.org stays once.
+
+
+ 1-33/33 rows
+ j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  m md  d diff
+ Tab tree  ? help  q quit

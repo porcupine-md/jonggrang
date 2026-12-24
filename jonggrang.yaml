@@ -1,0 +1,34 @@
+# jonggrang team: what `jonggrang up` starts. Commit this file.
+# A personal default for every project can live in
+# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with
+# both, `up` asks which to use (or pass --config project|global|<path>).
+#
+# max_agents: the most agents the team may have, the lead included. The lead
+#   starts alone and adds workers sized to the parallel work (agent_add, or
+#   `jonggrang agent add`), up to this many.
+# tabs: one per candi tab, in order.
+#   name:   unique; lowercase letters, digits and '-'
+#   kind:   agents (default) | files (file viewer) | git (git view)
+#   layout: rows | columns | grid | main-top | main-left (agents tabs)
+#   board:  right | bottom | none; exactly one tab has the board
+# agents: the agents `up` starts, one pane each.
+#   name:    display name, unique (lowercase letters, digits, '-')
+#   role:    lead | worker | reviewer; at most one lead
+#   harness: claude | pi
+#   tab:     an agents tab above
+#
+# `jonggrang up --lead K --workers K1,K2` overrides the agents.
+max_agents: 6
+tabs:
+  - name: team
+    layout: main-top
+    board: right
+  - name: files
+    kind: files
+  - name: git
+    kind: git
+agents:
+  - name: lead
+    role: lead
+    harness: claude
+    tab: team

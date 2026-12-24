@@ -1,0 +1,22 @@
+[package]
+name = "jg-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only terminal file viewer: tree, code, markdown preview, git diffs"
+
+[dependencies]
+anyhow.workspace = true
+ratatui = "0.30"
+ignore = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
+# Syntaxes come from build.rs (syntect's bundled set + syntaxes/), so the
+# runtime needs no bundled syntax dump, only the loader.
+syntect = { version = "5", default-features = false, features = ["parsing", "dump-load", "default-themes", "regex-fancy"] }
+unicode-width = "0.2"
+
+[build-dependencies]
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "yaml-load", "dump-create", "regex-fancy"] }
+
+[dev-dependencies]
+tempfile.workspace = true

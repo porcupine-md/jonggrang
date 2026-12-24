@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "jonggrang": {
+      "args": [
+        "mcp"
+      ],
+      "command": "jonggrang"
+    }
+  }
+}

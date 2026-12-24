@@ -1,0 +1,4 @@
+{
+  "code": "agent_launch_pending",
+  "message": "agent name cannot change while startup is pending"
+}

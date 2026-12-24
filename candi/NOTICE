@@ -1,0 +1,35 @@
+candi
+Copyright the herdr authors and contributors.
+Modifications copyright the Jonggrang authors.
+
+candi is a fork of herdr (https://github.com/herdrdev/herdr), forked from
+herdr 0.9.5 (upstream commit fc0f99a5). herdr is licensed under the Apache
+License, Version 2.0; candi is distributed under the same license (see LICENSE).
+All credit for the original design and implementation belongs to the herdr
+authors. candi is not affiliated with or endorsed by the herdr project.
+
+Modifications made in this fork:
+
+- Rebrand: cargo package and binary renamed herdr -> candi; config, session,
+  state, socket (candi.sock, candi-client.sock) and log (candi-server.log)
+  paths; all HERDR_* environment variables renamed to CANDI_*; pane
+  TERM_PROGRAM value; agent-integration file names and markers
+  (candi-agent-state.*); plugin manifest name (candi-plugin.toml); API schema
+  titles; user-visible strings, help text and notifications.
+- Isolation from an installed herdr: inherited HERDR_* variables are removed at
+  startup and from pane environments and are never read.
+- Disabled network features: update checks, self-update, release notes and
+  product announcement fetching, remote agent-detection manifest updates, and
+  release-binary downloads for SSH remote bootstrap. Installer scripts are
+  stubs (no hosted candi releases).
+- Removed upstream website snapshots, release manifests, release/preview
+  tooling, GitHub workflows and contributor-process files that only apply to
+  the herdr project.
+- Reworked TUI chrome: an always-visible bottom hint bar (mode badge, key
+  hints built from the live keybindings, agent summary, version), a grouped
+  prefix/direct keybind cheat-sheet, status glyphs in pane titles and the
+  agents dock, and the first-run welcome popup off by default.
+- The JSON socket API wire format is unchanged.
+
+Third-party code vendored by herdr (vendor/libghostty-vt, vendor/portable-pty)
+keeps its own license and notices.

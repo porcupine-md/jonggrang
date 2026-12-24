@@ -1,0 +1,356 @@
+//! `link *`, live delivery through candi, and `mcp`.
+use crate::project::{agent_opt, agent_required, Project};
+use crate::style::*;
+use crate::task::print_json;
+use crate::LinkCmd;
+use jg_proto::*;
+use jg_runtime::Candi;
+use serde_json::{json, Value};
+
+/// The candi this project's team runs in, if a server is listening: the
+/// socket `up` recorded in `.jonggrang/runtime.json`, else the usual
+/// resolution. Never silently falls back from a recorded socket to another
+/// session.
+pub fn candi_at(root: &std::path::Path) -> Option<Candi> {
+    match recorded_socket(root) {
+        Some(sock) => {
+            let h = Candi::with_socket(sock);
+            h.ping().ok().map(|_| h)
+        }
+        None => Candi::connect().ok(),
+    }
+}
+
+pub fn runtime_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".jonggrang").join("runtime.json")
+}
+
+fn runtime_json(root: &std::path::Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(runtime_file(root)).ok()?).ok()
+}
+
+fn recorded_socket(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    runtime_json(root)?
+        .get("socket")?
+        .as_str()
+        .map(std::path::PathBuf::from)
+}
+
+/// The team's candi workspace (`up` records it): each workspace holds its
+/// own team, so tab and agent lookups stay inside it.
+pub fn team_workspace(root: &std::path::Path) -> Option<String> {
+    runtime_json(root)?
+        .get("workspace")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The board pane `up` created, if any.
+pub fn board_pane(root: &std::path::Path) -> Option<String> {
+    runtime_json(root)?
+        .get("board_pane")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Deliver `agent`'s pending messages now, if candi knows it and it is idle
+/// (or `done`, Pi's word for waiting):
+/// takes the next pi-link batch (acked exactly once) and prompts its pane.
+/// `Ok(false)` = nothing delivered (not idle, no pane, nothing unread); the
+/// messages then stay unread for the hooks to inject later.
+/// Never before the agent's kickoff: not while `up` is starting it, nor while
+/// its kickoff is still pending.
+pub fn deliver_pending(h: &Candi, p: &Project, agent: &str) -> Result<bool> {
+    let (ledger, inbox) = (&p.ledger, &p.inbox);
+    let info = ledger.get_agent(agent)?;
+    // `agent` may be a name or alias; keys and events use the id.
+    let agent = info.id.as_str();
+    if info.status == "starting" || crate::engine::kickoff_pending(p, agent) {
+        return Ok(false);
+    }
+    let Some(pane) = info.pane_id.as_deref().filter(|p| !p.is_empty()) else {
+        return Ok(false);
+    };
+    if !jg_runtime::is_ready_status(&h.agent_status(pane)?) {
+        return Ok(false);
+    }
+    // Same selection as jg_link::take_batch, but keep the messages so a failed
+    // prompt can put them back instead of losing them.
+    let mut taken: Vec<Message> = Vec::new();
+    let mut chars = 0usize;
+    for m in inbox.unread(agent)? {
+        let n = m.body.chars().count();
+        if !taken.is_empty()
+            && (taken.len() >= jg_link::BATCH_MAX_MSGS || chars + n > jg_link::BATCH_MAX_CHARS)
+        {
+            break;
+        }
+        chars += n;
+        taken.push(m);
+    }
+    if taken.is_empty() {
+        return Ok(false);
+    }
+    let ids: Vec<i64> = taken.iter().map(|m| m.id).collect();
+    inbox.ack(&ids)?;
+    if let Err(e) = h.prompt(pane, &format_batch(&taken)) {
+        for m in &taken {
+            let _ = inbox.send(&m.from, &m.to, &m.body);
+        }
+        return Err(e);
+    }
+    let _ = ledger.heartbeat(agent, Some("working"), None);
+    let _ = ledger.emit(
+        "link.delivered",
+        None,
+        Some(agent),
+        json!({"messages": ids.len()}),
+    );
+    Ok(true)
+}
+
+pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
+    match cmd {
+        LinkCmd::Send { to, message, who } => {
+            let from = agent_opt(who.agent).unwrap_or_else(|| "human".into());
+            let body = message.join(" ");
+            let from_id = canon_agent(&p.ledger, &from);
+            let broadcast = to == BROADCAST;
+            let to_id = canon_agent(&p.ledger, &to);
+            if !broadcast && to_id == from_id {
+                anyhow::bail!("cannot send a message to yourself");
+            }
+            if body.trim().is_empty() {
+                anyhow::bail!("message is empty");
+            }
+            let unknown = !broadcast && matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
+            if unknown {
+                eprintln!(
+                    "warning: no such agent yet: {to:?} is not registered; the message is stored \
+                     and will be delivered if an agent with that name joins (see `link list`)"
+                );
+            }
+            let msg = p.inbox.send(&from, &to, &body)?;
+            let _ = p.ledger.emit(
+                "link.sent",
+                None,
+                Some(&from_id),
+                json!({"to": if broadcast { BROADCAST } else { to_id.as_str() }, "message_id": msg.id}),
+            );
+            // `*`: every registered agent except the sender.
+            let targets: Vec<AgentInfo> = if broadcast {
+                p.ledger
+                    .list_agents()?
+                    .into_iter()
+                    .filter(|a| a.id != from_id)
+                    .collect()
+            } else {
+                vec![]
+            };
+            let h = candi_at(&p.root);
+            let try_deliver = |id: &str| {
+                h.as_ref()
+                    .is_some_and(|h| deliver_pending(h, p, id).unwrap_or(false))
+            };
+            if broadcast {
+                let delivered = targets.iter().filter(|a| try_deliver(&a.id)).count();
+                let names: Vec<&str> = targets.iter().map(|a| a.name.as_str()).collect();
+                if json {
+                    print_json(
+                        &json!({"message": msg, "recipients": names, "delivered": delivered}),
+                    );
+                } else {
+                    println!(
+                        "sent to all {} agents ({}): {delivered} delivered now, the rest on their next tool call",
+                        names.len(),
+                        names.join(", ")
+                    );
+                }
+                return Ok(0);
+            }
+            let delivered = try_deliver(&to_id);
+            let shown = msg.to.clone();
+            if json {
+                print_json(
+                    &json!({"message": msg, "delivered": delivered, "unknown_agent": unknown}),
+                );
+            } else if delivered {
+                println!("sent to {shown} (message {}), delivered now", msg.id);
+            } else {
+                println!(
+                    "sent to {shown} (message {}): queued; will be delivered on their next tool call",
+                    msg.id
+                );
+            }
+            Ok(0)
+        }
+        LinkCmd::Inbox { who } => {
+            let me = agent_required(who.agent)?;
+            let batch = jg_link::take_batch(
+                &p.inbox,
+                &me,
+                jg_link::BATCH_MAX_MSGS,
+                jg_link::BATCH_MAX_CHARS,
+            )?;
+            let more = p.inbox.unread(&me)?.len();
+            if json {
+                print_json(&json!({"batch": batch, "remaining": more}));
+            } else {
+                match batch {
+                    Some(b) => print!("{b}"),
+                    None => println!("{}", dim("inbox empty")),
+                }
+                if more > 0 {
+                    println!(
+                        "{}",
+                        dim(&format!("{more} more unread: run link inbox again"))
+                    );
+                }
+            }
+            Ok(0)
+        }
+        LinkCmd::List => {
+            let rows = agent_rows(p)?;
+            if json {
+                print_json(&rows);
+            } else if rows.is_empty() {
+                println!("{}", dim("no agents registered"));
+            } else {
+                for r in &rows {
+                    let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                    let ctx = r["context_used"].as_f64().map(|f| f as f32);
+                    println!(
+                        "{}  {}  {}  {}  {}  {}",
+                        bold(&pad(&s("name"), 10)),
+                        pad(&s("kind"), 6),
+                        dim(&pad(&s("role"), 8)),
+                        pad(&agent_status(&s("status")), 8),
+                        pad(&r["task"].as_str().map(bold).unwrap_or_else(|| dim("—")), 4),
+                        meter(ctx, 8)
+                    );
+                }
+            }
+            Ok(0)
+        }
+    }
+}
+
+/// One row per registered agent: name, role, kind, status, task, context.
+/// The status is candi's live one when candi is reachable, exactly as on the
+/// board (`gone` for a closed pane); otherwise the ledger's last report.
+pub fn agent_rows(p: &Project) -> anyhow::Result<Vec<Value>> {
+    let agents = p.ledger.list_agents()?;
+    let h = candi_at(&p.root);
+    let (live, _) = crate::engine::live_view(h.as_ref(), &agents);
+    Ok(rows_with_live(p, agents, &live))
+}
+
+/// [`agent_rows`] with candi's statuses given (`live` overrides the ledger).
+pub fn rows_with_live(
+    p: &Project,
+    agents: Vec<AgentInfo>,
+    live: &std::collections::HashMap<String, String>,
+) -> Vec<Value> {
+    let me = agent_opt(None).map(|m| canon_agent(&p.ledger, &m));
+    let mut rows = Vec::new();
+    for a in agents {
+        let status = jg_runtime::shown_status(&a, live);
+        let task = p.ledger.current_task(&a.id).ok().flatten().map(|t| t.id);
+        let mut row = json!({
+            "name": a.name,
+            "id": a.id,
+            "role": a.role.as_str(),
+            "kind": a.kind,
+            "status": status,
+            "task": task,
+            "context_used": a.context_used.map(|c| ((c as f64) * 100.0).round() / 100.0),
+            "pane_id": a.pane_id,
+            "last_seen": a.last_seen,
+        });
+        if me.as_deref() == Some(a.id.as_str()) {
+            row["me"] = json!(true);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// `jonggrang mcp`: serve on stdio. Uses the real ledger when the project is
+/// initialised; otherwise tools fail with a clear error.
+/// Who `jonggrang mcp` serves ([`crate::identity::resolve`]): the agent of
+/// the nearest ancestor process that runs as an agent (of the project at
+/// `root`, or, when no `JG_ROOT` named it, of any project, whose `JG_ROOT`
+/// is then the root), else `--agent` / `JG_AGENT`. An ancestor that
+/// disagrees with them wins and an `identity.mismatch` event is recorded.
+/// Some harnesses spawn stdio MCP servers with a minimal environment (kimi
+/// via fastmcp, others on the MCP Python/TS SDKs): the ancestor covers
+/// them. The role is the agent's ledger row, never `JG_ROLE`; tool
+/// arguments never name the caller.
+fn mcp_identity(root: &std::path::Path, agent: Option<String>) -> Identity {
+    let who = crate::identity::resolve(root, agent, true);
+    let ledger = crate::project::is_initialised(&who.root)
+        .then(|| crate::project::open(&who.root).ok())
+        .flatten();
+    if who.agent.is_none() {
+        eprintln!(
+            "jonggrang mcp: no agent: JG_AGENT is not set and no ancestor process runs as an \
+             agent of {}; the harness started this MCP server without the agent's JG_* \
+             environment",
+            who.root.display()
+        );
+    }
+    let role = ledger.as_ref().and_then(|p| {
+        who.report_mismatch(&p.ledger, "mcp");
+        who.role(&p.ledger)
+    });
+    Identity {
+        agent: who.agent,
+        role,
+        root: who.root,
+    }
+}
+
+pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32> {
+    let id = mcp_identity(root, agent);
+    let root = id.root.clone();
+    let root = root.as_path();
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = std::io::stdout();
+    if !crate::project::is_initialised(root) {
+        let ledger = jg_hook::NoLedger {
+            root: root.to_path_buf(),
+        };
+        jg_mcp::serve(
+            &mut input,
+            &mut output,
+            &id,
+            &ledger,
+            &jg_hook::NoInbox,
+            None,
+        )?;
+        return Ok(0);
+    }
+    let p = crate::project::open(root)?;
+    // The binary this server runs: the board restarts it after a reinstall.
+    crate::restale::record(&p, id.agent.as_deref());
+    let deliver = |to: &str, _text: &str| -> Result<()> {
+        let h = candi_at(&p.root).ok_or_else(|| Error::Other("candi not reachable".into()))?;
+        if deliver_pending(&h, &p, to)? {
+            Ok(())
+        } else {
+            Err(Error::Other("not delivered now".into()))
+        }
+    };
+    let probe = || candi_at(&p.root).map(|h| Box::new(h) as Box<dyn jg_runtime::PaneProbe>);
+    jg_mcp::serve_live(
+        &mut input,
+        &mut output,
+        &id,
+        &p.ledger,
+        &p.inbox,
+        Some(&deliver),
+        Some(&probe),
+    )?;
+    Ok(0)
+}

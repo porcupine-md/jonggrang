@@ -1,0 +1,1 @@
+{"cwd": "__CWD__", "event": "execute.after", "tool": "shell", "input": {"command": "ls"}, "output": "Cargo.toml\nsrc\n", "session_id": "ses_01", "call_id": "call_1"}

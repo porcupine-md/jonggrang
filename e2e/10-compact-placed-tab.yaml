@@ -1,0 +1,25 @@
+# Compact with placement `tab` has nothing to hide ("agents keep their own
+# tabs") when the team file says so. Agents moved to their own tabs at run
+# time (`agent place --to tab`) should be treated the same.
+name: compact-placed-tab
+description: compact on after agent place --to tab leaves the agents' own tabs
+timeout: 90
+covers:
+  - "crates/jg-cli/src/{compact,relayout,placement,agentcmd}.rs"
+  - "crates/jg-cli/src/placement/**"
+  - "e2e/10-compact-placed-tab.yaml"
+steps:
+  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --placement pane --no-files --no-git --yes
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - run: jonggrang agent place all --to tab
+    as: lead
+  - layout:
+      has_tabs: [team, worker-1, reviewer]
+  - run: jonggrang compact on
+    expect: nothing to hide
+  - layout:
+      has_tabs: [team, worker-1, reviewer]
+      no_tabs: [hidden]

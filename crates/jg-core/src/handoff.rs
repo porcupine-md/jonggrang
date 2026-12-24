@@ -1,0 +1,375 @@
+//! Task split and handoff.
+//!
+//! `split_task` narrows the assignee's current lease to `keep_paths` (refusing
+//! when a touched file would fall outside) and queues the given parts.
+//! `handoff_task` gives the task up without finishing it: the working tree and
+//! the touched-file list stay, the lease rows stay with the task, and the note
+//! is stored so `next_task` shows it. A named recipient is stored as the queued
+//! task's assignee, which `review::reserved_for_other` already treats as a
+//! reservation, so that agent is offered the task first.
+use crate::{
+    glob, now, tx_current, tx_emit, tx_exists, tx_find_agent, tx_get_agent, tx_get_task,
+    tx_insert_task, tx_leases, tx_next_id, tx_set, tx_shown, validate_new_task, Ctx, SqliteLedger,
+};
+use jg_proto::*;
+use rusqlite::{params, Connection, Transaction};
+use serde_json::json;
+
+/// No extra tables: a handoff note lives on `tasks.note`, a named recipient
+/// on `tasks.assignee` while the task is queued, and the leases stay in
+/// `leases` (not released).
+pub(crate) fn migrate(_conn: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// One part of a [`SqliteLedger::split_task`] call.
+#[derive(Debug, Clone)]
+pub struct SplitPart {
+    pub title: String,
+    pub goal: String,
+    pub paths: Vec<String>,
+    pub accept: String,
+    pub deps: Vec<String>,
+}
+
+/// What [`SqliteLedger::split_task`] did.
+#[derive(Debug, Clone)]
+pub struct SplitResult {
+    pub task: Task,
+    pub added: Vec<Task>,
+    /// One board-update line (no list prefix) for the lead.
+    pub line: String,
+}
+
+/// What [`SqliteLedger::handoff_task`] did.
+#[derive(Debug, Clone)]
+pub struct HandoffResult {
+    pub task: Task,
+    /// The named recipient, when `to` was set.
+    pub to: Option<AgentInfo>,
+    pub from_name: String,
+}
+
+impl SqliteLedger {
+    /// Narrow the current task of `who` to `keep` and queue `parts`.
+    /// `who` must be that task's assignee. One transaction: a refusal adds
+    /// nothing and leaves the lease as it was.
+    pub fn split_task(
+        &self,
+        who: &str,
+        keep: &[String],
+        parts: &[SplitPart],
+    ) -> Result<SplitResult> {
+        self.write(|tx| tx_split(tx, who, keep, parts))
+    }
+
+    /// Give `who`'s current task up without finishing it. Uncommitted edits
+    /// and the touched-file list are left alone; lease rows stay with the
+    /// task. `note` is stored on the task (shown by `next_task`). `to`, when
+    /// set, reserves the task for that agent.
+    pub fn handoff_task(&self, who: &str, note: &str, to: Option<&str>) -> Result<HandoffResult> {
+        self.write(|tx| tx_handoff(tx, who, note, to))
+    }
+}
+
+/// True when some lease of another task overlaps `paths`. A task's own lease
+/// rows do not block a claim: a handoff keeps them so the paths stay taken
+/// until the next assignee claims the task.
+pub fn claim_blocked(task_id: &str, paths: &[String], leases: &[Lease]) -> bool {
+    paths.iter().any(|g| {
+        leases
+            .iter()
+            .any(|l| l.task_id != task_id && glob::overlap(g, &l.glob))
+    })
+}
+
+/// Point the task's existing lease rows at `holder` and insert any path glob
+/// that is not already leased (a handoff leaves the rows in place; a normal
+/// claim inserts them).
+pub(crate) fn tx_rebind_leases(
+    tx: &Transaction,
+    task_id: &str,
+    paths: &[String],
+    holder: &str,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE leases SET holder = ?2 WHERE task_id = ?1",
+        params![task_id, holder],
+    )
+    .ctx("rebind lease")?;
+    let ts = now();
+    for g in paths {
+        tx.execute(
+            "INSERT OR IGNORE INTO leases (task_id, glob, holder, acquired_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![task_id, g, holder, ts],
+        )
+        .ctx("acquire lease")?;
+    }
+    Ok(())
+}
+
+fn tx_split(
+    tx: &Transaction,
+    who: &str,
+    keep: &[String],
+    parts: &[SplitPart],
+) -> Result<SplitResult> {
+    let me = tx_get_agent(tx, who)?;
+    let cur = current_of(tx, &me)?;
+    let keep = normalize_globs(keep, "keep_paths")?;
+    let touched = touched_paths(tx, &cur.id)?;
+    let outside: Vec<&str> = touched
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !keep.iter().any(|g| glob::matches(g, p)))
+        .collect();
+    if !outside.is_empty() {
+        let listed = outside
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::Refused(format!(
+            "touched file(s) {listed} would fall outside keep_paths"
+        )));
+    }
+    let built = build_parts(&cur, parts)?;
+    for (part, paths) in &built {
+        if let Some((a, b)) = first_overlap(&keep, paths) {
+            return Err(Error::Conflict(format!(
+                "part {:?} path `{a}` overlaps keep_paths `{b}`",
+                part.title
+            )));
+        }
+    }
+    for i in 0..built.len() {
+        for j in (i + 1)..built.len() {
+            if let Some((a, b)) = first_overlap(&built[i].1, &built[j].1) {
+                return Err(Error::Conflict(format!(
+                    "part {:?} path `{a}` overlaps part {:?} path `{b}`",
+                    built[i].0.title,
+                    built[j].0.title,
+                    a = a,
+                    b = b
+                )));
+            }
+        }
+    }
+    // Other tasks' leases only: this task's current globs are about to be
+    // replaced, so a part may take a path we are giving up.
+    let foreign = tx_leases(tx, "WHERE task_id <> ?1", &[&cur.id])?;
+    if claim_blocked(&cur.id, &keep, &foreign) {
+        return Err(Error::Conflict(
+            "keep_paths overlaps a lease held by another task".into(),
+        ));
+    }
+    for (part, paths) in &built {
+        if claim_blocked(&cur.id, paths, &foreign) {
+            return Err(Error::Conflict(format!(
+                "part {:?} overlaps a lease held by another task",
+                part.title
+            )));
+        }
+        for d in &part.deps {
+            if !tx_exists(tx, d)? {
+                return Err(Error::Invalid(format!(
+                    "part {:?}: dependency {d} does not exist",
+                    part.title
+                )));
+            }
+        }
+    }
+    tx.execute("DELETE FROM leases WHERE task_id = ?1", [&cur.id])
+        .ctx("narrow lease")?;
+    tx.execute(
+        "UPDATE tasks SET paths = ?2, updated_at = ?3 WHERE id = ?1",
+        params![cur.id, crate::to_json(&keep), now()],
+    )
+    .ctx("narrow lease")?;
+    let holder = cur.assignee.clone().unwrap_or_default();
+    tx_rebind_leases(tx, &cur.id, &keep, &holder)?;
+    let mut added = Vec::with_capacity(built.len());
+    for (part, paths) in &built {
+        let id = tx_next_id(tx)?;
+        added.push(tx_insert_task(tx, &id, part, paths)?);
+    }
+    let task = tx_get_task(tx, &cur.id)?;
+    let line = split_line(&me.name, &task, &added);
+    tx_emit(
+        tx,
+        "task.split",
+        Some(&task.id),
+        Some(&me.id),
+        &json!({
+            "keep_paths": keep,
+            "added": added.iter().map(|t| json!({"id": t.id, "title": t.title})).collect::<Vec<_>>(),
+            "line": line,
+        }),
+    )?;
+    Ok(SplitResult { task, added, line })
+}
+
+fn tx_handoff(tx: &Transaction, who: &str, note: &str, to: Option<&str>) -> Result<HandoffResult> {
+    let me = tx_get_agent(tx, who)?;
+    let cur = current_of(tx, &me)?;
+    let note = note.trim();
+    if note.is_empty() {
+        return Err(Error::Invalid("handoff note is empty".into()));
+    }
+    let target = match to.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(name) => {
+            let a =
+                tx_find_agent(tx, name)?.ok_or_else(|| Error::NotFound(format!("agent {name}")))?;
+            if a.id == me.id {
+                return Err(Error::Refused(
+                    "cannot hand a task to yourself; omit `to` to put it back on the queue".into(),
+                ));
+            }
+            if a.role != cur.role {
+                return Err(Error::Refused(format!(
+                    "{} is a {}; task {} is for a {}",
+                    a.name,
+                    a.role.as_str(),
+                    cur.id,
+                    cur.role.as_str()
+                )));
+            }
+            if cur.agent.as_deref().is_some_and(|k| k != a.kind) {
+                return Err(Error::Refused(format!(
+                    "{} is {}; task {} is routed to {}",
+                    a.name,
+                    a.kind,
+                    cur.id,
+                    cur.agent.as_deref().unwrap_or("?")
+                )));
+            }
+            Some(a)
+        }
+    };
+    let prefer = target.as_ref().map(|a| a.id.as_str());
+    // Queued, but leases are not released (tx_set does not touch them).
+    // A named recipient stays in assignee so next_task offers it to them first.
+    tx_set(tx, &cur.id, TaskStatus::Queued, prefer, Some(note))?;
+    if let Some(id) = prefer {
+        tx.execute(
+            "UPDATE leases SET holder = ?2 WHERE task_id = ?1",
+            params![cur.id, id],
+        )
+        .ctx("rebind lease")?;
+    }
+    tx_emit(
+        tx,
+        "task.handed",
+        Some(&cur.id),
+        Some(&me.id),
+        &json!({
+            "to": prefer,
+            "note": note,
+        }),
+    )?;
+    Ok(HandoffResult {
+        task: tx_get_task(tx, &cur.id)?,
+        to: target,
+        from_name: tx_shown(tx, &me.id),
+    })
+}
+
+fn current_of(tx: &Transaction, me: &AgentInfo) -> Result<Task> {
+    tx_current(tx, &me.id)?
+        .ok_or_else(|| Error::Refused("you have no current task; call task_next first".into()))
+}
+
+fn build_parts(cur: &Task, parts: &[SplitPart]) -> Result<Vec<(NewTask, Vec<String>)>> {
+    let mut out = Vec::with_capacity(parts.len());
+    for (i, p) in parts.iter().enumerate() {
+        if p.title.trim().is_empty() {
+            return Err(Error::Invalid(format!("parts[{i}]: title is empty")));
+        }
+        if p.accept.trim().is_empty() {
+            return Err(Error::Invalid(format!(
+                "parts[{i}] ({:?}): accept is empty",
+                p.title
+            )));
+        }
+        let nt = NewTask {
+            id: None,
+            title: p.title.trim().to_string(),
+            goal: p.goal.clone(),
+            role: cur.role,
+            paths: p.paths.clone(),
+            deps: p.deps.clone(),
+            agent: None,
+            profile: None,
+            graph: None,
+            accept: Some(p.accept.clone()),
+            preview: None,
+            reviews: cur.reviews.clone(),
+        };
+        let paths = validate_new_task(&nt)?;
+        out.push((nt, paths));
+    }
+    Ok(out)
+}
+
+fn normalize_globs(globs: &[String], what: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for p in globs {
+        let p = glob::normalize(p);
+        if p.is_empty() {
+            return Err(Error::Invalid(format!("{what}: empty glob")));
+        }
+        if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+            return Err(Error::Invalid(format!(
+                "{what}: path glob `{p}` must be relative to the project root (no leading `/`, no `..`)"
+            )));
+        }
+        glob::validate(&p)?;
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+fn touched_paths(tx: &Transaction, id: &str) -> Result<Vec<String>> {
+    let mut st = tx
+        .prepare("SELECT path FROM bases WHERE task_id = ?1 ORDER BY seq")
+        .ctx("touched")?;
+    let rows = st.query_map([id], |r| r.get(0)).ctx("touched")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().ctx("touched")
+}
+
+fn first_overlap(a: &[String], b: &[String]) -> Option<(String, String)> {
+    for x in a {
+        for y in b {
+            if glob::overlap(x, y) {
+                return Some((x.clone(), y.clone()));
+            }
+        }
+    }
+    None
+}
+
+fn split_line(who: &str, task: &Task, added: &[Task]) -> String {
+    let kept = if task.paths.is_empty() {
+        "nothing".to_string()
+    } else {
+        task.paths
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let added_s = if added.is_empty() {
+        "no new tasks".to_string()
+    } else {
+        added
+            .iter()
+            .map(|t| format!("{} ({})", t.id, t.title))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("✂ {} split ({who}): kept {kept}; added {added_s}", task.id)
+}
