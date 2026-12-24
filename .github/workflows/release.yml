@@ -154,7 +154,7 @@ jobs:
           set -euo pipefail
           needs="$(objdump -T target/release/jonggrang | grep -o 'GLIBC_[0-9A-Z_.]*' | sort -uV)"
           echo "$needs"
-          if echo "$needs" | grep -q GLIBC_ABI_DT_RELR; then
+          if grep -q GLIBC_ABI_DT_RELR <<<"$needs"; then
             echo "::error::binary requires GLIBC_ABI_DT_RELR (glibc >= 2.36); build without pack-relative-relocs"
             exit 1
           fi
@@ -192,7 +192,10 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          if ! strings dist/jonggrang | grep -F -q "$VERSION"; then
+          # Write the strings to a file first: piping them into an early-exit grep
+          # under pipefail fails when strings gets SIGPIPE after the first match.
+          strings dist/jonggrang > "$RUNNER_TEMP/jonggrang-strings.txt"
+          if ! grep -F -q "$VERSION" "$RUNNER_TEMP/jonggrang-strings.txt"; then
             echo "::error::version $VERSION not found in dist/jonggrang"
             exit 1
           fi
@@ -288,7 +291,8 @@ jobs:
           rm -rf "$work"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          if ! security find-identity -v -p codesigning "$keychain" | grep -F -q "$APPLE_SIGNING_IDENTITY"; then
+          identities="$(security find-identity -v -p codesigning "$keychain")" || identities=""
+          if ! grep -F -q "$APPLE_SIGNING_IDENTITY" <<<"$identities"; then
             echo "::error::the imported certificate has no valid codesigning identity matching APPLE_SIGNING_IDENTITY; identities found:"
             security find-identity -v -p codesigning "$keychain" || true
             exit 1
