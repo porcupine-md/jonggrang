@@ -87,6 +87,10 @@ pub struct Change {
     pub to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// A `later` entry that stops the agent (it left the file) instead of
+    /// restarting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop: bool,
 }
 
 /// What `team apply` does.
@@ -132,7 +136,11 @@ impl Plan {
             out.push(format!("Stop: {}", c.name));
         }
         for c in &self.later {
-            out.push(format!("Later (busy): {}", arrow(c)));
+            if c.stop {
+                out.push(format!("Later (busy): {} → stop", c.name));
+            } else {
+                out.push(format!("Later (busy): {}", arrow(c)));
+            }
         }
         for c in &self.moves {
             out.push(format!("Move: {}", arrow(c)));
@@ -222,6 +230,7 @@ pub fn plan(wants: &[Want], lives: &[Live], max_agents: usize, now: bool) -> Pla
                     from: Some(label(l.role, &l.kind, &l.model, w.role)),
                     to: Some(label(w.role, &w.kind, &w.model, l.role)),
                     why: None,
+                    stop: false,
                 };
                 if l.role == Role::Lead || w.role == Role::Lead {
                     p.lead.push(c);
@@ -237,6 +246,7 @@ pub fn plan(wants: &[Want], lives: &[Live], max_agents: usize, now: bool) -> Pla
                 from: None,
                 to: Some(to),
                 why: None,
+                stop: false,
             }),
         }
     }
@@ -253,6 +263,7 @@ pub fn plan(wants: &[Want], lives: &[Live], max_agents: usize, now: bool) -> Pla
             from: None,
             to: None,
             why,
+            stop: false,
         };
         if l.role == Role::Lead {
             p.keep.push(c(Some("the lead; not in the team file".into())));
@@ -261,6 +272,12 @@ pub fn plan(wants: &[Want], lives: &[Live], max_agents: usize, now: bool) -> Pla
             p.keep.push(c(Some(format!(
                 "extra worker added at runtime, within max_agents {max_agents}"
             ))));
+        } else if l.busy && !now {
+            // Not interrupted: stopped by the board once it is idle.
+            p.later.push(Change {
+                stop: true,
+                ..c(Some("no longer in the team file".into()))
+            });
         } else {
             p.stop.push(c(None));
         }
@@ -341,19 +358,21 @@ fn misplaced(p: &Project, r: &agentcmd::Running, team: &Team) -> anyhow::Result<
                 from: Some(format!("tab {now}")),
                 to: Some(format!("tab {home}")),
                 why: None,
+                stop: false,
             });
         }
     }
     Ok(out)
 }
 
-/// Keep only `name`'s restart/add/later (for `--only`).
+/// Keep only `name`'s restart/add/stop/later (for `--only`: the board
+/// applies a deferred change, a restart or a stop, once its agent is idle).
 fn only(mut plan: Plan, name: &str) -> Plan {
     let keep = |v: &mut Vec<Change>| v.retain(|c| c.name == name || c.id.as_deref() == Some(name));
     keep(&mut plan.restart);
     keep(&mut plan.add);
+    keep(&mut plan.stop);
     keep(&mut plan.later);
-    plan.stop.clear();
     plan.keep.clear();
     plan.lead.clear();
     plan.moves.clear();
@@ -518,6 +537,7 @@ pub fn run(p: &Project, a: ApplyArgs, json_out: bool) -> anyhow::Result<i32> {
     }
     for c in &plan.stop {
         let Some(id) = c.id.as_deref() else { continue };
+        let _ = p.ledger.take_meta(&pending_key(id));
         let res = p
             .ledger
             .get_agent(id)
@@ -529,7 +549,9 @@ pub fn run(p: &Project, a: ApplyArgs, json_out: bool) -> anyhow::Result<i32> {
     }
     for c in &plan.later {
         if let Some(id) = c.id.as_deref() {
-            p.ledger.set_meta(&pending_key(id), "1")?;
+            // The board re-plans with `--only` when it is idle: a restart or a stop.
+            p.ledger
+                .set_meta(&pending_key(id), if c.stop { "stop" } else { "restart" })?;
         }
     }
     if let Err(e) = crate::placement::apply(p, &r, json_out) {
@@ -549,7 +571,7 @@ pub fn run(p: &Project, a: ApplyArgs, json_out: bool) -> anyhow::Result<i32> {
         print_plan(&plan, false, true);
         if !plan.later.is_empty() {
             println!(
-                "  {} busy agents restart when they are idle (`team apply --now` restarts them now)",
+                "  {} busy agents are restarted or stopped when they are idle (`team apply --now` does it now)",
                 dim("·")
             );
         }

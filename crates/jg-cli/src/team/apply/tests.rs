@@ -240,3 +240,41 @@ fn team_apply_pending_key_has_the_prefix() {
     assert!(pending_key("a7").starts_with(PENDING_PREFIX));
     assert_eq!(pending_key("a7").strip_prefix(PENDING_PREFIX), Some("a7"));
 }
+
+fn busy_extra() -> (Vec<Want>, Vec<Live>) {
+    let wants = vec![want("lead", Role::Lead, "claude", m(None, None))];
+    let mut w4 = live("worker-4", Role::Worker, "claude", m(None, None));
+    w4.busy = true;
+    (wants, vec![live("lead", Role::Lead, "claude", m(None, None)), w4])
+}
+
+#[test]
+fn team_apply_defers_stopping_a_busy_agent() {
+    let (wants, lives) = busy_extra();
+    let p = plan(&wants, &lives, 4, false);
+    assert!(p.stop.is_empty(), "a busy agent is not stopped at once: {p:?}");
+    assert_eq!(names(&p.later), ["worker-4"]);
+    assert!(p.later[0].stop);
+    assert_eq!(p.lines(), ["Later (busy): worker-4 → stop"]);
+    assert!(p.changes());
+}
+
+#[test]
+fn team_apply_now_stops_a_busy_agent() {
+    let (wants, lives) = busy_extra();
+    let p = plan(&wants, &lives, 4, true);
+    assert_eq!(names(&p.stop), ["worker-4"]);
+    assert!(p.later.is_empty());
+}
+
+#[test]
+fn team_apply_only_keeps_a_deferred_stop() {
+    let (wants, mut lives) = busy_extra();
+    lives.push(live("worker-5", Role::Worker, "claude", m(None, None)));
+    // Once idle, the board re-plans with --only: the stop is there, alone.
+    lives[1].busy = false;
+    let p = only(plan(&wants, &lives, 4, false), "id-worker-4");
+    assert_eq!(names(&p.stop), ["worker-4"]);
+    let p = only(plan(&wants, &lives, 4, false), "worker-4");
+    assert_eq!(names(&p.stop), ["worker-4"]);
+}

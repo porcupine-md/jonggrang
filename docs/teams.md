@@ -98,7 +98,10 @@ running agent of the same name:
 - **Add**: in the file but not running (never started, or gone).
 - **Stop**: running but no longer in the file. Workers added at runtime
   (autoscale, `agent add`, the lead) are kept while the team stays within
-  `max_agents`, and the plan lists them as **Keep**.
+  `max_agents`, and the plan lists them as **Keep**. A busy agent is not
+  interrupted: it is listed as `Later (busy): worker-4 → stop` and the board
+  stops it once it is idle (`--now` stops it at once, and its task goes back
+  to the queue).
 - **Move**: agents not in their placement's tab are moved (`layout apply`).
 
 The lead is never restarted (it may be the one running the command); a
