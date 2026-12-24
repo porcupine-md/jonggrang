@@ -22,7 +22,9 @@ make_release() { # dir version
     local d="$1" v="$2" t
     mkdir -p "$d"
     t="$(mktemp -d "$work/build.XXXX")"
-    printf '#!/bin/sh\necho "jonggrang %s (candi fake)"\n' "$v" >"$t/jonggrang"
+    # Records every call's arguments in $JG_FAKE_LOG (when set), so tests can
+    # tell whether the installer ran `jonggrang onboard`.
+    printf '#!/bin/sh\n[ -n "${JG_FAKE_LOG:-}" ] && echo "$*" >>"$JG_FAKE_LOG"\necho "jonggrang %s (candi fake)"\n' "$v" >"$t/jonggrang"
     chmod 0755 "$t/jonggrang"
     for p in linux-x86_64 linux-aarch64 macos-x86_64 macos-arm64; do
         tar -czf "$d/jonggrang-$p.tar.gz" -C "$t" jonggrang
@@ -119,5 +121,51 @@ echo "$out" | grep -q "unsupported OS" || fail "no unsupported-OS message: $out"
 if out="$(try_platform Linux riscv64)"; then fail "riscv64 accepted"; fi
 echo "$out" | grep -q "unsupported CPU" || fail "no unsupported-arch message: $out"
 pass "Windows, other OSes and other CPUs are refused clearly"
+
+# 7. onboarding offer. Captured output is no TTY: hint only, onboard not run.
+log="$work/fake.log"
+d4="$work/bin4"
+: >"$log"
+out="$(run_install "$d4" JG_FAKE_LOG="$log" </dev/null 2>&1)" || fail "install failed: $out"
+echo "$out" | grep -q "Next: jonggrang onboard" || fail "no onboard hint without a TTY: $out"
+echo "$out" | grep -q "Run onboarding now" && fail "asked without a TTY: $out"
+grep -q '^onboard' "$log" && fail "onboard ran without a TTY"
+echo "$out" | grep -q "not on your PATH" || fail "PATH hint lost"
+pass "without a TTY: prints 'Next: jonggrang onboard', does not run it"
+
+: >"$log"
+out="$(run_install "$d4" JG_FAKE_LOG="$log" JONGGRANG_NO_ONBOARD=1 </dev/null 2>&1)" ||
+    fail "install failed: $out"
+echo "$out" | grep -q "Next: jonggrang onboard" || fail "no hint with JONGGRANG_NO_ONBOARD=1"
+grep -q '^onboard' "$log" && fail "onboard ran with JONGGRANG_NO_ONBOARD=1"
+pass "JONGGRANG_NO_ONBOARD=1: hint only"
+
+# With a real pseudo-terminal (util-linux script), when available.
+if script -qec true /dev/null >/dev/null 2>&1 </dev/null; then
+    on_tty() { # answer [env...] -> runs the installer on a pty, feeding answer
+        local a="$1"; shift
+        local cmd="env JONGGRANG_DOWNLOAD_BASE='$base' JONGGRANG_INSTALL_DIR='$d4' JG_FAKE_LOG='$log' $* sh '$installer'"
+        { sleep 1; printf '%s\n' "$a" 2>/dev/null; sleep 1; } | script -qec "$cmd" /dev/null 2>&1
+        return "${PIPESTATUS[1]}"  # the feeder may hit SIGPIPE when nothing reads
+    }
+    : >"$log"
+    out="$(on_tty y)" || fail "tty install failed: $out"
+    echo "$out" | grep -q "Run onboarding now" || fail "no onboarding prompt on a TTY: $out"
+    grep -q '^onboard$' "$log" || fail "onboard not run after yes: $out"
+    : >"$log"
+    out="$(on_tty "")" || fail "tty install failed: $out"
+    grep -q '^onboard$' "$log" || fail "onboard not run on Enter (default yes): $out"
+    : >"$log"
+    out="$(on_tty n)" || fail "tty install failed: $out"
+    grep -q '^onboard' "$log" && fail "onboard ran after no"
+    echo "$out" | grep -q "Next: jonggrang onboard" || fail "no hint after no: $out"
+    : >"$log"
+    out="$(on_tty y JONGGRANG_NO_ONBOARD=1)" || fail "tty install failed: $out"
+    echo "$out" | grep -q "Run onboarding now" && fail "asked despite JONGGRANG_NO_ONBOARD=1"
+    grep -q '^onboard' "$log" && fail "onboard ran with JONGGRANG_NO_ONBOARD=1 on a TTY"
+    pass "on a TTY: asks, runs onboard on yes/Enter, not on no or JONGGRANG_NO_ONBOARD=1"
+else
+    echo "# skip: no util-linux script(1) for the TTY checks"
+fi
 
 echo "all install.sh tests passed"

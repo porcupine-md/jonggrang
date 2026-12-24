@@ -50,6 +50,11 @@ curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install
 Put the install directory on `PATH` (the installer tells you if it is not) so
 agent hooks can call `jonggrang`. Windows is not supported yet.
 
+On a terminal the installer then asks `Run onboarding now? [Y/n]` (also under
+`curl | sh`: it reads the answer from `/dev/tty`) and on yes runs
+`jonggrang onboard`. Without a terminal, or with `JONGGRANG_NO_ONBOARD=1`, it
+only prints `Next: jonggrang onboard`.
+
 **Update** later with `jonggrang update` (see [Updating](docs/update.md)).
 
 **From source** (needs Rust `cargo`), in a checkout:

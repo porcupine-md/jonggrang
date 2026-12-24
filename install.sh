@@ -10,6 +10,11 @@
 #                            https://github.com/porcupine-md/jonggrang/releases);
 #                            assets are fetched from <base>/latest/download/<asset>
 #                            or <base>/download/<tag>/<asset>
+#   JONGGRANG_NO_ONBOARD=1   do not offer to run `jonggrang onboard` afterwards
+#
+# On a terminal (also with curl | sh: the answer is read from /dev/tty) the
+# installer then asks whether to run `jonggrang onboard`; without one it only
+# prints the hint.
 #
 # No sudo: the install dir must be writable by you. To build from source
 # instead, run scripts/install.sh from a checkout.
@@ -84,6 +89,25 @@ main() {
             ;;
     esac
     say "upgrade later with: jonggrang update"
+
+    offer_onboard "$dir/jonggrang"
+}
+
+# Ask to run onboarding when there is a terminal to ask on. With curl | sh
+# stdin is the script, so the answer comes from /dev/tty.
+offer_onboard() {
+    if [ "${JONGGRANG_NO_ONBOARD:-}" != 1 ] && [ -t 1 ] &&
+        (: </dev/tty) 2>/dev/null; then
+        say ""
+        printf 'Run onboarding now (checks dependencies, sets up your team)? [Y/n] '
+        answer=""
+        read -r answer </dev/tty || answer=n
+        case "$answer" in
+            "" | [Yy] | [Yy][Ee][Ss])
+                exec "$1" onboard </dev/tty ;;
+        esac
+    fi
+    say "Next: jonggrang onboard"
 }
 
 say() {
