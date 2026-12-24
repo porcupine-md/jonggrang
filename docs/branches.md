@@ -64,6 +64,19 @@ under `attach --remote`. No new session is made. The session is, in order:
 `.jonggrang/runtime.json` records the session and workspace. `up` inside
 the worktree reuses that workspace while it is open.
 
+The branch team uses the same team config as the parent, so `up` does not
+ask "project or global?":
+
+| The parent uses | The branch team uses |
+|---|---|
+| the config its running team recorded | that config |
+| its own `jonggrang.yaml` | the worktree's copy, or the parent's file when the branch has none |
+| the global team file | the global team file |
+| no config | the lead alone |
+
+`branch` writes no example `jonggrang.yaml` into the worktree.
+`--config` overrides the choice.
+
 The team starts with `up`, so `branch` takes `up`'s flags: `--lead`,
 `--workers`, `--config`, `--ask`, `--dry-run` and the rest (`jonggrang
 branch --help`). `--no-team` only creates the worktree.

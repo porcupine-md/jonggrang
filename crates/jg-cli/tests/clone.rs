@@ -388,3 +388,25 @@ fn without_a_remote_the_clone_starts_from_local_main_with_a_generated_name() {
         "from main, not the checked-out side branch"
     );
 }
+
+/// A repo without jonggrang.yaml and a global team file: the branch gets no
+/// generated jonggrang.yaml and its team uses the global file, so `up` has
+/// nothing to ask ("Two team configs ... Use which?").
+#[test]
+fn branch_without_a_project_team_file_uses_the_global_one() {
+    let (w, _) = world();
+    let g = w.home.join(".config/jonggrang");
+    std::fs::create_dir_all(&g).unwrap();
+    std::fs::write(
+        g.join("jonggrang.yaml"),
+        "tabs:\n  - name: core\n    board: right\nagents:\n  - {name: boss, role: lead, harness: claude, tab: core}\n",
+    )
+    .unwrap();
+    let o = jg(&w, &w.repo, &["branch", "baz", "--dry-run", "--no-files"]);
+    let out = ok(&o);
+    assert!(out.contains("boss"), "{out}");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("team config: global"), "{e}");
+    assert!(!e.contains("Two team configs"), "{e}");
+    assert!(!w.base.join("repo.clones/baz/jonggrang.yaml").exists());
+}

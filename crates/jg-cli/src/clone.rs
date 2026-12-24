@@ -605,7 +605,9 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
             c.path.display()
         );
     }
-    crate::setup::auto_init(&c.path)?;
+    // No example jonggrang.yaml: the branch team uses the parent's config
+    // (`inherited_config`), so `up` never asks "project or global?".
+    crate::setup::auto_init_with(&c.path, None, false)?;
     record_generated(&c.path)?;
     if a.no_team {
         if json {
@@ -618,7 +620,15 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     // No --session: `up` makes the clone a workspace in the session the
     // user is in (runtime::up_place), never a new session.
     let p = crate::project::open(&c.path)?;
-    let code = crate::orchestrate::up(&p, a.up, json)?;
+    let mut up = a.up;
+    if up.config.is_none() {
+        up.config = inherited_config(
+            &repo,
+            &c.path,
+            crate::team::global_path().filter(|g| g.is_file()),
+        );
+    }
+    let code = crate::orchestrate::up(&p, up, json)?;
     if let Some(ws) = crate::runtime::recorded_workspace(&c.path) {
         let _ = add_record(
             &repo,
@@ -640,6 +650,39 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(code)
+}
+
+/// The `--config` the branch team's `up` gets: the parent's choice, so a
+/// branch never asks "project or global?". The parent's choice is the
+/// config its running team recorded (runtime.json `team_config`), else its
+/// own jonggrang.yaml, else the global file (`global`, existing), else none
+/// (the lead alone). The parent's jonggrang.yaml maps to the worktree's
+/// copy when the branch has one, else to the parent's file itself.
+fn inherited_config(repo: &Path, worktree: &Path, global: Option<PathBuf>) -> Option<String> {
+    let parent_file = crate::team::path(repo);
+    let recorded = std::fs::read_to_string(crate::link::runtime_file(repo))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["team_config"].as_str().map(PathBuf::from))
+        .filter(|p| p.is_file());
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    };
+    let project = || {
+        if crate::team::path(worktree).is_file() {
+            "project".to_string()
+        } else {
+            parent_file.display().to_string()
+        }
+    };
+    match recorded {
+        Some(r) if global.as_deref().is_some_and(|g| same(&r, g)) => Some("global".into()),
+        Some(r) if same(&r, &parent_file) => Some(project()),
+        Some(r) => Some(r.display().to_string()),
+        None if parent_file.is_file() => Some(project()),
+        None => global.map(|_| "global".into()),
+    }
 }
 
 fn clone_json(c: &Clone, alive: bool) -> serde_json::Value {
@@ -1270,5 +1313,46 @@ mod tests {
         let repo = Path::new("/w/My Repo");
         assert_eq!(clones_dir(repo), Path::new("/w/My Repo.clones"));
         assert_eq!(session_name(repo, "brisk-otter"), "my-repo-brisk-otter");
+    }
+
+    /// The branch team takes the parent's config choice, never a question.
+    #[test]
+    fn branch_inherits_the_parents_team_config() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (parent, wt) = (base.join("app"), base.join("app.clones/x"));
+        std::fs::create_dir_all(&parent).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let global = base.join("global.yaml");
+        std::fs::write(&global, "agents: []\n").unwrap();
+        let g = || Some(global.clone());
+
+        // Nothing anywhere: the lead alone. Only a global file: global.
+        assert_eq!(inherited_config(&parent, &wt, None), None);
+        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("global"));
+
+        // The parent's own file: the worktree's copy when it has one,
+        // else the parent's file (e.g. not committed).
+        let pf = crate::team::path(&parent);
+        std::fs::write(&pf, "agents: []\n").unwrap();
+        assert_eq!(
+            inherited_config(&parent, &wt, g()),
+            Some(pf.display().to_string())
+        );
+        std::fs::write(crate::team::path(&wt), "agents: []\n").unwrap();
+        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("project"));
+
+        // The running parent team's recorded choice wins.
+        record(&parent, serde_json::json!({"team_config": global}));
+        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("global"));
+        let other = base.join("other.yaml");
+        std::fs::write(&other, "agents: []\n").unwrap();
+        record(&parent, serde_json::json!({"team_config": other}));
+        assert_eq!(
+            inherited_config(&parent, &wt, g()),
+            Some(other.display().to_string())
+        );
+        record(&parent, serde_json::json!({"team_config": pf}));
+        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("project"));
     }
 }
