@@ -162,6 +162,9 @@ pub(crate) fn render_context_menu(
     menu: &ClientContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
+    if let ClientContextMenuTarget::Sessions { view } = &menu.target {
+        return render_sessions_menu(buffer, menu, view, palette);
+    }
     let items = menu.items();
     let screen = buffer.area;
     let max_item_width = items
@@ -209,6 +212,138 @@ pub(crate) fn render_context_menu(
         buffer.set_style(row, style);
         put_text(buffer, row.x, row.y, row.width, &item.label, style);
         rows.push((row, index));
+    }
+    Some(OverlayRender {
+        area: rect,
+        menu_rows: rows,
+        ..OverlayRender::default()
+    })
+}
+
+/// Rows the Sessions dialog draws around its session rows: two borders, the
+/// header, the separator, the detail line and the key hint.
+const SESSIONS_CHROME_ROWS: u16 = 6;
+
+/// The "Sessions…" list as a centered table: a dim header, the session rows
+/// (scrolled to keep the highlight visible), a separator, the highlighted
+/// session's detail line and the key hint. Only session rows are hit targets.
+fn render_sessions_menu(
+    buffer: &mut Buffer,
+    menu: &ClientContextMenuOverlay,
+    view: &super::super::sessions::SessionsView,
+    palette: &Palette,
+) -> Option<OverlayRender> {
+    use super::super::sessions::{
+        session_detail, session_table_header, SessionColumns, HINT, HINT_LOADING,
+    };
+    let items = menu.items();
+    let screen = buffer.area;
+    let header = session_table_header(SessionColumns::of(view));
+    let hint = if view.loading { HINT_LOADING } else { HINT };
+    let detail_width = items
+        .iter()
+        .map(|item| display_width(&session_detail(view, Some(item.action), usize::MAX)))
+        .max()
+        .unwrap_or(0);
+    let content = items
+        .iter()
+        .map(|item| display_width(&item.label))
+        .chain([display_width(&header), display_width(hint), detail_width])
+        .max()
+        .unwrap_or(0);
+    let cap = (u32::from(screen.width) * 4 / 5) as u16;
+    let width = content.saturating_add(3).min(cap.max(24)).min(screen.width);
+    let wanted_rows = (items.len() as u16).max(1);
+    let height = wanted_rows
+        .saturating_add(SESSIONS_CHROME_ROWS)
+        .min(screen.height);
+    let rect = centered(screen, width, height);
+    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    let title_style = Style::default()
+        .fg(palette.accent)
+        .bg(palette.panel_bg)
+        .add_modifier(Modifier::BOLD);
+    put_text(
+        buffer,
+        rect.x.saturating_add(2),
+        rect.y,
+        rect.width.saturating_sub(4),
+        " Sessions ",
+        title_style,
+    );
+    let dim = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
+    let text = Style::default().fg(palette.text).bg(palette.panel_bg);
+    put_text(buffer, inner.x, inner.y, inner.width, &header, dim);
+
+    let visible = usize::from(inner.height.saturating_sub(SESSIONS_CHROME_ROWS - 2).max(1));
+    let first = menu
+        .highlighted
+        .saturating_sub(visible - 1)
+        .min(items.len().saturating_sub(visible));
+    let rows_y = inner.y.saturating_add(1);
+    let mut rows = Vec::new();
+    for (slot, (index, item)) in items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .enumerate()
+    {
+        let row_y = rows_y.saturating_add(slot as u16);
+        if row_y >= inner.bottom() {
+            break;
+        }
+        let row = Rect::new(inner.x, row_y, inner.width, 1);
+        let style = if index == menu.highlighted {
+            Style::default()
+                .fg(palette.accent_foreground())
+                .bg(palette.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            text
+        };
+        buffer.set_style(row, style);
+        put_text(buffer, row.x, row.y, row.width, &item.label, style);
+        rows.push((row, index));
+    }
+    // More rows above or below: an arrow at the right end of the edge row.
+    let last_slot = rows_y.saturating_add(visible as u16 - 1);
+    if inner.width > 0 && last_slot < inner.bottom() {
+        let arrow_x = inner.right() - 1;
+        if first > 0 {
+            put_text(buffer, arrow_x, rows_y, 1, "↑", dim);
+        }
+        if first + visible < items.len() {
+            put_text(buffer, arrow_x, last_slot, 1, "↓", dim);
+        }
+    }
+
+    let separator_y = rows_y.saturating_add(visible as u16);
+    if separator_y < inner.bottom() {
+        let border = Style::default().fg(palette.accent).bg(palette.panel_bg);
+        for x in rect.x..rect.right() {
+            let symbol = if x == rect.x {
+                "├"
+            } else if x + 1 == rect.right() {
+                "┤"
+            } else {
+                "─"
+            };
+            buffer[(x, separator_y)]
+                .set_symbol(symbol)
+                .set_style(border);
+        }
+    }
+    let detail = session_detail(
+        view,
+        items.get(menu.highlighted).map(|item| item.action),
+        usize::from(inner.width),
+    );
+    if separator_y + 1 < inner.bottom() {
+        put_text(buffer, inner.x, separator_y + 1, inner.width, &detail, text);
+    }
+    if separator_y + 2 < inner.bottom() {
+        put_text(buffer, inner.x, separator_y + 2, inner.width, hint, dim);
     }
     Some(OverlayRender {
         area: rect,

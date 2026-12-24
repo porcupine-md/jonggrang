@@ -557,8 +557,9 @@ pub(super) enum ClientContextMenuAction {
     OpenSessions,
     /// Index into `ClientContextMenuTarget::Sessions` rows: a click opens its actions.
     SessionRow(usize),
-    SessionsRefresh,
-    /// A line of the session list that does nothing (loading, error, key hint).
+    /// The "○ N stopped…" row: show or hide the stopped sessions (also Tab).
+    SessionsToggleStopped,
+    /// A line of the session list that does nothing (loading, error).
     SessionsInfo,
     SessionJump,
     SessionStop,

@@ -13,13 +13,35 @@ Open it with:
 However it is opened, the list is a dialog centered in the terminal, and so
 are a row's actions and the stop / remove confirmations.
 
-Each row shows:
+The list is a table:
 
-- `●` running or `○` stopped, and the session name,
-- `(current)` for the session this client is attached to,
+```
+┌─ Sessions ─────────────────────────────────────────┐
+│   session      spaces  panes  team                 │
+│ ● team ◂ here       2      5  3 ag 4/9             │
+│ ● spare             2      5  —                    │
+│ ○ 2 stopped…  (tab: show)                          │
+├────────────────────────────────────────────────────┤
+│ ~/work/proj · 3 agents · 4/9 tasks                 │
+│ ↵ jump · s stop · d remove · r refresh · esc close │
+└────────────────────────────────────────────────────┘
+```
+
+- `●` running or `○` stopped, and the session name (long names end in `…`);
+  `◂ here` marks the session this client is attached to,
 - the number of spaces and panes of a running session,
-- for a jonggrang team (a project whose `.jonggrang/runtime.json` names the
-  session), the project path, the live agents and the done/total tasks.
+- the team: live agents and done/total tasks of its jonggrang projects
+  (projects whose `.jonggrang/runtime.json` names the session), or `—`.
+
+Running sessions come first, the current one on top. Stopped sessions fold
+into one `○ N stopped…` row: `tab` (or `↵` / a click on that row) shows them
+below the running ones, and the client remembers that choice until it exits.
+
+The line under the separator describes the highlighted session: its project
+path(s), with the home directory as `~` and long paths cut in the middle, and
+its team, or `stopped`. The dialog is at most 80% of the terminal wide; when
+there are more sessions than fit, the rows scroll (an arrow on the right shows
+there are more) and the header, detail line and key hint stay put.
 
 | Key | Action |
 | --- | --- |
@@ -27,6 +49,7 @@ Each row shows:
 | `s` | Stop the session, after a confirmation. Stopping the session you are in asks twice, then detaches |
 | `d` | Remove a stopped session's saved state, after a confirmation. Running and `default` sessions are refused |
 | `r` | Refresh the list |
+| `tab` | Show or hide the stopped sessions |
 | `↑` `↓` / `j` `k` | Move |
 | `esc` | Close (on a confirmation: back to the list) |
 
