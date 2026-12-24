@@ -75,15 +75,24 @@ jobs:
           - target: linux-aarch64
             os: ubuntu-22.04-arm
           # Older macOS images are retired. macos-15-intel is GitHub's
-          # x86_64 macOS image; macos-15 is Apple Silicon (arm64).
+          # x86_64 macOS image. The Apple Silicon runner (macos-15) queued
+          # for 15 minutes and was cancelled again and again, so arm64 is
+          # cross-compiled on the Intel runner: Apple's toolchain links
+          # arm64 natively and zig gets -Dtarget from cargo's TARGET.
           - target: macos-x86_64
             os: macos-15-intel
           - target: macos-arm64
-            os: macos-15
+            os: macos-15-intel
+            rust_target: aarch64-apple-darwin
+            arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       ASSET: jonggrang-${{ matrix.target }}.tar.gz
+      # Set only for a cross-compiled target: cargo builds with --target and
+      # the binary lands in target/<rust_target>/release; it cannot run here.
+      RUST_TARGET: ${{ matrix.rust_target }}
+      EXPECT_ARCH: ${{ matrix.arch }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
@@ -108,6 +117,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: ${{ matrix.rust_target }}
 
       # candi's ghostty-vt build script compiles libghostty-vt with zig 0.16.
       - name: Install Zig
@@ -129,7 +139,14 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             export RUSTFLAGS="-C debuginfo=0"
           fi
-          cargo build --release --locked -p jg-cli
+          if [ -n "$RUST_TARGET" ]; then
+            rustup target add "$RUST_TARGET"
+            cargo build --release --locked -p jg-cli --target "$RUST_TARGET"
+            echo "BIN=target/$RUST_TARGET/release/jonggrang" >> "$GITHUB_ENV"
+          else
+            cargo build --release --locked -p jg-cli
+            echo "BIN=target/release/jonggrang" >> "$GITHUB_ENV"
+          fi
 
       - name: Check glibc requirement (Linux)
         if: runner.os == 'Linux'
@@ -145,7 +162,7 @@ jobs:
       - name: Strip and stage
         run: |
           mkdir -p dist
-          cp target/release/jonggrang dist/jonggrang
+          cp "$BIN" dist/jonggrang
           if [ "$RUNNER_OS" = "macOS" ]; then
             strip -x dist/jonggrang
           else
@@ -154,7 +171,32 @@ jobs:
           chmod 0755 dist/jonggrang
           ls -l dist/jonggrang
           file dist/jonggrang || true
-          ./dist/jonggrang --version
+          if [ -n "$EXPECT_ARCH" ]; then
+            # Cross-compiled: the binary cannot run on this host.
+            archs="$(lipo -archs dist/jonggrang)"
+            echo "lipo -archs: $archs"
+            if [ "$archs" != "$EXPECT_ARCH" ]; then
+              echo "::error::dist/jonggrang is '$archs', expected '$EXPECT_ARCH'"
+              exit 1
+            fi
+          else
+            ./dist/jonggrang --version
+          fi
+
+      # The version job already checked tag == Cargo workspace version; for a
+      # cross-compiled binary (which cannot run here) also check the version
+      # string is embedded in it.
+      - name: Check embedded version (cross-compiled)
+        if: matrix.rust_target != ''
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! strings dist/jonggrang | grep -F -q "$VERSION"; then
+            echo "::error::version $VERSION not found in dist/jonggrang"
+            exit 1
+          fi
+          echo "dist/jonggrang embeds version $VERSION"
 
       # Optional signing + notarization. vars.MACOS_SIGNING=off ships unsigned
       # (with a warning) whatever secrets are set. Otherwise all six secrets
@@ -263,6 +305,12 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
             --wait --timeout 30m
           codesign -v --strict --verbose=2 dist/jonggrang
+          # Signing must not change the architecture.
+          lipo -archs dist/jonggrang
+          if [ -n "$EXPECT_ARCH" ] && [ "$(lipo -archs dist/jonggrang)" != "$EXPECT_ARCH" ]; then
+            echo "::error::signed dist/jonggrang is not $EXPECT_ARCH"
+            exit 1
+          fi
 
       - name: Remove signing keychain
         if: always() && runner.os == 'macOS'
@@ -282,6 +330,29 @@ jobs:
           path: ${{ env.ASSET }}
           if-no-files-found: error
           retention-days: 14
+
+  # Native arm64 smoke test: runs the cross-compiled binary on Apple Silicon.
+  # Non-blocking: the arm64 runner queue must never hold up a release, so the
+  # publish job does not need this job and a failure or timeout is ignored.
+  smoke-macos-arm64:
+    name: smoke (macos-arm64, non-blocking)
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Download macos-arm64 asset
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jonggrang-macos-arm64.tar.gz
+
+      - name: Run it
+        run: |
+          set -euo pipefail
+          tar -xzf jonggrang-macos-arm64.tar.gz
+          lipo -archs jonggrang
+          ./jonggrang --version
+          codesign -v --strict --verbose=2 jonggrang || echo "::warning::binary is unsigned"
 
   publish:
     name: Checksums and release

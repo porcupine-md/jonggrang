@@ -52,7 +52,7 @@ without changing both.
 | Linux x86_64 | `ubuntu-22.04` | `jonggrang-linux-x86_64.tar.gz` |
 | Linux aarch64 | `ubuntu-22.04-arm` | `jonggrang-linux-aarch64.tar.gz` |
 | macOS x86_64 | `macos-15-intel` | `jonggrang-macos-x86_64.tar.gz` |
-| macOS arm64 | `macos-15` | `jonggrang-macos-arm64.tar.gz` |
+| macOS arm64 | `macos-15-intel` (cross-compiled) | `jonggrang-macos-arm64.tar.gz` |
 
 - Asset names carry no version, so the "latest" URLs always work.
 - Each tarball holds exactly one file at its root: `jonggrang`, mode `0755`.
@@ -70,6 +70,18 @@ without changing both.
   glibc 2.36 or newer. A workflow step fails the build if the binary still
   requires `GLIBC_ABI_DT_RELR`.
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET=11.0`.
+- macOS arm64 is cross-compiled on the Intel runner (`macos-15-intel`) with
+  `cargo build --target aarch64-apple-darwin`. The Apple Silicon runner
+  (`macos-15`) waited 15 minutes and was cancelled with no steps run, again
+  and again (runs 51588109272, 51616313667, 51621124117). Apple's toolchain
+  links arm64 on an Intel host, and candi's zig build reads cargo's `TARGET`.
+  The arm64 binary cannot run on that host, so the job does not run
+  `jonggrang --version`. Instead `lipo -archs dist/jonggrang` must print
+  `arm64` (before and after signing) and the binary must contain the Cargo
+  workspace version string. Signing and notarization are unchanged.
+- A separate job, `smoke (macos-arm64, non-blocking)`, runs the binary on
+  `macos-15` (`continue-on-error`). The publish job does not wait for it, so
+  a queued or failed smoke run never holds up a release.
 - candi builds libghostty-vt with zig 0.16.0, so every runner installs zig.
   See `candi/README.md`.
 
@@ -229,8 +241,9 @@ be their first test. Watch these:
 - The `macos-15-intel` image name. (The signing and notarization path is
   tested end to end: dry run 51616313667 signed and notarized both macOS
   builds.) `macos-14` is retired (dry run 51497173454 never started the arm64 job:
-  "macos-14-arm64-us-default is not supported"), so arm64 builds on
-  `macos-15`. `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary running on
-  older macOS whatever the runner version.
+  "macos-14-arm64-us-default is not supported"), and `macos-15` queued until
+  cancelled, so arm64 is cross-compiled on `macos-15-intel` (see the
+  portability notes). `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary
+  running on older macOS whatever the runner version.
 - The pinned action SHAs: the checkout, rust-toolchain, setup-zig and
   rust-cache pins are copied from `candi/.github/workflows/ci.yml`.

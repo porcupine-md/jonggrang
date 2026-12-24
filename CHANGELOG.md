@@ -9,6 +9,11 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Fixed
 
+- Release: the macOS arm64 binary is cross-compiled on the Intel macOS
+  runner (`--target aarch64-apple-darwin`) and checked with `lipo -archs`.
+  The Apple Silicon runner queue kept cancelling the job, so the release
+  was never published. A native arm64 smoke test still runs but does not
+  block the release.
 - `jonggrang attach` and `attach --remote` killed by SIGTERM, SIGHUP (the
   terminal window closed) or SIGINT now restore the terminal (leave the
   alternate screen, turn off raw mode, mouse and bracketed-paste modes,
