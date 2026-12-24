@@ -1092,6 +1092,20 @@ pub fn team_flags(a: &UpArgs, with_agents: bool) -> WizardArgs {
     w
 }
 
+/// `--lead none`: a team without a lead.
+fn lead_is_none(a: &UpArgs) -> bool {
+    a.lead
+        .as_deref()
+        .is_some_and(|l| l.trim().eq_ignore_ascii_case("none"))
+}
+
+/// `team` with its lead entry removed.
+fn without_lead(team: &crate::team::Team) -> crate::team::Team {
+    let mut t = team.clone();
+    t.agents.retain(|s| s.role != "lead");
+    t
+}
+
 /// A probe without `--version` runs or candi status: the wizard only needs
 /// which harnesses are on PATH, at once.
 struct Quick;
@@ -1182,13 +1196,18 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
     } else if a.no_start && !a.dry_run {
         let flags = team_flags(&a, true);
-        let plan = if flags.changes_team() {
+        let no_lead = lead_is_none(&a);
+        let plan = if flags.changes_team() || no_lead {
             let target = Target::project(root);
-            Some(wizard::from_flags(
-                target.path(),
-                &wizard::load(&target)?,
-                &flags,
-            )?)
+            let loaded = wizard::load(&target)?;
+            let p = wizard::from_flags(target.path(), &loaded, &flags)?;
+            // The wizard's answers always hold a lead: `--lead none` drops
+            // it from the team that is written.
+            Some(if no_lead {
+                wizard::plan_team(target.path(), &loaded, &without_lead(&p.team))?
+            } else {
+                p
+            })
         } else {
             None
         };

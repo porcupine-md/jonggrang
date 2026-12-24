@@ -415,6 +415,61 @@ fn up_no_start_sets_up_and_starts_nothing() {
 }
 
 #[test]
+fn up_no_start_lead_none_writes_no_lead() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let a = UpArgs {
+        no_start: true,
+        no_interactive: true,
+        lead: Some("none".into()),
+        workers: Some(vec!["claude:sonnet@low".into()]),
+        max_agents: Some(2),
+        ..UpArgs::default()
+    };
+    assert_eq!(up(root, a, true).unwrap(), 0);
+    let t = Team::parse(&std::fs::read_to_string(team::path(root)).unwrap()).unwrap();
+    assert!(
+        t.agents.iter().all(|a| a.role() != Role::Lead),
+        "--lead none: no lead in the file: {:?}",
+        t.agents
+    );
+    let workers: Vec<_> = t
+        .agents
+        .iter()
+        .filter(|a| a.role() == Role::Worker)
+        .collect();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].harness, "claude");
+    assert_eq!(workers[0].model.as_deref(), Some("sonnet"));
+    assert_eq!(t.max_agents, 2);
+
+    // Only --lead none, on a project that already has a file: the lead goes.
+    let a = UpArgs {
+        no_start: true,
+        no_interactive: true,
+        lead: Some("claude".into()),
+        workers: Some(vec!["pi".into()]),
+        ..UpArgs::default()
+    };
+    let d2 = tempfile::tempdir().unwrap();
+    assert_eq!(up(d2.path(), a, true).unwrap(), 0);
+    let a = UpArgs {
+        no_start: true,
+        no_interactive: true,
+        lead: Some("none".into()),
+        ..UpArgs::default()
+    };
+    assert_eq!(up(d2.path(), a, true).unwrap(), 0);
+    let t = Team::parse(&std::fs::read_to_string(team::path(d2.path())).unwrap()).unwrap();
+    assert!(t.agents.iter().all(|a| a.role() != Role::Lead));
+    assert_eq!(
+        t.agents.iter().filter(|a| a.role() == Role::Worker).count(),
+        1,
+        "the workers stay"
+    );
+}
+
+#[test]
 fn up_wizard_snapshots() {
     let g = Team::parse(PROJECT_TEAM).unwrap();
     let mut w = wiz(None, Some(&g), &WizardArgs::default(), Some(sessions()));
