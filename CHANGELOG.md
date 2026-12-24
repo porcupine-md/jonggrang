@@ -7,6 +7,24 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.31.4] - 2026-12-25
+
+0.31.3 was tagged but never published: the release workflow's macOS arm64
+job waited for an Apple Silicon runner until GitHub cancelled it. 0.31.4 is
+the first published release with everything listed under [0.31.3] below
+(macOS binaries signed and notarized), plus the changes here.
+
+### Added
+
+- README Quickstart with a GIF and screenshots: from `jonggrang onboard` to
+  agents working, with a longer walkthrough in [docs/guide.md](docs/guide.md).
+- End-to-end tests for `jonggrang attach --remote`: dropping local files
+  into the terminal (uploaded to the server, the paste rewritten to the
+  server paths, with fallbacks for missing paths, plain text and files over
+  the size limit) and clipboard image paste (staged on the server, the pane
+  gets its path). [docs/remote.md](docs/remote.md) explains how to try both
+  by hand.
+
 ### Fixed
 
 - Release: the macOS arm64 binary is cross-compiled on the Intel macOS
@@ -21,6 +39,8 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   signal to its client process and cleans up its SSH bridge as on a normal
   detach. Before, the remote launcher died at once and left the terminal in
   raw mode, and a local attach exited with 0.
+- e2e `13-remote-attach`: its cleanup `pkill` patterns were single-quoted,
+  so they never matched and left processes behind on the test host.
 
 ## [0.31.3] - 2026-12-24
 
@@ -193,6 +213,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.31.4]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.4
 [0.31.3]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.1
