@@ -4,6 +4,10 @@ These instructions are for any coding agent (Claude Code, Pi, Codex, opencode,
 …) working on jonggrang itself. User documentation starts at
 [README.md](README.md) and [docs/](docs/README.md).
 
+This file is the single instruction file for every harness. Do not add a
+`CLAUDE.md`: Claude Code reads `AGENTS.md` when no `CLAUDE.md` exists, and a
+`CLAUDE.md` would shadow this file.
+
 ## Rule: keep the docs and README up to date
 
 **Every change that adds or changes behaviour, a command, a flag, config, a
