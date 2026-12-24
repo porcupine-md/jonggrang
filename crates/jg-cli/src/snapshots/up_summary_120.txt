@@ -35,6 +35,6 @@
 │ +# agents: the agents `up` starts, one pane each.                                                                    │
 │ +#   name:    display name, unique (lowercase letters, digits, '-')                                                  │
 │ +#   role:    lead | worker | reviewer; at most one lead                                                             │
-│ +#   harness: claude | pi | codex | opencode | gemini | qwen | copilot | kimi | crush | omp | kilo | qodercli        │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────────────────────────────────────────────╯
- w write + start  ↑↓ scroll  b back  q quit  ? help
+ [ ‹ Back ]                                                                                           [ Apply + start ]
+ w apply + start  ↑↓ scroll  b back  tab buttons  q quit  ? help

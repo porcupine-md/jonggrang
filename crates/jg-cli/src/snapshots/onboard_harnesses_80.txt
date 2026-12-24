@@ -19,6 +19,6 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
- space change  ↵ edit  s skip  b back  n next  q quit  ? help
+ [ ‹ Back ]                                                          [ Next › ]
+ space change  ↵ edit  s skip  b back  n next  tab buttons  q quit  ? help

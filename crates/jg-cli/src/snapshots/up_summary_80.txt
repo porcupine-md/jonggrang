@@ -19,6 +19,6 @@
 │ +#   tab with the board):                                                    │
 │ +#   tab  (default) a tab each, named after the agent                        │
 │ +#   role a `workers` tab and a `reviewers` tab (laid out by a tab of that   │
-│ +#        name below, else grid)                                             │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
- w write + start  ↑↓ scroll  b back  q quit  ? help
+ [ ‹ Back ]                                                   [ Apply + start ]
+ w apply + start  ↑↓ scroll  b back  tab buttons  q quit  ? help

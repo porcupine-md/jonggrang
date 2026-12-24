@@ -75,8 +75,14 @@ impl Step {
 /// default and written without one).
 pub const LANES: &[&str] = &["code", "security", "e2e"];
 
-/// The most workers the count goes up to.
-pub const MAX_WORKERS: usize = 8;
+/// The most agents onboard (and `up`'s wizard) raises `max_agents` to, the
+/// lead and reviewers included. A larger `max_agents` already in the file
+/// is kept.
+pub const MAX_AGENTS_CAP: usize = 10;
+
+/// The most workers the count goes up to (the lead takes one slot; review
+/// lanes take more, see [`Onboard::workers_cap`]).
+pub const MAX_WORKERS: usize = MAX_AGENTS_CAP - 1;
 
 /// Everything the steps edit.
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +212,8 @@ pub struct Changes {
     pub installs: Vec<(String, Option<PathBuf>)>,
     /// An SSH machine to add.
     pub machine: Option<String>,
+    /// `max_agents` raised to fit the agents chosen: (was, now).
+    pub fit: Option<(usize, usize)>,
 }
 
 impl Changes {
@@ -219,6 +227,12 @@ impl Changes {
     /// The summary: diffs and commands, one line each.
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some((was, now)) = self.fit {
+            out.push(format!(
+                "max_agents {was} → {now} (fits the {now} agents chosen)"
+            ));
+            out.push(String::new());
+        }
         if let Some(p) = &self.team {
             out.extend(p.diff().lines().map(str::to_string));
             if p.needs_backup() {
@@ -283,6 +297,8 @@ pub struct Onboard {
     /// The rows, whatever the step (`up`'s wizard edits a project team
     /// with a subset of the fields).
     pub only: Option<Vec<Field>>,
+    /// The focused navigation button (Tab), `None`: the rows.
+    pub focus: Option<super::nav::Button>,
 }
 
 /// What the terminal side must do after a key.
@@ -335,6 +351,7 @@ impl Onboard {
             confirm_quit: false,
             flash: None,
             only: None,
+            focus: None,
         })
     }
 
@@ -587,7 +604,10 @@ impl Onboard {
                 let next = cycle(&ch, cur.as_deref().unwrap_or("none"));
                 self.set_reviewer((next != "none").then(|| Sel::kind(&next)));
             }
-            Field::Workers => c.workers = (c.workers + 1) % (MAX_WORKERS + 1),
+            Field::Workers => {
+                let cap = self.workers_cap();
+                self.cur.workers = (self.cur.workers + 1) % (cap + 1);
+            }
             Field::Lane(l) => {
                 if !c.lanes.remove(*l) {
                     c.lanes.insert(l.to_string());
@@ -597,6 +617,7 @@ impl Onboard {
                 } else if c.reviewer.is_none() {
                     c.reviewer = Some(Sel::kind(&c.lead.harness));
                 }
+                self.fit_workers();
             }
             Field::Autoscale => c.autoscale = !c.autoscale,
             Field::Placement => {
@@ -654,6 +675,44 @@ impl Onboard {
             _ => {}
         }
         c.reviewer = r;
+        self.fit_workers();
+    }
+
+    /// The most agents the team may grow to here: [`MAX_AGENTS_CAP`], or
+    /// the file's (or flags') larger `max_agents`.
+    pub fn agent_limit(&self) -> usize {
+        MAX_AGENTS_CAP.max(self.base.max_agents)
+    }
+
+    /// The most workers that fit under [`Self::agent_limit`] beside the
+    /// lead, the reviewers and any other agents of the team.
+    pub fn workers_cap(&self) -> usize {
+        let t = self.new_team();
+        let others = t
+            .agents
+            .iter()
+            .filter(|a| a.role() != Role::Worker)
+            .count();
+        MAX_WORKERS.min(self.agent_limit().saturating_sub(others))
+    }
+
+    /// A reviewer lane added: lower the workers count when it no longer
+    /// fits (said in `flash`).
+    fn fit_workers(&mut self) {
+        let cap = self.workers_cap();
+        if self.cur.workers > cap {
+            self.cur.workers = cap;
+            self.flash = Some(format!(
+                "workers lowered to {cap}: a team has at most {} agents",
+                self.agent_limit()
+            ));
+        }
+    }
+
+    /// `max_agents` raised to fit the agents chosen, as (was, now).
+    pub fn max_agents_fit(&self) -> Option<(usize, usize)> {
+        let now = self.new_team().max_agents;
+        (now != self.base.max_agents).then_some((self.base.max_agents, now))
     }
 
     /// ↵: edit a text field (its current value pre-filled), else toggle.
@@ -687,11 +746,15 @@ impl Onboard {
                     self.set_reviewer(r);
                 }
                 Field::Workers => {
-                    let n: usize = t.parse().map_err(|_| {
-                        anyhow::anyhow!("workers: a number from 0 to {MAX_WORKERS}")
-                    })?;
-                    if n > MAX_WORKERS {
-                        anyhow::bail!("workers: at most {MAX_WORKERS} (raise max_agents in the file for more)");
+                    let cap = self.workers_cap();
+                    let n: usize = t
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("workers: a number from 0 to {cap}"))?;
+                    if n > cap {
+                        anyhow::bail!(
+                            "workers: at most {cap} (a team has at most {} agents, the lead and reviewers included)",
+                            self.agent_limit()
+                        );
                     }
                     self.cur.workers = n;
                 }
@@ -731,9 +794,10 @@ impl Onboard {
     /// `+` / `-` on the workers count.
     pub fn bump(&mut self, up: bool) {
         if self.field() == Some(Field::Workers) {
+            let cap = self.workers_cap();
             let w = &mut self.cur.workers;
             *w = if up {
-                (*w + 1).min(MAX_WORKERS)
+                (*w + 1).min(cap)
             } else {
                 w.saturating_sub(1)
             };
@@ -802,6 +866,12 @@ impl Onboard {
         }
         t.autoscale.enabled = c.autoscale;
         t.auto_restart_stale = c.auto_restart_stale;
+        // More agents than max_agents: raise it to fit them (never past the
+        // limit, never lowered), else Team::validate rejects the file.
+        let need = t.agents.len().max(1);
+        if need > t.max_agents {
+            t.max_agents = need.min(self.agent_limit()).max(t.max_agents);
+        }
         t
     }
 
@@ -850,6 +920,7 @@ impl Onboard {
             candi,
             installs,
             machine: (!self.cur.machine.is_empty()).then(|| self.cur.machine.clone()),
+            fit: self.max_agents_fit(),
         })
     }
 

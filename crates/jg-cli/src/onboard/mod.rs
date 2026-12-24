@@ -12,6 +12,7 @@
 pub mod candi_cfg;
 pub mod checks;
 pub mod model;
+pub mod nav;
 pub mod tui;
 pub mod up;
 
@@ -38,6 +39,18 @@ pub fn read_event(cmd: &str) -> anyhow::Result<ratatui::crossterm::event::Event>
     ratatui::crossterm::event::read().map_err(|e| {
         anyhow::anyhow!("could not read the terminal ({e}); run `{cmd}` from your shell")
     })
+}
+
+/// Turn mouse reporting on (`true`, after `ratatui::init`) or off (before
+/// `ratatui::restore`), so the wizards' buttons take clicks. Best effort.
+pub fn mouse(on: bool) {
+    use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    let mut out = std::io::stdout();
+    let _ = if on {
+        ratatui::crossterm::execute!(out, EnableMouseCapture)
+    } else {
+        ratatui::crossterm::execute!(out, DisableMouseCapture)
+    };
 }
 
 pub fn run(a: OnboardArgs, json: bool) -> anyhow::Result<i32> {

@@ -9,8 +9,7 @@
 │  Placement              tab                                                  │
 │                                                                              │
 │  Starter workers `up` starts; space, + and - change it, ↵ types it.          │
-│                                                                              │
-│                                                                              │
+│  max_agents adjusts automatically to fit the team (at most 10 agents).       │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -21,4 +20,5 @@
 │                                                                              │
 │                                                                              │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
- space change  ↵ edit  s skip  b back  n next  q quit  ? help
+ [ ‹ Back ]                                                          [ Next › ]
+ space change  ↵ edit  s skip  b back  n next  tab buttons  q quit  ? help

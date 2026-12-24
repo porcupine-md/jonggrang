@@ -19,6 +19,6 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ [ ‹ Back ]                                                          [ Next › ]
  ↵ done  esc cancel

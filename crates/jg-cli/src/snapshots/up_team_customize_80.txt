@@ -19,6 +19,6 @@
 │  KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.        │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
- space/↵ choose  s skip  n next  b back  q quit  ? help
+                                                                     [ Next › ]
+ space/↵ choose  s skip  n next  tab buttons  q quit  ? help

@@ -18,12 +18,15 @@
 //! writing and starting.
 use super::checks::{self, Probe};
 use super::model::{Field, Onboard, LANES};
+use super::nav::{self, Button, Nav};
 use crate::orchestrate::UpArgs;
 use crate::team::{self, Team};
 use crate::wizard::{self, Target, WizardArgs};
 use jg_proto::Role;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
@@ -245,6 +248,8 @@ pub struct UpWizard {
     pub no_start: bool,
     pub help: bool,
     pub flash: Option<String>,
+    /// The focused navigation button (Tab), `None`: the rows.
+    pub focus: Option<Button>,
 }
 
 impl UpWizard {
@@ -289,6 +294,7 @@ impl UpWizard {
             no_start,
             help: false,
             flash: None,
+            focus: None,
         })
     }
 
@@ -465,6 +471,11 @@ impl UpWizard {
                 match (&o.plan, self.choice) {
                     (Some(p), _) => {
                         out.push(String::new());
+                        if let Some((was, now)) = self.team.max_agents_fit() {
+                            out.push(format!(
+                                "max_agents {was} → {now} (fits the {now} agents chosen)"
+                            ));
+                        }
                         out.extend(p.diff().lines().map(str::to_string));
                         out.push(String::new());
                     }
@@ -568,13 +579,84 @@ pub fn key(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
         return None;
     }
     w.flash = None;
+    if k.code == KeyCode::Enter {
+        if let Some(b) = w.focus {
+            return press(w, b);
+        }
+    }
+    let act = key_rows(w, k);
+    w.focus = nav_of(w).fix(w.focus);
+    // A lane turned on may lower the workers count: say so.
+    if w.flash.is_none() {
+        w.flash = w.team.flash.take();
+    }
+    act
+}
+
+/// The buttons this step shows.
+pub fn nav_of(w: &UpWizard) -> Nav {
+    Nav {
+        back: w.step != UpStep::Team,
+        next: match (w.step, w.no_start) {
+            (UpStep::Summary, true) => "Apply".into(),
+            (UpStep::Summary, false) => "Apply + start".into(),
+            _ => nav::NEXT.into(),
+        },
+    }
+}
+
+/// Press a navigation button: Back, Next, or on the Summary Apply (as w).
+pub fn press(w: &mut UpWizard, b: Button) -> Option<UpAction> {
+    let act = match b {
+        Button::Back => {
+            w.back();
+            None
+        }
+        Button::Next if w.step == UpStep::Summary => match w.outcome() {
+            Ok(_) => Some(UpAction::Write),
+            Err(e) => {
+                w.flash = Some(format!("cannot apply: {e:#}"));
+                None
+            }
+        },
+        Button::Next => {
+            w.next();
+            None
+        }
+    };
+    w.focus = nav_of(w).fix(w.focus);
+    act
+}
+
+/// A left click at (`col`, `row`) on a screen of `area`: presses the
+/// button under it (focusing it), when no overlay or edit is open.
+pub fn click(w: &mut UpWizard, area: Rect, col: u16, row: u16) -> Option<UpAction> {
+    if w.help || w.editing_session.is_some() || w.team.editing.is_some() {
+        return None;
+    }
+    let b = nav_of(w).hit(areas(area)[3], col, row)?;
+    w.flash = None;
+    w.focus = Some(b);
+    press(w, b)
+}
+
+/// A key for the rows (no button focused, or one that is not ↵).
+fn key_rows(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
     match k.code {
+        KeyCode::Tab => w.focus = nav_of(w).tab(w.focus, false),
+        KeyCode::BackTab => w.focus = nav_of(w).tab(w.focus, true),
         KeyCode::Char('q') | KeyCode::Esc => return Some(UpAction::Quit),
         KeyCode::Char('?') => w.help = true,
-        KeyCode::Up | KeyCode::Char('k') => w.up(),
-        KeyCode::Down | KeyCode::Char('j') => w.down(),
-        KeyCode::Char('n') | KeyCode::Right | KeyCode::Tab => w.next(),
-        KeyCode::Char('b') | KeyCode::Left | KeyCode::BackTab => w.back(),
+        KeyCode::Up | KeyCode::Char('k') => {
+            w.focus = None;
+            w.up()
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            w.focus = None;
+            w.down()
+        }
+        KeyCode::Char('n') | KeyCode::Right => w.next(),
+        KeyCode::Char('b') | KeyCode::Left => w.back(),
         KeyCode::Char('s') => w.skip(),
         KeyCode::Char(' ') => return w.select(false),
         KeyCode::Enter => return w.select(true),
@@ -750,9 +832,23 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
         v.extend(k("esc", "cancel"));
         return Line::from(v);
     }
+    let apply = if w.no_start { "apply" } else { "apply + start" };
+    if let Some(b) = w.focus {
+        v.extend(k(
+            "↵",
+            match b {
+                Button::Back => "back",
+                Button::Next if w.step == UpStep::Summary => apply,
+                Button::Next => "next",
+            },
+        ));
+        v.extend(k("tab", "move"));
+        v.extend(k("q", "quit"));
+        return Line::from(v);
+    }
     match w.step {
         UpStep::Summary => {
-            v.extend(k("w", if w.no_start { "write" } else { "write + start" }));
+            v.extend(k("w", apply));
             v.extend(k("↑↓", "scroll"));
         }
         _ => {
@@ -761,7 +857,10 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
             v.extend(k("n", "next"));
         }
     }
-    v.extend(k("b", "back"));
+    if w.step != UpStep::Team {
+        v.extend(k("b", "back"));
+    }
+    v.extend(k("tab", "buttons"));
     v.extend(k("q", "quit"));
     v.extend(k("?", "help"));
     Line::from(v)
@@ -774,6 +873,7 @@ const HELP: &[(&str, &str)] = &[
     ("s", "skip the step: keep what is there"),
     ("n / →", "next step"),
     ("b / ←", "previous step"),
+    ("tab", "focus ‹ Back / Next ›; ↵ or a click presses"),
     ("w", "Summary: write, then start the team"),
     ("q / esc", "quit: write nothing, start nothing"),
 ];
@@ -789,15 +889,14 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
+/// The screen's rows: step bar, about line, body, buttons, key line.
+pub fn areas(area: Rect) -> [Rect; 5] {
+    super::tui::areas(area)
+}
+
 pub fn draw(f: &mut Frame, w: &UpWizard) {
     let area = f.area();
-    let [top, about, body, keys] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-    ])
-    .areas(area);
+    let [top, about, body, buttons, keys] = areas(area);
     f.render_widget(Paragraph::new(bar(w)), top);
     f.render_widget(
         Paragraph::new(Line::styled(format!(" {}", w.step.about()), dim())),
@@ -860,6 +959,7 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
     };
     let shown: Vec<Line> = lines.into_iter().skip(skip).take(h).collect();
     f.render_widget(Paragraph::new(shown), inner);
+    nav_of(w).render(f, buttons, w.focus, ACCENT);
     f.render_widget(Paragraph::new(keys_line(w)), keys);
     if w.help {
         let r = centered(area, 56, HELP.len() as u16 + 2);
@@ -888,22 +988,26 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
 /// Run the wizard on this terminal: `Some` after `w`, `None` on quit.
 pub fn run_tui(mut w: UpWizard) -> anyhow::Result<Option<UpOutcome>> {
     let mut term = ratatui::init();
+    crate::onboard::mouse(true);
     let res = (|| -> anyhow::Result<Option<UpOutcome>> {
         loop {
             term.draw(|f| draw(f, &w))?;
-            let Event::Key(k) = crate::onboard::read_event("jonggrang up")? else {
-                continue;
+            let act = match crate::onboard::read_event("jonggrang up")? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => key(&mut w, k),
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    let s = term.size()?;
+                    click(&mut w, Rect::new(0, 0, s.width, s.height), m.column, m.row)
+                }
+                _ => continue,
             };
-            if k.kind != KeyEventKind::Press {
-                continue;
-            }
-            match key(&mut w, k) {
+            match act {
                 Some(UpAction::Quit) => return Ok(None),
                 Some(UpAction::Write) => return Ok(Some(w.outcome()?)),
                 None => {}
             }
         }
     })();
+    crate::onboard::mouse(false);
     ratatui::restore();
     res
 }

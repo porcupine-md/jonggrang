@@ -123,7 +123,9 @@ wizard before it writes or starts anything:
      `max_agents` 6. No `jonggrang.yaml` is written.
    - **Customize**: set the lead, workers and reviewer as
      `KIND[:MODEL][@EFFORT]`, the review lanes, autoscale and placement.
-     These are written to the project's `jonggrang.yaml`.
+     These are written to the project's `jonggrang.yaml`. When the agents
+     chosen outnumber `max_agents`, it is raised to fit them (at most 10;
+     a larger value is kept), and the Summary says so.
    - **Quit**.
 2. **Session**: pick where the team runs:
    - a new candi session, in a name field pre-filled with the name `up`
@@ -136,9 +138,12 @@ wizard before it writes or starts anything:
    the session.
 3. **Summary**: shows what would be written (`.jonggrang/`, the `.gitignore`
    diff, harness wiring, the `jonggrang.yaml` diff for Customize) and where
-   the team starts. Press `w` to write and start.
+   the team starts. Press `w` (or the **Apply + start** button) to write
+   and start.
 
-Keys are the same as in [onboarding](onboarding.md#keys):
+Keys and buttons are the same as in [onboarding](onboarding.md#keys):
+- **‹ Back** / **Next ›** buttons under every step (no Back on Team):
+  `tab` focuses them, `↵` or a mouse click presses one;
 - `↑↓` moves;
 - `space`/`↵` chooses (`↵` edits a text field);
 - `s` skips a step and keeps what is there;

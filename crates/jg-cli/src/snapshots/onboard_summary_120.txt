@@ -35,6 +35,6 @@
 │ +  tab: team                                                                                                         │
 │ +  model: opus                                                                                                       │
 │ +  effort: max                                                                                                       │
-│ +- name: worker-1                                                                                                    │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────────────────────────────────────────────╯
- w write  ↑↓ scroll  b back  q quit  ? help
+ [ ‹ Back ]                                                                                                   [ Apply ]
+ w apply  ↑↓ scroll  b back  tab buttons  q quit  ? help

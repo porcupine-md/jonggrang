@@ -6,7 +6,10 @@
 //! (`TestBackend` snapshots in `src/snapshots/onboard_*.txt`).
 use super::checks::{Candi, Need};
 use super::model::{Action, Changes, Field, Onboard, Step};
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use super::nav::{self, Button, Nav};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -68,13 +71,26 @@ fn keys_line(o: &Onboard) -> Line<'static> {
         v.extend(k("esc", "cancel"));
         return Line::from(v);
     }
+    if let Some(b) = o.focus {
+        v.extend(k(
+            "↵",
+            match b {
+                Button::Back => "back",
+                Button::Next if o.step == Step::Summary => "apply",
+                Button::Next => "next",
+            },
+        ));
+        v.extend(k("tab", "move"));
+        v.extend(k("q", "quit"));
+        return Line::from(v);
+    }
     match o.step {
         Step::Checks => {
             v.extend(k("r", "recheck"));
             v.extend(k("c", "copy install"));
         }
         Step::Summary => {
-            v.extend(k("w", "write"));
+            v.extend(k("w", "apply"));
             v.extend(k("↑↓", "scroll"));
         }
         _ => {
@@ -83,10 +99,13 @@ fn keys_line(o: &Onboard) -> Line<'static> {
             v.extend(k("s", "skip"));
         }
     }
-    v.extend(k("b", "back"));
+    if o.step != Step::Checks {
+        v.extend(k("b", "back"));
+    }
     if o.step != Step::Summary {
         v.extend(k("n", "next"));
     }
+    v.extend(k("tab", "buttons"));
     v.extend(k("q", "quit"));
     v.extend(k("?", "help"));
     Line::from(v)
@@ -308,7 +327,13 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
             format!("space cycles the harnesses found ({}); ↵ types a SPEC:", kinds()),
             "KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.".into(),
         ],
-        Field::Workers => vec!["Starter workers `up` starts; space, + and - change it, ↵ types it.".into()],
+        Field::Workers => vec![
+            "Starter workers `up` starts; space, + and - change it, ↵ types it.".into(),
+            format!(
+                "max_agents adjusts automatically to fit the team (at most {} agents).",
+                o.agent_limit()
+            ),
+        ],
         Field::Lane(l) => vec![format!(
             "A reviewer for the {l} lane (all lanes run the reviewer's harness)."
         )],
@@ -373,6 +398,7 @@ const HELP: &[(&str, &str)] = &[
     ("s", "skip the step: keep what is there"),
     ("n / →", "next step"),
     ("b / ←", "previous step"),
+    ("tab", "focus ‹ Back / Next ›; ↵ or a click presses"),
     ("r", "Checks: check again"),
     ("c", "Checks: copy the selected install command"),
     ("w", "Summary: write every change"),
@@ -390,15 +416,33 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
-pub fn draw(f: &mut Frame, o: &Onboard) {
-    let area = f.area();
-    let [bar, about, body, keys] = Layout::vertical([
+/// The buttons this step shows.
+pub fn nav(o: &Onboard) -> Nav {
+    Nav {
+        back: o.step != Step::Checks,
+        next: if o.step == Step::Summary {
+            "Apply".into()
+        } else {
+            nav::NEXT.into()
+        },
+    }
+}
+
+/// The screen's rows: step bar, about line, body, buttons, key line.
+pub fn areas(area: Rect) -> [Rect; 5] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(1),
+        Constraint::Length(1),
     ])
-    .areas(area);
+    .areas(area)
+}
+
+pub fn draw(f: &mut Frame, o: &Onboard) {
+    let area = f.area();
+    let [bar, about, body, buttons, keys] = areas(area);
     f.render_widget(Paragraph::new(step_bar(o)), bar);
     f.render_widget(
         Paragraph::new(Line::styled(format!(" {}", o.step.about()), dim())),
@@ -432,6 +476,7 @@ pub fn draw(f: &mut Frame, o: &Onboard) {
     };
     let shown: Vec<Line> = lines.into_iter().skip(skip).take(h).collect();
     f.render_widget(Paragraph::new(shown), inner);
+    nav(o).render(f, buttons, o.focus, ACCENT);
     f.render_widget(Paragraph::new(keys_line(o)), keys);
 
     if o.help {
@@ -506,7 +551,56 @@ pub fn key(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
         return None;
     }
     o.flash = None;
+    if k.code == KeyCode::Enter {
+        if let Some(b) = o.focus {
+            return press(o, b);
+        }
+    }
+    let act = key_rows(o, k);
+    o.focus = nav(o).fix(o.focus);
+    act
+}
+
+/// Press a navigation button: Back, Next, or on the Summary Apply (as w).
+pub fn press(o: &mut Onboard, b: Button) -> Option<Action> {
+    let act = match b {
+        Button::Back => {
+            o.back();
+            None
+        }
+        Button::Next if o.step == Step::Summary => match o.changes() {
+            Ok(_) => Some(Action::Write),
+            Err(e) => {
+                o.flash = Some(format!("cannot apply: {e:#}"));
+                None
+            }
+        },
+        Button::Next => {
+            o.next();
+            None
+        }
+    };
+    o.focus = nav(o).fix(o.focus);
+    act
+}
+
+/// A left click at (`col`, `row`) on a screen of `area`: presses the
+/// button under it (focusing it), when no overlay or edit is open.
+pub fn click(o: &mut Onboard, area: Rect, col: u16, row: u16) -> Option<Action> {
+    if o.help || o.confirm_quit || o.editing.is_some() {
+        return None;
+    }
+    let b = nav(o).hit(areas(area)[3], col, row)?;
+    o.flash = None;
+    o.focus = Some(b);
+    press(o, b)
+}
+
+/// A key for the rows (no button focused, or one that is not ↵).
+fn key_rows(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
     match k.code {
+        KeyCode::Tab => o.focus = nav(o).tab(o.focus, false),
+        KeyCode::BackTab => o.focus = nav(o).tab(o.focus, true),
         KeyCode::Char('q') | KeyCode::Esc => {
             if o.has_changes() {
                 o.confirm_quit = true;
@@ -515,10 +609,16 @@ pub fn key(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
             }
         }
         KeyCode::Char('?') => o.help = true,
-        KeyCode::Up | KeyCode::Char('k') => o.up(),
-        KeyCode::Down | KeyCode::Char('j') => o.down(),
-        KeyCode::Char('n') | KeyCode::Right | KeyCode::Tab => o.next(),
-        KeyCode::Char('b') | KeyCode::Left | KeyCode::BackTab => o.back(),
+        KeyCode::Up | KeyCode::Char('k') => {
+            o.focus = None;
+            o.up()
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            o.focus = None;
+            o.down()
+        }
+        KeyCode::Char('n') | KeyCode::Right => o.next(),
+        KeyCode::Char('b') | KeyCode::Left => o.back(),
         KeyCode::Char('s') => o.skip(),
         KeyCode::Char(' ') => o.toggle(),
         KeyCode::Enter => match o.step {
@@ -567,16 +667,19 @@ pub fn osc52(s: &str) -> String {
 /// (`w`), `None` when they quit. Nothing is written here.
 pub fn run(mut o: Onboard) -> anyhow::Result<Option<Changes>> {
     let mut term = ratatui::init();
+    crate::onboard::mouse(true);
     let res = (|| -> anyhow::Result<Option<Changes>> {
         loop {
             term.draw(|f| draw(f, &o))?;
-            let Event::Key(k) = crate::onboard::read_event("jonggrang onboard")? else {
-                continue;
+            let act = match crate::onboard::read_event("jonggrang onboard")? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => key(&mut o, k),
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    let s = term.size()?;
+                    click(&mut o, Rect::new(0, 0, s.width, s.height), m.column, m.row)
+                }
+                _ => continue,
             };
-            if k.kind != KeyEventKind::Press {
-                continue;
-            }
-            match key(&mut o, k) {
+            match act {
                 Some(Action::Quit) => return Ok(None),
                 Some(Action::Write) => return Ok(Some(o.changes()?)),
                 Some(Action::Recheck) => {
@@ -593,6 +696,7 @@ pub fn run(mut o: Onboard) -> anyhow::Result<Option<Changes>> {
             }
         }
     })();
+    crate::onboard::mouse(false);
     ratatui::restore();
     res
 }

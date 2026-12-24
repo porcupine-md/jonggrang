@@ -35,6 +35,6 @@
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                                                                                                      │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────────────────────────────────────────────╯
- space/↵ choose  s skip  n next  b back  q quit  ? help
+ [ ‹ Back ]                                                                                                  [ Next › ]
+ space/↵ choose  s skip  n next  b back  tab buttons  q quit  ? help

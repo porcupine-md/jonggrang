@@ -19,6 +19,6 @@
 │ -  - name: worker-2                                                          │
 │ -    role: worker                                                            │
 │ -    harness: pi                                                             │
-│ -    tab: team                                                               │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
- w write  ↑↓ scroll  b back  q quit  ? help
+ [ ‹ Back ]                                                           [ Apply ]
+ w apply  ↑↓ scroll  b back  tab buttons  q quit  ? help

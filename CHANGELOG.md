@@ -7,7 +7,23 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+
+- `jonggrang onboard` and the `up` wizard have **‹ Back** and **Next ›**
+  buttons under every step. The first step has no Back, and on the
+  Summary Next is **Apply** (`up`: **Apply + start**). `tab` /
+  `shift+tab` focus the buttons, and `↵` or a mouse click presses one.
+  Before, `tab` went to the next step; `n` / `→` and `b` / `←` still do.
+
 ### Fixed
+
+- Onboarding (and `up`'s Customize) no longer stops on the Summary with
+  `max_agents: 6 is less than the 10 agent(s) listed`. When the lead,
+  workers and reviewers outnumber `max_agents`, it is raised to fit them,
+  at most 10 (a larger value is kept), and the Summary says
+  `max_agents 6 → 10 (fits the 10 agents chosen)`. The workers count stops
+  at what fits (9 with no reviewer), and turning a review lane on lowers
+  a count that no longer fits.
 
 - macOS: answering yes to "Run onboarding now?" after `curl … | sh` no
   longer ends with `error: Failed to initialize input reader`. The

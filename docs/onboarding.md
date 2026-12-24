@@ -53,6 +53,14 @@ project's team and candi session (see
 
 ## Keys
 
+Every step has a **‹ Back** and a **Next ›** button under its rows. The
+first step (Checks) has no Back. On the Summary, Next is **Apply**, which
+writes like `w`. `tab` focuses Back, then Next, then the rows again
+(`shift+tab` goes the other way). `↵` presses the focused button, and a
+mouse click presses a button directly. After a press the focus stays on
+the button, so `↵` again keeps going. `↑` / `↓` return to the rows. The
+key line at the bottom shows what `↵` does while a button has the focus.
+
 | Key | What |
 |---|---|
 | `↑` `↓` / `j` `k` | move (on the Summary: scroll) |
@@ -62,9 +70,10 @@ project's team and candi session (see
 | `s` | skip the step (keep what is there) |
 | `n` / `→` | next step |
 | `b` / `←` | previous step |
+| `tab` / `shift+tab` | focus the ‹ Back / Next › buttons; `↵` or a click presses one |
 | `r` | Checks: check again (after installing something) |
 | `c` | Checks: copy the selected row's install command (OSC 52) |
-| `w` | Summary: write |
+| `w` | Summary: write (the Apply button) |
 | `q` / `esc` | quit without writing (asks first if there are changes) |
 | `?` | help |
 
@@ -85,7 +94,14 @@ effort, for example `claude:opus@max` or `pi:openai/gpt-5.5@high`. A bad SPEC
 is refused and the step says why. Changing what the workers run applies to
 every starter worker.
 
-**Team**: sets the number of starter workers (0 to 8). It has one row per
+**Team**: sets the number of starter workers. A team has at most 10 agents,
+the lead and reviewers included (or more when the file's `max_agents` is
+already higher), so the count stops at what fits: 9 with no reviewer, fewer
+with each review lane. Turning a lane on lowers a count that no longer
+fits, and says so. `max_agents` adjusts automatically: when the lead,
+workers and reviewers outnumber it, the Summary raises it to fit, showing
+a line such as `max_agents 6 → 10 (fits the 10 agents chosen)`. A larger
+`max_agents` is never lowered. The step has one row per
 review lane (`code`, `security` and `e2e`). Each lane is a reviewer agent
 with that `focus`, and every lane runs the reviewer's harness. Turning the
 last lane off removes the reviewer. Turning a lane on with no reviewer adds
@@ -106,7 +122,8 @@ It also sets the team file's `auto_restart_stale` and can save an SSH
 machine (`jonggrang machine add <target>`).
 
 **Summary**: shows a unified diff of the team file and of candi's
-`config.toml`, then the commands that would run. Press `w` to write.
+`config.toml`, then the commands that would run. Press `w` (or the Apply
+button) to write.
 
 ## What gets written
 

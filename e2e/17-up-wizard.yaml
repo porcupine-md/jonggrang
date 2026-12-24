@@ -4,7 +4,9 @@
 #   `--no-interactive` never prompt;
 # - the Session step (shown when $CANDI_SESSION does not decide it) lists
 #   the existing sessions and pre-fills the name field with the project's;
-# - Customize writes jonggrang.yaml (with --no-start nothing starts);
+# - Customize writes jonggrang.yaml (with --no-start nothing starts): 9
+#   workers raise max_agents to 10, and the Next / Back buttons move (tab,
+#   enter);
 # - Default starts the lead alone and writes no jonggrang.yaml.
 # Pane commands call ${E2E_BIN} by path (the login shell's PATH may differ).
 name: up-wizard
@@ -63,15 +65,31 @@ steps:
   - wait: jonggrang e2e screen "$P"
     expect: 'Who starts: the default team'
     timeout: 30
-  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["down"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
-  - name: the Summary says jonggrang.yaml would be written
+  - name: choose Customize, then down to its Workers row
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["down"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}' && for i in 1 2 3 4; do sleep 0.2; jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["down"]}' >/dev/null; done
+  - name: + past the cap stops at 9 workers
+    run: for i in 1 2 3 4 5 6 7 8 9 10; do jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["+"]}' >/dev/null; sleep 0.1; done
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)Workers\s+9\b.*\[ Next › \]'
+  - name: tab + enter presses Next; the Summary raises max_agents to fit
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - name: the Summary says jonggrang.yaml would be written, with max_agents 10
     wait: jonggrang e2e screen "$P"
-    expect: '(?s)What would be written.*jonggrang\.yaml'
-  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["w"]}'
+    expect: '(?s)What would be written.*max_agents 6 → 10 \(fits the 10 agents chosen\).*jonggrang\.yaml.*\[ Apply \]'
+  - name: tab tab focuses Back; enter returns to Team
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["tab"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Who starts: the default team'
+  - name: Team has no Back, so the focus moved to Next
+    wait: jonggrang e2e screen "$P"
+    expect: '↵ next\s+tab move'
+  - name: enter to the Summary, enter on Apply writes
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}' && sleep 0.5 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
   - wait: jonggrang e2e screen "$P"
     expect: 'up-exit=0'
-  - name: Customize wrote jonggrang.yaml and started nobody
-    run: test -s jonggrang.yaml && jonggrang --json status
+  - name: Customize wrote jonggrang.yaml (9 workers, max_agents 10) and started nobody
+    run: cat jonggrang.yaml && jonggrang --json status
+    expect: '(?s)max_agents: 10.*worker-9'
     not_expect: '"name": "lead"'
   - run: rm jonggrang.yaml
 

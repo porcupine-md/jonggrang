@@ -111,6 +111,7 @@ fn press(w: &mut UpWizard, keys: &str) -> Option<UpAction> {
             '\n' => KeyCode::Enter,
             '\x1b' => KeyCode::Esc,
             '\x08' => KeyCode::Backspace,
+            '\t' => KeyCode::Tab,
             '^' => KeyCode::Up,
             'v' => KeyCode::Down,
             c => KeyCode::Char(c),
@@ -452,4 +453,54 @@ fn up_no_start_takes_a_worker_count_and_the_viewer_tabs() {
     assert!(file.no_files && file.no_git, "written with --no-start");
     let run = team_flags(&a, false);
     assert!(!run.no_files && !run.no_git, "a run only leaves the tabs out");
+}
+
+#[test]
+fn up_customize_raises_max_agents_to_fit() {
+    // The project file says max_agents 4; Customize asks for 9 workers.
+    let mut w = wiz(Some(PROJECT_TEAM), None, &WizardArgs::default(), None);
+    press(&mut w, "v vvvv");
+    assert_eq!(w.choice, TeamChoice::Customize);
+    press(&mut w, "++++++++++++");
+    assert_eq!(w.team.cur.workers, 9);
+    press(&mut w, "n");
+    assert_eq!(w.step, UpStep::Summary);
+    let lines = w.summary_lines().join("\n");
+    assert!(!lines.contains("error:"), "{lines}");
+    assert!(
+        lines.contains("max_agents 4 → 10 (fits the 10 agents chosen)"),
+        "{lines}"
+    );
+    let p = w.outcome().unwrap().plan.unwrap();
+    assert_eq!((p.team.max_agents, p.team.agents.len()), (10, 10));
+}
+
+#[test]
+fn up_back_next_buttons_take_tab_enter_and_clicks() {
+    let mut w = wiz(None, None, &WizardArgs::default(), Some(sessions()));
+    // Team is the first step: no Back.
+    assert!(!nav_of(&w).back);
+    press(&mut w, "\t");
+    assert_eq!(w.focus, Some(Button::Next));
+    press(&mut w, "\n");
+    assert_eq!(w.step, UpStep::Session);
+    press(&mut w, "\t");
+    assert_eq!(w.focus, None);
+    press(&mut w, "\t");
+    assert_eq!(w.focus, Some(Button::Back));
+    press(&mut w, "\n");
+    assert_eq!(w.step, UpStep::Team);
+    assert_eq!(w.focus, Some(Button::Next));
+    // Clicks on the buttons row (row 22 of 24).
+    let area = Rect::new(0, 0, 80, 24);
+    assert_eq!(click(&mut w, area, 75, 22), None);
+    assert_eq!(w.step, UpStep::Session);
+    assert_eq!(click(&mut w, area, 75, 22), None);
+    assert_eq!(w.step, UpStep::Summary);
+    assert_eq!(nav_of(&w).next, "Apply + start");
+    let shown = render(&w, 80, 24);
+    assert!(shown.contains("[ Apply + start ]"), "{shown}");
+    assert_eq!(click(&mut w, area, 75, 22), Some(UpAction::Write));
+    assert_eq!(click(&mut w, area, 4, 22), None);
+    assert_eq!(w.step, UpStep::Session);
 }

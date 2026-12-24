@@ -35,6 +35,6 @@
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                                                                                                      │
 ╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────────────────────────────────────────────╯
- r recheck  c copy install  b back  n next  q quit  ? help
+                                                                                                             [ Next › ]
+ r recheck  c copy install  n next  tab buttons  q quit  ? help

@@ -113,6 +113,7 @@ fn press(o: &mut Onboard, keys: &str) -> Option<Action> {
         let code = match c {
             '\n' => KeyCode::Enter,
             '\x1b' => KeyCode::Esc,
+            '\t' => KeyCode::Tab,
             '<' => KeyCode::Left,
             '>' => KeyCode::Right,
             '^' => KeyCode::Up,
@@ -472,4 +473,125 @@ fn onboard_step_snapshots() {
     assert!(o.editing.is_some());
     snapshot("onboard_harnesses_editing_80", &render(&o, 80, 24));
     let _ = PathBuf::new();
+}
+
+/// A global file with the lead alone and the default max_agents 6.
+const LEAD_ONLY: &str = "\
+max_agents: 6
+tabs:
+  - name: team
+    layout: main-top
+    board: right
+agents:
+  - name: lead
+    role: lead
+    harness: claude
+    tab: team
+";
+
+fn onboard_file(team: &Path, src: &str) -> Onboard {
+    std::fs::write(team, src).unwrap();
+    Onboard::new(
+        team.to_path_buf(),
+        loaded(src),
+        None,
+        report(),
+        &WizardArgs::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn onboard_raises_max_agents_to_fit_the_team() {
+    let d = tempfile::tempdir().unwrap();
+    let team = d.path().join("jonggrang.yaml");
+    let mut o = onboard_file(&team, LEAD_ONLY);
+    press(&mut o, "nn");
+    assert_eq!(o.step, Step::Team);
+    // The workers count stops at 9: the lead takes the tenth slot.
+    assert_eq!(o.workers_cap(), 9);
+    press(&mut o, "+++++++++++");
+    assert_eq!(o.cur.workers, 9);
+    press(&mut o, "\n\x1b");
+    o.editing = Some((Field::Workers, "10".into()));
+    o.commit();
+    assert!(o.flash.as_deref().unwrap().contains("at most 9"), "{:?}", o.flash);
+    o.editing = None;
+    o.flash = None;
+    press(&mut o, "nnn");
+    assert_eq!(o.step, Step::Summary);
+    let lines = o.summary_lines().join("\n");
+    assert!(!lines.contains("error:"), "{lines}");
+    assert!(
+        lines.starts_with("max_agents 6 → 10 (fits the 10 agents chosen)"),
+        "{lines}"
+    );
+    assert!(lines.contains("+max_agents: 10"), "{lines}");
+    assert_eq!(press(&mut o, "w"), Some(Action::Write));
+    apply(&o.changes().unwrap(), &mut |_: &[&str]| Ok(0)).unwrap();
+    let t = Team::parse(&std::fs::read_to_string(&team).unwrap()).unwrap();
+    assert_eq!((t.max_agents, t.agents.len()), (10, 10));
+}
+
+#[test]
+fn onboard_keeps_a_larger_max_agents() {
+    let d = tempfile::tempdir().unwrap();
+    let team = d.path().join("jonggrang.yaml");
+    let src = LEAD_ONLY.replace("max_agents: 6", "max_agents: 8");
+    let mut o = onboard_file(&team, &src);
+    press(&mut o, "nn+");
+    assert_eq!(o.cur.workers, 1);
+    assert_eq!(o.max_agents_fit(), None);
+    let c = o.changes().unwrap();
+    assert_eq!(c.fit, None);
+    assert_eq!(c.team.unwrap().team.max_agents, 8);
+}
+
+#[test]
+fn onboard_a_review_lane_lowers_workers_that_no_longer_fit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut o = onboard_file(&d.path().join("jonggrang.yaml"), LEAD_ONLY);
+    press(&mut o, "nn");
+    o.cur.workers = 9;
+    // Review lane: code on → lead + reviewer leave room for 8 workers.
+    press(&mut o, "v ");
+    assert_eq!(o.cur.workers, 8);
+    assert!(o.flash.as_deref().unwrap().contains("workers lowered to 8"));
+    assert_eq!(o.workers_cap(), 8);
+}
+
+#[test]
+fn onboard_back_next_buttons_take_tab_enter_and_clicks() {
+    let mut o = onboard();
+    // The first step has no Back: Tab focuses Next, ↵ presses it.
+    assert!(!nav(&o).back);
+    press(&mut o, "\t");
+    assert_eq!(o.focus, Some(Button::Next));
+    press(&mut o, "\n");
+    assert_eq!(o.step, Step::Harnesses);
+    assert_eq!(o.focus, Some(Button::Next));
+    // Shift-Tab goes back to Back; ↵ presses it.
+    o.focus = nav(&o).tab(o.focus, true);
+    assert_eq!(o.focus, Some(Button::Back));
+    press(&mut o, "\n");
+    assert_eq!(o.step, Step::Checks);
+    // Back is gone on the first step: the focus moves to Next.
+    assert_eq!(o.focus, Some(Button::Next));
+    // ↓ returns to the rows; ↵ then acts on them again.
+    press(&mut o, "v");
+    assert_eq!(o.focus, None);
+    // Clicks: Next at the right of the buttons row (row 22 of 24).
+    let area = Rect::new(0, 0, 80, 24);
+    assert_eq!(click(&mut o, area, 75, 22), None);
+    assert_eq!(o.step, Step::Harnesses);
+    assert_eq!(click(&mut o, area, 4, 22), None);
+    assert_eq!(o.step, Step::Checks);
+    assert_eq!(click(&mut o, area, 40, 22), None);
+    assert_eq!(o.step, Step::Checks);
+    // On the Summary, Next is Apply: it hands the changes over (as w).
+    o.go(Step::Summary);
+    assert_eq!(nav(&o).next, "Apply");
+    assert_eq!(click(&mut o, area, 75, 22), Some(Action::Write));
+    let shown = render(&o, 80, 24);
+    assert!(shown.contains("[ ‹ Back ]") && shown.contains("[ Apply ]"), "{shown}");
 }
