@@ -7,6 +7,7 @@ five-minute quick start. These pages hold the details.
 
 | Page | What it covers |
 |---|---|
+| [Onboarding](onboard.md) | `jonggrang onboard` (alias `setup`): the setup wizard, re-runnable; `--check` reports the machine |
 | [Getting started](guide.md) | `init`, where harness config lives, adding tasks and plans, task statuses, starting and watching a team |
 | [Teams](teams.md) | `jonggrang.yaml`, tabs and placement, compact mode, agents and profiles, autoscale, automations, harnesses (Claude Code, Pi, Codex, opencode), the global team config and the team wizard |
 | [Keybindings](keybindings.md) | candi terminal keys, the pane menu, board keys |

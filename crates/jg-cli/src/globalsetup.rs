@@ -1,12 +1,12 @@
-//! `jonggrang setup`: create or edit the global team config
-//! (`$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml`, see [`team::global_path`])
-//! with the team wizard ([`crate::wizard`], shared with `init` and
-//! `team set`).
+//! The flag-driven side of `jonggrang onboard` / `setup`: create or edit
+//! the global team config (`$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml`, see
+//! [`team::global_path`]) with the team wizard ([`crate::wizard`], shared
+//! with `init` and `team set`).
 //!
-//! Interactive on a terminal (questions pre-filled from the file, the diff
-//! shown before writing); otherwise driven by flags, written only with
-//! `--yes`. Only that file (and, when comments are lost, its `.bak`) is
-//! ever written.
+//! `onboard` calls it without a terminal or with `--yes` / `--print` /
+//! `--json` (on a terminal it runs its own full-screen wizard,
+//! [`crate::onboard`]). Driven by flags, written only with `--yes`. Only
+//! that file (and, when comments are lost, its `.bak`) is ever written.
 use crate::task::print_json;
 #[cfg(doc)]
 use crate::team;

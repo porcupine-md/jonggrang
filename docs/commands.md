@@ -3,7 +3,7 @@
 | Command | What |
 |---|---|
 | `jonggrang init` | create `.jonggrang/`; create or edit the team file with the team wizard; remove harness files older inits wrote into the project |
-| `jonggrang setup` | create or edit the global team config (the same wizard) |
+| `jonggrang onboard` | guided setup, re-runnable (alias `setup`): checks, harnesses, team, candi integrations and preferences, then a diff before writing; `--check` reports the machine only ([Onboarding](onboard.md)) |
 | `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |

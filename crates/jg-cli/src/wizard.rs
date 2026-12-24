@@ -108,7 +108,7 @@ impl Sel {
         s
     }
 
-    fn of(a: &AgentSpec) -> Sel {
+    pub(crate) fn of(a: &AgentSpec) -> Sel {
         Sel {
             harness: a.harness.clone(),
             model: a.model.clone(),
@@ -134,7 +134,7 @@ impl Sel {
 
     /// Put this selection on `a`. A profile the agent names is kept only
     /// when it still gives exactly this selection.
-    fn set_on(&self, a: &mut AgentSpec, profiles: &BTreeMap<String, Profile>) {
+    pub(crate) fn set_on(&self, a: &mut AgentSpec, profiles: &BTreeMap<String, Profile>) {
         a.harness = self.harness.clone();
         a.model = self.model.clone();
         a.effort = self.effort.clone();
@@ -333,7 +333,7 @@ fn extra_tab(name: &str, kind: TabKind) -> TabSpec {
 
 /// `base` unless a tab or agent (per `taken`) already has it, else
 /// `base-2`, `base-3`, …
-fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.into();
     }
@@ -607,7 +607,9 @@ const MANAGED: &[&str] = &[
     "tabs",
     "agents",
     "profiles",
+    "autoscale",
     "reuse_gone",
+    "auto_restart_stale",
 ];
 
 /// The result of [`edit_yaml`].

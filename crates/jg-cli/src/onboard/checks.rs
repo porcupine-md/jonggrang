@@ -161,6 +161,8 @@ pub struct Harness {
     pub semver: Option<String>,
     pub hint: Option<&'static str>,
     pub candi: Candi,
+    /// The file candi's integration lives in (what an install writes).
+    pub candi_path: Option<PathBuf>,
 }
 
 /// The personal team file.
@@ -211,10 +213,11 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
         })
 }
 
-/// candi's `integration status` lines (`label: state (path)`) → state by
-/// harness name. candi labels antigravity `antigravity-cli` and marks
-/// experimental ones `letta (experimental)`.
-pub fn parse_candi_status(out: &str) -> BTreeMap<String, Candi> {
+/// candi's `integration status` lines (`label: state (path)`) → state and
+/// path by harness name. candi labels antigravity `antigravity-cli` and
+/// marks experimental ones `letta (experimental)`; `needs repair` counts as
+/// outdated.
+pub fn parse_candi_status(out: &str) -> BTreeMap<String, (Candi, Option<PathBuf>)> {
     out.lines()
         .filter_map(|l| {
             let (label, rest) = l.split_once(':')?;
@@ -230,12 +233,17 @@ pub fn parse_candi_status(out: &str) -> BTreeMap<String, Candi> {
                 Candi::Missing
             } else if rest.starts_with("current") {
                 Candi::Installed
-            } else if rest.starts_with("outdated") {
+            } else if rest.starts_with("outdated") || rest.starts_with("needs repair") {
                 Candi::Outdated
             } else {
                 return None;
             };
-            Some((label.to_string(), state))
+            let path = rest
+                .rsplit_once(" (")
+                .and_then(|(_, p)| p.trim_end().strip_suffix(')'))
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from);
+            Some((label.to_string(), (state, path)))
         })
         .collect()
 }
@@ -362,7 +370,8 @@ pub fn report(p: &dyn Probe, global_config: Option<PathBuf>) -> Report {
             path,
             version,
             hint: hint(s.name),
-            candi: candi.get(s.name).copied().unwrap_or(Candi::Unknown),
+            candi: candi.get(s.name).map_or(Candi::Unknown, |c| c.0),
+            candi_path: candi.get(s.name).and_then(|c| c.1.clone()),
         })
         .collect();
     let present = global_config.as_deref().is_some_and(|c| p.is_file(c));
@@ -508,30 +517,30 @@ pub fn run(json: bool) -> anyhow::Result<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fake {
     use super::*;
     use std::collections::{BTreeSet, HashMap};
 
     /// A machine with exactly `cmds` on PATH (at /bin/<cmd>), each answering
     /// `--version` from `versions`.
     #[derive(Default)]
-    struct Fake {
-        cmds: BTreeSet<String>,
-        versions: HashMap<String, String>,
-        vars: HashMap<String, String>,
-        files: BTreeSet<PathBuf>,
-        exe: Option<PathBuf>,
-        candi: Option<String>,
+    pub struct Fake {
+        pub cmds: BTreeSet<String>,
+        pub versions: HashMap<String, String>,
+        pub vars: HashMap<String, String>,
+        pub files: BTreeSet<PathBuf>,
+        pub exe: Option<PathBuf>,
+        pub candi: Option<String>,
     }
 
     impl Fake {
-        fn with(cmds: &[&str]) -> Fake {
+        pub fn with(cmds: &[&str]) -> Fake {
             Fake {
                 cmds: cmds.iter().map(|c| c.to_string()).collect(),
                 ..Fake::default()
             }
         }
-        fn ver(mut self, cmd: &str, v: &str) -> Fake {
+        pub fn ver(mut self, cmd: &str, v: &str) -> Fake {
             self.versions.insert(cmd.into(), v.into());
             self
         }
@@ -564,6 +573,12 @@ mod tests {
             self.candi.clone()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Fake;
+    use super::*;
 
     fn t<'a>(r: &'a Report, name: &str) -> &'a Tool {
         r.tools.iter().find(|t| t.name == name).unwrap()
@@ -675,6 +690,13 @@ mod tests {
         assert_eq!(h(&r, "codex").candi, Candi::Missing);
         assert_eq!(h(&r, "antigravity").candi, Candi::Missing);
         assert_eq!(h(&r, "letta").candi, Candi::Installed);
+        assert_eq!(
+            h(&r, "pi").candi_path,
+            Some(PathBuf::from(
+                "/h/.pi/agent/extensions/candi-agent-state.ts"
+            ))
+        );
+        assert_eq!(h(&r, "crush").candi_path, None);
         // No candi integration for crush.
         assert_eq!(h(&r, "crush").candi, Candi::Unknown);
     }

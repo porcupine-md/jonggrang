@@ -1,0 +1,24 @@
+ 1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
+ candi agent-state hooks (agent status in candi) to install or update.
+╭ 4 · Integrations ────────────────────────────────────────────────────────────╮
+│› claude  keep   candi: outdated                                              │
+│  pi      keep   candi: installed                                             │
+│  codex   keep   candi: missing                                               │
+│                                                                              │
+│  space: run `jonggrang runtime integration install claude`.                  │
+│  writes /home/u/.claude/hooks/candi-agent-state.sh                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ space change  ↵ edit  s skip  b back  n next  q quit  ? help

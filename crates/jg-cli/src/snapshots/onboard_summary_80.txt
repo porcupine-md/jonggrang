@@ -1,0 +1,24 @@
+ 1 Checks · 2 Harnesses · 3 Team• · 4 Integrations• · 5 Preferences• · 6 Summary
+ Every file that would change. w writes; nothing is written before.
+╭ 6 · Summary ─────────────────────────────────────────────────────────────────╮
+│ --- /home/u/.config/jonggrang/jonggrang.yaml                                 │
+│ +++ /home/u/.config/jonggrang/jonggrang.yaml                                 │
+│ @@ -6,27 +6,31 @@                                                            │
+│      board: right                                                            │
+│  agents:                                                                     │
+│ -  - name: lead                                                              │
+│ -    role: lead                                                              │
+│ -    harness: claude                                                         │
+│ -    model: opus                                                             │
+│ -    effort: max                                                             │
+│ -    tab: team                                                               │
+│ -  - name: worker-1                                                          │
+│ -    role: worker                                                            │
+│ -    harness: pi                                                             │
+│ -    tab: team                                                               │
+│ -  - name: worker-2                                                          │
+│ -    role: worker                                                            │
+│ -    harness: pi                                                             │
+│ -    tab: team                                                               │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ w write  ↑↓ scroll  b back  q quit  ? help

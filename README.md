@@ -69,7 +69,10 @@ PREFIX=/usr/local scripts/install.sh
 
 To run a team you also need the CLI of each harness you use on `PATH`
 (`claude`, `pi`, `codex`, `opencode`). Check with `jonggrang --version`
-(prints `jonggrang X (candi Y)`) and `jonggrang doctor` (candi socket, agent
+(prints `jonggrang X (candi Y)`), `jonggrang onboard` (a setup wizard that
+checks the machine, shows install commands for missing harnesses, and sets up
+the team, candi integrations and preferences; see
+[Onboarding](docs/onboard.md)) and `jonggrang doctor` (candi socket, agent
 CLIs, hooks, database, gitignore, and for the security lane git, node and the
 security-audit skill).
 
@@ -124,6 +127,7 @@ Next: [Getting started](docs/guide.md) has the full tour, and
 All pages live in [docs/](docs/README.md).
 
 - Using jonggrang
+  - [Onboarding](docs/onboard.md): `jonggrang onboard`, the setup wizard (alias `setup`)
   - [Getting started](docs/guide.md): init, harness config, tasks and plans, starting and watching a team
   - [Teams](docs/teams.md): `jonggrang.yaml`, placement, compact mode, autoscale, automations, harnesses, global team config
   - [Keybindings](docs/keybindings.md): terminal, pane menu and board keys

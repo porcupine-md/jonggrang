@@ -1,0 +1,40 @@
+ 1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
+ candi theme and prefix key, upgrades, restarts, an SSH machine.
+╭ 5 · Preferences ─────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│› candi theme           nord                                                                                          │
+│  candi prefix key      ctrl+b                                                                                        │
+│  Upgrade sessions      on                                                                                            │
+│  Restart stale agents  on                                                                                            │
+│  Add SSH machine       none                                                                                          │
+│                                                                                                                      │
+│  candi's colours ([theme] name in candi's config.toml).                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────────────────────────────────────────────╯
+ space change  ↵ edit  s skip  b back  n next  q quit  ? help

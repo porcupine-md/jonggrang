@@ -1,0 +1,115 @@
+# Onboarding: `jonggrang onboard`
+
+`jonggrang onboard` (also `jonggrang setup`) sets up a machine for
+jonggrang. You can run it again at any time. On a terminal it opens a
+full-screen wizard with six steps:
+
+1. **Checks**: what this machine has
+2. **Harnesses**: what the lead, the workers and the reviewer run
+3. **Team**: worker count, review lanes, autoscale, placement
+4. **Integrations**: candi's agent-state hooks for installed harnesses
+5. **Preferences**: candi theme and prefix key, session upgrades, stale-agent
+   restarts, a saved SSH machine
+6. **Summary**: the diff of every file that would change; `w` writes
+
+Each step starts from what is already there: the global team file
+`~/.config/jonggrang/jonggrang.yaml` (`$XDG_CONFIG_HOME`), candi's
+`config.toml` and candi's installed integrations. You can change or skip any
+step. Skipping a step keeps what is there and undoes any edits you made on
+it. Nothing is written before the Summary, and quitting writes nothing. A step
+with changes is marked `•` in the step bar, and a changed value shows
+`(was …)`.
+
+```bash
+jonggrang onboard                     # the wizard
+jonggrang onboard --check             # step 1 only, as text (exit 1 if a required tool is missing)
+jonggrang --json onboard --check      # the same as JSON
+jonggrang setup --lead claude:opus@max --workers 2 --yes   # no wizard: flags edit the global team file
+```
+
+## Keys
+
+| Key | What |
+|---|---|
+| `↑` `↓` / `j` `k` | move (on the Summary: scroll) |
+| `space` | change the selected value: cycle a harness, theme or placement; toggle a lane, autoscale or integration |
+| `↵` | edit as text: a SPEC (`KIND[:MODEL][@EFFORT]`), the worker count, the prefix key, an SSH target |
+| `+` / `-` | the worker count |
+| `s` | skip the step (keep what is there) |
+| `n` / `→` | next step |
+| `b` / `←` | previous step |
+| `r` | Checks: check again (after installing something) |
+| `c` | Checks: copy the selected row's install command (OSC 52) |
+| `w` | Summary: write |
+| `q` / `esc` | quit without writing (asks first if there are changes) |
+| `?` | help |
+
+## The steps
+
+**Checks** lists the required tools (git and a shell) and the recommended
+ones (ssh for [remote teams](remote.md), node 18 or later for the security
+review lane). It shows each harness jonggrang supports: whether it is
+installed, its version and its candi integration state. A missing harness
+shows its official install command, such as
+`npm i -g @anthropic-ai/claude-code`. The step also shows whether the global
+team file exists and whether the `jonggrang` on `PATH` is the copy you are
+running.
+
+**Harnesses**: `space` cycles the lead, workers and reviewer through the
+harnesses found on this machine. Use `↵` to type a full SPEC with a model and
+effort, for example `claude:opus@max` or `pi:openai/gpt-5.5@high`. A bad SPEC
+is refused and the step says why. Changing what the workers run applies to
+every starter worker.
+
+**Team**: sets the number of starter workers (0 to 8). It has one row per
+review lane (`code`, `security` and `e2e`). Each lane is a reviewer agent
+with that `focus`, and every lane runs the reviewer's harness. Turning the
+last lane off removes the reviewer. Turning a lane on with no reviewer adds
+one, running the lead's harness. The step also sets `autoscale.enabled` and
+`placement` (`tab`, `role` or `pane`; see [Teams](teams.md)).
+
+**Integrations**: for each installed harness that candi can hook, choose
+whether to run `jonggrang runtime integration install <harness>`. Each row
+shows candi's state (installed, outdated or missing) and the file the
+install writes.
+
+**Preferences**: edits candi's `config.toml`:
+- `[theme] name`
+- `[keys] prefix`
+- `[session] auto_upgrade`
+
+It also sets the team file's `auto_restart_stale` and can save an SSH
+machine (`jonggrang machine add <target>`).
+
+**Summary**: shows a unified diff of the team file and of candi's
+`config.toml`, then the commands that would run. Press `w` to write.
+
+## What gets written
+
+- **The team file** is edited in place, the same way as by the team wizard
+  (see [Teams](teams.md#global-team-config)). Only the top-level keys whose
+  value changed are rewritten. Comments, key order and other keys stay as
+  they are. If a rewritten key loses comments, the old file is kept as
+  `jonggrang.yaml.bak`. Onboard also manages `autoscale:` (only `enabled`
+  changes) and `auto_restart_stale:`.
+- **candi's `config.toml`** (`$CANDI_CONFIG_PATH`, else
+  `~/.config/candi/config.toml`) is edited key by key. Other lines and
+  comments are kept. A key you set back to candi's default is left out. A
+  `config.toml` that does not parse is left alone, and the candi
+  preferences are hidden.
+- **Integrations and the SSH machine** run after the files are written, as
+  `jonggrang runtime integration install <harness>` and
+  `jonggrang machine add <target>`. A failing command is reported along with
+  the command to retry.
+
+## Without a terminal
+
+When there is no terminal, or with `--yes`, `--print` or `--json`,
+`onboard`/`setup` uses the flag-driven team wizard:
+- the flags edit the global team file;
+- `--yes` writes it;
+- `--print` shows the result and writes nothing.
+
+The flags are listed in [Teams](teams.md#global-team-config). On a terminal,
+the same flags pre-fill the wizard. For example, `jonggrang onboard --workers 3`
+opens with three workers.

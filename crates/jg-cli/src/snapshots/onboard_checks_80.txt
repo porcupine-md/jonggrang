@@ -1,0 +1,24 @@
+ 1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
+ What this machine has. Missing tools show how to install them.
+╭ 1 · Checks ──────────────────────────────────────────────────────────────────╮
+│› ✔ git      required    git version 2.43.0                                   │
+│  ✔ shell    required    /bin/sh                                              │
+│  ! ssh      recommended not found (looked for ssh)                           │
+│  ! node     recommended v16.0.0: needs node 18+                              │
+│  ✔ claude   2.1.3       candi outdated                                       │
+│  ✔ pi       1.8.0       candi ✔                                              │
+│  ✔ codex    0.46.0      candi missing                                        │
+│  · opencode missing     npm i -g opencode-ai                                 │
+│  · gemini   missing     npm i -g @google/gemini-cli                          │
+│  · qwen     missing     npm i -g @qwen-code/qwen-code                        │
+│  · copilot  missing     npm i -g @github/copilot                             │
+│  · kimi     missing     uv tool install --python 3.13 kimi-cli               │
+│  · crush    missing     npm i -g @charmland/crush                            │
+│  · omp      missing     bun install -g @oh-my-pi/pi-coding-agent             │
+│  · kilo     missing     npm i -g @kilocode/cli                               │
+│  · qodercli missing     curl -fsSL https://qoder.com/install | bash          │
+│                                                                              │
+│  team file  none yet (/home/u/.config/jonggrang/jonggrang.yaml)              │
+│  on PATH    /bin/jonggrang                                                   │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ r recheck  c copy install  b back  n next  q quit  ? help

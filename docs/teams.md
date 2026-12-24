@@ -311,13 +311,16 @@ with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 
 ## Global team config
 
-`jonggrang setup` creates or edits `~/.config/jonggrang/jonggrang.yaml`
-(`$XDG_CONFIG_HOME`), the team `up` uses in projects without their own file.
+`jonggrang setup` (an alias of `jonggrang onboard`) creates or edits
+`~/.config/jonggrang/jonggrang.yaml` (`$XDG_CONFIG_HOME`), the team `up` uses
+in projects without their own file. On a terminal it opens the full-screen
+onboarding wizard ([Onboarding](onboard.md)); without one, or with `--yes`,
+`--print` or `--json`, the flags below drive it.
 `jonggrang init` runs the same team wizard on the project's `jonggrang.yaml`
 (after asking which harnesses to wire, defaulting to the ones on PATH), with
 the same flags.
 
-On a terminal the wizard asks: the lead, starter workers (how many; all the
+On a terminal `init` asks: the lead, starter workers (how many; all the
 same or each its own), a reviewer (or none), profiles, `max_agents`, team tab
 layout, board position, files and git tabs, and `reuse_gone`. Every agent is
 a SPEC, `KIND[:MODEL][@EFFORT]`: `claude`, `claude:opus@max`,
@@ -332,7 +335,7 @@ kept as `jonggrang.yaml.bak`, and the run says so. A new file starts from
 the defaults (for `init`, the commented example).
 
 ```bash
-jonggrang setup                                   # interactive
+jonggrang onboard                                 # the full-screen wizard (also: setup)
 jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
 jonggrang setup --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
 jonggrang init --agents claude,codex --lead claude@high --workers 1 --yes

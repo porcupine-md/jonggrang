@@ -1,0 +1,40 @@
+ 1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
+ How many workers, which review lanes, autoscale and placement.
+╭ 3 · Team ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│› Workers                2                                                                                            │
+│  Review lane: code      on                                                                                           │
+│  Review lane: security  on                                                                                           │
+│  Review lane: e2e       off                                                                                          │
+│  Autoscale              on                                                                                           │
+│  Placement              tab                                                                                          │
+│                                                                                                                      │
+│  Starter workers `up` starts; space, + and - change it, ↵ types it.                                                  │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────────────────────────────────────────────╯
+ space change  ↵ edit  s skip  b back  n next  q quit  ? help

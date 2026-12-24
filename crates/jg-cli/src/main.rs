@@ -74,17 +74,21 @@ pub struct AgentArg {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create or edit the global team config
-    /// (~/.config/jonggrang/jonggrang.yaml) with the team wizard: asks on a
-    /// terminal (pre-filled from the file, diff shown before writing), else
-    /// flags (written with --yes). Agents are KIND[:MODEL][@EFFORT].
+    /// Guided setup, re-runnable (alias: setup). On a terminal a full-screen
+    /// wizard: 1 Checks 2 Harnesses 3 Team 4 Integrations 5 Preferences
+    /// 6 Summary, each pre-filled from the global team file
+    /// (~/.config/jonggrang/jonggrang.yaml) and candi's config.toml; change
+    /// or skip (keep) any step, review the diff, w writes. Without a
+    /// terminal, or with --yes/--print: the flags edit the global team file
+    /// (written with --yes). Agents are KIND[:MODEL][@EFFORT].
     ///
     /// Examples:
-    ///   jonggrang setup
+    ///   jonggrang onboard
+    ///   jonggrang onboard --check
     ///   jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
     ///   jonggrang setup --reviewer codex@high --profile deep=pi@high --print
-    #[command(verbatim_doc_comment)]
-    Setup(wizard::WizardArgs),
+    #[command(verbatim_doc_comment, alias = "setup")]
+    Onboard(onboard::OnboardArgs),
     /// Create .jonggrang/, git-ignore it, wire harnesses, and create or edit
     /// the project's jonggrang.yaml with the team wizard (the flags of
     /// `setup`; asks on a terminal).
@@ -209,10 +213,6 @@ enum Cmd {
     Git(files::GitArgs),
     /// Check candi, agent CLIs, hooks and the database.
     Doctor,
-    /// Guided setup (in progress): `onboard --check` reports the tools,
-    /// harnesses, candi integrations and config this machine has.
-    #[command(hide = true)]
-    Onboard(onboard::OnboardArgs),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -518,13 +518,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         return harnesscmd::list(&root, json);
     }
     let cmd = match cli.cmd {
-        Cmd::Setup(a) => return globalsetup::run(a, json),
         Cmd::Onboard(a) => return onboard::run(a, json),
         c => c,
     };
     let root = project::resolve_root(cli.root.as_deref());
     match cmd {
-        Cmd::Setup(_) | Cmd::Onboard(_) => unreachable!("handled above"),
+        Cmd::Onboard(_) => unreachable!("handled above"),
         Cmd::Init(a) => setup::init(&root, a, json),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor => setup::doctor(&root, json),
