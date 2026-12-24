@@ -74,11 +74,12 @@ jobs:
             os: ubuntu-22.04
           - target: linux-aarch64
             os: ubuntu-22.04-arm
-          # macos-13 is retired; macos-15-intel is GitHub's x86_64 macOS image.
+          # Older macOS images are retired. macos-15-intel is GitHub's
+          # x86_64 macOS image; macos-15 is Apple Silicon (arm64).
           - target: macos-x86_64
             os: macos-15-intel
           - target: macos-arm64
-            os: macos-14
+            os: macos-15
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:

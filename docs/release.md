@@ -46,7 +46,7 @@ without changing both.
 | Linux x86_64 | `ubuntu-22.04` | `jonggrang-linux-x86_64.tar.gz` |
 | Linux aarch64 | `ubuntu-22.04-arm` | `jonggrang-linux-aarch64.tar.gz` |
 | macOS x86_64 | `macos-15-intel` | `jonggrang-macos-x86_64.tar.gz` |
-| macOS arm64 | `macos-14` | `jonggrang-macos-arm64.tar.gz` |
+| macOS arm64 | `macos-15` | `jonggrang-macos-arm64.tar.gz` |
 
 - Asset names carry no version, so the "latest" URLs always work.
 - Each tarball holds exactly one file at its root: `jonggrang`, mode `0755`.
@@ -153,5 +153,9 @@ be their first test. Watch these:
   switch to a different arm64 runner. Cross-compiling would also need zig to
   target aarch64.
 - The `macos-15-intel` image name, and the notarization path end to end.
+  `macos-14` is retired (dry run 51497173454 never started the arm64 job:
+  "macos-14-arm64-us-default is not supported"), so arm64 builds on
+  `macos-15`. `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary running on
+  older macOS whatever the runner version.
 - The pinned action SHAs: the checkout, rust-toolchain, setup-zig and
   rust-cache pins are copied from `candi/.github/workflows/ci.yml`.
