@@ -12,9 +12,9 @@ jonggrang branch close feat/login-page # or by slug: branch close feat-login-pag
 
 ## Start a branch team
 
-![jonggrang branch feat/login-page makes the worktree and starts its lead; branch list shows it; in candi a second space, feat-login-page, sits beside the main team](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-create.gif)
+![In candi: right-click the jonggrang:demo-app space, choose New branch…, type feat/login-page; the feat-login-page space opens with its own lead and board, then a click on each space switches between the two teams](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-new-candi.gif)
 
-`branch feat/login-page` makes a worktree and starts its team in a second space, then `branch list` and `attach` show it.
+Right-click the space, choose **New branch…**, type the name. The new space opens with its own lead. Click a space in the sidebar to switch.
 
 `branch [name]` takes a git branch name as you would write it, usually
 `<type>/<feature>`: `feat/login-page`, `fix/x`, `login`. The name is used
@@ -88,9 +88,9 @@ branch --help`). `--no-team` only creates the worktree.
 
 ## Close a branch team
 
-![jonggrang branch close feat/login-page: no push, a warning that lists the uncommitted login.html, a confirm, then branch list is empty and git branch still shows feat/login-page](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close.gif)
+![In candi: Split down from the pane menu, then jonggrang branch close feat/login-page in the new shell pane; answer n to the push and y to the delete; the feat-login-page space leaves the sidebar and git branch still lists feat/login-page](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close-candi.gif)
 
-`branch close` without a push lists what would be lost, asks to confirm, and keeps the branch.
+In a shell pane (pane menu, **Split down**), `branch close` asks about the push, lists what would be lost and asks to confirm. The space leaves the sidebar. The branch stays.
 
 `branch close [branch-or-slug]` closes a branch team. With no name it
 closes the branch worktree you are in. The steps:
