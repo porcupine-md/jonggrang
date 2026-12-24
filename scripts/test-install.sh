@@ -24,7 +24,9 @@ make_release() { # dir version
     t="$(mktemp -d "$work/build.XXXX")"
     # Records every call's arguments in $JG_FAKE_LOG (when set), so tests can
     # tell whether the installer ran `jonggrang onboard`.
-    printf '#!/bin/sh\n[ -n "${JG_FAKE_LOG:-}" ] && echo "$*" >>"$JG_FAKE_LOG"\necho "jonggrang %s (candi fake)"\n' "$v" >"$t/jonggrang"
+    # Its stdin device goes to $JG_FAKE_LOG.tty (onboard must get the real
+    # terminal, e.g. /dev/pts/3, not the /dev/tty alias macOS cannot poll).
+    printf '#!/bin/sh\n[ -n "${JG_FAKE_LOG:-}" ] && echo "$*" >>"$JG_FAKE_LOG" && { tty || :; } >"$JG_FAKE_LOG.tty"\necho "jonggrang %s (candi fake)"\n' "$v" >"$t/jonggrang"
     chmod 0755 "$t/jonggrang"
     for p in linux-x86_64 linux-aarch64 macos-x86_64 macos-arm64; do
         tar -czf "$d/jonggrang-$p.tar.gz" -C "$t" jonggrang
@@ -152,6 +154,10 @@ if script -qec true /dev/null >/dev/null 2>&1 </dev/null; then
     out="$(on_tty y)" || fail "tty install failed: $out"
     echo "$out" | grep -q "Run onboarding now" || fail "no onboarding prompt on a TTY: $out"
     grep -q '^onboard$' "$log" || fail "onboard not run after yes: $out"
+    stdin_dev="$(cat "$log.tty")"
+    case "$stdin_dev" in
+        /dev/tty | "not a tty" | "") fail "onboard stdin is '$stdin_dev', not the real terminal device" ;;
+    esac
     : >"$log"
     out="$(on_tty "")" || fail "tty install failed: $out"
     grep -q '^onboard$' "$log" || fail "onboard not run on Enter (default yes): $out"
@@ -163,7 +169,7 @@ if script -qec true /dev/null >/dev/null 2>&1 </dev/null; then
     out="$(on_tty y JONGGRANG_NO_ONBOARD=1)" || fail "tty install failed: $out"
     echo "$out" | grep -q "Run onboarding now" && fail "asked despite JONGGRANG_NO_ONBOARD=1"
     grep -q '^onboard' "$log" && fail "onboard ran with JONGGRANG_NO_ONBOARD=1 on a TTY"
-    pass "on a TTY: asks, runs onboard on yes/Enter, not on no or JONGGRANG_NO_ONBOARD=1"
+    pass "on a TTY: asks, runs onboard on yes/Enter (stdin = real device, not /dev/tty), not on no or JONGGRANG_NO_ONBOARD=1"
 else
     echo "# skip: no util-linux script(1) for the TTY checks"
 fi

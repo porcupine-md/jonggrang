@@ -30,6 +30,16 @@ pub struct OnboardArgs {
     pub team: WizardArgs,
 }
 
+/// Read the next terminal event for a wizard. When crossterm cannot set up
+/// its input reader (stdin is not a pollable terminal, e.g. the macOS
+/// `/dev/tty` alias before `use-dev-tty`), say so plainly instead of the
+/// bare "Failed to initialize input reader"; `cmd` is what to run instead.
+pub fn read_event(cmd: &str) -> anyhow::Result<ratatui::crossterm::event::Event> {
+    ratatui::crossterm::event::read().map_err(|e| {
+        anyhow::anyhow!("could not read the terminal ({e}); run `{cmd}` from your shell")
+    })
+}
+
 pub fn run(a: OnboardArgs, json: bool) -> anyhow::Result<i32> {
     if a.check {
         return checks::run(json);

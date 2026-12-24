@@ -22,7 +22,7 @@ use crate::orchestrate::UpArgs;
 use crate::team::{self, Team};
 use crate::wizard::{self, Target, WizardArgs};
 use jg_proto::Role;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -891,7 +891,7 @@ pub fn run_tui(mut w: UpWizard) -> anyhow::Result<Option<UpOutcome>> {
     let res = (|| -> anyhow::Result<Option<UpOutcome>> {
         loop {
             term.draw(|f| draw(f, &w))?;
-            let Event::Key(k) = event::read()? else {
+            let Event::Key(k) = crate::onboard::read_event("jonggrang up")? else {
                 continue;
             };
             if k.kind != KeyEventKind::Press {

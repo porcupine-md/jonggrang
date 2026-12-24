@@ -104,7 +104,19 @@ offer_onboard() {
         read -r answer </dev/tty || answer=n
         case "$answer" in
             "" | [Yy] | [Yy][Ee][Ss])
-                exec "$1" onboard </dev/tty ;;
+                # Give onboard the real device (e.g. /dev/ttys003), not the
+                # /dev/tty alias: macOS kqueue cannot poll the alias.
+                # `tty </dev/tty` would only name the alias: ask stdout (a
+                # terminal here), then ps for the controlling terminal.
+                t="$(tty 0<&1 2>/dev/null)" || t=""
+                if [ -z "$t" ] || [ "$t" = /dev/tty ] || [ ! -c "$t" ]; then
+                    t="$(ps -o tty= -p $$ 2>/dev/null | tr -d ' ')" || t=""
+                    t="/dev/${t#/dev/}"
+                fi
+                if [ "$t" = /dev/ ] || [ "$t" = /dev/? ] || [ ! -c "$t" ]; then
+                    t=/dev/tty
+                fi
+                exec "$1" onboard <"$t" ;;
         esac
     fi
     say "Next: jonggrang onboard"

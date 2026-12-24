@@ -6,7 +6,7 @@
 //! (`TestBackend` snapshots in `src/snapshots/onboard_*.txt`).
 use super::checks::{Candi, Need};
 use super::model::{Action, Changes, Field, Onboard, Step};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -570,7 +570,7 @@ pub fn run(mut o: Onboard) -> anyhow::Result<Option<Changes>> {
     let res = (|| -> anyhow::Result<Option<Changes>> {
         loop {
             term.draw(|f| draw(f, &o))?;
-            let Event::Key(k) = event::read()? else {
+            let Event::Key(k) = crate::onboard::read_event("jonggrang onboard")? else {
                 continue;
             };
             if k.kind != KeyEventKind::Press {

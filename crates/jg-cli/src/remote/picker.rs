@@ -12,7 +12,7 @@
 //! the up wizard's [`SessionInfo`] (`onboard::up::gather_sessions` locally,
 //! [`parse_remote_sessions`] for a remote host).
 use crate::onboard::up::SessionInfo;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -306,7 +306,7 @@ pub fn run(mut p: Picker) -> anyhow::Result<Option<String>> {
     let res = (|| -> anyhow::Result<Option<String>> {
         loop {
             term.draw(|f| draw(f, &p))?;
-            let Event::Key(k) = event::read()? else {
+            let Event::Key(k) = crate::onboard::read_event("jonggrang attach")? else {
                 continue;
             };
             if k.kind != KeyEventKind::Press {

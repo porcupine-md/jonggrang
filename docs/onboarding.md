@@ -137,3 +137,18 @@ When there is no terminal, or with `--yes`, `--print` or `--json`,
 The flags are listed in [Teams](teams.md#global-team-config). On a terminal,
 the same flags pre-fill the wizard. For example, `jonggrang onboard --workers 3`
 opens with three workers.
+
+## After `curl … | sh`, and macOS
+
+With `curl … | sh` the installer's stdin is the script, so when you answer
+yes to "Run onboarding now?" it starts `jonggrang onboard` with stdin taken
+from your real terminal device (for example `/dev/ttys003` on macOS or
+`/dev/pts/3` on Linux), falling back to `/dev/tty`. jonggrang's terminal
+UIs (onboard, the `up` wizard, the `attach` picker, the board and candi)
+read keys with a backend that also works on `/dev/tty` on macOS, whose
+kqueue cannot poll that device.
+
+If a wizard still cannot read the terminal, it restores the screen and
+exits non-zero with "could not read the terminal (…); run `jonggrang
+onboard` from your shell" (or `jonggrang up` / `jonggrang attach`): run
+that command directly in your shell.

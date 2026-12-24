@@ -5,6 +5,19 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
+## [Unreleased]
+
+### Fixed
+
+- macOS: answering yes to "Run onboarding now?" after `curl … | sh` no
+  longer ends with `error: Failed to initialize input reader`. The
+  terminal UIs read keys with crossterm's `use-dev-tty` backend (macOS
+  kqueue cannot poll `/dev/tty`), the installer starts `jonggrang onboard`
+  on the real terminal device instead of the `/dev/tty` alias, and
+  onboard, the `up` wizard and the `attach` picker explain a terminal they
+  cannot read ("run `jonggrang onboard` from your shell"), restore the
+  screen and exit non-zero.
+
 ## [0.31.0] - 2026-12-24
 
 ### Added
