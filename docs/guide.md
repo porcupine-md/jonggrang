@@ -198,3 +198,50 @@ claimed work put back on the queue. A waiting agent is never reclaimed for
 silence. Idle workers are nudged toward a ready task; idle reviewers are
 prompted toward tasks awaiting approval; with an `autoscale:` block the
 round also adds and stops workers (see [Teams](teams.md)).
+
+## Regenerating the README demo
+
+The README Quickstart GIF (`docs/assets/quickstart.gif`) and its stills
+(`docs/assets/quickstart-{onboard,up,workspace}.png`) are recorded by a
+script, not by hand:
+
+```bash
+scripts/demo/record.sh            # the real claude harness: lead + 1 worker, one tiny task
+scripts/demo/record.sh --fake     # the e2e fake harness: no API key, no cost (CI, offline)
+scripts/demo/record.sh --keep     # keep the sandbox under /tmp/jgdemo-<id> to look at
+```
+
+It needs `tmux`, `python3`, [agg](https://github.com/asciinema/agg)
+(`cargo install --locked --git https://github.com/asciinema/agg`) and
+[uv](https://docs.astral.sh/uv/) (Pillow for the PNG stills, through
+`uv run`). Nothing is added to the build. `JG_DEMO_BIN` picks the binary
+(default `target/release/jonggrang`, built when missing) and `JG_DEMO_OUT`
+the output directory (default `docs/assets`).
+
+What it films, in a private tmux server of 144×38 (candi turns compact
+mode on below 140×35):
+
+1. `curl … | sh`: this checkout's `install.sh`, fed a local release
+   tarball of the binary (`JONGGRANG_DOWNLOAD_BASE`, `file://`), installed
+   into the sandbox (`JONGGRANG_INSTALL_DIR`);
+2. `jonggrang onboard`, which the installer offers: Next through the steps,
+   then Apply;
+3. `jonggrang up` in a small project: the wizard's Default, Session, Apply;
+4. `jonggrang attach`: the board, the lead and the worker; the worker
+   claims the queued task, passes its gate and the board says all done.
+   This stretch is fast-forwarded.
+
+Isolation: every command runs with an emptied environment and everything
+lives under `/tmp/jgdemo-<id>`: the install dir, `XDG_CONFIG_HOME` and
+`XDG_STATE_HOME` (jonggrang's global team file, candi's sessions), the
+project and its candi session. Every pane runs a plain shell with none of
+your rc files. With the real harness `HOME` is kept so `claude` stays
+logged in; with `--fake` it is a sandbox dir too. Your
+`~/.config/jonggrang`, your candi sessions and herdr are never touched, and
+teardown stops the sandbox's session and every process that carries its
+`JGDEMO` marker.
+
+Before it writes anything it shows your home directory on screen as `~`,
+and it refuses to write the media if your home path or login name is
+still in a frame. Look at the stills before you commit them anyway: no
+account e-mail, token or other session may be on screen.

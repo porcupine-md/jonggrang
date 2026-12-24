@@ -26,6 +26,7 @@ five-minute quick start. These pages hold the details.
 | [Architecture](architecture.md) | design of the ledger, hooks, link bus, MCP server and candi runtime |
 | [Roadmap](roadmap.md) | milestones and their status |
 | [End-to-end tests](e2e.md) | `jonggrang e2e run`, the sandbox, the fake harness, scenario files |
+| [README demo](guide.md#regenerating-the-readme-demo) | `scripts/demo/record.sh`: re-record the Quickstart GIF and stills (real claude, or `--fake`) in a sandbox |
 | [Releasing](release.md) | cutting a release, the asset contract, runners and toolchain |
 | [Validation](validation.md) | an independent validation report of an earlier build |
 | [Threat model](threat-model.md) | draft threat model used by the security review lane |

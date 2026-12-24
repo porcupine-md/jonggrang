@@ -27,6 +27,27 @@ edges there (see [Harnesses](docs/teams.md#harnesses)).
 
 Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jonggrang).
 
+## Quickstart
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+jonggrang onboard          # the installer offers it: checks, harnesses, team; Next … Apply
+cd my-project && jonggrang up    # first run: a short wizard (Default, Session, Apply)
+jonggrang attach           # the workspace: board, lead and workers in candi
+```
+
+![Quickstart: install, onboard, up, and a worker claiming a task until the board says all done](docs/assets/quickstart.gif)
+
+<p>
+<img src="docs/assets/quickstart-onboard.png" alt="jonggrang onboard, step 1 of 6: Checks" width="32%">
+<img src="docs/assets/quickstart-up.png" alt="jonggrang up's wizard: the Session step" width="32%">
+<img src="docs/assets/quickstart-workspace.png" alt="The workspace: lead and worker panes beside the board, the task done" width="32%">
+</p>
+
+A real session (Claude Code, a lead and one worker, one small task), recorded
+with [scripts/demo/record.sh](docs/guide.md#regenerating-the-readme-demo).
+Next: [Getting started](docs/guide.md).
+
 ## Install
 
 Linux and macOS (x86_64 and arm64), no sudo:
