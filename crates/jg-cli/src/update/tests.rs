@@ -34,6 +34,22 @@ fn release(root: &Path, dir: &str, version: &str) -> PathBuf {
     d
 }
 
+/// Run the binary `update` just installed. Another test thread may fork
+/// while this one's copy still had the file open for writing; that child
+/// holds the write fd until it execs, and exec here fails with ETXTBSY
+/// ("Text file busy") in that window. Retry briefly instead of failing.
+fn run_exe(exe: &Path) -> std::process::Output {
+    for _ in 0..100 {
+        match Command::new(exe).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r.unwrap(),
+        }
+    }
+    panic!("{} stayed busy", exe.display())
+}
+
 struct World {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -175,7 +191,7 @@ fn update_installs_the_latest_release() {
     let w = world();
     release(&w.root, "latest/download", "0.31.0");
     assert_eq!(run_with(&ctx(&w, "0.30.0"), &yes(), false).unwrap(), 0);
-    let out = Command::new(&w.exe).output().unwrap();
+    let out = run_exe(&w.exe);
     assert!(String::from_utf8_lossy(&out.stdout).contains("jonggrang 0.31.0"));
     // Up to date now: nothing to do.
     std::fs::write(&w.exe, "old").unwrap();
@@ -206,7 +222,7 @@ fn update_pinned_version_allows_a_downgrade() {
         ..yes()
     };
     assert_eq!(run_with(&ctx(&w, "0.30.0"), &args, false).unwrap(), 0);
-    let out = Command::new(&w.exe).output().unwrap();
+    let out = run_exe(&w.exe);
     assert!(String::from_utf8_lossy(&out.stdout).contains("0.29.0"));
     let check = UpdateArgs {
         check: true,

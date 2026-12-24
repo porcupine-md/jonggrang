@@ -43,7 +43,7 @@ const EVIL: &str = "Fix <script>alert(\"x\")</script> & 'quote'";
 fn project() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
-    ok(root, &["init"]);
+    ok(root, &["up", "--no-start"]);
     let l = SqliteLedger::open(root).unwrap();
     let add = |id: &str, title: &str| {
         let t: NewTask = serde_json::from_value(json!({"id": id, "title": title})).unwrap();

@@ -306,7 +306,7 @@ fn is_yes(b: &bool) -> bool {
     *b
 }
 
-/// Commented example `jonggrang init` writes when there is no team file:
+/// Commented example `jonggrang up` writes when there is no team file:
 /// the lead alone (it adds workers as the plan needs them). Its harness
 /// list comes from the registry ([`jg_hook::harness::KINDS`]), so it names
 /// every available harness as adapters are turned on. Use it as a `&str`
@@ -1066,6 +1066,12 @@ impl Team {
     /// Drop the `files` tabs (`up --no-files`).
     pub fn without_files(mut self) -> Team {
         self.tabs.retain(|t| t.kind != TabKind::Files);
+        self
+    }
+
+    /// Drop the `git` tabs (`up --no-git`).
+    pub fn without_git(mut self) -> Team {
+        self.tabs.retain(|t| t.kind != TabKind::Git);
         self
     }
 

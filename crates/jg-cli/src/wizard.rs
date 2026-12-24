@@ -1,5 +1,5 @@
 //! The team wizard: one engine behind `jonggrang setup` (the global
-//! `~/.config/jonggrang/jonggrang.yaml`), `jonggrang init` (the project's
+//! `~/.config/jonggrang/jonggrang.yaml`), `jonggrang up` (the project's
 //! `jonggrang.yaml`) and `jonggrang team show|set`.
 //!
 //! - An existing file is loaded and every question is pre-filled with its
@@ -152,7 +152,7 @@ impl std::fmt::Display for Sel {
     }
 }
 
-/// The flags shared by `setup`, `init` and `team set`.
+/// The flags shared by `onboard` and `team set` (`up` maps its own onto them).
 #[derive(Args, Default, Debug, Clone)]
 pub struct WizardArgs {
     /// The lead, as KIND[:MODEL][@EFFORT] (e.g. `claude:opus@max`).
@@ -772,7 +772,7 @@ pub fn diff(path: &Path, old: &str, new: &str) -> String {
 pub enum Target {
     /// `~/.config/jonggrang/jonggrang.yaml` (`setup`, `team … --global`).
     Global(PathBuf),
-    /// `<root>/jonggrang.yaml` (`init`, `team …`).
+    /// `<root>/jonggrang.yaml` (`up`, `team …`).
     Project(PathBuf),
 }
 
@@ -1011,53 +1011,6 @@ fn profiles_text(p: &BTreeMap<String, Profile>) -> String {
         .map(|(n, x)| format!("{n}={}", Sel::of_profile(x)))
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// The kinds on PATH among the available harnesses, registry order
-/// (what `jonggrang harness list` reports as installed).
-pub fn detected_kinds() -> Vec<String> {
-    crate::setup::KINDS
-        .iter()
-        .filter(|k| {
-            jg_hook::harness::get(k)
-                .is_some_and(|s| s.commands.iter().any(|c| jg_hook::on_path(c).is_some()))
-        })
-        .map(|k| k.to_string())
-        .collect()
-}
-
-/// `init`'s first question: the harnesses to wire.
-pub fn ask_kinds(
-    inp: &mut impl BufRead,
-    out: &mut impl Write,
-    default: &[String],
-) -> anyhow::Result<Vec<String>> {
-    ask(
-        inp,
-        out,
-        &format!(
-            "Harnesses to wire, comma separated ({})",
-            crate::setup::KINDS.join(",")
-        ),
-        &default.join(","),
-        |s| {
-            let v: Vec<String> = s
-                .split(',')
-                .map(|k| k.trim().to_lowercase())
-                .filter(|k| !k.is_empty())
-                .collect();
-            if let Some(bad) = v
-                .iter()
-                .find(|k| !crate::setup::KINDS.contains(&k.as_str()))
-            {
-                bail!(
-                    "unknown harness {bad:?}: use {}",
-                    jg_hook::harness::or_list()
-                );
-            }
-            Ok(v)
-        },
-    )
 }
 
 /// The questions, pre-filled from `d`.
@@ -1355,7 +1308,7 @@ pub enum TeamCmd {
         global: bool,
     },
     /// Change the team config without questions, with the same flags as
-    /// `setup` / `init`; only the keys that change are rewritten (comments
+    /// `onboard` / `up`; only the keys that change are rewritten (comments
     /// and other keys stay).
     ///
     /// Example:

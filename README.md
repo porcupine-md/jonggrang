@@ -87,15 +87,17 @@ Once per machine (re-run any time; see [Onboarding](docs/onboarding.md)):
 jonggrang onboard               # check dependencies, pick harnesses and team, candi integrations
 ```
 
-Then from a git checkout:
+Then from a git checkout, start the team:
 
 ```bash
 cd your-project
-jonggrang init                  # .jonggrang/ (git-ignored) and the team file jonggrang.yaml
-jonggrang doctor
+jonggrang up                    # first run: a short wizard (team, session), then the team starts
+# another terminal:
+jonggrang attach
 ```
 
-Add work, one task at a time or a whole plan:
+Add work, one task at a time or a whole plan (the board and the lead pick
+it up):
 
 ```bash
 jonggrang task add \
@@ -106,14 +108,7 @@ jonggrang task add \
 
 jonggrang task import examples/todo-demo/plan.yaml
 jonggrang task list
-```
-
-Start the team and join it:
-
-```bash
-jonggrang up
-# another terminal:
-jonggrang attach
+jonggrang doctor                # if something looks wrong
 ```
 
 The first `up` in a project without its own `jonggrang.yaml` opens a short
@@ -143,7 +138,7 @@ All pages live in [docs/](docs/README.md).
 
 - Using jonggrang
   - [Onboarding](docs/onboarding.md): `jonggrang onboard`, the setup wizard (alias `setup`)
-  - [Getting started](docs/guide.md): init, harness config, tasks and plans, starting and watching a team
+  - [Getting started](docs/guide.md): first `up`, harness config, tasks and plans, starting and watching a team
   - [Teams](docs/teams.md): `jonggrang.yaml`, placement, compact mode, autoscale, automations, harnesses, global team config
   - [Keybindings](docs/keybindings.md): terminal, pane menu and board keys
   - [Branches](docs/branches.md): a second team on its own branch worktree
@@ -170,8 +165,8 @@ workspace built in. The JavaScript/npm line (up to 0.20.2, also shipped as a
 Docker image) is no longer developed. To move over, uninstall the global npm
 package (`npm uninstall -g <package>`) so the old `jonggrang` is not found
 first on `PATH`, then install the new binary as shown in [Install](#install).
-Run `jonggrang init` in each project to set up the new `.jonggrang/` state and
-hooks.
+Run `jonggrang up` in each project to set up the new `.jonggrang/` state
+(`up --no-start` sets it up without starting the team).
 
 ## Contributors
 

@@ -307,7 +307,7 @@ fn barrier_four_tasks_three_agents() {
     git(root, &["init", "-q"]);
     git(root, &["config", "user.email", "test@example.com"]);
     git(root, &["config", "user.name", "Test"]);
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     std::fs::write(root.join("plan.yaml"), PLAN).unwrap();
     // A clean tree to start from: only task commits come after this.
     let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();

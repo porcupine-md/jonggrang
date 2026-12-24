@@ -45,8 +45,13 @@ pub struct UpArgs {
     #[arg(long)]
     pub no_kickoff: bool,
     /// Do not open the `files` tab (the file viewer at the project root).
+    /// With `--no-start`: written to jonggrang.yaml instead.
     #[arg(long)]
     pub no_files: bool,
+    /// Do not open the `git` tab. With `--no-start`: written to
+    /// jonggrang.yaml instead.
+    #[arg(long)]
+    pub no_git: bool,
     /// Team config: project | global | <path>. Default: the project's
     /// jonggrang.yaml or the global one (asked when both exist and there is
     /// a terminal; otherwise the project file); with neither, the lead alone.
@@ -1031,6 +1036,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     if a.no_files {
         spec = spec.without_files();
     }
+    if a.no_git {
+        spec = spec.without_git();
+    }
     if !json {
         eprintln!("{} team config: {}", dim("·"), source.describe());
     }
@@ -1044,7 +1052,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     }
     // The review flow reads the `review:` block from the ledger.
     p.ledger.set_review_config(&spec.review)?;
-    // Harness files an older `init` wrote into the project would load beside
+    // Harness files an older jonggrang wrote into the project would load beside
     // the launch flags and run every hook twice: take ours out first.
     crate::setup::migrate_project_files(&p.root, json)?;
     let mut team: Vec<Member> = spec.agents.iter().map(Member::from_spec).collect();

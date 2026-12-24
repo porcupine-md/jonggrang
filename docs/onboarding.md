@@ -29,8 +29,8 @@ jonggrang onboard --lead claude:opus@max --workers 2 --yes # no wizard: flags ed
 
 ## First run and re-running
 
-After installing, run `jonggrang onboard` before `jonggrang init` and
-`jonggrang up`. Until the global team file exists, `init`, `up`, `attach`
+After installing, run `jonggrang onboard` before the first `jonggrang up`.
+Until the global team file exists, `up`, `attach`
 and `branch` print one reminder line on a terminal:
 
 ```

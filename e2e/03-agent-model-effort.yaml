@@ -9,7 +9,7 @@ covers:
   - "crates/jg-runtime/**"
   - "e2e/03-agent-model-effort.yaml"
 steps:
-  - run: jonggrang init --agents claude,pi --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-start --no-interactive --agents claude,pi --lead claude --reviewer none --workers 0 --no-files --no-git
   - run: jonggrang up --no-files --settle-secs 1
     timeout: 60
   - run: jonggrang agent add --harness claude --model sonnet --effort high

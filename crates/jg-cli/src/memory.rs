@@ -384,7 +384,7 @@ fn doctor(p: &Project, json: bool) -> anyhow::Result<i32> {
     }
     if d.ignored {
         println!(
-            "{} {} is git-ignored, so memory is not committed: run `jonggrang init` (it ignores `/.jonggrang/*` but keeps `!/.jonggrang/memory/`)",
+            "{} {} is git-ignored, so memory is not committed: run `jonggrang up --no-start` (it ignores `/.jonggrang/*` but keeps `!/.jonggrang/memory/`)",
             red("✗"),
             memory::MEMORY_DIR
         );

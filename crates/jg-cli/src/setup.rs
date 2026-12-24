@@ -1,4 +1,4 @@
-//! `init` and `doctor`.
+//! Setting a project up (`up`, `up --no-start`) and `doctor`.
 use crate::style::*;
 use crate::task::print_json;
 use anyhow::{bail, Context};
@@ -20,7 +20,7 @@ fn rel(root: &Path, p: &Path) -> String {
         .unwrap_or_else(|_| p.display().to_string())
 }
 
-/// Lines `init` makes sure are git-ignored: jonggrang's own state except the
+/// Lines set-up makes sure are git-ignored: jonggrang's own state except the
 /// project memory (`.jonggrang/memory/` is committed with the code, so each
 /// branch carries its own), and the bytecode Python gates leave behind
 /// (otherwise every gate run leaves untracked `__pycache__/` folders).
@@ -114,9 +114,9 @@ fn gitignore_next(cur: &str) -> Option<String> {
     Some(next)
 }
 
-/// Remove the harness files an older `jonggrang init` wrote into the project
+/// Remove the harness files an older jonggrang setup wrote into the project
 /// ([`jg_hook::harness::migrate`]: only ours, by header or entry), saying
-/// what went on stderr. `init` and `up` run it.
+/// what went on stderr. `up` runs it (with `--no-start` too).
 pub fn migrate_project_files(root: &Path, quiet: bool) -> anyhow::Result<Vec<PathBuf>> {
     let removed = jg_hook::harness::migrate(root)?;
     if !quiet && !removed.is_empty() {
@@ -133,7 +133,7 @@ pub fn migrate_project_files(root: &Path, quiet: bool) -> anyhow::Result<Vec<Pat
     Ok(removed)
 }
 
-/// What `init` does, without printing: (created, files written, hook binary).
+/// What set-up does, without printing: (created, files written, hook binary).
 /// Harness files are written into the project only for a harness that
 /// cannot take them at launch ([`jg_hook::harness::needs_project_files`]);
 /// the others get them from jonggrang's config dir when they start.
@@ -176,7 +176,7 @@ fn apply_init_with(
     Ok((fresh, written, bin))
 }
 
-/// `jonggrang up` in a project that was never initialised: run `init`,
+/// `jonggrang up` in a project that was never initialised: set it up,
 /// saying so in one line (on stderr, so `--json` output stays clean).
 /// Harness hook/MCP files are written only for kinds that cannot take them
 /// at launch ([`jg_hook::harness::needs_project_files`]); the others get
@@ -262,58 +262,28 @@ pub fn auto_init_with(
         format!("project hooks + MCP for {}", kinds.join(", "))
     };
     eprintln!(
-        "{} not initialised yet: ran `jonggrang init` in {} ({hooks})",
+        "{} set up jonggrang in {} ({hooks})",
         cyan("▶"),
         root.display(),
     );
     Ok(())
 }
 
-/// `jonggrang init`: the harnesses to wire, plus the team wizard flags for
-/// the project's `jonggrang.yaml` (see [`crate::wizard`]).
-#[derive(clap::Args, Debug, Default)]
-pub struct InitArgs {
-    /// Harnesses to wire up, comma separated (default claude,pi; on a
-    /// terminal: asked, defaulting to those on PATH).
-    #[arg(long, value_delimiter = ',', value_name = "KINDS", help = crate::kinds_help("Harnesses to wire up, comma separated (default claude,pi)"))]
-    pub agents: Option<Vec<String>>,
-    #[command(flatten)]
-    pub team: crate::wizard::WizardArgs,
-}
-
-pub fn init(root: &Path, a: InitArgs, json: bool) -> anyhow::Result<i32> {
-    use crate::wizard;
-    use std::io::IsTerminal;
-    let target = wizard::Target::project(root);
-    let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let mut agents = a.agents.clone();
-    let mut plan = None;
-    if tty && !a.team.yes && !a.team.print && !json {
-        let l = wizard::load(&target)?;
-        let stdin = std::io::stdin();
-        let mut inp = stdin.lock();
-        let mut out = std::io::stderr();
-        if agents.is_none() {
-            let found = wizard::detected_kinds();
-            let default = if found.is_empty() {
-                vec!["claude".to_string(), "pi".to_string()]
-            } else {
-                found
-            };
-            agents = Some(wizard::ask_kinds(&mut inp, &mut out, &default)?);
-        }
-        plan = wizard::interactive(&mut inp, &mut out, target.path(), &l, &a.team)?;
-    } else if a.team.changes_team() || a.team.print {
-        let l = wizard::load(&target)?;
-        let p = wizard::from_flags(target.path(), &l, &a.team)?;
-        if a.team.print {
-            print!("{}", p.edit.src);
-            return Ok(0);
-        }
-        plan = Some(p);
-    }
-    let agents = agents.unwrap_or_else(|| vec!["claude".into(), "pi".into()]);
+/// `jonggrang up --no-start` without the wizard: set the project up
+/// (`.jonggrang/`, `.gitignore`, harness wiring for `agents`, default
+/// claude,pi; the example team file where there is none), write `plan`
+/// (the team flags) and migrate harness files older versions wrote into
+/// the project, then report it all.
+pub fn set_up(
+    root: &Path,
+    agents: Option<&[String]>,
+    plan: Option<&crate::wizard::Plan>,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let target = crate::wizard::Target::project(root);
     let kinds: Vec<String> = agents
+        .map(|a| a.to_vec())
+        .unwrap_or_else(|| vec!["claude".into(), "pi".into()])
         .iter()
         .map(|k| k.trim().to_lowercase())
         .filter(|k| !k.is_empty())
@@ -327,12 +297,12 @@ pub fn init(root: &Path, a: InitArgs, json: bool) -> anyhow::Result<i32> {
     // The team file before apply_init, which writes the example only
     // where there is none.
     let plan = plan.filter(|p| p.changed());
-    let backup = match &plan {
+    let backup = match plan {
         Some(p) => p.write()?,
         None => None,
     };
     let (fresh, mut written, bin) = apply_init(root, &kinds)?;
-    if let Some(p) = &plan {
+    if let Some(p) = plan {
         if !written.contains(&p.path) {
             written.push(p.path.clone());
         }
@@ -464,7 +434,7 @@ pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
             Err(e) => add("database", false, format!("{e:#}")),
         }
     } else {
-        add("database", false, "missing: run `jonggrang init`".into());
+        add("database", false, "missing: run `jonggrang up --no-start`".into());
     }
     // Where each harness's hooks and tools come from: launch flags/env
     // with shared files in jonggrang's config dir, or (left over from an

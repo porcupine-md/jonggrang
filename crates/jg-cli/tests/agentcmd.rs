@@ -274,7 +274,7 @@ fn team() -> Proj {
     git(&["config", "user.name", "T"]);
     let fake = Fake::start(&dir.path().join("candi.sock"));
     let p = Proj { dir, fake };
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     // Agents share the `team` tab here (tab placement: placement's own tests).
     let f = p.root().join("jonggrang.yaml");
     let yaml = std::fs::read_to_string(&f).unwrap();

@@ -1,7 +1,7 @@
 # How agents are guarded
 
-Hooks are handed to every agent at launch (or come from `init`'s project
-files) and call `jonggrang hook`. They are the real boundary, not the prompt.
+Hooks are handed to every agent at launch (or come from the project files
+`up --agents` writes for a harness that takes no launch flags) and call `jonggrang hook`. They are the real boundary, not the prompt.
 
 **Leases.** Claiming a task leases its `paths`. An edit to a path another task
 leases is blocked, and the block names the owner. A path nobody leases is

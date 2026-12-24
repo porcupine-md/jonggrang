@@ -941,7 +941,15 @@ pub fn team_flags(a: &UpArgs, with_agents: bool) -> WizardArgs {
         {
             w.lead = Some(l.clone());
         }
-        if let Some(ws) = &a.workers {
+        w.no_files = a.no_files;
+        w.no_git = a.no_git;
+        // `--workers N`: a count, as `team set --workers`.
+        if let Some(n) = a.workers.as_deref().and_then(|ws| match ws {
+            [one] => one.trim().parse::<usize>().ok(),
+            _ => None,
+        }) {
+            w.workers = Some(n);
+        } else if let Some(ws) = &a.workers {
             w.worker = ws
                 .iter()
                 .filter(|s| !s.trim().is_empty())
@@ -1035,6 +1043,19 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
         if out.session.is_some() {
             a.session = out.session;
         }
+    } else if a.no_start && !a.dry_run {
+        let flags = team_flags(&a, true);
+        let plan = if flags.changes_team() {
+            let target = Target::project(root);
+            Some(wizard::from_flags(
+                target.path(),
+                &wizard::load(&target)?,
+                &flags,
+            )?)
+        } else {
+            None
+        };
+        return crate::setup::set_up(root, a.agents.as_deref(), plan.as_ref(), json);
     } else {
         crate::setup::auto_init_with(root, a.agents.as_deref(), true)?;
         let flags = team_flags(&a, a.no_start);

@@ -134,11 +134,11 @@ pub fn is_initialised(root: &Path) -> bool {
     jg_core::db_path(root).is_file()
 }
 
-/// Open the project's ledger and inbox. Refuses before `jonggrang init`.
+/// Open the project's ledger and inbox. Refuses before `jonggrang up` set it up.
 pub fn open(root: &Path) -> anyhow::Result<Project> {
     if !is_initialised(root) {
         bail!(
-            "no jonggrang project at {} (missing .jonggrang/state.db): run `jonggrang init` first",
+            "no jonggrang project at {} (missing .jonggrang/state.db): run `jonggrang up` first",
             root.display()
         );
     }

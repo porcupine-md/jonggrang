@@ -2,13 +2,12 @@
 
 | Command | What |
 |---|---|
-| `jonggrang init` | create `.jonggrang/`; create or edit the team file with the team wizard; remove harness files older inits wrote into the project |
 | `jonggrang onboard` | guided setup, re-runnable (alias `setup`): checks, harnesses, team, candi integrations and preferences, then a diff before writing; `--check` reports the machine only ([Onboarding](onboarding.md)) |
 | `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
-| `jonggrang up` / `attach` | start the team (first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`, `--no-start`) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
+| `jonggrang up` / `attach` | set the project up and start the team (first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
 | `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
 | `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |

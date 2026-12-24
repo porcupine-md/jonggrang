@@ -38,7 +38,7 @@ fn project() -> tempfile::TempDir {
     ok(&["init", "-q"]);
     ok(&["config", "user.email", "t@example.com"]);
     ok(&["config", "user.name", "T"]);
-    let o = run(d.path(), &["init"]);
+    let o = run(d.path(), &["up", "--no-start"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     d
 }

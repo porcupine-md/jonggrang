@@ -1,15 +1,17 @@
 # Getting started
 
-From a git checkout:
+From a git checkout (after `jonggrang onboard` once per machine, see
+[Onboarding](onboarding.md)):
 
 ```bash
 cd your-project
-jonggrang init                  # .jonggrang/ (git-ignored) and the team file
+jonggrang up                    # first run: the wizard below, then the team starts
+jonggrang up --no-start         # or only set the project up: .jonggrang/, .gitignore
 jonggrang doctor
 ```
 
-`up` (and `task add` / `task import`) runs `init` on a fresh project by
-itself. State lives in `.jonggrang/state.db` (git-ignored). Project memory
+`up` sets a fresh project up by itself, and so do `task add` and
+`task import`. State lives in `.jonggrang/state.db` (git-ignored). Project memory
 under `.jonggrang/memory/` is the exception: it is committed with the code.
 
 Agents get jonggrang's hooks and tools when they launch: `up`, `agent add`
@@ -21,15 +23,16 @@ jonggrang's config dir, `$XDG_CONFIG_HOME/jonggrang/harness/<harness>/`
 project and rewritten (atomically) only when it changes. Anything
 project-specific goes under `.jonggrang/launch/<harness>/`. Nothing is
 written into the project tree or into a harness's own home config
-(`~/.claude`, `~/.codex`, …), and `init` writes no harness files.
+(`~/.claude`, `~/.codex`, …), and setting a project up writes no harness
+files.
 
 So a harness you start by hand in the project, outside jonggrang (a bare
 `pi` or `claude`), does not load jonggrang's hooks or tools: that is
 intended. Run agents through `up` / `agent add`.
 
-Older versions of `init` wrote project files (`.claude/settings.json` hooks,
-`.mcp.json`, `.pi/extensions/jonggrang.ts`, `.codex/`, `.opencode/`). `init`
-and `up` now remove them, printing each path: whole files only when they
+Older versions of jonggrang wrote project files (`.claude/settings.json`
+hooks, `.mcp.json`, `.pi/extensions/jonggrang.ts`, `.codex/`, `.opencode/`).
+`up` (also with `--no-start`) now removes them, printing each path: whole files only when they
 carry jonggrang's header, and from shared files only jonggrang's entries
 (the file is deleted when nothing else is left). Until then they win over
 the launch config, so hooks never run twice. `jonggrang doctor` shows where

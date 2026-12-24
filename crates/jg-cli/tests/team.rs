@@ -37,7 +37,7 @@ fn project() -> tempfile::TempDir {
     ok(&["init", "-q"]);
     ok(&["config", "user.email", "t@example.com"]);
     ok(&["config", "user.name", "T"]);
-    let o = run(d.path(), &["init"]);
+    let o = run(d.path(), &["up", "--no-start"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     d
 }
@@ -113,7 +113,7 @@ fn init_writes_an_example_that_is_the_default_team() {
     assert_eq!(default["tabs"][2]["kind"], "git");
     // init never overwrites an existing team file.
     std::fs::write(d.path().join("jonggrang.yaml"), "tabs: []\n").unwrap();
-    assert!(run(d.path(), &["init"]).status.success());
+    assert!(run(d.path(), &["up", "--no-start"]).status.success());
     assert_eq!(
         std::fs::read_to_string(d.path().join("jonggrang.yaml")).unwrap(),
         "tabs: []\n"

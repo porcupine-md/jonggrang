@@ -258,7 +258,7 @@ fn e2e(kind: &str) {
     let w = World::new();
     w.install_fakes(&[kind]);
     let before = w.project_files();
-    w.ok(&["init", "--agents", kind, "--yes"]);
+    w.ok(&["up", "--no-start", "--agents", kind]);
     // init: the team file, .gitignore, nothing of the harness.
     let mut expect = before.clone();
     expect.extend([".gitignore".to_string(), "jonggrang.yaml".to_string()]);

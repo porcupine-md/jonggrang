@@ -1,6 +1,7 @@
 # Teams
 
-`jonggrang.yaml` (written by `init`, committed) says what `up` starts:
+`jonggrang.yaml` (written by `up`'s wizard or `up --no-start`, committed)
+says what `up` starts:
 
 ```yaml
 max_agents: 6          # the most agents the team may have, the lead included
@@ -316,8 +317,8 @@ Each harness lists how its config can be handed over, in order of
 preference: launch flags, then an env variable pointing at an extra config,
 then project files (a last resort for a harness that takes neither; none of
 the supported ones needs it). The launch uses the first that works. Project
-files left by an older `init` win over all of them until `init`/`up`
-removes them.
+files left by an older jonggrang win over all of them until `up` removes
+them.
 
 Codex loads a project's own `.codex/` config only in a
 trusted directory, and it would normally ask about that once per directory.
@@ -335,12 +336,14 @@ with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 in projects without their own file. On a terminal it opens the full-screen
 onboarding wizard ([Onboarding](onboarding.md)); without one, or with `--yes`,
 `--print` or `--json`, the flags below drive it.
-`jonggrang init` runs the same team wizard on the project's `jonggrang.yaml`
-(after asking which harnesses to wire, defaulting to the ones on PATH), with
-the same flags.
+The project's own `jonggrang.yaml` comes from `up`: its first-run wizard
+(Customize, see [Getting started](guide.md#the-first-run-wizard)) or
+`up --setup` edits it on a terminal, and `up --no-start` writes the flags it
+is given (`--lead`, `--workers`, `--reviewer`, `--max-agents`, `--placement`,
+`--no-files`, `--no-git`).
 
-On a terminal `init` asks: the lead, starter workers (how many; all the
-same or each its own), a reviewer (or none), profiles, `max_agents`, team tab
+The questions cover the lead, starter workers (how many; all the same or
+each its own), a reviewer (or none), profiles, `max_agents`, team tab
 layout, board position, files and git tabs, and `reuse_gone`. Every agent is
 a SPEC, `KIND[:MODEL][@EFFORT]`: `claude`, `claude:opus@max`,
 `pi:openai/gpt-5.5@high`, `codex@high` (split on the first `:` and the last
@@ -351,13 +354,13 @@ keys the wizard does not ask about (`autoscale:`, `automations:`,
 `env_passthrough:`) stay as they are. The change is shown as a diff and
 confirmed. Comments inside a rewritten key are lost: then the old file is
 kept as `jonggrang.yaml.bak`, and the run says so. A new file starts from
-the defaults (for `init`, the commented example).
+the defaults (for a project, the commented example).
 
 ```bash
 jonggrang onboard                                 # the full-screen wizard (also: setup)
 jonggrang onboard --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
 jonggrang onboard --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
-jonggrang init --agents claude,codex --lead claude@high --workers 1 --yes
+jonggrang up --no-start --agents claude,codex --lead claude@high --workers 1
 jonggrang team show [--global] [--json]           # the config as the wizard sees it
 jonggrang team set [--global] --reviewer none     # the same flags, no questions, writes
 ```
@@ -369,8 +372,10 @@ workers are cut or the last one repeated), `--reviewer SPEC|none`,
 `--profile NAME=SPEC` (repeat; `NAME=none` removes one), `--max-agents N`,
 `--layout`, `--board right|bottom|tab`, `--files`/`--no-files`,
 `--git`/`--no-git`, `--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
-`init` adds `--agents` (harnesses to wire). Without a terminal: `onboard`
-writes only with `--yes` (else it prints the YAML); `init` and `team set`
-write. A bad SPEC is refused naming its flag. The file is validated like
+`up` takes `--agents` (harnesses to wire), `--lead`, `--workers SPECS|N`,
+`--reviewer`, `--max-agents`, `--placement`, `--no-files` and `--no-git`
+(written to `jonggrang.yaml` with `--no-start`). Without a terminal:
+`onboard` writes only with `--yes` (else it prints the YAML); `up
+--no-start` and `team set` write. A bad SPEC is refused naming its flag. The file is validated like
 `jonggrang.yaml` and written atomically. `up --lead/--workers` and
 `agent add --spec` take the same SPEC form.

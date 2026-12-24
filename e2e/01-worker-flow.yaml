@@ -20,7 +20,7 @@ covers:
 files:
   src/a.txt: "a\n"
 steps:
-  - run: jonggrang init --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer claude --workers 0 --no-files --no-git
   - run: >-
       jonggrang task add --id edit-a --title "Edit a" --goal "Append a line to src/a.txt."
       --paths src/a.txt --accept "grep -q edited src/a.txt"

@@ -436,3 +436,20 @@ fn up_wizard_snapshots() {
         snapshot(&format!("up_summary_{cols}"), &render(&w, cols, rows));
     }
 }
+
+#[test]
+fn up_no_start_takes_a_worker_count_and_the_viewer_tabs() {
+    let a = UpArgs {
+        workers: Some(vec!["0".into()]),
+        no_files: true,
+        no_git: true,
+        no_start: true,
+        ..UpArgs::default()
+    };
+    let file = team_flags(&a, true);
+    assert_eq!(file.workers, Some(0));
+    assert!(file.worker.is_empty());
+    assert!(file.no_files && file.no_git, "written with --no-start");
+    let run = team_flags(&a, false);
+    assert!(!run.no_files && !run.no_git, "a run only leaves the tabs out");
+}

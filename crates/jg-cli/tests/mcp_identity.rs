@@ -46,7 +46,7 @@ fn project() -> tempfile::TempDir {
             .unwrap();
         assert!(o.status.success(), "git {args:?}");
     }
-    jg(d.path(), &["init"]);
+    jg(d.path(), &["up", "--no-start"]);
     jg(
         d.path(),
         &[

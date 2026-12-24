@@ -89,16 +89,6 @@ enum Cmd {
     ///   jonggrang setup --reviewer codex@high --profile deep=pi@high --print
     #[command(verbatim_doc_comment, alias = "setup")]
     Onboard(onboard::OnboardArgs),
-    /// Create .jonggrang/, git-ignore it, wire harnesses, and create or edit
-    /// the project's jonggrang.yaml with the team wizard (the flags of
-    /// `setup`; asks on a terminal).
-    ///
-    /// Examples:
-    ///   jonggrang init
-    ///   jonggrang init --agents claude,codex --lead claude:opus@high --workers 2 --yes
-    ///   jonggrang init --reviewer none --max-agents 8
-    #[command(verbatim_doc_comment)]
-    Init(setup::InitArgs),
     /// The team config: `team show [--global]`, or change it without
     /// questions with the flags of `setup` (comments are kept).
     #[command(subcommand)]
@@ -512,7 +502,7 @@ fn main() {
 fn wants_global_config(c: &Cmd) -> bool {
     matches!(
         c,
-        Cmd::Init(_) | Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_)
+        Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_)
     )
 }
 
@@ -561,7 +551,6 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     let root = project::resolve_root(cli.root.as_deref());
     match cmd {
         Cmd::Onboard(_) => unreachable!("handled above"),
-        Cmd::Init(a) => setup::init(&root, a, json),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor => setup::doctor(&root, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
@@ -688,7 +677,7 @@ mod first_run_tests {
                 .unwrap()
                 .cmd
         };
-        for yes in [&["init"][..], &["up"], &["attach"], &["branch", "list"]] {
+        for yes in [&["up"][..], &["attach"], &["branch", "list"]] {
             assert!(wants_global_config(&cmd(yes)), "{yes:?}");
         }
         for no in [

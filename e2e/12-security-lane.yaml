@@ -56,7 +56,7 @@ steps:
   - run: jonggrang security install --from "$E2E_SANDBOX/skill-src" --ref "${SKILL_SHA}"
     env: {JONGGRANG_SKILL_FROM_OK: "1"}
     expect: installed in .*/config/jonggrang/skills/security-audit
-  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
   - run: jonggrang task add --id edit-app --title "Edit app" --paths src/app.js --reviews security --accept true
   - run: jonggrang up --no-files --settle-secs 1
     timeout: 60

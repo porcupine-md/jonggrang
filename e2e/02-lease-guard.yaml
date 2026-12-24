@@ -13,7 +13,7 @@ files:
   src/a.txt: "a\n"
   src/b.txt: "b\n"
 steps:
-  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
   - run: jonggrang agent register --name w1 --role worker --kind claude
   - run: jonggrang agent register --name w2 --role worker --kind claude
   - run: jonggrang agent register --name idle --role worker --kind claude

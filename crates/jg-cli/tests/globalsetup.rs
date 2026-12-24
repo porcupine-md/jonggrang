@@ -175,7 +175,7 @@ fn up_uses_the_written_global_config() {
         .status()
         .unwrap()
         .success());
-    let o = run(h, &proj, &["init"]);
+    let o = run(h, &proj, &["up", "--no-start"]);
     assert!(o.status.success());
     std::fs::remove_file(proj.join("jonggrang.yaml")).unwrap();
     let o = run(h, &proj, &["--json", "up", "--dry-run"]);
@@ -215,22 +215,22 @@ fn ok_in(home: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn init_flags_edit_the_project_file_in_place() {
+fn up_no_start_flags_edit_the_project_file_in_place() {
     let d = tempfile::tempdir().unwrap();
     let h = d.path();
     let proj = git_project(h);
     let file = proj.join("jonggrang.yaml");
-    // A fresh init writes the commented example; flags edit it.
+    // A fresh set-up writes the commented example; flags edit it.
     ok_in(
         h,
         &proj,
         &[
-            "init",
+            "up",
+            "--no-start",
             "--lead",
             "claude:opus@high",
             "--workers",
             "2",
-            "--yes",
         ],
     );
     let src = std::fs::read_to_string(&file).unwrap();
@@ -255,18 +255,18 @@ fn init_flags_edit_the_project_file_in_place() {
         "max_agents: 6\n# mine\nenv_passthrough: [DATABASE_URL]\n",
     );
     std::fs::write(&file, &mine).unwrap();
-    ok_in(h, &proj, &["init", "--max-agents", "9"]);
+    ok_in(h, &proj, &["up", "--no-start", "--max-agents", "9"]);
     let after = std::fs::read_to_string(&file).unwrap();
     assert_eq!(after, mine.replace("max_agents: 6\n", "max_agents: 9\n"));
     assert!(
         !proj.join("jonggrang.yaml.bak").exists(),
         "nothing was lost"
     );
-    // A plain init leaves it alone.
-    ok_in(h, &proj, &["init"]);
+    // A plain `up --no-start` leaves it alone.
+    ok_in(h, &proj, &["up", "--no-start"]);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
     // A bad SPEC names its flag and changes nothing.
-    let o = run(h, &proj, &["init", "--worker", "pi@turbo", "--yes"]);
+    let o = run(h, &proj, &["up", "--no-start", "--workers", "pi@turbo"]);
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("--worker \"pi@turbo\""), "{err}");

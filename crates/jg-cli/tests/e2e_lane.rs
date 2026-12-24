@@ -85,7 +85,7 @@ fn e2e_review_maps_paths_to_scenarios_and_runner_json_to_the_lane() {
     git(root, &["config", "user.email", "test@example.com"]);
     git(root, &["config", "user.name", "Test"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    ok(root, None, &["init"]);
+    ok(root, None, &["up", "--no-start"]);
     for (f, n, g) in [("01-core.yaml", "core", "src/**"), ("02-docs.yaml", "docs", "docs/**")] {
         let p = root.join("e2e").join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

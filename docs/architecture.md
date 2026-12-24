@@ -99,7 +99,7 @@ There is no separate `candi` binary. `jg-cli` links candi as a library
 Everything lives in `<project>/.jonggrang/state.db` (SQLite, WAL). Hooks run as
 short-lived processes, so the database is the only shared memory. `.jonggrang/`
 is git-ignored in the target project, except `.jonggrang/memory/` (see
-"Project memory"): `init` writes `/.jonggrang/*` + `!/.jonggrang/memory/`
+"Project memory"): setting a project up writes `/.jonggrang/*` + `!/.jonggrang/memory/`
 and migrates an old `.jonggrang/` line.
 
 Tables: `tasks`, `leases`, `bases`, `agents`, `events`, `meta`, `waits`,
@@ -393,11 +393,11 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 tools), pane color, skill note, `launch_args(yolo)`, an optional
 `trust_args(root)`, `normalize` (native payload → `HookInput`), `render`
 (`HookDecision` → native stdout/exit code), `install` (project hook + MCP
-files, for `init --agents`), `installed(root)` (those files are already
+files, for `up --agents`), `installed(root)` (those files are already
 there), `strategies` (how hooks and tools reach the agent at launch, in
 order of preference) and `env_allow` (the secret-looking variables it signs
 in with). `harness::KINDS` lists the available specs. The CLI, the MCP schema,
-`init`, `up`, the team-file validation and the skill text all take their
+`up`, the team-file validation and the skill text all take their
 lists from it, so a new harness is one module plus its strategy, assets and
 tests.
 
@@ -414,7 +414,7 @@ the skill prompt; launch env and the env scrub go into the pane env.
 `.jonggrang/` is git-ignored, and nothing is written to the user's home
 config.
 
-| Harness | Payload / reply | At launch | `init --agents` writes | Launch flags |
+| Harness | Payload / reply | At launch | `up --agents` writes | Launch flags |
 |---|---|---|---|---|
 | claude | Claude Code hook JSON / exit code + JSON | `--settings <dir>/settings.json --mcp-config <dir>/mcp.json` | `.claude/settings.json`, `.mcp.json` | `--dangerously-skip-permissions` (yolo), else `--permission-mode acceptEdits` |
 | pi | the jonggrang Pi extension's payload / serialized decision | `--extension <dir>/jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `--approve` |
@@ -698,19 +698,21 @@ Output is a text table, the global `--json`, or `--html FILE` (one
 self-contained page). Older events name agents by display name and newer
 ones by id; `name_map` folds both.
 
-## Init
+## Setting a project up
 
-`jonggrang init` creates `.jonggrang/` (state database, git-ignore lines) and
-the team file, and runs each listed harness's `install` (default `--agents
-claude,pi`): Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi
+`jonggrang up` (`setup::auto_init_with`; with `--no-start` and no wizard,
+`setup::set_up`, which also reports) creates `.jonggrang/` (state database,
+git-ignore lines) and the team file, and runs the `install` of each listed
+harness that needs project files (`--agents`; `up --no-start` defaults to
+claude,pi): Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi
 extension, Codex `.codex/hooks.json` + `.codex/config.toml`, and the opencode
 plugin + `.opencode/opencode.json`. These project files are for people who
 run a bare harness outside `up`. Agents started by jonggrang get the same
 wiring at launch (see "Harnesses"). Hook commands call the bare command
 `jonggrang` when `jonggrang` on `PATH` resolves (canonical path) to the
 running binary, else its absolute path. `jonggrang up` (and `task add` /
-`task import`) runs `init` first when the project has no
-`.jonggrang/state.db`, saying so in one line on stderr. That auto-init writes
+`task import`) sets the project up first when it has no
+`.jonggrang/state.db`, saying so in one line on stderr. That set-up writes
 harness files only for kinds that cannot take them at launch
 (`harness::needs_project_files`; none today). The Claude settings (project
 or launch) also get `permissions.allow` `Bash(<bin> skill:*)` (an older rule
@@ -750,9 +752,9 @@ own lead, workers, reviewer and board. Nothing is shared between them:
 fresh branch. It runs `git fetch origin`, takes origin's HEAD branch (`git
 ls-remote --symref origin HEAD`; without origin, local `main`/`master`), and
 runs `git worktree add -b clone/<name> <repo-parent>/<repo>.clones/<name>
-<base>`. It then runs `init` and `orchestrate::up` there with `--session
+<base>`. It then sets the project up and runs `orchestrate::up` there with `--session
 <repo>-<name>`. The clone is its own project root: a fresh ledger, its own
-session, the committed memory from the checkout. Files `init` generated in
+session, the committed memory from the checkout. Files that set-up generated in
 the clone are listed in `.jonggrang/clone-generated.json`, so `close` does
 not count them as the user's changes while they are unchanged. `clone list`
 reads `git worktree list --porcelain` for `refs/heads/clone/*`; `main_repo()`

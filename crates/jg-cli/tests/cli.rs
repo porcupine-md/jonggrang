@@ -108,7 +108,7 @@ impl Proj {
     /// init + import the todo demo + register worker-1 (claude), worker-2 (pi).
     fn demo() -> Proj {
         let p = Proj::new();
-        p.ok(None, &["init"]);
+        p.ok(None, &["up", "--no-start"]);
         p.ok(None, &["task", "import", plan_path().to_str().unwrap()]);
         p.ok(
             None,
@@ -179,7 +179,7 @@ fn init_writes_no_harness_files_and_is_idempotent() {
     let p = Proj::new();
     std::fs::write(p.root().join(".gitignore"), "target/").unwrap();
     let before = project_files(p.root());
-    p.ok(None, &["init", "--agents", "claude,pi,codex,opencode"]);
+    p.ok(None, &["up", "--no-start", "--agents", "claude,pi,codex,opencode"]);
     assert!(p.root().join(".jonggrang/state.db").is_file());
     let mut expect = before.clone();
     expect.push("jonggrang.yaml".into()); // the team file, not a harness file
@@ -189,7 +189,7 @@ fn init_writes_no_harness_files_and_is_idempotent() {
         "target/\n/.jonggrang/*\n!/.jonggrang/memory/\n__pycache__/\n*.pyc\n"
     );
     let first = p.read(".gitignore");
-    let v = p.json(None, &["init", "--json"]);
+    let v = p.json(None, &["up", "--no-start", "--json"]);
     assert_eq!(v["created"], json!(false));
     assert!(v["written"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().contains("/.jonggrang/")), "{v}");
     assert!(
@@ -207,10 +207,10 @@ fn init_leaves_user_settings_untouched() {
     let p = Proj::new();
     let body = r#"{"env": {}, "permissions": {"deny": []}, "model": "opus"}"#;
     p.write(".claude/settings.json", body);
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     assert_eq!(p.read(".claude/settings.json"), body);
     p.write(".claude/settings.json", r#"{"hooks": {}}"#);
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     assert_eq!(p.read(".claude/settings.json"), r#"{"hooks": {}}"#);
 }
 
@@ -219,14 +219,14 @@ fn init_leaves_user_settings_untouched() {
 #[test]
 fn init_migrates_old_project_files() {
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     let bin = Path::new(BIN);
     jg_hook::install("pi", p.root(), bin).unwrap();
     jg_hook::install("claude", p.root(), bin).unwrap();
     p.write(".pi/extensions/mine.ts", "// mine\n");
     let s = p.read(".claude/settings.json").replacen('{', "{\"model\":\"opus\",", 1);
     p.write(".claude/settings.json", &s);
-    let o = p.run(None, &["init"], None);
+    let o = p.run(None, &["up", "--no-start"], None);
     assert!(o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
@@ -245,7 +245,7 @@ fn init_migrates_old_project_files() {
 #[test]
 fn import_plan_lists_tasks_with_readiness() {
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     p.ok(None, &["task", "import", plan_path().to_str().unwrap()]);
     let v = p.json(None, &["task", "list", "--json"]);
     let tasks = v.as_array().unwrap();
@@ -624,7 +624,7 @@ fn commands_refuse_before_init() {
     let p = Proj::new();
     let o = p.run(None, &["task", "list"], None);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("jonggrang init"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("jonggrang up"));
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn events_ndjson() {
 #[test]
 fn import_plan_forward_refs_atomic_and_duplicates() {
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     p.write(
         "fwd.yaml",
         "- {id: f1, title: F1, deps: [f2]}\n- {id: f2, title: F2}\n",
@@ -735,7 +735,7 @@ fn init_migrates_old_jonggrang_ignore_rule() {
         ".gitignore",
         "target/\n.jonggrang/\nnode_modules/\n/.jonggrang\n",
     );
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     assert_eq!(
         p.read(".gitignore"),
         "target/\n/.jonggrang/*\n!/.jonggrang/memory/\nnode_modules/\n__pycache__/\n*.pyc\n"
@@ -778,7 +778,7 @@ impl Proj {
 fn memory_per_branch_merges_cleanly_and_reports_forks() {
     let p = Proj::new();
     let r = p.root();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     git(r, &["add", "-A"]);
     git(r, &["commit", "-q", "-m", "chore: jonggrang init"]);
     p.ok(
@@ -966,7 +966,7 @@ fn memory_per_branch_merges_cleanly_and_reports_forks() {
 #[test]
 fn task_done_rejects_bad_learnings_and_keeps_the_task() {
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     p.ok(
         None,
         &["agent", "register", "--name", "w1", "--kind", "claude"],
@@ -1076,7 +1076,7 @@ fn skill_prints_anywhere_and_init_allows_it() {
     // init never installs skill files (nor any harness file); the launch
     // settings let Claude run `skill` unprompted.
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     assert!(!p.root().join(".claude").exists());
     assert!(!p.root().join(".pi").exists());
     let home = p.root().join(".jonggrang/xdg/jonggrang");
@@ -1101,7 +1101,7 @@ fn skill_prints_anywhere_and_init_allows_it() {
 #[test]
 fn agent_ids_resolve_names_show_and_broadcast() {
     let p = Proj::new();
-    p.ok(None, &["init"]);
+    p.ok(None, &["up", "--no-start"]);
     for n in ["w1", "w2", "w3"] {
         p.ok(
             None,

@@ -22,7 +22,7 @@ steps:
   - spawn: exec "$E2E_SANDBOX/old/jonggrang" runtime --session "$E2E_SESSION" server
   - wait: jonggrang e2e api ping
     expect: '"exe_mtime_ms": 1500000000000'
-  - run: jonggrang init --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git --yes
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
   - run: jonggrang up --no-files --settle-secs 1
     timeout: 60
   - pane: {agent: lead}
