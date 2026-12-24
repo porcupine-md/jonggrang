@@ -241,10 +241,10 @@ fn dump_token(text: &str, token: &str, followers: &[&str]) -> bool {
         let after = &text[at + token.len()..];
         // `%ENV` / `$ENV{X}`: a sigil before ruby's `ENV` makes it Perl.
         let before = text[..at].chars().next_back();
-        !word(before)
-            && !(token == "ENV" && matches!(before, Some('$' | '%' | '.')))
-            && !followers.iter().any(|f| after.starts_with(f))
-            && !word(after.chars().next())
+        let perl_sigil = token == "ENV" && matches!(before, Some('$' | '%' | '.'));
+        let allowed = followers.iter().any(|f| after.starts_with(f));
+        let excluded = word(before) || perl_sigil || allowed || word(after.chars().next());
+        !excluded
     })
 }
 

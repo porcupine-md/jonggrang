@@ -26,7 +26,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RUST_TOOLCHAIN_VERSION: 1.96.1
   ZIG_VERSION: 0.16.0
   CARGO_TERM_COLOR: always
   # Publish only for a tag ref, and never for a dry-run dispatch.
@@ -93,10 +92,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # The toolchain version lives in the root rust-toolchain.toml (channel);
+      # read it so CI, release and local development use the same compiler.
+      - name: Read Rust toolchain
+        id: toolchain
+        run: |
+          # sed, not tomllib: ubuntu-22.04 ships Python 3.10.
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          test -n "$channel" || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          echo "Rust toolchain: $channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          toolchain: ${{ steps.toolchain.outputs.channel }}
 
       # candi's ghostty-vt build script compiles libghostty-vt with zig 0.16.
       - name: Install Zig

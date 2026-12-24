@@ -1,0 +1,7 @@
+# Toolchain for the root workspace (jonggrang, with candi built as a
+# dependency). CI and release read `channel` from this file, so local
+# development, CI and release builds all use the same compiler and clippy.
+# candi/rust-toolchain.toml stays as is for standalone candi work.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

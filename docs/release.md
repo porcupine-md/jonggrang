@@ -67,6 +67,18 @@ without changing both.
 - candi builds libghostty-vt with zig 0.16.0, so every runner installs zig.
   See `candi/README.md`.
 
+### Rust toolchain
+
+- The root `rust-toolchain.toml` pins the compiler (`channel`) for the root
+  workspace, which builds candi as a dependency. CI and release read
+  `channel` from that file, so local builds, CI and releases use the same
+  rustc and clippy. To move to a new Rust version, change only that file.
+- `candi/rust-toolchain.toml` pins candi's own toolchain (currently older)
+  for standalone candi work in `candi/`. CI's `candi rustfmt` and
+  `candi library tests` steps run in `candi/` and so use that toolchain; CI
+  installs it explicitly, so keep the version in `.github/workflows/ci.yml`
+  (`Install Rust (candi)`) in sync with that file.
+
 ## Dry run
 
 To build everything without publishing:
