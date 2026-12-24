@@ -7,8 +7,11 @@
 //! program's name plus its launch prefix), installed as
 //! `~/.local/bin/jonggrang` from this very binary when missing; nothing is
 //! downloaded and nothing named `candi` or `herdr` is needed there.
+pub mod picker;
+
 use crate::runtime::{run_candi, session_slug};
 use clap::Args;
+use picker::{Choice, Picker};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -52,9 +55,61 @@ pub fn attach_args(argv0: OsString, target: &str, session: &str) -> anyhow::Resu
     ])
 }
 
+/// The session to attach to on `target`: `--session` or off a terminal,
+/// [`remote_session`]; else the picker over the host's sessions, listed by
+/// `list(target)` (`jonggrang runtime session list --json` there). A list
+/// that fails (an old remote binary, none installed yet) falls back to
+/// [`remote_session`] with a one-line note. `None`: the user quit.
+pub fn pick_remote_session(
+    root: &Path,
+    target: &str,
+    session: Option<&str>,
+    tty: bool,
+    list: impl FnOnce(&str) -> anyhow::Result<String>,
+    run: impl FnOnce(Picker) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Option<String>> {
+    let default = remote_session(root, session);
+    let explicit = session.is_some_and(|s| !s.is_empty());
+    if explicit || !tty {
+        return Ok(Some(default));
+    }
+    let sessions = match list(target).and_then(|j| picker::parse_remote_sessions(&j)) {
+        Ok(v) => v,
+        Err(e) => {
+            let e = format!("{e:#}");
+            let e = e.lines().next().unwrap_or_default();
+            eprintln!("could not list the sessions on {target} ({e}); attaching to {default}");
+            return Ok(Some(default));
+        }
+    };
+    let host = target.to_string();
+    Ok(
+        match picker::decide(sessions, Some(default.clone()), false, true, |mut p| {
+            p.counts = false;
+            p.host = Some(host);
+            run(p)
+        })? {
+            Choice::Default => Some(default),
+            Choice::Session(s) => Some(s),
+            Choice::Quit => None,
+        },
+    )
+}
+
 /// `jonggrang attach --remote <target> [--session S]`.
 pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Result<i32> {
-    let session = remote_session(root, session);
+    // Refuse a bad target before any ssh runs.
+    attach_args(argv0(), target, "x")?;
+    let list = |t: &str| -> anyhow::Result<String> {
+        // The remote runs this binary as `jonggrang runtime …`.
+        candi::set_launch_prefix(vec![crate::runtime::RUNTIME.to_string()]);
+        Ok(candi::remote_session_list_json(t)?)
+    };
+    let Some(session) =
+        pick_remote_session(root, target, session, picker::is_tty(), list, picker::run)?
+    else {
+        return Ok(0);
+    };
     eprintln!("attaching to session {session} on {target} (over ssh)");
     Ok(run_candi(attach_args(argv0(), target, &session)?))
 }
@@ -96,6 +151,78 @@ mod tests {
         assert_eq!(strs(&a), ["jonggrang", "--remote", "me@box", "--session", "my-proj"]);
         assert!(attach_args("jonggrang".into(), "-oProxyCommand=x", "s").is_err());
         assert!(attach_args("jonggrang".into(), "", "s").is_err());
+    }
+
+    fn proj() -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("my-proj");
+        std::fs::create_dir_all(&root).unwrap();
+        (d, root)
+    }
+
+    fn no_list(_: &str) -> anyhow::Result<String> {
+        panic!("must not list remote sessions")
+    }
+
+    fn no_picker(_: Picker) -> anyhow::Result<Option<String>> {
+        panic!("must not show the picker")
+    }
+
+    const LIST: &str = r#"{"sessions":[{"name":"default","running":false},
+        {"name":"my-proj","running":true},{"name":"other","running":true}]}"#;
+
+    #[test]
+    fn remote_picker_lists_the_host_sessions() {
+        let (_d, root) = proj();
+        let mut asked = String::new();
+        let got = pick_remote_session(
+            &root,
+            "me@box",
+            None,
+            true,
+            |t| {
+                asked = t.to_string();
+                Ok(LIST.to_string())
+            },
+            |p| {
+                assert_eq!(p.host.as_deref(), Some("me@box"));
+                assert!(!p.counts);
+                assert_eq!(p.rows[p.cursor].name, "my-proj", "project session preselected");
+                assert_eq!(p.rows.len(), 3);
+                Ok(Some("other".into()))
+            },
+        )
+        .unwrap();
+        assert_eq!(asked, "me@box");
+        assert_eq!(got.as_deref(), Some("other"));
+        let quit = pick_remote_session(&root, "h", None, true, |_| Ok(LIST.into()), |_| Ok(None));
+        assert_eq!(quit.unwrap(), None);
+    }
+
+    #[test]
+    fn remote_picker_skipped_by_session_flag_and_non_tty() {
+        let (_d, root) = proj();
+        let s = pick_remote_session(&root, "h", Some("x"), true, no_list, no_picker).unwrap();
+        assert_eq!(s.as_deref(), Some("x"));
+        let s = pick_remote_session(&root, "h", None, false, no_list, no_picker).unwrap();
+        assert_eq!(s.as_deref(), Some("my-proj"));
+    }
+
+    #[test]
+    fn remote_picker_falls_back_when_listing_fails() {
+        let (_d, root) = proj();
+        let failing = |_: &str| -> anyhow::Result<String> {
+            anyhow::bail!("remote session query failed: unknown subcommand")
+        };
+        let s = pick_remote_session(&root, "h", None, true, failing, no_picker).unwrap();
+        assert_eq!(s.as_deref(), Some("my-proj"));
+        let garbage = |_: &str| Ok("usage: candi …".to_string());
+        let s = pick_remote_session(&root, "h", None, true, garbage, no_picker).unwrap();
+        assert_eq!(s.as_deref(), Some("my-proj"));
+        // One session on the host: attach to it directly.
+        let one = |_: &str| Ok(r#"{"sessions":[{"name":"solo","running":true}]}"#.to_string());
+        let s = pick_remote_session(&root, "h", None, true, one, no_picker).unwrap();
+        assert_eq!(s.as_deref(), Some("solo"));
     }
 
     #[test]

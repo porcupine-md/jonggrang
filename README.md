@@ -122,6 +122,9 @@ Customize), the candi session (a new one or one already running), then
 shows a summary; `w` starts the team. `--default` and `--no-interactive`
 skip the wizard, `--setup` reopens it, and `--no-start` only sets the
 project up (see [Getting started](docs/guide.md#the-first-run-wizard)).
+With more than one candi session, `attach` (and `attach --remote <host>`)
+first shows a session picker with this project's session preselected; `↵`
+attaches, `q` quits; `--session NAME` skips it.
 `up` starts a candi session and the agents of `jonggrang.yaml`. With no team
 file the lead (claude) starts alone with the board beside it; the lead plans,
 then adds workers sized to the work. Each agent claims a task, edits only its

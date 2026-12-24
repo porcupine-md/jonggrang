@@ -584,6 +584,13 @@ pub(crate) fn bin_env() -> Vec<(String, String)> {
     env
 }
 
+/// `session list --json` run on the SSH `target` by the remote binary that
+/// `--remote` attach would use (same SSH setup and binary discovery). Errors
+/// when the host has no binary yet or it cannot list (an old one).
+pub fn remote_session_list_json(target: &str) -> io::Result<String> {
+    remote::SavedSshSetup::connect(target)?.session_list_json()
+}
+
 /// candi's version string, e.g. `0.9.5`.
 pub fn version() -> String {
     crate::build_info::version()

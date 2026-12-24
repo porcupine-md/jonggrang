@@ -240,18 +240,63 @@ pub fn up_place(
     }
 }
 
-/// `jonggrang attach`: `--session`, else the project's recorded session,
-/// else `jonggrang`.
+/// `jonggrang attach`: `--session`; else, on a terminal with more than one
+/// candi session, the session picker (the project's session preselected);
+/// exactly one session is attached to directly; else (or off a terminal)
+/// the project's recorded session, else its default session.
 pub fn attach(root: &Path, session: Option<String>) -> anyhow::Result<i32> {
-    let session = match session {
-        Some(s) => Some(s),
-        None => recorded_session(root).unwrap_or_else(|| Some(default_session(root, false))),
+    use crate::remote::picker::{self, Choice};
+    let recorded = || recorded_session(root).unwrap_or_else(|| Some(default_session(root, false)));
+    let choice = if session.is_some() || !picker::is_tty() {
+        Choice::Default
+    } else {
+        let mark = recorded().unwrap_or_else(|| "default".to_string());
+        picker::decide(
+            crate::onboard::up::gather_sessions(),
+            Some(mark),
+            false,
+            true,
+            |mut p| {
+                p.team_detail = team_detail(root);
+                picker::run(p)
+            },
+        )?
+    };
+    let session = match choice {
+        Choice::Quit => return Ok(0),
+        // candi's default session is the one `attach` reaches without a name.
+        Choice::Session(s) => Some(s).filter(|s| s != "default"),
+        Choice::Default => match session {
+            Some(s) => Some(s),
+            None => recorded(),
+        },
     };
     let args = match &session {
         Some(s) => candi_args(&["session", "attach", s]),
         None => candi_args(&[]),
     };
     Ok(run_candi(args))
+}
+
+/// This project's team for the picker's team column: its name and
+/// `3 ag 5/9` (agents not gone, tasks done of all but cancelled).
+fn team_detail(root: &Path) -> Option<(String, String)> {
+    let p = crate::project::open(root).ok()?;
+    let s = crate::board::snapshot(&p, 0).ok()?;
+    let agents = s.agents.iter().filter(|a| a.status != "gone").count();
+    let live: Vec<_> = s
+        .tasks
+        .iter()
+        .filter(|t| t.status != jg_proto::TaskStatus::Cancelled)
+        .collect();
+    let done = live
+        .iter()
+        .filter(|t| t.status == jg_proto::TaskStatus::Done)
+        .count();
+    Some((
+        crate::project::project_name(root),
+        format!("{agents} ag {done}/{}", live.len()),
+    ))
 }
 
 /// Connect to `session`, starting its server first when none is listening:

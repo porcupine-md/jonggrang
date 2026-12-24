@@ -142,9 +142,19 @@ A project that has a `jonggrang.yaml` starts as before, with no wizard.
 `--lead` and `--workers` without `--no-start` still apply to this run
 only, and pre-fill Customize.
 
-`attach` joins the session `up` recorded for this project (or `--session`).
-`attach --remote <ssh-target>` joins a team on another machine (see
-[Remote teams](remote.md)).
+`attach` joins a candi session. With more than one session on a terminal
+it opens a session picker first: a centered table, running sessions (●)
+first, then stopped ones (○), with their spaces, panes and the jonggrang
+teams in them (this project's team with its live agents and done/total
+tasks). The session `up` recorded for this project is preselected and
+marked `◂ project`. `↑↓` (or `j`/`k`) moves, `↵` attaches (a stopped
+session is started), `q` or `esc` quits. With exactly one session `attach`
+joins it directly. `--session NAME` skips the picker, and so does a
+non-terminal run: both join `--session`, else the recorded session, else
+the project's default session.
+
+`attach --remote <ssh-target>` joins a team on another machine, with the
+same picker over that machine's sessions (see [Remote teams](remote.md)).
 
 ## Watching the team
 

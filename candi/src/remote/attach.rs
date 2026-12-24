@@ -246,6 +246,30 @@ impl SavedSshSetup {
         )))
     }
 
+    /// The raw `session list --json` output of the first remote binary that
+    /// answers (every session, running or stopped). Errors when the host has
+    /// no binary yet or none of them answers (an old binary).
+    pub(crate) fn session_list_json(&self) -> io::Result<String> {
+        if self.candidates.is_empty() {
+            return Err(io::Error::other("no jonggrang installed on the remote host yet"));
+        }
+        let mut failure = String::new();
+        for candidate in &self.candidates {
+            let output = self.ssh.shell_output(
+                &candidate.platform,
+                &candidate.executable.command(&["session", "list", "--json"]),
+            )?;
+            if output.status.code() == Some(255) {
+                return Err(command_failed("remote SSH connection failed", &output));
+            }
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            }
+            failure = command_failed("remote session query failed", &output).to_string();
+        }
+        Err(io::Error::other(failure))
+    }
+
     pub(crate) fn prepare(
         mut self,
         session_name: &str,
