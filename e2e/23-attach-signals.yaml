@@ -1,0 +1,60 @@
+# `jonggrang attach` killed by a signal restores the terminal. For SIGTERM,
+# SIGHUP (the terminal window closed) and SIGINT (`kill -INT`; Ctrl-C in raw
+# mode is a key, not a signal), a local attach runs under `script` (a real
+# pty, output logged). The signal goes to the attach process, and then:
+# - it exits with 128+signal;
+# - after the signal it writes the restore sequences: leave the alternate
+#   screen (\e[?1049l), bracketed paste off (\e[?2004l), cursor shown (\e[?25h).
+name: attach-signals
+description: SIGTERM, SIGHUP and SIGINT make attach restore the terminal and exit with 128+signal
+timeout: 150
+covers:
+  - "candi/src/client/**"
+  - "candi/src/remote/attach.rs"
+  - "e2e/23-attach-signals.yaml"
+requires:
+  - {run: "command -v script", reason: "needs script(1) (util-linux)"}
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+  - run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: a helper that attaches in a pty, sends a signal once drawn, and reports
+    run: |
+      cat > "$E2E_SANDBOX/sig" <<'SH'
+      #!/bin/sh
+      # sig NAME: attach under script, wait until it drew, kill -NAME it,
+      # wait for it to exit, print its exit code and whether the output after
+      # the signal holds the restore sequences.
+      log="$E2E_SANDBOX/attach-$1.log"; code="$E2E_SANDBOX/code-$1"
+      mkfifo "$E2E_SANDBOX/in-$1"; (sleep 120 > "$E2E_SANDBOX/in-$1" &)
+      script -qfec "stty rows 40 cols 120; jonggrang attach --session $E2E_SESSION; echo \$? > $code" "$log" < "$E2E_SANDBOX/in-$1" > /dev/null 2>&1 &
+      i=0; until grep -aq lead "$log" 2>/dev/null; do i=$((i+1)); [ $i -gt 300 ] && { echo never drew; exit 1; }; sleep 0.1; done
+      sleep 0.5
+      pid=$(pgrep -f "^[^ ]*jonggrang attach --session $E2E_SESSION\$")
+      [ -n "$pid" ] || { echo no attach pid; exit 1; }
+      size=$(wc -c < "$log")
+      kill -"$1" $pid
+      i=0; while kill -0 $pid 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && { echo still running after 10s; kill -9 $pid; exit 1; }; sleep 0.1; done
+      i=0; until [ -s "$code" ]; do i=$((i+1)); [ $i -gt 50 ] && break; sleep 0.1; done
+      echo "exit $(cat "$code" 2>/dev/null)"
+      after=$(tail -c +$((size+1)) "$log" | od -An -c | tr -d ' \n')
+      for seq in '033[?1049l' '033[?2004l' '033[?25h'; do
+        case "$after" in *"$seq"*) echo "restored $seq" ;; *) echo "missing $seq" ;; esac
+      done
+      SH
+      chmod 755 "$E2E_SANDBOX/sig"
+  - name: SIGTERM
+    run: '"$E2E_SANDBOX/sig" TERM'
+    expect: '(?s)exit 143\n.*restored 033\[\?1049l\nrestored 033\[\?2004l\nrestored 033\[\?25h'
+    timeout: 60
+  - name: SIGHUP
+    run: '"$E2E_SANDBOX/sig" HUP'
+    expect: '(?s)exit 129\n.*restored 033\[\?1049l\nrestored 033\[\?2004l\nrestored 033\[\?25h'
+    timeout: 60
+  - name: SIGINT
+    run: '"$E2E_SANDBOX/sig" INT'
+    expect: '(?s)exit 130\n.*restored 033\[\?1049l\nrestored 033\[\?2004l\nrestored 033\[\?25h'
+    timeout: 60
+  - name: the session survives its clients
+    run: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*true'

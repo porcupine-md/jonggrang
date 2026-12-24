@@ -40,6 +40,7 @@ mod state;
 mod terminal_geometry;
 mod terminal_sessions;
 mod terminal_setup;
+pub(crate) mod termination;
 mod timer;
 mod transport;
 
@@ -350,12 +351,9 @@ fn run_client_with_mode(
 
     let should_quit = Arc::new(AtomicBool::new(false));
 
-    // ctrlc's "termination" feature also catches SIGTERM/SIGHUP so direct
-    // termination signals still run the quit path and TerminalGuard::Drop.
-    let quit_flag = should_quit.clone();
-    if let Err(err) = ctrlc::set_handler(move || {
-        quit_flag.store(true, Ordering::Release);
-    }) {
+    // SIGINT/SIGTERM/SIGHUP run the quit path, so the terminal is restored;
+    // the process then exits with 128+signal (see `termination`).
+    if let Err(err) = termination::install(should_quit.clone()) {
         warn!(%err, "failed to install termination handler; terminal restore relies on TerminalGuard::Drop and the panic hook");
     }
 
@@ -378,6 +376,13 @@ fn run_client_with_mode(
 
     // Restore the terminal before printing any final status message.
     let terminal_restore_failed = terminal_guard.restore().is_err();
+
+    // Ended by a termination signal: the terminal is restored; exit as killed by it.
+    if let Some(code) = termination::exit_code() {
+        rt.shutdown_timeout(Duration::from_millis(100));
+        crate::logging::shutdown("client");
+        std::process::exit(code);
+    }
 
     if let Err(err) = result {
         let _ = writeln!(io::stderr(), "candi: {err}");

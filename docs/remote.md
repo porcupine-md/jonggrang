@@ -24,6 +24,12 @@ or one too old to list sessions) `attach` prints a one-line note and
 attaches to the session named after this project's directory, as without
 a terminal.
 
+Killed by SIGTERM, SIGHUP (its terminal window closed) or SIGINT,
+`attach --remote` passes the signal to its client, which restores the
+terminal like a detach does; the SSH bridge is cleaned up, the remote
+session keeps running and `attach` exits with 128+signal (143, 129, 130).
+A local `jonggrang attach` does the same.
+
 ### Version mismatch warning
 
 Before attaching, `attach --remote` compares the jonggrang release of this

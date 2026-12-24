@@ -5,6 +5,18 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
+## [Unreleased]
+
+### Fixed
+
+- `jonggrang attach` and `attach --remote` killed by SIGTERM, SIGHUP (the
+  terminal window closed) or SIGINT now restore the terminal (leave the
+  alternate screen, turn off raw mode, mouse and bracketed-paste modes,
+  show the cursor) and exit with 128+signal. `attach --remote` forwards the
+  signal to its client process and cleans up its SSH bridge as on a normal
+  detach. Before, the remote launcher died at once and left the terminal in
+  raw mode, and a local attach exited with 0.
+
 ## [0.31.3] - 2026-12-24
 
 ### Changed

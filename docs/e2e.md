@@ -125,7 +125,11 @@ set, `WAYLAND_DISPLAY` unset and a fake `xclip` first on `PATH` that
 serves a PNG for `-t image/png -o`, which is exactly what candi's Linux
 clipboard read runs. A drop is recognised only when one read of stdin holds
 just the bracketed paste, so the scenarios write the typed prefix, the
-paste and the suffix to the fifo half a second apart.
+paste and the suffix to the fifo half a second apart. `remote-attach-signals` sends
+SIGTERM, SIGHUP and SIGINT to `attach --remote` there (its local twin is
+`attach-signals`) and checks the exit code, the restore sequences in the
+pty log after the signal, that the launcher's children are gone and that
+the host's bridge for that client exited.
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.

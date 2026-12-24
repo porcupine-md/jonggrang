@@ -1,0 +1,102 @@
+# `jonggrang attach --remote` killed by a signal restores the terminal and
+# cleans up. Host setup as in 21-remote-drop (one private /tmp/jg-e2e-r-<id>
+# dir, removed at teardown). `attach --remote` is a launcher that runs the
+# client as a child process; SIGTERM, SIGHUP and SIGINT sent to the launcher
+# must reach the client, which leaves the alternate screen and turns
+# bracketed paste off. Then the launcher exits with 128+signal, leaves no
+# local process of the attach behind, and the host's bridge for it goes away
+# while the session keeps running.
+name: remote-attach-signals
+description: SIGTERM/SIGHUP/SIGINT to attach --remote reach its client, restore the terminal, exit 128+signal, leave no client or bridge behind
+timeout: 420
+covers:
+  - "candi/src/remote/attach.rs"
+  - "candi/src/client/**"
+  - "e2e/24-remote-attach-signals.yaml"
+requires:
+  - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
+    reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)
+  - run: command -v script && command -v gzip
+    reason: needs `script` (util-linux) and gzip
+env:
+  E2E_REMOTE_PREFIX: 'D="/tmp/jg-e2e-r-${E2E_ID}"; PATH="$D/bin:$PATH"; XDG_CONFIG_HOME="$D/config"; XDG_STATE_HOME="$D/state"; XDG_RUNTIME_DIR="$D/run"; TMPDIR="$D/tmp"; export D PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR TMPDIR; '
+steps:
+  - name: a private temp dir on the host
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'mkdir -m 700 "$D" && mkdir -p "$D/bin" "$D/config/candi-dev" "$D/state/candi-dev" "$D/run" "$D/tmp" &&
+      chmod 700 "$D/run" "$D/tmp" && ln -s candi-dev "$D/config/candi" && ln -s candi-dev "$D/state/candi" && echo "dir $D"'
+    expect: 'dir (/tmp/jg-e2e-r-${E2E_ID})'
+    save: RDIR
+  - name: upload the binary under test (stripped, gzipped)
+    run: >-
+      (strip -o "$E2E_SANDBOX/jg-up" "$E2E_BIN" 2>/dev/null || cp "$E2E_BIN" "$E2E_SANDBOX/jg-up") &&
+      gzip -1c "$E2E_SANDBOX/jg-up" | ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'gunzip > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" && "$D/bin/jonggrang" --version'
+    expect: '(?m)^jonggrang '
+    timeout: 300
+  - name: a helper that attaches in a pty, sends a signal once drawn, and reports
+    run: |
+      cat > "$E2E_SANDBOX/sig" <<'SH'
+      #!/bin/sh
+      # sig NAME: attach --remote under script, wait until the remote pane's
+      # shell drew, kill -NAME the launcher, wait for it to exit, print its
+      # exit code, whether the output after the signal holds the restore
+      # sequences, and the attach processes still running here.
+      REMOTE=${JG_E2E_REMOTE:-l4}
+      log="$E2E_SANDBOX/attach-$1.log"; code="$E2E_SANDBOX/code-$1"
+      mkfifo "$E2E_SANDBOX/in-$1"; (sleep 300 > "$E2E_SANDBOX/in-$1" &)
+      script -qfec "stty rows 40 cols 120; jonggrang attach --remote $REMOTE --session jg-e2e-$E2E_ID; echo \$? > $code" "$log" < "$E2E_SANDBOX/in-$1" > /dev/null 2>&1 &
+      i=0; until grep -aq '\$ ' "$log" 2>/dev/null; do i=$((i+1)); [ $i -gt 600 ] && { echo never drew; exit 1; }; sleep 0.1; done
+      sleep 1
+      pid=$(pgrep -f "^[^ ]*jonggrang attach --remote $REMOTE --session jg-e2e-$E2E_ID\$")
+      [ -n "$pid" ] || { echo no attach pid; exit 1; }
+      kids=$(pgrep -P $pid | tr '\n' ' ')
+      [ -n "$kids" ] || { echo no client child; exit 1; }
+      size=$(wc -c < "$log")
+      kill -"$1" $pid
+      i=0; while kill -0 $pid 2>/dev/null; do i=$((i+1)); [ $i -gt 150 ] && { echo still running after 15s; kill -9 $pid; exit 1; }; sleep 0.1; done
+      i=0; until [ -s "$code" ]; do i=$((i+1)); [ $i -gt 50 ] && break; sleep 0.1; done
+      echo "exit $(cat "$code" 2>/dev/null)"
+      after=$(tail -c +$((size+1)) "$log" | od -An -c | tr -d ' \n')
+      for seq in '033[?1049l' '033[?2004l'; do
+        case "$after" in *"$seq"*) echo "restored $seq" ;; *) echo "missing $seq" ;; esac
+      done
+      sleep 1
+      left=0; for k in $kids; do kill -0 $k 2>/dev/null && { left=$((left+1)); ps -o pid,args -p $k; }; done
+      echo "left: $left"
+      SH
+      chmod 755 "$E2E_SANDBOX/sig"
+  - name: SIGTERM to the launcher
+    run: '"$E2E_SANDBOX/sig" TERM'
+    expect: '(?s)exit 143\nrestored 033\[\?1049l\nrestored 033\[\?2004l\nleft: 0\n'
+    timeout: 90
+  - name: the host's bridge for that client is gone, the session runs on
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'pgrep -f "^$D/bin/jonggrang .*remote-client-bridge" | wc -l; jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list | grep -c pane_id'
+    expect: '^0\n[1-9]'
+    timeout: 30
+  - name: SIGHUP to the launcher
+    run: '"$E2E_SANDBOX/sig" HUP'
+    expect: '(?s)exit 129\nrestored 033\[\?1049l\nrestored 033\[\?2004l\nleft: 0\n'
+    timeout: 90
+  - name: the host's bridge for that client is gone, the session runs on
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'pgrep -f "^$D/bin/jonggrang .*remote-client-bridge" | wc -l; jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list | grep -c pane_id'
+    expect: '^0\n[1-9]'
+    timeout: 30
+  - name: SIGINT to the launcher
+    run: '"$E2E_SANDBOX/sig" INT'
+    expect: '(?s)exit 130\nrestored 033\[\?1049l\nrestored 033\[\?2004l\nleft: 0\n'
+    timeout: 90
+  - name: the host's bridge for that client is gone, the session runs on
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'pgrep -f "^$D/bin/jonggrang .*remote-client-bridge" | wc -l; jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list | grep -c pane_id'
+    expect: '^0\n[1-9]'
+    timeout: 30
+teardown:
+  - name: stop the session on the host, kill its leftovers, remove the temp dir
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'case "$D" in /tmp/jg-e2e-r-*) ;; *) exit 3;; esac;
+      [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
+      pkill -f "^$D/bin/jonggrang" ; sleep 1; pkill -9 -f "^$D/bin/jonggrang";
+      rm -rf "$D"; test ! -e "$D"'
+    timeout: 60

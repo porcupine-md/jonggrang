@@ -62,9 +62,20 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         std::process::id(),
         short_socket_hash(&remote.target, "switch")
     ));
+    #[cfg(unix)]
+    launcher_signals::install();
     loop {
         let _ = std::fs::remove_file(&switch_file);
-        run_remote_session(&remote, &session_name, &switch_file)?;
+        let result = run_remote_session(&remote, &session_name, &switch_file);
+        // Ended by a termination signal: the client child restored the
+        // terminal and the session's bridge and temp files are cleaned up by
+        // now; exit as killed by it.
+        #[cfg(unix)]
+        if let Some(code) = launcher_signals::exit_code() {
+            let _ = std::fs::remove_file(&switch_file);
+            std::process::exit(code);
+        }
+        result?;
         // "Sessions…" jump: the client asked for another session on this host.
         let Some(next) = crate::client::session_switch::take_from_file(&switch_file) else {
             return Ok(());
@@ -3982,11 +3993,14 @@ fn run_client_process(
         target,
         session,
     )?;
-    let status = command
+    let mut child = command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .spawn()?;
+    #[cfg(unix)]
+    let _forward = launcher_signals::forward_to(&child);
+    let status = child.wait()?;
 
     if status.success() {
         Ok(())
@@ -3995,6 +4009,117 @@ fn run_client_process(
             io::ErrorKind::Interrupted,
             format!("remote client exited with {status}"),
         ))
+    }
+}
+
+/// Termination signals in the `attach --remote` launcher. The launcher only
+/// waits for its `client` child, which owns the terminal: SIGINT, SIGTERM
+/// and SIGHUP are forwarded to the child, which restores the terminal and
+/// exits; the launcher then drops the session's SSH bridge (its socket and
+/// temp files) as on a normal detach and exits with 128+signal. Before or
+/// after the child runs, a signal has its default effect, as before.
+#[cfg(unix)]
+mod launcher_signals {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
+    /// The running client child's pid, 0 when none.
+    static CHILD: AtomicI32 = AtomicI32::new(0);
+
+    pub(super) fn install() {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| {
+            let signals = match signal_hook::iterator::Signals::new(
+                crate::client::termination::TERMINATION_SIGNALS,
+            ) {
+                Ok(signals) => signals,
+                Err(err) => {
+                    tracing::warn!(%err, "remote attach: termination signals not caught");
+                    return;
+                }
+            };
+            let spawned = std::thread::Builder::new()
+                .name("remote-attach-signals".into())
+                .spawn(move || {
+                    let mut signals = signals;
+                    for signal in signals.forever() {
+                        handle(signal);
+                    }
+                });
+            if let Err(err) = spawned {
+                tracing::warn!(%err, "remote attach: termination signal thread failed");
+            }
+        });
+    }
+
+    fn handle(signal: i32) {
+        let child = CHILD.load(Ordering::Acquire);
+        if child <= 0 {
+            // No client to restore the terminal: behave as if uncaught.
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+            return;
+        }
+        let _ = RECEIVED.compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire);
+        // SAFETY: kill(2) has no memory effects. The pid is our unreaped
+        // child; the guard clears CHILD right after wait() reaps it, so only
+        // that brief window could see a reused pid.
+        unsafe {
+            libc::kill(child, signal);
+        }
+    }
+
+    /// While the guard lives, forward termination signals to `child`.
+    pub(super) fn forward_to(child: &std::process::Child) -> ForwardGuard {
+        CHILD.store(child.id() as i32, Ordering::Release);
+        ForwardGuard
+    }
+
+    pub(super) struct ForwardGuard;
+
+    impl Drop for ForwardGuard {
+        fn drop(&mut self) {
+            CHILD.store(0, Ordering::Release);
+        }
+    }
+
+    pub(super) fn exit_code() -> Option<i32> {
+        match RECEIVED.load(Ordering::Acquire) {
+            0 => None,
+            signal => Some(crate::client::termination::exit_code_for(signal)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn received_for_test() -> i32 {
+        RECEIVED.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn handle_for_test(signal: i32) {
+        handle(signal);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod launcher_signal_tests {
+    use super::launcher_signals;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    #[test]
+    fn a_termination_signal_is_forwarded_to_the_client_child_and_recorded() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let status = {
+            let _forward = launcher_signals::forward_to(&child);
+            launcher_signals::handle_for_test(libc::SIGTERM);
+            child.wait().unwrap()
+        };
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+        assert_eq!(launcher_signals::received_for_test(), libc::SIGTERM);
+        assert_eq!(launcher_signals::exit_code(), Some(143));
     }
 }
 
