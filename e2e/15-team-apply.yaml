@@ -1,0 +1,39 @@
+# `team apply` makes the running team match an edited jonggrang.yaml:
+# worker-1's harness changes (restart, same name), worker-2 leaves the file
+# (stop) and a reviewer is added (add). A dry run changes nothing, and a
+# second apply has nothing left to do.
+name: team-apply
+description: team apply restarts a changed agent, adds a reviewer, stops a removed worker
+timeout: 120
+covers:
+  - "crates/jg-cli/src/team/apply.rs"
+  - "crates/jg-cli/src/{agentcmd,restale}.rs"
+  - "e2e/15-team-apply.yaml"
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude,pi --lead claude --reviewer none --workers claude,claude --no-files --no-git
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - agent: {name: worker-1, kind: claude}
+  - agent: {name: worker-2, kind: claude}
+  - name: change the file (worker-1 → pi, drop worker-2, add a reviewer)
+    run: jonggrang team set --worker pi --workers 1 --reviewer claude
+  - name: the dry run shows the plan
+    run: jonggrang team apply --dry-run
+    expect: 'Restart: worker-1 claude → pi(?s:.*)Add: reviewer \(claude\)(?s:.*)Stop: worker-2'
+  - name: and as JSON for the menu
+    run: jonggrang --json team apply --dry-run
+    expect: '"changes": true'
+  - name: the dry run changed nothing
+    agent: {name: worker-1, kind: claude}
+  - name: apply
+    run: jonggrang team apply
+    timeout: 60
+  - agent: {name: worker-1, kind: pi}
+  - agent: {name: worker-2, status: gone}
+  - agent: {name: reviewer, role: reviewer, kind: claude}
+  - name: the restarted worker runs (fake pi harness)
+    pane: {agent: worker-1}
+    expect: "e2e-fake: pi agent \\S+ role worker ready"
+  - name: applying again changes nothing
+    run: jonggrang team apply --dry-run
+    expect: 'Nothing to change'

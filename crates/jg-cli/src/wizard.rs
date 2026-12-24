@@ -1322,6 +1322,18 @@ pub enum TeamCmd {
         #[command(flatten)]
         team: Box<WizardArgs>,
     },
+    /// Make the running team match its team file: agents whose harness,
+    /// model, effort, role or focus changed are restarted with the new spec,
+    /// agents in the file but not running are added, running agents no
+    /// longer in it are stopped (workers added at runtime are kept within
+    /// max_agents), then placement is applied. Busy agents are restarted
+    /// when they are idle, unless --now. The lead is never restarted.
+    ///
+    /// Example:
+    ///   jonggrang team apply --dry-run
+    ///   jonggrang team apply --now
+    #[command(verbatim_doc_comment)]
+    Apply(crate::team::apply::ApplyArgs),
 }
 
 fn target_for(root: &Path, global: bool) -> anyhow::Result<Target> {
@@ -1334,6 +1346,7 @@ fn target_for(root: &Path, global: bool) -> anyhow::Result<Target> {
 
 pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32> {
     match cmd {
+        TeamCmd::Apply(a) => crate::team::apply::run(&crate::project::open(root)?, a, json_out),
         TeamCmd::Show { global } => {
             let t = target_for(root, global)?;
             let l = load(&t)?;

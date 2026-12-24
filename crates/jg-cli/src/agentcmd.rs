@@ -273,7 +273,7 @@ pub fn next_worker_name(p: &Project, team: &Team) -> anyhow::Result<String> {
     unreachable!()
 }
 
-fn team_tab<'a>(team: &'a Team, name: Option<&str>) -> anyhow::Result<&'a TabSpec> {
+pub(crate) fn team_tab<'a>(team: &'a Team, name: Option<&str>) -> anyhow::Result<&'a TabSpec> {
     let tab = match name {
         Some(n) => team
             .tabs
@@ -294,7 +294,7 @@ fn team_tab<'a>(team: &'a Team, name: Option<&str>) -> anyhow::Result<&'a TabSpe
 }
 
 /// Tell every agent (and the board) about a team change.
-fn announce(p: &Project, text: &str) {
+pub(crate) fn announce(p: &Project, text: &str) {
     if p.inbox.send(JONGGRANG, BROADCAST, text).is_ok() {
         let _ = p
             .ledger
@@ -647,7 +647,7 @@ fn rejoin(
 /// keeps its name, aliases and tasks), record the kickoff (the board
 /// delivers it once the agent is ready) and start the harness. Returns the
 /// pane and the candi agent name.
-fn launch(
+pub(crate) fn launch(
     p: &Project,
     r: &Running,
     team: &Team,
@@ -764,16 +764,16 @@ fn ensure_gone(r: &Running, info: &AgentInfo) -> anyhow::Result<()> {
 }
 
 /// Where a restarted agent came back: its home tab, new pane, held task.
-struct Back {
-    tab: String,
-    pane: String,
-    task: Option<String>,
+pub(crate) struct Back {
+    pub(crate) tab: String,
+    pub(crate) pane: String,
+    pub(crate) task: Option<String>,
 }
 
 /// Re-spawn gone `info` with its id, name, harness, role and home tab
 /// (else the agents tab), its kickoff, an `agent.restarted` event and a
 /// relayout of that tab. Shared by `agent restart` and `agent add`'s reuse.
-fn relaunch(
+pub(crate) fn relaunch(
     p: &Project,
     r: &Running,
     team: &Team,
@@ -906,6 +906,23 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
     if info.role == Role::Lead && !a.force {
         bail!("{} is the lead: pass --force to stop it", info.name);
     }
+    let (text, requeued) = stop_agent(p, &info, json)?;
+    if json {
+        print_json(&json!({"id": info.id, "name": info.name, "requeued": requeued}));
+    } else {
+        println!("{} {text}", green("✔"));
+    }
+    Ok(0)
+}
+
+/// Stop `info`: close its pane (and its own tab), mark it gone, requeue
+/// its task, re-layout and announce it. Returns the announcement and the
+/// requeued task. Prints nothing but warnings (none with `json`).
+pub(crate) fn stop_agent(
+    p: &Project,
+    info: &AgentInfo,
+    json: bool,
+) -> anyhow::Result<(String, Option<String>)> {
     let team = crate::placement::live_team(p)?;
     let r = running(p).ok();
     // The tab it was in, for the re-layout (before its pane goes).
@@ -927,7 +944,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
         }
         // Its own tab (placement `tab`) goes with it, whatever else was
         // opened in it.
-        if crate::placement::of(p, &team, &info) == crate::placement::Placement::Tab {
+        if crate::placement::of(p, &team, info) == crate::placement::Placement::Tab {
             if let Ok(Some(t)) = open_tab(r, &info.name) {
                 let _ = r.h.call("tab.close", json!({"tab_id": t.tab_id}));
             }
@@ -943,7 +960,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
     let _ = p.ledger.unhide_agent(&info.id);
     let mut requeued = None;
     if let Some(t) = p.ledger.current_task(&info.id)? {
-        if let Some(why) = reclaim_reason(&t, Some(&info), PaneLive::Gone, None, now()) {
+        if let Some(why) = reclaim_reason(&t, Some(info), PaneLive::Gone, None, now()) {
             let note = format!("assignee {} gone", info.name);
             p.ledger
                 .set_status(&t.id, TaskStatus::Queued, Some(&note))?;
@@ -970,12 +987,7 @@ pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
         None => format!("{} left", info.name),
     };
     announce(p, &text);
-    if json {
-        print_json(&json!({"id": info.id, "name": info.name, "requeued": requeued}));
-    } else {
-        println!("{} {text}", green("✔"));
-    }
-    Ok(0)
+    Ok((text, requeued))
 }
 
 pub(crate) const HIDDEN_TAB: &str = "hidden";

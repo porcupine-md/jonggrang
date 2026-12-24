@@ -132,6 +132,10 @@ files. Press `ctrl+b ?` for the terminal keys and `?` on the board.
 Watch without the TUI: `jonggrang watch`, `jonggrang status --watch`,
 `jonggrang events -f`. Afterwards, `jonggrang report` summarises the session.
 
+Edited `jonggrang.yaml` while the team runs? `jonggrang team apply
+--dry-run` shows which agents would restart, join or leave, and `jonggrang
+team apply` makes the running team match (busy agents restart once idle).
+
 Next: [Getting started](docs/guide.md) has the full tour, and
 [Teams](docs/teams.md) shows how to shape the team.
 

@@ -83,6 +83,31 @@ in tabs of your own stay where they are. `--dry-run` prints the plan
 structured. candi's space menu (right-click a space in the sidebar) has
 **Reset layout…**, which shows that plan in a confirmation before it runs.
 
+`jonggrang team apply` makes the running team match its team file (the one
+`up` used) after you edited it. It matches each agent of the file with the
+running agent of the same name:
+
+- **Restart**: its harness, model, effort, role or review focus changed. It
+  is stopped and started again with the new spec, keeping its id, name,
+  task and leases (the new process gets the kickoff and picks its task
+  back up).
+- **Later (busy)**: the same change for an agent that holds a task or is
+  working. It is queued, and the board restarts the agent once it is idle.
+  `--now` restarts busy agents at once; they lose their current context but
+  keep their task and leases.
+- **Add**: in the file but not running (never started, or gone).
+- **Stop**: running but no longer in the file. Workers added at runtime
+  (autoscale, `agent add`, the lead) are kept while the team stays within
+  `max_agents`, and the plan lists them as **Keep**.
+- **Move**: agents not in their placement's tab are moved (`layout apply`).
+
+The lead is never restarted (it may be the one running the command); a
+changed lead is listed with "restart it yourself". `--dry-run` prints the
+plan (`Restart: worker-1 claude → claude:opus@high`, `Add: reviewer (pi)`,
+`Stop: worker-4`, `Later (busy): worker-2 …`) and changes nothing; with
+`--json` it is structured (`lines`, `restart`, `add`, `stop`, `later`,
+`keep`, `lead`, `moves`, `changes`).
+
 Errors name the field and its line. Layout presets:
 
 | Preset | Panes |
@@ -120,6 +145,8 @@ jonggrang layout apply                    # after editing `placement:`: move the
 jonggrang layout team grid --save         # rearrange a tab without restarting anyone
 jonggrang layout team                     # print its preset
 jonggrang layout reset --dry-run          # what a reset would change; `layout reset` does it
+jonggrang team apply --dry-run            # after editing jonggrang.yaml: what would restart/add/stop
+jonggrang team apply                      # ... do it (busy agents when idle; `--now` restarts them now)
 jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab (placement pane/role)
 jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
 ```

@@ -41,6 +41,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod apply;
+
 pub const TEAM_FILE: &str = "jonggrang.yaml";
 /// The agents tab of the default team.
 pub const DEFAULT_TAB: &str = "team";

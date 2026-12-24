@@ -103,6 +103,11 @@ pub trait Restarter {
     fn restart(&self, id: &str) -> anyhow::Result<()>;
     /// Park `id` on the hidden tab again.
     fn hide(&self, id: &str) -> anyhow::Result<()>;
+    /// Apply the team file's change for `id` (queued by `team apply` while
+    /// it was busy).
+    fn apply_config(&self, _id: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// The installed `jonggrang` binary, run as `agent stop` + `agent restart`.
@@ -139,6 +144,65 @@ impl Restarter for Cli {
     fn hide(&self, id: &str) -> anyhow::Result<()> {
         self.run(&["agent", "hide", id])
     }
+
+    fn apply_config(&self, id: &str) -> anyhow::Result<()> {
+        self.run(&["team", "apply", "--only", id])
+    }
+}
+
+/// Agents with a queued `team apply` change that may take it now: idle
+/// (no task, not working) and their pane ready. Pure, for the board round.
+pub fn due_config_changes(
+    pending: &[String],
+    agents: &[AgentInfo],
+    has_task: impl Fn(&str) -> bool,
+    live: &HashMap<String, String>,
+) -> Vec<String> {
+    pending
+        .iter()
+        .filter(|id| {
+            agents
+                .iter()
+                .any(|a| &a.id == *id && a.status != "gone" && a.pane_id.is_some())
+                && !has_task(id)
+                && live.get(*id).is_some_and(|s| jg_runtime::is_ready_status(s))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Apply the `team apply` changes that waited for their agent to be idle.
+fn apply_config_changes(
+    p: &Project,
+    agents: &[AgentInfo],
+    live: &HashMap<String, String>,
+    eng: &mut Engine,
+    actor: &dyn Restarter,
+) -> anyhow::Result<()> {
+    let prefix = crate::team::apply::PENDING_PREFIX;
+    let pending: Vec<String> = p
+        .ledger
+        .meta_keys(prefix)?
+        .into_iter()
+        .filter_map(|k| k.strip_prefix(prefix).map(str::to_string))
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let has_task = |id: &str| p.ledger.current_task(id).ok().flatten().is_some();
+    for id in due_config_changes(&pending, agents, has_task, live) {
+        // Once, whatever happens: a failure is reported, not retried.
+        p.ledger.take_meta(&crate::team::apply::pending_key(&id))?;
+        let name = agents
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id.clone(), |a| a.name.clone());
+        match actor.apply_config(&id) {
+            Ok(()) => eng.note(format!("{name} restarted with its new team-file spec")),
+            Err(e) => eng.note(format!("applying the team file to {name} failed: {e:#}")),
+        }
+    }
+    Ok(())
 }
 
 /// Kept across rounds: agents already noted as waiting for their task.
@@ -173,6 +237,7 @@ pub fn tick_with(
     let Ok(team) = Team::load_or_default(&p.root) else {
         return Ok(()); // autoscale already reports a broken team file
     };
+    apply_config_changes(p, agents, live, eng, actor)?;
     if !team.auto_restart_stale {
         eng.restale = State::default();
         return Ok(());

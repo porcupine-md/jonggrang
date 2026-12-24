@@ -3,7 +3,7 @@
 | Command | What |
 |---|---|
 | `jonggrang onboard` | guided setup, re-runnable (alias `setup`): checks, harnesses, team, candi integrations and preferences, then a diff before writing; `--check` reports the machine only ([Onboarding](onboarding.md)) |
-| `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags |
+| `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags (`set`); `apply [--dry-run] [--now]`: make the running team match the team file (restart changed agents, add and stop the rest) |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease list` | who holds which glob |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
