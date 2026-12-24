@@ -6,9 +6,9 @@ mod host;
 mod process;
 mod restart_policy;
 mod saved;
-mod version_check;
 #[cfg(unix)]
 mod ssh_agent;
+mod version_check;
 
 pub(crate) use args::*;
 pub(crate) use attach::*;

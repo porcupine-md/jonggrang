@@ -254,7 +254,9 @@ impl SavedSshSetup {
     /// no binary yet or none of them answers (an old binary).
     pub(crate) fn session_list_json(&self) -> io::Result<String> {
         if self.candidates.is_empty() {
-            return Err(io::Error::other("no jonggrang installed on the remote host yet"));
+            return Err(io::Error::other(
+                "no jonggrang installed on the remote host yet",
+            ));
         }
         let mut failure = String::new();
         for candidate in &self.candidates {
@@ -6342,10 +6344,9 @@ function Get-Process {
 
     #[test]
     fn remote_client_status_reads_the_host_version() {
-        let status = parse_client_status_json(
-            r#"{"version":"0.9.5","host_version":"0.31.0","protocol":1}"#,
-        )
-        .unwrap();
+        let status =
+            parse_client_status_json(r#"{"version":"0.9.5","host_version":"0.31.0","protocol":1}"#)
+                .unwrap();
         assert_eq!(status.host_version.as_deref(), Some("0.31.0"));
         let old = parse_client_status_json(r#"{"version":"0.9.5","protocol":1}"#).unwrap();
         assert_eq!(old.host_version, None);

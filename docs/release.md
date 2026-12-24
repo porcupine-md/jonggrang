@@ -112,8 +112,10 @@ they download the binary through a browser. `curl` downloads are not
 quarantined. If only some of the secrets are set, the build fails, because
 that points to a configuration mistake.
 
-To sign, add these six repository secrets under **Settings → Secrets and
-variables → Actions**:
+To sign, add these six secrets under **Settings → Secrets and variables →
+Actions**. The workflow reads `secrets.*`, so organization-level secrets
+shared with the repository work the same as repository secrets. Jonggrang's
+own release uses organization-level ones:
 
 | Secret | Value |
 |---|---|
@@ -132,20 +134,47 @@ To export the certificate:
 2. In Keychain Access, find it under **My Certificates**, expand it so the
    private key is included, right-click it, choose **Export**, pick
    **Personal Information Exchange (.p12)** and set a password.
-3. Base64-encode the file without line breaks and store the result as
-   `APPLE_CERTIFICATE_P12`:
+   If you build the `.p12` with OpenSSL 3 instead (from your key and the
+   `.cer` Apple gave you), add `-legacy`. OpenSSL 3 writes AES-256/PBES2 by
+   default, and macOS `security import` cannot read that ("Unable to decode
+   the provided data"):
+
+   ```sh
+   openssl x509 -inform DER -in developerID_application.cer -out cert.pem
+   openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -out DeveloperID.p12
+   ```
+
+   Check the file before you upload it: `openssl pkcs12 -in DeveloperID.p12
+   -info -noout` (add `-legacy` with OpenSSL 3) must accept the password and
+   list the certificate and its private key.
+3. Base64-encode the file and store the result as `APPLE_CERTIFICATE_P12`.
+   The workflow ignores line breaks and spaces in the secret, but a single
+   line is easiest to paste:
 
    ```sh
    base64 -i DeveloperID.p12 | tr -d '\n' | pbcopy
    ```
 4. Get the identity string with `security find-identity -v -p codesigning`.
+   `APPLE_SIGNING_IDENTITY` must match it: use the full name or the SHA-1 hash.
 
 When the secrets are set, the workflow takes these steps:
 
-1. It imports the certificate into a temporary keychain.
-2. It runs `codesign --options runtime --timestamp`.
-3. It zips the binary and submits the zip with `xcrun notarytool submit --wait`.
-4. It checks the signature with `codesign -v`, then deletes the keychain.
+1. It strips whitespace from `APPLE_CERTIFICATE_P12`, base64-decodes it, and
+   checks that it is a PKCS#12 file `APPLE_CERTIFICATE_PASSWORD` opens. If
+   either check fails, the step fails with an `::error::` saying which.
+2. It re-wraps the certificate into the legacy PKCS#12 format that macOS
+   `security` reads. It uses Homebrew's `openssl@3` with `-legacy` when the
+   runner has it, and `/usr/bin/openssl` (LibreSSL, legacy by default)
+   otherwise. OpenSSL reads the password from the environment, so it never
+   appears on its command line or in the log.
+3. It imports the certificate into a temporary keychain. If
+   `security find-identity -v -p codesigning` there does not list
+   `APPLE_SIGNING_IDENTITY`, the step fails with an `::error::` that lists
+   the identities it found. The decoded files are deleted at once, and again
+   in an `always()` cleanup step.
+4. It runs `codesign --options runtime --timestamp`.
+5. It zips the binary and submits the zip with `xcrun notarytool submit --wait`.
+6. It checks the signature with `codesign -v`, then deletes the keychain.
 
 A bare Mach-O binary cannot be stapled. Gatekeeper looks up the notarization
 ticket online the first time the binary runs.

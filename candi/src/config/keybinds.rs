@@ -2666,8 +2666,12 @@ previous_workspace = "prefix+shift+l"
     fn alt_arrows_switch_tabs_by_default_and_ctrl_arrows_pass_through() {
         let kb = Config::default().keybinds();
         let key = |code, mods| KeyEvent::new(code, mods);
-        assert!(kb.next_tab.matches_direct(&key(KeyCode::Right, KeyModifiers::ALT)));
-        assert!(kb.previous_tab.matches_direct(&key(KeyCode::Left, KeyModifiers::ALT)));
+        assert!(kb
+            .next_tab
+            .matches_direct(&key(KeyCode::Right, KeyModifiers::ALT)));
+        assert!(kb
+            .previous_tab
+            .matches_direct(&key(KeyCode::Left, KeyModifiers::ALT)));
         // ctrl+arrows (word jump), alt+shift, ctrl+alt and plain arrows are
         // not ours: they reach the pane.
         for mods in [
@@ -2677,11 +2681,19 @@ previous_workspace = "prefix+shift+l"
             KeyModifiers::CONTROL | KeyModifiers::ALT,
             KeyModifiers::empty(),
         ] {
-            assert!(!kb.next_tab.matches_direct(&key(KeyCode::Right, mods)), "{mods:?}");
-            assert!(!kb.previous_tab.matches_direct(&key(KeyCode::Left, mods)), "{mods:?}");
+            assert!(
+                !kb.next_tab.matches_direct(&key(KeyCode::Right, mods)),
+                "{mods:?}"
+            );
+            assert!(
+                !kb.previous_tab.matches_direct(&key(KeyCode::Left, mods)),
+                "{mods:?}"
+            );
         }
         // The prefix bindings stay.
-        assert!(kb.next_tab.matches_prefix(&key(KeyCode::Char('n'), KeyModifiers::empty())));
+        assert!(kb
+            .next_tab
+            .matches_prefix(&key(KeyCode::Char('n'), KeyModifiers::empty())));
         assert!(kb
             .previous_tab
             .matches_prefix(&key(KeyCode::Char('p'), KeyModifiers::empty())));
@@ -2702,11 +2714,17 @@ next_tab = "prefix+n"
         let kb = config.keybinds();
         assert_eq!(
             binding_triggers(&kb.next_tab),
-            vec![BindingTrigger::Prefix((KeyCode::Char('n'), KeyModifiers::empty()))]
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('n'),
+                KeyModifiers::empty()
+            ))]
         );
         assert_eq!(
             binding_triggers(&kb.previous_tab),
-            vec![BindingTrigger::Prefix((KeyCode::Char('p'), KeyModifiers::empty()))]
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('p'),
+                KeyModifiers::empty()
+            ))]
         );
     }
 

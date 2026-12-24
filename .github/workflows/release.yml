@@ -184,15 +184,66 @@ jobs:
 
           keychain="$RUNNER_TEMP/jonggrang-signing.keychain-db"
           keychain_pw="$(openssl rand -hex 24)"
-          cert="$RUNNER_TEMP/jonggrang-cert.p12"
-          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$cert"
+          work="$(mktemp -d "$RUNNER_TEMP/jonggrang-cert.XXXXXX")"
+          chmod 700 "$work"
+          trap 'rm -rf "$work"' EXIT
+          cert="$work/cert.p12"
+          pem="$work/cert.pem"
+          legacy="$work/cert-legacy.p12"
+
+          # The secret may carry line breaks or spaces (base64 -b 76, pasted
+          # from a terminal): strip all whitespace before decoding.
+          if ! printf '%s' "$APPLE_CERTIFICATE_P12" | tr -d ' \t\r\n' | base64 --decode > "$cert" 2>/dev/null \
+             || [ ! -s "$cert" ]; then
+            echo "::error::APPLE_CERTIFICATE_P12 is not valid base64 (expected: base64 of the exported .p12 file)"
+            exit 1
+          fi
+
+          # Pick an OpenSSL that reads modern (OpenSSL 3, AES-256/PBES2) PKCS#12
+          # and can write the legacy (3DES/RC2) format macOS `security` reads.
+          # /usr/bin/openssl is LibreSSL: it writes legacy by default and has
+          # no -legacy flag.
+          ossl=/usr/bin/openssl
+          legacy_flag=""
+          for candidate in "$(brew --prefix openssl@3 2>/dev/null)/bin/openssl" \
+                           /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+            if [ -x "$candidate" ]; then ossl="$candidate"; legacy_flag="-legacy"; break; fi
+          done
+          echo "using $("$ossl" version)"
+
+          # OpenSSL reads the password from the environment, never argv or logs.
+          export P12_PASS="$APPLE_CERTIFICATE_PASSWORD"
+          # shellcheck disable=SC2086
+          if ! "$ossl" pkcs12 $legacy_flag -in "$cert" -info -noout -passin env:P12_PASS > /dev/null 2>&1; then
+            echo "::error::APPLE_CERTIFICATE_P12 does not decode to a PKCS#12 file readable with APPLE_CERTIFICATE_PASSWORD (wrong password, or not a .p12 export: see docs/release.md)"
+            exit 1
+          fi
+          # Re-wrap into the legacy PKCS#12 format that `security import` understands.
+          # shellcheck disable=SC2086
+          if ! "$ossl" pkcs12 $legacy_flag -in "$cert" -nodes -passin env:P12_PASS -out "$pem" > /dev/null 2>&1; then
+            echo "::error::could not extract the certificate and key from APPLE_CERTIFICATE_P12"
+            exit 1
+          fi
+          # shellcheck disable=SC2086
+          if ! "$ossl" pkcs12 -export $legacy_flag -in "$pem" -passout env:P12_PASS -out "$legacy" > /dev/null 2>&1; then
+            echo "::error::could not re-export the certificate as legacy PKCS#12 with $("$ossl" version)"
+            exit 1
+          fi
+          rm -f "$pem"
+
           security create-keychain -p "$keychain_pw" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_pw" "$keychain"
-          security import "$cert" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          rm -f "$cert"
+          security import "$legacy" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -rf "$work"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          if ! security find-identity -v -p codesigning "$keychain" | grep -F -q "$APPLE_SIGNING_IDENTITY"; then
+            echo "::error::the imported certificate has no valid codesigning identity matching APPLE_SIGNING_IDENTITY; identities found:"
+            security find-identity -v -p codesigning "$keychain" || true
+            exit 1
+          fi
 
           codesign --force --options runtime --timestamp \
             --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" dist/jonggrang
@@ -208,7 +259,9 @@ jobs:
 
       - name: Remove signing keychain
         if: always() && runner.os == 'macOS'
-        run: security delete-keychain "$RUNNER_TEMP/jonggrang-signing.keychain-db" 2>/dev/null || true
+        run: |
+          security delete-keychain "$RUNNER_TEMP/jonggrang-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP"/jonggrang-cert.*
 
       - name: Package
         run: |

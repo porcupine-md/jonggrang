@@ -1212,7 +1212,11 @@ fn render_confirm_close_overlay(
             .add_modifier(Modifier::BOLD),
     );
     for (k, line) in lines.iter().enumerate() {
-        let indent = if k > 0 && line.starts_with(' ') { "" } else { " " };
+        let indent = if k > 0 && line.starts_with(' ') {
+            ""
+        } else {
+            " "
+        };
         put_text(
             b,
             i.x,
