@@ -12,6 +12,7 @@ These pages hold the details.
 | [Getting started](guide.md) | the first `up`, where harness config lives, tasks and plans, task statuses, starting and watching a team |
 | [Teams](teams.md) | `jonggrang.yaml`, tabs and placement, compact mode, agents and profiles, autoscale, automations, harnesses, the global team config |
 | [Keybindings](keybindings.md) | candi terminal keys, the pane menu, board keys |
+| [Sessions](sessions.md) | candi sessions and every way to switch: Sessions… (`ctrl+b S`), the attach picker, `--session`, stopped and remote sessions |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
 | [Remote teams](remote.md) | attach to a team on another machine over SSH, saved machines |
 | [Files and git](files-and-git.md) | the read-only viewer, the git UI, the embedded candi CLI |

@@ -87,6 +87,7 @@ All pages live in [docs/](docs/README.md).
 | [Getting started](docs/guide.md) | first `up`, tasks and plans, starting and watching a team |
 | [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, harnesses, `team apply`, restarting agents |
 | [Keybindings](docs/keybindings.md) | terminal, pane menu and board keys |
+| [Sessions](docs/sessions.md) | switch between teams: the Sessions… menu, the attach picker, `--session` |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
 | [Files and git](docs/files-and-git.md) | the file viewer and the git UI |

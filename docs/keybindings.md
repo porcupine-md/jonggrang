@@ -15,7 +15,7 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `h` `j` `k` `l` | focus a pane (`H` `J` `K` `L` swap) |
 | `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab (also `alt+→` / `alt+←`, no prefix) |
 | `w` / `g` | workspaces / find an agent, pane or workspace |
-| `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([details](../candi/docs/next/sessions.md)) |
+| `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([Sessions](sessions.md)) |
 | `r` / `[` | resize mode / copy mode |
 | `P` | rename the pane |
 | `b` | toggle the sidebar |
