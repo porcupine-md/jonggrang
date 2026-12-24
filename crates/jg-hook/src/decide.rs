@@ -1077,7 +1077,7 @@ fn md_allowed(path: &str) -> bool {
     ) || name.starts_with("README")
 }
 
-/// v1 quality-gate/output-enforcement: untracked `.md` files outside approved
+/// quality-gate/output-enforcement (from the JavaScript line): untracked `.md` files outside approved
 /// places. Files another task leases, and files the current task planned
 /// (its `paths` globs), are not this agent's stray output.
 fn stray_markdown(st: &mut St, task: Option<&Task>) -> Vec<String> {

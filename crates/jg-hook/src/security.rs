@@ -1,4 +1,4 @@
-//! Security policies ported from v1 (`hooks/claude/block-*.sh`,
+//! Security policies ported from the JavaScript line (`hooks/claude/block-*.sh`,
 //! `commit-convention.sh`, `sanitize-output.sh`). They need no ledger and apply
 //! to every session, managed or not; managed agents (`JG_AGENT` set) get the
 //! stricter `.env` rule (see [`check_sensitive_file_for`]).
@@ -160,7 +160,7 @@ fn program_at(w: &[String]) -> (Option<usize>, bool) {
 /// `set`, bare `export`/`export -p`, `declare -x`/`-p`, `compgen -v`/`-e`,
 /// in any quoted, escaped, path or wrapped form (`\env`, `/usr/bin/env`,
 /// `command env`). `env VAR=1 cmd` and `env -u X cmd` run a command with a
-/// changed env and are allowed; v1 blocked them, which broke ordinary use.
+/// changed env and are allowed; the JavaScript line blocked them, which broke ordinary use.
 fn dumps_env(seg: &str) -> bool {
     let w = words(seg);
     let (at, bare_env) = program_at(&w);
@@ -584,7 +584,7 @@ fn env_denial(path: &str) -> String {
 }
 static ENV_FILE: LazyLock<Regex> =
     LazyLock::new(|| re_i(r"(^|/)(\.env(\.[^/]+)?|orcinus(\.[^/]+)?)$"));
-/// (pattern, label) — v1 list. `identity` is narrowed to the SSH legacy key
+/// (pattern, label) — the JavaScript line's list. `identity` is narrowed to the SSH legacy key
 /// file (`identity`, `identity.pub`) so source files like `identity.rs` pass.
 const SENSITIVE: &[&str] = &[
     r"\.pem$",
@@ -642,7 +642,7 @@ fn git_ignored(path: &str, base: &Path) -> bool {
 
 /// `Some(reason)` when the tool targets a sensitive file. `path` is the file
 /// or directory argument, `glob` a file glob (Glob pattern / Grep glob);
-/// `base` resolves relative paths (the session cwd). Unmanaged (v1) rule:
+/// `base` resolves relative paths (the session cwd). Unmanaged (JavaScript line) rule:
 /// see [`check_sensitive_file_for`].
 pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path) -> Option<String> {
     check_sensitive_file_for(path, glob, base, false)
@@ -650,7 +650,7 @@ pub fn check_sensitive_file(path: Option<&str>, glob: Option<&str>, base: &Path)
 
 /// [`check_sensitive_file`] for a managed (`managed = true`) or unmanaged
 /// session. Env files (`.env`, `.env.*`):
-/// - unmanaged (v1): denied unless git-ignored (the risk is committing them);
+/// - unmanaged (JavaScript line): denied unless git-ignored (the risk is committing them);
 /// - managed: always denied, git-ignored or not (the risk is the secret
 ///   entering the LLM's context), except `*.example`, `*.sample` and
 ///   `*.template`; an env-matching glob (`.env*`) is denied too.

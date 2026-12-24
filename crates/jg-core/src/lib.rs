@@ -2235,7 +2235,7 @@ fn wrap72(text: &str, indent: &str) -> String {
     out
 }
 
-/// Co-author trailer on every commit jonggrang makes for a task (as in v1);
+/// Co-author trailer on every commit jonggrang makes for a task (as in the JavaScript line);
 /// override with `$JONGGRANG_COAUTHOR` ("name <email>").
 pub const DEFAULT_COAUTHOR: &str = "jonggrang-dev <koko@jonggrang.dev>";
 

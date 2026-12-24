@@ -373,7 +373,7 @@ Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 | Policy | Event | From (JS = the old JavaScript line) |
 |---|---|---|
 | `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`), `.env` named in inline interpreter code and in git content commands (`show`, `log`, `diff`, `cat-file`, `blame`, `grep`, `archive`). Environment dumps for every session: `env`/`printenv`/`set`/`export`, `declare`/`typeset -x`/`-p`, `compgen -v`/`-e`, any `/proc/*/environ` read, inline interpreter dumps. Words are normalised first (quotes, backslashes, program basename, redirections) and the real program is found past wrappers (`sudo`, `command`, `exec`, `nice`, `timeout`, `xargs`, `env -u X FOO=1`) | JS + new |
-| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | JS + new |
+| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the JavaScript line's rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | JS + new |
 | `sanitize-output` | post_tool | JS |
 | `commit-convention` | pre_tool (Bash git commit) | JS |
 | `agent-first` (lead may not edit) | pre_tool (Edit/Write), every path of a multi-file edit | JS |
