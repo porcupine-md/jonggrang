@@ -183,21 +183,34 @@ same picker over that machine's sessions (see [Remote teams](remote.md)).
 
 ## Watching the team
 
-Each agent is told its role and the work loop: claim a task, edit only leased
-paths, run the gate, finish. You can watch without the TUI:
+![The board in candi: three queued tasks; the lead adds two workers, they claim store and fmt, run their gates, commit, then ui is claimed and the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guide/task-flow.gif)
+
+A real claude team: each task goes queued, claimed (the board lists its leased paths), gate, commit, done.
+
+Each agent is told its role and the work loop:
+
+1. Claim a task. Its paths become the agent's lease.
+2. Edit only leased paths.
+3. Run the gate (`accept`).
+4. Finish. A passed gate commits the task and marks it done.
+
+You can watch without the TUI:
 
 ```bash
-jonggrang watch          # board + reclaim + nudges + message delivery; exits when all done
+jonggrang watch          # board, reclaim, nudges, message delivery; exits when all is done
 jonggrang status         # one snapshot; --watch redraws every second
 jonggrang events -f      # NDJSON log; --since N skips older events
 ```
 
-`watch` and `board` share an orchestrator round (default every 2 seconds,
-`--interval`). Dead panes and agents silent for 10 minutes have their
-claimed work put back on the queue. A waiting agent is never reclaimed for
-silence. Idle workers are nudged toward a ready task; idle reviewers are
-prompted toward tasks awaiting approval; with an `autoscale:` block the
-round also adds and stops workers (see [Teams](teams.md)).
+`watch` and `board` run the same orchestrator round, every 2 seconds by
+default (`--interval`). Each round:
+
+- puts the claimed work of dead panes, and of agents silent for 10 minutes,
+  back on the queue. A waiting agent is never reclaimed for silence.
+- nudges idle workers toward a ready task.
+- prompts idle reviewers toward tasks awaiting approval.
+- adds and stops workers when the team file has an `autoscale:` block (see
+  [Teams](teams.md)).
 
 ## Regenerating the README demo
 

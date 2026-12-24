@@ -1,27 +1,46 @@
 # How agents are guarded
 
-Hooks are handed to every agent at launch (or come from the project files
-`up --agents` writes for a harness that takes no launch flags) and call `jonggrang hook`. They are the real boundary, not the prompt.
+Every agent gets jonggrang's hooks at launch. A harness that takes no launch
+flags gets them from the project files `up --agents` writes. The hooks call
+`jonggrang hook`. They are the real boundary, not the prompt.
 
-**Leases.** Claiming a task leases its `paths`. An edit to a path another task
-leases is blocked, and the block names the owner. A path nobody leases is
-added to the agent's own lease (auto-extend), so unplanned files are still
-tracked. Leases drop on done, review, blocked, retry or cancel. `jonggrang lease list`
-shows who holds what. Symlinks are checked both as written and as the real
-target. Two tasks may not hold overlapping globs. Overlap is decided segment
-by segment, so `tests/codex*.rs` and `tests/policies.rs`, or `assets/codex*`
-and `assets/opencode*`, can be leased by different tasks at once.
+## Leases
 
-**Bash.** Edit and Write are checked before they run. So is an edit that
-touches several files in one call (Codex `apply_patch`): every file it adds,
-updates, deletes or moves is checked first. One file in another task's lease
-denies the whole patch and names that file, and no lease is taken for the
-others. A shell command is checked after, against `git status`. A write into another task's lease that
-the command named is a violation: the agent must undo it by hand. Jonggrang
-does not revert it (the holder may have uncommitted work there). Do not
-`git checkout`, `git restore` or `git reset` a shared file to "fix" that.
+![worker-2 in candi tries to edit app/api.py while worker-1's task api leases it; the Edit fails with LEASE GUARD naming task api and worker-1, the agent says it will ask worker-1, and the board logs hook.blocked](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guards/lease-guard.gif)
 
-**Gate.** `accept` is a shell command run from the project root when the task
+A real claude worker is asked to edit a file another task leases: the hook blocks the edit and names the holder.
+
+- Claiming a task leases its `paths`.
+- An edit to a path another task leases is blocked. The block names the
+  task and the agent that hold it.
+- An edit to a path nobody leases adds that path to the agent's own lease
+  (auto-extend). Unplanned files are still tracked.
+- Leases are released when the task is done, goes to review, is blocked,
+  retried or cancelled.
+- `jonggrang lease list` shows who holds what.
+- Symlinks are checked twice: as written and as their real target.
+- Two tasks may not hold overlapping globs. Overlap is decided segment by
+  segment. So `tests/codex*.rs` and `tests/policies.rs` can be leased by
+  different tasks at once, and so can `assets/codex*` and `assets/opencode*`.
+
+## Bash
+
+Edit and Write are checked before they run.
+
+- An edit that touches several files in one call (Codex `apply_patch`) is
+  checked file by file first: every file it adds, updates, deletes or
+  moves. One file in another task's lease denies the whole patch. The
+  denial names that file, and no lease is taken for the others.
+- A shell command is checked after it runs, against `git status`. A write
+  into another task's lease that the command named is a violation. The
+  agent must undo it by hand.
+- Jonggrang does not revert the write: the holder may have uncommitted work
+  there. Do not `git checkout`, `git restore` or `git reset` a shared file
+  to fix it.
+
+## Gate
+
+`accept` is a shell command run from the project root when the task
 is finished. Pass: the task is done and jonggrang commits **only the paths
 that task touched** (plus every other change under its own leases that no
 hook recorded: a modified, staged or deleted tracked file, or an untracked
@@ -34,22 +53,28 @@ messages are unread. Context use is shown on the board but never blocks
 anything: each agent's harness compacts on its own. Humans retry with
 `jonggrang task retry tN`.
 
-**task_wait.** If a worker needs another task's output first, it waits
+## task_wait
+
+If a worker needs another task's output first, it waits
 (`jonggrang task wait --on tN` and/or `--path P`, plus `--reason`) and stops.
 The task stays claimed, keeps its leases, and the board wakes the agent when
 the dependency is done or the path is free (or if the dependency is blocked,
 in review, or reclaimed). A wait that would cycle is refused.
 
-**Lease requests.** A worker that needs a file another task leases asks the
+## Lease requests
+
+A worker that needs a file another task leases asks the
 holder with `lease_request {path, reason}` instead of just waiting: the holder
 gets a link message saying how to answer, and the asker is told when the file
 is free (meanwhile it keeps working or `task_wait {path}`). The holder gives
 the glob up with `lease_release {glob}` (refused, releasing nothing, once its
-town task touched a file under it) or replies why not; `lease_requests` lists
+own task touched a file under it) or replies why not; `lease_requests` lists
 the open ones. The lead sees `⇄ lease request #7: …` in its board update and
 steps in only if they cannot agree.
 
-**Split and handoff.** A task that turns out too big can be split
+## Split and handoff
+
+A task that turns out too big can be split
 (`task_split {keep_paths, parts}`): the task keeps `keep_paths` (every file
 it already touched must match) and the parts are queued as new tasks, with
 their own paths, gate and deps. One the assignee cannot finish goes back with
@@ -57,7 +82,9 @@ their own paths, gate and deps. One the assignee cannot finish goes back with
 `task_next`. Both are for the task's own assignee; the lead hears about them
 (`⑂ t3 split …`, `⇄ t3 handed off …`).
 
-**Review.** With a `reviewer` agent on the team (`role: reviewer` in
+## Review
+
+With a `reviewer` agent on the team (`role: reviewer` in
 `jonggrang.yaml`, or `agent add --role reviewer`), a passed gate makes the
 task `approval` instead of `done`: the commit is made, but it is not final.
 The board prompts each idle reviewer; `review_next` claims a task and says
@@ -68,7 +95,9 @@ the task note and a link message. Without a live reviewer a passed gate is
 `done` at once. The board shows `◇` for tasks awaiting review and who is
 reviewing them.
 
-**Review lanes.** Each reviewer has a `focus` (`code` by default; `focus:
+## Review lanes
+
+Each reviewer has a `focus` (`code` by default; `focus:
 security` in `jonggrang.yaml`, or `agent add --role reviewer --focus
 security`; or `e2e`), shown on the board as `reviewer-2 [security]`, and claims only
 tasks in its lane. The `review:` block says which lanes a task needs:
@@ -88,7 +117,9 @@ is a new revision). A task can override the lanes with `reviews: [..]`
 (`task add --reviews code,security`; `[]` = no review). The board shows each
 lane, e.g. `◇ code ✔ · security …`.
 
-**Security lane.** A reviewer with `focus: security` runs the diff review
+## Security lane
+
+A reviewer with `focus: security` runs the diff review
 of the [security-audit skill](https://github.com/cloudflare/security-audit-skill)
 (MIT, by Cloudflare). jonggrang runs the skill's own node scripts (Node.js
 18+ and git needed) and does not reimplement them:
@@ -134,7 +165,9 @@ estimate for a full audit of the repository (`advise.cjs`); the full
 multi-agent audit is documented in the skill's `UNIT-REVIEW.md`, not started
 by jonggrang.
 
-**E2e lane.** A reviewer with `focus: e2e` (`agent add --role reviewer
+## E2e lane
+
+A reviewer with `focus: e2e` (`agent add --role reviewer
 --focus e2e`) runs the [end-to-end scenarios](e2e.md) that cover a
 task. The board prompts it with `jonggrang e2e review tN`, which:
 
@@ -173,7 +206,9 @@ agents:
 `--results FILE` decides from a saved `e2e run --json` output instead of
 running (for a rerun of the verdict, and in tests).
 
-**Other policies.** Managed agents cannot read `.env` or `.env.*`, including
+## Other policies
+
+Managed agents cannot read `.env` or `.env.*`, including
 through inline interpreter code (`python -c`, `node -e`, …) or git content
 commands (`git show HEAD:.env`). Environment dumps are blocked for everyone:
 `env`, `printenv`, `set`, `export -p`, `declare -x`/`-p`, `compgen -e`,
@@ -186,7 +221,9 @@ files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
 
-**Secrets in the environment.** Agent panes start without secret-looking
+## Secrets in the environment
+
+Agent panes start without secret-looking
 variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `*API_KEY*`,
 `*_KEY`, `*_PAT`, `*_DSN`, `AWS_*`, `GH_*`, `DATABASE_URL`). candi removes
 them when it creates the pane, and again in the pane's shell right before the
@@ -197,6 +234,8 @@ keeps the keys it signs in with (claude: `ANTHROPIC_API_KEY`,
 still need under `env_passthrough:` in `jonggrang.yaml` (names or `*` globs),
 for example `env_passthrough: [DATABASE_URL, AWS_*]`. A candi server started
 by an older build only blanks them (`VAR=""`) until it restarts.
+
+## Messages
 
 Agents talk with `jonggrang link send <name> <message>` (or their MCP /
 `jg_` tools). `link inbox` reads and acknowledges the next batch. `link list`
