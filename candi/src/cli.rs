@@ -49,7 +49,7 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "  Control Candi panes, agents, or workspaces:\n",
     "    SKIP if a Candi skill is already in your context. Otherwise run: jonggrang runtime --skill\n",
     "  Help a human understand or set up Candi, or debug a problem with it:\n",
-    "    candi is the Jonggrang v2 runtime, a local fork of herdr; read its README and NOTICE\n",
+    "    candi is the Jonggrang runtime, a local fork of herdr; read its README and NOTICE\n",
     "    in the Jonggrang repository (candi/ directory)",
 );
 

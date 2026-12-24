@@ -4,7 +4,7 @@
 
 ## candi fork - 2026-12-22
 
-candi forks herdr 0.9.5 as the runtime of Jonggrang v2. Entries below this one
+candi forks herdr 0.9.5 as the runtime of Jonggrang. Entries below this one
 are herdr's upstream history and keep herdr's names, commands and links.
 
 ### Changed

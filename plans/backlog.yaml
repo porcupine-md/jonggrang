@@ -1,4 +1,4 @@
-# Jonggrang v2 backlog — maintained with jonggrang itself.
+# Jonggrang backlog — maintained with jonggrang itself.
 #   jonggrang task import plans/backlog.yaml     (re-import is idempotent: known ids are skipped)
 #   jonggrang up --workers claude,pi             (then: jonggrang attach)
 # Gates run from the repo root. Leases are per path: tasks on the same crate are chained with deps.

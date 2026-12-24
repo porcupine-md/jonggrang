@@ -1,11 +1,11 @@
-# Jonggrang v2 — Architecture
+# Jonggrang — Architecture
 
-> candi (runtime, our rebranded fork of herdr) + a task board with file leases (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
+> candi (runtime, our rebranded fork of herdr) + a task board with file leases (work sharing) + guardrails (hooks) + pi-link (agent chat).
 > No worktrees. One Rust binary.
 
 ## What it is
 
-Jonggrang v2 lets many coding agents (Claude Code, Pi, Codex and opencode;
+Jonggrang lets many coding agents (Claude Code, Pi, Codex and opencode;
 the last two built from their docs, not yet run against the real CLIs) work **in the same checkout at the same time** without stepping
 on each other, talk to each other across terminals, and prove that their task
 is really finished before it counts as done.
@@ -16,7 +16,7 @@ Jonggrang owns four things:
 1. **The board**: tasks, dependencies, who is doing what.
 2. **Leases**: which task may touch which files. Enforced by hooks.
 3. **The link bus**: durable messages between agents.
-4. **Policy**: the v1 guardrail hooks, ported to one binary.
+4. **Policy**: the guardrail hooks of the old JavaScript line, ported to one binary.
 
 ## Layers
 
@@ -370,19 +370,19 @@ agent's native JSON on stdin. Output is the agent's native decision format.
 Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
 `session_start`.
 
-| Policy | Event | From |
+| Policy | Event | From (JS = the old JavaScript line) |
 |---|---|---|
-| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`), `.env` named in inline interpreter code and in git content commands (`show`, `log`, `diff`, `cat-file`, `blame`, `grep`, `archive`). Environment dumps for every session: `env`/`printenv`/`set`/`export`, `declare`/`typeset -x`/`-p`, `compgen -v`/`-e`, any `/proc/*/environ` read, inline interpreter dumps. Words are normalised first (quotes, backslashes, program basename, redirections) and the real program is found past wrappers (`sudo`, `command`, `exec`, `nice`, `timeout`, `xargs`, `env -u X FOO=1`) | v1 + new |
-| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | v1 + new |
-| `sanitize-output` | post_tool | v1 |
-| `commit-convention` | pre_tool (Bash git commit) | v1 |
-| `agent-first` (lead may not edit) | pre_tool (Edit/Write), every path of a multi-file edit | v1 |
+| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`), `.env` named in inline interpreter code and in git content commands (`show`, `log`, `diff`, `cat-file`, `blame`, `grep`, `archive`). Environment dumps for every session: `env`/`printenv`/`set`/`export`, `declare`/`typeset -x`/`-p`, `compgen -v`/`-e`, any `/proc/*/environ` read, inline interpreter dumps. Words are normalised first (quotes, backslashes, program basename, redirections) and the real program is found past wrappers (`sudo`, `command`, `exec`, `nice`, `timeout`, `xargs`, `env -u X FOO=1`) | JS + new |
+| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the v1 rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | JS + new |
+| `sanitize-output` | post_tool | JS |
+| `commit-convention` | pre_tool (Bash git commit) | JS |
+| `agent-first` (lead may not edit) | pre_tool (Edit/Write), every path of a multi-file edit | JS |
 | `memory-guard` | pre_tool (Edit/Write): `.jonggrang/memory/` is never edited directly (all roles); memory changes only through `task_done` learnings / `mem_add` | new |
 | `lease-guard` | pre_tool (Edit/Write), every path of a multi-file edit | new |
 | `change-capture` | pre_tool (Edit/Write), every path of a multi-file edit | new |
 | `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
 | `inbox-inject` | post_tool, prompt_submit | new |
-| `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | v1 feedback-loop + quality-gate + output-enforcement |
+| `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | JS feedback-loop + quality-gate + output-enforcement |
 | `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory, the `jonggrang skill` pointer; an unmanaged session gets only the pointer | new |
 | `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
 

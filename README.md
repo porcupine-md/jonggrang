@@ -17,9 +17,9 @@ Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jong
 
 ## Coming from the JavaScript/npm version (≤0.20)
 
-Jonggrang 2 is a rewrite: one Rust binary (`jonggrang`) with the terminal
-workspace built in. The npm package and the Docker image are the old
-JavaScript line (up to 0.20.x) and are not updated any more. To move over,
+From 0.30.0 jonggrang is one Rust binary (`jonggrang`) with the terminal
+workspace built in. The JavaScript/npm line (up to 0.20.2, also shipped as a
+Docker image) is no longer developed. To move over,
 uninstall the global npm package (`npm uninstall -g <package>`) so the old `jonggrang`
 is not found first on `PATH`, then install the new binary: download a release
 binary from

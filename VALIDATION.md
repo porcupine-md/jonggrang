@@ -1,4 +1,4 @@
-# Jonggrang v2 — Independent validation
+# Jonggrang — Independent validation
 
 **Verdict: READY FOR DEMO** (with one high-severity caveat: two `task done` calls finishing at the same moment collide on `.git/index.lock`; see D1).
 
@@ -36,7 +36,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 | 26 | Delivery: inbox-inject on post_tool and prompt_submit | PASS | Claude `additionalContext` with batch; messages acked once |
 | 27 | Delivery: stop blocks and shows batch | PASS | blocks even with `stop_hook_active:true`, then lets the stop through (no loop) |
 | 28 | Delivery: idle agent → herdr `agent.prompt` | PARTIAL | code present (`jg-cli/src/link.rs:19-66`, watch loop `orchestrate.rs:434`), not run (herdr off-limits) |
-| 29 | block-secret-commands | PARTIAL | env/printenv/set/export -p, `$HOME/.ssh/id_rsa`, `~/.aws/credentials`, `echo $AWS_SECRET_ACCESS_KEY` denied; `cat .env`, `base64 .env`, eval/base64 obfuscation allowed (same as v1, see Gaps) |
+| 29 | block-secret-commands | PARTIAL | env/printenv/set/export -p, `$HOME/.ssh/id_rsa`, `~/.aws/credentials`, `echo $AWS_SECRET_ACCESS_KEY` denied; `cat .env`, `base64 .env`, eval/base64 obfuscation allowed (same as the JavaScript line, see Gaps) |
 | 30 | block-sensitive-files (Read/Edit/Write/Grep/Glob) | PASS | `.env` not ignored, `~/.ssh/id_rsa`, Grep glob `*.pem`, symlink `notes.txt → .env` denied; `.env.example` allowed |
 | 31 | sanitize-output (post_tool) | PASS | AKIA key → warning with redacted text (Claude and Pi) |
 | 32 | commit-convention | PARTIAL | agent commit (Co-authored-by) missing fields is denied, including `cd x && git commit`; `git -C . commit` bypasses it (D5) |
@@ -83,7 +83,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 - **Repro:** run `git -C . commit -m "feat: x\n\nCo-authored-by: a <a@b>"` through Bash pre_tool.
 - **Expected:** deny (fields missing).
 - **Actual:** allowed. `git commit …` and `cd src && git commit …` are denied.
-- **Suspected:** `crates/jg-hook/src/security.rs:227` uses `^git\s+commit` (v1 behaves the same).
+- **Suspected:** `crates/jg-hook/src/security.rs:227` uses `^git\s+commit` (the JavaScript line behaves the same).
 
 ### D6 — LOW: `link send` swallows a trailing `--agent`
 - **Repro:** `jg link send w2 please check --agent w1`.
@@ -122,7 +122,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 ## Gaps vs spec (missing or out of scope, not bugs)
 
 - **Bash writes are not lease-enforced or captured.** `sed -i s/b/B/ src/b/y.rs`, `echo x > src/b/y.rs` and `cp` into another task's lease are all allowed. Those edits also skip change-capture, so they are missing from `diff` and from the task commit. The spec only names Edit/Write, but this is the largest practical hole in "no worktrees".
-- **Bash secret reads of `.env`** (`cat .env`, `base64 .env`, `python -c open('.env')`, `eval "$(… | base64 -d)"`) are not blocked. This matches v1 (`SECRETPATH` has no `.env`). Read, Grep and Edit of `.env` are blocked.
+- **Bash secret reads of `.env`** (`cat .env`, `base64 .env`, `python -c open('.env')`, `eval "$(… | base64 -d)"`) are not blocked. This matches the JavaScript line (`SECRETPATH` has no `.env`). Read, Grep and Edit of `.env` are blocked.
 - **Barrier test (M4)** is not implemented.
 - **No lease expiry or stale-agent recovery.** If an agent dies holding a claimed task, its leases stay until a human runs `task block` + `retry`. No staleness is derived from heartbeats.
 - **Preview (M5)** with anoa / pen.dev is not attached. `preview` and `graph` can only be set from plan YAML, not from `task add` or MCP `task_add`.

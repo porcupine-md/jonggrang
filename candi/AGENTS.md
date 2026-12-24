@@ -1,6 +1,6 @@
 # candi
 
-Terminal based agent runtime for coding agents: the runtime of Jonggrang v2.
+Terminal based agent runtime for coding agents: the runtime of Jonggrang.
 
 ## Scope
 

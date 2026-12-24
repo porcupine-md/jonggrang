@@ -1,6 +1,6 @@
 # candi
 
-candi is the agent runtime of **Jonggrang v2**: a terminal workspace manager
+candi is the agent runtime of **Jonggrang**: a terminal workspace manager
 where coding agents (Claude Code, Pi, Codex, opencode, ...) each run natively in
 their own pane, inside a persistent background server that keeps working when
 you detach. Jonggrang drives it through candi's JSON socket API and CLI.
@@ -13,7 +13,7 @@ The JSON API wire format (method names, params, events) is unchanged from herdr
 0.9.5, so herdr API clients work against candi once they point at candi's
 socket. See [`NOTICE`](./NOTICE) for attribution and the list of modifications.
 
-Within Jonggrang v2 (`../ARCHITECTURE.md`), `crates/jg-runtime` is the typed
+Within Jonggrang (`../ARCHITECTURE.md`), `crates/jg-runtime` is the typed
 client for candi's socket.
 
 ## Build

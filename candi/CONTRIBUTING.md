@@ -1,7 +1,7 @@
 # Contributing to candi
 
 candi is a local fork of [herdr](https://github.com/herdrdev/herdr) maintained
-inside the Jonggrang v2 repository (see `NOTICE` and `README.md`).
+inside the Jonggrang repository (see `NOTICE` and `README.md`).
 
 - Work on the `candi` branch; keep commits small and conventional
   (`feat:`, `fix:`, `chore:`, ...).

@@ -240,7 +240,7 @@ fn pre_tool(st: &mut St) -> Block {
         {
             return Some((
                 "no-worktree",
-                "BLOCKED: `git worktree add` is not used here — jonggrang v2 uses file leases, not worktrees. Edit files in this checkout; your task's leases protect them.".into(),
+                "BLOCKED: `git worktree add` is not used here — jonggrang uses file leases, not worktrees. Edit files in this checkout; your task's leases protect them.".into(),
             ));
         }
         // 4a. candi-scope: candi only through the space-checked tools.
