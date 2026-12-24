@@ -174,11 +174,9 @@ fn tab_id(r: &Running, p: &Project, tab: &TabSpec) -> anyhow::Result<String> {
 /// agents tab). Only agents tabs of the current team file count, so a
 /// temporary or `hidden` tab is never a home.
 pub(crate) fn home_tab(p: &Project, team: &Team, info: &AgentInfo) -> Option<String> {
-    if let Some(t) = crate::placement::placed_tab(
-        crate::placement::of(p, team, info),
-        &info.name,
-        info.role,
-    ) {
+    if let Some(t) =
+        crate::placement::placed_tab(crate::placement::of(p, team, info), &info.name, info.role)
+    {
         return Some(t);
     }
     let valid = |t: &String| team_tab_by_name(team, t).is_some();
@@ -322,7 +320,10 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
     let mut team = crate::placement::augment(p, &file);
     // Explicit placement (`--tab` alone means sharing that tab).
     let placement: Option<crate::placement::Placement> = match (&a.placement, &a.tab) {
-        (Some(x), _) => Some(x.parse().map_err(|e: String| anyhow::anyhow!("--placement {e}"))?),
+        (Some(x), _) => Some(
+            x.parse()
+                .map_err(|e: String| anyhow::anyhow!("--placement {e}"))?,
+        ),
         (None, Some(_)) => Some(crate::placement::Placement::Pane),
         (None, None) => None,
     };
@@ -666,9 +667,7 @@ pub(crate) fn launch(
                 .rev()
                 .filter_map(|x| x.pane_id.clone())
                 .find(|x| panes.get(x) == Some(&tid))
-                .or_else(|| {
-                    crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid))
-                })
+                .or_else(|| crate::link::board_pane(&p.root).filter(|b| panes.get(b) == Some(&tid)))
                 .with_context(|| format!("tab {} has no pane to add beside", tab.name))?;
             orchestrate::spawn_member(p, &r.h, m, &beside, r.session.as_deref(), &launch.env)?
         }
@@ -713,18 +712,225 @@ pub(crate) fn launch(
 
 #[derive(Args)]
 pub struct RestartArgs {
-    /// Agent name, id or former name.
-    pub agent: String,
+    /// Agent name, id or former name (a gone agent). Or use --idle / --all.
+    #[arg(required_unless_present_any = ["idle", "all"], conflicts_with_all = ["idle", "all"])]
+    pub agent: Option<String>,
+    /// Restart every idle agent (no task, not working) and every gone one:
+    /// a fresh context, same id, name, harness, model and tab.
+    #[arg(long, conflicts_with = "all")]
+    pub idle: bool,
+    /// Restart every agent, working ones too: they lose their current
+    /// context, but their task and leases stay theirs and they get a
+    /// `▶ resume` prompt.
+    #[arg(long)]
+    pub all: bool,
+    /// With --idle / --all: the lead too (left out by default).
+    #[arg(long)]
+    pub include_lead: bool,
+    /// With --idle / --all: print who would restart and change nothing
+    /// (`--json`: structured).
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// One agent `agent restart --idle|--all` restarts.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(crate) struct RestartPick {
+    pub id: String,
+    pub name: String,
+    /// It holds a task or is working: it loses its current context.
+    pub working: bool,
+    pub gone: bool,
+    pub task: Option<String>,
+}
+
+/// One agent it leaves alone, and why.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(crate) struct RestartSkip {
+    pub name: String,
+    pub why: String,
+}
+
+/// Who `--idle` / `--all` restarts, pure. `task(id)`: the task the agent
+/// holds. The lead only with `include_lead`; working agents only with `all`.
+pub(crate) fn restart_plan(
+    agents: &[AgentInfo],
+    task: impl Fn(&str) -> Option<String>,
+    all: bool,
+    include_lead: bool,
+) -> (Vec<RestartPick>, Vec<RestartSkip>) {
+    let mut pick = Vec::new();
+    let mut skip = Vec::new();
+    for a in agents {
+        let gone = a.status == "gone" || a.pane_id.is_none();
+        let held = task(&a.id);
+        let working = !gone && (held.is_some() || a.status == "working");
+        if a.role == Role::Lead && !include_lead {
+            skip.push(RestartSkip {
+                name: a.name.clone(),
+                why: "the lead (--include-lead)".into(),
+            });
+        } else if working && !all {
+            skip.push(RestartSkip {
+                name: a.name.clone(),
+                why: match &held {
+                    Some(t) => format!("working on {t} (--all)"),
+                    None => "working (--all)".into(),
+                },
+            });
+        } else {
+            pick.push(RestartPick {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                working,
+                gone,
+                task: held,
+            });
+        }
+    }
+    (pick, skip)
+}
+
+/// The plan as lines, for the CLI and the space menu's confirmation.
+pub(crate) fn restart_lines(pick: &[RestartPick], skip: &[RestartSkip]) -> Vec<String> {
+    let mut v = Vec::new();
+    let names = |f: &dyn Fn(&RestartPick) -> bool, show: &dyn Fn(&RestartPick) -> String| {
+        pick.iter().filter(|p| f(p)).map(show).collect::<Vec<_>>()
+    };
+    let idle = names(&|p| !p.working, &|p| {
+        if p.gone {
+            format!("{} (gone)", p.name)
+        } else {
+            p.name.clone()
+        }
+    });
+    if !idle.is_empty() {
+        v.push(format!("Restart: {}", idle.join(", ")));
+    }
+    let busy = names(&|p| p.working, &|p| match &p.task {
+        Some(t) => format!("{} on {t}", p.name),
+        None => p.name.clone(),
+    });
+    if !busy.is_empty() {
+        v.push(format!(
+            "Restart (working, loses its current context; task and leases kept): {}",
+            busy.join(", ")
+        ));
+    }
+    if !skip.is_empty() {
+        v.push(format!(
+            "Keep: {}",
+            skip.iter()
+                .map(|s| format!("{}: {}", s.name, s.why))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if pick.is_empty() {
+        v.insert(0, "Nothing to restart".into());
+    }
+    v
+}
+
+/// `jonggrang agent restart <agent>` (a gone agent) or `--idle` / `--all`.
+pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
+    match a.agent {
+        Some(agent) => restart_one(p, &agent, json),
+        None => restart_many(p, a.all, a.include_lead, a.dry_run, json),
+    }
+}
+
+fn restart_many(
+    p: &Project,
+    all: bool,
+    include_lead: bool,
+    dry_run: bool,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let agents = p.ledger.list_agents()?;
+    let task = |id: &str| p.ledger.current_task(id).ok().flatten().map(|t| t.id);
+    let (pick, skip) = restart_plan(&agents, task, all, include_lead);
+    let lines = restart_lines(&pick, &skip);
+    let working = pick.iter().filter(|x| x.working).count();
+    // The menu asks with `--all --dry-run`: how many --all would interrupt.
+    let mut errors = Vec::new();
+    let mut done = Vec::new();
+    if !dry_run && !pick.is_empty() {
+        let r = running(p)?;
+        for x in &pick {
+            match restart_live(p, &r, x, json) {
+                Ok(()) => done.push(x.name.clone()),
+                Err(e) => errors.push(format!("{}: {e:#}", x.name)),
+            }
+        }
+        if !done.is_empty() {
+            announce(p, &format!("restarted: {}", done.join(", ")));
+        }
+    }
+    if json {
+        print_json(&json!({"dry_run": dry_run, "changes": !pick.is_empty(),
+            "restart": pick, "skip": skip, "working": working, "lines": lines,
+            "restarted": done, "errors": errors}));
+        return Ok(if errors.is_empty() { 0 } else { 1 });
+    }
+    if dry_run {
+        println!("{} agent restart would:", bold("plan"));
+    }
+    for l in &lines {
+        println!("  {l}");
+    }
+    if !dry_run && !done.is_empty() {
+        println!("{} restarted {}", green("✔"), done.join(", "));
+    }
+    for e in &errors {
+        eprintln!("  {} {e}", yellow("!"));
+    }
+    Ok(if errors.is_empty() { 0 } else { 1 })
+}
+
+/// Restart `x` in place: close its live pane (its task is not requeued),
+/// relaunch it with the same id, name, harness, model and tab, park it
+/// again when it was hidden, and send a working one the `▶ resume` prompt.
+fn restart_live(p: &Project, r: &Running, x: &RestartPick, json: bool) -> anyhow::Result<()> {
+    let info = p.ledger.get_agent(&x.id)?;
+    let hidden = p.ledger.hidden_origin(&info.id)?.is_some();
+    if let Some(pane) = info.pane_id.as_deref().filter(|_| !x.gone) {
+        let _ = r.h.close_pane(pane);
+    }
+    let gone = AgentInfo {
+        pane_id: None,
+        status: "gone".into(),
+        ..info.clone()
+    };
+    p.ledger.register_agent(gone.clone())?;
+    let team = crate::placement::live_team(p)?;
+    let back = relaunch(p, r, &team, &gone, json)?;
+    if hidden {
+        let now = p.ledger.get_agent(&x.id)?;
+        let _ = hide_one(p, r, &team, &now);
+    }
+    if let Some(t) = &back.task {
+        p.inbox.send(
+            JONGGRANG,
+            &x.id,
+            &format!(
+                "▶ resume {}: you were restarted with a fresh context. Task {t} and its leases \
+                 are still yours: call task_current, then continue it.",
+                x.name
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// Re-spawn a gone agent (stopped, or its pane died) with the same id,
 /// name, harness, role and home tab, and the same kickoff as `agent add`.
 /// A task it still holds stays its own (`task_next` hands it back).
-pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
+fn restart_one(p: &Project, agent: &str, json: bool) -> anyhow::Result<i32> {
     let info = p
         .ledger
-        .get_agent(&a.agent)
-        .with_context(|| format!("no agent {:?}", a.agent))?;
+        .get_agent(agent)
+        .with_context(|| format!("no agent {agent:?}"))?;
     let r = running(p)?;
     ensure_gone(&r, &info)?;
     let team = crate::placement::live_team(p)?;

@@ -59,6 +59,13 @@ of `jonggrang layout reset --dry-run` and shows it, one line per change, in a
 centered confirmation: `↵` resets, `esc` cancels. When nothing would
 change, a notice says so. See [teams](teams.md) for what a reset does.
 
+**Restart agents…** (same menu) gives agents a fresh context. It first
+counts the working agents (`jonggrang agent restart --all --dry-run`), then
+opens a centered choice: **Idle agents only (safe)**, **All agents — N are
+working and lose their current context**, or **Cancel**. The chosen mode's
+plan (who restarts, who is kept) is then confirmed like a reset: `↵`
+restarts, `esc` cancels. The lead is never restarted from the menu.
+
 - **Hidden agents ▸** lists every parked agent of the project, on any pane
   (the board's too). Picking one brings it back to its home tab and re-applies
   that tab's layout. If the home tab is gone, it is recreated, or the agent

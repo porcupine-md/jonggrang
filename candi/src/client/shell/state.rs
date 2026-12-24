@@ -567,6 +567,14 @@ pub(super) enum ClientContextMenuAction {
     SessionsBack,
     /// Space menu "Reset layout…": preview (`layout reset --dry-run`), then confirm.
     ResetLayout,
+    /// Space menu "Restart agents…": count the working agents, then choose.
+    RestartAgents,
+    /// The "Restart agents…" choice: idle ones only (safe).
+    RestartIdleAgents,
+    /// The "Restart agents…" choice: working ones too (they lose their context).
+    RestartAllAgents,
+    /// Close a choice popup and do nothing.
+    Cancel,
 }
 
 #[derive(Debug)]
@@ -616,6 +624,9 @@ pub(super) enum ClientContextMenuTarget {
     SessionActions {
         entry: crate::api::schema::SessionEntryInfo,
     },
+    /// "Restart agents…" choice for the team in `root`; `working` agents
+    /// would lose their current context with "All agents".
+    RestartAgents { root: String, working: usize },
 }
 
 #[derive(Debug)]

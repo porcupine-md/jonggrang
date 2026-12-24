@@ -9,6 +9,7 @@ impl ClientContextMenuOverlay {
             self.target,
             ClientContextMenuTarget::Sessions { .. }
                 | ClientContextMenuTarget::SessionActions { .. }
+                | ClientContextMenuTarget::RestartAgents { .. }
         )
     }
 
@@ -22,6 +23,10 @@ impl ClientContextMenuOverlay {
             items.push(ClientContextMenuItem {
                 label: "Reset layout…".into(),
                 action: ClientContextMenuAction::ResetLayout,
+            });
+            items.push(ClientContextMenuItem {
+                label: "Restart agents…".into(),
+                action: ClientContextMenuAction::RestartAgents,
             });
         }
         if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
@@ -163,7 +168,24 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::SessionActions { entry } => {
                 super::sessions::session_action_items(entry)
             }
+            ClientContextMenuTarget::RestartAgents { working, .. } => vec![
+                item("Idle agents only (safe)", Action::RestartIdleAgents),
+                ClientContextMenuItem {
+                    label: restart_all_label(*working).into(),
+                    action: Action::RestartAllAgents,
+                },
+                item("Cancel", Action::Cancel),
+            ],
         }
+    }
+}
+
+/// The "All agents" choice: how many working agents lose their context.
+pub(super) fn restart_all_label(working: usize) -> String {
+    match working {
+        0 => "All agents (none is working)".to_owned(),
+        1 => "All agents — 1 is working and loses its current context".to_owned(),
+        n => format!("All agents — {n} are working and lose their current context"),
     }
 }
 
@@ -313,8 +335,35 @@ impl ClientShellState {
             self.preview_jonggrang(confirm, outcome);
             return;
         }
+        if let (
+            ClientContextMenuAction::RestartAgents,
+            ClientContextMenuTarget::Workspace {
+                jonggrang: Some(root),
+                ..
+            },
+        ) = (action, &menu.target)
+        {
+            self.ask_restart_agents(root.clone(), outcome);
+            return;
+        }
+        if let ClientContextMenuTarget::RestartAgents { root, .. } = &menu.target {
+            // The lead is never restarted from the menu (no --include-lead).
+            let all = match action {
+                ClientContextMenuAction::RestartIdleAgents => Some(false),
+                ClientContextMenuAction::RestartAllAgents => Some(true),
+                _ => None,
+            };
+            if let Some(all) = all {
+                let confirm = super::jonggrang::JonggrangConfirm::restart_agents(root.clone(), all);
+                self.preview_jonggrang(confirm, outcome);
+            }
+            outcome.repaint = true;
+            return;
+        }
         let origin = (menu.x, menu.y);
         match menu.target {
+            // Handled above.
+            ClientContextMenuTarget::RestartAgents { .. } => {}
             target @ (ClientContextMenuTarget::Sessions { .. }
             | ClientContextMenuTarget::SessionActions { .. }) => {
                 self.activate_sessions_action(target, origin, action, outcome);

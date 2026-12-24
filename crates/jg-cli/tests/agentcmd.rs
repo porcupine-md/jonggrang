@@ -855,3 +855,88 @@ fn hide_all_hides_every_visible_worker_but_never_the_lead() {
         assert_eq!(p.fake.tab_label(&tab).as_deref(), Some("team"), "{pane}");
     }
 }
+
+#[test]
+fn restart_idle_and_all_keep_tasks_and_leave_the_lead() {
+    let p = team();
+    p.ok(
+        None,
+        &["agent", "register", "--name", "worker-2", "--pane", "p3"],
+    );
+    // worker-1 works on t1 (holds its lease); worker-2 is idle.
+    p.ok(None, &["task", "add", "--title", "x", "--paths", "src/**"]);
+    p.ok(Some("worker-1"), &["task", "next"]);
+    let splits = p.fake.calls("pane.split").len();
+
+    // Dry run: worker-2 only; the lead and working worker-1 are kept; nothing changes.
+    let v = p.json(None, &["--json", "agent", "restart", "--idle", "--dry-run"]);
+    let names = |v: &Value| -> Vec<String> {
+        v["restart"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(&v), ["worker-2"], "{v}");
+    assert_eq!(v["changes"], true);
+    let skip = v["skip"].to_string();
+    assert!(skip.contains("lead") && skip.contains("worker-1"), "{skip}");
+    let v = p.json(None, &["--json", "agent", "restart", "--all", "--dry-run"]);
+    assert_eq!(names(&v), ["worker-1", "worker-2"], "{v}");
+    assert_eq!(v["working"], 1);
+    assert!(
+        v["lines"].to_string().contains("loses its current context"),
+        "{v}"
+    );
+    assert_eq!(p.fake.calls("pane.split").len(), splits, "dry run spawned");
+    assert!(p.fake.calls("pane.close").is_empty());
+
+    // --idle: worker-2 gets a new pane, same id.
+    let v = p.json(None, &["--json", "agent", "restart", "--idle"]);
+    assert_eq!(v["restarted"], json!(["worker-2"]), "{v}");
+    assert_eq!(p.fake.calls("pane.split").len(), splits + 1);
+    let closed = |pane: &str| {
+        p.fake
+            .calls("pane.close")
+            .iter()
+            .any(|c| c["params"]["pane_id"] == pane)
+    };
+    assert!(closed("p3") && !closed("p2") && !closed("p1"));
+    assert!(!pane_of(&p, "worker-2").is_empty());
+
+    // --all: working worker-1 restarts too, keeps t1 and its lease, gets ▶ resume.
+    let v = p.json(None, &["--json", "agent", "restart", "--all"]);
+    assert_eq!(v["restarted"], json!(["worker-1", "worker-2"]), "{v}");
+    let t = p.json(None, &["task", "get", "t1", "--json"]);
+    assert_eq!(t["assignee"], "worker-1");
+    let leases = p.json(None, &["lease", "list", "--json"]).to_string();
+    assert!(leases.contains("src/**"), "{leases}");
+    assert!(p.inbox("worker-1").contains("▶ resume worker-1"));
+    // The lead was never touched; --include-lead adds it.
+    assert!(closed("p2") && !closed("p1"));
+    assert_eq!(pane_of(&p, "lead"), "p1");
+    let v = p.json(
+        None,
+        &[
+            "--json",
+            "agent",
+            "restart",
+            "--idle",
+            "--include-lead",
+            "--dry-run",
+        ],
+    );
+    assert!(names(&v).contains(&"lead".to_string()), "{v}");
+}
+
+fn pane_of(p: &Proj, name: &str) -> String {
+    let v = p.json(None, &["--json", "agent", "list"]);
+    let a = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == name)
+        .unwrap_or_else(|| panic!("{name} in {v}"));
+    a["pane_id"].as_str().unwrap_or_default().to_string()
+}

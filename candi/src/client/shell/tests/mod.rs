@@ -258,6 +258,7 @@ mod input_conformance;
 mod input_domain;
 mod jonggrang_board;
 mod jonggrang_layout_reset;
+mod jonggrang_restart_agents;
 mod keybindings_settings;
 mod link_hover;
 mod mobile;

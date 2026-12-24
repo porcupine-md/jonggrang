@@ -401,7 +401,8 @@ pub enum AgentCmd {
     /// Stop a running agent: close its pane, put its task back in the queue.
     Stop(agentcmd::StopArgs),
     /// Re-spawn a gone agent with the same id, name, harness, role and home
-    /// tab; a task it still holds stays its own.
+    /// tab; a task it still holds stays its own. `--idle` / `--all` restart
+    /// running agents with a fresh context (`--dry-run` lists who).
     Restart(agentcmd::RestartArgs),
     /// Remove a gone agent with no current task from the ledger, freeing its
     /// name and aliases.

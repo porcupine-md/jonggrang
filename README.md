@@ -135,6 +135,9 @@ Watch without the TUI: `jonggrang watch`, `jonggrang status --watch`,
 Edited `jonggrang.yaml` while the team runs? `jonggrang team apply
 --dry-run` shows which agents would restart, join or leave, and `jonggrang
 team apply` makes the running team match (busy agents restart once idle).
+Agents lost the thread? `jonggrang agent restart --idle` (or `--all`, tasks
+and leases kept) gives them a fresh context; the space menu has **Restart
+agents…** too.
 
 Next: [Getting started](docs/guide.md) has the full tour, and
 [Teams](docs/teams.md) shows how to shape the team.

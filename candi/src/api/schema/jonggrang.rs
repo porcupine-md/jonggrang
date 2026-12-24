@@ -78,6 +78,9 @@ fn operand(value: &str) -> bool {
 /// - `compact on|off|status` (auto compact mode on a small terminal)
 /// - space menu "Reset layout…": `--json layout reset --dry-run` (the
 ///   plan the confirmation shows), then `layout reset`
+/// - space menu "Restart agents…": `--json agent restart --idle|--all
+///   --dry-run` (who restarts), then `agent restart --idle|--all` (never
+///   `--include-lead`: the menu leaves the lead alone)
 /// - Settings "Team": `--json harness list`, `--json team show [--global]`,
 ///   `--json team set [--global] …` with only the wizard's flags, values
 ///   checked (SPEC = `KIND[:MODEL][@EFFORT]`)
@@ -105,6 +108,8 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "add", "--role", "worker" | "reviewer", "--profile", name] => profile_name(name),
         ["compact", "on" | "off" | "status"] => true,
         ["--json", "layout", "reset", "--dry-run"] | ["layout", "reset"] => true,
+        ["--json", "agent", "restart", "--idle" | "--all", "--dry-run"]
+        | ["agent", "restart", "--idle" | "--all"] => true,
         ["--json", "harness", "list"] => true,
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
@@ -239,6 +244,10 @@ mod tests {
             &["compact", "status"],
             &["--json", "layout", "reset", "--dry-run"],
             &["layout", "reset"],
+            &["--json", "agent", "restart", "--idle", "--dry-run"],
+            &["--json", "agent", "restart", "--all", "--dry-run"],
+            &["agent", "restart", "--idle"],
+            &["agent", "restart", "--all"],
             &["--json", "harness", "list"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
@@ -335,6 +344,9 @@ mod tests {
             &["layout", "team", "grid"],
             &["--json", "layout", "reset"],
             &["agent", "restart", "worker-2"],
+            &["agent", "restart", "--all", "--include-lead"],
+            &["agent", "restart", "--idle", "--dry-run"],
+            &["--json", "agent", "restart", "--all"],
             &["agent", "add", "--role", "lead", "--harness", "claude"],
             &["agent", "add", "--role", "worker", "--harness", "sh"],
             &["agent", "hide", "--all"],

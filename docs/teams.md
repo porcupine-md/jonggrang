@@ -127,6 +127,19 @@ use; without a terminal it takes the project file. `--config
 project|global|<path>` picks one without asking. With neither, the lead
 starts alone.
 
+`jonggrang agent restart --idle` restarts every idle agent (no task, not
+working) and every gone one with a fresh context: same id, name, harness,
+model, effort and home tab; a hidden agent is parked again. `--all` also
+restarts working agents. They lose their current context, but their task
+and leases stay theirs, and each gets a `▶ resume` message to call
+`task_current` and carry on. The lead is left out unless `--include-lead`.
+`--dry-run` prints the plan (`Restart: …`, `Restart (working, loses its
+current context; task and leases kept): …`, `Keep: …`) and changes nothing;
+with `--json` it is structured (`restart`, `skip`, `working`, `lines`,
+`changes`). candi's space menu has **Restart agents…**: idle only, or all
+with the number of working agents named, each confirmed with its plan
+([keybindings](keybindings.md)).
+
 Change a running team:
 
 ```bash
@@ -137,6 +150,9 @@ jonggrang agent add --role reviewer --name checker --tab review
 jonggrang agent add --role reviewer --focus security   # reviews the security lane (see review:)
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
+jonggrang agent restart --idle --dry-run  # who a fresh-context restart of the idle agents would hit
+jonggrang agent restart --idle            # ... restart them (and every gone agent)
+jonggrang agent restart --all             # working ones too: their task and leases stay theirs
 jonggrang agent forget worker-2           # drop a gone agent (no task): its name is free again
 jonggrang agent prune                     # forget every gone agent not holding a task
 jonggrang agent hide worker-2             # park its pane on a `hidden` tab; it keeps running

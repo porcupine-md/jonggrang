@@ -407,6 +407,9 @@ pub(crate) enum JonggrangPurpose {
     /// A space-menu team action's `--dry-run --json`: its plan opens a
     /// confirmation that runs `confirm` (nothing to change: a notice).
     Preview { confirm: JonggrangConfirm },
+    /// Space menu "Restart agents…": `--json agent restart --all --dry-run`
+    /// counts the working agents, then the idle / all choice opens.
+    RestartChoice { root: String },
 }
 
 /// A jonggrang command a confirmation runs (space menu team actions).
@@ -430,6 +433,22 @@ impl JonggrangConfirm {
             args: vec!["layout".into(), "reset".into()],
             title: "Reset layout?".into(),
             button: " ↵ reset ",
+        }
+    }
+
+    /// "Restart agents…" after the choice: `jonggrang agent restart --idle`
+    /// or `--all` (never the lead).
+    pub(crate) fn restart_agents(root: String, all: bool) -> Self {
+        let mode = if all { "--all" } else { "--idle" };
+        Self {
+            root,
+            args: vec!["agent".into(), "restart".into(), mode.into()],
+            title: if all {
+                "Restart all agents?".into()
+            } else {
+                "Restart idle agents?".into()
+            },
+            button: " ↵ restart ",
         }
     }
 
@@ -457,6 +476,23 @@ pub(super) fn parse_preview(stdout: &str) -> Option<(bool, Vec<String>)> {
         .filter_map(|l| l.as_str().map(str::to_owned))
         .collect();
     Some((v.get("changes")?.as_bool()?, lines))
+}
+
+/// `agent restart --all --dry-run --json`: (anything to restart, how many
+/// of them are working, the plan's first line).
+pub(super) fn parse_restart_choice(stdout: &str) -> Option<(bool, usize, String)> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let first = v
+        .get("lines")
+        .and_then(|l| l.get(0))
+        .and_then(|l| l.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Some((
+        v.get("changes")?.as_bool()?,
+        usize::try_from(v.get("working")?.as_u64()?).ok()?,
+        first,
+    ))
 }
 
 /// The jonggrang project whose team runs in workspace `workspace_id`: the
@@ -1043,6 +1079,9 @@ impl ClientShellState {
         if let JonggrangPurpose::Preview { confirm } = purpose {
             return (self.preview_finished(confirm, result, stdout), Vec::new());
         }
+        if let JonggrangPurpose::RestartChoice { root } = purpose {
+            return (self.restart_choice_ready(root, result, stdout), Vec::new());
+        }
         if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
             self.compact_off_finished(endpoint_id, root, result.is_ok());
         }
@@ -1051,7 +1090,12 @@ impl ClientShellState {
             return (self.complete_team_job(purpose, result), Vec::new());
         }
         let repaint = match (purpose, result) {
-            (JonggrangPurpose::Ledger { .. } | JonggrangPurpose::Preview { .. }, _)
+            (
+                JonggrangPurpose::Ledger { .. }
+                | JonggrangPurpose::Preview { .. }
+                | JonggrangPurpose::RestartChoice { .. },
+                _,
+            )
             | (
                 JonggrangPurpose::TeamHarnesses
                 | JonggrangPurpose::TeamShow { .. }
@@ -1400,6 +1444,54 @@ impl ClientShellState {
             None => self.jonggrang_notice_with(
                 ClientEndpointNoticeKind::Rejected,
                 &format!("{title} failed"),
+                "jonggrang gave no plan: is it up to date?",
+                12,
+            ),
+        }
+        true
+    }
+
+    /// Space menu "Restart agents…": count the working agents first.
+    pub(super) fn ask_restart_agents(&mut self, root: String, outcome: &mut ClientShellInput) {
+        let args = ["--json", "agent", "restart", "--all", "--dry-run"]
+            .map(str::to_owned)
+            .to_vec();
+        let purpose = JonggrangPurpose::RestartChoice { root: root.clone() };
+        self.start_jonggrang(root, args, purpose, outcome);
+    }
+
+    /// The count arrived: open the centered idle / all / cancel choice, or
+    /// say there is nothing to restart, or show the failure.
+    fn restart_choice_ready(
+        &mut self,
+        root: &str,
+        result: Result<String, String>,
+        stdout: Option<String>,
+    ) -> bool {
+        const TITLE: &str = "Restart agents";
+        if let Err(body) = result {
+            let title = format!("{TITLE} failed");
+            self.jonggrang_notice_with(ClientEndpointNoticeKind::Rejected, &title, &body, 12);
+            return true;
+        }
+        match stdout.as_deref().and_then(parse_restart_choice) {
+            Some((true, working, _)) => {
+                self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                    target: ClientContextMenuTarget::RestartAgents {
+                        root: root.to_owned(),
+                        working,
+                    },
+                    x: 0,
+                    y: 0,
+                    highlighted: 0,
+                }));
+            }
+            Some((false, _, line)) => {
+                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, TITLE, &line, 6);
+            }
+            None => self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &format!("{TITLE} failed"),
                 "jonggrang gave no plan: is it up to date?",
                 12,
             ),

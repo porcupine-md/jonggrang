@@ -120,7 +120,10 @@ fn space_menu_offers_reset_layout_only_for_a_jonggrang_team() {
     assert!(!labels(&mut state(false)).contains(&"Reset layout…".to_owned()));
     let all = labels(&mut state(true));
     let at = all.iter().position(|l| l == "Reset layout…").expect("item");
-    assert_eq!(all.get(at + 1).map(String::as_str), Some("Sessions…"));
+    assert_eq!(
+        all.get(at + 1..at + 3),
+        Some(&["Restart agents…".to_owned(), "Sessions…".to_owned()][..])
+    );
 }
 
 #[test]
