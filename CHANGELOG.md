@@ -5,7 +5,7 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
-## [Unreleased]
+## [0.31.2] - 2026-12-24
 
 ### Changed
 
@@ -26,6 +26,10 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   retry never helped. candi now types a long command through a private,
   self-deleting launcher script, so no harness or argument set can pass the
   tty's line limit on any OS.
+- candi's test suite is steadier under load: test socket directories get
+  unique, short names (no more `AddrInUse` or `sun_path` overflows), and
+  the live-handoff and plugin-cleanup tests wait for their condition
+  instead of a fixed time.
 
 ## [0.31.1] - 2026-12-24
 
@@ -163,7 +167,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
-[Unreleased]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...HEAD
+[0.31.2]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.1
 [0.31.0]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/porcupine-md/jonggrang/releases/tag/v0.30.0
