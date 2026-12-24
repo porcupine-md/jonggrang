@@ -81,8 +81,15 @@ steps:
     expect: '^${DROP_SHA}\s+${RDIR}/'
   - name: nothing was installed outside the temp dir
     run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'test ! -e "$HOME/.local/bin/jonggrang"'
+  - name: the first client is running here
+    run: pgrep -f "^[^ ]*jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}$"
+    expect: '^(\d+)'
+    save: PID1
   - name: done with the first client
-    run: pkill -f 'attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}' ; true
+    run: kill ${PID1}
+  - name: the first client is gone
+    wait: if kill -0 ${PID1} 2>/dev/null; then exit 1; fi
+    timeout: 15
 
   - name: a second session on the host
     run: >-
@@ -99,8 +106,15 @@ steps:
   - wait: cat "$E2E_SANDBOX/attach2.log"
     expect: '(?s)Sessions.*jg-e2e-${E2E_ID}\b.*jg-e2e-${E2E_ID}-b'
     timeout: 60
+  - name: the picker client is running (the child of the script writing attach2.log)
+    run: pgrep -P "$(pgrep -d, -f '^script .*attach2\.log')" -f "^[^ ]*jonggrang attach --remote ${JG_E2E_REMOTE:-l4}$"
+    expect: '^(\d+)'
+    save: PID2
   - name: q leaves the picker
-    run: printf q > "$E2E_SANDBOX/in2"; sleep 1; pkill -f 'attach2\.log' ; true
+    run: printf q > "$E2E_SANDBOX/in2"; sleep 1; kill ${PID2} 2>/dev/null; true
+  - name: the picker client is gone
+    wait: if kill -0 ${PID2} 2>/dev/null; then exit 1; fi
+    timeout: 15
 
   - name: a wrapper that reports host_version 0.0.1 from `status client`
     run: |
@@ -126,7 +140,14 @@ steps:
     wait: cat "$E2E_SANDBOX/attach3.log"
     expect: '(?s)warning: jonggrang versions differ: this machine \S+, \S+ 0\.0\.1.*is older.*Version mismatch'
     timeout: 60
-  - run: pkill -f 'attach3\.log' ; true
+  - name: the third client is running here
+    run: pgrep -f "^[^ ]*jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}$"
+    expect: '^(\d+)'
+    save: PID3
+  - run: kill ${PID3}
+  - name: the third client is gone
+    wait: if kill -0 ${PID3} 2>/dev/null; then exit 1; fi
+    timeout: 15
 teardown:
   - name: stop the session on the host, kill its leftovers, remove the temp dir
     run: >-
