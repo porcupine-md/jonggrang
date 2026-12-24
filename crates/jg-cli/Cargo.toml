@@ -24,6 +24,7 @@ serde_yaml.workspace = true
 similar.workspace = true
 regex.workspace = true
 libc = "0.2"
+sha2 = "0.10"
 ratatui = "0.30"
 jg-view = { path = "../jg-view" }
 

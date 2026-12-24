@@ -1,0 +1,76 @@
+# Updating jonggrang
+
+`jonggrang` is one binary (candi is built in). `jonggrang update` replaces it
+with a GitHub release of `porcupine-md/jonggrang`.
+
+```sh
+jonggrang update --check          # exit 0: up to date, 10: an update exists
+jonggrang update                  # latest release; asks before replacing
+jonggrang update --yes            # same, without asking (scripts, CI)
+jonggrang update --version v0.30.0  # exactly this release; may downgrade
+```
+
+## What it does
+
+1. Finds the latest release: the GitHub API (`releases/latest`, `tag_name`),
+   else the `/releases/latest` redirect. It never installs an older version
+   unless you name one with `--version`.
+2. Downloads the asset for this machine and `SHA256SUMS`, and checks the
+   tarball's sha256. A missing entry or a mismatch stops the update; nothing
+   is replaced.
+3. Extracts `jonggrang`, writes it next to the running executable (symlinks
+   resolved) under a temp name, makes it mode 0755 and renames it over the
+   old file. A process still running the old binary keeps going.
+4. Prints `old → new`.
+
+Assets (the release contract shared with `install.sh`):
+
+| OS / arch | asset |
+|---|---|
+| Linux x86_64 | `jonggrang-linux-x86_64.tar.gz` |
+| Linux aarch64 | `jonggrang-linux-aarch64.tar.gz` |
+| macOS x86_64 | `jonggrang-macos-x86_64.tar.gz` |
+| macOS Apple silicon | `jonggrang-macos-arm64.tar.gz` |
+
+Each tarball holds one file, `jonggrang`, at its root. Releases v0.19.x and
+v0.20.x are the old JavaScript line and have no such assets.
+
+## After an update
+
+- Running agents move onto the new binary on their own. The board notices
+  that an agent's `jonggrang mcp` runs a replaced binary and restarts an idle
+  worker or reviewer (same id, name and task). A busy agent is restarted
+  once its task leaves its hands. The lead is never restarted: it gets a
+  message saying how to reconnect its own server. `auto_restart_stale: false`
+  in the team file turns this off.
+- A running candi session upgrades in place on the next `jonggrang up` or
+  attach, and keeps its panes.
+
+## When it refuses
+
+- **Not writable**: if the binary's directory is not yours (say
+  `/usr/local/bin`, owned by root), `update` does not use sudo. Reinstall
+  into a directory you own instead:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh \
+    | JONGGRANG_INSTALL_DIR="$HOME/.local/bin" sh
+  ```
+
+- **Cargo build**: a binary under a cargo `target/` dir is a dev build; `update`
+  leaves it alone unless you pass `--force`.
+- **No terminal**: without a terminal to answer the question, pass `--yes`.
+- **Other platforms**: there is no release build for them; build from source
+  with `scripts/install.sh`.
+
+## Mirrors and tests
+
+`JONGGRANG_DOWNLOAD_BASE` replaces
+`https://github.com/porcupine-md/jonggrang/releases`. It uses the same layout,
+`<base>/latest/download/<asset>` and `<base>/download/vX.Y.Z/<asset>`, and works
+with `install.sh` too. With a mirror, the GitHub API is not used. An http(s)
+mirror can answer `<base>/latest` with a redirect to `…/tag/vX.Y.Z`; otherwise
+(for example a `file://` directory) the latest asset is downloaded, verified,
+and asked for its version (`jonggrang --version`).
+
+`update` needs `curl` and `tar`, which Linux and macOS ship.

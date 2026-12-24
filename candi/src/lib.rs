@@ -119,7 +119,8 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # kitty_graphics = true
 
 [update]
-# candi has no self-update: rebuild it from source. `channel` and
+# candi has no self-update of its own: it ships inside jonggrang, so run
+# `jonggrang update` (`--check` to only look). `channel` and
 # `version_check` are accepted for herdr config compatibility and ignored.
 
 # Ignored by candi: remote agent-detection manifest updates are disabled (no network calls).

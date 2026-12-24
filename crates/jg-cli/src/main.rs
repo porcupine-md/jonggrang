@@ -43,6 +43,7 @@ mod style;
 mod task;
 mod team;
 mod tui;
+mod update;
 
 #[derive(Parser)]
 #[command(
@@ -209,6 +210,17 @@ enum Cmd {
     Doctor,
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
+    /// Replace this binary with the latest GitHub release (checksum
+    /// verified): `--check` only reports (exit 10 when one exists),
+    /// `--version vX.Y.Z` pins one (downgrade allowed), `--yes` skips the
+    /// question. JONGGRANG_DOWNLOAD_BASE overrides the releases URL.
+    ///
+    /// Examples:
+    ///   jonggrang update --check
+    ///   jonggrang update --yes
+    ///   jonggrang update --version v0.30.0
+    #[command(verbatim_doc_comment)]
+    Update(update::UpdateArgs),
     /// The agents' playbook (read it first): how to work in a jonggrang
     /// team. `skill <topic>` for details, `--list` for topics.
     Skill {
@@ -489,6 +501,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         return skill::run(topic.as_deref(), *list, json);
     }
     let cli = match cli.cmd {
+        Cmd::Update(a) => return update::run(a, json),
+        cmd => Cli { cmd, ..cli },
+    };
+    let cli = match cli.cmd {
         Cmd::E2e(c) => return e2e::run(c, cli.root.as_deref(), json),
         cmd => Cli { cmd, ..cli },
     };
@@ -589,6 +605,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Skill { .. } => unreachable!("handled above"),
         Cmd::Harness(_) => unreachable!("handled above"),
         Cmd::E2e(_) => unreachable!("handled above"),
+        Cmd::Update(_) => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(
