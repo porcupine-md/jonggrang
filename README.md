@@ -36,12 +36,12 @@ cd my-project && jonggrang up    # first run: a short wizard (Default, Session, 
 jonggrang attach           # the workspace: board, lead and workers in candi
 ```
 
-![Quickstart: install, onboard, up, and a worker claiming a task until the board says all done](docs/assets/quickstart.gif)
+![Quickstart: install, onboard, up, and a worker claiming a task until the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart.gif)
 
 <p>
-<img src="docs/assets/quickstart-onboard.png" alt="jonggrang onboard, step 1 of 6: Checks" width="32%">
-<img src="docs/assets/quickstart-up.png" alt="jonggrang up's wizard: the Session step" width="32%">
-<img src="docs/assets/quickstart-workspace.png" alt="The workspace: lead and worker panes beside the board, the task done" width="32%">
+<img src="https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart-onboard.png" alt="jonggrang onboard, step 1 of 6: Checks" width="32%">
+<img src="https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart-up.png" alt="jonggrang up's wizard: the Session step" width="32%">
+<img src="https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart-workspace.png" alt="The workspace: lead and worker panes beside the board, the task done" width="32%">
 </p>
 
 A real session (Claude Code, a lead and one worker, one small task), recorded

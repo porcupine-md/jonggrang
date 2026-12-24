@@ -1,6 +1,7 @@
 #!/bin/sh
-# Record the README Quickstart demo: docs/assets/quickstart.gif and the
-# stills docs/assets/quickstart-{onboard,up,workspace}.png.
+# Record the README Quickstart demo: quickstart.gif and the stills
+# quickstart-{onboard,up,workspace}.png, written to an output dir outside
+# this checkout. Publish them with scripts/demo/publish-blobs.sh.
 #
 # It drives a real jonggrang session in a throwaway sandbox under
 # /tmp/jgdemo-<id> (install dir, XDG config/state, the project, a candi
@@ -20,27 +21,43 @@
 #
 # Needs: tmux, python3, agg (cargo install --locked --git
 # https://github.com/asciinema/agg) and uv (stills: Pillow via `uv run`).
-# Usage: scripts/demo/record.sh [--fake] [--keep]
+# Usage: scripts/demo/record.sh [--fake] [--keep] [--out DIR]
+#   --out DIR     output directory (default: a new /tmp/jgdemo-out.XXXXXX)
 #   JG_DEMO_BIN   binary to record (default target/release/jonggrang, built
 #                 when missing)
-#   JG_DEMO_OUT   output directory (default docs/assets)
-# Check the stills before committing: no account e-mail, token or personal
-# path may be on screen.  More: docs/guide.md#regenerating-the-readme-demo
+#   JG_DEMO_OUT   output directory, same as --out
+# Look at every frame before publishing: no account e-mail, token or
+# personal path may be on screen.  More: docs/guide.md#regenerating-the-readme-demo
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-out="${JG_DEMO_OUT:-$repo/docs/assets}"
+out="${JG_DEMO_OUT:-}"
 keep=0
 fake=0
-for a in "$@"; do
-    case "$a" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --keep) keep=1 ;;
         --fake) fake=1 ;;
-        -h | --help) sed -n '2,29p' "$0"; exit 0 ;;
-        *) echo "record.sh: unknown argument $a" >&2; exit 2 ;;
+        --out)
+            [ $# -ge 2 ] || { echo "record.sh: --out needs a directory" >&2; exit 2; }
+            out="$2"
+            shift
+            ;;
+        -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
+        *) echo "record.sh: unknown argument $1" >&2; exit 2 ;;
     esac
+    shift
 done
+[ -n "$out" ] || out="$(mktemp -d /tmp/jgdemo-out.XXXXXX)"
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+case "$out/" in
+    "$repo"/*) echo "record.sh: --out must be outside this checkout (images live in porcupine-md/blobs)" >&2; exit 2 ;;
+esac
+mkdir -p "$out"
+case "$(cd "$out" && pwd -P)/" in
+    "$repo"/*) rmdir "$out" 2>/dev/null; echo "record.sh: --out must be outside this checkout (images live in porcupine-md/blobs)" >&2; exit 2 ;;
+esac
 
 # candi turns compact mode on below 140x35 (auto_compact_width/height).
 cols=144
@@ -372,3 +389,7 @@ for s in onboard up workspace; do
         "$base/still-$s.gif" "$out/quickstart-$s.png"
 done
 ls -l "$out"/quickstart*
+echo "Look at each file, then publish it:"
+for f in quickstart.gif quickstart-onboard.png quickstart-up.png quickstart-workspace.png; do
+    echo "  scripts/demo/publish-blobs.sh $out/$f jonggrang/quickstart/$f"
+done

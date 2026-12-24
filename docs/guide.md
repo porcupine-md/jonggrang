@@ -201,22 +201,43 @@ round also adds and stops workers (see [Teams](teams.md)).
 
 ## Regenerating the README demo
 
-The README Quickstart GIF (`docs/assets/quickstart.gif`) and its stills
-(`docs/assets/quickstart-{onboard,up,workspace}.png`) are recorded by a
-script, not by hand:
+The README Quickstart GIF and its three stills are recorded by a script,
+not by hand. Images are not stored in this repo. They live in the public
+repo [porcupine-md/blobs](https://github.com/porcupine-md/blobs) under
+`jonggrang/<page>/`, and pages link to their
+`https://raw.githubusercontent.com/porcupine-md/blobs/main/...` URLs.
 
 ```bash
 scripts/demo/record.sh            # the real claude harness: lead + 1 worker, one tiny task
 scripts/demo/record.sh --fake     # the e2e fake harness: no API key, no cost (CI, offline)
 scripts/demo/record.sh --keep     # keep the sandbox under /tmp/jgdemo-<id> to look at
+scripts/demo/record.sh --out DIR  # write the files to DIR
 ```
 
-It needs `tmux`, `python3`, [agg](https://github.com/asciinema/agg)
+| Setting | What it does |
+|---|---|
+| `--out DIR` or `JG_DEMO_OUT` | Output directory. Default: a new `/tmp/jgdemo-out.XXXXXX`. A path inside this checkout is refused. |
+| `JG_DEMO_BIN` | Binary to record. Default: `target/release/jonggrang`, built when missing. |
+
+It writes `quickstart.gif` and `quickstart-{onboard,up,workspace}.png`, then
+prints one publish command per file. Look at every frame first: no e-mail,
+token or home path may show. Then publish:
+
+```bash
+scripts/demo/publish-blobs.sh /tmp/jgdemo-out.ab12cd/quickstart.gif jonggrang/quickstart/quickstart.gif
+```
+
+`publish-blobs.sh <local-file> <dest-path>` keeps a clone of the blobs repo
+in `~/.cache/jonggrang-blobs` (`BLOBS_CACHE`). It copies the file to
+`<dest-path>`, commits, pushes to `main` and prints the raw URL. Running it
+again with the same file changes nothing. A push that loses a race is
+rebased and pushed again, never forced. Files over 3 MB are refused. Keep
+GIFs under about 1.5 MB.
+
+The recorder needs `tmux`, `python3`, [agg](https://github.com/asciinema/agg)
 (`cargo install --locked --git https://github.com/asciinema/agg`) and
-[uv](https://docs.astral.sh/uv/) (Pillow for the PNG stills, through
-`uv run`). Nothing is added to the build. `JG_DEMO_BIN` picks the binary
-(default `target/release/jonggrang`, built when missing) and `JG_DEMO_OUT`
-the output directory (default `docs/assets`).
+[uv](https://docs.astral.sh/uv/) for the PNG stills. Nothing is added to
+the build. Publishing needs push access to porcupine-md/blobs over SSH.
 
 What it films, in a private tmux server of 144×38 (candi turns compact
 mode on below 140×35):
