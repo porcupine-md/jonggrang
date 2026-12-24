@@ -989,7 +989,14 @@ pub(crate) fn install_qodercli() -> io::Result<QodercliInstallPaths> {
 }
 
 pub(crate) fn install_qwen() -> io::Result<QwenInstallPaths> {
-    let dir = qwen_dir()?;
+    install_qwen_in(&qwen_dir()?)
+}
+
+/// Installs the qwen hook into an already resolved config directory. Tests
+/// call this with their temp dir so a second install never re-reads the
+/// process environment (racy under parallel tests).
+pub(crate) fn install_qwen_in(dir: &Path) -> io::Result<QwenInstallPaths> {
+    let dir = dir.to_path_buf();
     check_config_targets(&dir, &["settings.json"])?;
     if !dir.is_dir() {
         return Err(io::Error::other(format!(
@@ -1347,7 +1354,13 @@ pub(crate) fn uninstall_qodercli() -> io::Result<QodercliUninstallResult> {
 }
 
 pub(crate) fn uninstall_qwen() -> io::Result<QwenUninstallResult> {
-    let dir = qwen_dir()?;
+    uninstall_qwen_in(&qwen_dir()?)
+}
+
+/// Removes the qwen hook from an already resolved config directory; see
+/// [`install_qwen_in`].
+pub(crate) fn uninstall_qwen_in(dir: &Path) -> io::Result<QwenUninstallResult> {
+    let dir = dir.to_path_buf();
     check_config_targets(&dir, &["settings.json"])?;
     let hook_path = dir.join("hooks").join(QWEN_HOOK_INSTALL_NAME);
     let settings_path = dir.join("settings.json");

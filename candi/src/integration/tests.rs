@@ -4112,9 +4112,8 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
         r#"{"permissions":{"allow":["Read"]},"hooks":{}}"#,
     )
     .unwrap();
-    std::env::set_var(QWEN_HOME_ENV_VAR, &qwen_dir);
 
-    let installed = install_qwen().unwrap();
+    let installed = install_qwen_in(&qwen_dir).unwrap();
 
     assert_eq!(
         installed.hook_path,
@@ -4138,7 +4137,7 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
     assert!(hook_asset.contains("CANDI_INTEGRATION_VERSION=2"));
     assert!(hook_asset.contains("candi:qwen"));
 
-    install_qwen().unwrap();
+    install_qwen_in(&qwen_dir).unwrap();
     let settings: Value =
         serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
     assert_eq!(
@@ -4146,7 +4145,6 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
         1
     );
 
-    std::env::remove_var(QWEN_HOME_ENV_VAR);
     let _ = fs::remove_dir_all(base);
 }
 
@@ -4156,9 +4154,8 @@ fn uninstall_qwen_removes_only_candi_hook() {
     let base = unique_base();
     let qwen_dir = base.join(".qwen");
     fs::create_dir_all(&qwen_dir).unwrap();
-    std::env::set_var(QWEN_HOME_ENV_VAR, &qwen_dir);
 
-    install_qwen().unwrap();
+    install_qwen_in(&qwen_dir).unwrap();
     let settings_path = qwen_dir.join("settings.json");
     let mut settings: Value =
         serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
@@ -4175,7 +4172,7 @@ fn uninstall_qwen_removes_only_candi_hook() {
     )
     .unwrap();
 
-    let result = uninstall_qwen().unwrap();
+    let result = uninstall_qwen_in(&qwen_dir).unwrap();
     assert!(result.removed_hook_file);
     assert!(result.updated_settings);
 
@@ -4185,7 +4182,6 @@ fn uninstall_qwen_removes_only_candi_hook() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["hooks"][0]["command"], "echo user-defined");
 
-    std::env::remove_var(QWEN_HOME_ENV_VAR);
     let _ = fs::remove_dir_all(base);
 }
 
