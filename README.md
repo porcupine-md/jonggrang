@@ -15,37 +15,58 @@ rough edges there (see [Harnesses](#harnesses)).
 Deeper design: [ARCHITECTURE.md](ARCHITECTURE.md). Milestones: [ROADMAP.md](ROADMAP.md).
 Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jonggrang).
 
-## Coming from the JavaScript/npm version (≤0.20)
-
-From 0.30.0 jonggrang is one Rust binary (`jonggrang`) with the terminal
-workspace built in. The JavaScript/npm line (up to 0.20.2, also shipped as a
-Docker image) is no longer developed. To move over,
-uninstall the global npm package (`npm uninstall -g <package>`) so the old `jonggrang`
-is not found first on `PATH`, then install the new binary: download a release
-binary from
-[github.com/porcupine-md/jonggrang/releases](https://github.com/porcupine-md/jonggrang/releases)
-into a directory on `PATH`, or build it from a checkout with
-`scripts/install.sh` (see [Install](#install)). Run `jonggrang init` in each
-project to set up the new `.jonggrang/` state and hooks.
-
 ## Install
 
-You need Rust (`cargo`) and, to actually run a team, the CLI of each harness
-you use on `PATH` (`claude`, `pi`, `codex`, `opencode`). There is no separate candi install.
+Linux and macOS (x86_64 and arm64), no sudo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+```
+
+The installer downloads the release binary for your platform from
+[GitHub releases](https://github.com/porcupine-md/jonggrang/releases), checks it
+against the release's `SHA256SUMS` (it refuses to install on a mismatch) and
+puts it in `~/.local/bin/jonggrang`. There is no separate candi install.
+
+```bash
+# pin a version
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | JONGGRANG_VERSION=v0.30.0 sh
+# install somewhere else
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | JONGGRANG_INSTALL_DIR=~/bin sh
+```
+
+Put the install directory on `PATH` (the installer tells you if it is not) so
+agent hooks can call `jonggrang`. Windows is not supported yet. Upgrade later
+with `jonggrang update`.
+
+From source (needs Rust `cargo`), in a checkout:
 
 ```bash
 scripts/install.sh                  # builds --release, installs ~/.local/bin/jonggrang
 PREFIX=/usr/local scripts/install.sh
 ```
 
-`PREFIX` defaults to `~/.local`. The script copies the binary into
-`$PREFIX/bin` atomically. Put that directory on `PATH` so agent hooks can call
-`jonggrang`. Check with `jonggrang --version` (prints `jonggrang X (candi Y)`)
-and `jonggrang doctor` (candi socket, agent CLIs, hooks, database, gitignore,
-and for the security lane git, node and the security-audit skill).
+`PREFIX` defaults to `~/.local`; the script copies the binary into
+`$PREFIX/bin` atomically.
+
+To actually run a team you also need the CLI of each harness you use on
+`PATH` (`claude`, `pi`, `codex`, `opencode`). Check with `jonggrang --version`
+(prints `jonggrang X (candi Y)`) and `jonggrang doctor` (candi socket, agent
+CLIs, hooks, database, gitignore, and for the security lane git, node and the
+security-audit skill).
 
 Every command takes `--root DIR` (else `$JG_ROOT`, else the nearest ancestor
 with `.jonggrang/`, else the git toplevel) and most take `--json`.
+
+## Coming from the JavaScript/npm version (≤0.20)
+
+From 0.30.0 jonggrang is one Rust binary (`jonggrang`) with the terminal
+workspace built in. The JavaScript/npm line (up to 0.20.2, also shipped as a
+Docker image) is no longer developed. To move over,
+uninstall the global npm package (`npm uninstall -g <package>`) so the old `jonggrang`
+is not found first on `PATH`, then install the new binary as shown in
+[Install](#install). Run `jonggrang init` in each project to set up the new
+`.jonggrang/` state and hooks.
 
 ## Five-minute tour
 
