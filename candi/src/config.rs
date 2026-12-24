@@ -205,6 +205,11 @@ pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybind
 mod tests {
     use super::*;
 
+    /// The labels of an action's bindings.
+    fn labels(action: &crate::config::ActionKeybinds) -> Vec<String> {
+        action.labels()
+    }
+
     #[test]
     fn local_keybindings_profile_preserves_plus_prefixes() {
         let config: Config = toml::from_str(
@@ -239,7 +244,12 @@ command = "lazygit"
         assert!(profile.contains("[keys]"));
         assert!(profile.contains("prefix = \"ctrl+a\""));
         assert!(profile.contains("new_tab = \"prefix+t\""));
-        assert!(profile.contains("next_tab = \"prefix+n\""));
+        let restored: Config = toml::from_str(&profile).unwrap();
+        assert_eq!(
+            labels(&restored.keybinds().next_tab),
+            ["prefix+n", "alt+right"],
+            "{profile}"
+        );
         assert!(!profile.contains("lazygit"));
         assert!(!profile.contains("command ="));
         assert!(!profile.contains("[[keys.command]]"));
@@ -335,8 +345,12 @@ prefix = "n"
         let round_tripped: Config = toml::from_str(&profile).unwrap();
 
         assert!(profile.contains("prefix = \"n\""));
-        assert!(!profile.contains("next_tab = \"prefix+n\""));
-        assert!(round_tripped.keybinds().next_tab.bindings.is_empty());
+        // Only the prefix binding is displaced: alt+right stays.
+        assert_eq!(
+            labels(&round_tripped.keybinds().next_tab),
+            ["alt+right"],
+            "{profile}"
+        );
     }
 
     #[test]
@@ -402,8 +416,11 @@ command = "echo next"
 
         assert!(!profile.contains("[[keys.command]]"));
         assert!(!profile.contains("command ="));
-        assert!(profile.contains("next_tab = \"\""));
-        assert!(round_tripped.keybinds().next_tab.bindings.is_empty());
+        assert_eq!(
+            labels(&round_tripped.keybinds().next_tab),
+            ["alt+right"],
+            "{profile}"
+        );
     }
 
     #[test]

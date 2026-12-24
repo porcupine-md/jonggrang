@@ -364,6 +364,12 @@ impl CandiPath {
                         }
                     }
                 }
+                // A tab switch (alt+left/right, prefix+n/p) is a key Candi kept.
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(request.method, crate::api::schema::Method::TabFocus(_)) =>
+                {
+                    owned = true
+                }
                 ClientShellAction::Endpoint { .. } => {}
                 ClientShellAction::ReplayMouse(mouse) => replay.extend(mouse),
                 _ => owned = true,

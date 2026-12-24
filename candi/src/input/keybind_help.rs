@@ -593,6 +593,8 @@ mod tests {
                 (KeybindHelpSection::Prefix, "Agents"),
                 (KeybindHelpSection::Prefix, "Search & misc"),
                 (KeybindHelpSection::Direct, "Prefix"),
+                // alt+left / alt+right: previous / next tab.
+                (KeybindHelpSection::Direct, "Tabs"),
                 (KeybindHelpSection::Direct, "Agents"),
                 (KeybindHelpSection::Modes, "Navigate mode"),
                 (KeybindHelpSection::Modes, "Resize mode"),
@@ -617,12 +619,15 @@ mod tests {
         assert!(groups[3]
             .2
             .contains(&entry("m", "pane menu (right-click menu)")));
-        let direct_agents = &groups[6].2;
+        assert_eq!(
+            groups[6].2,
+            [entry("alt+right / alt+left", "next / previous tab")]
+        );
+        let direct_agents = &groups[7].2;
         assert!(
             direct_agents.contains(&entry("shift+f10 / menu", "pane menu (right-click menu)")),
             "{direct_agents:?}"
         );
-        let direct_agents = &groups[6].2;
         assert_eq!(direct_agents[0], entry("alt+n", "next agent"));
     }
 }

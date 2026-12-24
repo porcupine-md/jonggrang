@@ -768,7 +768,7 @@ impl KeysConfig {
                 if self.user_fields.contains(stringify!($field)) {
                     profile.$field = Some(self.$field.clone());
                 } else if binding_config_is_effective(&self.$field, &$target) {
-                    profile.$field = Some(self.$field.clone());
+                    profile.$field = Some(effective_action_config(&self.$field, &$target));
                 } else if binding_config_has_values(&self.$field) {
                     profile.$field = Some(BindingConfig::empty());
                 }
@@ -864,6 +864,25 @@ fn binding_config_has_values(config: &BindingConfig) -> bool {
 
 fn binding_config_is_effective(config: &BindingConfig, keybinds: &ActionKeybinds) -> bool {
     !binding_config_has_values(config) || !keybinds.bindings.is_empty()
+}
+
+/// `config` as far as it is in effect: a default with several bindings,
+/// some displaced (by the prefix, a command), keeps only the live ones.
+fn effective_action_config(config: &BindingConfig, keybinds: &ActionKeybinds) -> BindingConfig {
+    let values: Vec<&str> = config
+        .values()
+        .into_iter()
+        .filter(|v| !v.trim().is_empty())
+        .collect();
+    if values.len() <= keybinds.bindings.len() {
+        return config.clone();
+    }
+    let live: Vec<String> = keybinds.bindings.iter().map(|b| b.label.clone()).collect();
+    match live.as_slice() {
+        [] => BindingConfig::empty(),
+        [one] => BindingConfig::one(one.clone()),
+        _ => BindingConfig::Many(live),
+    }
 }
 
 fn effective_indexed_config(
@@ -1215,8 +1234,10 @@ impl Default for KeysConfig {
             remote_image_paste: "ctrl+v".into(),
             new_tab: BindingConfig::one("prefix+c"),
             rename_tab: BindingConfig::one("prefix+shift+t"),
-            previous_tab: BindingConfig::one("prefix+p"),
-            next_tab: BindingConfig::one("prefix+n"),
+            // alt (option) + left/right switch tabs without the prefix too;
+            // ctrl+left/right stay with the pane (word jump).
+            previous_tab: BindingConfig::Many(vec!["prefix+p".into(), "alt+left".into()]),
+            next_tab: BindingConfig::Many(vec!["prefix+n".into(), "alt+right".into()]),
             move_tab_previous: BindingConfig::empty(),
             move_tab_next: BindingConfig::empty(),
             switch_tab: BindingConfig::one("prefix+1..9"),

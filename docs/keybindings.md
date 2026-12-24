@@ -13,13 +13,39 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `v` / `-` | split right / down |
 | `x` / `z` | close / zoom the pane |
 | `h` `j` `k` `l` | focus a pane (`H` `J` `K` `L` swap) |
-| `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab |
+| `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab (also `alt+→` / `alt+←`, no prefix) |
 | `w` / `g` | workspaces / find an agent, pane or workspace |
 | `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([details](../candi/docs/next/sessions.md)) |
 | `r` / `[` | resize mode / copy mode |
 | `P` | rename the pane |
 | `b` | toggle the sidebar |
 | `q` | detach (the team keeps running) |
+
+**Switching tabs without the prefix.** `alt+←` / `alt+→` (`option+←` /
+`option+→` on macOS) go to the previous / next tab. candi keeps those two
+keys, so the program in the pane never gets them. `ctrl+←` / `ctrl+→` are
+not bound: shells and agent prompts still get them for jumping a word.
+
+On macOS, how option+arrow arrives depends on the terminal:
+
+- **Sends the modified arrow** (iTerm2, WezTerm, Ghostty and kitty, with
+  option set to act as alt): it switches tabs.
+- **Sends word jump** (Terminal.app, or iTerm2 with option as "Esc+"): it
+  arrives as `alt+b` / `alt+f`, which candi passes on to the pane, so word
+  jump keeps working there.
+
+To give alt+arrows back to the pane, or move tab switching to other keys,
+set the actions in the candi config (`[keys]`), then **Reload config**
+(`ctrl+b R`):
+
+```toml
+[keys]
+previous_tab = "prefix+p"                       # prefix only
+next_tab = "prefix+n"
+# or other keys, e.g.:
+# previous_tab = ["prefix+p", "ctrl+shift+left"]
+# next_tab = ["prefix+n", "ctrl+shift+right"]
+```
 
 The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
 project: Show board, Rename agent…, Stop agent, Hide agent pane, Hidden

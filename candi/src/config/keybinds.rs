@@ -64,7 +64,7 @@ impl BindingConfig {
         Self::One(String::new())
     }
 
-    fn values(&self) -> Vec<&str> {
+    pub(crate) fn values(&self) -> Vec<&str> {
         match self {
             Self::One(value) => vec![value.as_str()],
             Self::Many(values) => values.iter().map(String::as_str).collect(),
@@ -250,6 +250,13 @@ impl ActionKeybinds {
         self.bindings
             .iter()
             .any(|binding| binding.trigger.is_prefix() && binding.matches_key_event(key))
+    }
+
+    #[cfg(test)]
+    pub fn matches_direct(&self, key: &KeyEvent) -> bool {
+        self.bindings
+            .iter()
+            .any(|binding| binding.trigger.is_direct() && binding.matches_key_event(key))
     }
 
     pub fn matches_prefix_key(&self, key: &TerminalKey) -> bool {
@@ -2561,17 +2568,17 @@ show_board = "prefix+shift+o"
         let kb = Config::default().keybinds();
         assert_eq!(
             binding_triggers(&kb.next_tab),
-            vec![BindingTrigger::Prefix((
-                KeyCode::Char('n'),
-                KeyModifiers::empty()
-            ))]
+            vec![
+                BindingTrigger::Prefix((KeyCode::Char('n'), KeyModifiers::empty())),
+                BindingTrigger::Direct((KeyCode::Right, KeyModifiers::ALT)),
+            ]
         );
         assert_eq!(
             binding_triggers(&kb.previous_tab),
-            vec![BindingTrigger::Prefix((
-                KeyCode::Char('p'),
-                KeyModifiers::empty()
-            ))]
+            vec![
+                BindingTrigger::Prefix((KeyCode::Char('p'), KeyModifiers::empty())),
+                BindingTrigger::Direct((KeyCode::Left, KeyModifiers::ALT)),
+            ]
         );
         assert_eq!(kb.switch_tab.len(), 9);
         assert!(kb
@@ -2656,6 +2663,54 @@ previous_workspace = "prefix+shift+l"
     }
 
     #[test]
+    fn alt_arrows_switch_tabs_by_default_and_ctrl_arrows_pass_through() {
+        let kb = Config::default().keybinds();
+        let key = |code, mods| KeyEvent::new(code, mods);
+        assert!(kb.next_tab.matches_direct(&key(KeyCode::Right, KeyModifiers::ALT)));
+        assert!(kb.previous_tab.matches_direct(&key(KeyCode::Left, KeyModifiers::ALT)));
+        // ctrl+arrows (word jump), alt+shift, ctrl+alt and plain arrows are
+        // not ours: they reach the pane.
+        for mods in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::empty(),
+        ] {
+            assert!(!kb.next_tab.matches_direct(&key(KeyCode::Right, mods)), "{mods:?}");
+            assert!(!kb.previous_tab.matches_direct(&key(KeyCode::Left, mods)), "{mods:?}");
+        }
+        // The prefix bindings stay.
+        assert!(kb.next_tab.matches_prefix(&key(KeyCode::Char('n'), KeyModifiers::empty())));
+        assert!(kb
+            .previous_tab
+            .matches_prefix(&key(KeyCode::Char('p'), KeyModifiers::empty())));
+        // No other default action claims alt+left/right.
+        assert!(Config::default().collect_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn config_override_drops_the_alt_arrow_tab_keys() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+previous_tab = "prefix+p"
+next_tab = "prefix+n"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.next_tab),
+            vec![BindingTrigger::Prefix((KeyCode::Char('n'), KeyModifiers::empty()))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.previous_tab),
+            vec![BindingTrigger::Prefix((KeyCode::Char('p'), KeyModifiers::empty()))]
+        );
+    }
+
+    #[test]
     fn user_prefix_silently_displaces_default_prefix_rhs_binding() {
         let config: Config = toml::from_str(
             r#"
@@ -2669,7 +2724,11 @@ prefix = "n"
         let kb = config.keybinds();
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert!(kb.next_tab.bindings.is_empty());
+        // prefix+n is displaced; the direct alt+right default stays.
+        assert_eq!(
+            binding_triggers(&kb.next_tab),
+            vec![BindingTrigger::Direct((KeyCode::Right, KeyModifiers::ALT))]
+        );
     }
 
     #[test]
