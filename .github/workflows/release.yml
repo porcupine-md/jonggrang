@@ -156,11 +156,14 @@ jobs:
           file dist/jonggrang || true
           ./dist/jonggrang --version
 
-      # Optional signing + notarization. All six secrets must be set to sign;
-      # none set ships unsigned with a warning; a partial set fails the build.
+      # Optional signing + notarization. vars.MACOS_SIGNING=off ships unsigned
+      # (with a warning) whatever secrets are set. Otherwise all six secrets
+      # must be set to sign; none set ships unsigned with a warning; a partial
+      # set fails the build. See docs/release.md#macos-signing.
       - name: Sign and notarize (macOS)
         if: runner.os == 'macOS'
         env:
+          MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -169,6 +172,10 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ "$(printf '%s' "${MACOS_SIGNING:-}" | tr '[:upper:]' '[:lower:]')" = off ]; then
+            echo "::warning::macOS signing disabled (vars.MACOS_SIGNING=off): shipping unsigned"
+            exit 0
+          fi
           set_count=0
           for name in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
             if [ -n "${!name}" ]; then set_count=$((set_count + 1)); fi

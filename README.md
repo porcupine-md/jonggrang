@@ -40,6 +40,10 @@ The installer downloads the release binary for your platform from
 against the release's `SHA256SUMS` (it refuses to install on a mismatch) and
 puts it in `~/.local/bin/jonggrang`. There is no separate candi install.
 
+macOS binaries are unsigned for now. If Gatekeeper blocks one (for example
+after a browser download), run `xattr -d com.apple.quarantine
+~/.local/bin/jonggrang` once ([details](docs/release.md#turning-signing-off-macos_signing)).
+
 ```bash
 # pin a version
 curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | JONGGRANG_VERSION=v0.30.0 sh

@@ -112,6 +112,38 @@ they download the binary through a browser. `curl` downloads are not
 quarantined. If only some of the secrets are set, the build fails, because
 that points to a configuration mistake.
 
+### Turning signing off: `MACOS_SIGNING`
+
+The repository or organization **variable** `MACOS_SIGNING` (**Settings →
+Secrets and variables → Actions → Variables**, not a secret) switches
+signing off explicitly. When it is `off`, the signing step logs
+`::warning::macOS signing disabled (vars.MACOS_SIGNING=off): shipping
+unsigned` and ships the unsigned binary, even if all six secrets are set.
+Any other value, or no variable at all, keeps the rules above: all six
+secrets set means sign or fail, none means unsigned with a warning, and a
+partial set fails the build.
+
+Use it when the secrets are broken and a release must go out. 0.31.0 never
+shipped because `APPLE_CERTIFICATE_P12` was not valid base64; set
+`MACOS_SIGNING=off` before tagging 0.31.1 to ship it unsigned.
+
+To turn signing back on:
+
+1. Re-upload the certificate as base64 of the `.p12` file (see the table
+   below; `base64 -i cert.p12 | pbcopy` on macOS), and check the other
+   secrets.
+2. Delete the `MACOS_SIGNING` variable, or set it to `on`.
+3. Cut the next release and check the macOS job's log for the `codesign -v`
+   lines (and no `shipping unsigned` warning).
+
+While macOS binaries are unsigned, users who download one through a
+browser, or whose Gatekeeper blocks it ("cannot be opened because the
+developer cannot be verified"), clear the quarantine flag once:
+
+```bash
+xattr -d com.apple.quarantine ~/.local/bin/jonggrang
+```
+
 To sign, add these six secrets under **Settings → Secrets and variables →
 Actions**. The workflow reads `secrets.*`, so organization-level secrets
 shared with the repository work the same as repository secrets. Jonggrang's

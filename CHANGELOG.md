@@ -5,7 +5,12 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
-## [Unreleased]
+## [0.31.1] - 2026-12-24
+
+0.31.0 was tagged but never published (macOS signing failed in the release
+workflow), so 0.31.1 is the first release with everything listed under
+[0.31.0] below, plus the changes here. macOS binaries ship unsigned for now:
+see [docs/release.md](docs/release.md#turning-signing-off-macos_signing).
 
 ### Added
 
@@ -136,5 +141,6 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.31.1]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.1
 [0.31.0]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/porcupine-md/jonggrang/releases/tag/v0.30.0
