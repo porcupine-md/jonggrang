@@ -11,9 +11,15 @@ cargo build -p jg-cli
 ./target/debug/jonggrang e2e run worker-flow branch   # by name, file stem or prefix
 ./target/debug/jonggrang e2e run --keep live-handoff  # keep the sandbox dir to look at
 ./target/debug/jonggrang e2e run --real claude worker-flow   # the real harness where `real_ok`
+./target/debug/jonggrang e2e run --slow 4 worker-flow # busy machine: every timeout x4
 ./target/debug/jonggrang --json e2e run               # machine-readable report
 cargo test -p jg-cli --test e2e_smoke                 # worker-flow, headless, as a cargo test
 ```
+
+`--slow N` (1 to 100) multiplies every step and scenario timeout by N, on
+top of `--real`'s x10. Steps poll until they hold, so a passing run takes
+no longer. The cargo test uses `--slow 4` and its own `TMPDIR`. It only
+checks its own sandbox, so other runs on the same machine don't fail it.
 
 Each scenario prints `PASS`, `FAIL`, `SKIP` (a `requires:` check failed,
 with the reason) or `XFAIL` (it failed and is marked `known_fail`: a known
@@ -21,7 +27,8 @@ product bug), with its time. A failure also prints the step, the last lines
 of every pane and a ledger excerpt (tasks, agents, leases, recent events).
 The exit status is 1 when anything FAILs.
 
-**Isolation.** Every scenario gets a fresh sandbox under `/tmp/jg-e2e-<id>`:
+**Isolation.** Every scenario gets a fresh sandbox under `/tmp/jg-e2e-<id>`
+(`$TMPDIR/jg-e2e-<id>` when `TMPDIR` is at most 40 characters):
 a git repository, its own candi session `jg-e2e-<id>` (never one of yours),
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` inside the sandbox (so jonggrang's
 and candi's config, sessions and harness launch files stay there; your

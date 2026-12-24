@@ -283,7 +283,10 @@ impl Sandbox {
             if left.is_empty() {
                 break;
             }
-            let deadline = Instant::now() + Duration::from_millis(1500);
+            // After SIGKILL only the exit is left, but a loaded machine can
+            // take seconds to schedule it: wait longer (still bounded).
+            let grace = if sig == libc::SIGKILL { 5000 } else { 1500 };
+            let deadline = Instant::now() + Duration::from_millis(grace);
             while Instant::now() < deadline && !marked_processes(&self.base).is_empty() {
                 std::thread::sleep(Duration::from_millis(20));
             }

@@ -123,6 +123,11 @@ pub struct RunArgs {
     /// Scenario directory (default: ./e2e, else the source tree's e2e/).
     #[arg(long, value_name = "DIR")]
     pub dir: Option<PathBuf>,
+    /// Multiply every step and scenario timeout by N, for a busy machine
+    /// (a real harness already multiplies by 10). Waits are polled, so a
+    /// passing step takes no longer.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=100))]
+    pub slow: u64,
 }
 
 pub fn run(cmd: E2eCmd, root: Option<&Path>, json: bool) -> anyhow::Result<i32> {
@@ -327,7 +332,7 @@ fn run_all(a: RunArgs, json: bool) -> anyhow::Result<i32> {
         if !json {
             eprintln!("{} {} {}", dim("…"), bold(&s.name), dim(&s.description));
         }
-        let r = run_one(s, &exe, a.real.as_deref(), a.keep, json);
+        let r = run_one(s, &exe, a.real.as_deref(), a.slow, a.keep, json);
         if !json {
             print_report(&r);
         }
@@ -446,7 +451,14 @@ fn check_requires(s: &Scenario) -> Result<(), String> {
     Ok(())
 }
 
-fn run_one(s: &Scenario, exe: &Path, real: Option<&str>, keep: bool, json: bool) -> Report {
+fn run_one(
+    s: &Scenario,
+    exe: &Path,
+    real: Option<&str>,
+    slow: u64,
+    keep: bool,
+    json: bool,
+) -> Report {
     let start = Instant::now();
     let mut report = Report {
         name: s.name.clone(),
@@ -481,7 +493,7 @@ fn run_one(s: &Scenario, exe: &Path, real: Option<&str>, keep: bool, json: bool)
         let v = sb.expand(v);
         sb.env.insert(k.clone(), v);
     }
-    let scale = if real.is_some() { 10 } else { 1 };
+    let scale = (if real.is_some() { 10 } else { 1 }) * slow.max(1);
     sb.scale = scale;
     if let Some(k) = real {
         sb.env.insert("E2E_REAL".into(), k.into());
@@ -495,7 +507,7 @@ fn run_one(s: &Scenario, exe: &Path, real: Option<&str>, keep: bool, json: bool)
             eprint!("  {} {}", dim(&format!("{:>2}.", i + 1)), st.label());
         }
         let res = if Instant::now() >= deadline {
-            Err(anyhow::anyhow!("scenario timeout ({}s) reached", s.timeout_secs()))
+            Err(anyhow::anyhow!("scenario timeout ({}s) reached", s.timeout_secs() * scale))
         } else {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 steps::run(&mut sb, st, deadline)
