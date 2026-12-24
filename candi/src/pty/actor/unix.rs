@@ -61,6 +61,10 @@ struct SharedPtyControls {
     resize: Option<PtyResizeRequest>,
     nudge: Option<PtyResize>,
     terminal_responses: Vec<Bytes>,
+    /// The runner is quiesced for a handoff: it does not read the PTY.
+    quiesced: bool,
+    /// The runner was released after a handoff commit or has exited.
+    closed: bool,
 }
 
 pub(crate) struct PtyIoActorConfig {
@@ -369,6 +373,28 @@ impl PtyIoActorHandle {
         }
     }
 
+    /// The PTY is not being drained or user input is still refused after a
+    /// handoff: the reader is quiesced, or the input gate stayed closed (a
+    /// rollback reply that timed out). A released or exited actor is not stalled.
+    pub(crate) fn handoff_stalled(&self) -> bool {
+        let (quiesced, closed) = {
+            let controls = self
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (controls.quiesced, controls.closed)
+        };
+        if closed {
+            return false;
+        }
+        let accepting = self
+            .user_writes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .accepting;
+        quiesced || !accepting
+    }
+
     fn wake_actor(&self) {
         if let Err(err) = self.wake.wake() {
             debug!(err = %err, "failed to wake PTY actor");
@@ -396,7 +422,10 @@ impl PtyIoActor {
         let user_writes = Arc::new(Mutex::new(UserWriteGate {
             accepting: !config.initially_quiesced,
         }));
-        let controls = Arc::new(Mutex::new(SharedPtyControls::default()));
+        let controls = Arc::new(Mutex::new(SharedPtyControls {
+            quiesced: config.initially_quiesced,
+            ..SharedPtyControls::default()
+        }));
         let response_order = Arc::new(Mutex::new(()));
         let file = Arc::new(std::fs::File::from(config.master_fd));
         let handle = PtyIoActorHandle {
@@ -577,6 +606,14 @@ impl PtyIoActorRunner {
             }
         }
 
+        {
+            let mut controls = self
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            controls.quiesced = false;
+            controls.closed = true;
+        }
         self.close_input_queue();
         if let Some(on_reader_exit) = self.on_reader_exit.take() {
             on_reader_exit();
@@ -706,13 +743,13 @@ impl PtyIoActorRunner {
                         "PTY actor was released before handoff rollback",
                     ))
                 } else {
-                    self.state = ActorState::Running;
+                    self.set_state(ActorState::Running);
                     Ok(())
                 };
                 let _ = reply.send(result);
             }
             PtyIoControlCommand::ReleaseAfterCommit(reply) => {
-                self.state = ActorState::Released;
+                self.set_state(ActorState::Released);
                 self.pending_writes.clear();
                 let _ = reply.send(Ok(()));
                 return true;
@@ -780,8 +817,20 @@ impl PtyIoActorRunner {
                 let _ = self.flush_pending_writes_once()?;
             }
         }
-        self.state = ActorState::Quiesced;
+        self.set_state(ActorState::Quiesced);
         Ok(())
+    }
+
+    /// Change state and mirror it in the shared controls for
+    /// [`PtyIoActorHandle::handoff_stalled`].
+    fn set_state(&mut self, state: ActorState) {
+        self.state = state;
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        controls.quiesced = state == ActorState::Quiesced;
+        controls.closed = state == ActorState::Released;
     }
 
     fn drain_pre_quiesce_commands(&mut self) {

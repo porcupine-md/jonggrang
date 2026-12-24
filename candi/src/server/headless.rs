@@ -248,6 +248,9 @@ pub struct HeadlessServer {
     /// Imported panes get one app-safe resize nudge after the first client attaches.
     #[cfg(unix)]
     pending_handoff_repaint_nudge: bool,
+    /// After a handoff import: watches that every pane's PTY reader resumed.
+    #[cfg(unix)]
+    handoff_reader_watch: Option<lifecycle::HandoffReaderWatch>,
     /// Flag set by a stop signal or `server stop`; shares `server_stop`'s flag.
     should_quit: Arc<AtomicBool>,
     server_stop: ServerStop,
@@ -393,6 +396,8 @@ impl HeadlessServer {
             handoff_in_progress: false,
             #[cfg(unix)]
             pending_handoff_repaint_nudge: false,
+            #[cfg(unix)]
+            handoff_reader_watch: None,
             should_quit,
             server_stop,
             server_event_rx,
@@ -520,6 +525,8 @@ impl HeadlessServer {
                 crate::render_prof::event("full_render_cause.scheduled_tasks");
             }
 
+            #[cfg(unix)]
+            self.check_handoff_reader_watch(now);
             self.poll_pending_alt_screen_reads(now);
             if self.process_deferred_alt_screen_reads() {
                 needs_render = true;

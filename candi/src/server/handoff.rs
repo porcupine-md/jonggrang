@@ -305,6 +305,20 @@ pub(crate) fn report_owned(stream: &mut UnixStream) -> io::Result<()> {
     stream.flush()
 }
 
+/// Every pane of every workspace, keyed by its terminal: the panes a live
+/// handoff pauses, exports and resumes. Background tabs and parked ("hidden")
+/// tabs are ordinary tabs and are included.
+pub(crate) fn pane_terminals(
+    workspaces: &[crate::workspace::Workspace],
+) -> std::collections::HashMap<crate::terminal::TerminalId, u32> {
+    workspaces
+        .iter()
+        .flat_map(|ws| &ws.tabs)
+        .flat_map(|tab| &tab.panes)
+        .map(|(pane_id, pane)| (pane.attached_terminal_id.clone(), pane_id.raw()))
+        .collect()
+}
+
 #[cfg(unix)]
 pub(crate) fn manifest_for(
     snapshot: crate::persist::SessionSnapshot,

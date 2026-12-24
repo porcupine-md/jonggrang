@@ -2053,6 +2053,259 @@ mod tests {
         }
     }
 
+    /// The numbers `N` of lines `<prefix>N…` in `text`.
+    #[cfg(unix)]
+    fn numbered_lines(text: &str, prefix: char) -> Vec<u64> {
+        text.lines()
+            .filter_map(|line| {
+                let rest = line.trim_start().strip_prefix(prefix)?;
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                let tail = &rest[digits.len()..];
+                (!digits.is_empty() && (tail.is_empty() || tail.starts_with(' ')))
+                    .then(|| digits.parse().ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn read_counter(path: &std::path::Path) -> u64 {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[cfg(unix)]
+    fn wait_for(what: &str, timeout: std::time::Duration, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A live handoff resumes the reader of every pane, not only the visible
+    /// one: a writer in a background tab and a flood writer in a parked
+    /// ("hidden") tab both keep running after the import, and the output
+    /// written while the readers were paused reaches the new server.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg(unix)]
+    async fn live_handoff_resumes_background_and_hidden_tab_pane_readers() {
+        let cwd = std::env::temp_dir().join(format!(
+            "candi-handoff-drain-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let pane = |_| super::super::snapshot::PaneSnapshot {
+            cwd: cwd.clone(),
+            label: None,
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: None,
+            launch_argv: None,
+        };
+        let tab = |name: Option<&str>| TabSnapshot {
+            custom_name: name.map(Into::into),
+            layout: LayoutSnapshot::Pane(0),
+            panes: HashMap::from([(0, pane(0))]),
+            zoomed: false,
+            focused: Some(0),
+            root_pane: Some(0),
+        };
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![WorkspaceSnapshot {
+                id: Some("workspace".into()),
+                custom_name: None,
+                identity_cwd: cwd.clone(),
+                worktree_space: None,
+                public_pane_numbers: HashMap::new(),
+                next_public_pane_number: 0,
+                public_tab_numbers: Vec::new(),
+                next_public_tab_number: 0,
+                tabs: vec![tab(None), tab(Some("background")), tab(Some("hidden"))],
+                active_tab: 0,
+            }],
+            active: Some(0),
+            selected: 0,
+            sidebar_width: Some(26),
+            sidebar_section_split: Some(0.5),
+            collapsed_space_keys: Default::default(),
+        };
+        let scrollback = 8 << 20;
+        let (events, mut events_rx) = mpsc::channel(4096);
+        tokio::spawn(async move { while events_rx.recv().await.is_some() {} });
+        let (workspaces, terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            100,
+            scrollback,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events.clone(),
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let old = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+        let terminal_of_tab = |workspaces: &[Workspace], index: usize| {
+            workspaces[0].tabs[index]
+                .panes
+                .values()
+                .next()
+                .unwrap()
+                .attached_terminal_id
+                .clone()
+        };
+        let background = terminal_of_tab(&workspaces, 1);
+        let hidden = terminal_of_tab(&workspaces, 2);
+        let slow_counter = cwd.join("slow");
+        let flood_counter = cwd.join("flood");
+        // Background tab: numbered lines, one write each. Hidden tab: a flood
+        // that fills the PTY buffer as soon as nobody reads it.
+        let slow = format!(
+            "exec sh -c 'i=0; while :; do echo \"A$i\"; echo $i > {}; i=$((i+1)); sleep 0.002; done'\n",
+            slow_counter.display()
+        );
+        let flood = format!(
+            "exec sh -c 'i=0; while :; do printf \"B%s %060d\\n\" $i 0; echo $i > {}; i=$((i+1)); done'\n",
+            flood_counter.display()
+        );
+        old.get(&background)
+            .unwrap()
+            .try_send_bytes(bytes::Bytes::from(slow))
+            .unwrap();
+        old.get(&hidden)
+            .unwrap()
+            .try_send_bytes(bytes::Bytes::from(flood))
+            .unwrap();
+        let five = std::time::Duration::from_secs(5);
+        wait_for("both writers to start", five, || {
+            read_counter(&slow_counter) > 10 && read_counter(&flood_counter) > 10
+        });
+
+        // Old server: every pane of every tab is exported and paused.
+        let pane_by_terminal = crate::server::handoff::pane_terminals(&workspaces);
+        assert_eq!(
+            pane_by_terminal.len(),
+            3,
+            "all three tabs' panes are handed off"
+        );
+        for terminal_id in pane_by_terminal.keys() {
+            old.get(terminal_id)
+                .unwrap()
+                .pause_handoff_reader(std::time::Duration::from_secs(2))
+                .unwrap();
+        }
+        // The pause window: the writers keep writing into the PTY buffers.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let flood_paused = read_counter(&flood_counter);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            read_counter(&flood_counter) - flood_paused < 50,
+            "the flood writer blocks while nobody drains its PTY"
+        );
+        let last_before = numbered_lines(
+            &old.get(&background).unwrap().recent_unwrapped_text(100),
+            'A',
+        )
+        .into_iter()
+        .max()
+        .expect("background lines before the handoff");
+
+        let captured = crate::persist::capture(&workspaces, &terminals, &old, Some(0), 0);
+        let mut imports = HashMap::new();
+        for (terminal_id, pane_id) in &pane_by_terminal {
+            let runtime = old.get(terminal_id).unwrap();
+            let state = runtime.handoff_runtime_state(*pane_id);
+            let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+            imports.insert(
+                *pane_id,
+                crate::handoff_runtime::ImportedHandoffRuntime {
+                    master_fd: runtime.duplicate_handoff_fd().unwrap(),
+                    state,
+                },
+            );
+        }
+        let (new_workspaces, _new_terminals, new_runtimes) = restore_handoff(
+            &captured,
+            scrollback,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            &mut imports,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        let mut old = old;
+        for (_, runtime) in old.drain_for_handoff() {
+            runtime.preserve_for_handoff();
+        }
+
+        // New server: every imported reader resumes.
+        let mut new = crate::terminal::TerminalRuntimeRegistry::from(new_runtimes);
+        assert_eq!(new.len(), 3);
+        for (_, runtime) in new.iter() {
+            assert!(
+                runtime.handoff_reader_stalled(),
+                "imported readers start paused"
+            );
+        }
+        new.assume_handoff_ownership();
+        assert!(
+            new.resume_handoff_readers().is_empty(),
+            "no reader left paused"
+        );
+        for (_, runtime) in new.iter() {
+            assert!(!runtime.handoff_reader_stalled());
+        }
+
+        // Both writers flow again: the PTYs are drained.
+        let flood_resumed = read_counter(&flood_counter);
+        let slow_resumed = read_counter(&slow_counter);
+        wait_for("the hidden tab's flood writer to unblock", five, || {
+            read_counter(&flood_counter) > flood_resumed + 2000
+        });
+        wait_for("the background writer to keep going", five, || {
+            read_counter(&slow_counter) > slow_resumed + 20
+        });
+
+        // Nothing written during the pause is lost: the new runtime starts
+        // right after the old one's last line, with no gap.
+        let new_background = terminal_of_tab(&new_workspaces, 1);
+        let text = new
+            .get(&new_background)
+            .unwrap()
+            .recent_unwrapped_text(100_000);
+        let numbers = numbered_lines(&text, 'A');
+        assert_eq!(numbers.first().copied(), Some(last_before + 1), "{text}");
+        assert!(
+            numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "background output after the handoff has a gap: {numbers:?}"
+        );
+        let new_hidden = terminal_of_tab(&new_workspaces, 2);
+        let flood_numbers = numbered_lines(
+            &new.get(&new_hidden).unwrap().recent_unwrapped_text(200),
+            'B',
+        );
+        assert!(flood_numbers.len() > 100);
+        assert!(flood_numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        // Dropping `new` (it owns the processes now) ends the writers.
+        drop(new);
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
     #[tokio::test]
     async fn restore_seeds_saved_pane_history_into_runtime() {
         let (snapshot, history) = snapshot_with_saved_pane_history();

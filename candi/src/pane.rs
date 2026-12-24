@@ -1675,6 +1675,15 @@ impl PaneRuntimeIo {
     }
 
     #[cfg(unix)]
+    fn handoff_stalled(&self) -> bool {
+        match self {
+            PaneRuntimeIo::Actor(actor) => actor.handoff_stalled(),
+            #[cfg(test)]
+            PaneRuntimeIo::TestChannel { .. } => false,
+        }
+    }
+
+    #[cfg(unix)]
     fn release_after_commit(&self) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
@@ -2372,6 +2381,13 @@ impl PaneRuntime {
                 "failed to update PTY actor handoff pause state"
             );
         }
+    }
+
+    /// After a handoff: this pane's PTY is still not drained, or its input
+    /// is still refused. See `PtyIoActorHandle::handoff_stalled`.
+    #[cfg(unix)]
+    pub fn handoff_reader_stalled(&self) -> bool {
+        self.io.handoff_stalled()
     }
 
     #[cfg(unix)]

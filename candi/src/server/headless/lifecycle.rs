@@ -2,6 +2,25 @@ use super::*;
 
 const LIVE_HANDOFF_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// How long after a handoff import the watchdog checks the pane readers.
+#[cfg(unix)]
+const HANDOFF_READER_WATCH: Duration = Duration::from_secs(30);
+/// A reader still stalled this long after the import is reported.
+#[cfg(unix)]
+const HANDOFF_READER_STALL_REPORT: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+const HANDOFF_READER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The post-handoff watchdog: every pane's PTY must be drained again (a pane
+/// left paused blocks its program on its next terminal write).
+#[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct HandoffReaderWatch {
+    started: Instant,
+    next_check: Instant,
+    reported: HashSet<crate::terminal::TerminalId>,
+}
+
 pub(super) fn wait_for_live_handoff_response_write(
     response_write_complete: Option<std::sync::mpsc::Receiver<()>>,
 ) {
@@ -45,14 +64,7 @@ impl HeadlessServer {
             }
         };
 
-        let mut pane_by_terminal = HashMap::new();
-        for ws in &self.app.state.workspaces {
-            for tab in &ws.tabs {
-                for (pane_id, pane) in &tab.panes {
-                    pane_by_terminal.insert(pane.attached_terminal_id.clone(), pane_id.raw());
-                }
-            }
-        }
+        let pane_by_terminal = crate::server::handoff::pane_terminals(&self.app.state.workspaces);
 
         self.handoff_in_progress = true;
         self.disconnect_all_clients_for_handoff();
@@ -284,6 +296,80 @@ impl HeadlessServer {
         }
         self.handoff_in_progress = false;
         let _ = std::fs::remove_file(socket_path);
+    }
+
+    /// Start watching the imported panes' readers; `stalled` are those the
+    /// import could not resume.
+    #[cfg(unix)]
+    pub(super) fn start_handoff_reader_watch(
+        &mut self,
+        stalled: Vec<crate::terminal::TerminalId>,
+        now: Instant,
+    ) {
+        info!(
+            panes = self.app.terminal_runtimes.len(),
+            stalled = stalled.len(),
+            "handoff: pane readers resumed"
+        );
+        self.handoff_reader_watch = Some(HandoffReaderWatch {
+            started: now,
+            next_check: if stalled.is_empty() {
+                now + HANDOFF_READER_CHECK_INTERVAL
+            } else {
+                now
+            },
+            reported: HashSet::new(),
+        });
+    }
+
+    /// Retry any pane reader still stalled after a handoff, report one stalled
+    /// longer than `HANDOFF_READER_STALL_REPORT`, and stop after
+    /// `HANDOFF_READER_WATCH`.
+    #[cfg(unix)]
+    pub(super) fn check_handoff_reader_watch(&mut self, now: Instant) {
+        let Some(watch) = self.handoff_reader_watch.as_mut() else {
+            return;
+        };
+        if now < watch.next_check {
+            return;
+        }
+        watch.next_check = now + HANDOFF_READER_CHECK_INTERVAL;
+        let terminal_ids: Vec<crate::terminal::TerminalId> = self
+            .app
+            .terminal_runtimes
+            .iter()
+            .map(|(terminal_id, _)| terminal_id.clone())
+            .collect();
+        let stalled = self
+            .app
+            .terminal_runtimes
+            .retry_stalled_handoff_readers(&terminal_ids, 1);
+        let elapsed = now.saturating_duration_since(watch.started);
+        for terminal_id in &stalled {
+            if elapsed >= HANDOFF_READER_STALL_REPORT && watch.reported.insert(terminal_id.clone())
+            {
+                tracing::error!(
+                    terminal = %terminal_id,
+                    pane = ?crate::server::handoff::pane_terminals(&self.app.state.workspaces)
+                        .get(terminal_id),
+                    stalled_secs = elapsed.as_secs(),
+                    "PTY reader still paused after handoff; its program blocks on output"
+                );
+            }
+        }
+        for terminal_id in watch.reported.iter().filter(|id| !stalled.contains(id)) {
+            info!(terminal = %terminal_id, "PTY reader resumed after handoff (watchdog)");
+        }
+        watch.reported.retain(|id| stalled.contains(id));
+        if elapsed >= HANDOFF_READER_WATCH {
+            if !stalled.is_empty() {
+                tracing::error!(
+                    stalled = stalled.len(),
+                    "handoff reader watchdog gave up; restart the stalled panes"
+                );
+            }
+            self.handoff_reader_watch = None;
+        }
     }
 
     #[cfg(unix)]

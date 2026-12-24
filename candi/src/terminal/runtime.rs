@@ -42,6 +42,11 @@ impl TerminalRuntime {
     }
 
     #[cfg(unix)]
+    pub fn handoff_reader_stalled(&self) -> bool {
+        self.0.handoff_reader_stalled()
+    }
+
+    #[cfg(unix)]
     pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         self.0.pause_handoff_reader(timeout)
     }
