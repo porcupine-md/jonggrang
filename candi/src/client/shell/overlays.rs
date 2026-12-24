@@ -1195,7 +1195,17 @@ fn render_confirm_close_overlay(
                 .collect();
             (width, lines)
         }
-        None => (64, vec![c.detail.clone()]),
+        // Any other confirm: its detail wrapped at word boundaries, so a
+        // long one grows the dialog instead of being cut at its edge.
+        None => {
+            let width = 64.min(b.area.width.saturating_sub(4));
+            let lines: Vec<String> = c
+                .detail
+                .lines()
+                .flat_map(|l| wrap_plain(l, width.saturating_sub(4) as usize))
+                .collect();
+            (width, lines)
+        }
     };
     let n = lines.len().max(1) as u16;
     let q = popup(b.area, width, 5 + n)?;
@@ -1284,6 +1294,27 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+/// Split `line` into pieces of at most `width` columns at spaces, with no
+/// hanging indent (prose). A word longer than `width` keeps a line of its
+/// own.
+fn wrap_plain(line: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in line.split(' ').filter(|word| !word.is_empty()) {
+        let fits = display_width(&cur) as usize + 1 + display_width(word) as usize <= width;
+        if !cur.is_empty() && !fits {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    out.push(cur);
+    out
 }
 
 /// Split `line` into pieces of at most `width` columns at spaces;

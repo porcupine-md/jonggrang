@@ -483,3 +483,70 @@ fn close_clone_without_a_workspace_line_focuses_nothing() {
         None
     );
 }
+
+/// The confirm dialog drawn on a `cols`x`rows` screen: its rows, trimmed.
+fn confirm_rows(state: &ClientShellState, cols: u16, rows: u16) -> Vec<String> {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+    let drawn = render::render_client_overlay(
+        &mut buffer,
+        state.overlay.as_ref().unwrap(),
+        state.snapshot.as_deref().unwrap(),
+        &state.endpoints,
+        &state.active_endpoint_id,
+        &state.config.keybinds,
+        state.config.tab_badges,
+        &state.config.palette,
+    )
+    .expect("rendered");
+    assert!(drawn.area.right() <= cols && drawn.area.bottom() <= rows);
+    (drawn.area.y..drawn.area.bottom())
+        .map(|y| {
+            (drawn.area.x..drawn.area.right())
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect::<String>()
+                .trim_matches(|ch: char| ch == ' ' || ch == '│')
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The "Close branch …?" detail is longer than the dialog: it wraps (the
+/// dialog grows) instead of being cut at the edge, on a 144x38 screen and a
+/// narrow 80x24 one.
+#[test]
+fn close_branch_confirm_wraps_its_detail() {
+    let mut snap = clone_snapshot();
+    snap.workspaces[1].branch = Some("feat/login-page".into());
+    snap.workspaces[1].new_workspace_cwd = "/repo.clones/feat-login-page".into();
+    let mut state = state_with(snap);
+    activate(&mut state, "ws_2", "Close branch…");
+    let Some(ClientShellOverlay::ConfirmClose(confirm)) = state.overlay.as_ref() else {
+        panic!("confirm dialog");
+    };
+    let detail = confirm.detail.clone();
+    assert!(detail.ends_with("branch feat/login-page stays."), "{detail}");
+    for (cols, rows) in [(144, 38), (80, 24)] {
+        let drawn = confirm_rows(&state, cols, rows);
+        assert!(
+            drawn.iter().any(|row| row == "Close branch feat/login-page?"),
+            "{cols}x{rows}: {drawn:#?}"
+        );
+        // The detail rows come right after the title; joined, they are the
+        // whole detail.
+        let title = drawn
+            .iter()
+            .position(|row| row.starts_with("Close branch"))
+            .unwrap();
+        let body: Vec<&String> = drawn[title + 1..]
+            .iter()
+            .take_while(|row| !row.is_empty() && !row.contains("cancel"))
+            .collect();
+        assert!(body.len() > 1, "{cols}x{rows}: wrapped {body:?}");
+        let joined = body
+            .iter()
+            .map(|row| row.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, detail, "{cols}x{rows}: {drawn:#?}");
+    }
+}
