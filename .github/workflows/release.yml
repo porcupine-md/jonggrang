@@ -1,0 +1,307 @@
+name: Release
+
+# Builds the single `jonggrang` binary (crate jg-cli, candi linked in) for four
+# targets and publishes a GitHub Release. Asset contract: docs/release.md.
+#
+# - push of a tag vX.Y.Z: build, checksum, create the release (marked latest).
+# - workflow_dispatch: dry_run (default true) builds, checksums and uploads
+#   everything as workflow artifacts only. With dry_run false it publishes, but
+#   only when dispatched on a v* tag ref.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and upload workflow artifacts only; create no release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN_VERSION: 1.96.1
+  ZIG_VERSION: 0.16.0
+  CARGO_TERM_COLOR: always
+  # Publish only for a tag ref, and never for a dry-run dispatch.
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Compare tag with workspace version
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          echo "workspace version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "::error::tag $REF_NAME does not match Cargo workspace version $version (expected v$version)"
+              exit 1
+            fi
+          else
+            echo "::notice::not a tag ref ($REF_NAME): version check skipped, nothing will be published"
+          fi
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 for an older glibc (2.35): the binary runs on more distros.
+          - target: linux-x86_64
+            os: ubuntu-22.04
+          - target: linux-aarch64
+            os: ubuntu-22.04-arm
+          # macos-13 is retired; macos-15-intel is GitHub's x86_64 macOS image.
+          - target: macos-x86_64
+            os: macos-15-intel
+          - target: macos-arm64
+            os: macos-14
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ASSET: jonggrang-${{ matrix.target }}.tar.gz
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      # candi's ghostty-vt build script compiles libghostty-vt with zig 0.16.
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          key: release-${{ matrix.target }}
+
+      # Linux: setting RUSTFLAGS replaces .cargo/config.toml's
+      # `-z pack-relative-relocs`. DT_RELR needs glibc >= 2.36 at run time
+      # (GLIBC_ABI_DT_RELR); a release binary must run on older distros.
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export RUSTFLAGS="-C debuginfo=0"
+          fi
+          cargo build --release --locked -p jg-cli
+
+      - name: Check glibc requirement (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          needs="$(objdump -T target/release/jonggrang | grep -o 'GLIBC_[0-9A-Z_.]*' | sort -uV)"
+          echo "$needs"
+          if echo "$needs" | grep -q GLIBC_ABI_DT_RELR; then
+            echo "::error::binary requires GLIBC_ABI_DT_RELR (glibc >= 2.36); build without pack-relative-relocs"
+            exit 1
+          fi
+
+      - name: Strip and stage
+        run: |
+          mkdir -p dist
+          cp target/release/jonggrang dist/jonggrang
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            strip -x dist/jonggrang
+          else
+            strip dist/jonggrang
+          fi
+          chmod 0755 dist/jonggrang
+          ls -l dist/jonggrang
+          file dist/jonggrang || true
+          ./dist/jonggrang --version
+
+      # Optional signing + notarization. All six secrets must be set to sign;
+      # none set ships unsigned with a warning; a partial set fails the build.
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set_count=0
+          for name in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [ -n "${!name}" ]; then set_count=$((set_count + 1)); fi
+          done
+          if [ "$set_count" -eq 0 ]; then
+            echo "::warning::Apple signing secrets are not set: shipping an unsigned macOS binary"
+            exit 0
+          fi
+          if [ "$set_count" -ne 6 ]; then
+            echo "::error::only $set_count of the 6 Apple signing secrets are set; set all of them or none"
+            exit 1
+          fi
+
+          keychain="$RUNNER_TEMP/jonggrang-signing.keychain-db"
+          keychain_pw="$(openssl rand -hex 24)"
+          cert="$RUNNER_TEMP/jonggrang-cert.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pw" "$keychain"
+          security import "$cert" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          codesign --force --options runtime --timestamp \
+            --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" dist/jonggrang
+          codesign -v --strict --verbose=2 dist/jonggrang
+
+          # A bare Mach-O cannot be stapled; notarize a zip so Gatekeeper finds
+          # the ticket online.
+          ditto -c -k --keepParent dist/jonggrang "$RUNNER_TEMP/jonggrang-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/jonggrang-notarize.zip" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+            --wait --timeout 30m
+          codesign -v --strict --verbose=2 dist/jonggrang
+
+      - name: Remove signing keychain
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/jonggrang-signing.keychain-db" 2>/dev/null || true
+
+      - name: Package
+        run: |
+          tar -C dist -czf "$ASSET" jonggrang
+          tar -tvzf "$ASSET"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Checksums and release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: assets
+          pattern: jonggrang-*.tar.gz
+          merge-multiple: true
+
+      - name: Write SHA256SUMS
+        working-directory: assets
+        run: |
+          set -euo pipefail
+          for t in linux-x86_64 linux-aarch64 macos-x86_64 macos-arm64; do
+            test -f "jonggrang-$t.tar.gz" || { echo "::error::missing jonggrang-$t.tar.gz"; exit 1; }
+          done
+          sha256sum jonggrang-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload SHA256SUMS artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SHA256SUMS
+          path: assets/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Release notes
+        if: env.PUBLISH == 'true'
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # actions/checkout can rewrite an annotated tag as lightweight; refetch.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          if [ "$(git cat-file -t "$TAG")" = "tag" ]; then
+            git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/notes.md"
+          fi
+          if [ -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GENERATE: ${{ steps.notes.outputs.generate }}
+        run: |
+          set -euo pipefail
+          if [ "$GENERATE" = "true" ]; then
+            notes=(--generate-notes)
+          else
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Jonggrang $TAG" \
+            --verify-tag \
+            --latest \
+            "${notes[@]}" \
+            assets/jonggrang-linux-x86_64.tar.gz \
+            assets/jonggrang-linux-aarch64.tar.gz \
+            assets/jonggrang-macos-x86_64.tar.gz \
+            assets/jonggrang-macos-arm64.tar.gz \
+            assets/SHA256SUMS
+
+      - name: Dry run summary
+        if: env.PUBLISH != 'true'
+        run: |
+          {
+            echo "### Dry run: no release created"
+            echo "Version ${{ needs.version.outputs.version }}; assets are attached to this run as artifacts."
+            echo '```'
+            cat assets/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

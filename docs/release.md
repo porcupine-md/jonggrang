@@ -1,0 +1,145 @@
+# Releasing Jonggrang
+
+Releases are built by `.github/workflows/release.yml` in
+`porcupine-md/jonggrang`. The build produces one binary, `jonggrang`
+(crate `jg-cli`, with candi linked in as a library), for four targets. The
+installer and `jonggrang` self-update download those assets from GitHub
+Releases.
+
+## Cut a release
+
+1. Bump `version` under `[workspace.package]` in the root `Cargo.toml`
+   (for example `0.31.0`). Run `cargo build` so `Cargo.lock` picks up the
+   new version, then commit both files on `main`.
+2. Create an annotated tag. Its message becomes the release notes:
+
+   ```sh
+   git tag -a v0.31.0 -m "Jonggrang v0.31.0
+
+   - what changed
+   - what changed"
+   git push origin v0.31.0
+   ```
+
+   With a lightweight tag, or an empty annotation, GitHub generates the
+   notes from the commits and PRs since the previous release.
+3. The tag push starts the `Release` workflow:
+   - **Check version** fails the run if the tag is not `v` followed by the
+     workspace version.
+   - **build** runs four jobs, one per target. Each builds
+     `cargo build --release --locked -p jg-cli`, strips the binary, signs it
+     on macOS (when the signing secrets are set) and packs the tarball.
+   - **Checksums and release** writes `SHA256SUMS` and creates the GitHub
+     Release for the tag with all five assets, marked as latest.
+
+The first release of the Rust binary is `v0.30.0`. Versions continue the npm
+numbering. The old `v0.19.x` and `v0.20.x` releases belong to the JavaScript
+line and have none of the assets below.
+
+## Asset contract
+
+The installer and self-update depend on these names. Do not change them
+without changing both.
+
+| Target | Runner | Asset |
+|---|---|---|
+| Linux x86_64 | `ubuntu-22.04` | `jonggrang-linux-x86_64.tar.gz` |
+| Linux aarch64 | `ubuntu-22.04-arm` | `jonggrang-linux-aarch64.tar.gz` |
+| macOS x86_64 | `macos-15-intel` | `jonggrang-macos-x86_64.tar.gz` |
+| macOS arm64 | `macos-14` | `jonggrang-macos-arm64.tar.gz` |
+
+- Asset names carry no version, so the "latest" URLs always work.
+- Each tarball holds exactly one file at its root: `jonggrang`, mode `0755`.
+- `SHA256SUMS` covers every tarball, in `sha256sum` format
+  (`<hex>  <asset>`, two spaces). To verify a download:
+  `sha256sum -c --ignore-missing SHA256SUMS`.
+- Latest: `https://github.com/porcupine-md/jonggrang/releases/latest/download/<asset>`
+- Pinned: `https://github.com/porcupine-md/jonggrang/releases/download/vX.Y.Z/<asset>`
+
+### Portability notes
+
+- Linux builds run on Ubuntu 22.04, so the binary needs glibc 2.35 or newer.
+  The release build sets `RUSTFLAGS` on Linux, which overrides the root
+  `.cargo/config.toml` flag `-z pack-relative-relocs`. DT_RELR would require
+  glibc 2.36 or newer. A workflow step fails the build if the binary still
+  requires `GLIBC_ABI_DT_RELR`.
+- macOS builds set `MACOSX_DEPLOYMENT_TARGET=11.0`.
+- candi builds libghostty-vt with zig 0.16.0, so every runner installs zig.
+  See `candi/README.md`.
+
+## Dry run
+
+To build everything without publishing:
+
+1. Go to **Actions → Release → Run workflow**.
+2. Pick a branch (or a tag) and leave **dry_run** checked (the default).
+
+You can also run it from the command line:
+
+```sh
+gh workflow run release.yml --repo porcupine-md/jonggrang --ref main -f dry_run=true
+```
+
+The run attaches the four tarballs and `SHA256SUMS` to itself as workflow
+artifacts and creates no release. The job summary lists the checksums. A run
+dispatched on a `v*` tag ref with `dry_run` unchecked publishes, which helps
+when a tag push run failed for an unrelated reason. Delete the half-made
+release first if one exists.
+
+## macOS signing and notarization (optional)
+
+Without secrets, the macOS binaries ship unsigned, and the workflow logs a
+`::warning::`. Users then need `xattr -d com.apple.quarantine jonggrang` if
+they download the binary through a browser. `curl` downloads are not
+quarantined. If only some of the secrets are set, the build fails, because
+that points to a configuration mistake.
+
+To sign, add these six repository secrets under **Settings → Secrets and
+variables → Actions**:
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE_P12` | base64 of the exported "Developer ID Application" certificate with its private key (`.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | the password set when exporting the `.p12` |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Example Ltd (TEAMID1234)` |
+| `APPLE_ID` | the Apple ID email used for notarization |
+| `APPLE_TEAM_ID` | the 10-character team ID |
+| `APPLE_APP_PASSWORD` | an app-specific password for that Apple ID (appleid.apple.com → Sign-In and Security → App-Specific Passwords) |
+
+To export the certificate:
+
+1. In the Apple Developer portal, create a **Developer ID Application**
+   certificate. You need the Account Holder role or an admin with that
+   permission. Install it into your login keychain.
+2. In Keychain Access, find it under **My Certificates**, expand it so the
+   private key is included, right-click it, choose **Export**, pick
+   **Personal Information Exchange (.p12)** and set a password.
+3. Base64-encode the file without line breaks and store the result as
+   `APPLE_CERTIFICATE_P12`:
+
+   ```sh
+   base64 -i DeveloperID.p12 | tr -d '\n' | pbcopy
+   ```
+4. Get the identity string with `security find-identity -v -p codesigning`.
+
+When the secrets are set, the workflow takes these steps:
+
+1. It imports the certificate into a temporary keychain.
+2. It runs `codesign --options runtime --timestamp`.
+3. It zips the binary and submits the zip with `xcrun notarytool submit --wait`.
+4. It checks the signature with `codesign -v`, then deletes the keychain.
+
+A bare Mach-O binary cannot be stapled. Gatekeeper looks up the notarization
+ticket online the first time the binary runs.
+
+## Untested
+
+The workflows have not run on GitHub yet. The first tag push or dry run will
+be their first test. Watch these:
+
+- `ubuntu-22.04-arm` must be available to the repository. If it is not,
+  switch to a different arm64 runner. Cross-compiling would also need zig to
+  target aarch64.
+- The `macos-15-intel` image name, and the notarization path end to end.
+- The pinned action SHAs: the checkout, rust-toolchain, setup-zig and
+  rust-cache pins are copied from `candi/.github/workflows/ci.yml`.

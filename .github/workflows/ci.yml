@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same toolchain as candi/rust-toolchain.toml (the root workspace has no
+  # toolchain file of its own).
+  RUST_TOOLCHAIN_VERSION: 1.96.1
+  ZIG_VERSION: 0.16.0
+  CARGO_TERM_COLOR: always
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+  ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          components: rustfmt,clippy
+
+      # candi's ghostty-vt build script compiles the vendored libghostty-vt
+      # with zig 0.16 (it reads $ZIG, else `zig` on PATH).
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          cache-bin: false
+          workspaces: |
+            . -> target
+            candi -> target
+          save-if: ${{ github.event_name == 'push' }}
+
+      # `cargo fmt --check` is not run for the root workspace: the tree is not
+      # rustfmt-clean yet. Add it here once `cargo fmt --all --check` passes.
+      - name: candi rustfmt
+        working-directory: candi
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: candi library tests
+        working-directory: candi
+        run: cargo test --locked --lib
