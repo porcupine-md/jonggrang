@@ -59,6 +59,27 @@ fn test_headless_server() -> HeadlessServer {
     test_headless_server_with_event_hub(api::EventHub::default())
 }
 
+/// A fresh, empty directory, unique per call: pid plus a process-wide
+/// counter. A clock-based name collided between parallel tests
+/// (`bind test listener: AddrInUse`). Kept short and under `/tmp` on unix,
+/// not `temp_dir()`: another test may point TMPDIR at a long path, and a
+/// socket path must fit `sun_path` (~104-108 bytes).
+fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    #[cfg(unix)]
+    let base = std::path::PathBuf::from("/tmp");
+    #[cfg(not(unix))]
+    let base = std::env::temp_dir();
+    let dir = base.join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServer {
     let config = crate::config::Config::default();
     let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -71,15 +92,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     );
 
     app.state.default_shell = crate::app::exiting_test_command().into();
-    let dir = std::env::temp_dir().join(format!(
-        "hh-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let _ = fs::create_dir_all(&dir);
+    let dir = unique_test_dir("hh");
     let socket_path = dir.join("client.sock");
     let _ = fs::remove_file(&socket_path);
     let listener = bind_local_listener(&socket_path).expect("bind test listener");
@@ -5062,14 +5075,7 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
         ["XDG_CONFIG_HOME", crate::session::SESSION_ENV_VAR]
             .map(|key| (key, std::env::var_os(key))),
     );
-    let config_home = std::env::temp_dir().join(format!(
-        "candi-shutdown-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    ));
+    let config_home = unique_test_dir("candi-shutdown");
     std::env::set_var("XDG_CONFIG_HOME", &config_home);
     std::env::remove_var(crate::session::SESSION_ENV_VAR);
 
