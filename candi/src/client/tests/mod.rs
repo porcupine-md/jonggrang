@@ -413,6 +413,32 @@ fn remote_image_file_drop_bridge_unescapes_spaces_in_paths() {
     assert_eq!(image.bytes, b"image-bytes");
 }
 
+// attach --remote uploads a dropped file on the stdin thread and rewrites the
+// paste to the server path. A bare image path (no trailing space) used to be
+// sent again through the image bridge; with the drop upload active it is not.
+#[cfg(unix)]
+#[test]
+fn remote_image_file_drop_bridge_is_off_while_drop_upload_handles_drops() {
+    use super::clipboard_images::file_drop_bridge_active;
+
+    let file = TempImageFile::new("png", b"image-bytes");
+    let bare = format!("\x1b[200~{}\x1b[201~", file.path.display());
+
+    assert!(file_drop_bridge_active(true, false));
+    assert!(!file_drop_bridge_active(true, true));
+    assert!(!file_drop_bridge_active(false, false));
+    assert!(read_image_file_from_terminal_drop(
+        bare.as_bytes(),
+        file_drop_bridge_active(true, true)
+    )
+    .is_none());
+    assert!(read_image_file_from_terminal_drop(
+        bare.as_bytes(),
+        file_drop_bridge_active(true, false)
+    )
+    .is_some());
+}
+
 #[cfg(unix)]
 #[test]
 fn remote_image_file_drop_bridge_ignores_non_remote_and_non_image_input() {

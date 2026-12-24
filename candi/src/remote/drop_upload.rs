@@ -489,6 +489,13 @@ fn remote_identity() -> Option<&'static (String, String)> {
         .as_ref()
 }
 
+/// Whether this client process uploads dropped files itself: an
+/// `attach --remote` client. The client loop then keeps its image file-drop
+/// bridge off, so a dropped image is not sent a second time.
+pub(crate) fn drop_upload_active() -> bool {
+    remote_identity().is_some()
+}
+
 /// Upload a drop through `uploader` and return the bytes to forward: the
 /// rewritten paste, or `data` unchanged. Every upload that starts ends with
 /// `Finished` or `Failed` sent to `notify`; a drop refused before uploading
@@ -734,6 +741,25 @@ mod tests {
         assert!(remote_image.starts_with("/run/user/1000/jonggrang-drop-1000/"));
         assert!(remote_image.ends_with("-shot_one.png"), "{remote_image}");
         assert_eq!(out, paste(&format!("'{remote_image}' {remote_notes} ")));
+    }
+
+    // A pasted bare image path, with or without the trailing space terminals
+    // add on a drop, is a drop: uploaded, and the paste names the server file.
+    #[test]
+    fn a_bare_image_path_is_a_drop_with_or_without_a_trailing_space() {
+        let scratch = Scratch::new("bare");
+        let image = scratch.file("shot.png", 10);
+        for trailing in ["", " "] {
+            let mut fake = uploader();
+            let text = format!("{}{trailing}", image.display());
+            let DropRewrite::Rewritten(out) = rewrite_drop(&paste(&text), &mut fake) else {
+                panic!("expected a rewrite for {text:?}");
+            };
+            assert_eq!(fake.uploads.len(), 1);
+            let remote = &fake.uploads[0].1;
+            assert!(remote.ends_with("-shot.png"), "{remote}");
+            assert_eq!(out, paste(&format!("{remote}{trailing}")));
+        }
     }
 
     #[test]

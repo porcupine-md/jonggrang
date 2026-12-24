@@ -125,6 +125,11 @@ these cases the original paste reaches the pane unchanged:
 
 When the paste named local files, a toast says why.
 
+A pasted path counts as a drop too, with or without a trailing space.
+An image file path is uploaded like any other file. It does not go to the
+clipboard image directory below, which is only for image data on the
+clipboard.
+
 **Paste an image.** Put an image on this machine's clipboard, for example a
 screenshot. In the remote pane, press Ctrl+V, or ⌘V or your terminal's paste
 key. The paste key sends an empty bracketed paste when the clipboard holds

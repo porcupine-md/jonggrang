@@ -119,10 +119,13 @@ use attach::{write_attach_semantic_action, AttachInputAction};
 use clipboard_images::{
     client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
 };
+#[cfg(unix)]
+use clipboard_images::{
+    file_drop_bridge_active, read_image_file_from_terminal_drop,
+    should_bridge_clipboard_image_paste,
+};
 #[cfg(windows)]
 use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
-#[cfg(unix)]
-use clipboard_images::{read_image_file_from_terminal_drop, should_bridge_clipboard_image_paste};
 pub use errors::ClientError;
 #[cfg(test)]
 use frame_output::{clear_received_kitty_graphics, kitty_graphics_image_ids};
@@ -893,9 +896,13 @@ async fn run_client_loop(
                                 "clipboard image paste trigger received, but local clipboard has no image"
                             );
                         }
-                        if let Some(image) =
-                            read_image_file_from_terminal_drop(&data, image_bridge_active)
-                        {
+                        if let Some(image) = read_image_file_from_terminal_drop(
+                            &data,
+                            file_drop_bridge_active(
+                                image_bridge_active,
+                                crate::remote::drop_upload::drop_upload_active(),
+                            ),
+                        ) {
                             write_remote_image_to_server(
                                 &mut write_stream,
                                 target,
@@ -1032,8 +1039,13 @@ async fn run_client_loop(
                         "clipboard image paste trigger received, but local clipboard has no image"
                     );
                 }
-                if let Some(image) = read_image_file_from_terminal_drop(&data, image_bridge_active)
-                {
+                if let Some(image) = read_image_file_from_terminal_drop(
+                    &data,
+                    file_drop_bridge_active(
+                        image_bridge_active,
+                        crate::remote::drop_upload::drop_upload_active(),
+                    ),
+                ) {
                     write_remote_image_to_server(
                         &mut write_stream,
                         crate::protocol::ClientClipboardImageTarget::DirectTerminal,

@@ -119,6 +119,17 @@ pub(super) fn should_bridge_clipboard_image_events(
     )
 }
 
+/// Whether a pasted local image path goes through the image bridge. Not in
+/// an `attach --remote` client (`drop_upload_active`): its stdin reader has
+/// already uploaded the dropped file and rewritten the paste to the server
+/// path (`remote::drop_upload`), with or without a trailing space. Bridging
+/// that path too would send the file again into the clipboard-image
+/// directory (it exists locally when the server runs on this machine).
+#[cfg(unix)]
+pub(super) fn file_drop_bridge_active(image_bridge_active: bool, drop_upload_active: bool) -> bool {
+    image_bridge_active && !drop_upload_active
+}
+
 #[cfg(unix)]
 pub(super) fn read_image_file_from_terminal_drop(
     data: &[u8],

@@ -632,7 +632,14 @@ mod tests {
         git(&repo, &["commit", "--quiet", "-m", "initial"]);
         git(
             &repo,
-            &["worktree", "add", "--quiet", "-b", "feat/x", linked.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feat/x",
+                linked.to_str().unwrap(),
+            ],
         );
 
         let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
