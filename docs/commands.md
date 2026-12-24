@@ -24,6 +24,11 @@
 | `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
 | `jonggrang runtime …` | the embedded candi CLI |
 
+Every command takes `--root DIR`. Without it the project root is `$JG_ROOT`,
+else the nearest ancestor with `.jonggrang/`, else the git toplevel, else
+the current directory. Most commands take `--json` for machine-readable
+output.
+
 `jonggrang <command> --help` is the contract. If this file and `--help`
 disagree, trust `--help`.
 
