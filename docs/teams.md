@@ -101,10 +101,11 @@ starts alone.
 
 ## Apply an edited team file
 
-![A reviewer entry added to jonggrang.yaml, shown with git diff; team apply --dry-run prints "Add: reviewer"; team apply opens the reviewer's pane next to worker-1 and the board lists it](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/team-apply.gif)
+![The git tab shows a reviewer entry added to jonggrang.yaml; back on the team tab, a right-click on the space in the sidebar opens the space menu; Apply team config… shows the plan "Add: reviewer (claude:sonnet@low)"; a click on apply opens the reviewer's pane below worker-1 and the board lists it](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/team-apply.gif)
 
-A reviewer added to `jonggrang.yaml`, previewed with `--dry-run`, then
-applied. Its pane opens in the team tab.
+A reviewer added to `jonggrang.yaml` (the git tab shows the diff), then
+**Apply team config…** from the space menu. The plan is confirmed and the
+reviewer's pane opens.
 
 `jonggrang team apply` makes the running team match its team file (the one
 `up` used) after you edit it. It pairs each agent in the file with the
@@ -139,10 +140,11 @@ confirmation: Apply, or **apply now** (`--now`) when busy agents would wait
 
 ## Change a running team
 
-![jonggrang agent add: worker-2 joins and its claude pane opens below worker-1, then finds no task and goes idle; jonggrang agent stop worker-2 closes the pane and the board shows it gone](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/agent-add-stop.gif)
+![A right-click on worker-1's pane opens the pane menu; Add worker (claude) opens worker-2's pane below it, and worker-2 finds no task and goes idle; a right-click on worker-2's pane, Stop agent and confirm close the pane, and the board shows worker-2 gone](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/agent-add-stop.gif)
 
-`agent add` opens worker-2's pane in the team tab. `agent stop worker-2`
-closes it.
+The pane menu (right-click a pane): **Add worker (claude)** opens
+worker-2's pane. **Stop agent** asks to confirm, then closes it. The CLI
+does the same with `jonggrang agent add` and `jonggrang agent stop worker-2`.
 
 ```bash
 jonggrang agent add --harness pi --save   # next free worker-N, in the board's agents tab (else the first)
@@ -197,7 +199,14 @@ Every change is broadcast to all agents (a message to `*`), for example:
 - `worker-2 left; its task t4 is back in the queue`
 - `worker-1 is now alice (id a2); messages to the old name still arrive`
 
-**Fresh context.** `jonggrang agent restart --idle` restarts every idle
+### Restart agents with a fresh context
+
+![A right-click on the space in the sidebar opens the space menu; Restart agents… offers Idle agents only (safe), All agents, or Cancel; Idle agents only shows the plan "Restart: reviewer, worker-1, worker-2 (gone)"; after restart each pane starts a new claude session, which finds no task and goes idle](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/restart-agents.gif)
+
+**Restart agents…** from the space menu, idle agents only. The gone
+worker-2 is started again too.
+
+`jonggrang agent restart --idle` restarts every idle
 agent (no task, not working) and every gone one with a fresh context. Each
 keeps its id, name, harness, model, effort and home tab. A hidden agent is
 parked again.

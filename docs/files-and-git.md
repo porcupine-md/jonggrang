@@ -6,9 +6,10 @@ it, or with `--here`, it runs in the current terminal.
 
 ## Files
 
-![The files view: the tree, todo/store.py opened with syntax highlighting, a search for "save", then the Changes tab with a diff](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
+![In the jonggrang workspace, a click on the files tab opens the viewer; clicks expand todo/ and open store.py with syntax highlighting; a search for "save" highlights its matches; the 2 key shows the Changes tab with the diff](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
 
-Opening a file from the tree, searching it, then the Changes tab.
+The `files` tab in the workspace: a file opened from the tree with mouse
+clicks, a search, then the Changes tab.
 
 ```bash
 jonggrang files                 # tree + viewer at the project root
@@ -33,9 +34,10 @@ Code gets syntax highlighting. Markdown opens as a preview.
 
 ## Git
 
-![The git view: status and a diff of the changes, stage all, a commit message typed and committed, then a push to origin](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)
+![In the jonggrang workspace, a click on the git tab shows the status and the diff; a stages all changes, c opens the commit box, the message is typed and committed with Ctrl+S, and P pushes to origin](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)
 
-Staging everything, committing, then pushing.
+The `git` tab in the workspace: `a` stages everything, `c` commits, `P`
+pushes.
 
 ```bash
 jonggrang git                   # lazygit-style; a git tab in the session
@@ -44,8 +46,8 @@ jonggrang git --here            # this terminal, even inside the session
 
 This is the one view that writes. It stages files, hunks and lines, and it
 commits, switches branches, stashes, pushes, pulls and fetches. Destructive
-actions ask first. The footer lists the keys of the focused panel (`a`
-stages all, `c` commits, `P` pushes).
+actions ask first. The footer lists the keys of the focused panel. In the
+commit box, `Ctrl+S` commits.
 
 Agents do not commit here. `task done` commits their leased paths.
 
