@@ -13,6 +13,20 @@ from those tools' documentation and tested against recorded payloads. They have
 rough edges there (see [Harnesses](#harnesses)).
 
 Deeper design: [ARCHITECTURE.md](ARCHITECTURE.md). Milestones: [ROADMAP.md](ROADMAP.md).
+Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jonggrang).
+
+## Coming from the JavaScript/npm version (≤0.20)
+
+Jonggrang 2 is a rewrite: one Rust binary (`jonggrang`) with the terminal
+workspace built in. The npm package and the Docker image are the old
+JavaScript line (up to 0.20.x) and are not updated any more. To move over,
+uninstall the global npm package (`npm uninstall -g <package>`) so the old `jonggrang`
+is not found first on `PATH`, then install the new binary: download a release
+binary from
+[github.com/porcupine-md/jonggrang/releases](https://github.com/porcupine-md/jonggrang/releases)
+into a directory on `PATH`, or build it from a checkout with
+`scripts/install.sh` (see [Install](#install)). Run `jonggrang init` in each
+project to set up the new `.jonggrang/` state and hooks.
 
 ## Install
 
@@ -1050,3 +1064,15 @@ Product bugs a scenario finds are not fixed in the scenario: it is marked
 
 `jonggrang <command> --help` is the contract. If this file and `--help`
 disagree, trust `--help`.
+
+## Contributors
+
+- **[Eka Irawan (Ibnu)](https://github.com/anak10thn)** + **[Ahmad Anshorimuslim Syuhada (Ans)](https://github.com/ans-4175)**
+
+→ [Full credits & backstory](AUTHORS.md)
+
+## License
+
+MIT © Porcupine Team, see [LICENSE](LICENSE). `candi/` is a fork of
+[herdr](https://github.com/herdrdev/herdr) and stays under Apache-2.0 (see
+`candi/LICENSE` and `candi/NOTICE`). Other vendored code keeps its own license.

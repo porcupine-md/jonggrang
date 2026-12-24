@@ -1,6 +1,6 @@
 # Jonggrang v2 — Architecture
 
-> candi (runtime, our rebranded fork of herdr) + luvus (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
+> candi (runtime, our rebranded fork of herdr) + a task board with file leases (work sharing) + jonggrang v1 (guardrails) + pi-link (agent chat).
 > No worktrees. One Rust binary.
 
 ## What it is
@@ -160,7 +160,7 @@ accept: "npm test -- todos"                # the gate
 preview: { browser: "/todos", design: "designs/todo.pen" }
 ```
 
-Lifecycle (from luvus, minus merging):
+Lifecycle (everyone works on one branch, so there is no merge step):
 
 ```
 queued ──next──▶ claimed ──first edit──▶ running ──done──▶ gate ✅ ──▶ done
