@@ -507,3 +507,32 @@ fn up_back_next_buttons_take_tab_enter_and_clicks() {
     assert_eq!(click(&mut w, area, 4, 22), None);
     assert_eq!(w.step, UpStep::Session);
 }
+
+#[test]
+fn up_customize_enter_on_lead_opens_the_harness_picker() {
+    let mut w = wiz(None, None, &WizardArgs::default(), None);
+    // Customize, then down to its Lead row; ↵ lists the harnesses.
+    press(&mut w, "v vv\n");
+    let p = w.team.picker.clone().expect("the harness list");
+    assert_eq!(p.field, crate::onboard::model::Field::Lead);
+    assert!(render(&w, 80, 24).contains("Lead: harness"));
+    assert!(render(&w, 80, 24).contains("esc cancel"));
+    // Esc closes the list only; q there does not quit the wizard.
+    assert_eq!(press(&mut w, "\x1b"), None);
+    assert!(w.team.picker.is_none());
+    // Pick pi, then its default.
+    press(&mut w, "\n");
+    let i = w
+        .team
+        .picker
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|p| p.label().0 == "pi")
+        .unwrap();
+    w.team.picker.as_mut().unwrap().sel = i;
+    press(&mut w, "\n\n");
+    assert!(w.team.picker.is_none());
+    assert_eq!(w.team.cur.lead.spec(), "pi");
+}

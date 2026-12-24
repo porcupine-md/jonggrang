@@ -1,9 +1,9 @@
 use super::*;
 use crate::onboard::candi_cfg;
 use crate::onboard::checks::{self, fake::Fake};
-use crate::onboard::model::{apply, Onboard, LANES};
+use crate::onboard::model::{apply, Onboard, Pick, LANES};
 use crate::team::Team;
-use crate::wizard::{self, WizardArgs};
+use crate::wizard::{self, Sel, WizardArgs};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -123,6 +123,15 @@ fn press(o: &mut Onboard, keys: &str) -> Option<Action> {
         last = key(o, KeyEvent::new(code, KeyModifiers::NONE));
     }
     last
+}
+
+/// ↵ on the selected harness row, ↵ to keep its harness, then Custom…
+/// (the presets' last entry): the SPEC text box.
+fn custom(o: &mut Onboard) {
+    press(o, "\n\n");
+    let n = o.picker.as_ref().expect("presets").items.len();
+    o.picker.as_mut().unwrap().sel = n - 1;
+    press(o, "\n");
 }
 
 fn render(o: &Onboard, w: u16, h: u16) -> String {
@@ -279,8 +288,16 @@ fn onboard_lanes_and_reviewer_stay_consistent() {
 #[test]
 fn onboard_text_edit_validates_specs() {
     let mut o = onboard();
-    press(&mut o, "n\n");
-    assert!(o.editing.is_some());
+    // ↵ on Lead lists harnesses (claude highlighted); ↵ keeps claude and
+    // lists its presets; the last one, Custom…, opens the SPEC box
+    // pre-filled with the lead's SPEC.
+    press(&mut o, "n");
+    custom(&mut o);
+    assert!(o.picker.is_none());
+    assert_eq!(
+        o.editing,
+        Some((Field::Lead, "claude:opus@max".to_string()))
+    );
     // Clear the pre-filled value, type a bad SPEC: stays editing, says why.
     for _ in 0..20 {
         key(
@@ -304,9 +321,115 @@ fn onboard_text_edit_validates_specs() {
     press(&mut o, "codex@high\n");
     assert!(o.editing.is_none() && o.flash.is_none());
     assert_eq!(o.cur.lead.spec(), "codex@high");
-    // Esc cancels an edit.
-    press(&mut o, "\nzzz\x1b");
+    // Esc cancels an edit (Custom… again, type, esc).
+    custom(&mut o);
+    press(&mut o, "zzz\x1b");
+    assert!(o.editing.is_none() && o.picker.is_none());
     assert_eq!(o.cur.lead.spec(), "codex@high");
+}
+
+#[test]
+fn onboard_enter_on_a_harness_row_opens_a_picker() {
+    let mut o = onboard();
+    press(&mut o, "n\n");
+    let p = o.picker.clone().expect("the harness list");
+    assert_eq!(p.field, Field::Lead);
+    let kinds: Vec<String> = p.items.iter().map(|i| i.label().0).collect();
+    assert_eq!(kinds, ["claude", "pi", "codex"]);
+    // The lead's harness is marked and highlighted.
+    assert_eq!((p.current, p.sel), (Some(0), 0));
+    let out = render(&o, 80, 24);
+    assert!(out.contains("Lead: harness"), "{out}");
+    assert!(out.contains("● claude"), "{out}");
+    assert!(hint(&o).starts_with("↵: use this harness"), "{}", hint(&o));
+    // Esc closes it, changing nothing.
+    press(&mut o, "\x1b");
+    assert!(o.picker.is_none());
+    assert_eq!(o.cur.lead.spec(), "claude:opus@max");
+    // j to pi, ↵: pi's list starts with the harness default; ↵ takes it.
+    press(&mut o, "\nj\n");
+    let p = o.picker.clone().expect("pi's presets");
+    assert_eq!(p.harness.as_deref(), Some("pi"));
+    assert_eq!(p.items[0], Pick::Spec(Sel::kind("pi")));
+    assert_eq!(p.items.last(), Some(&Pick::Custom));
+    assert_eq!(p.sel, 0);
+    press(&mut o, "\n");
+    assert!(o.picker.is_none());
+    assert_eq!(o.cur.lead.spec(), "pi");
+    assert!(render(&o, 80, 24).contains("(was claude:opus@max)"));
+    // Back to claude: its list has the default, the team's opus@max, and
+    // claude's efforts; no model the team does not use.
+    press(&mut o, "\n^\n");
+    let p = o.picker.clone().unwrap();
+    let specs: Vec<String> = p.items.iter().map(|i| i.label().0).collect();
+    assert_eq!(specs[..2], ["claude", "claude:opus@max"]);
+    assert!(specs.contains(&"claude@high".to_string()), "{specs:?}");
+    assert!(!specs.iter().any(|s| s.contains("sonnet")), "{specs:?}");
+    press(&mut o, "j\n");
+    assert_eq!(o.cur.lead.spec(), "claude:opus@max");
+}
+
+#[test]
+fn onboard_reviewer_picker_offers_none_and_marks_missing_harnesses() {
+    let mut o = onboard();
+    o.go(Step::Harnesses);
+    o.focus = None;
+    // The workers run pi; on a machine without pi it is still listed.
+    o.report
+        .harnesses
+        .iter_mut()
+        .filter(|h| h.kind == "pi")
+        .for_each(|h| h.installed = false);
+    press(&mut o, "v\n");
+    let p = o.picker.clone().unwrap();
+    assert_eq!(p.field, Field::Worker);
+    assert_eq!(
+        p.items.last(),
+        Some(&Pick::Harness {
+            kind: "pi".into(),
+            installed: false
+        })
+    );
+    assert_eq!(p.items[p.sel].label(), ("pi".into(), "(not installed)"));
+    assert!(render(&o, 80, 24).contains("pi (not installed)"));
+    press(&mut o, "\x1b");
+    // The reviewer's list ends with none; picking it drops the lanes.
+    press(&mut o, "v\n");
+    let p = o.picker.clone().unwrap();
+    assert_eq!(p.items.last(), Some(&Pick::NoReviewer));
+    press(&mut o, "^^\n");
+    assert!(o.picker.is_none());
+    assert_eq!(o.cur.reviewer, None);
+    assert!(o.cur.lanes.is_empty());
+    // And back: none is marked; codex with its default.
+    press(&mut o, "\n");
+    let p = o.picker.clone().unwrap();
+    assert_eq!(p.current, Some(p.items.len() - 1));
+    press(&mut o, "^^\n\n");
+    assert_eq!(
+        o.cur.reviewer.as_ref().map(Sel::spec).as_deref(),
+        Some("codex")
+    );
+    assert!(!o.cur.lanes.is_empty());
+}
+
+#[test]
+fn onboard_picker_takes_clicks() {
+    let mut o = onboard();
+    press(&mut o, "n\n");
+    let area = Rect::new(0, 0, 80, 24);
+    let r = picker_rect(o.picker.as_ref().unwrap(), area);
+    // The second entry (pi), then its first preset (the default).
+    click(&mut o, area, r.x + 3, r.y + 2);
+    assert_eq!(o.picker.as_ref().unwrap().harness.as_deref(), Some("pi"));
+    let r = picker_rect(o.picker.as_ref().unwrap(), area);
+    click(&mut o, area, r.x + 3, r.y + 1);
+    assert!(o.picker.is_none());
+    assert_eq!(o.cur.lead.spec(), "pi");
+    // A click outside closes it.
+    press(&mut o, "\n");
+    click(&mut o, area, 0, 0);
+    assert!(o.picker.is_none());
 }
 
 #[test]
@@ -469,9 +592,14 @@ fn onboard_step_snapshots() {
     }
     // Editing and a changed value show in place.
     let mut o = onboard();
-    press(&mut o, "n v\n");
+    press(&mut o, "n v");
+    custom(&mut o);
     assert!(o.editing.is_some());
     snapshot("onboard_harnesses_editing_80", &render(&o, 80, 24));
+    // The picker over the step.
+    let mut o = onboard();
+    press(&mut o, "n\n");
+    snapshot("onboard_harnesses_picker_80", &render(&o, 80, 24));
     let _ = PathBuf::new();
 }
 
@@ -664,8 +792,10 @@ fn onboard_row_hints_say_what_space_and_enter_do() {
     o.go(Step::Harnesses);
     o.focus = None;
     let h = hint(&o);
-    assert!(h.starts_with("space: switch harness (claude → "), "{h}");
-    assert!(h.contains("↵: type a model like claude:opus@max"), "{h}");
+    assert!(
+        h.starts_with("↵: choose from list · space: next (claude → "),
+        "{h}"
+    );
     o.go(Step::Team);
     o.focus = None;
     assert!(hint(&o).starts_with("space or +: one more"), "{}", hint(&o));
@@ -681,7 +811,7 @@ fn onboard_row_hints_say_what_space_and_enter_do() {
     o.focus = None;
     o.go(Step::Harnesses);
     o.focus = None;
-    press(&mut o, "\n");
+    custom(&mut o);
     assert!(hint(&o).starts_with("Type a SPEC"), "{}", hint(&o));
 }
 

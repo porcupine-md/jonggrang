@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Changed
+
+- `jonggrang onboard` (Harnesses step) and the `up` wizard's Customize:
+  `↵` on the lead, workers or reviewer row opens a list of the harnesses
+  installed here (the current one marked, a configured but missing one
+  marked `(not installed)`, `none` for the reviewer), then a short
+  model/effort list: the harness default first, the team's own model
+  choices and the harness's efforts, and `Custom…` for the old SPEC text
+  box. `space` still cycles. The row hint says
+  `↵: choose from list · space: next`.
+
 ### Fixed
 
 - macOS: starting an agent with a long launch command (the pi reviewer, for

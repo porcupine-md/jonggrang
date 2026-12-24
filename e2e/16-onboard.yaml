@@ -7,10 +7,12 @@
 # A later run moves with the Next / Back buttons (Next is focused, so
 # enter walks the steps; tab focuses) and picks 9 workers, which raises
 # max_agents to 10; the last one uses Use defaults, straight to the Summary.
+# On the Harnesses step ↵ on the Lead row opens the harness list; choosing
+# pi (then its default) changes the row, and s skips the step, keeping it.
 # Pane commands call ${E2E_BIN} by path: the pane's login shell may put
 # another jonggrang first on PATH.
 name: onboard
-description: onboard --check (text and JSON), and the onboard TUI in a pane (n, s, q, w, step headers, hints, Next/Back/Use defaults buttons, max_agents auto-fit)
+description: onboard --check (text and JSON), and the onboard TUI in a pane (n, s, q, w, step headers, hints, the harness picker, Next/Back/Use defaults buttons, max_agents auto-fit)
 timeout: 180
 covers:
   - "crates/jg-cli/src/onboard/**"
@@ -58,7 +60,24 @@ steps:
   - name: n goes to Harnesses, pre-filled from the global file
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
   - wait: jonggrang e2e screen "$P"
-    expect: '(?s)Step 2 of 6 · Harnesses.*Which AI CLI the lead.*pi'
+    expect: '(?s)Step 2 of 6 · Harnesses.*Which AI CLI the lead.*pi.*↵: choose from list · space: next'
+  - name: enter on the Lead row opens the harness list, claude marked
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)Lead: harness.*● claude.*pi.*↵: use this harness'
+  - name: down to pi, enter lists pi's model and effort, the default first
+    run: >-
+      for i in 1 2 3 4 5 6 7 8; do
+      jonggrang e2e screen "$P" | grep -Eq '›\s+pi( |$)' && break;
+      jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["down"]}' >/dev/null; sleep 0.3;
+      done &&
+      jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)Lead: pi model / effort.*› +pi \(harness default\).*Custom…'
+  - name: enter keeps pi's default; the Lead row changes to pi
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Lead\s+pi\s+\(was claude\)'
   - name: s skips Harnesses (kept) to Team
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["s"]}'
   - wait: jonggrang e2e screen "$P"

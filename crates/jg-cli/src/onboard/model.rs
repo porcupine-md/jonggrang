@@ -321,6 +321,63 @@ pub struct Onboard {
     pub only: Option<Vec<Field>>,
     /// The focused navigation button (Tab), `None`: the rows.
     pub focus: Option<super::nav::Button>,
+    /// The harness picker open on a Lead / Workers run / Reviewer row (↵).
+    pub picker: Option<Picker>,
+}
+
+/// One entry of the harness picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// A harness kind (first list).
+    Harness { kind: String, installed: bool },
+    /// The reviewer row's "no reviewer".
+    NoReviewer,
+    /// A model/effort preset of the picked harness (second list); a bare
+    /// kind is "keep the harness default".
+    Spec(Sel),
+    /// Type a SPEC in the text box.
+    Custom,
+}
+
+impl Pick {
+    /// The entry as listed, and a note after it (dimmed).
+    pub fn label(&self) -> (String, &'static str) {
+        match self {
+            Pick::Harness { kind, installed } => (
+                kind.clone(),
+                if *installed { "" } else { "(not installed)" },
+            ),
+            Pick::NoReviewer => ("none".into(), "(no reviewer)"),
+            Pick::Spec(s) if s.model.is_none() && s.effort.is_none() => {
+                (s.spec(), "(harness default)")
+            }
+            Pick::Spec(s) => (s.spec(), ""),
+            Pick::Custom => ("Custom…".into(), "(type a SPEC)"),
+        }
+    }
+}
+
+/// The list popup ↵ opens on a harness row: first the harnesses, then
+/// the picked harness's model/effort presets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picker {
+    pub field: Field,
+    /// The harness picked in the first list (`None`: still choosing one).
+    pub harness: Option<String>,
+    pub items: Vec<Pick>,
+    /// The highlighted entry.
+    pub sel: usize,
+    /// The entry the row has now (marked), if listed.
+    pub current: Option<usize>,
+}
+
+impl Picker {
+    pub fn title(&self) -> String {
+        match &self.harness {
+            None => format!(" {}: harness ", self.field.label()),
+            Some(k) => format!(" {}: {k} model / effort ", self.field.label()),
+        }
+    }
 }
 
 /// What the terminal side must do after a key.
@@ -376,6 +433,7 @@ impl Onboard {
             // Next is focused from the start: ↵ through every step, then
             // Apply, is the quick path.
             focus: Some(super::nav::Button::Next),
+            picker: None,
         })
     }
 
@@ -547,6 +605,7 @@ impl Onboard {
         self.step = s;
         self.cursor = 0;
         self.editing = None;
+        self.picker = None;
     }
 
     pub fn next(&mut self) {
@@ -735,9 +794,13 @@ impl Onboard {
         (now != self.base.max_agents).then_some((self.base.max_agents, now))
     }
 
-    /// ↵: edit a text field (its current value pre-filled), else toggle.
+    /// ↵: a harness row opens the picker; a text field is edited (its
+    /// current value pre-filled); anything else toggles.
     pub fn edit(&mut self) {
         let Some(f) = self.field() else { return };
+        if matches!(f, Field::Lead | Field::Worker | Field::Reviewer) {
+            return self.open_picker(f);
+        }
         if !f.is_text() {
             return self.toggle();
         }
@@ -747,6 +810,219 @@ impl Onboard {
             _ => self.value(&f, &self.cur),
         };
         self.editing = Some((f, text));
+    }
+
+    // -----------------------------------------------------------------
+    // The harness picker.
+
+    /// What a harness row has now (`None`: no reviewer).
+    pub fn sel_of(&self, f: &Field) -> Option<Sel> {
+        match f {
+            Field::Lead => Some(self.cur.lead.clone()),
+            Field::Worker => Some(self.cur.worker.clone()),
+            Field::Reviewer => self.cur.reviewer.clone(),
+            _ => None,
+        }
+    }
+
+    /// The first list: harnesses installed here, then any the team names
+    /// (this row's, as found or as edited, and the other rows') that are
+    /// not installed, marked; the reviewer row ends with `none`.
+    pub fn harness_picks(&self, f: &Field) -> Vec<Pick> {
+        let installed: Vec<&str> = self
+            .report
+            .harnesses
+            .iter()
+            .filter(|h| h.supported && h.installed)
+            .map(|h| h.kind)
+            .collect();
+        let mut v: Vec<Pick> = installed
+            .iter()
+            .map(|k| Pick::Harness {
+                kind: k.to_string(),
+                installed: true,
+            })
+            .collect();
+        let named = [
+            self.sel_of(f).map(|s| s.harness),
+            match f {
+                Field::Lead => Some(self.orig.lead.harness.clone()),
+                Field::Worker => Some(self.orig.worker.harness.clone()),
+                _ => self.orig.reviewer.as_ref().map(|s| s.harness.clone()),
+            },
+            Some(self.cur.lead.harness.clone()),
+            Some(self.cur.worker.harness.clone()),
+            self.cur.reviewer.as_ref().map(|s| s.harness.clone()),
+        ];
+        for k in named.into_iter().flatten() {
+            let listed = v
+                .iter()
+                .any(|p| matches!(p, Pick::Harness { kind, .. } if *kind == k));
+            if !listed {
+                v.push(Pick::Harness {
+                    kind: k,
+                    installed: false,
+                });
+            }
+        }
+        if v.is_empty() {
+            // Nothing found (a check that could not run): every kind.
+            v = crate::setup::KINDS
+                .iter()
+                .map(|k| Pick::Harness {
+                    kind: k.to_string(),
+                    installed: false,
+                })
+                .collect();
+        }
+        if *f == Field::Reviewer {
+            v.push(Pick::NoReviewer);
+        }
+        v
+    }
+
+    /// The second list for harness `kind`: the harness default first, the
+    /// model/effort selections the team already uses with it (its agents,
+    /// its profiles, this row), each effort the harness takes, `Custom…`.
+    /// No model name here is made up: models come from the team only.
+    pub fn presets(&self, f: &Field, kind: &str) -> Vec<Pick> {
+        let mut sels = vec![Sel::kind(kind)];
+        let mut add = |s: Sel| {
+            if s.harness == kind && !sels.contains(&s) {
+                sels.push(s);
+            }
+        };
+        if let Some(s) = self.sel_of(f) {
+            add(s);
+        }
+        let was = match f {
+            Field::Lead => Some(self.orig.lead.clone()),
+            Field::Worker => Some(self.orig.worker.clone()),
+            _ => self.orig.reviewer.clone(),
+        };
+        if let Some(s) = was {
+            add(s);
+        }
+        let t = &self.team.team;
+        for a in &t.agents {
+            add(Sel::of(a));
+        }
+        for p in t.profiles.values() {
+            add(Sel {
+                harness: p.harness.clone(),
+                model: p.model.clone(),
+                effort: p.effort.clone(),
+            });
+        }
+        for e in jg_hook::harness::Effort::ALL {
+            let e = e.as_str();
+            if crate::team::check_selection(kind, None, Some(e)).is_ok() {
+                add(Sel {
+                    harness: kind.into(),
+                    model: None,
+                    effort: Some(e.into()),
+                });
+            }
+        }
+        let mut v: Vec<Pick> = sels.into_iter().map(Pick::Spec).collect();
+        v.push(Pick::Custom);
+        v
+    }
+
+    /// ↵ on a harness row: the harness list, the row's harness marked and
+    /// highlighted.
+    pub fn open_picker(&mut self, f: Field) {
+        let items = self.harness_picks(&f);
+        let now = self.sel_of(&f);
+        let current = items.iter().position(|p| match (p, &now) {
+            (Pick::Harness { kind, .. }, Some(s)) => *kind == s.harness,
+            (Pick::NoReviewer, None) => true,
+            _ => false,
+        });
+        self.flash = None;
+        self.picker = Some(Picker {
+            field: f,
+            harness: None,
+            sel: current.unwrap_or(0),
+            current,
+            items,
+        });
+    }
+
+    /// ↑ / ↓ in the picker (wrapping).
+    pub fn pick_move(&mut self, up: bool) {
+        if let Some(p) = self.picker.as_mut() {
+            let n = p.items.len().max(1);
+            p.sel = if up {
+                (p.sel + n - 1) % n
+            } else {
+                (p.sel + 1) % n
+            };
+        }
+    }
+
+    /// Esc: close the picker, changing nothing.
+    pub fn pick_cancel(&mut self) {
+        self.picker = None;
+    }
+
+    /// ↵ (or a click) on entry `i`: a harness opens its presets; a preset
+    /// or `none` sets the row and closes; `Custom…` opens the SPEC box.
+    pub fn pick(&mut self, i: usize) {
+        let Some(p) = self.picker.clone() else { return };
+        let Some(item) = p.items.get(i).cloned() else {
+            return;
+        };
+        let f = p.field.clone();
+        let now = self.sel_of(&f);
+        match item {
+            Pick::Harness { kind, .. } => {
+                let items = self.presets(&f, &kind);
+                // The row's own selection when it keeps its harness, else
+                // the harness default: one ↵ finishes either way.
+                let current = now.as_ref().and_then(|s| {
+                    items
+                        .iter()
+                        .position(|x| matches!(x, Pick::Spec(y) if y == s))
+                });
+                self.picker = Some(Picker {
+                    field: f,
+                    harness: Some(kind),
+                    sel: current.unwrap_or(0),
+                    current,
+                    items,
+                });
+            }
+            Pick::NoReviewer => {
+                self.picker = None;
+                self.set_reviewer(None);
+            }
+            Pick::Spec(s) => {
+                self.picker = None;
+                match f {
+                    Field::Lead => self.cur.lead = s,
+                    Field::Worker => self.cur.worker = s,
+                    Field::Reviewer => self.set_reviewer(Some(s)),
+                    _ => {}
+                }
+            }
+            Pick::Custom => {
+                self.picker = None;
+                let kind = p.harness.unwrap_or_default();
+                let text = match now {
+                    Some(s) if s.harness == kind => s.spec(),
+                    _ => kind,
+                };
+                self.editing = Some((f, text));
+            }
+        }
+    }
+
+    /// ↵ in the picker: pick the highlighted entry.
+    pub fn pick_selected(&mut self) {
+        if let Some(i) = self.picker.as_ref().map(|p| p.sel) {
+            self.pick(i);
+        }
     }
 
     /// Commit the text being edited. Bad input keeps editing, with the

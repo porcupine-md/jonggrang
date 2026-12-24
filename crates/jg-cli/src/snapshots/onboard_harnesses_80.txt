@@ -8,7 +8,7 @@
 │  Reviewer     codex                                                          │
 │                                                                              │
 │  Harnesses found on this machine: claude, pi, codex.                         │
-│  A SPEC is KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@…  │
+│  ↵: pick one, then a model; Custom… types a SPEC like claude:opus@max.       │
 │                                                                              │
 │                                                                              │
 │                                                                              │

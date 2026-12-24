@@ -61,8 +61,7 @@ Each step opens with a header, `Step N of 6 · <Title>`, and one or two
 plain sentences: what the step is for and what most people should do
 (usually: keep the defaults and press Next). Under the step's rows a hint
 line says exactly what `space` and `↵` do on the selected row, for example
-`space: switch harness (claude → pi → …) · ↵: type a model like
-claude:opus@max`. While a button has the focus, the hint says what `↵`
+`↵: choose from list · space: next (claude → pi → …)`. While a button has the focus, the hint says what `↵`
 does there. The bottom line shows only the keys that matter now; `?`
 lists them all.
 
@@ -86,13 +85,13 @@ then Next, then the rows again (`shift+tab` goes the other way). `↵`
 presses the focused button, and a mouse click presses a button directly.
 After a press the focus stays on the button, so `↵` again keeps going.
 `↑` / `↓`, and moving with `n`, `b` or `s`, return the focus to the rows,
-where `↵` edits as before.
+where `↵` edits as before (a list on the harness rows, see below).
 
 | Key | What |
 |---|---|
 | `↑` `↓` / `j` `k` | move (on the Summary: scroll) |
 | `space` | change the selected value: cycle a harness, theme or placement; toggle a lane, autoscale or integration |
-| `↵` | edit as text: a SPEC (`KIND[:MODEL][@EFFORT]`), the worker count, the prefix key, an SSH target |
+| `↵` | the lead, workers and reviewer rows: choose from a list (see Harnesses); else edit as text: the worker count, the prefix key, an SSH target |
 | `+` / `-` | the worker count |
 | `s` | skip the step (keep what is there) |
 | `n` / `→` | next step |
@@ -115,11 +114,25 @@ shows its official install command, such as
 team file exists and whether the `jonggrang` on `PATH` is the copy you are
 running.
 
-**Harnesses**: `space` cycles the lead, workers and reviewer through the
-harnesses found on this machine. Use `↵` to type a full SPEC with a model and
-effort, for example `claude:opus@max` or `pi:openai/gpt-5.5@high`. A bad SPEC
-is refused and the step says why. Changing what the workers run applies to
-every starter worker.
+**Harnesses**: `↵` on the lead, workers or reviewer row opens a list of
+the harnesses installed on this machine, for example `claude`, `pi`,
+`codex`. The row's current harness is marked `●` and highlighted. A
+harness the team names that is no longer installed is still listed, marked
+`(not installed)`. The reviewer's list ends with `none` (no reviewer).
+Move with `↑` / `↓` or `j` / `k`, pick with `↵` or a mouse click, cancel
+with `esc`.
+
+Picking a harness opens a second short list: its model and effort. The
+first entry keeps the harness default, so one more `↵` finishes. Then come
+the selections the team already uses with that harness (its agents and
+profiles, such as `claude:opus@max`), and each effort the harness takes
+(`claude@high`). Onboard lists only models your team file already names. The
+last entry, `Custom…`, opens a text box for a full SPEC
+(`KIND[:MODEL][@EFFORT]`, for example `pi:openai/gpt-5.5@high`). A bad SPEC
+is refused and the step says why.
+
+`space` still cycles the row through the installed harnesses. Changing what
+the workers run applies to every starter worker.
 
 **Team**: sets the number of starter workers. A team has at most 10 agents,
 the lead and reviewers included (or more when the file's `max_agents` is

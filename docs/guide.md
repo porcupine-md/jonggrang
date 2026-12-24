@@ -145,7 +145,9 @@ Keys and buttons are the same as in [onboarding](onboarding.md#keys):
 - **‹ Back** / **Next ›** buttons under every step (no Back on Team):
   `tab` focuses them, `↵` or a mouse click presses one;
 - `↑↓` moves;
-- `space`/`↵` chooses (`↵` edits a text field);
+- `space`/`↵` chooses (`↵` on a lead, workers or reviewer row opens the
+  harness list, as in [onboard](onboarding.md#the-steps); on the worker
+  count it edits the number);
 - `s` skips a step and keeps what is there;
 - `b` goes back;
 - `q` quits and writes nothing.

@@ -1,0 +1,24 @@
+ 1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
+ Step 2 of 6 · Harnesses
+ Which AI CLI the lead, workers and reviewer run. The defaults are fine; press
+ Next to keep them.
+╭ Harnesses ───────────────────────────────────────────────────────────────────╮
+│› Lead         claude:opus@max                                                │
+│  Workers run  pi                                                             │
+│  Reviewer     codex                                                          │
+│                                                                              │
+│  Harnesses found on this ma╭ Lead: harness ────╮dex.                         │
+│  ↵: pick one, then a model;│›● claude          │ like claude:opus@max.       │
+│                            │   pi              │                             │
+│                            │   codex           │                             │
+│                            ╰───────────────────╯                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ jonggrang onboard · /home/u/.config/jonggrang/jonggrang.yaml ────────────────╯
+ ↵: use this harness, then choose its model · esc: cancel
+ [ ‹ Back ]                                                          [ Next › ]
+ ↑↓ move  ↵ choose  esc cancel

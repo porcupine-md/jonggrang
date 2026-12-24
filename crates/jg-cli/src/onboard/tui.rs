@@ -5,7 +5,7 @@
 //! change (and maybe an [`Action`]), so both are tested without a terminal
 //! (`TestBackend` snapshots in `src/snapshots/onboard_*.txt`).
 use super::checks::{Candi, Need};
-use super::model::{Action, Changes, Field, Onboard, Step};
+use super::model::{Action, Changes, Field, Onboard, Picker, Step};
 use super::nav::{self, Button, Nav};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -66,6 +66,12 @@ fn keys_line(o: &Onboard) -> Line<'static> {
         ]
     };
     let mut v: Vec<Span> = Vec::new();
+    if o.picker.is_some() {
+        v.extend(k("↑↓", "move"));
+        v.extend(k("↵", "choose"));
+        v.extend(k("esc", "cancel"));
+        return Line::from(v);
+    }
     if o.editing.is_some() {
         v.extend(k("↵", "done"));
         v.extend(k("esc", "cancel"));
@@ -92,6 +98,12 @@ fn keys_line(o: &Onboard) -> Line<'static> {
 /// What ↵ / space do right now: on the focused button, the selected row,
 /// or the text being typed.
 pub fn hint(o: &Onboard) -> String {
+    if let Some(p) = &o.picker {
+        return match &p.harness {
+            None => "↵: use this harness, then choose its model · esc: cancel".into(),
+            Some(_) => "↵: use this model / effort (Custom… types a SPEC) · esc: cancel".into(),
+        };
+    }
     if let Some((f, _)) = &o.editing {
         let what = match f {
             Field::Lead | Field::Worker => "a SPEC like claude:opus@max or pi",
@@ -150,11 +162,11 @@ fn row_hint(o: &Onboard, f: &Field) -> String {
     let on_off = |on: bool| if on { "off" } else { "on" };
     match f {
         Field::Lead => format!(
-            "space: switch harness ({}) · ↵: type a model like claude:opus@max",
+            "↵: choose from list · space: next ({})",
             harnesses(&o.cur.lead.harness, false)
         ),
         Field::Worker => format!(
-            "space: switch harness ({}) · ↵: type a model like pi:openai/gpt-5.5@high",
+            "↵: choose from list · space: next ({})",
             harnesses(&o.cur.worker.harness, false)
         ),
         Field::Reviewer => {
@@ -164,7 +176,7 @@ fn row_hint(o: &Onboard, f: &Field) -> String {
                 .as_ref()
                 .map_or("none", |r| r.harness.as_str());
             format!(
-                "space: switch harness ({}) · ↵: type a model like codex:gpt-5.5@high",
+                "↵: choose from list · space: next ({})",
                 harnesses(cur, true)
             )
         }
@@ -457,7 +469,7 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
     match f {
         Field::Lead | Field::Worker | Field::Reviewer => vec![
             format!("Harnesses found on this machine: {}.", kinds()),
-            "A SPEC is KIND[:MODEL][@EFFORT], e.g. claude:opus@max, pi:openai/gpt-5.5@high.".into(),
+            "↵: pick one, then a model; Custom… types a SPEC like claude:opus@max.".into(),
         ],
         Field::Workers => vec![
             "Starter workers `up` starts beside the lead.".into(),
@@ -525,7 +537,7 @@ fn summary_lines(o: &Onboard) -> Vec<Line<'static>> {
 const HELP: &[(&str, &str)] = &[
     ("↑↓ / j k", "move"),
     ("space", "change the selected value (cycle / toggle)"),
-    ("↵", "edit it as text (SPEC, number, key, host)"),
+    ("↵", "choose from a list (harness rows) or type a value"),
     ("+ / -", "workers count"),
     ("s", "skip the step: keep what is there"),
     ("n / →", "next step"),
@@ -677,6 +689,9 @@ pub fn draw(f: &mut Frame, o: &Onboard) {
     nav(o).render(f, buttons, o.focus, ACCENT);
     f.render_widget(Paragraph::new(keys_line(o)), keys);
 
+    if o.picker.is_some() {
+        draw_picker(f, o, area);
+    }
     if o.help {
         let r = centered(area, 60, HELP.len() as u16 + 4);
         f.render_widget(Clear, r);
@@ -717,6 +732,110 @@ pub fn draw(f: &mut Frame, o: &Onboard) {
     }
 }
 
+/// The picker popup on a screen of `area`: centred, as wide as its
+/// longest entry, one row per entry (as many as fit).
+pub fn picker_rect(p: &Picker, area: Rect) -> Rect {
+    let w = p
+        .items
+        .iter()
+        .map(|i| {
+            let (l, n) = i.label();
+            l.chars().count() + n.chars().count() + 1
+        })
+        .max()
+        .unwrap_or(10)
+        .max(p.title().chars().count())
+        + 6;
+    centered(area, w as u16, p.items.len() as u16 + 2)
+}
+
+/// The first entry shown in a popup with `h` entry rows.
+fn picker_offset(p: &Picker, h: usize) -> usize {
+    offset(p.sel, h).min(p.items.len().saturating_sub(h.max(1)))
+}
+
+/// Draw the open harness picker over the screen (`o.picker`).
+pub fn draw_picker(f: &mut Frame, o: &Onboard, area: Rect) {
+    let Some(p) = &o.picker else { return };
+    let r = picker_rect(p, area);
+    let h = r.height.saturating_sub(2) as usize;
+    let skip = picker_offset(p, h);
+    let lines: Vec<Line> = p
+        .items
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .take(h)
+        .map(|(i, item)| {
+            let (label, note) = item.label();
+            let sel = i == p.sel;
+            let mark = if p.current == Some(i) { "● " } else { "  " };
+            let mut spans = vec![
+                Span::styled(if sel { "›" } else { " " }, Style::default().fg(ACCENT)),
+                Span::styled(mark, Style::default().fg(ACCENT)),
+                Span::styled(label, row_style(sel).add_modifier(Modifier::BOLD)),
+            ];
+            if !note.is_empty() {
+                let st = if note == "(not installed)" {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    dim()
+                };
+                spans.push(Span::styled(format!(" {note}"), st));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(ACCENT))
+                .title(Span::styled(p.title(), bold().fg(ACCENT))),
+        ),
+        r,
+    );
+}
+
+/// A key while the picker is open: ↑↓ / k j move, ↵ picks, esc (or q)
+/// cancels. `false` when no picker is open.
+pub fn picker_key(o: &mut Onboard, k: KeyEvent) -> bool {
+    if o.picker.is_none() {
+        return false;
+    }
+    match k.code {
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => o.pick_move(true),
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => o.pick_move(false),
+        KeyCode::Enter => o.pick_selected(),
+        KeyCode::Esc | KeyCode::Char('q') => o.pick_cancel(),
+        _ => {}
+    }
+    true
+}
+
+/// A click while the picker is open: on an entry picks it; outside the
+/// popup closes it.
+pub fn picker_click(o: &mut Onboard, area: Rect, col: u16, row: u16) {
+    let Some(p) = &o.picker else { return };
+    let r = picker_rect(p, area);
+    let inside = col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
+    if !inside {
+        return o.pick_cancel();
+    }
+    let h = r.height.saturating_sub(2) as usize;
+    if row > r.y && row < r.y + r.height - 1 {
+        let i = picker_offset(p, h) + (row - r.y - 1) as usize;
+        if i < p.items.len() {
+            if let Some(p) = o.picker.as_mut() {
+                p.sel = i;
+            }
+            o.pick(i);
+        }
+    }
+}
+
 /// One key. Returns what the terminal side must do, if anything.
 pub fn key(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
     if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
@@ -731,6 +850,9 @@ pub fn key(o: &mut Onboard, k: KeyEvent) -> Option<Action> {
             KeyCode::Char('y') | KeyCode::Char('q') => return Some(Action::Quit),
             _ => o.confirm_quit = false,
         }
+        return None;
+    }
+    if picker_key(o, k) {
         return None;
     }
     if let Some((_, text)) = o.editing.as_mut() {
@@ -794,6 +916,10 @@ pub fn press(o: &mut Onboard, b: Button) -> Option<Action> {
 /// button under it (focusing it), when no overlay or edit is open.
 pub fn click(o: &mut Onboard, area: Rect, col: u16, row: u16) -> Option<Action> {
     if o.help || o.confirm_quit || o.editing.is_some() {
+        return None;
+    }
+    if o.picker.is_some() {
+        picker_click(o, area, col, row);
         return None;
     }
     let b = nav(o).hit(areas(o, area)[BUTTONS], col, row)?;

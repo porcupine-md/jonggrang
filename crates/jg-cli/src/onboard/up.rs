@@ -313,6 +313,7 @@ impl UpWizard {
         self.set_cursor(0);
         self.editing_session = None;
         self.team.editing = None;
+        self.team.picker = None;
     }
 
     pub fn next(&mut self) {
@@ -558,6 +559,10 @@ pub fn key(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
         }
         return None;
     }
+    if super::tui::picker_key(&mut w.team, k) {
+        w.flash = w.team.flash.take();
+        return None;
+    }
     if let Some((_, text)) = w.team.editing.as_mut() {
         match k.code {
             KeyCode::Enter => {
@@ -631,6 +636,11 @@ pub fn press(w: &mut UpWizard, b: Button) -> Option<UpAction> {
 /// button under it (focusing it), when no overlay or edit is open.
 pub fn click(w: &mut UpWizard, area: Rect, col: u16, row: u16) -> Option<UpAction> {
     if w.help || w.editing_session.is_some() || w.team.editing.is_some() {
+        return None;
+    }
+    if w.team.picker.is_some() {
+        super::tui::picker_click(&mut w.team, area, col, row);
+        w.flash = w.team.flash.take();
         return None;
     }
     let b = nav_of(w).hit(areas(area)[3], col, row)?;
@@ -826,6 +836,12 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
         ]
     };
     let mut v = Vec::new();
+    if w.team.picker.is_some() {
+        v.extend(k("↑↓", "move"));
+        v.extend(k("↵", "choose"));
+        v.extend(k("esc", "cancel"));
+        return Line::from(v);
+    }
     if w.editing_session.is_some() || w.team.editing.is_some() {
         v.extend(k("↵", "done"));
         v.extend(k("esc", "cancel"));
@@ -867,7 +883,7 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
 
 const HELP: &[(&str, &str)] = &[
     ("↑↓ / j k", "move"),
-    ("space / ↵", "choose the row; ↵ edits a text field"),
+    ("space / ↵", "choose the row (↵ on a harness: a list)"),
     ("+ / -", "workers count"),
     ("s", "skip the step: keep what is there"),
     ("n / →", "next step"),
@@ -967,6 +983,9 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
     f.render_widget(Paragraph::new(shown), inner);
     nav_of(w).render(f, buttons, w.focus, ACCENT);
     f.render_widget(Paragraph::new(keys_line(w)), keys);
+    if w.team.picker.is_some() {
+        super::tui::draw_picker(f, &w.team, area);
+    }
     if w.help {
         let r = centered(area, 56, HELP.len() as u16 + 2);
         f.render_widget(Clear, r);
