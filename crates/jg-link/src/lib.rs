@@ -1,4 +1,4 @@
-//! Durable link bus on `.jonggrang/state.db`. See ARCHITECTURE.md "Link bus".
+//! Durable link bus on `.jonggrang/state.db`. See docs/architecture.md "Link bus".
 use jg_proto::*;
 use rusqlite::{params, Connection, Row};
 use std::path::Path;

@@ -6,7 +6,7 @@ I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59
 
 ## Summary checklist
 
-| # | Item (ARCHITECTURE.md) | Status | Evidence |
+| # | Item (architecture.md) | Status | Evidence |
 |---|---|---|---|
 | 1 | `cargo test --workspace` | PASS | 108 passed, 0 failed, 1 ignored |
 | 2 | `cargo clippy --workspace --all-targets -D warnings` | PASS | exit 0, 0 warnings |
@@ -170,5 +170,5 @@ Applied after this validation. Each fix has a regression test that reproduces th
 | D10 | CLI `task done` and MCP `task_done` check the assignee and active status before reading or acking the inbox. | `jg-cli` `done_by_non_assignee_keeps_inbox`; `jg-mcp` `task_done_by_non_assignee_keeps_inbox` |
 | D11 | `claude_window`: `JG_CONTEXT_WINDOW` overrides. Otherwise the window is 1,000,000 when `message.model` contains `[1m]` or usage is above 200k, else 200,000. | `jg-hook` `d11_context_window_by_model` |
 | D12 | Managed `pre_tool` heartbeats with status `working`, plus Pi's `context_used`; it does not parse the transcript. | `jg-hook` `d12_heartbeat_on_pre_tool` |
-| Gap: Bash writes | New `bash-guard` (`jg-hook/src/bashwatch.rs` plus `decide.rs::bash_guard`). Bash `pre_tool` saves a `git status` snapshot and `post_tool` compares against it. Own and free paths are captured with the base taken from `HEAD`, and free paths are added to the lease. A changed path in another task's lease that the command names → post_tool block plus a `lease.violation` event. If the command does not name it → only `lease.suspect` (likely the holder's own concurrent edit). The Pi extension now sends `tool_call_id`. Limits are documented in ARCHITECTURE.md. | `jg-hook` `bash_write_into_other_lease_blocks_post_tool`, `bash_write_own_and_free_paths_captured` |
+| Gap: Bash writes | New `bash-guard` (`jg-hook/src/bashwatch.rs` plus `decide.rs::bash_guard`). Bash `pre_tool` saves a `git status` snapshot and `post_tool` compares against it. Own and free paths are captured with the base taken from `HEAD`, and free paths are added to the lease. A changed path in another task's lease that the command names → post_tool block plus a `lease.violation` event. If the command does not name it → only `lease.suspect` (likely the holder's own concurrent edit). The Pi extension now sends `tool_call_id`. Limits are documented in architecture.md. | `jg-hook` `bash_write_into_other_lease_blocks_post_tool`, `bash_write_own_and_free_paths_captured` |
 | Gap: `.env` via Bash | `security::check_secret_file_read` checks the file arguments of reader commands (`cat/less/head/grep/source/./base64/…`) and `< file` redirections. It uses the same predicate as `block-sensitive-files`, so a git-ignored `.env` and `.env.example` follow the Read-tool rule. | `jg-hook` `bash_reads_of_sensitive_files_blocked` |

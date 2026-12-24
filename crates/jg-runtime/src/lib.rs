@@ -1,4 +1,4 @@
-//! candi socket client. See ARCHITECTURE.md and `jonggrang runtime api schema --json`.
+//! candi socket client. See docs/architecture.md and `jonggrang runtime api schema --json`.
 //!
 //! candi is Jonggrang's fork of herdr (`herdr/` in this repository). The wire
 //! protocol is herdr's, unchanged; only names and paths differ. This client

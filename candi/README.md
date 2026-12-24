@@ -13,7 +13,7 @@ The JSON API wire format (method names, params, events) is unchanged from herdr
 0.9.5, so herdr API clients work against candi once they point at candi's
 socket. See [`NOTICE`](./NOTICE) for attribution and the list of modifications.
 
-Within Jonggrang (`../ARCHITECTURE.md`), `crates/jg-runtime` is the typed
+Within Jonggrang (`../docs/architecture.md`), `crates/jg-runtime` is the typed
 client for candi's socket.
 
 ## Build

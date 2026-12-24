@@ -1,0 +1,205 @@
+# How agents are guarded
+
+Hooks are handed to every agent at launch (or come from `init`'s project
+files) and call `jonggrang hook`. They are the real boundary, not the prompt.
+
+**Leases.** Claiming a task leases its `paths`. An edit to a path another task
+leases is blocked, and the block names the owner. A path nobody leases is
+added to the agent's own lease (auto-extend), so unplanned files are still
+tracked. Leases drop on done, review, blocked, retry or cancel. `jonggrang lease list`
+shows who holds what. Symlinks are checked both as written and as the real
+target. Two tasks may not hold overlapping globs. Overlap is decided segment
+by segment, so `tests/codex*.rs` and `tests/policies.rs`, or `assets/codex*`
+and `assets/opencode*`, can be leased by different tasks at once.
+
+**Bash.** Edit and Write are checked before they run. So is an edit that
+touches several files in one call (Codex `apply_patch`): every file it adds,
+updates, deletes or moves is checked first. One file in another task's lease
+denies the whole patch and names that file, and no lease is taken for the
+others. A shell command is checked after, against `git status`. A write into another task's lease that
+the command named is a violation: the agent must undo it by hand. Jonggrang
+does not revert it (the holder may have uncommitted work there). Do not
+`git checkout`, `git restore` or `git reset` a shared file to "fix" that.
+
+**Gate.** `accept` is a shell command run from the project root when the task
+is finished. Pass: the task is done and jonggrang commits **only the paths
+that task touched** (plus every other change under its own leases that no
+hook recorded: a modified, staged or deleted tracked file, or an untracked
+file that is neither ignored nor build output; these are listed in a
+`task.commit_extra` event), as `tN: <title>`, with `Jonggrang-Task` and
+`Jonggrang-Agent` trailers — or, while the team has a live reviewer, the task
+waits in `approval` until a reviewer approves it (see Review). Fail: the task
+goes to `review` and its leases are released. Done is also refused while link
+messages are unread. Context use is shown on the board but never blocks
+anything: each agent's harness compacts on its own. Humans retry with
+`jonggrang task retry tN`.
+
+**task_wait.** If a worker needs another task's output first, it waits
+(`jonggrang task wait --on tN` and/or `--path P`, plus `--reason`) and stops.
+The task stays claimed, keeps its leases, and the board wakes the agent when
+the dependency is done or the path is free (or if the dependency is blocked,
+in review, or reclaimed). A wait that would cycle is refused.
+
+**Lease requests.** A worker that needs a file another task leases asks the
+holder with `lease_request {path, reason}` instead of just waiting: the holder
+gets a link message saying how to answer, and the asker is told when the file
+is free (meanwhile it keeps working or `task_wait {path}`). The holder gives
+the glob up with `lease_release {glob}` (refused, releasing nothing, once its
+town task touched a file under it) or replies why not; `lease_requests` lists
+the open ones. The lead sees `⇄ lease request #7: …` in its board update and
+steps in only if they cannot agree.
+
+**Split and handoff.** A task that turns out too big can be split
+(`task_split {keep_paths, parts}`): the task keeps `keep_paths` (every file
+it already touched must match) and the parts are queued as new tasks, with
+their own paths, gate and deps. One the assignee cannot finish goes back with
+`task_handoff {note, to?}`: the next assignee (or `to`) sees the note in
+`task_next`. Both are for the task's own assignee; the lead hears about them
+(`⑂ t3 split …`, `⇄ t3 handed off …`).
+
+**Review.** With a `reviewer` agent on the team (`role: reviewer` in
+`jonggrang.yaml`, or `agent add --role reviewer`), a passed gate makes the
+task `approval` instead of `done`: the commit is made, but it is not final.
+The board prompts each idle reviewer; `review_next` claims a task and says
+how to see the change (`jonggrang diff tN`), then `review_approve {task}`
+makes it `done` (dependents may start) or `review_reject {task, reason}`
+sends it back to the queue for its previous assignee, who gets the reason as
+the task note and a link message. Without a live reviewer a passed gate is
+`done` at once. The board shows `◇` for tasks awaiting review and who is
+reviewing them.
+
+**Review lanes.** Each reviewer has a `focus` (`code` by default; `focus:
+security` in `jonggrang.yaml`, or `agent add --role reviewer --focus
+security`; or `e2e`), shown on the board as `reviewer-2 [security]`, and claims only
+tasks in its lane. The `review:` block says which lanes a task needs:
+
+```yaml
+review:
+  required: [code, security]   # default [code]
+  lanes:
+    security:
+      paths: [crates/jg-hook/**, candi/src/server/**]   # applies only to tasks touching these
+```
+
+A lane is required only while a live reviewer of that focus exists. The task
+is `done` when every lane it needs is approved; a reject in any lane sends it
+back to its assignee and clears the other lanes' approvals (the next commit
+is a new revision). A task can override the lanes with `reviews: [..]`
+(`task add --reviews code,security`; `[]` = no review). The board shows each
+lane, e.g. `◇ code ✔ · security …`.
+
+**Security lane.** A reviewer with `focus: security` runs the diff review
+of the [security-audit skill](https://github.com/cloudflare/security-audit-skill)
+(MIT, by Cloudflare). jonggrang runs the skill's own node scripts (Node.js
+18+ and git needed) and does not reimplement them:
+
+```bash
+jonggrang security install            # the pinned commit, into ~/.config/jonggrang/skills/security-audit
+jonggrang security install --ref <sha> --force   # another reviewed commit
+jonggrang doctor                      # checks node, git and the installed copy (content hash)
+```
+
+The reviewer is prompted with the steps: `jonggrang security packet tN`
+builds the review packet of the task's commits (`build-packet.cjs`, with the
+repository's threat model and `.jonggrang/security/baseline.json` when there
+is one) into `.jonggrang/reviews/tN/`; the reviewer follows the packet with
+read-only tools and writes its JSON reply to `review-output.txt`; `jonggrang
+security gate tN` runs `gate.cjs` and approves the lane (exit 0) or rejects
+it with the findings (1). A change with nothing to review (packet exit 10) is
+approved at once. An incomplete review (2: no or malformed reply; 4: the
+packet did not hold the whole diff) is never approved: the lead is told.
+Exit 3 asks for the skill's optional second check (one read-only
+sub-agent with `review-check.md`, then `gate tN --verdicts …`, or `gate tN
+--no-check` when the harness cannot start one). While it holds a security
+review the hooks keep the reviewer read-only: no edits but its reply files,
+no shell but `jonggrang security packet|gate …`, `jonggrang diff …` and
+read-only commands (`cat`, `rg`, `grep`, `ls`, `git show/log/diff`, …). It
+cannot reinstall the skill: `install` is refused to it, and `install --from`
+is a development option that never takes a path inside the project.
+
+```yaml
+review:
+  required: [code, security]
+  lanes:
+    security:
+      fail_on: never          # critical | high | medium | low | never (default never; then high)
+      min_confidence: medium  # high | medium | low (default medium)
+```
+
+Start with `fail_on: never` (the skill's advice): read the comments, write
+the `Not wanted` entries of the project's `THREAT-MODEL.md` (jonggrang's own is
+[threat-model.md](threat-model.md)), then switch to `high`.
+`jonggrang security audit [--dry-run]` prints the skill's plan and cost
+estimate for a full audit of the repository (`advise.cjs`); the full
+multi-agent audit is documented in the skill's `UNIT-REVIEW.md`, not started
+by jonggrang.
+
+**E2e lane.** A reviewer with `focus: e2e` (`agent add --role reviewer
+--focus e2e`) runs the [end-to-end scenarios](e2e.md) that cover a
+task. The board prompts it with `jonggrang e2e review tN`, which:
+
+1. lists the paths the task's commits touched and picks the scenarios whose
+   `covers:` globs match one (`jonggrang e2e review tN --plan` prints them);
+2. exports the task's last commit (`git archive`) to
+   `target/e2e-lane/src-<reviewer>`, builds it there (`CARGO_TARGET_DIR`
+   `target/e2e-lane/target`) and runs `jonggrang e2e run --json <scenarios>`
+   with that binary and that commit's `e2e/` (`--here` uses the current
+   binary and `./e2e` instead);
+3. approves the lane when no scenario FAILed, with a note listing each one
+   and its time (`e2e: passed worker-flow (41.2s), branch (9.8s)`), or
+   rejects it with the failing scenarios' error and pane tails, sent to the
+   task's assignee. Skips, `known_fail` scenarios (XFAIL) and a change no
+   scenario covers do not block: the note says so.
+
+The lane applies only to tasks that touch its `paths`; without a `paths`
+entry the default is the code the scenarios drive: `candi/src/client/**`,
+`candi/src/server/**`, `candi/src/remote/**`, `candi/src/session.rs`,
+`crates/jg-cli/src/{agentcmd,relayout,board,team,compact,branch,clone,link,pane}.rs`
+and `crates/jg-runtime/**`.
+
+```yaml
+review:
+  required: [code, e2e]
+  lanes:
+    e2e:
+      paths: [candi/src/**, crates/jg-runtime/**]   # optional: replaces the default
+agents:
+  - name: reviewer-2
+    role: reviewer
+    harness: claude
+    focus: e2e
+```
+
+`--results FILE` decides from a saved `e2e run --json` output instead of
+running (for a rerun of the verdict, and in tests).
+
+**Other policies.** Managed agents cannot read `.env` or `.env.*`, including
+through inline interpreter code (`python -c`, `node -e`, …) or git content
+commands (`git show HEAD:.env`). Environment dumps are blocked for everyone:
+`env`, `printenv`, `set`, `export -p`, `declare -x`/`-p`, `compgen -e`,
+reads of `/proc/*/environ`, and inline interpreter dumps (`os.environ`,
+`process.env`, `%ENV`, `ENV`, awk `ENVIRON`). The check normalises quoting,
+paths and wrappers (`sudo`, `env`, `timeout`, `xargs`, …) first. Reading one
+variable (`echo $X`, `os.environ["X"]`) is allowed. A script on disk that
+prints the environment can't be detected. The lead role may not edit project
+files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
+Stopping is blocked while a claimed or running task is unfinished, or while
+messages are unread. A waiting task may stop.
+
+**Secrets in the environment.** Agent panes start without secret-looking
+variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `*API_KEY*`,
+`*_KEY`, `*_PAT`, `*_DSN`, `AWS_*`, `GH_*`, `DATABASE_URL`). candi removes
+them when it creates the pane, and again in the pane's shell right before the
+agent starts, so values exported by shell rc files are gone too. Each harness
+keeps the keys it signs in with (claude: `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`; codex: `OPENAI_API_KEY`,
+`CODEX_API_KEY`; pi and opencode: the provider API keys). List others agents
+still need under `env_passthrough:` in `jonggrang.yaml` (names or `*` globs),
+for example `env_passthrough: [DATABASE_URL, AWS_*]`. A candi server started
+by an older build only blanks them (`VAR=""`) until it restarts.
+
+Agents talk with `jonggrang link send <name> <message>` (or their MCP /
+`jg_` tools). `link inbox` reads and acknowledges the next batch. `link list`
+shows agents, status and current task. Messages are durable until acked:
+delivered to an idle pane, injected on the next tool call if the agent is
+busy, or shown if it tries to stop.

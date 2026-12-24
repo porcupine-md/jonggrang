@@ -1,0 +1,117 @@
+# Getting started
+
+From a git checkout:
+
+```bash
+cd your-project
+jonggrang init                  # .jonggrang/ (git-ignored) and the team file
+jonggrang doctor
+```
+
+`up` (and `task add` / `task import`) runs `init` on a fresh project by
+itself. State lives in `.jonggrang/state.db` (git-ignored). Project memory
+under `.jonggrang/memory/` is the exception: it is committed with the code.
+
+Agents get jonggrang's hooks and tools when they launch: `up`, `agent add`
+and `agent restart` pass each harness its config with launch flags or env
+(see [Harnesses](teams.md#harnesses)). Files that only embed the jonggrang binary
+path (hook settings, the Pi extension, the opencode plugin) live in
+jonggrang's config dir, `$XDG_CONFIG_HOME/jonggrang/harness/<harness>/`
+(default `~/.config/jonggrang/…`), one copy per binary shared by every
+project and rewritten (atomically) only when it changes. Anything
+project-specific goes under `.jonggrang/launch/<harness>/`. Nothing is
+written into the project tree or into a harness's own home config
+(`~/.claude`, `~/.codex`, …), and `init` writes no harness files.
+
+So a harness you start by hand in the project, outside jonggrang (a bare
+`pi` or `claude`), does not load jonggrang's hooks or tools: that is
+intended. Run agents through `up` / `agent add`.
+
+Older versions of `init` wrote project files (`.claude/settings.json` hooks,
+`.mcp.json`, `.pi/extensions/jonggrang.ts`, `.codex/`, `.opencode/`). `init`
+and `up` now remove them, printing each path: whole files only when they
+carry jonggrang's header, and from shared files only jonggrang's entries
+(the file is deleted when nothing else is left). Until then they win over
+the launch config, so hooks never run twice. `jonggrang doctor` shows where
+each harness's integration lives.
+
+## Add work
+
+One task:
+
+```bash
+jonggrang task add \
+  --title "Todo store" \
+  --goal "Store class in todo/store.py plus tests" \
+  --paths "todo/**,tests/test_store.py" \
+  --accept "python3 -m unittest tests.test_store -v"
+```
+
+Or a plan (validated as a whole, added in one transaction):
+
+```bash
+jonggrang task import examples/todo-demo/plan.yaml
+jonggrang task list
+jonggrang task get t1
+```
+
+A plan is YAML with a `tasks:` list. Each task needs an id (`t1`, or any
+`^[A-Za-z0-9][A-Za-z0-9_.-]*$`), and may set `title`, `goal`, `paths` (lease
+globs, root-relative, no `..`), `deps`, `agent` (`claude` or `pi`), `role`
+(`lead`, `worker` or `reviewer`), `accept` (the gate), `reviews` (review
+lanes, see Review lanes), `graph` and `preview`.
+Unknown fields are errors. Ids already on the board are skipped. See
+`examples/todo-demo/plan.yaml`.
+
+The same flags exist on `task add`: `--title` (required), `--goal`, `--paths`
+(comma-separated), `--deps`, `--agent`, `--role`, `--accept`, `--id`.
+
+A task is ready when it is queued and every dependency is done. `task list
+--status queued` filters the board. Statuses: `queued`, `claimed`, `running`,
+`waiting`, `approval` (gate passed, awaiting a reviewer), `review` (gate
+failed), `blocked`, `done`, `cancelled` (dropped by the lead with `task cancel
+tN --reason "…"`; its queued dependents become blocked).
+
+## Start the team
+
+```bash
+jonggrang up
+# another terminal:
+jonggrang attach
+```
+
+`up` starts a candi session (`--session`, else `$CANDI_SESSION`, else one per
+project named after its directory, with a short hash suffix when another
+project already owns that name) if none is listening, then opens the tabs and agents of the
+team file (see [Teams](teams.md)). With no team file the lead (claude) starts
+alone with `jonggrang board` beside it, plus `files` and `git` tabs; the lead
+plans, then adds workers sized to the work. `--lead SPEC|none` and
+`--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
+a SPEC is `KIND[:MODEL][@EFFORT]`, e.g. `--lead claude:opus@max --workers
+pi:openai/gpt-5.5@high,codex`.
+`--no-kickoff` does not send the opening prompts. `--no-files` skips the files
+tab. `--ask` leaves Claude permission prompts on; the default is full
+automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
+the team it would start.
+
+`attach` joins the session `up` recorded for this project (or `--session`).
+`attach --remote <ssh-target>` joins a team on another machine (see
+[Remote teams](remote.md)).
+
+## Watching the team
+
+Each agent is told its role and the work loop: claim a task, edit only leased
+paths, run the gate, finish. You can watch without the TUI:
+
+```bash
+jonggrang watch          # board + reclaim + nudges + message delivery; exits when all done
+jonggrang status         # one snapshot; --watch redraws every second
+jonggrang events -f      # NDJSON log; --since N skips older events
+```
+
+`watch` and `board` share an orchestrator round (default every 2 seconds,
+`--interval`). Dead panes and agents silent for 10 minutes have their
+claimed work put back on the queue. A waiting agent is never reclaimed for
+silence. Idle workers are nudged toward a ready task; idle reviewers are
+prompted toward tasks awaiting approval; with an `autoscale:` block the
+round also adds and stops workers (see [Teams](teams.md)).

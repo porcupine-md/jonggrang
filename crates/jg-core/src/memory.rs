@@ -1,5 +1,5 @@
 //! Project memory graph: what agents learned, as files committed with the
-//! code. See ARCHITECTURE.md "Project memory".
+//! code. See docs/architecture.md "Project memory".
 //!
 //! One node per file, `.jonggrang/memory/nodes/<ULID>.md` (YAML frontmatter +
 //! markdown body). Nodes are never edited: a revision is a new node that

@@ -9,7 +9,7 @@ tasks:
       Write README.md at the repo root for people trying jonggrang: what it is (multi-agent orchestrator,
       one binary, candi runtime inside, no worktrees), install (scripts/install.sh, PREFIX), a 5-minute
       tour (task add/import, up, attach, board keys, files, git), how agents are guarded (hooks, leases,
-      gate, task_wait), project memory, and links to ARCHITECTURE.md / ROADMAP.md. Only document commands
+      gate, task_wait), project memory, and links to docs/architecture.md / docs/roadmap.md. Only document commands
       that exist: check `jonggrang --help` and each subcommand's --help. Keep it under ~250 lines.
     paths: ["README.md"]
     accept: test -s README.md && ! grep -n "relief\|druk" README.md

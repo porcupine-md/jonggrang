@@ -1,4 +1,4 @@
-//! MCP server over stdio (JSON-RPC 2.0, newline-delimited). See ARCHITECTURE.md.
+//! MCP server over stdio (JSON-RPC 2.0, newline-delimited). See docs/architecture.md.
 //!
 //! Hand-rolled: one JSON-RPC message per line on `input`, one reply per line on
 //! `output`. Notifications (no `id`) get no reply. Tool failures are reported

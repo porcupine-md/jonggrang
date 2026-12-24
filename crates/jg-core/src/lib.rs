@@ -1,4 +1,4 @@
-//! SQLite ledger: tasks, leases, changesets, agents, events. See ARCHITECTURE.md.
+//! SQLite ledger: tasks, leases, changesets, agents, events. See docs/architecture.md.
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::json;

@@ -1,5 +1,5 @@
 //! `memory *`: the project memory graph for humans (and Pi's `jg_mem_*`
-//! tools, through `--json`). See ARCHITECTURE.md "Project memory".
+//! tools, through `--json`). See docs/architecture.md "Project memory".
 use crate::project::{agent_opt, Project};
 use crate::style::*;
 use crate::task::print_json;

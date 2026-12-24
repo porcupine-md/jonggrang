@@ -1,4 +1,4 @@
-//! Universal hook: normalise -> policies -> render. See ARCHITECTURE.md "Hooks".
+//! Universal hook: normalise -> policies -> render. See docs/architecture.md "Hooks".
 //!
 //! Policies by event (first Block wins; contexts are joined):
 //! - pre_tool: block-sensitive-files, block-secret-commands, commit-convention

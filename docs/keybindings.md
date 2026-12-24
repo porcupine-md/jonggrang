@@ -1,0 +1,71 @@
+# Keybindings
+
+**Terminal (candi).** Press the prefix `ctrl+b`, then the key. `ctrl+b ?`
+lists every key; rebind them under `[keys]` in the candi config.
+
+| Key | Action |
+|---|---|
+| `a` | show the board: focus it, or split one off the focused pane |
+| `m` (also `shift+F10` / Menu, no prefix) | pane menu: everything right-click offers, from the keyboard |
+| `i` | hide the focused agent pane (it keeps running; `agent hide`) |
+| `I` | pick a hidden agent to show again (`agent show`) |
+| `B` | next blocked agent |
+| `v` / `-` | split right / down |
+| `x` / `z` | close / zoom the pane |
+| `h` `j` `k` `l` | focus a pane (`H` `J` `K` `L` swap) |
+| `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab |
+| `w` / `g` | workspaces / find an agent, pane or workspace |
+| `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([details](../candi/docs/next/sessions.md)) |
+| `r` / `[` | resize mode / copy mode |
+| `P` | rename the pane |
+| `b` | toggle the sidebar |
+| `q` | detach (the team keeps running) |
+
+The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
+project: Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
+agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
+agent list opens that agent's pane menu, so you can reach these items without
+finding the pane first.
+
+- **Hidden agents ▸** lists every parked agent of the project, on any pane
+  (the board's too). Picking one brings it back to its home tab and re-applies
+  that tab's layout. If the home tab is gone, it is recreated, or the agent
+  lands in the agents tab. `ctrl+b I` and `jonggrang agent show` do the same.
+- **Move to tab ▸** moves the pane, board or agent, into another tab of its
+  workspace (never the `hidden` parking tab), or into a **New tab**, and
+  focuses it there.
+- **Send right-clicks to pane** hands right-clicks on that pane to the program
+  running in it: a TUI with its own mouse menu gets the click, and candi's
+  menu no longer opens there. It only applies while that program has turned
+  on mouse reporting. The item then reads **Use Candi right-click menu**. To
+  switch back, open the menu from the keyboard (`ctrl+b m` or `shift+F10`)
+  and pick it. To pass right-clicks through only while holding a modifier,
+  set `right_click_passthrough_modifier` (e.g. `"alt"`) in the candi config
+  instead.
+
+**Board.** `jonggrang board` stays open after everything is done (a "all
+done" banner). `?` opens help.
+
+| Key | Action |
+|---|---|
+| `j` / `k` | select a task (`g` / `G` first / last) |
+| Enter | jump to that worker's pane |
+| `d` | diff of the selected task (`jonggrang diff t1`) |
+| `f` | open the task's file in the viewer |
+| `D` | uncommitted changes |
+| `r` | retry a review or blocked task (`task retry`) |
+| `b` | block the task and tell its worker |
+| `l` | link messages |
+| `m` | project memory (Enter shows a node) |
+| `[` / `]` | select an agent (▸) |
+| `a` | add an agent: role, harness, name, tab (`agent add --save`) |
+| `x` | stop the selected agent, after a confirm (`agent stop`) |
+| `n` | rename the selected agent (`agent rename --save`) |
+| `y` | cycle the selected agent's tab layout (`layout --save`) |
+| `h` | hide or show the selected agent's pane (`agent hide` / `agent show`) |
+| `o` | agent menu for the selected agent |
+| `?` | help |
+| `q` | quit |
+
+`f` and `D` only work inside the candi session; the board will not take over
+its own terminal.

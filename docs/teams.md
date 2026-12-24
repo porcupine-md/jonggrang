@@ -1,0 +1,354 @@
+# Teams
+
+`jonggrang.yaml` (written by `init`, committed) says what `up` starts:
+
+```yaml
+max_agents: 6          # the most agents the team may have, the lead included
+placement: tab         # tab (default: a tab per worker/reviewer) | role | pane (see below)
+tabs:                  # one per candi tab, in order
+  - name: team
+    layout: main-top   # rows | columns | grid | main-top | main-left
+    board: right       # right | bottom | none; the board goes beside agents here...
+  - name: review
+    layout: columns
+# - name: board
+#   kind: board        # ...or in a full-size tab of its own (then no `board:` above)
+  - name: files
+    kind: files        # agents (default) | board | files | git
+  - name: git
+    kind: git
+agents:                # the agents `up` starts, one pane each
+  - name: lead
+    role: lead         # lead | worker | reviewer; at most one lead
+    harness: claude    # claude | pi | codex | opencode
+    tab: team
+    model: opus        # optional: the harness's model form
+    effort: high       # optional: off | minimal | low | medium | high | xhigh | max
+  - name: checker
+    role: reviewer     # any harness can be lead, worker or reviewer
+    profile: deep      # harness, model and effort from `profiles:` (own fields override)
+    tab: review
+    focus: code        # reviewers: the review lane it works (default code; e.g. security)
+    placement: pane    # optional: this agent's own placement (pane: in `tab` above)
+profiles:              # optional: named harness + model + effort
+  deep: {harness: pi, model: openai/gpt-5.5, effort: high}
+env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
+autoscale:             # optional: let the board size the team (off by default)
+  enabled: true
+  min_workers: 1       # never stop below this many workers
+  harnesses: [claude, deep] # harnesses or profiles; added workers take these in turn, balanced
+  idle_secs: 300       # an idle worker is stopped after this long without work
+```
+
+One tab holds the board in total: either `board: right|bottom` on one agents
+tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
+never both. With a board tab, new agents (`agent add`, `--workers`,
+autoscale) go to the first agents tab. `jonggrang setup` offers the board
+`right`, `bottom` or `tab`.
+
+**Placement.** Where workers and reviewers go; the lead and the board stay
+in the main tab:
+
+| `placement` | Panes |
+|---|---|
+| `tab` (default) | a tab per agent, named after it |
+| `role` | one `workers` and one `reviewers` tab, each laid out with that tab's preset (a tab of that name in the file, else grid) |
+| `pane` | agents share the agents tab their entry names (`tab:`), laid out by its preset |
+
+An agent's own `placement:`, `agent add --placement/--tab`, and `jonggrang
+agent place` (the lead's `agent_place`) override it. Tabs run in this order:
+the main tab, workers by number, reviewers, files, git, `hidden` last; a new
+agent's tab is put in its place. Hiding an agent parks its pane in `hidden`
+(its own tab closes) and showing it reopens the tab; stopping it closes its
+tab. After changing `placement:`, `jonggrang layout apply` moves the running
+agents (`team set` and candi Settings → Team do it themselves). Compact mode
+with `placement: tab` only collapses the sidebar.
+
+Errors name the field and its line. Layout presets:
+
+| Preset | Panes |
+|---|---|
+| `rows` | stacked top to bottom |
+| `columns` | side by side |
+| `grid` | near-square, `ceil(sqrt(n))` columns |
+| `main-top` | the first agent (the lead) wide on top, the rest below: stacked, two per row from three up |
+| `main-left` | the first agent tall on the left, the rest stacked on the right |
+
+A personal default can live in `~/.config/jonggrang/jonggrang.yaml`
+(`$XDG_CONFIG_HOME`), same format. When both files exist, `up` asks which to
+use; without a terminal it takes the project file. `--config
+project|global|<path>` picks one without asking. With neither, the lead
+starts alone.
+
+Change a running team:
+
+```bash
+jonggrang agent add --harness pi --save   # next free worker-N, in the board's agents tab (else the first)
+jonggrang agent add --harness pi --model openai/gpt-5.5 --effort high
+jonggrang agent add --profile deep        # harness/model/effort from profiles: (flags override)
+jonggrang agent add --role reviewer --name checker --tab review
+jonggrang agent add --role reviewer --focus security   # reviews the security lane (see review:)
+jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
+jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
+jonggrang agent forget worker-2           # drop a gone agent (no task): its name is free again
+jonggrang agent prune                     # forget every gone agent not holding a task
+jonggrang agent hide worker-2             # park its pane on a `hidden` tab; it keeps running
+jonggrang agent show worker-2             # ... and bring it back (`agent show --all`)
+jonggrang agent rename worker-1 alice --save
+jonggrang agent place worker-1 worker-2 --to pane --tab duo --layout columns   # side by side, now
+jonggrang agent place all --to tab --save # a tab each again, and in jonggrang.yaml
+jonggrang layout apply                    # after editing `placement:`: move the running agents
+jonggrang layout team grid --save         # rearrange a tab without restarting anyone
+jonggrang layout team                     # print its preset
+jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab (placement pane/role)
+jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
+```
+
+`agent add` (and the lead's `agent_add`, the board's `a` and autoscale)
+first reuses a gone agent of the same role, and of the same harness (and
+model, effort and profile) when one is given, that holds no task. It picks the lowest-numbered one and restarts it
+like `agent restart`: same id, name and tab. The team hears
+`worker-3 rejoined …`. Pass `--fresh` to always add a new agent, or set
+`reuse_gone: false` at the top of `jonggrang.yaml` to turn reuse off. A
+`--name` of a gone agent restarts that agent.
+
+**After a reinstall.** Upgrading jonggrang (or a session upgrade, which
+keeps the panes) leaves each agent's `jonggrang mcp` running the old binary,
+and that agent's `task_done` is refused. The board notices. It stops and
+restarts every idle worker and reviewer still on the old binary (same id,
+name, harness, model and tab; a hidden one stays hidden), once per upgrade,
+and tells the lead `worker-2 restarted on the new binary`. A busy agent is
+restarted once its task is out of its hands (done, approval or review). The
+lead is never restarted: it gets one message saying how to reconnect its own
+server (`/mcp` in Claude Code). Set `auto_restart_stale: false` in
+`jonggrang.yaml` to restart by hand instead (`agent stop` + `agent restart`).
+
+The board (`jonggrang board`) and `jonggrang watch` restart themselves too.
+Between two rounds they check whether their own binary was replaced: either
+`/proc/self/exe` shows "(deleted)", or the installed file's fingerprint is
+not the one seen at startup. If so they re-exec the installed binary with the
+same arguments, directory and environment, so the board pane stays where it
+is. The board leaves the alternate screen first. The new process logs `board
+restarted on the new jonggrang build` and emits a `board.reexec` event. They
+try once per new build: if the exec fails they keep running and the header
+says `jonggrang was updated — press R to restart the board`. With
+`auto_restart_stale: false` they only show that notice. `R` on the board
+restarts it at any time. The board runs its rounds (kickoffs, wake-ups,
+nudges, reviewer prompts) on their own thread. A pane whose output is not
+being read therefore no longer stops orchestration. A failing round or read,
+or rounds that stall, is shown in red in the board header.
+
+`agent add` stops at `max_agents` (`--force` overrides). `agent stop` refuses
+the lead without `--force`. `--save` writes the change to the team file `up`
+used. The lead does the same with its `agent_add`, `agent_stop`,
+`agent_restart`, `agent_forget`, `agent_hide`, `agent_show` and `agent_rename`
+tools (refused for other roles; the lead cannot pass `--force`, so
+`max_agents` is its hard cap). Every change is broadcast to all agents (a
+message to `*`), e.g. `worker-3 joined as worker (pi)`, `worker-2 left; its
+task t4 is back in the queue`, `worker-1 is now alice (id a2); messages to the
+old name still arrive`.
+
+**Model and effort.** Every agent can run its own model and thinking effort:
+`model:` / `effort:` on the agent in `jonggrang.yaml`, `agent add --model M
+--effort E`, the lead's `agent_add {model, effort}`, or a `profile`. The
+ledger records them, so `agent restart` keeps them, and `jonggrang status`
+and the board show them (`worker-2 pi openai/gpt-5.5@high`). Each harness maps
+them to its own flags and refuses levels it cannot express, at load time:
+
+| Harness | Model | Effort | Levels |
+|---|---|---|---|
+| `claude` | `--model M` | `--effort E` | low … max |
+| `pi` | `--model provider/id` | `--thinking E` | all |
+| `codex` | `-m M` | `-c model_reasoning_effort="E"` (`off` → `none`) | off … xhigh |
+| `opencode` | `--model provider/model` | `reasoningEffort` in a generated config (`OPENCODE_CONFIG`, under `.jonggrang/launch/opencode/models/`) | off … xhigh; needs a model |
+
+**Profiles** name a harness + model + effort. An agent's `profile:` fills
+what it leaves out; a task's `profile` (`task add --profile P`, `task_add
+{profile}`) is claimed only by agents started with that profile; autoscale's
+`harnesses` may list profiles. A profile cannot be named like a harness.
+
+Agents have a stable **id** (`a1`, `a2`, … in the ledger and in `JG_AGENT`)
+and an editable, unique **name**. Old names stay as aliases, so any command
+or tool takes a name, a former name or an id. Output shows the current name.
+`jonggrang link send '*' …` messages everyone.
+
+## Autoscale
+
+With an `autoscale:` block enabled, every orchestrator round sizes the team:
+
+- **Add**: while ready tasks whose `paths` are disjoint from each other and
+  from the leases held outnumber the workers that are idle or still starting,
+  one worker is added per round (never past `max_agents`). A task's
+  `profile` or `agent` picks what to add; otherwise `harnesses` (harness or
+  profile names) are balanced over the live workers (a worker counts for its
+  profile, else its harness).
+- **Stop**: once no worker task is ready at all, workers idle for `idle_secs`
+  are stopped, longest first — never below `min_workers`, never one holding a
+  task, never a hidden or still-starting one.
+- The lead gets one `[jonggrang] autoscale:` message per change (`added
+  worker-2 (pi): 3 ready task(s), 2 can run now, 0 idle`) and one line when
+  work waits at `max_agents`. The board log shows the same.
+
+Autoscale adds workers only; add a reviewer yourself.
+
+## Automations
+
+An `automations:` list makes the board act on events by itself. Rules run
+every orchestrator round (after autoscale):
+
+```yaml
+automations:
+  - name: fix-failing          # unique
+    on: gate_failed            # a task failed its gate...
+    count: 2                   # ...for the 2nd time (default 1)
+    do: add_task               # queue `<task>-fix`: same paths, role, harness and gate
+  - name: tell-lead
+    on: task_blocked           # a task was blocked (task_block)
+    do: message
+    to: lead                   # an agent, a role (lead/worker/reviewer) or *
+    text: "{task} is blocked: {note}"
+  - name: nightly
+    on: every
+    interval: 30m              # 45s | 30m | 2h | 1d
+    do: run
+    command: cargo test        # sh -c from the project root, in the background
+  - name: wrap-up
+    on: all_done               # every task is done (once per drained board)
+    do: message
+    to: "*"
+    text: "All tasks done."
+```
+
+| Trigger | Fires | Extra field |
+|---|---|---|
+| `gate_failed` | a task's `count`th gate failure | `count` (default 1) |
+| `task_blocked` | a task is blocked | |
+| `every` | each `interval`, first one interval after the board saw the rule | `interval` |
+| `all_done` | every task is done, once per drained board | |
+
+| Action | Does | Fields |
+|---|---|---|
+| `add_task` | queues a fix task `<task>-fix` with the source task's paths, role, harness and gate (`gate_failed` / `task_blocked` only) | `title`, `goal` (defaults name the failure and the gate output tail) |
+| `message` | sends `text` from `jonggrang` | `to`, `text` |
+| `run` | runs `command` with `sh -c` from the project root, in the background; it gets `JG_AUTOMATION` and `JG_TASK` | `command` |
+
+`title`, `goal` and `text` are templates: `{rule}`, `{task}`, `{title}`,
+`{goal}`, `{note}`, `{output}` (last lines of the task's note, i.e. the gate
+output) and `{count}`. A field that does not fit the rule's trigger or action
+is an error that names its line. Each firing is an `automation.fired` event
+(in `jonggrang events` and the board's RECENT list), and a rule fires at most
+once per trigger key, even across board restarts or with several boards. A
+`run` adds an `automation.run` event with its exit code and output tail.
+
+## Harnesses
+
+Each agent's `harness` picks the coding agent CLI that runs in its pane. Every
+harness is one module in `crates/jg-hook/src/harness/` (a registry): how its
+hook payloads become jonggrang's universal input, how decisions are rendered
+back, how its hooks and tools are handed over at launch, how old project
+files are migrated, and its launch flags. Adding a harness does not touch the CLI, the MCP schema
+or the hook dispatcher.
+
+Shared launch files live in `~/.config/jonggrang/harness/<harness>/<bin-hash>/`
+(`$XDG_CONFIG_HOME`); nothing is written into the project. Model and effort
+come from `--model` / `--effort` (or the team file); a level a harness cannot
+express is refused with the levels it takes. "Docs only" means the adapter
+was built from the CLI's docs and source and has not been run against the
+real CLI yet.
+
+| Harness | Hooks and tools at launch | Model / effort | Jonggrang tools | Status |
+|---|---|---|---|---|
+| `claude` | `--settings settings.json --mcp-config mcp.json` | `--model`; `--effort` low..max | MCP `mcp__jonggrang__*` | tested |
+| `pi` | `--extension jonggrang.ts` | `--model`; `--thinking` off..max | `jg_*` | tested |
+| `codex` | `-c mcp_servers.jonggrang={…} -c hooks={…}` (no files) | `-m`; `-c model_reasoning_effort` (off = none; no max) | MCP `mcp__jonggrang__*` | docs only |
+| `opencode` | `OPENCODE_CONFIG_DIR=<shared>` (plugin, `opencode.json`) | `--model provider/model`; effort as the model's `reasoningEffort` in a generated `OPENCODE_CONFIG` (needs provider/model; no max) | MCP `jonggrang_*` | docs only |
+| `gemini` | `GEMINI_CLI_SYSTEM_SETTINGS_PATH` (hooks + MCP), `--skip-trust` | `--model`; minimal..high as `thinkingLevel`/`thinkingBudget` in a generated system-defaults file | MCP `mcp_jonggrang_*` | docs only |
+| `qwen` | `QWEN_CODE_SYSTEM_SETTINGS_PATH` (hooks), `--mcp-config` | `--model`; `model.reasoningEffort` in a generated system-defaults file | MCP `mcp__jonggrang__*` | docs only |
+| `copilot` | `--plugin-dir` (hooks), `--additional-mcp-config @file` | `--model`; `--effort` (off = none) | MCP `jonggrang-*` | docs only |
+| `kimi` | `--config-file` (the user's config plus our `[[hooks]]`), `--mcp-config` | `--model`; effort `off` (`--no-thinking`) or `high` (`--thinking`) only | MCP, bare tool names | docs only |
+| `omp` | `--extension jonggrang.ts` (the Pi extension) | `--model provider/id`; `--thinking` off..max | `jg_*` | docs only |
+| `qodercli` | `--settings settings.json --mcp-config mcp.json` (`qoder` binary) | `--model`; `--reasoning-effort` off, low..max | MCP `mcp__jonggrang__*` | docs only |
+| `crush` | `CRUSH_GLOBAL_CONFIG=<shared>`: a `crushrc` that sources the user's own, then adds our hooks and MCP server | refused (the interactive `crush` takes no model flag) | MCP `mcp__jonggrang__*` | docs only |
+| `kilo` | `KILO_CONFIG_DIR=<shared>` (plugin), `KILO_CONFIG=kilo.json` (MCP) | `-m provider/model`; effort refused | MCP `jonggrang_*` | docs only |
+
+Not supported (stub slots, `available: false`: `up` and `agent add` refuse
+them), each because jonggrang's hooks or tools cannot reach it at launch
+without writing into the project or the CLI's home config. Each module's
+doc comment in `crates/jg-hook/src/harness/` has the sources.
+
+| Harness | Why not |
+|---|---|
+| `droid` | MCP servers only from `~/.factory/mcp.json` or `.factory/` (no flag) |
+| `cursor` | Hooks are not documented for the CLI (`cursor-agent`); users report them failing open; no launch-time hooks file |
+| `amp` | Its pre-tool hook is a plugin, and plugins load only from `.amp/plugins/` or `~/.config/amp/plugins/` |
+| `goose` | Hook plugins only in `~/.agents/plugins/` or the project; `GOOSE_PATH_ROOT` moves config, data and sessions together |
+| `devin` | Hooks and MCP only from `.devin/` or `~/.config/devin/`; `--config` is undocumented |
+| `hermes` | Only `HERMES_HOME`, which replaces the whole home (credentials and sessions too) |
+| `mastracode` | No flag or env for extra hooks/MCP; needs a custom `runTui` launcher instead of the binary |
+| `antigravity` | Hooks/MCP only from `~/.gemini/config/` or `.agents/`; plugins only via `agy plugin install` |
+| `grok` | For the TUI only `GROK_HOME` (a full home swap); `--plugin-dir` is for `grok agent stdio` |
+| `letta` | Hooks deprecated for mods, which load from `~/.letta/mods/` only (per the docs) |
+
+`jonggrang harness list [--json]` shows every harness: whether jonggrang
+supports it, whether its CLI is on PATH (and where), its `--version`, and
+where its integration lives (launch flags or launch env).
+
+Each harness lists how its config can be handed over, in order of
+preference: launch flags, then an env variable pointing at an extra config,
+then project files (a last resort for a harness that takes neither; none of
+the supported ones needs it). The launch uses the first that works. Project
+files left by an older `init` win over all of them until `init`/`up`
+removes them.
+
+Codex loads a project's own `.codex/` config only in a
+trusted directory, and it would normally ask about that once per directory.
+An unattended agent can't answer that question. Agents started by `up`
+without `--ask`, by `agent add` or by autoscale therefore get a per-run
+override (`-c projects={"<root>"={trust_level="trusted"}}`, for the project
+root and its git root). Nothing is written to `~/.codex/config.toml`. With
+`up --ask` the override is left out and Codex asks as usual. Codex also runs
+with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
+
+## Global team config
+
+`jonggrang setup` creates or edits `~/.config/jonggrang/jonggrang.yaml`
+(`$XDG_CONFIG_HOME`), the team `up` uses in projects without their own file.
+`jonggrang init` runs the same team wizard on the project's `jonggrang.yaml`
+(after asking which harnesses to wire, defaulting to the ones on PATH), with
+the same flags.
+
+On a terminal the wizard asks: the lead, starter workers (how many; all the
+same or each its own), a reviewer (or none), profiles, `max_agents`, team tab
+layout, board position, files and git tabs, and `reuse_gone`. Every agent is
+a SPEC, `KIND[:MODEL][@EFFORT]`: `claude`, `claude:opus@max`,
+`pi:openai/gpt-5.5@high`, `codex@high` (split on the first `:` and the last
+`@`). An existing file is loaded and every answer is pre-filled with its
+current value (Enter keeps it). Writing edits the file in place: only the
+top-level keys whose value changed are rewritten; comments, order and the
+keys the wizard does not ask about (`autoscale:`, `automations:`,
+`env_passthrough:`) stay as they are. The change is shown as a diff and
+confirmed. Comments inside a rewritten key are lost: then the old file is
+kept as `jonggrang.yaml.bak`, and the run says so. A new file starts from
+the defaults (for `init`, the commented example).
+
+```bash
+jonggrang setup                                   # interactive
+jonggrang setup --lead claude:opus@max --worker pi:openai/gpt-5.5@high --workers 2 --yes
+jonggrang setup --reviewer codex@high --profile deep=pi@high --print   # show, write nothing
+jonggrang init --agents claude,codex --lead claude@high --workers 1 --yes
+jonggrang team show [--global] [--json]           # the config as the wizard sees it
+jonggrang team set [--global] --reviewer none     # the same flags, no questions, writes
+```
+
+Flags (all optional; unspecified keys keep the file's values):
+`--lead SPEC`, `--worker SPEC` (repeat; replaces the workers),
+`--workers N` (with `--worker` the last one is repeated up to N; alone the
+workers are cut or the last one repeated), `--reviewer SPEC|none`,
+`--profile NAME=SPEC` (repeat; `NAME=none` removes one), `--max-agents N`,
+`--layout`, `--board right|bottom|tab`, `--files`/`--no-files`,
+`--git`/`--no-git`, `--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
+`init` adds `--agents` (harnesses to wire). Without a terminal: `setup`
+writes only with `--yes` (else it prints the YAML); `init` and `team set`
+write. A bad SPEC is refused naming its flag. The file is validated like
+`jonggrang.yaml` and written atomically. `up --lead/--workers` and
+`agent add --spec` take the same SPEC form.

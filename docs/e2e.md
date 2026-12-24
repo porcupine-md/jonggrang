@@ -1,0 +1,105 @@
+# End-to-end tests
+
+Unit and integration tests use fakes. `jonggrang e2e run` drives the real
+thing: the binary under test, a real candi session, real panes, real MCP
+servers, real gates and commits.
+
+```bash
+cargo build -p jg-cli
+./target/debug/jonggrang e2e list                     # the scenarios in e2e/
+./target/debug/jonggrang e2e run                      # all of them
+./target/debug/jonggrang e2e run worker-flow branch   # by name, file stem or prefix
+./target/debug/jonggrang e2e run --keep live-handoff  # keep the sandbox dir to look at
+./target/debug/jonggrang e2e run --real claude worker-flow   # the real harness where `real_ok`
+./target/debug/jonggrang --json e2e run               # machine-readable report
+cargo test -p jg-cli --test e2e_smoke                 # worker-flow, headless, as a cargo test
+```
+
+Each scenario prints `PASS`, `FAIL`, `SKIP` (a `requires:` check failed,
+with the reason) or `XFAIL` (it failed and is marked `known_fail`: a known
+product bug), with its time. A failure also prints the step, the last lines
+of every pane and a ledger excerpt (tasks, agents, leases, recent events).
+The exit status is 1 when anything FAILs.
+
+**Isolation.** Every scenario gets a fresh sandbox under `/tmp/jg-e2e-<id>`:
+a git repository, its own candi session `jg-e2e-<id>` (never one of yours),
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` inside the sandbox (so jonggrang's
+and candi's config, sessions and harness launch files stay there; your
+`~/.config` is never touched), every inherited `JG_*`, `CANDI_*` and
+`HERDR_*` variable removed, and a `bin/` first on `PATH` with the binary
+under test (`$JG_E2E_BIN`, else the running binary) and a fake for every
+harness. `HOME` is kept, so `--real` harnesses keep their login. Teardown
+always runs, also after a failure, a timeout or Ctrl-C: it stops the
+session, kills every process that carries the sandbox's `E2E_SANDBOX`
+marker and removes the directory (unless `--keep`).
+
+**The fake harness.** `bin/claude`, `bin/pi`, … run `jonggrang e2e
+fake-agent`, so `up` and `agent add` start it exactly like the real CLI.
+It records its argv and environment in `$E2E_RECORDS/agent-<id>.json`
+(`cmdline` is one line, for regex checks), then works through its own
+`jonggrang mcp` server like an agent: a worker reads its inbox, claims a
+task, appends a line to each plainly named leased file and calls
+`task_done` (again, while it is refused for unread messages); a reviewer
+approves code reviews and leaves the security lane to the scenario; a lead
+idles. Every action is printed to its pane as `e2e-fake: …`.
+
+**Scenario files** (`e2e/*.yaml`):
+
+```yaml
+name: worker-flow            # default: the file stem
+description: one line
+timeout: 180                 # seconds for the whole scenario (default 120)
+real_ok: true                # may run with --real claude|pi (timeouts x10)
+covers: [crates/jg-core/**]  # source globs it exercises: the e2e review lane runs it for them
+known_fail: "why"            # a failure is XFAIL; a pass says to drop the mark
+requires:                    # all must exit 0, else SKIP with the reason
+  - {run: "command -v script", reason: "needs script(1)"}
+env: {NAME: "value with ${E2E_ID}"}   # for every step
+files: {src/a.txt: "a\n"}    # committed in the sandbox repo before step 1
+steps:
+  - run: jonggrang task add --id t1 --title T --paths src/a.txt --accept true
+    as: lead                 # JG_AGENT/JG_ROLE of that agent
+    exit: 0                  # a code, `any` or `nonzero` (default 0)
+    expect: 'regex'          # on stdout+stderr; not_expect: too
+    save: VAR                # expect's first group -> ${VAR} and $VAR
+    stdin: '...'
+    env: {K: v}
+    timeout: 30              # seconds (default 30)
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server   # background, killed at teardown
+  - wait: jonggrang e2e api session.list     # re-run until exit and expect hold
+    expect: 'jg-e2e'
+  - pane: {agent: worker-1}  # or {tab: team} or {id: w1:p3}; the screen, wrapped lines joined
+    expect: 'e2e-fake: claimed t1'
+  - task: {id: t1, status: done, assignee: worker-1}
+  - agent: {name: worker-1, status: '^(idle|working)$', role: worker, kind: claude}   # present: false
+  - lease: {glob: src/a.txt, task: t1}       # or held: false
+  - layout:                  # the team workspace in candi
+      tabs: [team, worker-1, reviewer]       # exactly, in order
+      has_tabs: [team]
+      no_tabs: [hidden]
+      agents: {worker-1: worker-1}           # agent -> its pane's tab
+      panes: {team: 2}                       # tab -> number of panes
+teardown:                    # always run after the steps, best effort
+  - run: ...
+```
+
+Steps run with `sh -c` in the sandbox repository. Checks poll every 100 ms
+until they hold or time out: no fixed sleeps. Variables, as `$NAME` in
+commands and `${NAME}` anywhere: `E2E_ROOT` (the repository), `E2E_SANDBOX`,
+`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, plus saved ones. Two
+hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw
+call on the session's socket; `session.*` jobs are waited for) and
+`jonggrang e2e screen [PANE]`.
+
+**Remote.** `remote-attach` runs against the SSH host `$JG_E2E_REMOTE`
+(default `l4`) and is skipped when key auth to it fails. On the host it
+uses one private dir, `~/.cache/jg-e2e/<id>/`: the binary under test is
+uploaded there (never to `~/.local/bin`), and the sandbox's `ssh` wrapper
+puts `$E2E_REMOTE_PREFIX` in front of every remote command, so that dir's
+`bin` comes first on `PATH` (attach finds the upload and installs nothing)
+and the remote `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`
+(the session, its data, drop uploads) point into it. Teardown stops that
+session, kills only processes started from that dir and removes it.
+
+Product bugs a scenario finds are not fixed in the scenario: it is marked
+`known_fail` with the reason until the fix lands.

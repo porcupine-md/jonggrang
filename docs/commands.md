@@ -1,0 +1,46 @@
+# Useful commands
+
+| Command | What |
+|---|---|
+| `jonggrang init` | create `.jonggrang/`; create or edit the team file with the team wizard; remove harness files older inits wrote into the project |
+| `jonggrang setup` | create or edit the global team config (the same wizard) |
+| `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags |
+| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
+| `jonggrang lease list` | who holds which glob |
+| `jonggrang diff tN` | that task's changes, from its base to the file now |
+| `jonggrang up` / `attach` | start the team / join the session (`attach --remote <ssh-target>`: on another machine) |
+| `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
+| `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
+| `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |
+| `jonggrang layout <tab> [preset]` | show or change a tab's layout |
+| `jonggrang compact on\|off\|status` | small-screen mode: hide workers and reviewers, board on its own tab; `off` undoes it |
+| `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
+| `jonggrang files` / `git` | viewer and git UI |
+| `jonggrang link …` | `send`, `inbox`, `list` |
+| `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
+| `jonggrang events` | event log |
+| `jonggrang report` | session report: tasks, times, gate failures, commits (`--json`, `--html FILE`) |
+| `jonggrang doctor` | candi, CLIs, hooks (project files or passed at launch), database |
+| `jonggrang skill` | the playbook agents read first (`skill --list`) |
+| `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
+| `jonggrang runtime …` | the embedded candi CLI |
+
+`jonggrang <command> --help` is the contract. If this file and `--help`
+disagree, trust `--help`.
+
+## Session report
+
+`jonggrang report` summarises a session from the event log. Per task it shows
+the title, assignees, wall time from claim to done, gate runs and failures
+(with the failing check's tail while the task still holds it), waits,
+handoffs, review rejections and the commit. Per agent it shows the tasks done
+and the busy time (time holding a task, minus waits). Totals cover the whole
+window.
+
+```bash
+jonggrang report                        # since the last `jonggrang up`
+jonggrang report --since 2h             # or an event seq, or an RFC 3339 time
+jonggrang report --all                  # the whole event log
+jonggrang --json report                 # machine-readable
+jonggrang report --html report.html     # also write one self-contained page (light and dark, no scripts)
+```
