@@ -257,9 +257,9 @@ impl App {
         argv.extend(params.args);
         // Unset the requested variables in the shell, then exec the agent.
         let argv = scrub.wrap_argv(argv);
-        let command = crate::platform::interactive_shell_command(&argv, &shell_name)
-            .ok_or(AgentStartError::InvalidArgument)?;
-        let bytes = crate::app::api_helpers::encode_api_submission(runtime, &command);
+        if crate::platform::interactive_shell_command(&argv, &shell_name).is_none() {
+            return Err(AgentStartError::InvalidArgument);
+        }
         let timeout = Duration::from_millis(
             params
                 .timeout_ms
@@ -268,20 +268,30 @@ impl App {
         if timeout <= AGENT_START_SETTLE_DELAY || timeout > MAX_AGENT_START_TIMEOUT {
             return Err(AgentStartError::InvalidTimeout);
         }
+        // A long command goes into a private launcher script and the shell
+        // gets a short line: a tty in canonical mode refuses lines past
+        // MAX_CANON (1024 bytes on macOS).
+        let line = crate::platform::agent_launcher::launch_line(&argv, &shell_name)
+            .map_err(|err| {
+                AgentStartError::InputFailed(format!("cannot write agent launcher script: {err}"))
+            })?
+            .ok_or(AgentStartError::InvalidArgument)?;
+        let bytes = crate::app::api_helpers::encode_api_submission(runtime, &line.command);
 
-        runtime
-            .validate_input_submission(&bytes)
-            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
+        if let Err(err) = runtime.validate_input_submission(&bytes) {
+            line.discard();
+            return Err(AgentStartError::InputFailed(err.to_string()));
+        }
 
         let now = Instant::now();
-        let terminal = self
-            .state
-            .terminals
-            .get_mut(&terminal_id)
-            .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
+        let Some(terminal) = self.state.terminals.get_mut(&terminal_id) else {
+            line.discard();
+            return Err(AgentStartError::TargetUnavailable(params.pane_id.clone()));
+        };
         terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
         if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
             terminal.clear_agent_name();
+            line.discard();
             return Err(AgentStartError::InputFailed(err.to_string()));
         }
         if let Some(session) = persisted_agent_session {

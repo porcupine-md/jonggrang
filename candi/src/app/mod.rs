@@ -2744,6 +2744,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_agent_start_line_goes_through_a_launcher_script() {
+        let mut app = test_app();
+        let workspace = Workspace::test_new("agent-start-long-line");
+        let root = workspace.tabs[0].root_pane;
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        let pane_id = app.pane_info(0, root).unwrap().pane_id;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&root]
+            .attached_terminal_id
+            .clone();
+        let (runtime, mut receiver) =
+            crate::terminal::TerminalRuntime::test_with_channel_capacity(80, 24, 4);
+        app.terminal_runtimes.insert(terminal_id.clone(), runtime);
+
+        let prompt = "it's $HOME \"quoted\" ".repeat(100);
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req_agent_start_long".into(),
+            method: crate::api::schema::Method::AgentStart(crate::api::schema::AgentStartParams {
+                name: "reviewer".into(),
+                kind: "pi".into(),
+                pane_id,
+                args: vec!["--append-system-prompt".into(), prompt.clone()],
+                timeout_ms: Some(4_000),
+                env_remove: vec!["*TOKEN*".into(), "AWS_*".into()],
+                env_keep: Vec::new(),
+            }),
+        });
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["result"]["type"], "agent_started", "{response}");
+
+        let typed = receiver.try_recv().unwrap();
+        let typed = String::from_utf8_lossy(&typed).to_string();
+        assert!(typed.len() < 300, "{typed}");
+        let start = typed.find('/').expect("launcher path");
+        let path: String = typed[start..]
+            .chars()
+            .take_while(|ch| *ch != '\'' && !ch.is_whitespace())
+            .collect();
+        let script = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(script.starts_with("#!/bin/sh\nrm -f -- \"$0\"\nexec 'sh' '-c' "));
+        assert!(script.contains(&crate::platform::agent_launcher::posix_quote(&prompt)));
+        assert!(script.contains("'--append-system-prompt'"));
+    }
+
+    #[tokio::test]
     async fn failed_agent_start_input_rolls_back_and_can_retry() {
         let mut app = test_app();
         let workspace = Workspace::test_new("agent-start-input-failure");

@@ -5,6 +5,17 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
+## [Unreleased]
+
+### Fixed
+
+- macOS: starting an agent with a long launch command (the pi reviewer, for
+  one) failed with `agent_start_input_failed: input contains a 1119-byte
+  line but the terminal is in canonical mode with a 1024-byte limit`, and a
+  retry never helped. candi now types a long command through a private,
+  self-deleting launcher script, so no harness or argument set can pass the
+  tty's line limit on any OS.
+
 ## [0.31.1] - 2026-12-24
 
 0.31.0 was tagged but never published (macOS signing failed in the release
@@ -141,6 +152,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[Unreleased]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...HEAD
 [0.31.1]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.1
 [0.31.0]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/porcupine-md/jonggrang/releases/tag/v0.30.0

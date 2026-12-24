@@ -449,6 +449,19 @@ before `exec`, which covers shell rc exports (the names come from awk
 `ENVIRON`). Against an older server that answers `invalid_env`, jg-runtime
 retries once with blank values instead.
 
+Long launch lines. `agent.start` types the launch command (the `sh -c`
+scrub wrapper, the harness and its args) into the pane's shell as one line.
+A tty in canonical mode refuses a line longer than `MAX_CANON`, which is
+1024 bytes on macOS (4096 on Linux), and the scrub patterns plus a skill
+prompt pass that easily. So a command longer than 512 bytes is written to a
+launcher script instead (`platform/agent_launcher.rs`): a random name in
+`$TMPDIR/candi-launch-<uid>/`, a directory candi creates 0700 and refuses
+if it is not private to the user, the file itself 0700. The shell gets a
+short `sh '<script>'` line. The script removes itself and then `exec`s the
+same quoted argv, so the env scrub, agent detection and the pane's agent
+state are unchanged. It holds nothing the typed line would not have held.
+Scripts a shell never ran are swept after a day.
+
 ## Project memory
 
 What agents learn (decisions, gotchas, conventions, facts, module notes) is

@@ -111,85 +111,85 @@ fn pane_request(pane_id: &str, text: &str) -> Request {
 }
 
 #[tokio::test]
-async fn canonical_api_rejection_writes_nothing_and_allows_same_name_retry() {
-    for agent_start in [false, true] {
-        let (master, mut slave) = pty_pair();
-        set_canonical(&slave, true);
-        let limit = unsafe { libc::fpathconf(slave.as_raw_fd(), libc::_PC_MAX_CANON) } as usize;
-        assert_eq!(limit, 1024);
-        let handle = PtyIoActor::spawn(PtyIoActorConfig {
-            pane_id: 1,
-            master_fd: master,
-            initially_quiesced: false,
-            on_read: Box::new(|_| PtyReadResult::empty()),
-            on_reader_exit: None,
-        })
-        .unwrap();
-        let (mut app, pane_id, terminal_id) = app_with_actor(handle);
-        // Check encoded bytes, including Enter, and reject the entire input even
-        // when a preceding line would fit. Agent arguments cannot contain LF.
-        let rejected = if agent_start {
-            vec!["é".repeat(limit / 2)]
-        } else {
-            vec![
-                "é".repeat(limit / 2),
-                "x".repeat(limit),
-                format!("first line\n{}", "x".repeat(limit)),
-            ]
-        };
-        for text in rejected {
-            let request = if agent_start {
-                start_request(&pane_id, &text)
-            } else {
-                pane_request(&pane_id, &text)
-            };
-            let response: serde_json::Value =
-                serde_json::from_str(&app.handle_api_request(request)).unwrap();
-            assert_eq!(
-                response["error"]["code"],
-                if agent_start {
-                    "agent_start_input_failed"
-                } else {
-                    "pane_send_failed"
-                }
-            );
-            assert!(response["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("canonical mode"));
-            let terminal = &app.state.terminals[&terminal_id];
-            assert!(terminal.agent_name.is_none());
-            assert!(terminal.managed_agent_kind().is_none());
-            assert!(terminal.persisted_agent_session.is_none());
-            app.state.assert_invariants_for_test();
-        }
-        let request = if agent_start {
-            start_request(&pane_id, "retry")
-        } else {
-            pane_request(&pane_id, "retry")
-        };
+async fn canonical_api_rejection_writes_nothing_and_allows_retry() {
+    let (master, mut slave) = pty_pair();
+    set_canonical(&slave, true);
+    let limit = unsafe { libc::fpathconf(slave.as_raw_fd(), libc::_PC_MAX_CANON) } as usize;
+    assert_eq!(limit, 1024);
+    let handle = PtyIoActor::spawn(PtyIoActorConfig {
+        pane_id: 1,
+        master_fd: master,
+        initially_quiesced: false,
+        on_read: Box::new(|_| PtyReadResult::empty()),
+        on_reader_exit: None,
+    })
+    .unwrap();
+    let (mut app, pane_id, terminal_id) = app_with_actor(handle);
+    // Check encoded bytes, including Enter, and reject the entire input even
+    // when a preceding line would fit.
+    for text in [
+        "é".repeat(limit / 2),
+        "x".repeat(limit),
+        format!("first line\n{}", "x".repeat(limit)),
+    ] {
         let response: serde_json::Value =
-            serde_json::from_str(&app.handle_api_request(request)).unwrap();
-        assert!(response.get("error").is_none(), "{response}");
-        let received = String::from_utf8(read_line(&mut slave)).unwrap();
-        assert!(received.contains("retry"));
-        assert!(!received.contains("first line") && !received.contains('é'));
-        if agent_start {
-            assert_eq!(
-                app.state.terminals[&terminal_id].agent_name.as_deref(),
-                Some("worker")
-            );
-        } else {
-            assert_eq!(received, "retry\n");
-            let text = "x".repeat(limit - 1);
-            let response: serde_json::Value =
-                serde_json::from_str(&app.handle_api_request(pane_request(&pane_id, &text)))
-                    .unwrap();
-            assert!(response.get("error").is_none(), "{response}");
-            assert_eq!(read_line(&mut slave), format!("{text}\n").as_bytes());
-        }
+            serde_json::from_str(&app.handle_api_request(pane_request(&pane_id, &text))).unwrap();
+        assert_eq!(response["error"]["code"], "pane_send_failed");
+        assert!(response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("canonical mode"));
+        let terminal = &app.state.terminals[&terminal_id];
+        assert!(terminal.agent_name.is_none());
         app.state.assert_invariants_for_test();
     }
+    let response: serde_json::Value =
+        serde_json::from_str(&app.handle_api_request(pane_request(&pane_id, "retry"))).unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(read_line(&mut slave), b"retry\n");
+    let text = "x".repeat(limit - 1);
+    let response: serde_json::Value =
+        serde_json::from_str(&app.handle_api_request(pane_request(&pane_id, &text))).unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(read_line(&mut slave), format!("{text}\n").as_bytes());
+    app.state.assert_invariants_for_test();
+}
+
+#[tokio::test]
+async fn long_agent_start_fits_a_canonical_tty_through_a_launcher() {
+    let (master, mut slave) = pty_pair();
+    set_canonical(&slave, true);
+    let limit = unsafe { libc::fpathconf(slave.as_raw_fd(), libc::_PC_MAX_CANON) } as usize;
+    let handle = PtyIoActor::spawn(PtyIoActorConfig {
+        pane_id: 1,
+        master_fd: master,
+        initially_quiesced: false,
+        on_read: Box::new(|_| PtyReadResult::empty()),
+        on_reader_exit: None,
+    })
+    .unwrap();
+    let (mut app, pane_id, terminal_id) = app_with_actor(handle);
+    // Over the tty's line limit inline: typed as a short launcher line.
+    let argument = "é".repeat(limit);
+    let response: serde_json::Value =
+        serde_json::from_str(&app.handle_api_request(start_request(&pane_id, &argument))).unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    let received = String::from_utf8(read_line(&mut slave)).unwrap();
+    assert!(received.len() < 512, "{received}");
+    assert!(received.starts_with("sh "), "{received}");
+    let path = received
+        .trim_end()
+        .trim_start_matches("sh ")
+        .trim_matches('\'')
+        .to_string();
+    let script = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(script.contains(&argument));
+    assert_eq!(
+        app.state.terminals[&terminal_id].agent_name.as_deref(),
+        Some("worker")
+    );
+    app.state.assert_invariants_for_test();
 }
 
 #[tokio::test]
