@@ -24,6 +24,7 @@ mod harnesscmd;
 mod hook;
 mod link;
 mod memory;
+mod onboard;
 mod orchestrate;
 mod pane;
 mod project;
@@ -208,6 +209,10 @@ enum Cmd {
     Git(files::GitArgs),
     /// Check candi, agent CLIs, hooks and the database.
     Doctor,
+    /// Guided setup (in progress): `onboard --check` reports the tools,
+    /// harnesses, candi integrations and config this machine has.
+    #[command(hide = true)]
+    Onboard(onboard::OnboardArgs),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -514,11 +519,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     }
     let cmd = match cli.cmd {
         Cmd::Setup(a) => return globalsetup::run(a, json),
+        Cmd::Onboard(a) => return onboard::run(a, json),
         c => c,
     };
     let root = project::resolve_root(cli.root.as_deref());
     match cmd {
-        Cmd::Setup(_) => unreachable!("handled above"),
+        Cmd::Setup(_) | Cmd::Onboard(_) => unreachable!("handled above"),
         Cmd::Init(a) => setup::init(&root, a, json),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor => setup::doctor(&root, json),

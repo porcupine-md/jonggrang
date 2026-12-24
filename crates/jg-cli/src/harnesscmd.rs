@@ -67,8 +67,13 @@ pub fn rows(
 /// First non-empty line of `exe --version` (stdout, else stderr), or
 /// `None` when it fails or takes longer than [`VERSION_TIMEOUT`].
 pub fn version_of(exe: &Path) -> Option<String> {
+    version_with(exe, "--version")
+}
+
+/// [`version_of`] with another flag (`ssh -V`).
+pub fn version_with(exe: &Path, flag: &str) -> Option<String> {
     let mut child = Command::new(exe)
-        .arg("--version")
+        .arg(flag)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
