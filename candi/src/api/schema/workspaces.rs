@@ -25,6 +25,11 @@ cli_params! {
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         pub env: HashMap<String, String> => Field::new(HashMap::new())
             .input(bindings::environment().order(2)),
+        /// Mark the new workspace as a linked Git worktree space (as
+        /// `worktree.open` does) when `cwd` is one; ignored otherwise.
+        /// jonggrang sets it for the spaces `jonggrang branch` creates.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        pub worktree: bool => Field::new(false),
     }
 }
 

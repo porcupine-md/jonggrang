@@ -92,6 +92,13 @@ branch --help`). `--no-team` only creates the worktree.
 
 In a shell pane (pane menu, **Split down**), `branch close` asks about the push, lists what would be lost and asks to confirm. The space leaves the sidebar. The branch stays.
 
+The space menu of a branch space has **Close branch…**. Right-click the
+space in the sidebar. It asks to confirm, then runs `jonggrang branch close
+<branch> --no-push --yes` on the server: no push, the folder is deleted and
+the branch stays. It is there for every space `jonggrang branch` or **New
+branch…** created, also after a session restore, because candi records the
+space as a linked Git worktree.
+
 `branch close [branch-or-slug]` closes a branch team. With no name it
 closes the branch worktree you are in. The steps:
 

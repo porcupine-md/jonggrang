@@ -4472,6 +4472,10 @@
                 "string",
                 "null"
               ]
+            },
+            "worktree": {
+              "description": "Mark the new workspace as a linked Git worktree space (as\n`worktree.open` does) when `cwd` is one; ignored otherwise.\njonggrang sets it for the spaces `jonggrang branch` creates.",
+              "type": "boolean"
             }
           },
           "type": "object"

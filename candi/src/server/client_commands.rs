@@ -282,6 +282,19 @@ mod tests {
             actual.remove("session.job.result").as_deref(),
             Some("44f6cebac36535a3a7c96a09b21751d5c20a052d2f6513d81e4b6c529275f66c")
         );
+        // Explicitly gated additive field: workspace.create's optional
+        // `worktree` (default false, omitted when false). v1 clients never
+        // send it and older servers ignore it, so both directions keep
+        // working. Pin the new shape here; the v1 fixture keeps the old one.
+        let mut expected = expected;
+        assert_eq!(
+            expected.remove("workspace.create").as_deref(),
+            Some("b9dc2df43776d7d73bea576ef31b25276604c42a1c91e66e5bde8715119936ac")
+        );
+        assert_eq!(
+            actual.remove("workspace.create").as_deref(),
+            Some("fef29367cd79dfc63ddf61c5b84076260d618e52ef25bee2a4fe4bc27c8eea11")
+        );
 
         assert_eq!(
             actual, expected,

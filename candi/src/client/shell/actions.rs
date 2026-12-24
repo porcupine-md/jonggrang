@@ -112,6 +112,7 @@ impl ClientShellState {
                                     focus: true,
                                     label: None,
                                     env: Default::default(),
+                                    worktree: false,
                                 },
                             ),
                             outcome,

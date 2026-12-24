@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
@@ -65,6 +65,10 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
+        let worktree = params
+            .worktree
+            .then(|| linked_worktree_membership(&cwd))
+            .flatten();
         match self.create_workspace_with_launch_env(cwd, params.focus, extra_env) {
             Ok(index) => {
                 if let Some(label) = params.label {
@@ -72,6 +76,11 @@ impl App {
                         workspace.set_custom_name(label);
                         crate::logging::workspace_renamed(&workspace.id);
                     }
+                }
+                if let Some(membership) = worktree {
+                    // Before the open events, so the first snapshot already
+                    // shows it as a linked worktree space.
+                    self.set_worktree_membership(index, membership, false);
                 }
                 self.emit_workspace_open_events(index);
                 encode_success(
@@ -377,6 +386,30 @@ fn workspace_not_found(id: String, workspace_id: &str) -> String {
     )
 }
 
+/// The worktree-space membership `workspace.create {worktree: true}` gives a
+/// workspace in `cwd`: only when `cwd` is a linked Git worktree. Same shape
+/// as `worktree.open`: the repo's common Git dir is the key, the main
+/// checkout the repo root, the linked checkout the checkout path.
+fn linked_worktree_membership(cwd: &Path) -> Option<crate::workspace::WorktreeSpaceMembership> {
+    let space = crate::workspace::git_space_metadata(cwd)?;
+    if !space.is_linked_worktree {
+        return None;
+    }
+    let common = Path::new(&space.key);
+    let repo_root = match common.file_name().and_then(|name| name.to_str()) {
+        Some(".git") => common.parent().map(Path::to_path_buf),
+        _ => None,
+    }
+    .unwrap_or_else(|| common.to_path_buf());
+    Some(crate::workspace::WorktreeSpaceMembership {
+        key: space.key.clone(),
+        label: space.repo_name,
+        repo_root,
+        checkout_path: space.repo_root,
+        is_linked_worktree: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +481,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                worktree: false,
             },
         );
 
@@ -509,6 +543,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                worktree: false,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -529,6 +564,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                worktree: false,
             },
         );
         let error: ErrorResponse = serde_json::from_str(&invalid).unwrap();
@@ -542,6 +578,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                worktree: false,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&captured).unwrap();
@@ -555,6 +592,117 @@ mod tests {
         );
         shutdown_test_runtimes(&mut app);
         let _ = std::fs::remove_dir_all(&source_cwd);
+    }
+
+    // `jonggrang branch` creates its space with plain workspace.create in a
+    // linked worktree; `worktree: true` marks it like worktree.open does, so
+    // the space menu offers "Close branch…" and the mark is saved.
+    #[tokio::test]
+    async fn workspace_create_marks_a_linked_worktree_when_asked() {
+        use super::super::test_support::{exiting_test_command, shutdown_test_runtimes};
+        use crate::config::ShellModeConfig;
+
+        let base = std::env::temp_dir().join(format!(
+            "candi-ws-worktree-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let repo = base.join("app");
+        let linked = base.join("app.clones").join("feat-x");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {}", args.join(" "));
+        };
+        git(&repo, &["init", "--quiet"]);
+        git(&repo, &["config", "user.email", "candi@example.invalid"]);
+        git(&repo, &["config", "user.name", "Candi Test"]);
+        std::fs::write(repo.join("README.md"), "x\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "--quiet", "-m", "initial"]);
+        git(
+            &repo,
+            &["worktree", "add", "--quiet", "-b", "feat/x", linked.to_str().unwrap()],
+        );
+
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.default_shell = exiting_test_command().into();
+        app.state.shell_mode = ShellModeConfig::NonLogin;
+        app.state.workspaces = vec![Workspace::test_new("first")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.ensure_test_terminals();
+        shutdown_test_runtimes(&mut app);
+
+        let create = |app: &mut App, cwd: &Path, worktree: bool| {
+            let response = app.handle_workspace_create(
+                "req".into(),
+                WorkspaceCreateParams {
+                    source_workspace_id: None,
+                    cwd: Some(cwd.display().to_string()),
+                    focus: false,
+                    label: Some("branch".into()),
+                    env: Default::default(),
+                    worktree,
+                },
+            );
+            let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+            assert!(matches!(
+                success.result,
+                ResponseResult::WorkspaceCreated { .. }
+            ));
+            app.state.workspaces.len() - 1
+        };
+
+        // Asked, in a linked worktree: marked as one.
+        let marked = create(&mut app, &linked, true);
+        let space = app.state.workspaces[marked]
+            .worktree_space()
+            .cloned()
+            .expect("marked as a worktree space");
+        assert!(space.is_linked_worktree);
+        assert_eq!(
+            crate::worktree::canonical_or_original(&space.checkout_path),
+            crate::worktree::canonical_or_original(&linked)
+        );
+        assert_eq!(
+            crate::worktree::canonical_or_original(&space.repo_root),
+            crate::worktree::canonical_or_original(&repo)
+        );
+        let info = app.workspace_info(marked);
+        assert!(info.worktree.is_some_and(|w| w.is_linked_worktree));
+        // Saved with the session, and valid on restore.
+        assert_eq!(
+            crate::persist::restored_worktree_space_membership(Some(space.clone())),
+            Some(space)
+        );
+
+        // Not asked: unmarked, as before.
+        let plain = create(&mut app, &linked, false);
+        assert!(app.state.workspaces[plain].worktree_space().is_none());
+        // Asked, but the main checkout is no linked worktree: unmarked.
+        let main = create(&mut app, &repo, true);
+        assert!(app.state.workspaces[main].worktree_space().is_none());
+
+        shutdown_test_runtimes(&mut app);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn app_with_linked_worktree() -> App {

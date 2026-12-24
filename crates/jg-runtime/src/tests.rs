@@ -203,6 +203,32 @@ fn create_workspace_uses_root_pane() {
 }
 
 #[test]
+fn create_workspace_in_a_branch_clone_asks_for_a_worktree_space() {
+    let (_d, h, rx) = fake_server(vec![ok(json!({
+        "type": "workspace_created",
+        "workspace": { "workspace_id": "w4" },
+        "root_pane": { "pane_id": "w4-p1" },
+    }))]);
+    let mut pane = spec();
+    pane.cwd = PathBuf::from("/tmp/app.clones/feat-x");
+    h.create_workspace("feat-x", &pane).unwrap();
+    let req = rx.recv().unwrap();
+    assert_eq!(req["method"], "workspace.create");
+    assert_eq!(req["params"]["worktree"], json!(true));
+    assert_eq!(req["params"]["cwd"], "/tmp/app.clones/feat-x");
+}
+
+#[test]
+fn in_branch_clone_needs_a_dot_clones_parent() {
+    use crate::in_branch_clone;
+    assert!(in_branch_clone(Path::new("/x/app.clones/feat-x")));
+    assert!(!in_branch_clone(Path::new("/x/app")));
+    assert!(!in_branch_clone(Path::new("/x/.clones/feat-x")));
+    assert!(!in_branch_clone(Path::new("/x/app.clones/feat-x/sub")));
+    assert!(!in_branch_clone(Path::new("/")));
+}
+
+#[test]
 fn create_workspace_falls_back_to_pane_list() {
     let (_d, h, rx) = fake_server(vec![
         ok(json!({ "type": "workspace_created", "workspace": { "workspace_id": "w3" } })),

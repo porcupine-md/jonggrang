@@ -769,6 +769,16 @@ pub struct TabSummary {
     pub label: String,
 }
 
+/// Whether `cwd` is a `jonggrang branch` checkout: a folder directly inside
+/// `<repo>.clones/` (jg-cli's `clone::clones_dir`). candi still checks that
+/// it is a linked Git worktree before it marks the space.
+pub fn in_branch_clone(cwd: &Path) -> bool {
+    cwd.parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.len() > ".clones".len() && name.ends_with(".clones"))
+}
+
 /// Socket read timeout: the call's own `timeout_ms` (top level or under
 /// `wait`) plus a margin; `agent.wait` without a timeout blocks indefinitely.
 fn read_timeout_for(params: &Value) -> Option<Duration> {
@@ -791,15 +801,19 @@ fn read_timeout_for(params: &Value) -> Option<Duration> {
 impl Runtime for Candi {
     fn create_workspace(&self, label: &str, pane: &PaneSpec) -> Result<(String, String)> {
         const M: &str = "workspace.create";
-        let r = self.call(
-            M,
-            json!({
-                "cwd": pane.cwd.to_string_lossy(),
-                "env": env_json(pane),
-                "label": label,
-                "focus": false,
-            }),
-        )?;
+        let mut params = json!({
+            "cwd": pane.cwd.to_string_lossy(),
+            "env": env_json(pane),
+            "label": label,
+            "focus": false,
+        });
+        if in_branch_clone(&pane.cwd) {
+            // candi marks it a linked worktree space (as its own
+            // worktree.open does), so the space menu offers "Close branch…"
+            // and the mark survives a restore. Older servers ignore it.
+            params["worktree"] = json!(true);
+        }
+        let r = self.call(M, params)?;
         let ws = require_str(&r, &["workspace", "workspace_id"], M)?;
         if let Some(p) = get_str(&r, &["root_pane", "pane_id"]) {
             return Ok((ws, p.to_string()));
