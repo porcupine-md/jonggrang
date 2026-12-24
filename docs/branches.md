@@ -88,9 +88,9 @@ branch --help`). `--no-team` only creates the worktree.
 
 ## Close a branch team
 
-![In candi: Split down from the pane menu, then jonggrang branch close feat/login-page in the new shell pane; answer n to the push and y to the delete; the feat-login-page space leaves the sidebar and git branch still lists feat/login-page](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close-candi.gif)
+![In candi: right-click the feat-login-page space, choose Close branch…, confirm with Enter; a notice says the worktree was removed and branch feat/login-page kept, and the space leaves the sidebar](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close-menu.gif)
 
-In a shell pane (pane menu, **Split down**), `branch close` asks about the push, lists what would be lost and asks to confirm. The space leaves the sidebar. The branch stays.
+Right-click the branch space, choose **Close branch…**, press `↵`. The space leaves the sidebar. The branch stays.
 
 The space menu of a branch space has **Close branch…**. Right-click the
 space in the sidebar. It asks to confirm, then runs `jonggrang branch close
