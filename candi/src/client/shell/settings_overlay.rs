@@ -208,9 +208,8 @@ pub(super) fn render_settings_overlay(
             render_integrations(buffer, content, settings, palette);
         }
         ClientSettingsSection::Team => {
-            choice_hits = crate::client::shell::settings::team::render(
-                buffer, content, settings, palette,
-            );
+            choice_hits =
+                crate::client::shell::settings::team::render(buffer, content, settings, palette);
         }
     }
 

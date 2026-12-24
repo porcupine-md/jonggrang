@@ -542,10 +542,7 @@ impl RemoteCandi {
 
     fn for_platform_program(platform: RemotePlatform, program: &RemoteProgram) -> Self {
         let (install_suffix, executable) = if platform.is_windows() {
-            (
-                String::new(),
-                RemoteExecutable::WindowsPath(program.exe()),
-            )
+            (String::new(), RemoteExecutable::WindowsPath(program.exe()))
         } else {
             let install_suffix = format!(".local/bin/{}", program.name);
             let shell_path = format!("\"$HOME/{install_suffix}\"");
@@ -941,7 +938,12 @@ impl RemoteSsh {
     /// Copy `local` to `remote` (a path of shell-safe characters) on the
     /// server through the attach's SSH transport, bounded by `deadline`.
     #[cfg(unix)]
-    pub(super) fn upload_file(&self, local: &Path, remote: &str, deadline: Instant) -> io::Result<()> {
+    pub(super) fn upload_file(
+        &self,
+        local: &Path,
+        remote: &str,
+        deadline: Instant,
+    ) -> io::Result<()> {
         let file = std::fs::File::open(local)?;
         let child = self
             .command()
@@ -3228,7 +3230,11 @@ fn cached_remote_api_command_for(
             ),
         ));
     }
-    let path = format!("{}{}", shell_quote(&metadata.executable), program.shell_prefix());
+    let path = format!(
+        "{}{}",
+        shell_quote(&metadata.executable),
+        program.shell_prefix()
+    );
     let session = shell_quote(session);
     let script = format!(
         "if capability=$({path} --session {session} remote-api-bridge --check </dev/null 2>/dev/null) && [ \"$capability\" = candi-api-bridge-v1 ]; then\n{}\nelse\n    printf '%s\\n' '{STALE_API_METADATA}' >&2\n    exit 78\nfi",
@@ -6655,11 +6661,13 @@ mod remote_embedded_program_tests {
         let rc = RemoteCandi::for_platform_program(linux(), &jg());
         assert_eq!(rc.install_suffix, ".local/bin/jonggrang");
         assert_eq!(
-            rc.executable.command_for(&jg(), &["status", "client", "--json"]),
+            rc.executable
+                .command_for(&jg(), &["status", "client", "--json"]),
             "\"$HOME/.local/bin/jonggrang\" runtime status client --json"
         );
         assert_eq!(
-            rc.executable.command_for(&jg(), &["--session", "my-proj", "remote-client-bridge"]),
+            rc.executable
+                .command_for(&jg(), &["--session", "my-proj", "remote-client-bridge"]),
             "\"$HOME/.local/bin/jonggrang\" runtime --session my-proj remote-client-bridge"
         );
         // Standalone candi is unchanged.
@@ -6717,11 +6725,15 @@ mod remote_embedded_program_tests {
         )
         .unwrap();
         assert!(
-            script.contains("/home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge --check"),
+            script.contains(
+                "/home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge --check"
+            ),
             "{script}"
         );
         assert!(
-            script.contains("exec /home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge <&3"),
+            script.contains(
+                "exec /home/u/.local/bin/jonggrang runtime --session proj remote-api-bridge <&3"
+            ),
             "{script}"
         );
     }

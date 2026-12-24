@@ -226,10 +226,16 @@ mod program_tests {
 
     #[test]
     fn remote_program_standalone_and_embedded() {
-        assert_eq!(RemoteProgram::for_host(Some("candi"), &[]), RemoteProgram::standalone());
+        assert_eq!(
+            RemoteProgram::for_host(Some("candi"), &[]),
+            RemoteProgram::standalone()
+        );
         let jg = RemoteProgram::for_host(Some("jonggrang"), &["runtime".to_string()]);
         assert_eq!(jg.name, "jonggrang");
-        assert_eq!(jg.args(&["status", "client"]), ["runtime", "status", "client"]);
+        assert_eq!(
+            jg.args(&["status", "client"]),
+            ["runtime", "status", "client"]
+        );
         assert_eq!(jg.shell_prefix(), " runtime");
         assert_eq!(jg.local_remote_command(), "jonggrang runtime --remote");
         assert_eq!(jg.exe(), "jonggrang.exe");

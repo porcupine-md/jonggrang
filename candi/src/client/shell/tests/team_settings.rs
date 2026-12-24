@@ -27,11 +27,9 @@ fn execs(outcome: &ClientShellInput) -> Vec<(String, String, Vec<String>)> {
         .iter()
         .filter_map(|action| match action {
             ClientShellAction::Endpoint { request, .. } => match &request.method {
-                Method::JonggrangExec(params) => Some((
-                    request.id.clone(),
-                    params.root.clone(),
-                    params.args.clone(),
-                )),
+                Method::JonggrangExec(params) => {
+                    Some((request.id.clone(), params.root.clone(), params.args.clone()))
+                }
                 Method::JonggrangRoot(_) | Method::IntegrationList(_) => None,
                 other => panic!("unexpected request {other:?}"),
             },
@@ -123,7 +121,9 @@ fn team_section_loads_edits_and_saves_through_the_server() {
     state.select_settings_section(ClientSettingsSection::Team, &mut outcome);
     let sent = execs(&outcome);
     assert_eq!(
-        sent.iter().map(|(_, root, a)| (root.as_str(), a.clone())).collect::<Vec<_>>(),
+        sent.iter()
+            .map(|(_, root, a)| (root.as_str(), a.clone()))
+            .collect::<Vec<_>>(),
         [
             ("/repo", args(&["--json", "harness", "list"])),
             ("/repo", args(&["--json", "team", "show"])),
@@ -149,12 +149,18 @@ fn team_section_loads_edits_and_saves_through_the_server() {
     state.handle_input_bytes(b"-");
     select_row(&mut state, Row::Agent(Who::Worker(0), Field::Harness));
     state.handle_input_bytes(b"\r");
-    assert_eq!(team(&state).form.as_ref().unwrap().workers[0].spec(), "claude@high");
+    assert_eq!(
+        team(&state).form.as_ref().unwrap().workers[0].spec(),
+        "claude@high"
+    );
     // Model: type into the inline editor.
     select_row(&mut state, Row::Agent(Who::Lead, Field::Model));
     state.handle_input_bytes(b"\r");
     state.handle_input_bytes(b"\x7f\x7f\x7f\x7fsonnet\r");
-    assert_eq!(team(&state).form.as_ref().unwrap().lead.spec(), "claude:sonnet@xhigh");
+    assert_eq!(
+        team(&state).form.as_ref().unwrap().lead.spec(),
+        "claude:sonnet@xhigh"
+    );
 
     // Save: team set with the whole form, on the server.
     select_row(&mut state, Row::Save);
@@ -164,16 +170,38 @@ fn team_section_loads_edits_and_saves_through_the_server() {
     assert_eq!(
         sent[0].2,
         args(&[
-            "--json", "team", "set", "--lead", "claude:sonnet@xhigh", "--worker", "claude@high",
-            "--reviewer", "none", "--max-agents", "6", "--placement", "tab", "--layout",
-            "main-top", "--board", "right", "--files", "--git",
+            "--json",
+            "team",
+            "set",
+            "--lead",
+            "claude:sonnet@xhigh",
+            "--worker",
+            "claude@high",
+            "--reviewer",
+            "none",
+            "--max-agents",
+            "6",
+            "--placement",
+            "tab",
+            "--layout",
+            "main-top",
+            "--board",
+            "right",
+            "--files",
+            "--git",
         ])
     );
-    assert!(crate::api::schema::jonggrang_exec_allowed(&sent[0].2), "the server accepts it");
+    assert!(
+        crate::api::schema::jonggrang_exec_allowed(&sent[0].2),
+        "the server accepts it"
+    );
     let saved = PROJECT.replace("claude:opus@max", "claude:sonnet@xhigh");
     finish(&mut state, &sent[0].0, "jg-3", &saved, true);
     let notice = state.visible_endpoint_notice.as_ref().expect("toast");
-    assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Team config saved", "applies on next up"));
+    assert_eq!(
+        (notice.title.as_str(), notice.body.as_str()),
+        ("Team config saved", "applies on next up")
+    );
     assert!(!team(&state).dirty());
 
     // A CLI refusal is a toast.
@@ -181,7 +209,13 @@ fn team_section_loads_edits_and_saves_through_the_server() {
     state.handle_input_bytes(b"-");
     select_row(&mut state, Row::Save);
     let sent = execs(&state.handle_input_bytes(b"\r"));
-    finish(&mut state, &sent[0].0, "jg-4", "Error: max_agents: 5 is less than the 6 agent(s)\n", false);
+    finish(
+        &mut state,
+        &sent[0].0,
+        "jg-4",
+        "Error: max_agents: 5 is less than the 6 agent(s)\n",
+        false,
+    );
     let notice = state.visible_endpoint_notice.as_ref().expect("toast");
     assert_eq!(notice.title, "Team config not saved");
     assert!(notice.body.contains("max_agents"), "{}", notice.body);
@@ -193,14 +227,22 @@ fn team_section_loads_edits_and_saves_through_the_server() {
     finish(&mut state, &sent[0].0, "jg-5", GLOBAL, true);
     let t = team(&state);
     assert!(t.global && t.form.as_ref().unwrap().workers.is_empty());
-    assert_eq!(t.path.as_deref(), Some("/home/u/.config/jonggrang/jonggrang.yaml"));
+    assert_eq!(
+        t.path.as_deref(),
+        Some("/home/u/.config/jonggrang/jonggrang.yaml")
+    );
 
     // Add worker now: agent add with the chosen SPEC, in the project.
     select_row(&mut state, Row::AddWorker);
     let sent = execs(&state.handle_input_bytes(b"\r"));
     assert_eq!(
-        sent.iter().map(|(_, r, a)| (r.as_str(), a.clone())).collect::<Vec<_>>(),
-        [("/repo", args(&["agent", "add", "--role", "worker", "--spec", "claude"]))]
+        sent.iter()
+            .map(|(_, r, a)| (r.as_str(), a.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            "/repo",
+            args(&["agent", "add", "--role", "worker", "--spec", "claude"])
+        )]
     );
     assert!(crate::api::schema::jonggrang_exec_allowed(&sent[0].2));
 }
@@ -216,16 +258,24 @@ fn without_a_project_the_team_section_is_global() {
     let sent = execs(&outcome);
     // Run in the space's directory, global scope.
     assert_eq!(
-        sent.iter().map(|(_, r, a)| (r.as_str(), a.clone())).collect::<Vec<_>>(),
+        sent.iter()
+            .map(|(_, r, a)| (r.as_str(), a.clone()))
+            .collect::<Vec<_>>(),
         [
             ("/repo", args(&["--json", "harness", "list"])),
             ("/repo", args(&["--json", "team", "show", "--global"])),
         ]
     );
     assert!(team(&state).global);
-    assert!(!team(&state).rows().contains(&super::super::settings::team::Row::AddWorker));
+    assert!(!team(&state)
+        .rows()
+        .contains(&super::super::settings::team::Row::AddWorker));
 }
 
 fn frame_text(frame: &crate::client::frame_output::ComposedFrame) -> String {
-    frame.cells.iter().map(|cell| cell.symbol.as_str()).collect()
+    frame
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect()
 }

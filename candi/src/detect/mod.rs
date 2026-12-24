@@ -209,9 +209,8 @@ pub(crate) fn qodercli_executable(on_path: impl Fn(&str) -> bool) -> &'static st
 
 /// An executable file named `cmd` in a `PATH` directory.
 fn command_on_path(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| dir.join(cmd).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(cmd).is_file()))
 }
 
 pub fn parse_agent_label(agent: &str) -> Option<Agent> {
@@ -1154,7 +1153,11 @@ mod tests {
     #[test]
     fn qodercli_falls_back_to_qoder_on_path() {
         assert_eq!(qodercli_executable(|_| true), "qodercli");
-        assert_eq!(qodercli_executable(|_| false), "qodercli", "neither: the canonical name");
+        assert_eq!(
+            qodercli_executable(|_| false),
+            "qodercli",
+            "neither: the canonical name"
+        );
         assert_eq!(qodercli_executable(|cmd| cmd == "qoder"), "qoder");
         assert_eq!(qodercli_executable(|cmd| cmd == "qodercli"), "qodercli");
     }
@@ -1162,10 +1165,17 @@ mod tests {
     #[test]
     fn crush_has_a_manifest_for_blocked_and_working() {
         assert!(Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Crush));
-        let blocked = "Permission Required\n  bash: rm -rf build\n  Allow   Allow for Session   Deny\n";
-        assert_eq!(detect_state(Some(Agent::Crush), blocked), AgentState::Blocked);
+        let blocked =
+            "Permission Required\n  bash: rm -rf build\n  Allow   Allow for Session   Deny\n";
+        assert_eq!(
+            detect_state(Some(Agent::Crush), blocked),
+            AgentState::Blocked
+        );
         let working = "> fix the tests\n\n⠋ Thinking…\n";
-        assert_eq!(detect_state(Some(Agent::Crush), working), AgentState::Working);
+        assert_eq!(
+            detect_state(Some(Agent::Crush), working),
+            AgentState::Working
+        );
     }
 
     #[test]

@@ -184,7 +184,10 @@ fn team_set_flags(args: &[&str]) -> bool {
                 profile_name(name) && (spec == "none" || agent_spec(spec))
             }),
             "--workers" | "--max-agents" => number(value),
-            "--layout" => matches!(value, "rows" | "columns" | "grid" | "main-top" | "main-left"),
+            "--layout" => matches!(
+                value,
+                "rows" | "columns" | "grid" | "main-top" | "main-left"
+            ),
             "--board" => matches!(value, "right" | "bottom" | "tab"),
             "--placement" => matches!(value, "tab" | "role" | "pane"),
             _ => false,
@@ -234,16 +237,43 @@ mod tests {
             &["--json", "harness", "list"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
-            &["agent", "add", "--role", "worker", "--spec", "pi:openai/gpt-5.5@high"],
+            &[
+                "agent",
+                "add",
+                "--role",
+                "worker",
+                "--spec",
+                "pi:openai/gpt-5.5@high",
+            ],
             &["agent", "add", "--role", "reviewer", "--spec", "codex"],
             &["agent", "add", "--role", "reviewer", "--profile", "deep_1"],
             &[
-                "--json", "team", "set", "--global", "--lead", "claude:opus@max", "--workers",
-                "0", "--reviewer", "none", "--profile", "deep=pi@high", "--profile",
-                "old=none", "--max-agents", "6", "--layout", "main-top", "--board", "tab",
-                "--no-files", "--git",
+                "--json",
+                "team",
+                "set",
+                "--global",
+                "--lead",
+                "claude:opus@max",
+                "--workers",
+                "0",
+                "--reviewer",
+                "none",
+                "--profile",
+                "deep=pi@high",
+                "--profile",
+                "old=none",
+                "--max-agents",
+                "6",
+                "--layout",
+                "main-top",
+                "--board",
+                "tab",
+                "--no-files",
+                "--git",
             ],
-            &["--json", "team", "set", "--worker", "pi@high", "--worker", "codex"],
+            &[
+                "--json", "team", "set", "--worker", "pi@high", "--worker", "codex",
+            ],
             &["--json", "team", "set", "--placement", "role"],
         ] {
             assert!(allowed(args), "{args:?}");
@@ -273,7 +303,9 @@ mod tests {
             &["--json", "team", "set", "--config", "x"],
             &["--json", "team", "set", "--print"],
             &["agent", "add", "--role", "lead", "--spec", "claude"],
-            &["agent", "add", "--role", "worker", "--spec", "claude", "--force"],
+            &[
+                "agent", "add", "--role", "worker", "--spec", "claude", "--force",
+            ],
             &["agent", "add", "--role", "worker", "--profile", "a b"],
         ] {
             assert!(!allowed(args), "{args:?}");

@@ -932,8 +932,7 @@ impl ClientShellState {
                     }) => {
                         let entry = self.jonggrang_jobs.remove(index);
                         if entry.purpose.is_team() {
-                            let result =
-                                outcome_summary(&outcome).map(|_| outcome.stdout.clone());
+                            let result = outcome_summary(&outcome).map(|_| outcome.stdout.clone());
                             return (self.complete_team_job(&entry.purpose, result), Vec::new());
                         }
                         if let JonggrangPurpose::Ledger { root } = &entry.purpose {

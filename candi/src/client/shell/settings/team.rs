@@ -38,8 +38,8 @@ pub(crate) struct HarnessRow {
 }
 
 pub(crate) fn parse_harnesses(stdout: &str) -> Result<Vec<HarnessRow>, String> {
-    let value: serde_json::Value = serde_json::from_str(stdout.trim())
-        .map_err(|error| format!("harness list: {error}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).map_err(|error| format!("harness list: {error}"))?;
     let rows = value
         .as_array()
         .ok_or_else(|| "harness list: not a list".to_owned())?;
@@ -189,7 +189,11 @@ pub(crate) fn team_show_args(global: bool) -> Vec<String> {
 /// `--json team set [--global] …` for the whole form: the wizard rewrites
 /// only what differs from the file. Profiles in `loaded` but no longer in
 /// `form` are removed (`NAME=none`).
-pub(crate) fn team_set_args(form: &TeamForm, loaded: Option<&TeamForm>, global: bool) -> Vec<String> {
+pub(crate) fn team_set_args(
+    form: &TeamForm,
+    loaded: Option<&TeamForm>,
+    global: bool,
+) -> Vec<String> {
     let mut args = strings(&["--json", "team", "set"]);
     if global {
         args.push("--global".into());
@@ -462,7 +466,11 @@ impl TeamSettings {
             Row::Agent(who, Field::Effort) => {
                 if let Some(sel) = self.sel_mut(who) {
                     let mut levels: Vec<Option<String>> = vec![None];
-                    levels.extend(efforts_for(&sel.harness).iter().map(|e| Some((*e).to_owned())));
+                    levels.extend(
+                        efforts_for(&sel.harness)
+                            .iter()
+                            .map(|e| Some((*e).to_owned())),
+                    );
                     sel.effort = cycle(&levels, &sel.effort, step);
                 }
             }
@@ -654,7 +662,8 @@ impl TeamSettings {
             }
             Row::Workers => (
                 "starter workers".into(),
-                form.map(|f| f.workers.len().to_string()).unwrap_or_default(),
+                form.map(|f| f.workers.len().to_string())
+                    .unwrap_or_default(),
             ),
             Row::Reviewer => (
                 "reviewer".into(),
@@ -670,10 +679,22 @@ impl TeamSettings {
                 "placement".into(),
                 form.map(|f| f.placement.clone()).unwrap_or_default(),
             ),
-            Row::Layout => ("layout".into(), form.map(|f| f.layout.clone()).unwrap_or_default()),
-            Row::Board => ("board".into(), form.map(|f| f.board.clone()).unwrap_or_default()),
-            Row::Files => ("files tab".into(), form.map(|f| yn(f.files)).unwrap_or_default()),
-            Row::Git => ("git tab".into(), form.map(|f| yn(f.git)).unwrap_or_default()),
+            Row::Layout => (
+                "layout".into(),
+                form.map(|f| f.layout.clone()).unwrap_or_default(),
+            ),
+            Row::Board => (
+                "board".into(),
+                form.map(|f| f.board.clone()).unwrap_or_default(),
+            ),
+            Row::Files => (
+                "files tab".into(),
+                form.map(|f| yn(f.files)).unwrap_or_default(),
+            ),
+            Row::Git => (
+                "git tab".into(),
+                form.map(|f| yn(f.git)).unwrap_or_default(),
+            ),
             Row::Save => (
                 if self.saving {
                     "saving…".into()
@@ -729,16 +750,15 @@ impl ClientShellState {
             .focused_pane_id
             .as_deref()
             .and_then(|id| snapshot.panes.iter().find(|pane| pane.pane_id == id));
-        let workspace_id = focused
-            .map(|pane| pane.workspace_id.clone())
-            .or_else(|| {
-                snapshot
-                    .workspaces
-                    .iter()
-                    .find(|ws| ws.focused)
-                    .map(|ws| ws.workspace_id.clone())
-            });
-        let mut root = focused.and_then(|pane| super::super::jonggrang::pane_project_root(pane, roots));
+        let workspace_id = focused.map(|pane| pane.workspace_id.clone()).or_else(|| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|ws| ws.focused)
+                .map(|ws| ws.workspace_id.clone())
+        });
+        let mut root =
+            focused.and_then(|pane| super::super::jonggrang::pane_project_root(pane, roots));
         if root.is_none() {
             root = snapshot
                 .panes
@@ -779,7 +799,11 @@ impl ClientShellState {
         let want_harnesses = !team.harnesses_loaded && !team.loading_harnesses;
         let want_team = team.form.is_none() && !team.loading;
         if want_harnesses {
-            self.run_team_job(harness_list_args(), JonggrangPurpose::TeamHarnesses, outcome);
+            self.run_team_job(
+                harness_list_args(),
+                JonggrangPurpose::TeamHarnesses,
+                outcome,
+            );
         }
         if want_team {
             self.load_team(outcome);
@@ -829,8 +853,7 @@ impl ClientShellState {
         let Some(team) = self.team_settings() else {
             return;
         };
-        let needs_project = !team.global
-            || matches!(purpose, JonggrangPurpose::Report { .. });
+        let needs_project = !team.global || matches!(purpose, JonggrangPurpose::Report { .. });
         let dir = if needs_project {
             team.root.clone()
         } else {
@@ -948,7 +971,10 @@ impl ClientShellState {
             outcome.repaint = true;
             return true;
         }
-        if !modifiers.difference(crossterm::event::KeyModifiers::SHIFT).is_empty() {
+        if !modifiers
+            .difference(crossterm::event::KeyModifiers::SHIFT)
+            .is_empty()
+        {
             return false;
         }
         match code {
@@ -1103,7 +1129,10 @@ pub(crate) fn render(
             (true, _) => ("jonggrang ✓".to_owned(), dim),
             (false, _) => ("not supported by jonggrang yet".to_owned(), faint),
         };
-        let text = format!(" {installed} {:<10} {:<18} {support}  {candi}", h.kind, version);
+        let text = format!(
+            " {installed} {:<10} {:<18} {support}  {candi}",
+            h.kind, version
+        );
         line(buffer, &mut y, &text, style);
     }
     let hidden = team.harnesses.len() - shown.len();
@@ -1142,11 +1171,15 @@ pub(crate) fn render(
     );
     let rows = team.rows();
     let visible = usize::from(list.height);
-    let scroll = settings
-        .selected
-        .saturating_sub(visible.saturating_sub(1));
+    let scroll = settings.selected.saturating_sub(visible.saturating_sub(1));
     let mut hits = Vec::new();
-    for (offset, (index, row)) in rows.iter().enumerate().skip(scroll).take(visible).enumerate() {
+    for (offset, (index, row)) in rows
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .enumerate()
+    {
         let rect = Rect::new(list.x, list.y + offset as u16, list.width, 1);
         let selected = index == settings.selected;
         let (label, mut value) = team.describe(*row);
@@ -1212,7 +1245,12 @@ mod tests {
 
     #[test]
     fn spec_round_trip() {
-        for spec in ["claude", "claude:opus@max", "pi:openai/gpt-5.5@high", "codex@low"] {
+        for spec in [
+            "claude",
+            "claude:opus@max",
+            "pi:openai/gpt-5.5@high",
+            "codex@low",
+        ] {
             assert_eq!(AgentSel::parse(spec).spec(), spec);
         }
         let s = AgentSel::parse("pi:openai/gpt-5.5@high");
@@ -1234,7 +1272,11 @@ mod tests {
             harnesses: rows,
             ..TeamSettings::default()
         };
-        assert_eq!(team.harness_choices(), ["claude"], "supported and installed");
+        assert_eq!(
+            team.harness_choices(),
+            ["claude"],
+            "supported and installed"
+        );
         assert!(parse_harnesses("nope").is_err());
     }
 
@@ -1262,14 +1304,35 @@ mod tests {
         assert_eq!(
             team_set_args(&edited, Some(&loaded), true),
             strings(&[
-                "--json", "team", "set", "--global", "--lead", "claude:opus@max", "--workers",
-                "0", "--reviewer", "codex@high", "--profile", "deep=none", "--max-agents", "6",
-                "--placement", "tab", "--layout", "main-top", "--board", "right", "--no-files", "--git",
+                "--json",
+                "team",
+                "set",
+                "--global",
+                "--lead",
+                "claude:opus@max",
+                "--workers",
+                "0",
+                "--reviewer",
+                "codex@high",
+                "--profile",
+                "deep=none",
+                "--max-agents",
+                "6",
+                "--placement",
+                "tab",
+                "--layout",
+                "main-top",
+                "--board",
+                "right",
+                "--no-files",
+                "--git",
             ])
         );
         let args = team_set_args(&loaded, Some(&loaded), false);
         assert!(!args.contains(&"--global".to_owned()));
-        assert!(args.windows(2).any(|w| w == ["--worker", "pi:openai/gpt-5.5@high"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--worker", "pi:openai/gpt-5.5@high"]));
         assert!(args.windows(2).any(|w| w == ["--profile", "deep=pi@high"]));
         assert!(args.windows(2).any(|w| w == ["--reviewer", "none"]));
         assert_eq!(
@@ -1287,8 +1350,18 @@ mod tests {
         let mut team = TeamSettings {
             root: Some("/p".into()),
             harnesses: vec![
-                HarnessRow { kind: "claude".into(), available: true, installed: true, version: None },
-                HarnessRow { kind: "pi".into(), available: true, installed: true, version: None },
+                HarnessRow {
+                    kind: "claude".into(),
+                    available: true,
+                    installed: true,
+                    version: None,
+                },
+                HarnessRow {
+                    kind: "pi".into(),
+                    available: true,
+                    installed: true,
+                    version: None,
+                },
             ],
             loaded: Some(form()),
             form: Some(form()),
@@ -1300,10 +1373,18 @@ mod tests {
         // effort cycles through pi's levels, from default.
         team.form.as_mut().unwrap().lead.effort = None;
         team.activate(Row::Agent(Who::Lead, Field::Effort), 1);
-        assert_eq!(team.form.as_ref().unwrap().lead.effort.as_deref(), Some("off"));
+        assert_eq!(
+            team.form.as_ref().unwrap().lead.effort.as_deref(),
+            Some("off")
+        );
         // codex cannot do max: switching drops it.
         team.form.as_mut().unwrap().workers[0] = AgentSel::parse("claude@max");
-        team.harnesses.push(HarnessRow { kind: "codex".into(), available: true, installed: true, version: None });
+        team.harnesses.push(HarnessRow {
+            kind: "codex".into(),
+            available: true,
+            installed: true,
+            version: None,
+        });
         team.activate(Row::Agent(Who::Worker(0), Field::Harness), -1);
         assert_eq!(team.form.as_ref().unwrap().workers[0].spec(), "codex");
         // model: an editor; commit sets it.
@@ -1311,13 +1392,18 @@ mod tests {
         let (_, editor) = team.editing.as_mut().unwrap();
         editor.insert("gpt-5.5");
         team.commit_edit();
-        assert_eq!(team.form.as_ref().unwrap().workers[0].spec(), "codex:gpt-5.5");
+        assert_eq!(
+            team.form.as_ref().unwrap().workers[0].spec(),
+            "codex:gpt-5.5"
+        );
         // workers +/-; reviewer toggles; profiles add / remove.
         team.activate(Row::Workers, 1);
         assert_eq!(team.form.as_ref().unwrap().workers.len(), 2);
         team.activate(Row::Workers, -1);
         team.activate(Row::Reviewer, 1);
-        assert!(team.rows().contains(&Row::Agent(Who::Reviewer, Field::Effort)));
+        assert!(team
+            .rows()
+            .contains(&Row::Agent(Who::Reviewer, Field::Effort)));
         team.activate(Row::AddProfile, 1);
         team.editing.as_mut().unwrap().1.insert("quick");
         team.commit_edit();
