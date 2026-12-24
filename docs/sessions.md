@@ -79,9 +79,11 @@ jonggrang up --session docs-site       # start or join the team in that session
 
 `up` never starts a second team. When this project's team runs, `up`
 attaches to its session with the team's space focused. When the recorded
-session is stopped, `up` starts it, which restores the team's space, and
-attaches. Naming another session with `--session` while the team runs asks
-whether to attach to the running team or start a second team there.
+session is stopped, `up` starts it and attaches. A restarted session has
+its tabs back but plain shells where the agents and the board ran, so `up`
+starts the team again in it, with the same agent names and tasks.
+Naming another session with `--session` while the team runs asks whether
+to attach to the running team or start a second team there.
 Details: [Start the team](guide.md#start-the-team).
 
 ## On another machine

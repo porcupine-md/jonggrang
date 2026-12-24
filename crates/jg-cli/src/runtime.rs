@@ -147,13 +147,44 @@ pub fn version_line() -> String {
 pub fn run_candi(args: Vec<OsString>) -> i32 {
     candi::set_launch_prefix(vec![RUNTIME.to_string()]);
     candi::set_host_version(env!("CARGO_PKG_VERSION"));
+    let bridge = is_remote_bridge(&args);
     match candi::run(args) {
         Ok(()) => 0,
+        // `attach --remote` runs this on the host over ssh: a detach closes
+        // the connection, which is its normal end. Printed, the error would
+        // reach the user's terminal through ssh's stderr.
+        Err(e) if bridge && closed_connection(&e) => 0,
         Err(e) => {
             eprintln!("jonggrang runtime: {e}");
             1
         }
     }
+}
+
+/// `args` run candi's remote client bridge (the host side of
+/// `attach --remote`: `[--session NAME] remote-client-bridge …`).
+fn is_remote_bridge(args: &[OsString]) -> bool {
+    let mut words = args.iter().skip(1);
+    while let Some(w) = words.next() {
+        if w == "--session" {
+            words.next();
+            continue;
+        }
+        if w.to_str().is_some_and(|s| s.starts_with("--session=")) {
+            continue;
+        }
+        return w == "remote-client-bridge";
+    }
+    false
+}
+
+/// `e` says a side of the connection hung up.
+fn closed_connection(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected | UnexpectedEof
+    )
 }
 
 fn candi_args(words: &[&str]) -> Vec<OsString> {
@@ -663,6 +694,26 @@ mod tests {
             route(&v(&["jonggrang", "runtime"])),
             Route::Candi(v(&["jonggrang"]))
         );
+    }
+
+    #[test]
+    fn the_remote_bridge_ends_quietly_when_a_side_hangs_up() {
+        assert!(is_remote_bridge(&v(&["jonggrang", "remote-client-bridge"])));
+        assert!(is_remote_bridge(&v(&[
+            "jonggrang",
+            "--session",
+            "api",
+            "remote-client-bridge",
+            "--idle-timeout-v1"
+        ])));
+        assert!(is_remote_bridge(&v(&["j", "--session=api", "remote-client-bridge"])));
+        assert!(!is_remote_bridge(&v(&["jonggrang", "session", "list"])));
+        assert!(!is_remote_bridge(&v(&["jonggrang", "--session", "remote-client-bridge"])));
+        assert!(!is_remote_bridge(&v(&["jonggrang"])));
+        use std::io::{Error, ErrorKind};
+        assert!(closed_connection(&Error::from(ErrorKind::ConnectionReset)));
+        assert!(closed_connection(&Error::from(ErrorKind::BrokenPipe)));
+        assert!(!closed_connection(&Error::other("no server")));
     }
 
     #[test]

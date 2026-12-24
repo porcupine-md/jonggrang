@@ -1078,6 +1078,22 @@ pub fn join_running(
         runtime::ensure_server(&session, root)
             .with_context(|| format!("candi session `{session}`"))?;
     }
+    // A session that was stopped comes back (here, or from `attach` /
+    // `attach --remote`) with its tabs but fresh shells where the agents,
+    // the board and the viewers ran. Such a team is started again.
+    if let Ok(h) = Candi::for_session(&session) {
+        if team_is_dead(&h, root, &workspace) {
+            if !json {
+                eprintln!(
+                    "{} team session {} came back without its agents: starting the team again",
+                    dim("·"),
+                    bold(&session)
+                );
+            }
+            retire_dead_team(&h, root, &workspace)?;
+            return Ok(None);
+        }
+    }
     if let Ok(h) = Candi::for_session(&session) {
         let _ = h.call("workspace.focus", json!({ "workspace_id": workspace }));
     }
@@ -1104,6 +1120,127 @@ pub fn join_running(
     }
     println!("team already running in session {}, attaching", bold(&session));
     runtime::attach(root, Some(session)).map(Some)
+}
+
+/// Shell names: a restored pane runs one of these, nothing else.
+const SHELLS: &[&str] = &[
+    "bash", "zsh", "sh", "dash", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh",
+];
+
+/// `name` (a process name or argv0, maybe `-bash` or a path) is a shell.
+fn is_shell(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    SHELLS.contains(&base.trim_start_matches('-'))
+}
+
+/// One team pane as found in the session: gone, or the names of its
+/// foreground processes (`None` names: the process list was unavailable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TeamPane {
+    Gone,
+    Running(Option<Vec<String>>),
+}
+
+/// The team is dead: it has panes on record and none of them runs anything
+/// but a shell (or is still there). An unknown process list counts as alive,
+/// so a live team is never restarted.
+pub(crate) fn all_dead(panes: &[TeamPane]) -> bool {
+    !panes.is_empty()
+        && panes.iter().all(|p| match p {
+            TeamPane::Gone => true,
+            TeamPane::Running(Some(names)) => names.iter().all(|n| is_shell(n)),
+            TeamPane::Running(None) => false,
+        })
+}
+
+/// The board pane and the panes of this project's agents (not gone) in
+/// `workspace`: whether each is gone or what runs in its foreground.
+fn team_panes(h: &Candi, root: &std::path::Path, workspace: &str) -> Vec<TeamPane> {
+    let Ok(list) = h.call("pane.list", json!({})) else {
+        return Vec::new();
+    };
+    let live: HashMap<String, String> = list["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["pane_id"].as_str()?.to_string(),
+                p["workspace_id"].as_str().unwrap_or_default().to_string(),
+            ))
+        })
+        .collect();
+    let mut ids: Vec<String> = crate::link::board_pane(root).into_iter().collect();
+    if let Ok(p) = crate::project::open(root) {
+        for a in p.ledger.list_agents().unwrap_or_default() {
+            if a.status == "gone" {
+                continue;
+            }
+            let ws = p.ledger.agent_workspace(&a.id).ok().flatten();
+            if ws.as_deref().is_some_and(|w| w != workspace) {
+                continue;
+            }
+            if let Some(pane) = a.pane_id {
+                ids.push(pane);
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| {
+            if live.get(&id).is_none_or(|w| w != workspace) {
+                return TeamPane::Gone;
+            }
+            let names = h
+                .call("pane.process_info", json!({ "pane_id": id }))
+                .ok()
+                .map(|r| {
+                    r["process_info"]["foreground_processes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x["name"].as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|n| !n.is_empty());
+            TeamPane::Running(names)
+        })
+        .collect()
+}
+
+/// The recorded team in `workspace` has no live agent, board or viewer
+/// (its session was stopped and came back as shells).
+fn team_is_dead(h: &Candi, root: &std::path::Path, workspace: &str) -> bool {
+    all_dead(&team_panes(h, root, workspace))
+}
+
+/// Make way for a fresh team: the agents of a dead team are gone (their ids,
+/// names and tasks stay, so `up` starts them under the same ids) and its
+/// workspace of shells is closed.
+fn retire_dead_team(h: &Candi, root: &std::path::Path, workspace: &str) -> anyhow::Result<()> {
+    let p = crate::project::open(root)?;
+    for a in p.ledger.list_agents()? {
+        if a.status == "gone" {
+            continue;
+        }
+        p.ledger.register_agent(AgentInfo {
+            pane_id: None,
+            status: "gone".into(),
+            ..a
+        })?;
+    }
+    let _ = p.ledger.emit(
+        "team.revived",
+        None,
+        None,
+        json!({ "workspace": workspace, "reason": "the session came back without its agents" }),
+    );
+    let _ = h.call(
+        "workspace.close",
+        json!({ "workspace_id": workspace, "close_group": false }),
+    );
+    Ok(())
 }
 
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
@@ -1564,6 +1701,25 @@ pub fn clock(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_team_of_shells_is_dead_and_any_live_pane_keeps_it() {
+        let shell = |n: &str| TeamPane::Running(Some(vec![n.to_string()]));
+        // A stopped session restored: the board and agent panes are shells.
+        assert!(all_dead(&[shell("bash"), shell("-zsh"), shell("/bin/sh")]));
+        // A pane closed since counts as dead too.
+        assert!(all_dead(&[TeamPane::Gone, shell("fish")]));
+        // One agent or the board still running: alive.
+        assert!(!all_dead(&[shell("bash"), shell("claude")]));
+        assert!(!all_dead(&[shell("jonggrang"), shell("bash")]));
+        assert!(!all_dead(&[TeamPane::Running(Some(vec![
+            "bash".into(),
+            "node".into()
+        ]))]));
+        // Unknown process lists and no panes on record never count as dead.
+        assert!(!all_dead(&[TeamPane::Running(None), shell("bash")]));
+        assert!(!all_dead(&[]));
+    }
 
     /// A fake candi whose `agent.get` answers `known` targets (target →
     /// workspace) and refuses everything else.

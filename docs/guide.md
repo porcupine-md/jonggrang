@@ -98,8 +98,14 @@ pi:openai/gpt-5.5@high,codex`.
 the team's workspace), `up` starts no agents and shows no wizard. It prints
 `team already running in session <name>, attaching` and attaches to that
 session with the team workspace focused. When the recorded session exists
-but is stopped, `up` starts it (which restores the team's workspace) and
-attaches. Only when no session for the project exists does `up` start a
+but is stopped, `up` starts it. A restarted session brings back its tabs
+but not the processes: the agent, board and viewer panes are plain shells.
+`up` sees that (every team pane runs only a shell), says `team session
+<name> came back without its agents: starting the team again`, closes that
+workspace and starts the team, with the same agent names, ids and held
+tasks. The same happens when `attach` or `attach --remote` restarted the
+session first. A team with any live agent or board is never restarted.
+Only when no session for the project exists does `up` start a
 team. Without a terminal `up` only says the team is running and points at
 `jonggrang attach`. Inside a candi pane it focuses the team workspace.
 `--json` reports `"already_running": true`. `--session NAME` naming

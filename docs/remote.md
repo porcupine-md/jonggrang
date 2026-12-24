@@ -28,6 +28,12 @@ would use. With more than one session it shows the session picker from the
 - `q` quits
 - a remote list has no space, pane or team counts
 
+A stopped team session comes back with its tabs, but the agent and board
+panes are plain shells. To get the team back, run `jonggrang up` in the
+project on the host, for example in a new tab of the attached session
+(`ctrl+b c`). `up` sees that the agents are gone and starts the team again,
+with the same agent names and tasks.
+
 With one session, attach goes straight to it. The list can fail, for example
 when the host has no `jonggrang` yet or one too old to list sessions. Then
 `attach` prints a one-line note and attaches to the session named after this
