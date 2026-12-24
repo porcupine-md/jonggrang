@@ -88,7 +88,7 @@ branch --help`). `--no-team` only creates the worktree.
 
 ## Close a branch team
 
-![In candi: right-click the feat-login-page space, choose Close branch…, confirm with Enter; a notice says the worktree was removed and branch feat/login-page kept, and the space leaves the sidebar](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close-menu.gif)
+![In candi: right-click the feat-login-page space, choose Close branch…; the dialog says it stops the team and deletes the folder, uncommitted changes are lost and the branch stays; Enter confirms; a notice says the worktree was removed and branch feat/login-page kept, and the space leaves the sidebar](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/branches/branch-close-dialog.gif)
 
 Right-click the branch space, choose **Close branch…**, press `↵`. The space leaves the sidebar. The branch stays.
 
