@@ -303,6 +303,28 @@ mod tests {
         }
     }
 
+    /// Read one byte from the accepted end of a probe that the registry has
+    /// already closed. The close can arrive late: a child forked by a
+    /// concurrent test holds a copy of the probe's fd until it execs, so a
+    /// nonblocking read may see WouldBlock first. Retry for up to 5 seconds;
+    /// a probe that really stays open fails the test.
+    fn read_until_closed(stream: &mut std::os::unix::net::UnixStream) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::io::Read::read(stream, &mut [0]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the agent probe stayed open for 5 seconds"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn closed_agent_listener_does_not_block_a_live_replacement() {
         let directory =
@@ -317,7 +339,7 @@ mod tests {
         let (mut probe, _) = listener_a.accept().unwrap();
         probe.set_nonblocking(true).unwrap();
         assert_eq!(
-            std::io::Read::read(&mut probe, &mut [0]).unwrap(),
+            read_until_closed(&mut probe),
             0,
             "agent checks must not hold forwarded SSH channels open"
         );
