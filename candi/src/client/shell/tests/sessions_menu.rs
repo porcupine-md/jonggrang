@@ -4,6 +4,7 @@ use super::*;
 use crate::api::schema::{
     Method, ResponseResult, SessionEntryInfo, SessionJobOutcome, SessionProjectInfo,
 };
+use crossterm::event::{MouseButton, MouseEventKind};
 
 fn state_with(snap: ClientShellSnapshot) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -171,11 +172,12 @@ fn every_space_menu_offers_sessions() {
         state.overlay,
         Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Sessions { .. },
-            x: 3,
-            y: 2,
             ..
         }))
     ));
+    // Not at the click: centered like the list opened by its key.
+    state.compose(80, 24).unwrap();
+    assert_centered(menu_frame(&state), 80, 24);
     assert!(matches!(
         requests(&outcome).as_slice(),
         [(_, Method::SessionList(_))]
@@ -439,4 +441,80 @@ fn queued_session_upgrade_notice_shows_once_on_the_first_snapshot() {
         Some("Session upgraded")
     );
     assert!(crate::client::startup_notice::take().is_none());
+}
+
+/// The rendered menu's frame, from its row hit boxes.
+fn menu_frame(state: &ClientShellState) -> Rect {
+    let rows = &state.hits.context_menu_rows;
+    let (first, last) = (rows.first().expect("rows").0, rows.last().expect("rows").0);
+    Rect::new(
+        first.x - 1,
+        first.y - 1,
+        first.width + 2,
+        last.bottom() - first.y + 2,
+    )
+}
+
+fn assert_centered(frame: Rect, width: u16, height: u16) {
+    let (left, right) = (frame.x, width - frame.right());
+    let (top, bottom) = (frame.y, height - frame.bottom());
+    assert!(
+        left.abs_diff(right) <= 1,
+        "{frame:?} not centered in {width}"
+    );
+    assert!(
+        top.abs_diff(bottom) <= 1,
+        "{frame:?} not centered in {height}"
+    );
+}
+
+#[test]
+fn the_list_and_its_row_actions_open_centered() {
+    for (width, height) in [(80, 24), (200, 50)] {
+        let mut state = state_with(snapshot());
+        open_loaded(&mut state);
+        state.compose(width, height).unwrap();
+        assert_centered(menu_frame(&state), width, height);
+
+        // A click on a centered row hits that row.
+        let spare = state.hits.context_menu_rows[2].0;
+        state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: spare.x + 2,
+            row: spare.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        assert_eq!(
+            labels(&state)
+                .iter()
+                .map(|label| label.trim().to_owned())
+                .collect::<Vec<_>>(),
+            vec!["Jump to spare", "Stop spare…", "‹ Back"]
+        );
+        state.compose(width, height).unwrap();
+        assert_centered(menu_frame(&state), width, height);
+    }
+}
+
+#[test]
+fn the_list_recenters_on_resize_and_when_rows_arrive() {
+    let mut state = state_with(snapshot());
+    let mut outcome = ClientShellInput::default();
+    state.open_sessions_overlay(&mut outcome);
+    state.compose(80, 24).unwrap();
+    assert_centered(menu_frame(&state), 80, 24);
+    let sent = requests(&outcome);
+    let [(id, Method::SessionList(_))] = sent.as_slice() else {
+        panic!("session.list expected");
+    };
+    let id = id.clone();
+    finish_job(&mut state, &id, listed(fake_sessions()));
+    state.compose(80, 24).unwrap();
+    assert_centered(menu_frame(&state), 80, 24);
+    state.compose(120, 40).unwrap();
+    assert_centered(menu_frame(&state), 120, 40);
+    // A terminal narrower than the list: clamped to the screen.
+    state.compose(30, 8).unwrap();
+    let frame = menu_frame(&state);
+    assert!(frame.right() <= 30 && frame.bottom() <= 8, "{frame:?}");
 }

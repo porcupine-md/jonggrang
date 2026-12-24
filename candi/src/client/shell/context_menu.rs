@@ -1,6 +1,17 @@
 use super::*;
 
 impl ClientContextMenuOverlay {
+    /// Whether the menu is a centered dialog (the Sessions list and its row
+    /// actions) rather than a popup at `x`, `y`. Rendering recenters it every
+    /// frame, so it follows resizes and row changes.
+    pub(super) fn centered(&self) -> bool {
+        matches!(
+            self.target,
+            ClientContextMenuTarget::Sessions { .. }
+                | ClientContextMenuTarget::SessionActions { .. }
+        )
+    }
+
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         let mut items = self.target_items();
         if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
@@ -274,7 +285,7 @@ impl ClientShellState {
             return;
         };
         if action == ClientContextMenuAction::OpenSessions {
-            self.open_sessions_overlay_at(menu.x, menu.y, outcome);
+            self.open_sessions_overlay(outcome);
             return;
         }
         let origin = (menu.x, menu.y);

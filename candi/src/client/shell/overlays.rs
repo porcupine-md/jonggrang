@@ -58,15 +58,13 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
         }
-        ClientShellOverlay::Settings(v) => {
-            settings_overlay::render_settings_overlay(
-                b,
-                v,
-                s.integration_updates_available,
-                tab_badges,
-                p,
-            )
-        }
+        ClientShellOverlay::Settings(v) => settings_overlay::render_settings_overlay(
+            b,
+            v,
+            s.integration_updates_available,
+            tab_badges,
+            p,
+        ),
         ClientShellOverlay::WorktreeCreate(v) => {
             worktree_overlays::render_worktree_create_overlay(b, v, p)
         }
@@ -178,15 +176,19 @@ pub(crate) fn render_context_menu(
     let height = (items.len() as u16)
         .saturating_add(2)
         .min(screen.height.max(1));
-    let x = menu
-        .x
-        .min(screen.x.saturating_add(screen.width.saturating_sub(width)));
-    let y = menu.y.min(
-        screen
-            .y
-            .saturating_add(screen.height.saturating_sub(height)),
-    );
-    let rect = Rect::new(x, y, width, height);
+    let rect = if menu.centered() {
+        centered(screen, width, height)
+    } else {
+        let x = menu
+            .x
+            .min(screen.x.saturating_add(screen.width.saturating_sub(width)));
+        let y = menu.y.min(
+            screen
+                .y
+                .saturating_add(screen.height.saturating_sub(height)),
+        );
+        Rect::new(x, y, width, height)
+    };
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -268,12 +270,13 @@ fn popup_with_width_cap(a: Rect, w: u16, h: u16, width_cap: u16) -> Option<Rect>
     if w < 4 || h < 4 {
         return None;
     }
-    Some(Rect::new(
-        a.x + (a.width - w) / 2,
-        a.y + (a.height - h) / 2,
-        w,
-        h,
-    ))
+    Some(centered(a, w, h))
+}
+/// A `w`×`h` rect centered in `a`, shrunk to fit it.
+fn centered(a: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(a.width);
+    let h = h.min(a.height);
+    Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h)
 }
 fn button(b: &mut Buffer, r: Rect, t: &str, s: Style) {
     b.set_style(r, s);

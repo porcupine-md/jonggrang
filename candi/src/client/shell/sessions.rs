@@ -53,8 +53,6 @@ pub(crate) enum SessionConfirm {
 
 const NOTICE_TITLE: &str = "Sessions";
 const HINT: &str = " ↵ jump · s stop · d remove · r refresh · esc close";
-/// Where the overlay opens from the keyboard.
-const KEYBOARD_ORIGIN: (u16, u16) = (2, 1);
 
 /// One overlay row: `● name (current) · 2 spaces · 7 panes · /root: 3 agents, 4/9 tasks`.
 pub(crate) fn session_row_label(entry: &SessionEntryInfo) -> String {
@@ -221,20 +219,9 @@ pub(crate) fn confirm_overlay(action: SessionConfirm) -> ClientConfirmCloseOverl
 }
 
 impl ClientShellState {
-    /// The session list, opened by its key: at the top left.
+    /// Open the session list, centered on the screen (however it was opened),
+    /// showing the last known rows until the server answers.
     pub(super) fn open_sessions_overlay(&mut self, outcome: &mut ClientShellInput) {
-        let (x, y) = KEYBOARD_ORIGIN;
-        self.open_sessions_overlay_at(x, y, outcome);
-    }
-
-    /// Open the session list at (`x`, `y`), showing the last known rows until
-    /// the server answers.
-    pub(super) fn open_sessions_overlay_at(
-        &mut self,
-        x: u16,
-        y: u16,
-        outcome: &mut ClientShellInput,
-    ) {
         let method = Method::SessionList(Default::default());
         if !self.supports_endpoint_method(&method) {
             self.overlay = None;
@@ -251,8 +238,8 @@ impl ClientShellState {
         view.error = None;
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Sessions { view },
-            x,
-            y,
+            x: 0,
+            y: 0,
             highlighted: 0,
         }));
         self.request_sessions(SessionIntent::List, outcome);
@@ -320,8 +307,7 @@ impl ClientShellState {
 
     /// Reopen the list after a confirmation, refreshing it.
     fn reopen_sessions(&mut self, outcome: &mut ClientShellInput) {
-        let (x, y) = KEYBOARD_ORIGIN;
-        self.open_sessions_overlay_at(x, y, outcome);
+        self.open_sessions_overlay(outcome);
     }
 
     /// The row the list's highlight is on.
@@ -430,7 +416,7 @@ impl ClientShellState {
                 self.ask_delete_session(&entry);
             }
             (ClientContextMenuTarget::SessionActions { .. }, _) => {
-                self.open_sessions_overlay_at(x, y, outcome);
+                self.open_sessions_overlay(outcome);
             }
             _ => {}
         }

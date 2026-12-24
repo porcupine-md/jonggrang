@@ -10,6 +10,9 @@ Open it with:
 - **Sessions…** at the bottom of any space's right-click menu,
 - **sessions…** in the sidebar's launcher menu.
 
+However it is opened, the list is a dialog centered in the terminal, and so
+are a row's actions and the stop / remove confirmations.
+
 Each row shows:
 
 - `●` running or `○` stopped, and the session name,
