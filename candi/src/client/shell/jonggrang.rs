@@ -423,7 +423,14 @@ pub(crate) struct JonggrangConfirm {
     pub(crate) title: String,
     /// The confirm button, e.g. " ↵ reset ".
     pub(crate) button: &'static str,
+    /// A second way to confirm (`n`): "Apply team config…" applies now,
+    /// interrupting busy agents. Kept only when the plan defers some.
+    pub(crate) now: Option<Vec<String>>,
 }
+
+/// The confirmation's line under the plan when "apply now" is offered.
+pub(crate) const APPLY_NOW_WARNING: &str = "n apply now: busy agents lose their current context \
+     (their task and leases stay held; they get a ▶ resume prompt)";
 
 impl JonggrangConfirm {
     /// "Reset layout…": `jonggrang layout reset`.
@@ -433,6 +440,19 @@ impl JonggrangConfirm {
             args: vec!["layout".into(), "reset".into()],
             title: "Reset layout?".into(),
             button: " ↵ reset ",
+            now: None,
+        }
+    }
+
+    /// "Apply team config…": `jonggrang team apply` (busy agents when idle),
+    /// or `team apply --now`.
+    pub(crate) fn apply_team(root: String) -> Self {
+        Self {
+            root,
+            args: vec!["team".into(), "apply".into()],
+            title: "Apply team config?".into(),
+            button: " ↵ apply ",
+            now: Some(vec!["team".into(), "apply".into(), "--now".into()]),
         }
     }
 
@@ -449,6 +469,7 @@ impl JonggrangConfirm {
                 "Restart idle agents?".into()
             },
             button: " ↵ restart ",
+            now: None,
         }
     }
 
@@ -476,6 +497,14 @@ pub(super) fn parse_preview(stdout: &str) -> Option<(bool, Vec<String>)> {
         .filter_map(|l| l.as_str().map(str::to_owned))
         .collect();
     Some((v.get("changes")?.as_bool()?, lines))
+}
+
+/// How many changes a `--dry-run --json` plan defers (its `later` list).
+pub(super) fn parse_deferred(stdout: &str) -> usize {
+    serde_json::from_str::<serde_json::Value>(stdout.trim())
+        .ok()
+        .and_then(|v| v.get("later")?.as_array().map(Vec::len))
+        .unwrap_or(0)
 }
 
 /// `agent restart --all --dry-run --json`: (anything to restart, how many
@@ -1422,7 +1451,16 @@ impl ClientShellState {
             return true;
         }
         match stdout.as_deref().and_then(parse_preview) {
-            Some((true, lines)) => {
+            Some((true, mut lines)) => {
+                let mut confirm = confirm.clone();
+                if stdout.as_deref().map_or(0, parse_deferred) == 0 {
+                    // Nothing waits for a busy agent: "now" changes nothing.
+                    confirm.now = None;
+                }
+                if confirm.now.is_some() {
+                    lines.push(String::new());
+                    lines.push(APPLY_NOW_WARNING.to_owned());
+                }
                 self.overlay = Some(ClientShellOverlay::ConfirmClose(
                     ClientConfirmCloseOverlay {
                         workspace_id: String::new(),
@@ -1433,7 +1471,7 @@ impl ClientShellState {
                         stop_agent: None,
                         close_clone: None,
                         session_action: None,
-                        jonggrang_confirm: Some(Box::new(confirm.clone())),
+                        jonggrang_confirm: Some(Box::new(confirm)),
                     },
                 ));
             }

@@ -59,6 +59,14 @@ of `jonggrang layout reset --dry-run` and shows it, one line per change, in a
 centered confirmation: `↵` resets, `esc` cancels. When nothing would
 change, a notice says so. See [teams](teams.md) for what a reset does.
 
+**Apply team config…** (same menu) runs `jonggrang team apply --dry-run`
+and shows its plan (restart, add, stop, later) in the same centered
+confirmation: `↵` applies it. Busy agents change once they are idle. When
+the plan has busy agents waiting, a third button, `n` **apply now**, runs
+`team apply --now`: busy agents lose their current context, but their task
+and leases stay held and they get a `▶ resume` prompt. When the running team
+already matches the team file, a notice says so. See [teams](teams.md).
+
 **Restart agents…** (same menu) gives agents a fresh context. It first
 counts the working agents (`jonggrang agent restart --all --dry-run`), then
 opens a centered choice: **Idle agents only (safe)**, **All agents — N are

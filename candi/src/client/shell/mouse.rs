@@ -1591,6 +1591,9 @@ impl ClientShellState {
                 if let Some(ClientShellOverlay::Rename(rename)) = self.overlay.as_mut() {
                     rename.input.clear();
                     outcome.repaint = true;
+                } else if self.confirm_offers_now() {
+                    // A team action's "apply now" button.
+                    self.accept_confirm_now(outcome);
                 }
             } else {
                 self.overlay = None;

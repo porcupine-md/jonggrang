@@ -655,6 +655,10 @@ impl ClientShellState {
             }
             if key.code == KeyCode::Enter {
                 self.accept_close_confirmation(outcome);
+            } else if crate::input::keybind_help_text_char(key) == Some('n')
+                && self.confirm_offers_now()
+            {
+                self.accept_confirm_now(outcome);
             } else if key.code == KeyCode::Esc
                 && matches!(
                     &self.overlay,
@@ -875,6 +879,31 @@ impl ClientShellState {
             crate::api::schema::Method::TabClose(crate::api::schema::TabTarget { tab_id }),
             outcome,
         );
+    }
+
+    /// The open confirmation is a jonggrang team action with an "apply now".
+    pub(super) fn confirm_offers_now(&self) -> bool {
+        matches!(
+            &self.overlay,
+            Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+                jonggrang_confirm: Some(run),
+                ..
+            })) if run.now.is_some()
+        )
+    }
+
+    /// `n` / the "apply now" button: run the confirmation's `now` command.
+    pub(super) fn accept_confirm_now(&mut self, outcome: &mut ClientShellInput) {
+        let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.take() else {
+            return;
+        };
+        outcome.repaint = true;
+        if let Some(run) = confirm.jonggrang_confirm {
+            if let Some(args) = run.now.clone() {
+                let title = format!("{} now", run.job_title());
+                self.run_jonggrang_job(run.root, args, title, outcome);
+            }
+        }
     }
 
     pub(super) fn accept_close_confirmation(&mut self, outcome: &mut ClientShellInput) {

@@ -567,6 +567,9 @@ pub(super) enum ClientContextMenuAction {
     SessionsBack,
     /// Space menu "Reset layout…": preview (`layout reset --dry-run`), then confirm.
     ResetLayout,
+    /// Space menu "Apply team config…": preview (`team apply --dry-run`), then
+    /// confirm (apply, or apply now when busy agents would wait).
+    ApplyTeamConfig,
     /// Space menu "Restart agents…": count the working agents, then choose.
     RestartAgents,
     /// The "Restart agents…" choice: idle ones only (safe).

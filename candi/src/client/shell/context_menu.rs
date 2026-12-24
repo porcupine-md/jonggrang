@@ -25,6 +25,10 @@ impl ClientContextMenuOverlay {
                 action: ClientContextMenuAction::ResetLayout,
             });
             items.push(ClientContextMenuItem {
+                label: "Apply team config…".into(),
+                action: ClientContextMenuAction::ApplyTeamConfig,
+            });
+            items.push(ClientContextMenuItem {
                 label: "Restart agents…".into(),
                 action: ClientContextMenuAction::RestartAgents,
             });
@@ -332,6 +336,18 @@ impl ClientShellState {
         ) = (action, &menu.target)
         {
             let confirm = super::jonggrang::JonggrangConfirm::reset_layout(root.clone());
+            self.preview_jonggrang(confirm, outcome);
+            return;
+        }
+        if let (
+            ClientContextMenuAction::ApplyTeamConfig,
+            ClientContextMenuTarget::Workspace {
+                jonggrang: Some(root),
+                ..
+            },
+        ) = (action, &menu.target)
+        {
+            let confirm = super::jonggrang::JonggrangConfirm::apply_team(root.clone());
             self.preview_jonggrang(confirm, outcome);
             return;
         }

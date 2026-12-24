@@ -1226,10 +1226,28 @@ fn render_confirm_close_overlay(
         .jonggrang_confirm
         .as_ref()
         .map_or(" ↵ confirm ", |run| run.button);
-    let rs = row(i, &[13, 12], 2, 2 + n);
-    let [ok, cancel] = rs.as_slice() else {
-        return None;
+    let now = c
+        .jonggrang_confirm
+        .as_ref()
+        .is_some_and(|run| run.now.is_some());
+    let widths: &[u16] = if now { &[13, 13, 12] } else { &[13, 12] };
+    let rs = row(i, widths, 2, 2 + n);
+    let (ok, now_button, cancel) = match rs.as_slice() {
+        [ok, cancel] => (ok, None, cancel),
+        [ok, now, cancel] => (ok, Some(*now), cancel),
+        _ => return None,
     };
+    if let Some(r) = now_button {
+        button(
+            b,
+            r,
+            " n apply now ",
+            Style::default()
+                .fg(p.fill_foreground())
+                .bg(p.peach)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
     button(
         b,
         *ok,
@@ -1251,7 +1269,8 @@ fn render_confirm_close_overlay(
     Some(OverlayRender {
         area: q,
         primary: *ok,
-        clear: Rect::default(),
+        // The "apply now" button, when offered (a click runs `now`).
+        clear: now_button.unwrap_or_default(),
         cancel: *cancel,
         navigator_popup: Rect::default(),
         navigator_search: Rect::default(),

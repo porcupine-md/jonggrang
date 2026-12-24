@@ -78,6 +78,8 @@ fn operand(value: &str) -> bool {
 /// - `compact on|off|status` (auto compact mode on a small terminal)
 /// - space menu "Reset layout…": `--json layout reset --dry-run` (the
 ///   plan the confirmation shows), then `layout reset`
+/// - space menu "Apply team config…": `--json team apply --dry-run` (the
+///   plan), then `team apply` or `team apply --now`
 /// - space menu "Restart agents…": `--json agent restart --idle|--all
 ///   --dry-run` (who restarts), then `agent restart --idle|--all` (never
 ///   `--include-lead`: the menu leaves the lead alone)
@@ -108,6 +110,9 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "add", "--role", "worker" | "reviewer", "--profile", name] => profile_name(name),
         ["compact", "on" | "off" | "status"] => true,
         ["--json", "layout", "reset", "--dry-run"] | ["layout", "reset"] => true,
+        ["--json", "team", "apply", "--dry-run"]
+        | ["team", "apply"]
+        | ["team", "apply", "--now"] => true,
         ["--json", "agent", "restart", "--idle" | "--all", "--dry-run"]
         | ["agent", "restart", "--idle" | "--all"] => true,
         ["--json", "harness", "list"] => true,
@@ -248,6 +253,9 @@ mod tests {
             &["--json", "agent", "restart", "--all", "--dry-run"],
             &["agent", "restart", "--idle"],
             &["agent", "restart", "--all"],
+            &["--json", "team", "apply", "--dry-run"],
+            &["team", "apply"],
+            &["team", "apply", "--now"],
             &["--json", "harness", "list"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
@@ -345,6 +353,9 @@ mod tests {
             &["--json", "layout", "reset"],
             &["agent", "restart", "worker-2"],
             &["agent", "restart", "--all", "--include-lead"],
+            &["team", "apply", "--dry-run"],
+            &["team", "apply", "--only", "worker-2"],
+            &["--json", "team", "apply"],
             &["agent", "restart", "--idle", "--dry-run"],
             &["--json", "agent", "restart", "--all"],
             &["agent", "add", "--role", "lead", "--harness", "claude"],

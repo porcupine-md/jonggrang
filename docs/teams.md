@@ -109,7 +109,9 @@ changed lead is listed with "restart it yourself". `--dry-run` prints the
 plan (`Restart: worker-1 claude → claude:opus@high`, `Add: reviewer (pi)`,
 `Stop: worker-4`, `Later (busy): worker-2 …`) and changes nothing; with
 `--json` it is structured (`lines`, `restart`, `add`, `stop`, `later`,
-`keep`, `lead`, `moves`, `changes`).
+`keep`, `lead`, `moves`, `changes`). candi's space menu has **Apply team
+config…**: it shows that plan in a confirmation. Apply, or **apply now**
+(`--now`) when busy agents would wait ([keybindings](keybindings.md)).
 
 Errors name the field and its line. Layout presets:
 
