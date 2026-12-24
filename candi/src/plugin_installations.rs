@@ -265,6 +265,58 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Runs cleanup until `path` is gone. Parallel tests fork PTY children,
+    /// and between fork and exec a child holds a copy of every open file
+    /// description, lease files included: `try_lock` then sees WouldBlock and
+    /// cleanup skips the installation for now, as it should (a later cleanup
+    /// retries). Only the positive outcome needs retrying: a skipped
+    /// reclaim never removes anything.
+    fn cleanup_until_reclaimed(path: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cleanup().unwrap();
+            if !path.exists() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cleanup never reclaimed {}",
+                path.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// `cleanup_until_reclaimed` for a store that also holds a broken
+    /// installation, so every cleanup reports an error.
+    fn cleanup_until_reclaimed_despite_errors(path: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let _ = cleanup();
+            if !path.exists() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cleanup never reclaimed {}",
+                path.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Runs cleanup until it fails, for the same fork race as above.
+    fn cleanup_until_error() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while cleanup().is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cleanup never reported the broken installation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     fn installation(id: &str) -> (PathBuf, InstalledPluginInfo) {
         let root = crate::plugin_paths::create_managed_installation(id).unwrap();
         let checkout = root.join("checkout");
@@ -309,8 +361,7 @@ mod tests {
             cleanup().unwrap();
             assert!(retired.exists(), "running commands outlive the server map");
             drop(command);
-            cleanup().unwrap();
-            assert!(!retired.exists());
+            cleanup_until_reclaimed(&retired);
             assert!(
                 current.exists(),
                 "registered alias must protect the current files"
@@ -337,8 +388,7 @@ mod tests {
                 "a building checkout is not yet registered"
             );
             drop(mutation);
-            cleanup().unwrap();
-            assert!(!building.exists());
+            cleanup_until_reclaimed(&building);
 
             // Relinking a checkout subdirectory clears managed source metadata,
             // but it still needs registry and running-server protection.
@@ -362,20 +412,19 @@ mod tests {
                 "unlinked local roots retain live server protection"
             );
             drop(server);
-            cleanup().unwrap();
-            assert!(!linked.exists());
+            cleanup_until_reclaimed(&linked);
 
             let (retry, _) = installation("example.retry");
             std::fs::remove_dir_all(retry.join("checkout")).unwrap();
             std::fs::write(retry.join("checkout"), "not a directory").unwrap();
-            assert!(cleanup().is_err());
+            cleanup_until_error();
             assert!(
                 retry.join(LEASE_FILE).exists(),
                 "failed cleanup remains tracked"
             );
             std::fs::remove_file(retry.join("checkout")).unwrap();
-            cleanup().unwrap();
-            assert!(!retry.exists(), "a later cleanup retries the installation");
+            // A later cleanup retries the installation.
+            cleanup_until_reclaimed(&retry);
         });
     }
 
@@ -407,9 +456,8 @@ mod tests {
             assert!(restored.exists());
             assert!(handoff.exists());
             drop(incoming);
-            cleanup().unwrap();
-            assert!(!restored.exists());
-            assert!(!handoff.exists());
+            cleanup_until_reclaimed(&restored);
+            cleanup_until_reclaimed(&handoff);
 
             // Corrupt registry contents disable plugins, not the server. The
             // startup scan needs serialization, not registry deserialization.
@@ -464,9 +512,11 @@ mod tests {
             std::fs::remove_dir_all(stuck.join("checkout")).unwrap();
             std::fs::write(stuck.join("checkout"), "not a directory").unwrap();
             let (unused, _) = installation("example.unused");
-            assert!(cleanup().is_err(), "the failure is still reported");
+            // The failure is still reported, and other installations are
+            // still reclaimed.
+            cleanup_until_error();
+            cleanup_until_reclaimed_despite_errors(&unused);
             assert!(stuck.join(LEASE_FILE).exists());
-            assert!(!unused.exists(), "other installations are still reclaimed");
         });
     }
 }

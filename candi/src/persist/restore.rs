@@ -2068,6 +2068,22 @@ mod tests {
             .collect()
     }
 
+    /// Numbers of the flood writer's complete lines (`B<n> ` + 60 zeros).
+    /// The flood keeps the PTY buffer full, so a reader chunk can end inside
+    /// a line: the cursor row may then hold `B12` of `B12345`, which
+    /// `numbered_lines` would read as 12.
+    #[cfg(unix)]
+    fn complete_flood_lines(text: &str) -> Vec<u64> {
+        text.lines()
+            .filter_map(|line| {
+                let (number, zeros) = line.trim().strip_prefix('B')?.split_once(' ')?;
+                (zeros.len() == 60 && zeros.bytes().all(|b| b == b'0'))
+                    .then(|| number.parse().ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
     #[cfg(unix)]
     fn read_counter(path: &std::path::Path) -> u64 {
         std::fs::read_to_string(path)
@@ -2189,8 +2205,10 @@ mod tests {
             .unwrap()
             .try_send_bytes(bytes::Bytes::from(flood))
             .unwrap();
-        let five = std::time::Duration::from_secs(5);
-        wait_for("both writers to start", five, || {
+        // Generous deadlines: under a loaded machine (parallel tests, CI)
+        // the shells start and run slowly. Waits poll, so a fast run stays fast.
+        let patience = std::time::Duration::from_secs(30);
+        wait_for("both writers to start", patience, || {
             read_counter(&slow_counter) > 10 && read_counter(&flood_counter) > 10
         });
 
@@ -2204,16 +2222,21 @@ mod tests {
         for terminal_id in pane_by_terminal.keys() {
             old.get(terminal_id)
                 .unwrap()
-                .pause_handoff_reader(std::time::Duration::from_secs(2))
+                .pause_handoff_reader(patience)
                 .unwrap();
         }
-        // The pause window: the writers keep writing into the PTY buffers.
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let flood_paused = read_counter(&flood_counter);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            read_counter(&flood_counter) - flood_paused < 50,
-            "the flood writer blocks while nobody drains its PTY"
+        // The pause window: the writers keep writing into the PTY buffers
+        // until the flood fills its buffer and blocks. How long that takes
+        // depends on load, so poll for a stalled counter instead of sleeping
+        // a fixed time.
+        wait_for(
+            "the flood writer to block while nobody drains its PTY",
+            patience,
+            || {
+                let before = read_counter(&flood_counter);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                read_counter(&flood_counter) - before < 5
+            },
         );
         let last_before = numbered_lines(
             &old.get(&background).unwrap().recent_unwrapped_text(100),
@@ -2264,19 +2287,17 @@ mod tests {
         }
         new.assume_handoff_ownership();
         new.resume_handoff_readers();
-        wait_for(
-            "every reader to resume",
-            std::time::Duration::from_secs(5),
-            || new.stalled_handoff_readers().is_empty(),
-        );
+        wait_for("every reader to resume", patience, || {
+            new.stalled_handoff_readers().is_empty()
+        });
 
         // Both writers flow again: the PTYs are drained.
         let flood_resumed = read_counter(&flood_counter);
         let slow_resumed = read_counter(&slow_counter);
-        wait_for("the hidden tab's flood writer to unblock", five, || {
+        wait_for("the hidden tab's flood writer to unblock", patience, || {
             read_counter(&flood_counter) > flood_resumed + 2000
         });
-        wait_for("the background writer to keep going", five, || {
+        wait_for("the background writer to keep going", patience, || {
             read_counter(&slow_counter) > slow_resumed + 20
         });
 
@@ -2294,12 +2315,13 @@ mod tests {
             "background output after the handoff has a gap: {numbers:?}"
         );
         let new_hidden = terminal_of_tab(&new_workspaces, 2);
-        let flood_numbers = numbered_lines(
-            &new.get(&new_hidden).unwrap().recent_unwrapped_text(200),
-            'B',
+        let flood_text = new.get(&new_hidden).unwrap().recent_unwrapped_text(200);
+        let flood_numbers = complete_flood_lines(&flood_text);
+        assert!(flood_numbers.len() > 100, "{flood_text}");
+        assert!(
+            flood_numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "flood output after the handoff has a gap: {flood_numbers:?}"
         );
-        assert!(flood_numbers.len() > 100);
-        assert!(flood_numbers.windows(2).all(|pair| pair[1] == pair[0] + 1));
         // Dropping `new` (it owns the processes now) ends the writers.
         drop(new);
         let _ = std::fs::remove_dir_all(&cwd);
