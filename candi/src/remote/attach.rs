@@ -120,6 +120,9 @@ fn run_remote_session(
         auto_upgrade,
     )?;
 
+    let version_notice = warn_version_mismatch(&remote_ssh, &prepared_remote.remote_candi);
+    let startup_notice = super::version_check::merge_notice(version_notice, startup_notice);
+
     let _bridge = SshStdioBridge::start(
         remote.target.clone(),
         prepared_remote.remote_candi,
@@ -2462,10 +2465,8 @@ fn upgrade_remote_server(
             return None;
         }
     };
+    // This machine vs the host is reported by `warn_version_mismatch`.
     let prepared_version = prepared.version.as_deref()?;
-    if let Some(warning) = local_client_older_warning(&current_version(), prepared_version) {
-        eprintln!("{warning}");
-    }
     let plan = crate::server::upgrade::plan_parts(
         server_version,
         server_build,
@@ -2503,15 +2504,47 @@ fn upgrade_remote_server(
     }
 }
 
-/// Warning when this (local) binary is an older release than the remote's.
-fn local_client_older_warning(local: &str, remote: &str) -> Option<String> {
-    (crate::server::upgrade::compare_versions(local, remote) == Some(std::cmp::Ordering::Less))
-        .then(|| {
-            format!(
-                "warning: this machine's {} (v{local}) is older than the remote's (v{remote}); update it here too.",
-                RemoteProgram::current().name
-            )
-        })
+/// Compare this binary's release with the one installed on the host and the
+/// session's running server; print the warning block (both directions) and
+/// return the toast for the client. Never fails the attach.
+fn warn_version_mismatch(ssh: &RemoteSsh, remote_candi: &RemoteCandi) -> Option<(String, String)> {
+    if super::version_check::silenced() {
+        return None;
+    }
+    let embedded = crate::host_version().is_some();
+    let local = super::version_check::Side {
+        version: Some(crate::host_version().map_or_else(current_version, str::to_owned)),
+        build: crate::server::upgrade::own_build(),
+    };
+    let installed = match remote_client_status(ssh, remote_candi) {
+        Ok(Some(status)) => Some(super::version_check::Side {
+            // Embedded, candi's own version says nothing about the host program's.
+            version: if embedded {
+                status.host_version
+            } else {
+                status.version
+            },
+            build: status.build,
+        }),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::debug!(%error, "no remote client status for the version check");
+            None
+        }
+    };
+    let server = match remote_server_status(ssh, remote_candi, false) {
+        Ok(RemoteServerStatus::Running { build, .. }) => build,
+        _ => None,
+    };
+    let report = super::version_check::check(
+        &RemoteProgram::current().name,
+        ssh.target(),
+        &local,
+        installed.as_ref(),
+        server.as_ref(),
+    )?;
+    eprintln!("{}", report.message);
+    report.toast
 }
 
 fn confirm_remote_install_with_running_server(
@@ -2693,6 +2726,9 @@ fn probe_remote_endpoint(
 struct RemoteClientStatusJson {
     #[serde(default)]
     version: Option<String>,
+    /// Release of the program candi is embedded in (jonggrang), when it is.
+    #[serde(default)]
+    host_version: Option<String>,
     /// Build of the prepared binary (absent before in-place upgrades).
     #[serde(default)]
     build: Option<crate::api::schema::ServerBuild>,
@@ -4911,6 +4947,7 @@ mod tests {
         };
         let mut status = RemoteClientStatusJson {
             version: Some("0.1.0".into()),
+            host_version: None,
             build: None,
             protocol: Some(1),
             endpoint_protocol_generation: Some(
@@ -6297,11 +6334,14 @@ function Get-Process {
     }
 
     #[test]
-    fn older_local_client_than_the_remote_gets_a_warning() {
-        assert!(local_client_older_warning("0.9.4", "0.9.5")
-            .is_some_and(|warning| warning.contains("older than the remote")));
-        assert!(local_client_older_warning("0.9.5", "0.9.5").is_none());
-        assert!(local_client_older_warning("1.0.0", "0.9.5").is_none());
+    fn remote_client_status_reads_the_host_version() {
+        let status = parse_client_status_json(
+            r#"{"version":"0.9.5","host_version":"0.31.0","protocol":1}"#,
+        )
+        .unwrap();
+        assert_eq!(status.host_version.as_deref(), Some("0.31.0"));
+        let old = parse_client_status_json(r#"{"version":"0.9.5","protocol":1}"#).unwrap();
+        assert_eq!(old.host_version, None);
     }
 
     #[test]

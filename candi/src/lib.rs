@@ -591,6 +591,21 @@ pub fn remote_session_list_json(target: &str) -> io::Result<String> {
     remote::SavedSshSetup::connect(target)?.session_list_json()
 }
 
+static HOST_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The release version of the program candi is embedded in (jonggrang's
+/// `0.31.0`). `status client --json` reports it as `host_version`, and
+/// `--remote` attach compares it with the host's to warn about a mismatch
+/// (candi's own version is the same on both sides). Call before [`run`].
+pub fn set_host_version(version: &str) {
+    let _ = HOST_VERSION.set(version.to_owned());
+}
+
+/// See [`set_host_version`]; `None` for the standalone `candi` binary.
+pub(crate) fn host_version() -> Option<&'static str> {
+    HOST_VERSION.get().map(String::as_str)
+}
+
 /// candi's version string, e.g. `0.9.5`.
 pub fn version() -> String {
     crate::build_info::version()

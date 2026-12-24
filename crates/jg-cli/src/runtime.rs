@@ -146,6 +146,7 @@ pub fn version_line() -> String {
 /// Run candi in this process with `args` (argv[0] first).
 pub fn run_candi(args: Vec<OsString>) -> i32 {
     candi::set_launch_prefix(vec![RUNTIME.to_string()]);
+    candi::set_host_version(env!("CARGO_PKG_VERSION"));
     match candi::run(args) {
         Ok(()) => 0,
         Err(e) => {

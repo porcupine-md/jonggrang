@@ -252,6 +252,9 @@ struct FullStatusJson {
 #[derive(Serialize)]
 struct ClientStatusJson {
     version: String,
+    /// Release of the program candi is embedded in (jonggrang), when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_version: Option<&'static str>,
     channel: &'static str,
     protocol: u32,
     endpoint_protocol_generation: u32,
@@ -300,6 +303,7 @@ struct UpdateStatusJson {
 fn client_status_json() -> ClientStatusJson {
     ClientStatusJson {
         version: crate::build_info::version(),
+        host_version: crate::host_version(),
         channel: crate::config::Config::load().config.update.channel.as_str(),
         protocol: crate::protocol::PROTOCOL_VERSION,
         endpoint_protocol_generation: crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,

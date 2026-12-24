@@ -6,6 +6,7 @@ mod host;
 mod process;
 mod restart_policy;
 mod saved;
+mod version_check;
 #[cfg(unix)]
 mod ssh_agent;
 

@@ -24,6 +24,26 @@ or one too old to list sessions) `attach` prints a one-line note and
 attaches to the session named after this project's directory, as without
 a terminal.
 
+### Version mismatch warning
+
+Before attaching, `attach --remote` compares the jonggrang release of this
+binary with the one installed on the host (and checks whether the session's
+running server is on the same build). When they differ, in either
+direction, it prints one block on stderr and shows a "Version mismatch"
+toast once in the attached session:
+
+```text
+warning: jonggrang versions differ: this machine 0.30.0, me@buildbox 0.31.0
+  This machine is older: run `jonggrang update` here.
+```
+
+When the host is older, it says to run `ssh <host> jonggrang update`
+instead; the remote session then upgrades in place on the next attach. The
+same release with a different build (a dev build on one side) gets a softer
+one-line note, and a host whose jonggrang is too old to report its version
+gets a note that the version could not be checked. The warning never blocks
+the attach; `JONGGRANG_NO_VERSION_WARNING=1` silences it.
+
 The remote side runs the same `jonggrang` binary, as `jonggrang runtime …`.
 If the remote host has no compatible `jonggrang` on its PATH, `~/.local/bin`
 or `~/.cargo/bin`, the first interactive attach offers to copy this binary to
