@@ -46,6 +46,35 @@ pub struct Data {
     pub claims: Vec<ReviewClaim>,
 }
 
+impl Data {
+    /// Before the first good ledger read: nothing to show but the header
+    /// (which carries the read error).
+    fn empty(p: &Project) -> Data {
+        Data {
+            project: p.name(),
+            root: p.root.display().to_string(),
+            snap: Snapshot {
+                tasks: Vec::new(),
+                ready: Default::default(),
+                agents: Vec::new(),
+                leases: Vec::new(),
+                events: Vec::new(),
+                waits: Vec::new(),
+                hidden: Default::default(),
+                models: HashMap::new(),
+                lanes: HashMap::new(),
+            },
+            live: HashMap::new(),
+            messages: Vec::new(),
+            log: Vec::new(),
+            candi: true,
+            now: now(),
+            touched: Vec::new(),
+            claims: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
     Board,
@@ -2289,10 +2318,13 @@ fn ui_loop(
     exe: &std::path::Path,
 ) -> anyhow::Result<i32> {
     let mut ui = Ui::default();
+    // Outlives event_loop: after a failed re-exec the board comes back
+    // with what it last showed, even if the ledger cannot be read now.
+    let mut data = Data::empty(p);
     loop {
         let mut term = ratatui::init();
         let _ = execute!(std::io::stdout(), EnableMouseCapture);
-        let res = event_loop(&mut term, p, interval, tx, status, &mut ui);
+        let res = event_loop(&mut term, p, interval, tx, status, &mut ui, &mut data);
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
         ratatui::restore();
         match res? {
@@ -2496,6 +2528,19 @@ fn survive<T>(
     }
 }
 
+/// One ledger read for the board: a good one replaces `data`, a failed one
+/// keeps the last-known state (empty before the first good read) and sets
+/// `ui.read_error`, which makes [`event_loop`] retry on every tick.
+fn reload(note: &mut dyn FnMut(String), ui: &mut Ui, data: &mut Data, r: anyhow::Result<Data>) {
+    if let Some(d) = survive(note, ui, "read", r) {
+        *data = d;
+    }
+    // Pin the selection to a task id so reorders do not move it.
+    if ui.sel.is_none() {
+        ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
+    }
+}
+
 /// The ticker's last round, or an empty one before the first.
 fn round_of(st: &Status) -> crate::engine::Round {
     match &st.round {
@@ -2517,6 +2562,7 @@ fn event_loop(
     tx: &mpsc::Sender<Cmd>,
     status: &Mutex<Status>,
     ui: &mut Ui,
+    data: &mut Data,
 ) -> anyhow::Result<Exit> {
     let read = |ui: &Ui| {
         let (round, log) = {
@@ -2528,10 +2574,9 @@ fn event_loop(
     let mut note = |s: String| {
         let _ = tx.send(Cmd::Note(s));
     };
-    let mut data = read(ui)?;
-    if ui.sel.is_none() {
-        ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
-    }
+    // Never `?` here: ui_loop re-enters after a failed re-exec, and an
+    // error would close the board's pane.
+    reload(&mut note, ui, data, read(ui));
     let mut last_read = Instant::now();
     loop {
         if ui.flash_at.is_some_and(|t| t.elapsed() > FLASH_FOR) {
@@ -2546,13 +2591,13 @@ fn event_loop(
             ui.alert = alert(&st, ui.read_error.as_deref(), interval);
         }
         ui.page = (term.size()?.height as usize).saturating_sub(3);
-        term.draw(|f| draw(f, &data, ui))?;
+        term.draw(|f| draw(f, data, ui))?;
         let mut flow = Flow::Continue;
         let mut dirty = false;
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
-                    flow = handle_key(p, &data, ui, k);
+                    flow = handle_key(p, data, ui, k);
                     dirty = true;
                 }
                 TermEvent::Mouse(m)
@@ -2562,9 +2607,9 @@ fn event_loop(
                 {
                     let size = term.size()?;
                     let area = Rect::new(0, 0, size.width, size.height);
-                    if let Some(i) = agent_at(area, &data, selected(&data, ui), m.column, m.row) {
+                    if let Some(i) = agent_at(area, data, selected(data, ui), m.column, m.row) {
                         ui.agent_sel = i;
-                        open_agent_menu(&data, ui);
+                        open_agent_menu(data, ui);
                         dirty = true;
                     }
                 }
@@ -2585,15 +2630,10 @@ fn event_loop(
             }
             Flow::Continue => {}
         }
-        if dirty || last_read.elapsed() >= Duration::from_secs(1) {
-            if let Some(d) = survive(&mut note, ui, "read", read(ui)) {
-                data = d;
-            }
+        // A failing read retries every tick (~250ms), not once a second.
+        if dirty || ui.read_error.is_some() || last_read.elapsed() >= Duration::from_secs(1) {
+            reload(&mut note, ui, data, read(ui));
             last_read = Instant::now();
-        }
-        // Pin the selection to a task id so reorders do not move it.
-        if ui.sel.is_none() {
-            ui.sel = data.snap.tasks.first().map(|t| t.id.clone());
         }
     }
 }
@@ -2625,6 +2665,60 @@ mod tests {
         assert_eq!(survive(&mut note, &mut ui, "read", Ok(7)), Some(7));
         assert!(ui.read_error.is_none());
         assert_eq!(log.iter().filter(|l| l.contains("cancelled")).count(), 1);
+    }
+
+    /// ui_loop re-enters event_loop after a failed re-exec: a ledger read
+    /// that fails then (or on the very first frame) must not return an
+    /// error (that closed the board's pane). The board shows the empty
+    /// state with the error in the header, retries, and shows the data
+    /// once a read succeeds.
+    #[test]
+    fn a_failed_first_read_keeps_the_board_and_retries() {
+        let mut ui = Ui::default();
+        let mut log = Vec::new();
+        let mut note = |s: String| log.push(s);
+        let mut d = data();
+        d.snap.tasks.clear();
+        d.snap.agents.clear();
+        let mut shown = d;
+        let st = Status::new();
+        for _ in 0..3 {
+            reload(
+                &mut note,
+                &mut ui,
+                &mut shown,
+                Err(anyhow::anyhow!("database is locked")),
+            );
+            assert!(
+                ui.read_error.is_some(),
+                "a failed read is retried every tick"
+            );
+        }
+        assert!(shown.snap.tasks.is_empty());
+        assert!(ui.sel.is_none());
+        ui.alert = alert(&st, ui.read_error.as_deref(), Duration::from_secs(2));
+        let out = render(&shown, &ui, 140, 30);
+        assert!(out.contains("board read failed (retrying)"), "{out}");
+        assert!(out.contains("database is locked"), "{out}");
+        // The next tick reads fine: the board shows the data.
+        reload(&mut note, &mut ui, &mut shown, Ok(data()));
+        assert!(ui.read_error.is_none());
+        assert!(!shown.snap.tasks.is_empty());
+        assert!(ui.sel.is_some(), "the selection is pinned once tasks show");
+        ui.alert = alert(&st, ui.read_error.as_deref(), Duration::from_secs(2));
+        let out = render(&shown, &ui, 140, 30);
+        assert!(!out.contains("read failed"), "{out}");
+        assert!(out.contains("Todo store"), "{out}");
+        // A later failure keeps the last-known data on screen.
+        reload(
+            &mut note,
+            &mut ui,
+            &mut shown,
+            Err(anyhow::anyhow!("database is locked")),
+        );
+        assert!(!shown.snap.tasks.is_empty());
+        drop(note);
+        assert_eq!(log.iter().filter(|l| l.contains("locked")).count(), 2);
     }
 
     fn no_self_watch() -> crate::restale::SelfWatch {
