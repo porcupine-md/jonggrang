@@ -1,0 +1,146 @@
+# Drop upload over `jonggrang attach --remote` against a real SSH host
+# ($JG_E2E_REMOTE, default `l4`; SKIP when key auth to it fails).
+#
+# On the host only one private temp dir is used, /tmp/jg-e2e-r-<id> (mode
+# 700): the binary under test goes to its bin/, and $E2E_REMOTE_PREFIX (put
+# in front of every remote command by the sandbox's ssh wrapper) points PATH,
+# XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR and TMPDIR into it, so the
+# session, its socket and the drop dir ($XDG_RUNTIME_DIR/jonggrang-drop-<uid>)
+# live there. Teardown stops the session, kills only processes started from
+# that dir and removes it.
+#
+# A bracketed paste of two local files (one named with a space, a single and
+# a double quote, escaped the way terminals write it; one PNG) must reach the
+# pane as server paths, with the same bytes and mode 600 in a 700 dir. A
+# paste of a missing path, of plain text and of a file over 50 MiB reaches
+# the pane unchanged.
+name: remote-drop
+description: attach --remote drop upload; two files incl. quotes and spaces become server paths with the same bytes; missing paths, plain text and oversized files paste unchanged
+timeout: 420
+covers:
+  - "candi/src/remote/drop_upload.rs"
+  - "candi/src/remote/attach.rs"
+  - "candi/src/raw_input.rs"
+  - "e2e/21-remote-drop.yaml"
+requires:
+  - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
+    reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)
+  - run: command -v script && command -v gzip && command -v truncate
+    reason: needs `script` (util-linux), gzip and truncate
+env:
+  E2E_REMOTE_PREFIX: 'D="/tmp/jg-e2e-r-${E2E_ID}"; PATH="$D/bin:$PATH"; XDG_CONFIG_HOME="$D/config"; XDG_STATE_HOME="$D/state"; XDG_RUNTIME_DIR="$D/run"; TMPDIR="$D/tmp"; export D PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR TMPDIR; '
+steps:
+  - name: a private temp dir on the host
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'mkdir -m 700 "$D" && mkdir -p "$D/bin" "$D/config/candi-dev" "$D/state/candi-dev" "$D/run" "$D/tmp" &&
+      chmod 700 "$D/run" "$D/tmp" && ln -s candi-dev "$D/config/candi" && ln -s candi-dev "$D/state/candi" && echo "dir $D"'
+    expect: 'dir (/tmp/jg-e2e-r-${E2E_ID})'
+    save: RDIR
+  - name: upload the binary under test (stripped, gzipped)
+    run: >-
+      (strip -o "$E2E_SANDBOX/jg-up" "$E2E_BIN" 2>/dev/null || cp "$E2E_BIN" "$E2E_SANDBOX/jg-up") &&
+      gzip -1c "$E2E_SANDBOX/jg-up" | ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'gunzip > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" && "$D/bin/jonggrang" --version'
+    expect: '(?m)^jonggrang '
+    timeout: 300
+  - name: local files to drop (one with a space and both quotes in its name, one PNG, one over 50 MiB)
+    run: |
+      mkdir -p "$E2E_SANDBOX/drop" &&
+      head -c 3000 /dev/urandom > "$E2E_SANDBOX/drop/it's a \"q\" ${E2E_ID}.txt" &&
+      { printf '\211PNG\r\n\032\n'; head -c 5000 /dev/urandom; } > "$E2E_SANDBOX/drop/pic-${E2E_ID}.png" &&
+      truncate -s 51M "$E2E_SANDBOX/drop/big-${E2E_ID}.bin" &&
+      sha256sum "$E2E_SANDBOX/drop/it's a \"q\" ${E2E_ID}.txt" "$E2E_SANDBOX/drop/pic-${E2E_ID}.png" | cut -c1-64 | tr '\n' ' '
+    expect: '^([0-9a-f]{64}) [0-9a-f]{64}'
+    save: TXT_SHA
+  - run: sha256sum "$E2E_SANDBOX/drop/pic-${E2E_ID}.png"
+    expect: '^([0-9a-f]{64})'
+    save: PNG_SHA
+  - name: attach (client here, server on the host) in a pty fed from a fifo
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in" && (sleep 600 > "$E2E_SANDBOX/in" &) &&
+      exec script -qfec "stty rows 40 cols 200; exec jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" /dev/null < "$E2E_SANDBOX/in"
+    env: {TERM: xterm-256color}
+  - name: the session runs on the host with a pane
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list'
+    expect: '"pane_id": "([^"]+)"'
+    save: RPANE
+    timeout: 45
+  - name: the pane's shell is up
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e screen --session jg-e2e-${E2E_ID} ${RPANE}'
+    expect: '\S'
+    timeout: 60
+
+  - name: a helper that types `printf '%s\n' `, a bracketed paste, then ` > "$D/NAME"` and Enter
+    run: |
+      cat > "$E2E_SANDBOX/paste" <<'SH'
+      #!/bin/sh
+      # paste NAME TEXT: the shell on the host writes each word of the pasted TEXT to $D/NAME.
+      # Three writes: a drop is recognised only when one read holds just the paste.
+      printf '%s' "printf '%s\\n' " > "$E2E_SANDBOX/in"; sleep 0.5
+      printf '\033[200~%s\033[201~' "$2" > "$E2E_SANDBOX/in"; sleep 0.5
+      printf ' > "$D/%s"\r' "$1" > "$E2E_SANDBOX/in"
+      SH
+      chmod 755 "$E2E_SANDBOX/paste"
+
+  - name: drop both files in one paste (escaped, as terminals write a name with spaces and quotes)
+    run: >-
+      "$E2E_SANDBOX/paste" out-drop
+      "$(printf '%s' "$E2E_SANDBOX/drop/it's a \"q\" ${E2E_ID}.txt" | sed 's/[ '"'"'"]/\\&/g') $E2E_SANDBOX/drop/pic-${E2E_ID}.png"
+  - name: the pane got two server paths in place of the local ones
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-drop"'
+    expect: '^(${RDIR}/run/jonggrang-drop-\d+/[0-9a-f]{12}-it_s_a__q__${E2E_ID}\.txt)\n${RDIR}/run/jonggrang-drop-\d+/[0-9a-f]{12}-pic-${E2E_ID}\.png\n$'
+    save: RTXT
+    timeout: 60
+  - run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-drop"'
+    expect: '\n(${RDIR}/run/jonggrang-drop-\d+/[0-9a-f]{12}-pic-${E2E_ID}\.png)'
+    save: RPNG
+  - name: same bytes on the host
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "sha256sum '${RTXT}' '${RPNG}'"
+    expect: '(?s)^${TXT_SHA}\s+${RTXT}\n${PNG_SHA}\s+${RPNG}'
+  - name: private permissions (files 600 in a 700 dir, owned by the user)
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      "for f in '${RTXT}' '${RPNG}' \"\$(dirname '${RTXT}')\"; do [ -O \"\$f\" ] && stat -c '%a %n' \"\$f\"; done"
+    expect: '(?s)^600 ${RTXT}\n600 ${RPNG}\n700 ${RDIR}/run/jonggrang-drop-\d+\n?$'
+
+  - name: a paste of a missing path is forwarded unchanged
+    run: '"$E2E_SANDBOX/paste" out-missing "/nonexistent-${E2E_ID}/gone.png"'
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-missing"'
+    expect: '^/nonexistent-${E2E_ID}/gone\.png\n$'
+    timeout: 30
+  - name: a paste of plain text is forwarded unchanged
+    run: '"$E2E_SANDBOX/paste" out-plain "plain words ${E2E_ID}"'
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-plain"'
+    expect: '^plain\nwords\n${E2E_ID}\n$'
+    timeout: 30
+  - name: a file over 50 MiB is not uploaded; its local path is pasted
+    run: '"$E2E_SANDBOX/paste" out-big "$E2E_SANDBOX/drop/big-${E2E_ID}.bin"'
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-big"'
+    expect: '^${E2E_SANDBOX}/drop/big-${E2E_ID}\.bin\n$'
+    timeout: 60
+  - name: a single image dropped in single quotes (GNOME/VTE style) is uploaded too, not staged as a clipboard image
+    run: |
+      "$E2E_SANDBOX/paste" out-one "'$E2E_SANDBOX/drop/pic-${E2E_ID}.png' "
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-one"'
+    expect: '^(${RDIR}/run/jonggrang-drop-\d+/[0-9a-f]{12}-pic-${E2E_ID}\.png)\n$'
+    save: RONE
+    timeout: 60
+  - run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "sha256sum '${RONE}'; ls \"\$TMPDIR\""
+    expect: '^${PNG_SHA}\s+${RONE}\n$'
+  - name: only the dropped files were uploaded (three uploads, none of the fallbacks)
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'ls "$D"/run/jonggrang-drop-*/ | wc -l'
+    expect: '^3\n?$'
+  - name: nothing was installed outside the temp dir
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'test ! -e "$HOME/.local/bin/jonggrang" && test ! -e "$HOME/.cache/jg-e2e/${E2E_ID}"'
+  - name: done with the client
+    run: pkill -f "^[^ ]*jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" ; true
+teardown:
+  - name: stop the session on the host, kill its leftovers, remove the temp dir
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'case "$D" in /tmp/jg-e2e-r-*) ;; *) exit 3;; esac;
+      [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
+      pkill -f "^$D/bin/jonggrang" ; sleep 1; pkill -9 -f "^$D/bin/jonggrang";
+      rm -rf "$D"; test ! -e "$D"'
+    timeout: 60

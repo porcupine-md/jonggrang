@@ -1,0 +1,146 @@
+# Clipboard image paste over `jonggrang attach --remote` against a real SSH
+# host ($JG_E2E_REMOTE, default `l4`; SKIP when key auth to it fails).
+#
+# Same host setup as 21-remote-drop: one private temp dir /tmp/jg-e2e-r-<id>
+# with the binary under test, and XDG_* plus TMPDIR pointing into it, so the
+# server stages clipboard images in $TMPDIR/candi-clipboard-images-<uid>
+# inside it. Teardown removes it.
+#
+# The local clipboard is faked without a product seam: the client runs with
+# DISPLAY set, WAYLAND_DISPLAY unset and a fake `xclip` first on PATH that
+# serves a PNG for `-t image/png -o` (what candi's Linux clipboard read
+# runs). Ctrl+V (`keys.remote_image_paste`, default "ctrl+v") and an empty
+# bracketed paste (what ⌘V of an image sends in most terminals) must each
+# stage the PNG on the host (same bytes, mode 600 in a 700 dir) and paste its
+# path into the pane. Staging removes files older than 24 hours, and the
+# staged files go away when the client disconnects.
+name: remote-image-paste
+description: attach --remote clipboard image paste (ctrl+v and an empty bracketed paste) stages the local PNG on the host, pastes its path, cleans stale and disconnected files
+timeout: 420
+covers:
+  - "candi/src/server/clipboard_image.rs"
+  - "candi/src/client/clipboard_images.rs"
+  - "candi/src/client/mod.rs"
+  - "candi/src/server/headless.rs"
+  - "e2e/22-remote-image-paste.yaml"
+requires:
+  - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
+    reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)
+  - run: command -v script && command -v gzip
+    reason: needs `script` (util-linux) and gzip
+env:
+  E2E_REMOTE_PREFIX: 'D="/tmp/jg-e2e-r-${E2E_ID}"; PATH="$D/bin:$PATH"; XDG_CONFIG_HOME="$D/config"; XDG_STATE_HOME="$D/state"; XDG_RUNTIME_DIR="$D/run"; TMPDIR="$D/tmp"; export D PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR TMPDIR; '
+steps:
+  - name: a private temp dir on the host
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'mkdir -m 700 "$D" && mkdir -p "$D/bin" "$D/config/candi-dev" "$D/state/candi-dev" "$D/run" "$D/tmp" &&
+      chmod 700 "$D/run" "$D/tmp" && ln -s candi-dev "$D/config/candi" && ln -s candi-dev "$D/state/candi" && echo "dir $D"'
+    expect: 'dir (/tmp/jg-e2e-r-${E2E_ID})'
+    save: RDIR
+  - name: upload the binary under test (stripped, gzipped)
+    run: >-
+      (strip -o "$E2E_SANDBOX/jg-up" "$E2E_BIN" 2>/dev/null || cp "$E2E_BIN" "$E2E_SANDBOX/jg-up") &&
+      gzip -1c "$E2E_SANDBOX/jg-up" | ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'gunzip > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" && "$D/bin/jonggrang" --version'
+    expect: '(?m)^jonggrang '
+    timeout: 300
+  - name: a PNG in the fake local clipboard (a fake xclip that serves it)
+    run: |
+      mkdir -p "$E2E_SANDBOX/fakeclip" &&
+      { printf '\211PNG\r\n\032\n'; head -c 6000 /dev/urandom; } > "$E2E_SANDBOX/clip.png" &&
+      cat > "$E2E_SANDBOX/fakeclip/xclip" <<'SH'
+      #!/bin/sh
+      # A fake X clipboard for e2e: an image read gets $E2E_SANDBOX/clip.png,
+      # any other read gets nothing, a write is swallowed.
+      echo "xclip $*" >> "$E2E_SANDBOX/xclip.log"
+      case "$*" in
+        *"-t image/png -o"*) exec cat "$E2E_SANDBOX/clip.png" ;;
+        *" -o"*) exit 1 ;;
+        *) cat > /dev/null ;;
+      esac
+      SH
+      chmod 755 "$E2E_SANDBOX/fakeclip/xclip" && sha256sum "$E2E_SANDBOX/clip.png"
+    expect: '^([0-9a-f]{64})'
+    save: PNG_SHA
+  - name: attach (client here, server on the host) in a pty fed from a fifo
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in" && (sleep 600 > "$E2E_SANDBOX/in" &) &&
+      exec script -qfec "stty rows 40 cols 200; exec env -u WAYLAND_DISPLAY DISPLAY=:e2e PATH=$E2E_SANDBOX/fakeclip:$PATH jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" /dev/null < "$E2E_SANDBOX/in"
+    env: {TERM: xterm-256color}
+  - name: the session runs on the host with a pane
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list'
+    expect: '"pane_id": "([^"]+)"'
+    save: RPANE
+    timeout: 45
+  - name: the pane's shell is up
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e screen --session jg-e2e-${E2E_ID} ${RPANE}'
+    expect: '\S'
+    timeout: 60
+
+  - name: a helper that types `printf '%s\n' `, a bracketed paste, then ` > "$D/NAME"` and Enter
+    run: |
+      cat > "$E2E_SANDBOX/paste" <<'SH'
+      #!/bin/sh
+      # paste NAME TEXT: the shell on the host writes each word of the pasted TEXT to $D/NAME.
+      # Three writes: a drop is recognised only when one read holds just the paste.
+      printf '%s' "printf '%s\\n' " > "$E2E_SANDBOX/in"; sleep 0.5
+      printf '\033[200~%s\033[201~' "$2" > "$E2E_SANDBOX/in"; sleep 0.5
+      printf ' > "$D/%s"\r' "$1" > "$E2E_SANDBOX/in"
+      SH
+      chmod 755 "$E2E_SANDBOX/paste"
+
+  - name: type `printf '%s\n' `, press Ctrl+V, then ` > "$D/out-ctrlv"` and Enter
+    run: >-
+      printf '%s' "printf '%s\\n' " > "$E2E_SANDBOX/in"; sleep 0.5;
+      printf '\026' > "$E2E_SANDBOX/in"; sleep 2;
+      printf ' > "$D/out-ctrlv"\r' > "$E2E_SANDBOX/in"
+  - name: the client read the image from the (fake) local clipboard
+    wait: cat "$E2E_SANDBOX/xclip.log"
+    expect: 'xclip -selection clipboard -t image/png -o'
+    timeout: 10
+  - name: the pane got the path of a staged file on the host
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-ctrlv"'
+    expect: '^(${RDIR}/tmp/candi-clipboard-images-\d+/client-\d+-clipboard-\d+-\d+\.png)\n$'
+    save: RIMG
+    timeout: 30
+  - name: same bytes, private permissions
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      "sha256sum '${RIMG}'; for f in '${RIMG}' \"\$(dirname '${RIMG}')\"; do [ -O \"\$f\" ] && stat -c '%a %n' \"\$f\"; done"
+    expect: '(?s)^${PNG_SHA}\s+${RIMG}\n600 ${RIMG}\n700 ${RDIR}/tmp/candi-clipboard-images-\d+\n?$'
+
+  - name: a staged file older than 24 hours
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "touch -d '2 days ago' \"\$(dirname '${RIMG}')/stale.png\" && ls \"\$(dirname '${RIMG}')\""
+    expect: 'stale\.png'
+  - name: an empty bracketed paste (⌘V of an image) pastes the clipboard image too
+    run: '"$E2E_SANDBOX/paste" out-empty ""'
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'cat "$D/out-empty"'
+    expect: '^(${RDIR}/tmp/candi-clipboard-images-\d+/client-\d+-clipboard-\d+-\d+\.png)\n$'
+    not_expect: '${RIMG}'
+    save: RIMG2
+    timeout: 30
+  - run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "sha256sum '${RIMG2}'"
+    expect: '^${PNG_SHA}\s'
+  - name: staging removed the stale file and kept both live ones
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "ls \"\$(dirname '${RIMG}')\""
+    expect: '^client-\S+\.png\nclient-\S+\.png\n$'
+
+  - name: the client goes away
+    run: pkill -f "^[^ ]*jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" ; true
+  - name: the server removes that client's staged images
+    wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" "ls -A \"\$(dirname '${RIMG}')\" | wc -l"
+    expect: '^0\n?$'
+    timeout: 30
+  - name: the session is still running
+    run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang e2e api --session jg-e2e-${E2E_ID} pane.list'
+    expect: '"pane_id"'
+teardown:
+  - name: stop the session on the host, kill its leftovers, remove the temp dir
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'case "$D" in /tmp/jg-e2e-r-*) ;; *) exit 3;; esac;
+      [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
+      pkill -f "^$D/bin/jonggrang" ; sleep 1; pkill -9 -f "^$D/bin/jonggrang";
+      rm -rf "$D"; test ! -e "$D"'
+    timeout: 60

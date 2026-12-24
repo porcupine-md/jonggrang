@@ -114,5 +114,18 @@ It also checks the remote session picker (a second session on the host)
 and the version-mismatch warning (the host's binary wrapped to report
 release 0.0.1).
 
+`remote-drop` and `remote-image-paste` use the same host but only a
+`/tmp/jg-e2e-r-<id>/` dir there (mode 700, removed at teardown; `TMPDIR`
+points into it too, so staged clipboard images land there). They type into
+the remote pane through the client's pty and have the pane's shell write
+the pasted words to a file in that dir (`printf '%s\n' <paste> > "$D/out"`),
+so checks read exact text over ssh instead of a wrapped screen. The local
+clipboard is faked without a product seam: the client runs with `DISPLAY`
+set, `WAYLAND_DISPLAY` unset and a fake `xclip` first on `PATH` that
+serves a PNG for `-t image/png -o`, which is exactly what candi's Linux
+clipboard read runs. A drop is recognised only when one read of stdin holds
+just the bracketed paste, so the scenarios write the typed prefix, the
+paste and the suffix to the fifo half a second apart.
+
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
