@@ -234,14 +234,15 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
             poll(until, || {
                 let v = jg_json(sb, &["task", "get", &id]).map_err(|e| format!("{e:#}"))?;
                 let st = v["status"].as_str().unwrap_or("");
-                if st != t.status {
+                let want_st = sb.expand(&t.status);
+                if st != want_st {
                     return Err(format!(
-                        "task {id} is {st} (want {}){}",
-                        t.status,
+                        "task {id} is {st} (want {want_st}){}",
                         v["note"].as_str().map(|n| format!(", note: {n}")).unwrap_or_default()
                     ));
                 }
-                if let Some(want) = &t.assignee {
+                if let Some(want) = t.assignee.as_ref().map(|a| sb.expand(a)) {
+                    let want = &want;
                     let who = v["assignee"].as_str().unwrap_or("");
                     let names = agents(sb).unwrap_or_default();
                     let name = names

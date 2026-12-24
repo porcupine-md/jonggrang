@@ -91,6 +91,16 @@ hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw
 call on the session's socket; `session.*` jobs are waited for) and
 `jonggrang e2e screen [PANE]`.
 
+**TUIs.** A full-screen command (`onboard`, `up`'s wizard) is driven in a
+pane of the sandbox session: start the server (`spawn: jonggrang runtime
+--session "$E2E_SESSION" server`), `workspace.create`, type the command
+with `pane.send_input` (`{"pane_id":…,"text":…,"keys":["enter"]}`), press
+keys with `pane.send_keys` (`{"keys":["n"]}`, `"down"`, `"enter"`) and
+`wait:` on `jonggrang e2e screen "$P"`. Type `${E2E_BIN}` rather than
+`jonggrang`: the pane's login shell may put another copy first on `PATH`.
+Outside candi (`attach`'s picker), run the command under `script` fed from
+a fifo and read its log (see `18-attach-picker.yaml`).
+
 **Remote.** `remote-attach` runs against the SSH host `$JG_E2E_REMOTE`
 (default `l4`) and is skipped when key auth to it fails. On the host it
 uses one private dir, `~/.cache/jg-e2e/<id>/`: the binary under test is
@@ -100,6 +110,9 @@ puts `$E2E_REMOTE_PREFIX` in front of every remote command, so that dir's
 and the remote `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`
 (the session, its data, drop uploads) point into it. Teardown stops that
 session, kills only processes started from that dir and removes it.
+It also checks the remote session picker (a second session on the host)
+and the version-mismatch warning (the host's binary wrapped to report
+release 0.0.1).
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.

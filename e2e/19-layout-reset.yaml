@@ -1,0 +1,70 @@
+# `jonggrang layout reset`: break the running workspace (close the files
+# and git tabs, move worker-1's pane into the team tab, open a user shell
+# there), then the dry run lists the plan and changes nothing, and the
+# reset reopens the tabs, puts worker-1 back in its own tab and gathers the
+# user's shell into `extra`. No agent is stopped.
+name: layout-reset
+description: layout reset reopens files/git, moves an agent home, gathers a user shell into extra
+timeout: 120
+covers:
+  - "crates/jg-cli/src/placement/reset.rs"
+  - "crates/jg-cli/src/{placement,compact,relayout}.rs"
+  - "e2e/19-layout-reset.yaml"
+steps:
+  - name: helpers (tab id by label, an agent's pane id)
+    run: |
+      cat > "$E2E_SANDBOX/tabid" <<'PY'
+      import json, sys
+      print(next(t["tab_id"] for t in json.load(sys.stdin)["tabs"] if t["label"] == sys.argv[1]))
+      PY
+      cat > "$E2E_SANDBOX/paneof" <<'PY'
+      import json, sys
+      print(next(a["pane_id"] for a in json.load(sys.stdin)["agents"] if a["name"] == sys.argv[1]))
+      PY
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers claude
+  - run: jonggrang up --settle-secs 1
+    timeout: 60
+  - layout:
+      tabs: [team, worker-1, files, git]
+      agents: {lead: team, worker-1: worker-1}
+  - name: close the files and git tabs
+    run: >-
+      for t in files git; do id=$(jonggrang e2e api tab.list | python3 "$E2E_SANDBOX/tabid" $t) &&
+      jonggrang e2e api tab.close '{"tab_id":"'"$id"'"}' >/dev/null || exit 1; done
+  - name: move worker-1's pane into the team tab
+    run: >-
+      team=$(jonggrang e2e api tab.list | python3 "$E2E_SANDBOX/tabid" team) &&
+      w1=$(jonggrang --json status | python3 "$E2E_SANDBOX/paneof" worker-1) &&
+      jonggrang e2e api pane.move '{"pane_id":"'"$w1"'","destination":{"type":"tab","tab_id":"'"$team"'","split":"right"},"focus":false}'
+  - name: a shell of the user's own in the team tab
+    run: >-
+      lead=$(jonggrang --json status | python3 "$E2E_SANDBOX/paneof" lead) &&
+      jonggrang e2e api pane.split '{"target_pane_id":"'"$lead"'","direction":"down"}'
+  - name: the workspace is broken
+    layout:
+      tabs: [team]
+      agents: {lead: team, worker-1: team}
+  - name: the dry run lists the plan
+    run: jonggrang layout reset --dry-run
+    expect: '(?s)Reopen: [^\n]*files[^\n]*git.*Move: worker-1 team → worker-1.*Gather: [^\n]*→ tab extra'
+  - name: and changed nothing
+    layout:
+      tabs: [team]
+      agents: {lead: team, worker-1: team}
+  - run: jonggrang --json layout reset --dry-run
+    expect: '"lines": \['
+  - name: reset
+    run: jonggrang layout reset
+    timeout: 60
+  - name: files and git are back, worker-1 is home, the user's shell sits in extra
+    layout:
+      has_tabs: [team, worker-1, files, git, extra]
+      agents: {lead: team, worker-1: worker-1}
+      panes: {extra: 1}
+  - name: nobody was stopped
+    run: jonggrang --json status
+    expect: '"name": "worker-1"'
+    not_expect: '"status": "gone"'
+  - name: a second reset has nothing to do
+    run: jonggrang layout reset --dry-run
+    not_expect: 'Reopen:|Move:|Gather:'

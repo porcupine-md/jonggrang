@@ -1,14 +1,18 @@
 # `team apply` makes the running team match an edited jonggrang.yaml:
 # worker-1's harness changes (restart, same name), worker-2 leaves the file
 # (stop) and a reviewer is added (add). A dry run changes nothing, and a
-# second apply has nothing left to do.
+# second apply has nothing left to do. Then a busy agent is deferred:
+# worker-1 sits in a slow task's gate when the file changes it back to
+# claude, so apply plans it as "Later (busy)" and leaves it running its task.
 name: team-apply
 description: team apply restarts a changed agent, adds a reviewer, stops a removed worker
-timeout: 120
+timeout: 200
 covers:
   - "crates/jg-cli/src/team/apply.rs"
   - "crates/jg-cli/src/{agentcmd,restale}.rs"
   - "e2e/15-team-apply.yaml"
+files:
+  src/a.txt: "a\n"
 steps:
   - run: jonggrang up --no-start --no-interactive --agents claude,pi --lead claude --reviewer none --workers claude,claude --no-files --no-git
   - run: jonggrang up --no-files --settle-secs 1
@@ -37,3 +41,23 @@ steps:
   - name: applying again changes nothing
     run: jonggrang team apply --dry-run
     expect: 'Nothing to change'
+  - name: a task whose gate keeps worker-1 busy
+    run: jonggrang task add --id slow --title Slow --paths src/a.txt --accept "sleep 120"
+    as: lead
+  - wait: jonggrang --json task get slow
+    expect: '"status": "(claimed|running)"'
+    save: ST
+    timeout: 45
+  - task: {id: slow, status: '${ST}', assignee: worker-1}
+  - name: change worker-1 back to claude while it is busy
+    run: jonggrang team set --worker claude --workers 1
+  - name: the plan defers it
+    run: jonggrang team apply --dry-run
+    expect: 'Later \(busy\): worker-1 pi → claude'
+    not_expect: 'Restart: worker-1'
+  - name: apply leaves the busy worker alone
+    run: jonggrang team apply
+    timeout: 60
+  - agent: {name: worker-1, kind: pi}
+  - task: {id: slow, status: '${ST}', assignee: worker-1}
+  - lease: {glob: src/a.txt, task: slow}

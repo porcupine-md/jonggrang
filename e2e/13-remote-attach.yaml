@@ -10,14 +10,20 @@
 # the drop-upload dir live there; `candi` links to `candi-dev`, as in the
 # local sandbox, for debug builds). Teardown stops that session, kills only
 # processes running from the temp dir and removes it.
+#
+# Then: with a second session on the host, `attach --remote` without
+# --session lists the host's sessions in the picker; and with the host's
+# binary wrapped to report an old release (`status client --json` says
+# host_version 0.0.1), attach warns on stderr and toasts "Version mismatch".
 name: remote-attach
-description: attach --remote to a throwaway session on an SSH host, drop-upload a file
+description: attach --remote to a throwaway session on an SSH host, drop-upload a file, the remote session picker, the version-mismatch warning
 timeout: 420
 covers:
   - "candi/src/remote/**"
   - "candi/src/remote.rs"
   - "candi/src/client/**"
   - "crates/jg-cli/src/remote.rs"
+  - "crates/jg-cli/src/remote/**"
   - "e2e/13-remote-attach.yaml"
 requires:
   - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
@@ -75,12 +81,59 @@ steps:
     expect: '^${DROP_SHA}\s+${RDIR}/'
   - name: nothing was installed outside the temp dir
     run: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'test ! -e "$HOME/.local/bin/jonggrang"'
+  - name: done with the first client
+    run: pkill -f 'attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}' ; true
+
+  - name: a second session on the host
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'nohup jonggrang runtime --session jg-e2e-${E2E_ID}-b server </dev/null >/dev/null 2>&1 & echo started'
+  - wait: ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}" 'jonggrang runtime session list --json'
+    expect: '"name":\s*"jg-e2e-${E2E_ID}-b"'
+    timeout: 30
+  - name: attach --remote without --session shows the host's sessions in the picker
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in2" && (sleep 600 > "$E2E_SANDBOX/in2" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec jonggrang attach --remote ${JG_E2E_REMOTE:-l4}" "$E2E_SANDBOX/attach2.log" < "$E2E_SANDBOX/in2"
+    env: {TERM: xterm-256color}
+  - wait: cat "$E2E_SANDBOX/attach2.log"
+    expect: '(?s)Sessions.*jg-e2e-${E2E_ID}\b.*jg-e2e-${E2E_ID}-b'
+    timeout: 60
+  - name: q leaves the picker
+    run: printf q > "$E2E_SANDBOX/in2"; sleep 1; pkill -f 'attach2\.log' ; true
+
+  - name: a wrapper that reports host_version 0.0.1 from `status client`
+    run: |
+      cat > "$E2E_SANDBOX/wrapper" <<'SH'
+      #!/bin/sh
+      case "$*" in
+        *"status client"*) "$0.real" "$@" | sed 's/"host_version": *"[^"]*"/"host_version":"0.0.1"/'; exit ;;
+      esac
+      exec "$0.real" "$@"
+      SH
+  - name: wrap the host's binary with it
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'mv "$D/bin/jonggrang" "$D/bin/jonggrang.real" && cat > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" &&
+      jonggrang runtime status client --json' < "$E2E_SANDBOX/wrapper"
+    expect: '"host_version":\s*"0.0.1"'
+  - name: attach warns about the mismatch
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in3" && (sleep 600 > "$E2E_SANDBOX/in3" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session jg-e2e-${E2E_ID}" "$E2E_SANDBOX/attach3.log" < "$E2E_SANDBOX/in3"
+    env: {TERM: xterm-256color}
+  - name: on stderr (this machine newer, the host older) and as a toast
+    wait: cat "$E2E_SANDBOX/attach3.log"
+    expect: '(?s)warning: jonggrang versions differ: this machine \S+, \S+ 0\.0\.1.*is older.*Version mismatch'
+    timeout: 60
+  - run: pkill -f 'attach3\.log' ; true
 teardown:
   - name: stop the session on the host, kill its leftovers, remove the temp dir
     run: >-
       ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
       'case "$D" in */.cache/jg-e2e/*) ;; *) exit 3;; esac;
       [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
-      pkill -f "^$D/bin/jonggrang " ; sleep 1; pkill -9 -f "^$D/bin/jonggrang ";
+      timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID}-b >/dev/null 2>&1;
+      pkill -f "^$D/bin/jonggrang" ; sleep 1; pkill -9 -f "^$D/bin/jonggrang";
       rm -rf "$D"; rmdir "$HOME/.cache/jg-e2e" 2>/dev/null; test ! -e "$D"'
     timeout: 60

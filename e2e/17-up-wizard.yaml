@@ -1,0 +1,95 @@
+# `jonggrang up`'s first-run wizard, driven in a candi pane of the sandbox
+# session, in a project without jonggrang.yaml:
+# - `init` is gone; off a terminal `up --no-start`, `--default` and
+#   `--no-interactive` never prompt;
+# - the Session step (shown when $CANDI_SESSION does not decide it) lists
+#   the existing sessions and pre-fills the name field with the project's;
+# - Customize writes jonggrang.yaml (with --no-start nothing starts);
+# - Default starts the lead alone and writes no jonggrang.yaml.
+# Pane commands call ${E2E_BIN} by path (the login shell's PATH may differ).
+name: up-wizard
+description: up's first-run wizard in a pane (Session step, Customize, Default) and the no-prompt paths
+timeout: 150
+covers:
+  - "crates/jg-cli/src/onboard/up.rs"
+  - "crates/jg-cli/src/onboard/**"
+  - "crates/jg-cli/src/orchestrate.rs"
+  - "crates/jg-cli/src/setup.rs"
+  - "e2e/17-up-wizard.yaml"
+steps:
+  - name: init no longer exists
+    run: jonggrang init
+    exit: nonzero
+    expect: "unrecognized subcommand 'init'"
+  - name: off a terminal up --no-start sets the project up without asking
+    run: jonggrang up --no-start </dev/null
+    expect: 'initialised jonggrang in'
+  - name: --default and --no-interactive never prompt either
+    run: jonggrang up --no-start --default </dev/null && jonggrang up --no-start --no-interactive </dev/null
+  - name: nobody was started
+    run: jonggrang --json status
+    not_expect: '"name": "lead"'
+  - name: drop the starter team file, so up runs its first-run wizard
+    run: rm jonggrang.yaml
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+  - run: jonggrang e2e api workspace.create '{"cwd":"'"$E2E_ROOT"'","label":"tui"}'
+  - run: jonggrang e2e api pane.list
+    expect: '"pane_id": "([^"]+)"'
+    save: P
+  - wait: jonggrang e2e screen "$P"
+    expect: '\$\s*$'
+
+  - name: the wizard outside a decided session (no $CANDI_SESSION)
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"env -u CANDI_SESSION ${E2E_BIN} up --no-start; echo up-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Who starts: the default team'
+    timeout: 30
+  - name: n goes to the Session step
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
+  - name: it lists the sandbox session and pre-fills the project's name
+    wait: jonggrang e2e screen "$P"
+    expect: '(?s)Where the team runs.*New session: \[ repo[^\]]*\](?s:.*)${E2E_SESSION}\s+running'
+  - name: q quits writing nothing
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["q"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'up-exit=0'
+  - run: test ! -e jonggrang.yaml && echo no-team-file
+    expect: no-team-file
+
+  - name: Customize (with --no-start)
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"clear; ${E2E_BIN} up --no-start; echo up-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Who starts: the default team'
+    timeout: 30
+  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["down"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
+  - name: the Summary says jonggrang.yaml would be written
+    wait: jonggrang e2e screen "$P"
+    expect: '(?s)What would be written.*jonggrang\.yaml'
+  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["w"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'up-exit=0'
+  - name: Customize wrote jonggrang.yaml and started nobody
+    run: test -s jonggrang.yaml && jonggrang --json status
+    not_expect: '"name": "lead"'
+  - run: rm jonggrang.yaml
+
+  - name: Default (starts the team in this session)
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"clear; ${E2E_BIN} up --no-files --no-git --settle-secs 1; echo up-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'Who starts: the default team'
+    timeout: 30
+  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}' && sleep 0.3 && jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)What would be written.*no jonggrang\.yaml is written'
+  - run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["w"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'up-exit=0'
+    timeout: 60
+  - name: the lead runs alone
+    agent: {name: lead, role: lead, kind: claude}
+  - agent: {name: worker-1, present: false}
+  - name: and no jonggrang.yaml was written
+    run: test ! -e jonggrang.yaml && echo no-team-file
+    expect: no-team-file

@@ -1,0 +1,79 @@
+# `jonggrang attach`'s session picker, run in a real pty (`script`, fed
+# from a fifo, its output logged) outside candi:
+# - one session: attach goes straight in (no picker);
+# - three sessions (`a-<id>` running, the project's running, `<id>-b`
+#   stopped): the picker shows them, the project's marked `◂ project` and
+#   preselected (one `down` then lands on the stopped one, not on the
+#   project's), and ↵ attaches, starting the stopped session;
+# - `--session` skips the picker.
+name: attach-picker
+description: attach with one session goes straight in; with several a picker (project preselected, ↵ attaches)
+timeout: 150
+covers:
+  - "crates/jg-cli/src/remote/picker.rs"
+  - "crates/jg-cli/src/runtime.rs"
+  - "crates/jg-cli/src/onboard/up.rs"
+  - "e2e/18-attach-picker.yaml"
+requires:
+  - {run: "command -v script", reason: "needs script(1) (util-linux)"}
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+  - run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: one session — attach goes straight in
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in1" && (sleep 600 > "$E2E_SANDBOX/in1" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec env -u CANDI_SESSION jonggrang attach" "$E2E_SANDBOX/attach1.log" < "$E2E_SANDBOX/in1"
+    env: {TERM: xterm-256color}
+  - name: the client drew the session (the lead's pane)
+    wait: grep -ac 'lead' "$E2E_SANDBOX/attach1.log"
+    expect: '^[1-9]'
+    timeout: 30
+  - name: and never the picker
+    run: cat "$E2E_SANDBOX/attach1.log"
+    not_expect: 'attach \(a stopped one is started\)'
+  - run: pkill -f 'attach1\.log' ; true
+
+  - name: a second running session that sorts first
+    spawn: jonggrang runtime --session "a-${E2E_ID}" server
+  - name: and a stopped one
+    spawn: jonggrang runtime --session "${E2E_SESSION}-b" server
+  - wait: jonggrang runtime session list --json
+    expect: '(?s)"name":\s*"${E2E_SESSION}-b"[^}]*"running":\s*true'
+  - run: jonggrang runtime session stop "${E2E_SESSION}-b"
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}-b"[^}]*"running":\s*false'
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"a-${E2E_ID}"[^}]*"running":\s*true'
+
+  - name: three sessions — attach shows the picker
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in2" && (sleep 600 > "$E2E_SANDBOX/in2" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec env -u CANDI_SESSION jonggrang attach" "$E2E_SANDBOX/attach2.log" < "$E2E_SANDBOX/in2"
+    env: {TERM: xterm-256color}
+  - name: the picker lists them, the project's marked
+    wait: cat "$E2E_SANDBOX/attach2.log"
+    expect: '(?s)Sessions.*a-${E2E_ID}.*${E2E_SESSION} ◂ project.*${E2E_SESSION}-b.*attach \(a stopped one is started\)'
+    timeout: 30
+  - name: down from the preselected project session, then enter
+    run: printf '\033[B' > "$E2E_SANDBOX/in2" && sleep 0.5 && printf '\r' > "$E2E_SANDBOX/in2"
+  - name: ↵ attached to the stopped session, which is running now
+    wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}-b"[^}]*"running":\s*true'
+    timeout: 30
+  - run: pkill -f 'attach2\.log' ; true
+
+  - name: --session skips the picker
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/in3" && (sleep 600 > "$E2E_SANDBOX/in3" &) &&
+      exec script -qfec "stty rows 40 cols 120; exec env -u CANDI_SESSION jonggrang attach --session ${E2E_SESSION}" "$E2E_SANDBOX/attach3.log" < "$E2E_SANDBOX/in3"
+    env: {TERM: xterm-256color}
+  - wait: grep -ac 'lead' "$E2E_SANDBOX/attach3.log"
+    expect: '^[1-9]'
+    timeout: 30
+  - run: cat "$E2E_SANDBOX/attach3.log"
+    not_expect: 'attach \(a stopped one is started\)'
+  - run: pkill -f 'attach3\.log' ; true
+teardown:
+  - run: jonggrang runtime session stop "a-${E2E_ID}" ; jonggrang runtime session stop "${E2E_SESSION}-b" ; true
+    timeout: 30

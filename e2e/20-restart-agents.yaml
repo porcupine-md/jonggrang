@@ -1,0 +1,72 @@
+# `jonggrang agent restart --idle` / `--all`: a fresh context for running
+# agents. One worker is kept busy by a task whose gate sleeps (it is inside
+# task_done), the other is idle. `--idle` restarts only the idle one;
+# `--all` restarts the busy one too, and its task and lease stay its own.
+# The lead is left out of both.
+name: restart-agents
+description: agent restart --idle restarts idle agents only; --all keeps tasks and leases; the lead is untouched
+timeout: 240
+covers:
+  - "crates/jg-cli/src/agentcmd.rs"
+  - "crates/jg-cli/src/restart*.rs"
+  - "e2e/20-restart-agents.yaml"
+files:
+  src/a.txt: "a\n"
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers claude,claude --no-files --no-git
+  - run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: a task whose gate keeps its worker busy
+    run: jonggrang task add --id slow --title Slow --paths src/a.txt --accept "sleep 120"
+    as: lead
+  - name: a worker took it and is in its gate
+    wait: jonggrang --json task get slow
+    expect: '"status": "(claimed|running)"'
+    save: ST
+    timeout: 45
+  - name: and stays busy (the gate sleeps)
+    run: sleep 2; jonggrang --json task get slow
+    expect: '"status": "(claimed|running)"'
+  - name: which one (by name)
+    run: >-
+      jonggrang --json status | python3 -c 'import json,sys; d=json.load(sys.stdin);
+      a=next(t["assignee"] for t in d["tasks"] if t["id"]=="slow");
+      print("busy=" + next((x["name"] for x in d["agents"] if a in (x.get("id"), x.get("name"))), str(a)))'
+    expect: 'busy=(worker-[12])'
+    save: BUSY
+  - name: --idle --dry-run names the idle worker only
+    run: jonggrang agent restart --idle --dry-run
+    expect: 'Restart: worker-[12]'
+    not_expect: 'Restart:[^\n]*(${BUSY}|\blead\b)'
+  - run: jonggrang --json agent restart --idle --dry-run
+    save: IDLE
+    expect: '"name": "(worker-[12])"'
+  - name: restart the idle ones
+    run: jonggrang agent restart --idle
+    timeout: 60
+  - name: the idle worker was restarted, the busy one and the lead were not
+    wait: jonggrang events --json
+    expect: '"kind":\s*"agent.restarted"[^\n]*"name":\s*"${IDLE}"'
+    timeout: 30
+  - run: jonggrang events --json
+    not_expect: '"kind":\s*"agent.restarted"[^\n]*"name":\s*"(${BUSY}|lead)"'
+  - name: the busy worker still runs its task
+    task: {id: slow, status: '${ST}', assignee: '${BUSY}'}
+  - name: --all --dry-run names the busy one too, not the lead
+    run: jonggrang agent restart --all --dry-run
+    expect: 'Restart \(working[^\n]*task and leases kept\): ${BUSY} on slow'
+    not_expect: 'Restart[^\n]*\blead\b'
+  - name: restart them all
+    run: jonggrang agent restart --all
+    timeout: 60
+  - name: the busy worker was restarted
+    wait: jonggrang events --json
+    expect: '"kind":\s*"agent.restarted"[^\n]*"name":\s*"${BUSY}"'
+    timeout: 30
+  - name: its task and lease stay its own
+    task: {id: slow, status: '${ST}', assignee: '${BUSY}'}
+  - lease: {glob: src/a.txt, task: slow}
+  - name: the lead was never restarted
+    run: jonggrang events --json
+    not_expect: '"kind":\s*"agent.restarted"[^\n]*"name":\s*"lead"'
+  - agent: {name: lead, role: lead}
