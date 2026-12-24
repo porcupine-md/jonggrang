@@ -104,28 +104,31 @@ dispatched on a `v*` tag ref with `dry_run` unchecked publishes, which helps
 when a tag push run failed for an unrelated reason. Delete the half-made
 release first if one exists.
 
-## macOS signing and notarization (optional)
+## macOS signing and notarization
 
-Without secrets, the macOS binaries ship unsigned, and the workflow logs a
-`::warning::`. Users then need `xattr -d com.apple.quarantine jonggrang` if
-they download the binary through a browser. `curl` downloads are not
-quarantined. If only some of the secrets are set, the build fails, because
-that points to a configuration mistake.
+Signing is on: since 0.31.3 the macOS binaries are signed with a Developer
+ID certificate and notarized by Apple. Dry run 51616313667 was the first
+run in which the certificate imported, `codesign` signed the binary and
+notarization returned `Accepted` on both macos-x86_64 and macos-arm64.
 
-### Turning signing off: `MACOS_SIGNING`
+If the secrets change, these rules apply: all six secrets set means sign or
+fail. None set means the binaries ship unsigned and the workflow logs a
+`::warning::`. A partial set fails the build, because that points to a
+configuration mistake.
+
+### Emergency switch: `MACOS_SIGNING`
 
 The repository or organization **variable** `MACOS_SIGNING` (**Settings →
 Secrets and variables → Actions → Variables**, not a secret) switches
-signing off explicitly. When it is `off`, the signing step logs
+signing off explicitly. It is not set now, but it remains as an emergency
+switch. When it is `off`, the signing step logs
 `::warning::macOS signing disabled (vars.MACOS_SIGNING=off): shipping
 unsigned` and ships the unsigned binary, even if all six secrets are set.
-Any other value, or no variable at all, keeps the rules above: all six
-secrets set means sign or fail, none means unsigned with a warning, and a
-partial set fails the build.
+Any other value, or no variable at all, keeps the rules above.
 
-Use it when the secrets are broken and a release must go out. 0.31.0 never
-shipped because `APPLE_CERTIFICATE_P12` was not valid base64; set
-`MACOS_SIGNING=off` before tagging 0.31.1 to ship it unsigned.
+Use it only when the secrets break and a release must go out anyway. 0.31.0
+never shipped because `APPLE_CERTIFICATE_P12` was not valid base64, so
+0.31.1 and 0.31.2 shipped unsigned with `MACOS_SIGNING=off`.
 
 To turn signing back on:
 
@@ -133,12 +136,16 @@ To turn signing back on:
    below; `base64 -i cert.p12 | pbcopy` on macOS), and check the other
    secrets.
 2. Delete the `MACOS_SIGNING` variable, or set it to `on`.
-3. Cut the next release and check the macOS job's log for the `codesign -v`
-   lines (and no `shipping unsigned` warning).
+3. Run a dry run (or cut the next release) and check the macOS job's log for
+   the `codesign -v` lines and notarization `Accepted` (and no
+   `shipping unsigned` warning).
 
-While macOS binaries are unsigned, users who download one through a
-browser, or whose Gatekeeper blocks it ("cannot be opened because the
-developer cannot be verified"), clear the quarantine flag once:
+### Old unsigned versions (0.30.x–0.31.2)
+
+Releases 0.30.x through 0.31.2 shipped unsigned. Users who download one of
+those through a browser, or whose Gatekeeper blocks it ("cannot be opened
+because the developer cannot be verified"), clear the quarantine flag once.
+`curl` downloads are not quarantined.
 
 ```bash
 xattr -d com.apple.quarantine ~/.local/bin/jonggrang
@@ -219,8 +226,9 @@ be their first test. Watch these:
 - `ubuntu-22.04-arm` must be available to the repository. If it is not,
   switch to a different arm64 runner. Cross-compiling would also need zig to
   target aarch64.
-- The `macos-15-intel` image name, and the notarization path end to end.
-  `macos-14` is retired (dry run 51497173454 never started the arm64 job:
+- The `macos-15-intel` image name. (The signing and notarization path is
+  tested end to end: dry run 51616313667 signed and notarized both macOS
+  builds.) `macos-14` is retired (dry run 51497173454 never started the arm64 job:
   "macos-14-arm64-us-default is not supported"), so arm64 builds on
   `macos-15`. `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary running on
   older macOS whatever the runner version.

@@ -5,6 +5,15 @@ All notable changes to jonggrang are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). How a release is cut:
 [docs/release.md](docs/release.md).
 
+## [0.31.3] - 2026-12-24
+
+### Changed
+
+- macOS binaries are now signed (Developer ID) and notarized, so Gatekeeper
+  no longer blocks a browser-downloaded binary and the
+  `xattr -d com.apple.quarantine` step is no longer needed. Releases
+  0.30.x–0.31.2 shipped unsigned.
+
 ## [0.31.2] - 2026-12-24
 
 ### Changed
@@ -36,7 +45,7 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 0.31.0 was tagged but never published (macOS signing failed in the release
 workflow), so 0.31.1 is the first release with everything listed under
 [0.31.0] below, plus the changes here. macOS binaries ship unsigned for now:
-see [docs/release.md](docs/release.md#turning-signing-off-macos_signing).
+see [docs/release.md](docs/release.md#emergency-switch-macos_signing).
 
 ### Added
 
@@ -167,6 +176,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.31.3]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...v0.31.2
 [0.31.1]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.1
 [0.31.0]: https://github.com/porcupine-md/jonggrang/compare/v0.30.0...v0.31.0

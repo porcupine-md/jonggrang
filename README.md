@@ -40,9 +40,11 @@ The installer downloads the release binary for your platform from
 against the release's `SHA256SUMS` (it refuses to install on a mismatch) and
 puts it in `~/.local/bin/jonggrang`. There is no separate candi install.
 
-macOS binaries are unsigned for now. If Gatekeeper blocks one (for example
-after a browser download), run `xattr -d com.apple.quarantine
-~/.local/bin/jonggrang` once ([details](docs/release.md#turning-signing-off-macos_signing)).
+macOS binaries are signed (Developer ID) and notarized.¹
+
+¹ Versions 0.30.x–0.31.2 shipped unsigned: if Gatekeeper blocks one of those
+(for example after a browser download), run `xattr -d com.apple.quarantine
+~/.local/bin/jonggrang` once ([details](docs/release.md#old-unsigned-versions-030x0312)).
 
 ```bash
 # pin a version
