@@ -257,6 +257,7 @@ mod input_conformance;
 #[path = "input.rs"]
 mod input_domain;
 mod jonggrang_board;
+mod jonggrang_layout_reset;
 mod keybindings_settings;
 mod link_hover;
 mod mobile;

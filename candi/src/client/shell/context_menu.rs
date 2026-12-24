@@ -14,6 +14,16 @@ impl ClientContextMenuOverlay {
 
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         let mut items = self.target_items();
+        if let ClientContextMenuTarget::Workspace {
+            jonggrang: Some(_), ..
+        } = &self.target
+        {
+            // The space runs a jonggrang team: its team actions.
+            items.push(ClientContextMenuItem {
+                label: "Reset layout…".into(),
+                action: ClientContextMenuAction::ResetLayout,
+            });
+        }
         if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
             // Every space menu reaches the session list.
             items.push(ClientContextMenuItem {
@@ -182,6 +192,8 @@ impl ClientShellState {
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        let jonggrang = super::jonggrang::workspace_project(snapshot, &workspace_id, roots);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -196,6 +208,7 @@ impl ClientShellState {
                     &workspace.new_workspace_cwd,
                     worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 ),
+                jonggrang,
             },
             x,
             y,
@@ -286,6 +299,18 @@ impl ClientShellState {
         };
         if action == ClientContextMenuAction::OpenSessions {
             self.open_sessions_overlay(outcome);
+            return;
+        }
+        if let (
+            ClientContextMenuAction::ResetLayout,
+            ClientContextMenuTarget::Workspace {
+                jonggrang: Some(root),
+                ..
+            },
+        ) = (action, &menu.target)
+        {
+            let confirm = super::jonggrang::JonggrangConfirm::reset_layout(root.clone());
+            self.preview_jonggrang(confirm, outcome);
             return;
         }
         let origin = (menu.x, menu.y);
@@ -712,6 +737,7 @@ impl ClientShellState {
                             stop_agent: Some(jonggrang),
                             close_clone: None,
                             session_action: None,
+                            jonggrang_confirm: None,
                         },
                     ));
                 }

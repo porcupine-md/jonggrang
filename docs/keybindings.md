@@ -27,6 +27,12 @@ agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
 agent list opens that agent's pane menu, so you can reach these items without
 finding the pane first.
 
+The space menu (right-click a space in the sidebar) of a space running a
+jonggrang team also has **Reset layout…**. It asks the server for the plan
+of `jonggrang layout reset --dry-run` and shows it, one line per change, in a
+centered confirmation: `↵` resets, `esc` cancels. When nothing would
+change, a notice says so. See [teams](teams.md) for what a reset does.
+
 - **Hidden agents ▸** lists every parked agent of the project, on any pane
   (the board's too). Picking one brings it back to its home tab and re-applies
   that tab's layout. If the home tab is gone, it is recreated, or the agent

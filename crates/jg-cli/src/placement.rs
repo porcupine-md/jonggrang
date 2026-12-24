@@ -27,6 +27,8 @@ use jg_runtime::layout::{Board, Preset};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub(crate) mod reset;
+
 /// How agents are placed in tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

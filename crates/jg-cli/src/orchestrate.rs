@@ -1006,7 +1006,7 @@ pub fn build_agent_tabs(
 }
 
 /// Shell-quote one word for `sh`.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+:@".contains(c))
@@ -1345,7 +1345,7 @@ fn files_tab(
 }
 
 /// The board pane: same project and candi socket, no agent identity.
-fn board_spec(p: &Project, session: Option<&str>, socket: &std::path::Path) -> PaneSpec {
+pub(crate) fn board_spec(p: &Project, session: Option<&str>, socket: &std::path::Path) -> PaneSpec {
     let mut env = BTreeMap::new();
     env.insert("JG_ROOT".into(), p.root.display().to_string());
     env.insert("CANDI_SOCKET_PATH".into(), socket.display().to_string());

@@ -76,6 +76,8 @@ fn operand(value: &str) -> bool {
 ///   `agent rename OLD NEW`, `agent add --role worker --harness claude|pi`
 /// - `agent add --role worker|reviewer --spec SPEC|--profile NAME`
 /// - `compact on|off|status` (auto compact mode on a small terminal)
+/// - space menu "Reset layout…": `--json layout reset --dry-run` (the
+///   plan the confirmation shows), then `layout reset`
 /// - Settings "Team": `--json harness list`, `--json team show [--global]`,
 ///   `--json team set [--global] …` with only the wizard's flags, values
 ///   checked (SPEC = `KIND[:MODEL][@EFFORT]`)
@@ -102,6 +104,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "add", "--role", "worker" | "reviewer", "--spec", spec] => agent_spec(spec),
         ["agent", "add", "--role", "worker" | "reviewer", "--profile", name] => profile_name(name),
         ["compact", "on" | "off" | "status"] => true,
+        ["--json", "layout", "reset", "--dry-run"] | ["layout", "reset"] => true,
         ["--json", "harness", "list"] => true,
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
@@ -234,6 +237,8 @@ mod tests {
             &["compact", "on"],
             &["compact", "off"],
             &["compact", "status"],
+            &["--json", "layout", "reset", "--dry-run"],
+            &["layout", "reset"],
             &["--json", "harness", "list"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
@@ -326,6 +331,9 @@ mod tests {
             &["compact"],
             &["compact", "toggle"],
             &["compact", "on", "--json"],
+            &["layout", "reset", "--dry-run"],
+            &["layout", "team", "grid"],
+            &["--json", "layout", "reset"],
             &["agent", "restart", "worker-2"],
             &["agent", "add", "--role", "lead", "--harness", "claude"],
             &["agent", "add", "--role", "worker", "--harness", "sh"],

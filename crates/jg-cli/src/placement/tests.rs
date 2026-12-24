@@ -118,6 +118,13 @@ fn world(dir: &std::path::Path, tabs: &[&str], panes: &[(&str, &str)]) -> World 
                 close_empty(&mut tabs, &panes);
                 json!({"type": "ok"})
             }
+            "tab.create" => {
+                let id = format!("t{}", fresh());
+                let pane = format!("p{}", fresh());
+                tabs.push((id.clone(), params["label"].as_str().unwrap_or("").into()));
+                panes.push((pane.clone(), id.clone()));
+                fc::tab_create(&id, &pane)
+            }
             "tab.rename" => {
                 let id = params["tab_id"].as_str().unwrap_or("");
                 if let Some(t) = tabs.iter_mut().find(|t| t.0 == id) {
@@ -544,4 +551,129 @@ fn a_tab_added_later_sorts_in_among_the_placed_ones() {
     let w2 = t.tabs.iter().find(|x| x.name == "worker-2").unwrap();
     assert_eq!(w2.layout, Preset::Columns);
     assert_eq!(t.tabs.iter().filter(|x| x.name == "worker-2").count(), 1);
+}
+
+/// The calls that change the workspace.
+fn changes(w: &World) -> usize {
+    ["pane.move", "tab.create", "tab.move", "tab.close", "pane.close", "tab.rename"]
+        .iter()
+        .map(|m| w.c.calls(m).len())
+        .sum()
+}
+
+/// A workspace missing files and git, worker-1 moved into the team tab and
+/// a shell the user split into it, another shell in a tab of their own.
+fn messed_up(dir: &std::path::Path) -> (World, Project) {
+    let w = world(
+        dir,
+        &["team", "worker-2", "reviewer", "notes"],
+        &[
+            ("pl", "team"),
+            ("pb", "team"),
+            ("p1", "team"),
+            ("px", "team"),
+            ("p2", "worker-2"),
+            ("p4", "reviewer"),
+            ("pn", "notes"),
+        ],
+    );
+    let p = project(dir, &w, "tab");
+    (w, p)
+}
+
+#[test]
+fn layout_reset_plans_reopen_move_gather_and_keep() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, p) = messed_up(d.path());
+    let r = agentcmd::running(&p).unwrap();
+    let team = team_of(&p);
+    let plan = reset::plan(&team, &reset::survey(&p, &r, &team).unwrap());
+    assert!(!plan.compact_off);
+    assert_eq!(plan.reopen, ["files", "git"], "the board is there");
+    assert_eq!(
+        plan.moves,
+        [reset::Move { name: "worker-1".into(), from: "team".into(), to: "worker-1".into() }]
+    );
+    assert_eq!(plan.gather.iter().map(|u| u.pane.as_str()).collect::<Vec<_>>(), ["px"]);
+    assert_eq!(plan.keep.iter().map(|u| (u.pane.as_str(), u.tab.as_str())).collect::<Vec<_>>(), [("pn", "notes")]);
+    let lines = plan.lines();
+    assert_eq!(
+        lines,
+        [
+            "Reopen: files, git",
+            "Move: worker-1 team → worker-1",
+            "Gather: shell px (team) → tab extra",
+            "Keep: shell pn in notes",
+        ]
+    );
+    assert_eq!(changes(&w), 0, "planning changes nothing");
+}
+
+#[test]
+fn layout_reset_dry_run_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, p) = messed_up(d.path());
+    p.ledger.set_meta("layout.live.team", "grid right").unwrap();
+    let before = w.labels();
+    reset::run(&p, true, true).unwrap();
+    assert_eq!(changes(&w), 0);
+    assert_eq!(w.labels(), before);
+    assert_eq!(p.ledger.get_meta("layout.live.team").unwrap().as_deref(), Some("grid right"));
+}
+
+#[test]
+fn layout_reset_restores_the_workspace_and_keeps_user_panes() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, p) = messed_up(d.path());
+    p.ledger.set_meta("layout.live.team", "grid right").unwrap();
+    reset::run(&p, false, true).unwrap();
+    assert_eq!(w.tab_of("p1").as_deref(), Some("worker-1"));
+    assert_eq!(w.tab_of("pl").as_deref(), Some("team"));
+    assert_eq!(w.tab_of("pb").as_deref(), Some("team"), "the board stays");
+    assert_eq!(w.tab_of("px").as_deref(), Some("extra"), "the user's shell is gathered");
+    assert_eq!(w.tab_of("pn").as_deref(), Some("notes"), "a user tab is kept");
+    assert_eq!(
+        w.labels(),
+        ["team", "worker-1", "worker-2", "reviewer", "files", "git", "notes", "extra"]
+    );
+    assert!(w.c.calls("pane.close").is_empty() && w.c.calls("tab.close").is_empty());
+    assert_eq!(p.ledger.get_meta("layout.live.team").unwrap(), None, "preset from the file");
+    // Done: a second run has nothing to change.
+    let r = agentcmd::running(&p).unwrap();
+    let team = team_of(&p);
+    let again = reset::plan(&team, &reset::survey(&p, &r, &team).unwrap());
+    assert!(!again.changes(), "{:?}", again.lines());
+}
+
+#[test]
+fn layout_reset_turns_compact_off_shows_hidden_and_reopens_the_board() {
+    let d = tempfile::tempdir().unwrap();
+    let w = world(
+        d.path(),
+        &["team", "worker-1", "worker-2", "reviewer", "files", "git"],
+        &[
+            ("pl", "team"),
+            ("p1", "worker-1"),
+            ("p2", "worker-2"),
+            ("p4", "reviewer"),
+            ("pf", "files"),
+            ("pg", "git"),
+        ],
+    );
+    let p = project(d.path(), &w, "tab");
+    agentcmd::hide(&p, agentcmd::HideArgs { agent: "worker-2".into() }, true).unwrap();
+    p.ledger.set_meta("compact.state", r#"{"at":1,"hid":[],"board":null}"#).unwrap();
+    let r = agentcmd::running(&p).unwrap();
+    let team = team_of(&p);
+    let plan = reset::plan(&team, &reset::survey(&p, &r, &team).unwrap());
+    assert!(plan.compact_off);
+    assert_eq!(plan.reopen, ["board"], "pb is gone");
+    assert_eq!(plan.show, ["worker-2"]);
+    assert_eq!(&plan.lines()[..3], ["Compact: off", "Reopen: board", "Show: worker-2"]);
+    reset::run(&p, false, true).unwrap();
+    assert!(!crate::compact::is_on(&p), "compact is off");
+    assert_eq!(w.tab_of("p2").as_deref(), Some("worker-2"), "shown again");
+    let board = crate::link::board_pane(&p.root).unwrap();
+    assert_ne!(board, "pb", "a new board pane is recorded");
+    assert_eq!(w.tab_of(&board).as_deref(), Some("team"), "pulled into its tab");
 }

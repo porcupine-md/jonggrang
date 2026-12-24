@@ -162,8 +162,13 @@ enum Cmd {
     /// Show a tab's layout preset, or re-arrange its panes into one.
     /// `jonggrang layout apply`: move running agents to the tabs their
     /// placement gives them (after `placement` changed), lay out and order
-    /// the tabs.
+    /// the tabs. `jonggrang layout reset`: put the whole workspace back to
+    /// what jonggrang.yaml and `up` build (compact off, board/files/git
+    /// reopened, hidden agents shown, agents in their tabs, presets from
+    /// the file, your own shells out of team tabs into `extra`); it never
+    /// stops an agent or closes a pane.
     Layout {
+        /// A team tab, or `apply`, or `reset`.
         tab: String,
         /// rows | columns | grid | main-top | main-left. Omit to print the current preset.
         preset: Option<String>,
@@ -173,6 +178,10 @@ enum Cmd {
         /// Also write it to jonggrang.yaml.
         #[arg(long)]
         save: bool,
+        /// With `reset`: print what would change (`--json`: structured)
+        /// and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Compact mode for small screens: `on` hides every worker and reviewer
     /// and moves the board to its own `board` tab; `off` undoes exactly
@@ -610,12 +619,24 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             preset: None,
             board: None,
             save: false,
+            dry_run: false,
         } if tab == "apply" => placement::apply_cmd(&project::open(&root)?, json),
+        Cmd::Layout {
+            tab,
+            preset: None,
+            board: None,
+            save: false,
+            dry_run,
+        } if tab == "reset" => placement::reset::run(&project::open(&root)?, dry_run, json),
+        Cmd::Layout { dry_run: true, .. } => {
+            anyhow::bail!("--dry-run goes with `jonggrang layout reset`")
+        }
         Cmd::Layout {
             tab,
             preset,
             board,
             save,
+            ..
         } => relayout::run_with(
             &project::open(&root)?,
             &tab,

@@ -665,6 +665,9 @@ impl ClientShellState {
                         } | ClientConfirmCloseOverlay {
                             close_clone: Some(_),
                             ..
+                        } | ClientConfirmCloseOverlay {
+                            jonggrang_confirm: Some(_),
+                            ..
                         }
                     ))
                 )
@@ -887,6 +890,11 @@ impl ClientShellState {
             self.close_clone(target, outcome);
             return;
         }
+        if let Some(run) = confirm.jonggrang_confirm {
+            let title = run.job_title();
+            self.run_jonggrang_job(run.root, run.args, title, outcome);
+            return;
+        }
         if let Some(stop) = confirm.stop_agent {
             if let Some(name) = stop.agent {
                 self.run_jonggrang(
@@ -1032,6 +1040,7 @@ impl ClientShellState {
                 stop_agent: None,
                 close_clone: None,
                 session_action: None,
+                jonggrang_confirm: None,
             },
         ));
         true

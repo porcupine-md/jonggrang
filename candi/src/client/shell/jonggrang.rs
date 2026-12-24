@@ -404,6 +404,75 @@ pub(crate) enum JonggrangPurpose {
     TeamShow { global: bool },
     /// Settings "Team": `--json team set [--global] …`.
     TeamSet { global: bool },
+    /// A space-menu team action's `--dry-run --json`: its plan opens a
+    /// confirmation that runs `confirm` (nothing to change: a notice).
+    Preview { confirm: JonggrangConfirm },
+}
+
+/// A jonggrang command a confirmation runs (space menu team actions).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JonggrangConfirm {
+    pub(crate) root: String,
+    /// The command (without `--dry-run`).
+    pub(crate) args: Vec<String>,
+    /// Confirmation title, e.g. "Reset layout?"; the job's notices use it
+    /// without the question mark.
+    pub(crate) title: String,
+    /// The confirm button, e.g. " ↵ reset ".
+    pub(crate) button: &'static str,
+}
+
+impl JonggrangConfirm {
+    /// "Reset layout…": `jonggrang layout reset`.
+    pub(crate) fn reset_layout(root: String) -> Self {
+        Self {
+            root,
+            args: vec!["layout".into(), "reset".into()],
+            title: "Reset layout?".into(),
+            button: " ↵ reset ",
+        }
+    }
+
+    /// The preview run first: `--json <args> --dry-run`.
+    pub(crate) fn preview_args(&self) -> Vec<String> {
+        let mut v = vec!["--json".to_owned()];
+        v.extend(self.args.iter().cloned());
+        v.push("--dry-run".into());
+        v
+    }
+
+    /// The job's notice title: the confirmation title without "?".
+    pub(crate) fn job_title(&self) -> String {
+        self.title.trim_end_matches('?').to_owned()
+    }
+}
+
+/// A `--dry-run --json` plan: (anything to change, one line per change).
+pub(super) fn parse_preview(stdout: &str) -> Option<(bool, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let lines = v
+        .get("lines")?
+        .as_array()?
+        .iter()
+        .filter_map(|l| l.as_str().map(str::to_owned))
+        .collect();
+    Some((v.get("changes")?.as_bool()?, lines))
+}
+
+/// The jonggrang project whose team runs in workspace `workspace_id`: the
+/// one project its panes belong to.
+pub(super) fn workspace_project(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    roots: &Roots,
+) -> Option<String> {
+    let mut found = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.workspace_id == workspace_id)
+        .filter_map(|pane| pane_project_root(pane, roots));
+    let first = found.next()?;
+    found.all(|root| root == first).then_some(first)
 }
 
 impl JonggrangPurpose {
@@ -971,6 +1040,9 @@ impl ClientShellState {
         result: Result<String, String>,
         stdout: Option<String>,
     ) -> (bool, Vec<ClientShellAction>) {
+        if let JonggrangPurpose::Preview { confirm } = purpose {
+            return (self.preview_finished(confirm, result, stdout), Vec::new());
+        }
         if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
             self.compact_off_finished(endpoint_id, root, result.is_ok());
         }
@@ -979,7 +1051,7 @@ impl ClientShellState {
             return (self.complete_team_job(purpose, result), Vec::new());
         }
         let repaint = match (purpose, result) {
-            (JonggrangPurpose::Ledger { .. }, _)
+            (JonggrangPurpose::Ledger { .. } | JonggrangPurpose::Preview { .. }, _)
             | (
                 JonggrangPurpose::TeamHarnesses
                 | JonggrangPurpose::TeamShow { .. }
@@ -1265,6 +1337,7 @@ impl ClientShellState {
                 stop_agent: None,
                 close_clone: Some(target),
                 session_action: None,
+                jonggrang_confirm: None,
             },
         ));
     }
@@ -1274,6 +1347,64 @@ impl ClientShellState {
         let args = close_clone_args(&target);
         let title = format!("Close branch {}", target.name);
         self.run_jonggrang_job(target.root, args, title, outcome);
+    }
+
+    /// A space-menu team action: ask for its plan first (`--dry-run`).
+    pub(super) fn preview_jonggrang(
+        &mut self,
+        confirm: JonggrangConfirm,
+        outcome: &mut ClientShellInput,
+    ) {
+        let (root, args) = (confirm.root.clone(), confirm.preview_args());
+        self.start_jonggrang(root, args, JonggrangPurpose::Preview { confirm }, outcome);
+    }
+
+    /// The plan arrived: confirm it (centered, one line per change), or say
+    /// there is nothing to do, or show the failure. Returns whether to repaint.
+    fn preview_finished(
+        &mut self,
+        confirm: &JonggrangConfirm,
+        result: Result<String, String>,
+        stdout: Option<String>,
+    ) -> bool {
+        let title = confirm.job_title();
+        if let Err(body) = result {
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &format!("{title} failed"),
+                &body,
+                12,
+            );
+            return true;
+        }
+        match stdout.as_deref().and_then(parse_preview) {
+            Some((true, lines)) => {
+                self.overlay = Some(ClientShellOverlay::ConfirmClose(
+                    ClientConfirmCloseOverlay {
+                        workspace_id: String::new(),
+                        close_group: false,
+                        tab_target: None,
+                        title: confirm.title.clone(),
+                        detail: lines.join("\n"),
+                        stop_agent: None,
+                        close_clone: None,
+                        session_action: None,
+                        jonggrang_confirm: Some(Box::new(confirm.clone())),
+                    },
+                ));
+            }
+            Some((false, lines)) => {
+                let body = lines.first().cloned().unwrap_or_default();
+                self.jonggrang_notice_with(ClientEndpointNoticeKind::Info, &title, &body, 6);
+            }
+            None => self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &format!("{title} failed"),
+                "jonggrang gave no plan: is it up to date?",
+                12,
+            ),
+        }
+        true
     }
 
     /// Run `jonggrang <args>` in `root` on the server; only a failure is shown.

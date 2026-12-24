@@ -251,6 +251,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             stop_agent: None,
             close_clone: None,
             session_action: None,
+            jonggrang_confirm: None,
         }),
         ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),

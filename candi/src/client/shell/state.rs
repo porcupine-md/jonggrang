@@ -565,6 +565,8 @@ pub(super) enum ClientContextMenuAction {
     SessionStop,
     SessionDelete,
     SessionsBack,
+    /// Space menu "Reset layout…": preview (`layout reset --dry-run`), then confirm.
+    ResetLayout,
 }
 
 #[derive(Debug)]
@@ -581,6 +583,8 @@ pub(super) enum ClientContextMenuTarget {
         /// The jonggrang clone the space is: a linked checkout under
         /// `<repo>.clones/` (or on an older `clone/<name>` branch).
         clone: Option<super::jonggrang::CloneTarget>,
+        /// The jonggrang project whose team runs in the space.
+        jonggrang: Option<String>,
     },
     Tab {
         tab_id: String,
@@ -647,6 +651,9 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) close_clone: Option<super::jonggrang::CloneTarget>,
     /// Confirming stops or removes a candi session ("Sessions…").
     pub(super) session_action: Option<Box<super::sessions::SessionConfirm>>,
+    /// Confirming runs a jonggrang command (the space menu's team actions);
+    /// `detail` then holds one line per change.
+    pub(super) jonggrang_confirm: Option<Box<super::jonggrang::JonggrangConfirm>>,
 }
 
 #[derive(Debug)]

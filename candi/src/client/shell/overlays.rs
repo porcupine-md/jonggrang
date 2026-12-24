@@ -1184,7 +1184,21 @@ fn render_confirm_close_overlay(
     c: &ClientConfirmCloseOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let q = popup(b.area, 64, 6)?;
+    // A jonggrang team action lists one change per line, wrapped.
+    let (width, lines) = match &c.jonggrang_confirm {
+        Some(_) => {
+            let width = 84.min(b.area.width.saturating_sub(4));
+            let lines: Vec<String> = c
+                .detail
+                .lines()
+                .flat_map(|l| wrap_words(l, width.saturating_sub(5) as usize))
+                .collect();
+            (width, lines)
+        }
+        None => (64, vec![c.detail.clone()]),
+    };
+    let n = lines.len().max(1) as u16;
+    let q = popup(b.area, width, 5 + n)?;
     let i = panel(b, q, p.red, p.panel_bg)?;
     put_text(
         b,
@@ -1197,22 +1211,29 @@ fn render_confirm_close_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
-    put_text(
-        b,
-        i.x,
-        i.y + 1,
-        i.width,
-        &format!(" {}", c.detail),
-        Style::default().fg(p.text).bg(p.panel_bg),
-    );
-    let rs = row(i, &[13, 12], 2, 3);
+    for (k, line) in lines.iter().enumerate() {
+        let indent = if k > 0 && line.starts_with(' ') { "" } else { " " };
+        put_text(
+            b,
+            i.x,
+            i.y + 1 + k as u16,
+            i.width,
+            &format!("{indent}{line}"),
+            Style::default().fg(p.text).bg(p.panel_bg),
+        );
+    }
+    let label = c
+        .jonggrang_confirm
+        .as_ref()
+        .map_or(" ↵ confirm ", |run| run.button);
+    let rs = row(i, &[13, 12], 2, 2 + n);
     let [ok, cancel] = rs.as_slice() else {
         return None;
     };
     button(
         b,
         *ok,
-        " ↵ confirm ",
+        label,
         Style::default()
             .fg(p.fill_foreground())
             .bg(p.red)
@@ -1240,4 +1261,28 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+/// Split `line` into pieces of at most `width` columns at spaces;
+/// continuation pieces are indented three columns.
+fn wrap_words(line: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in line.split(' ') {
+        let limit = if out.is_empty() { width } else { width - 3 };
+        let fits = display_width(&cur) as usize + 1 + display_width(word) as usize <= limit;
+        if !cur.is_empty() && !fits {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    out.push(cur);
+    out.into_iter()
+        .enumerate()
+        .map(|(k, l)| if k == 0 { l } else { format!("   {l}") })
+        .collect()
 }

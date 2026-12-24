@@ -64,6 +64,24 @@ tab. After changing `placement:`, `jonggrang layout apply` moves the running
 agents (`team set` and candi Settings → Team do it themselves). Compact mode
 with `placement: tab` only collapses the sidebar.
 
+`jonggrang layout reset` puts the whole running workspace back to what
+`jonggrang.yaml` and `up` build. It does these steps in order:
+
+- turns compact mode off;
+- drops running layout overrides, so each tab gets its preset from the file;
+- shows every hidden agent;
+- reopens the board and the `files`/`git` tabs if they were closed;
+- moves every agent to the tab its placement gives it;
+- lays out and orders the tabs.
+
+It never stops an agent, closes a pane or touches tasks and leases. Your own
+shells that sit in a team tab are moved into one tab named `extra`; shells
+in tabs of your own stay where they are. `--dry-run` prints the plan
+(`Compact: off`, `Reopen: …`, `Show: …`, `Move: …`, `Layout: …`,
+`Gather: …`, `Keep: …`) and changes nothing; with `--json` it is
+structured. candi's space menu (right-click a space in the sidebar) has
+**Reset layout…**, which shows that plan in a confirmation before it runs.
+
 Errors name the field and its line. Layout presets:
 
 | Preset | Panes |
@@ -100,6 +118,7 @@ jonggrang agent place all --to tab --save # a tab each again, and in jonggrang.y
 jonggrang layout apply                    # after editing `placement:`: move the running agents
 jonggrang layout team grid --save         # rearrange a tab without restarting anyone
 jonggrang layout team                     # print its preset
+jonggrang layout reset --dry-run          # what a reset would change; `layout reset` does it
 jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab (placement pane/role)
 jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
 ```

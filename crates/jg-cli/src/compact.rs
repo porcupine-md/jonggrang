@@ -271,14 +271,53 @@ fn move_board_out(p: &Project, r: &Running, team: &Team) -> anyhow::Result<Optio
 }
 
 /// Undo what `on` recorded.
+/// What [`turn_off`] did.
+pub(crate) struct Off {
+    pub(crate) shown: Vec<String>,
+    /// The tab the board went back to, if `on` had moved it.
+    pub(crate) board_back: Option<String>,
+    pub(crate) errors: Vec<String>,
+}
+
+/// Whether compact mode is on.
+pub(crate) fn is_on(p: &Project) -> bool {
+    matches!(state(p), Ok(Some(_)))
+}
+
 fn off(p: &Project, json: bool) -> anyhow::Result<i32> {
-    let Some(st) = state(p)? else {
+    let Some(o) = turn_off(p, json)? else {
         if json {
             print_json(&json!({"compact": false, "changed": false, "shown": []}));
         } else {
             println!("{} compact is already off", green("✔"));
         }
         return Ok(0);
+    };
+    if json {
+        print_json(&json!({"compact": false, "changed": true, "shown": o.shown,
+            "board_back": o.board_back, "errors": o.errors}));
+    } else {
+        print!(
+            "{} compact off: showed {} agent(s)",
+            green("✔"),
+            o.shown.len()
+        );
+        if let Some(b) = &o.board_back {
+            print!(", board back in tab {b}");
+        }
+        println!();
+        for e in &o.errors {
+            eprintln!("  {} {e}", yellow("!"));
+        }
+    }
+    Ok(0)
+}
+
+/// Undo `compact on` (see the module doc) and print nothing; None when it
+/// was off. `json` only silences relayout warnings.
+pub(crate) fn turn_off(p: &Project, json: bool) -> anyhow::Result<Option<Off>> {
+    let Some(st) = state(p)? else {
+        return Ok(None);
     };
     let r = agentcmd::running(p)?;
     let team = crate::placement::live_team(p)?;
@@ -334,24 +373,11 @@ fn off(p: &Project, json: bool) -> anyhow::Result<i32> {
     let _ = p
         .ledger
         .emit("compact.off", None, None, json!({"shown": shown}));
-    if json {
-        print_json(&json!({"compact": false, "changed": true, "shown": shown,
-            "board_back": st.board.as_ref().map(|b| b.from_tab.clone()), "errors": errors}));
-    } else {
-        print!(
-            "{} compact off: showed {} agent(s)",
-            green("✔"),
-            shown.len()
-        );
-        if let Some(b) = &st.board {
-            print!(", board back in tab {}", b.from_tab);
-        }
-        println!();
-        for e in &errors {
-            eprintln!("  {} {e}", yellow("!"));
-        }
-    }
-    Ok(0)
+    Ok(Some(Off {
+        shown,
+        board_back: st.board.as_ref().map(|b| b.from_tab.clone()),
+        errors,
+    }))
 }
 
 fn status(p: &Project, json: bool) -> anyhow::Result<i32> {
