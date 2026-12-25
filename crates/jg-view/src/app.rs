@@ -30,6 +30,13 @@ pub struct Opts {
     pub agents: HashMap<String, String>,
     /// Sends diff review comments to the lead; `None` turns review off.
     pub review: Option<crate::review::ReviewSink>,
+    /// Open on the Changes view (task commits).
+    pub changes: bool,
+    /// Select this task's commit in the Changes view.
+    pub task: Option<String>,
+    /// A file the board writes a task id into to show it in the Changes
+    /// view (read and removed by the viewer).
+    pub select_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,13 +55,17 @@ pub enum Mode {
     Diffs,
     /// lazygit-style Git view (`crate::gitview`).
     Git,
+    /// Recent task commits and the uncommitted diff
+    /// (`crate::changesview`).
+    Changes,
 }
 
 /// Header tabs: (mode, key, label), in order.
 pub const VIEWS: &[(Mode, char, &str)] = &[
     (Mode::Files, '1', "Files"),
-    (Mode::Diffs, '2', "Changes"),
+    (Mode::Diffs, '2', "Uncommitted"),
     (Mode::Git, '3', "Git"),
+    (Mode::Changes, '4', "Changes"),
 ];
 
 /// How the viewer shows the open file.
@@ -144,11 +155,15 @@ pub struct App {
     pub review: Option<crate::review::ReviewSink>,
     /// Review comments queued while the diff view was closed or replaced.
     pub review_queue: Vec<crate::review::Comment>,
+    /// The Changes view's list.
+    pub changes: crate::changes::Changes,
+    /// See [`Opts::select_file`].
+    pub select_file: Option<PathBuf>,
     pub areas: Areas,
     /// Viewer body size of the last frame.
     pub view_h: usize,
     pub view_w: usize,
-    left_h: usize,
+    pub(crate) left_h: usize,
     files: Option<Vec<String>>,
     /// Scroll the tree to its selection at the next frame.
     follow: bool,
@@ -213,6 +228,8 @@ impl App {
             flash: None,
             review: o.review.clone(),
             review_queue: vec![],
+            changes: Default::default(),
+            select_file: o.select_file.clone(),
             areas: Areas::default(),
             view_h: 20,
             view_w: 80,
@@ -252,6 +269,11 @@ impl App {
             app.enter_git();
         } else if o.diffs {
             app.enter_diffs();
+        } else if o.changes || o.task.is_some() {
+            app.enter_changes();
+        }
+        if let Some(t) = &o.task {
+            app.show_task(t);
         }
         app
     }
@@ -297,6 +319,10 @@ impl App {
         self.refresh_status();
         self.tree.refresh();
         let changed = before != self.status;
+        if self.mode == Mode::Changes {
+            self.changes_tick(changed);
+            return;
+        }
         if let Some(d) = &self.doc {
             let now = std::fs::metadata(&d.path)
                 .ok()
@@ -396,20 +422,20 @@ impl App {
     }
 
     /// Close the diff view, keeping its queued review comments.
-    fn drop_dv(&mut self) {
+    pub(crate) fn drop_dv(&mut self) {
         if let Some(mut dv) = self.dv.take() {
             self.review_queue.extend(dv.take_queue());
         }
     }
 
-    fn default_show(&self) -> Show {
+    pub(crate) fn default_show(&self) -> Show {
         match self.doc.as_ref().map(|d| &d.kind) {
             Some(Kind::Markdown) => Show::Rendered,
             _ => Show::Source,
         }
     }
 
-    fn set_show(&mut self, s: Show) {
+    pub(crate) fn set_show(&mut self, s: Show) {
         if self.show == s {
             return;
         }
@@ -445,6 +471,9 @@ impl App {
         if self.mode == Mode::Diffs {
             self.leave_diffs();
         }
+        if self.mode == Mode::Changes {
+            self.leave_changes();
+        }
         match m {
             Mode::Files => {
                 self.mode = Mode::Files;
@@ -452,6 +481,7 @@ impl App {
             }
             Mode::Diffs => self.enter_diffs(),
             Mode::Git => self.enter_git(),
+            Mode::Changes => self.enter_changes(),
         }
     }
 
@@ -938,6 +968,9 @@ impl App {
     }
 
     fn on_left_key(&mut self, k: KeyEvent) {
+        if self.mode == Mode::Changes {
+            return self.on_changes_list_key(k);
+        }
         let page = self.left_h.max(1) as isize;
         if self.mode == Mode::Diffs {
             let n = self.changed.len();
@@ -1153,7 +1186,9 @@ impl App {
                 } else if inside(viewer) {
                     self.scroll_by(d);
                 } else if inside(left) {
-                    if self.mode == Mode::Diffs {
+                    if self.mode == Mode::Changes {
+                        self.scroll_changes(d);
+                    } else if self.mode == Mode::Diffs {
                         let max = self.changed.len().saturating_sub(self.left_h);
                         self.cscroll = (self.cscroll as isize + d).clamp(0, max as isize) as usize;
                     } else {
@@ -1172,7 +1207,9 @@ impl App {
                         return;
                     }
                     let off = (m.row - r.y - 1) as usize;
-                    if self.mode == Mode::Diffs {
+                    if self.mode == Mode::Changes {
+                        self.click_changes(off);
+                    } else if self.mode == Mode::Diffs {
                         let i = self.cscroll + off;
                         if i < self.changed.len() && i != self.csel {
                             self.csel = i;

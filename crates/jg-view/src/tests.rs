@@ -57,7 +57,7 @@ if __name__ == \"__main__\":
     sys.exit(main(sys.argv[1:]))
 ";
 
-const LIB_RS: &str = "/// Adds two numbers.
+pub(crate) const LIB_RS: &str = "/// Adds two numbers.
 pub fn add(a: i32, b: i32) -> i32 {
     a + b
 }
@@ -71,7 +71,7 @@ mod tests {
 }
 ";
 
-fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -90,7 +90,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// `demo/`: a committed project, then one modified, one new and one
 /// deleted file.
-fn fixture() -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
     let t = tempfile::tempdir().unwrap();
     let r = t.path().join("demo");
     std::fs::create_dir_all(r.join("todo")).unwrap();
@@ -115,7 +115,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     (t, r)
 }
 
-fn app(root: &Path, target: Option<&str>, diffs: bool) -> App {
+pub(crate) fn app(root: &Path, target: Option<&str>, diffs: bool) -> App {
     App::new(Opts {
         root: root.to_path_buf(),
         target: target.map(String::from),
@@ -124,10 +124,13 @@ fn app(root: &Path, target: Option<&str>, diffs: bool) -> App {
         cwd: root.to_path_buf(),
         agents: Default::default(),
         review: None,
+        changes: false,
+        task: None,
+        select_file: None,
     })
 }
 
-fn render(app: &mut App, w: u16, h: u16) -> String {
+pub(crate) fn render(app: &mut App, w: u16, h: u16) -> String {
     app.prepare(w, h);
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| draw(f, app)).unwrap();
@@ -144,7 +147,7 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
     out
 }
 
-fn snapshot(name: &str, got: &str) {
+pub(crate) fn snapshot(name: &str, got: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/snapshots")
         .join(format!("{name}.txt"));
@@ -164,7 +167,7 @@ fn widest(s: &str) -> usize {
     s.lines().map(|l| l.chars().count()).max().unwrap_or(0)
 }
 
-fn key(app: &mut App, c: KeyCode) {
+pub(crate) fn key(app: &mut App, c: KeyCode) {
     app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
 }
 
@@ -186,7 +189,7 @@ fn tree_and_code_view() {
         "▾ todo",
         "▎",
         "Python",
-        " 1 Files  2 Changes  3 Git  demo · main",
+        " 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main",
     ] {
         assert!(out.contains(want), "missing {want:?}:\n{out}");
     }

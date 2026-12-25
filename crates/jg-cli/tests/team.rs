@@ -100,7 +100,7 @@ fn init_writes_an_example_that_is_the_default_team() {
     std::fs::remove_file(d.path().join("jonggrang.yaml")).unwrap();
     let default = dry(d.path(), &[]);
     assert_eq!(from_file, default);
-    assert_eq!(names(&default, "tabs"), ["team", "files", "git"]);
+    assert_eq!(names(&default, "tabs"), ["team", "files", "changes", "git"]);
     assert_eq!(names(&default, "agents"), ["lead"]);
     assert_eq!(default["max_agents"], 6);
     let a = &default["agents"];
@@ -110,7 +110,8 @@ fn init_writes_an_example_that_is_the_default_team() {
     );
     assert_eq!(default["tabs"][0]["layout"], "main-top");
     assert_eq!(default["tabs"][0]["board"], "right");
-    assert_eq!(default["tabs"][2]["kind"], "git");
+    assert_eq!(default["tabs"][2]["kind"], "changes");
+    assert_eq!(default["tabs"][3]["kind"], "git");
     // init never overwrites an existing team file.
     std::fs::write(d.path().join("jonggrang.yaml"), "tabs: []\n").unwrap();
     assert!(run(d.path(), &["up", "--no-start"]).status.success());
@@ -162,8 +163,8 @@ fn flags_override_the_agents() {
     assert_eq!(names(&v, "agents"), ["lead", "worker-1"]);
     assert_eq!(v["agents"][0]["harness"], "pi");
     assert_eq!(v["agents"][1]["tab"], "team");
-    // Tabs stay from the file; --no-files drops the files tab.
-    assert_eq!(names(&v, "tabs"), ["team", "files", "git"]);
+    // Tabs stay from the file; --no-files drops the files and changes tabs.
+    assert_eq!(names(&v, "tabs"), ["team", "files", "changes", "git"]);
     let v = dry(
         d.path(),
         &["--lead", "none", "--workers", "pi,pi", "--no-files"],

@@ -1809,7 +1809,13 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             }
         }
         KeyCode::Char('d') => {
-            if let Some(t) = sel {
+            // In the session: the `changes` tab shows the task's commit.
+            let jumped = sel
+                .as_ref()
+                .and_then(|t| crate::files::show_task_changes(&p.root, &t.id));
+            if let Some(msg) = jumped {
+                ui.flash(msg);
+            } else if let Some(t) = sel {
                 match jg_core::task_diff(&p.ledger, &t.id) {
                     Ok(d) => {
                         let mut text = String::new();

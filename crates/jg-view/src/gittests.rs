@@ -70,6 +70,9 @@ fn open(r: &Path) -> App {
         cwd: r.to_path_buf(),
         agents,
         review: None,
+        changes: false,
+        task: None,
+        select_file: None,
     });
     a.prepare(160, 44);
     a
@@ -848,7 +851,7 @@ fn snapshot_git_view() {
     }
     let out = render(&mut a, 160, 44);
     for want in [
-        "1 Files  2 Changes  3 Git",
+        "1 Files  2 Uncommitted  3 Git  4 Changes",
         "Staged",
         "Changes",
         "Untracked",

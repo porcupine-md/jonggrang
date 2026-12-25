@@ -336,7 +336,14 @@ pub(crate) fn sort_tabs(r: &Running, team: &Team) -> anyhow::Result<()> {
             return 30_000;
         }
         match team.tabs.iter().position(|t| t.name == label) {
-            Some(i) if matches!(team.tabs[i].kind, TabKind::Files | TabKind::Git) => 10_000 + i,
+            Some(i)
+                if matches!(
+                    team.tabs[i].kind,
+                    TabKind::Files | TabKind::Changes | TabKind::Git
+                ) =>
+            {
+                10_000 + i
+            }
             Some(i) => i,
             None => 20_000,
         }

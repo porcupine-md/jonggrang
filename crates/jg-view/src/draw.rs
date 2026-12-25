@@ -104,6 +104,28 @@ const CHANGES_DIFF_REVIEW_HINTS: &[Hint] = &[
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
+/// The Changes view's commit list.
+const COMMITS_LIST_HINTS: &[Hint] = &[
+    ("j/k", "select", "select"),
+    ("⏎", "open diff", "open"),
+    ("Tab", "diff", "diff"),
+    ("1-4", "views", "views"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
+/// A commit's diff in the Changes view.
+const COMMIT_DIFF_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("]/[", "next/prev file", "file"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("f", "file list", "files"),
+    ("v", "select lines", "select"),
+    ("Tab", "list", "list"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
 const SEARCH_HINTS: &[Hint] = &[("⏎", "search", "search"), ("Esc", "cancel", "cancel")];
 const FINDER_HINTS: &[Hint] = &[
     ("type", "to filter", "filter"),
@@ -133,6 +155,9 @@ fn hint_set(app: &App) -> &'static [Hint] {
             if let Some(h) = dv.review_hints() {
                 return h;
             }
+            if app.mode == Mode::Changes {
+                return COMMIT_DIFF_HINTS;
+            }
             return match (app.mode == Mode::Diffs, dv.review.is_some()) {
                 (true, true) => CHANGES_DIFF_REVIEW_HINTS,
                 (true, false) => CHANGES_DIFF_HINTS,
@@ -142,6 +167,7 @@ fn hint_set(app: &App) -> &'static [Hint] {
         }
     }
     match (app.focus, app.mode) {
+        (Focus::Tree, Mode::Changes) => COMMITS_LIST_HINTS,
         (Focus::Tree, Mode::Diffs) => DIFFS_LIST_HINTS,
         (Focus::Tree, _) => TREE_HINTS,
         (Focus::Viewer, _)
@@ -188,7 +214,12 @@ pub fn layout(app: &App, area: Rect) -> Areas {
             Focus::Viewer => (None, Some(body)),
         }
     } else {
-        let lw = (area.width / 4).clamp(24, 40);
+        // The commit list needs room for titles.
+        let lw = if app.mode == Mode::Changes {
+            (area.width * 2 / 5).clamp(30, 60)
+        } else {
+            (area.width / 4).clamp(24, 40)
+        };
         let [l, _sep, v] = Layout::horizontal([
             Constraint::Length(lw),
             Constraint::Length(1),
@@ -249,6 +280,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             Mode::Files => draw_tree(f, l, app),
             Mode::Diffs => draw_changed(f, l, app),
             Mode::Git => crate::gitdraw::draw_left(f, app),
+            Mode::Changes => crate::changesview::draw_list(f, l, app),
         }
         if let Some(v) = a.viewer {
             // Separator column between the panes.
@@ -403,13 +435,15 @@ fn draw_tree(f: &mut Frame, r: Rect, app: &App) {
 fn draw_changed(f: &mut Frame, r: Rect, app: &App) {
     let focused = app.focus == Focus::Tree;
     let n = app.changed.len();
-    let mut lines = vec![heading("changes", &format!("{n}"), r.width, focused)];
+    let mut lines = vec![heading("uncommitted", &format!("{n}"), r.width, focused)];
     let h = r.height.saturating_sub(1) as usize;
     let w = r.width as usize;
     if app.repo.is_none() {
         lines.push(Line::styled(" not a git repository", dim()));
     } else if n == 0 {
-        lines.push(Line::styled(" no uncommitted changes", dim()));
+        for l in EMPTY_UNCOMMITTED {
+            lines.push(Line::styled(format!(" {l}"), dim()));
+        }
     }
     for (i, (p, m)) in app.changed.iter().enumerate().skip(app.cscroll).take(h) {
         let rel = app.rel(p);
@@ -433,6 +467,14 @@ fn draw_changed(f: &mut Frame, r: Rect, app: &App) {
     }
     f.render_widget(Paragraph::new(lines), r);
 }
+
+/// The Uncommitted view's empty state: agents commit each passing task
+/// at once, so a clean tree is the usual case.
+const EMPTY_UNCOMMITTED: &[&str] = &[
+    "No uncommitted changes.",
+    "Recent task commits are in",
+    "the changes tab (4).",
+];
 
 fn notice(app: &App) -> Option<Vec<Line<'static>>> {
     let d = app.doc.as_ref()?;
@@ -543,6 +585,15 @@ pub fn viewer_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
     }
     let n = app.line_count();
     if n == 0 {
+        if app.show == Show::Diff && app.mode == Mode::Diffs && app.changed.is_empty() {
+            return vec![
+                Line::raw(""),
+                Line::styled(
+                    "  No uncommitted changes. Recent task commits are in the changes tab (4).",
+                    dim(),
+                ),
+            ];
+        }
         let msg = match app.show {
             Show::Diff => "no changes against HEAD",
             _ => "(empty file)",
@@ -627,6 +678,24 @@ pub fn viewer_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
 
 fn draw_viewer(f: &mut Frame, r: Rect, app: &App) {
     let focused = app.focus == Focus::Viewer;
+    if app.mode == Mode::Changes {
+        let (title, right) = app.changes_title();
+        f.render_widget(
+            Paragraph::new(heading(&title, &right, r.width, focused)),
+            Rect::new(r.x, r.y, r.width, 1),
+        );
+        let body = Rect::new(
+            r.x + 1,
+            r.y + 1,
+            r.width.saturating_sub(1),
+            r.height.saturating_sub(1),
+        );
+        match &app.dv {
+            Some(dv) => dv.draw(f, body),
+            None => f.render_widget(Paragraph::new(app.changes_empty()), body),
+        }
+        return;
+    }
     let (title, right) = match &app.doc {
         Some(d) => {
             let mut right = vec![];
@@ -685,6 +754,7 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         // Narrow, tree only: where the selection is.
         let what = match app.mode {
             Mode::Diffs => app.changed.get(app.csel).map(|c| app.rel(&c.0)),
+            Mode::Changes => Some(app.changes_title().0).filter(|t| !t.is_empty()),
             _ => app.tree.selected().map(|r| app.rel(&r.path)),
         };
         if let Some(w) = what {
@@ -821,7 +891,10 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("d", "diff of the file vs HEAD"),
         ("] [  n N", "diff: next/prev file, hunk"),
         ("⏎  s  f", "diff: fold, split view, files"),
-        ("1 2 3  D", "files / changes / git view (D toggles 1-2)"),
+        (
+            "1 2 3 4  D",
+            "files / uncommitted / git / changes (D toggles 1-2)",
+        ),
         (".", "show hidden and ignored files"),
         ("r", "refresh"),
         ("q  Esc", "quit"),

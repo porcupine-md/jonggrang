@@ -1,0 +1,24 @@
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                                clean
+── task commits ──────────────────────────────────── 2 ─│── t9 · Wrapping add ──────────────────────────────────────────── ####### · +1 −1 ─
+ t9 Wrapping add  worker-1                    +1 −1  1h │  commit ########################################
+ fix-main Print ok before exit  worker-2      +2 −1  2h │  Task:   t9  ·  agent worker-1
+                                                        │  Date:   2026-12-01 11:00
+                                                        │
+                                                        │      t9: Wrapping add
+                                                        │
+                                                        │  ▾ src/lib.rs                                                         +1 −1 ■■■■■
+                                                        │  @@ -1,6 +1,6 @@
+                                                        │    1   1    /// Adds two numbers.
+                                                        │    2   2    pub fn add(a: i32, b: i32) -> i32 {
+                                                        │    3      -     a + b
+                                                        │        3  +     a.wrapping_add(b)
+                                                        │    4   4    }
+                                                        │    5   5
+                                                        │    6   6    #[cfg(test)]
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+ file 1/1 · 1 hunk · unified
+ j/k select · ⏎ open diff · Tab diff · 1-4 views · ? help · q quit

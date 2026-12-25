@@ -15,7 +15,9 @@ tabs:                  # one per candi tab, in order
 # - name: board
 #   kind: board        # ...or in a full-size tab of its own (then no `board:` above)
   - name: files
-    kind: files        # agents (default) | board | files | git
+    kind: files        # agents (default) | board | files | changes | git
+  - name: changes
+    kind: changes      # recent task commits and the uncommitted diff
   - name: git
     kind: git
 agents:                # the agents `up` starts, one pane each
@@ -41,6 +43,22 @@ autoscale:             # optional: let the board size the team (off by default)
   idle_secs: 300       # an idle worker is stopped after this long without work
 ```
 
+**Tab kinds.** `kind:` says what a tab shows:
+
+| `kind` | Shows |
+|---|---|
+| `agents` (default) | agent panes, laid out by `layout:`; one of them may hold the board |
+| `board` | the board TUI, full-size |
+| `files` | the file viewer at the project root (`jonggrang files`) |
+| `changes` | recent task commits and the uncommitted diff (`jonggrang files --changes`) |
+| `git` | the git view (`jonggrang git`) |
+
+The default team has the tabs `team`, `files`, `changes` and `git`, in that
+order. A project with its own `jonggrang.yaml` keeps its tabs: add a
+`changes` tab there to get one. `up --no-files` drops both the `files` and
+the `changes` tab (both run the file viewer). `--no-files` on `onboard` and
+`team set` does the same unless `--changes` is also given.
+
 One tab holds the board in total: either `board: right|bottom` on one agents
 tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
 never both. With a board tab, new agents (`agent add`, `--workers`,
@@ -58,7 +76,7 @@ in the main tab:
 
 An agent's own `placement:`, `agent add --placement/--tab`, and `jonggrang
 agent place` (the lead's `agent_place`) override it. Tabs run in this order:
-the main tab, workers by number, reviewers, files, git, `hidden` last; a new
+the main tab, workers by number, reviewers, files, changes, git, `hidden` last; a new
 agent's tab is put in its place. Hiding an agent parks its pane in `hidden`
 (its own tab closes) and showing it reopens the tab; stopping it closes its
 tab. After changing `placement:`, `jonggrang layout apply` moves the running
@@ -71,7 +89,7 @@ with `placement: tab` only collapses the sidebar.
 - turns compact mode off;
 - drops running layout overrides, so each tab gets its preset from the file;
 - shows every hidden agent;
-- reopens the board and the `files`/`git` tabs if they were closed;
+- reopens the board and the `files`/`changes`/`git` tabs if they were closed;
 - moves every agent to the tab its placement gives it;
 - lays out and orders the tabs.
 
@@ -448,7 +466,7 @@ is given (`--lead`, `--workers`, `--reviewer`, `--max-agents`, `--placement`,
 
 The questions cover the lead, starter workers (how many; all the same or
 each its own), a reviewer (or none), profiles, `max_agents`, team tab
-layout, board position, files and git tabs, and `reuse_gone`. Every agent is
+layout, board position, files, changes and git tabs, and `reuse_gone`. Every agent is
 a SPEC, `KIND[:MODEL][@EFFORT]`: `claude`, `claude:opus@max`,
 `pi:openai/gpt-5.5@high`, `codex@high` (split on the first `:` and the last
 `@`). An existing file is loaded and every answer is pre-filled with its
@@ -475,7 +493,8 @@ Flags (all optional; unspecified keys keep the file's values):
 workers are cut or the last one repeated), `--reviewer SPEC|none`,
 `--profile NAME=SPEC` (repeat; `NAME=none` removes one), `--max-agents N`,
 `--layout`, `--board right|bottom|tab`, `--files`/`--no-files`,
-`--git`/`--no-git`, `--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
+`--changes`/`--no-changes`, `--git`/`--no-git`,
+`--reuse-gone`/`--no-reuse-gone`, `--yes`, `--print`;
 `up` takes `--agents` (harnesses to wire), `--lead`, `--workers SPECS|N`,
 `--reviewer`, `--max-agents`, `--placement`, `--no-files` and `--no-git`
 (written to `jonggrang.yaml` with `--no-start`). Without a terminal:

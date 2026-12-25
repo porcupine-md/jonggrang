@@ -1,5 +1,5 @@
- 1 Files  2 Changes  3 Git  demo · main                                                                                           3 changed
-── changes ──────────────────── 3 ─│── old.txt ────────────────────────────────────────────────────────────────────────── diff vs HEAD · D ─
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                            3 changed
+── uncommitted ──────────────── 3 ─│── old.txt ────────────────────────────────────────────────────────────────────────── diff vs HEAD · D ─
  D old.txt                         │  ▾ old.txt  DELETED                                                                        +0 −1 ■■■■■
  M main.py  todo/                  │  @@ -1 +0,0 @@
  U store.py  todo/                 │    1      - bye

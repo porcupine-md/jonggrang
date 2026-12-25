@@ -1,20 +1,22 @@
 # Files and git
 
 Two views for the project: a read-only file viewer and a git view. Inside
-the jonggrang session each opens in its own tab (`files`, `git`). Outside
-it, or with `--here`, it runs in the current terminal.
+the jonggrang session each opens in its own tab (`files`, `changes`, `git`).
+Outside it, or with `--here`, it runs in the current terminal.
 
 ## Files
 
-![In the jonggrang workspace, a click on the files tab opens the viewer; clicks expand todo/ and open store.py with syntax highlighting; a search for "save" highlights its matches; the 2 key shows the Changes tab with the diff](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
+![In the jonggrang workspace, a click on the files tab opens the viewer; clicks expand todo/ and open store.py with syntax highlighting; a search for "save" highlights its matches; the 2 key shows the uncommitted changes with the diff](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
 
 The `files` tab in the workspace: a file opened from the tree with mouse
-clicks, a search, then the Changes tab.
+clicks, a search, then the uncommitted changes (`2`).
 
 ```bash
 jonggrang files                 # tree + viewer at the project root
 jonggrang files src/lib.rs:40   # open a file, scrolled to line 40
 jonggrang files --diffs         # open on the uncommitted changes
+jonggrang files --changes       # open on recent task commits (the changes tab)
+jonggrang files --task t3       # the same, with t3's commit selected
 jonggrang files --here          # this terminal, even inside the session
 ```
 
@@ -27,17 +29,57 @@ The viewer only reads. It never changes a file.
 | `.` | show hidden files |
 | `/`, `n` / `N` | search in the file, next / previous match |
 | `m` | markdown: preview or source |
-| `1` / `2` / `3` | header tabs: Files, Changes, Git |
+| `1` / `2` / `3` / `4` | header tabs: Files, Uncommitted, Git, Changes |
 | `?` / `q` | help / quit |
 
 Code gets syntax highlighting. Markdown opens as a preview.
+
+## Changes
+
+The `changes` tab shows what the agents changed. Every task whose gate
+passes is committed at once, so the uncommitted diff is usually empty. This
+view lists the recent task commits instead.
+
+- On the left: the task commits reachable from `HEAD`, newest first. Each
+  row shows the task id, the title, the agent, `+added −removed` and the age
+  (`5m`, `3h`, `2d`). A task commit is one with a `Jonggrang-Task:` trailer
+  (or a `tN: title` subject). Other commits are left out.
+- While the tree has uncommitted changes, **Uncommitted** is pinned on top.
+  It shows the whole working tree against `HEAD`, new files included.
+- On the right: the diff of the selected entry, in the diff viewer below.
+
+The list follows new commits while it is open: when `HEAD` moves or the tree
+gets dirty or clean, it is read again and the selection stays on the same
+entry.
+
+| Key | Does |
+|---|---|
+| `j` / `k`, `g` / `G` | select an entry (its diff shows) |
+| `⏎` / `l`, click | open the entry and move to its diff |
+| `Tab` | switch between the list and the diff |
+| `1`-`4` | header tabs |
+
+On the board, `d` on a task opens the `changes` tab (it is created if the
+team has none) with that task's newest commit selected. A task with no
+commit yet says so; its work is under Uncommitted, and the view selects
+the commit when it lands. Outside the session the board shows the task's
+diff itself, as before.
+
+The Uncommitted tab (`2`) shows only uncommitted changes, one file at a
+time. When the tree is clean it says so and points to the changes tab.
+
+The default team has a `changes` tab between `files` and `git`. A project
+with its own `jonggrang.yaml` adds one with `kind: changes` (see
+[Teams](teams.md)).
 
 ## Diffs
 
 Every diff in jonggrang uses the same viewer:
 
-- the Changes tab of the file viewer (`jonggrang files --diffs`, `2`, or
-  `D` on the board), and `d` on an open file;
+- the Uncommitted tab of the file viewer (`jonggrang files --diffs`, `2`,
+  or `D` on the board), and `d` on an open file;
+- the Changes view (the `changes` tab, `4`): a task commit or the
+  uncommitted diff;
 - the preview of the Git view;
 - a task's diff: `d` on the board, or `jonggrang diff <task>`.
 
@@ -69,7 +111,7 @@ When you scroll inside a file, its header bar stays at the top.
 
 Differences between the surfaces:
 
-- In the Changes tab one file shows at a time. `]` / `[` select the next or
+- In the Uncommitted tab one file shows at a time. `]` / `[` select the next or
   previous changed file, and `f` moves to the list on the left.
 - In the Git view the file preview keeps its staging keys: `j` / `k` and
   `n` / `N` select a hunk, `⏎` enters line mode, `Space` stages. `]` / `[`
@@ -84,7 +126,8 @@ Differences between the surfaces:
 ## Review a diff
 
 You can select lines in a diff and send them to the team's lead as a
-revision request. This works in the Changes tab and `d` of the file viewer,
+revision request. This works in the Uncommitted and Changes tabs and `d` of
+the file viewer,
 in a task's diff on the board (`d`) and in `jonggrang diff <task>`. The Git
 view's preview does not have it.
 
@@ -110,7 +153,8 @@ Act on the selection:
 Comments added with `Ctrl+A` wait in a queue, like a GitHub review. The
 status line shows how many. `S` (or **Send N comments to lead** in the
 right-click menu) sends them all in one message. `Ctrl+S` in the comment box
-sends the queue together with the new comment. In the Changes tab the queue
+sends the queue together with the new comment. In the Uncommitted and
+Changes tabs the queue
 is kept when you switch files. If sending fails, the comments stay queued.
 
 After sending, the status line says `sent to lead`. The message goes to the

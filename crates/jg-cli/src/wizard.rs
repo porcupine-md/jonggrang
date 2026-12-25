@@ -182,12 +182,18 @@ pub struct WizardArgs {
     /// Board: right | bottom | tab (a full-size tab of its own).
     #[arg(long)]
     pub board: Option<String>,
-    /// No `files` tab.
+    /// No `files` tab (and no `changes` tab unless `--changes`).
     #[arg(long, conflicts_with = "files")]
     pub no_files: bool,
     /// A `files` tab.
     #[arg(long)]
     pub files: bool,
+    /// No `changes` tab (recent task commits).
+    #[arg(long, conflicts_with = "changes")]
+    pub no_changes: bool,
+    /// A `changes` tab.
+    #[arg(long)]
+    pub changes: bool,
     /// No `git` tab.
     #[arg(long, conflicts_with = "git")]
     pub no_git: bool,
@@ -226,6 +232,8 @@ impl WizardArgs {
             || self.board.is_some()
             || self.no_files
             || self.files
+            || self.no_changes
+            || self.changes
             || self.no_git
             || self.git
             || self.no_reuse_gone
@@ -248,6 +256,7 @@ pub struct Answers {
     /// the agents. `board` is then unused.
     pub board_tab: bool,
     pub files: bool,
+    pub changes: bool,
     pub git: bool,
     pub reuse_gone: bool,
     pub placement: crate::placement::Placement,
@@ -265,6 +274,7 @@ impl Default for Answers {
             board: Board::Right,
             board_tab: false,
             files: true,
+            changes: true,
             git: true,
             reuse_gone: true,
             placement: crate::placement::Placement::Tab,
@@ -379,6 +389,7 @@ impl Answers {
             },
             board_tab: own,
             files: t.tabs.iter().any(|x| x.kind == TabKind::Files),
+            changes: t.tabs.iter().any(|x| x.kind == TabKind::Changes),
             git: t.tabs.iter().any(|x| x.kind == TabKind::Git),
             reuse_gone: t.reuse_gone,
             placement: t.placement,
@@ -448,10 +459,18 @@ impl Answers {
             self.board_tab = own;
         }
         if a.no_files {
+            // Both tabs run the file viewer: --no-files drops both.
             self.files = false;
+            self.changes = false;
         }
         if a.files {
             self.files = true;
+        }
+        if a.no_changes {
+            self.changes = false;
+        }
+        if a.changes {
+            self.changes = true;
         }
         if a.no_git {
             self.git = false;
@@ -512,11 +531,24 @@ impl Answers {
                 let at = t
                     .tabs
                     .iter()
-                    .position(|x| x.kind == TabKind::Git)
+                    .position(|x| matches!(x.kind, TabKind::Changes | TabKind::Git))
                     .unwrap_or(t.tabs.len());
                 t.tabs.insert(at, extra_tab(&name, TabKind::Files));
             } else {
                 t.tabs.retain(|x| x.kind != TabKind::Files);
+            }
+        }
+        if self.changes != before.changes {
+            if self.changes {
+                let name = free_name("changes", |n| t.tabs.iter().any(|x| x.name == n));
+                let at = t
+                    .tabs
+                    .iter()
+                    .position(|x| x.kind == TabKind::Git)
+                    .unwrap_or(t.tabs.len());
+                t.tabs.insert(at, extra_tab(&name, TabKind::Changes));
+            } else {
+                t.tabs.retain(|x| x.kind != TabKind::Changes);
             }
         }
         if self.git != before.git {
@@ -1145,6 +1177,13 @@ pub fn interview(
         board_choice,
     )?;
     let files = ask(inp, out, "A files tab (y/n)", yn(d.files), yes_no)?;
+    let changes = ask(
+        inp,
+        out,
+        "A changes tab: recent task commits (y/n)",
+        yn(d.changes),
+        yes_no,
+    )?;
     let git = ask(inp, out, "A git tab (y/n)", yn(d.git), yes_no)?;
     let reuse_gone = ask(
         inp,
@@ -1170,6 +1209,7 @@ pub fn interview(
         board,
         board_tab,
         files,
+        changes,
         git,
         reuse_gone,
         placement,
@@ -1290,6 +1330,7 @@ pub fn answers_json(a: &Answers) -> serde_json::Value {
         "layout": a.layout.to_string(),
         "board": if a.board_tab { "tab".to_string() } else { a.board.to_string() },
         "files": a.files,
+        "changes": a.changes,
         "git": a.git,
         "reuse_gone": a.reuse_gone,
         "placement": a.placement.as_str(),
@@ -1395,7 +1436,7 @@ pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32
             println!("  profiles    {}", profiles_text(&a.profiles));
             println!("  max_agents  {}", a.max_agents);
             println!(
-                "  tabs        layout {}, board {}, files {}, git {}",
+                "  tabs        layout {}, board {}, files {}, changes {}, git {}",
                 a.layout,
                 if a.board_tab {
                     "tab".to_string()
@@ -1403,6 +1444,7 @@ pub fn team_cmd(root: &Path, cmd: TeamCmd, json_out: bool) -> anyhow::Result<i32
                     a.board.to_string()
                 },
                 yn(a.files),
+                yn(a.changes),
                 yn(a.git)
             );
             println!("  reuse_gone  {}", yn(a.reuse_gone));
@@ -1677,7 +1719,7 @@ env_passthrough: [DATABASE_URL]
         // Enter for the rest (… reuse_gone, placement), confirm.
         let mut out = Vec::new();
         let plan = interactive(
-            &mut feed("pi@high\n2\nn\nclaude\ncodex@low\nclaude:opus@max\n\n\n\n\n\n\n\n\ny\n"),
+            &mut feed("pi@high\n2\nn\nclaude\ncodex@low\nclaude:opus@max\n\n\n\n\n\n\n\n\n\ny\n"),
             &mut out,
             &p,
             &l,
@@ -1711,8 +1753,8 @@ env_passthrough: [DATABASE_URL]
         let mut out = Vec::new();
         let r = interactive(
             &mut feed(concat!(
-                "nosuch\n\n3\ny\n\n\n\n1\n\n\n\n\n\n\n",
-                "\n\n\n\n\n\n6\n\n\n\n\n\n\nn\n"
+                "nosuch\n\n3\ny\n\n\n\n1\n\n\n\n\n\n\n\n",
+                "\n\n\n\n\n\n6\n\n\n\n\n\n\n\nn\n"
             )),
             &mut out,
             &p,
@@ -1734,7 +1776,7 @@ env_passthrough: [DATABASE_URL]
         a.git = false;
         let t = a.apply_to(&base);
         let names: Vec<&str> = t.tabs.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["team", "board", "files"]);
+        assert_eq!(names, ["team", "board", "files", "changes"]);
         assert_eq!(t.tabs[0].board, Board::None);
         let back = Answers::from_team(&t);
         assert_eq!(back, a);
@@ -1744,7 +1786,7 @@ env_passthrough: [DATABASE_URL]
         b.git = true;
         let t2 = b.apply_to(&t);
         let names: Vec<&str> = t2.tabs.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["team", "files", "git"]);
+        assert_eq!(names, ["team", "files", "changes", "git"]);
         assert_eq!(t2.tabs[0].board, Board::Bottom);
         assert!(board_choice("none").is_err());
     }

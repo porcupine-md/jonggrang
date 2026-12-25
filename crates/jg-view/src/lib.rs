@@ -9,6 +9,8 @@
 //! State lives in [`app::App`]; [`draw::draw`] renders it purely, so views
 //! are snapshot-tested with ratatui's `TestBackend`.
 pub mod app;
+pub mod changes;
+pub mod changesview;
 pub mod diffview;
 pub mod doc;
 pub mod draw;
@@ -26,6 +28,8 @@ pub mod target;
 pub mod text;
 pub mod tree;
 
+#[cfg(test)]
+mod changestests;
 #[cfg(test)]
 mod gittests;
 #[cfg(test)]
@@ -75,6 +79,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Res
             }
         }
         app.poll();
+        app.poll_changes_request();
         if last.elapsed() >= REFRESH {
             app.tick();
             last = Instant::now();

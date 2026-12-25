@@ -1,4 +1,4 @@
- 1 Files  2 Changes  3 Git  demo · main                                                   5 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                    5 changed
 ── demo ─────────────────│── web/app.ts ──────────────────────────────── 12 lines · TypeScript · U ─
  ▸ src                   │   1 ▎ // Todo model.
  ▸ todo                • │   2 ▎ export interface Todo {

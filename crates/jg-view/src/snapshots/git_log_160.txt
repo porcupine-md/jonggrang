@@ -1,4 +1,4 @@
- 1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                                                3 changed
 ── 1 Status ───────────────────────────────────────────── demo ─│── 9f01243 Merge branch 'feat' ────────────────────────────────────────────────────────────────
  main (no upstream)                                             │ commit 9f01243b71068a254de8e20065ebd3b2dd75405b
  1 staged · 1 changed · 1 untracked                             │ Merge: e8a4070 bd332ad

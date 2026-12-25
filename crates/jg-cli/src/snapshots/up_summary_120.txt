@@ -6,7 +6,7 @@
 │                                                                                                                      │
 │ --- /work/demo/jonggrang.yaml                                                                                        │
 │ +++ /work/demo/jonggrang.yaml                                                                                        │
-│ @@ -0,0 +1,121 @@                                                                                                    │
+│ @@ -0,0 +1,124 @@                                                                                                    │
 │ +# jonggrang team: what `jonggrang up` starts. Commit this file.                                                     │
 │ +# A personal default for every project can live in                                                                  │
 │ +# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with                                          │
@@ -23,10 +23,11 @@
 │ +#   pane the agents tab their entry names, shared, laid out by its layout                                           │
 │ +#   An agent's own `placement:` overrides it; `jonggrang agent place` (the                                          │
 │ +#   lead's agent_place) moves running agents. Tab order: the main tab,                                              │
-│ +#   workers by number, reviewers, files, git, hidden.                                                               │
+│ +#   workers by number, reviewers, files, changes, git, hidden.                                                      │
 │ +# tabs: one per candi tab, in order.                                                                                │
 │ +#   name:   unique; lowercase letters, digits and '-'                                                               │
-│ +#   kind:   agents (default) | files (file viewer) | git (git view) | board                                         │
+│ +#   kind:   agents (default) | files (file viewer) | changes (task commits                                          │
+│ +#           and the uncommitted diff) | git (git view) | board                                                      │
 │ +#           (the board TUI, full-size, one such tab at most)                                                        │
 │ +#   layout: rows | columns | grid | main-top | main-left (agents tabs)                                              │
 │ +#   board:  right | bottom | none. Exactly one tab holds the board: an                                              │
@@ -34,7 +35,6 @@
 │ +#           never both. A `kind: board` tab does not set `board:`.                                                  │
 │ +# agents: the agents `up` starts, one pane each.                                                                    │
 │ +#   name:    display name, unique (lowercase letters, digits, '-')                                                  │
-│ +#   role:    lead | worker | reviewer; at most one lead                                                             │
 ╰ jonggrang up · demo ─────────────────────────────────────────────────────────────────────────────────────────────────╯
  [ ‹ Back ]                                                                                           [ Apply + start ]
  w apply + start  ↑↓ scroll  b back  tab buttons  q quit  ? help

@@ -960,7 +960,7 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
                 ("Tab l / S-Tab h", "next / previous panel (preview last)"),
                 ("Alt+1…5", "status, files, branches, stash, log"),
                 ("j k  g G", "move, top / end"),
-                ("1 2 3", "files · changes · git views"),
+                ("1 2 3 4", "files · uncommitted · git · changes"),
                 ("r R", "refresh (R renames in branches)"),
             ],
         ),

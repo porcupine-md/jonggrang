@@ -8,7 +8,8 @@
 #   `jonggrang agent add`), up to this many.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
-#   kind:   agents (default) | files (file viewer) | git (git view)
+#   kind:   agents (default) | files (file viewer) | changes (task commits
+#           and the uncommitted diff) | git (git view)
 #   layout: rows | columns | grid | main-top | main-left (agents tabs)
 #   board:  right | bottom | none; exactly one tab has the board
 # agents: the agents `up` starts, one pane each.
@@ -25,6 +26,8 @@ tabs:
     board: right
   - name: files
     kind: files
+  - name: changes
+    kind: changes
   - name: git
     kind: git
 agents:

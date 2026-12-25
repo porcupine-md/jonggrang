@@ -91,7 +91,7 @@ jonggrang attach
 project named after its directory, with a short hash suffix when another
 project already owns that name) if none is listening, then opens the tabs and agents of the
 team file (see [Teams](teams.md)). With no team file the lead (claude) starts
-alone with `jonggrang board` beside it, plus `files` and `git` tabs; the lead
+alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs; the lead
 plans, then adds workers sized to the work. `--lead SPEC|none` and
 `--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
 a SPEC is `KIND[:MODEL][@EFFORT]`, e.g. `--lead claude:opus@max --workers
@@ -118,7 +118,7 @@ running team, or start a second team in `NAME`. Off a terminal that is an
 error, with a hint to attach or to stop the running session first.
 
 `--no-kickoff` does not send the opening prompts. `--no-files` skips the files
-tab. `--ask` leaves Claude permission prompts on; the default is full
+and changes tabs. `--ask` leaves Claude permission prompts on; the default is full
 automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
 the team it would start.
 

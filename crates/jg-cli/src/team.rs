@@ -8,7 +8,7 @@
 //!     layout: main-top   # rows | columns | grid | main-top | main-left
 //!     board: right       # right | bottom | none
 //!   - name: files
-//!     kind: files        # agents (default) | files | git | board
+//!     kind: files        # agents (default) | files | changes | git | board
 //!                        # the board is one agents tab's `board:`, or
 //!                        # exactly one `kind: board` tab, never both
 //! agents:
@@ -59,6 +59,8 @@ pub enum TabKind {
     Files,
     /// The git view.
     Git,
+    /// The Changes view: recent task commits and the uncommitted diff.
+    Changes,
     /// The board TUI, full-size: this tab is the board, so `board:` stays none.
     Board,
 }
@@ -370,10 +372,11 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   pane the agents tab their entry names, shared, laid out by its layout
 #   An agent's own `placement:` overrides it; `jonggrang agent place` (the
 #   lead's agent_place) moves running agents. Tab order: the main tab,
-#   workers by number, reviewers, files, git, hidden.
+#   workers by number, reviewers, files, changes, git, hidden.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
-#   kind:   agents (default) | files (file viewer) | git (git view) | board
+#   kind:   agents (default) | files (file viewer) | changes (task commits
+#           and the uncommitted diff) | git (git view) | board
 #           (the board TUI, full-size, one such tab at most)
 #   layout: rows | columns | grid | main-top | main-left (agents tabs)
 #   board:  right | bottom | none. Exactly one tab holds the board: an
@@ -468,6 +471,8 @@ tabs:
     board: right
   - name: files
     kind: files
+  - name: changes
+    kind: changes
   - name: git
     kind: git
 agents:
@@ -600,7 +605,7 @@ pub fn path(root: &Path) -> PathBuf {
 
 impl Team {
     /// The team without any config: the lead (claude) alone in tab `team`
-    /// (main-top, board right), then the `files` and `git` tabs.
+    /// (main-top, board right), then the `files`, `changes` and `git` tabs.
     pub fn default_team() -> Team {
         Team::parse(&EXAMPLE).expect("built-in team parses")
     }
@@ -1092,9 +1097,10 @@ impl Team {
         Ok(self)
     }
 
-    /// Drop the `files` tabs (`up --no-files`).
+    /// Drop the file viewer tabs, `files` and `changes` (`up --no-files`).
     pub fn without_files(mut self) -> Team {
-        self.tabs.retain(|t| t.kind != TabKind::Files);
+        self.tabs
+            .retain(|t| !matches!(t.kind, TabKind::Files | TabKind::Changes));
         self
     }
 
@@ -1496,6 +1502,38 @@ mod tests {
         assert_eq!(t.agents[0].role(), Role::Lead);
         assert!(t.autoscale == Autoscale::default() && !t.autoscale.enabled);
         assert!(!serde_yaml::to_string(&t).unwrap().contains("autoscale"));
+    }
+
+    #[test]
+    fn default_tabs_are_team_files_changes_git() {
+        let t = Team::default_team();
+        let tabs: Vec<(&str, TabKind)> = t.tabs.iter().map(|x| (x.name.as_str(), x.kind)).collect();
+        assert_eq!(
+            tabs,
+            [
+                ("team", TabKind::Agents),
+                ("files", TabKind::Files),
+                ("changes", TabKind::Changes),
+                ("git", TabKind::Git),
+            ]
+        );
+        // --no-files drops both file viewer tabs; --no-git only git.
+        let names = |t: &Team| t.tabs.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&t.clone().without_files()), ["team", "git"]);
+        assert_eq!(names(&t.without_git()), ["team", "files", "changes"]);
+    }
+
+    #[test]
+    fn changes_kind_parses_and_round_trips() {
+        let src = "tabs:\n  - name: team\n    board: right\n  - name: log\n    kind: changes\nagents:\n  - {name: lead, role: lead, harness: claude, tab: team}\n";
+        let t = Team::parse(src).unwrap();
+        assert_eq!(t.tabs[1].kind, TabKind::Changes);
+        let saved = serde_yaml::to_string(&t.compacted()).unwrap();
+        assert!(saved.contains("kind: changes"), "{saved}");
+        assert_eq!(Team::parse(&saved).unwrap().tabs, t.tabs);
+        // A changes tab holds no agents.
+        let bad = src.replace("tab: team}", "tab: log}");
+        assert!(Team::parse(&bad).is_err());
     }
 
     #[test]

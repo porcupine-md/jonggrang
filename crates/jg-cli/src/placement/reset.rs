@@ -202,7 +202,7 @@ fn team_tabs(team: &Team) -> Vec<String> {
     v
 }
 
-/// The viewer tab labels of `team`'s `files` / `git` tabs.
+/// The viewer tab labels of `team`'s `files` / `changes` / `git` tabs.
 fn viewer_tabs(team: &Team) -> Vec<(TabKind, String)> {
     team.tabs
         .iter()
@@ -214,6 +214,10 @@ fn viewer_tabs(team: &Team) -> Vec<(TabKind, String)> {
             TabKind::Git => Some((
                 TabKind::Git,
                 crate::files::view_label(None, crate::files::View::Git),
+            )),
+            TabKind::Changes => Some((
+                TabKind::Changes,
+                crate::files::view_label(None, crate::files::View::Changes),
             )),
             _ => None,
         })
@@ -456,10 +460,10 @@ fn reset(p: &Project, r: &Running, plan: &Plan) -> anyhow::Result<Vec<String>> {
         if !plan.reopen.contains(&label) {
             continue;
         }
-        let view = if kind == TabKind::Git {
-            crate::files::View::Git
-        } else {
-            crate::files::View::Files
+        let view = match kind {
+            TabKind::Git => crate::files::View::Git,
+            TabKind::Changes => crate::files::View::Changes,
+            _ => crate::files::View::Files,
         };
         let exe = crate::files::self_exe();
         if let Err(e) =

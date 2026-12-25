@@ -104,7 +104,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | mouse wheel | same as `j` / `k`. In a diff, links or memory it scrolls. |
 | right-click | agent menu for the agent row under the pointer |
 | Enter | jump to that worker's pane |
-| `d` | diff of the selected task (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `v` select lines and `c` comment for the lead, `Esc` back |
+| `d` | the selected task's commit in the [`changes` tab](files-and-git.md#changes); outside the session its diff (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `v` select lines and `c` comment for the lead, `Esc` back |
 | `f` | open the task's file in the viewer |
 | `D` | uncommitted changes |
 | `r` | retry a review or blocked task (`task retry`) |
@@ -125,9 +125,25 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
 
+## Changes view
+
+The `changes` tab (`jonggrang files --changes`, header tab `4` in the file
+viewer): recent task commits on the left, the selected one's diff on the
+right. Details: [Files and git](files-and-git.md#changes).
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `g` / `G` | select a task commit (or Uncommitted); its diff shows |
+| `⏎` / `l`, click | open it and move to the diff |
+| `Tab` | switch between the list and the diff |
+| `1` / `2` / `3` / `4` | header tabs: Files, Uncommitted, Git, Changes |
+
+In the diff the keys below apply.
+
 ## Diff viewer
 
-The same keys in every diff: the Changes tab of `jonggrang files`, the Git
+The same keys in every diff: the Uncommitted and Changes tabs of
+`jonggrang files`, the Git
 view's preview, the board's `d` and `jonggrang diff <task>`. Details and
 the differences between them: [Files and git](files-and-git.md#diffs).
 

@@ -1,4 +1,4 @@
- 1 Files  2 Changes  3 Git  demo · main                               3 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                3 changed
 ── demo ────────────────────────────────────────────────────────────────────────
  ▸ src
  ▾ todo                                                                       •

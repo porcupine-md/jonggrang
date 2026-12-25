@@ -1,5 +1,5 @@
- 1 Files  2 Changes  3 Git  demo · main                               3 changed
-── changes ───────────────────────────────────────────────────────────────── 3 ─
+ 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                3 changed
+── uncommitted ───────────────────────────────────────────────────────────── 3 ─
  D old.txt
  M main.py  todo/
  U store.py  todo/

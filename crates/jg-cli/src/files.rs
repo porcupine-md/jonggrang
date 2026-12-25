@@ -21,6 +21,13 @@ pub struct FilesArgs {
     /// Open on the uncommitted changes (changed files + diffs vs HEAD).
     #[arg(long)]
     pub diffs: bool,
+    /// Open on the Changes view: recent task commits and the uncommitted
+    /// diff (the `changes` tab).
+    #[arg(long, conflicts_with = "diffs")]
+    pub changes: bool,
+    /// With the Changes view: select this task's newest commit.
+    #[arg(long, value_name = "TASK", conflicts_with = "diffs")]
+    pub task: Option<String>,
     /// Run the viewer in this terminal even inside the jonggrang session.
     #[arg(long)]
     pub here: bool,
@@ -32,6 +39,8 @@ pub const FILES_TAB: &str = "files";
 pub const DIFFS_TAB: &str = "diffs";
 /// Label of the `jonggrang git` tab.
 pub const GIT_TAB: &str = "git";
+/// Label of the Changes view's tab (`files --changes`).
+pub const CHANGES_TAB: &str = "changes";
 
 /// `jonggrang git`: the viewer on its Git view.
 #[derive(Args, Clone, Default)]
@@ -47,6 +56,8 @@ pub enum View {
     Files,
     Diffs,
     Git,
+    /// Recent task commits and the uncommitted diff.
+    Changes,
 }
 
 impl View {
@@ -90,7 +101,10 @@ pub fn view_command(exe: &Path, root: &Path, target: Option<&str>, view: View) -
     if view == View::Diffs {
         words.push("--diffs".into());
     }
-    if view == View::Git {
+    if view == View::Changes {
+        words.push("--changes".into());
+    }
+    if matches!(view, View::Git | View::Changes) {
         return words.join(" ");
     }
     if let Some(t) = target {
@@ -121,6 +135,7 @@ pub fn view_label(path: Option<&str>, view: View) -> String {
     match view {
         View::Diffs => return DIFFS_TAB.into(),
         View::Git => return GIT_TAB.into(),
+        View::Changes => return CHANGES_TAB.into(),
         View::Files => {}
     }
     match path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -213,7 +228,11 @@ pub fn open_view_tab(
     cwd: &Path,
     focus: bool,
 ) -> anyhow::Result<Opened> {
-    let path = if view == View::Git { None } else { path };
+    let path = if matches!(view, View::Git | View::Changes) {
+        None
+    } else {
+        path
+    };
     let label = view_label(path, view);
     let has_path = path.is_some_and(|p| !p.trim().is_empty());
     if !has_path {
@@ -276,13 +295,17 @@ pub fn open_from_board(root: &Path, path: Option<&str>, diffs: bool) -> String {
 /// Needs no initialised project: `root` only decides the tree root and the
 /// session lookup.
 pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
-    let view = View::from_diffs(a.diffs);
-    open_viewer(root, a.path, view, a.here, json)
+    let view = if a.changes || a.task.is_some() {
+        View::Changes
+    } else {
+        View::from_diffs(a.diffs)
+    };
+    open_viewer(root, a.path, view, a.task, a.here, json)
 }
 
 /// `jonggrang git`: the viewer on its Git view (a `git` tab in the session).
 pub fn run_git(root: &Path, a: GitArgs, json: bool) -> anyhow::Result<i32> {
-    open_viewer(root, None, View::Git, a.here, json)
+    open_viewer(root, None, View::Git, None, a.here, json)
 }
 
 /// jonggrang task id → the agent it is (or was) assigned to, for labelling
@@ -303,16 +326,49 @@ pub fn task_agents(root: &Path) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// The file the board writes a task id into; the Changes view reads it,
+/// selects that task's commit and removes the file.
+pub fn changes_select_file(root: &Path) -> PathBuf {
+    root.join(".jonggrang").join("changes-select")
+}
+
+/// The board's `d`: show `task` in the `changes` tab (created if needed).
+/// `None` outside the candi session (the board then shows the diff
+/// itself); else a line for the board's flash.
+pub fn show_task_changes(root: &Path, task: &str) -> Option<String> {
+    let (h, ws) = session(root)?;
+    let f = changes_select_file(root);
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Err(e) = std::fs::write(&f, format!("{task}\n")) {
+        return Some(format!("changes: {e}"));
+    }
+    match open_view_tab(&h, &ws, root, &self_exe(), None, View::Changes, root, true) {
+        Ok(_) => Some(format!("changes: {task}")),
+        Err(e) => {
+            let _ = std::fs::remove_file(&f);
+            Some(format!("changes: {e:#}"))
+        }
+    }
+}
+
 fn open_viewer(
     root: &Path,
     path: Option<String>,
     view: View,
+    task: Option<String>,
     here: bool,
     json: bool,
 ) -> anyhow::Result<i32> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
     if !here {
         if let Some((h, ws)) = session(root) {
+            if let Some(t) = &task {
+                std::fs::create_dir_all(root.join(".jonggrang"))?;
+                std::fs::write(changes_select_file(root), format!("{t}\n"))
+                    .context("ask the changes tab to show the task")?;
+            }
             let o = open_view_tab(
                 &h,
                 &ws,
@@ -353,6 +409,9 @@ fn open_viewer(
         target: path,
         diffs: view == View::Diffs,
         git: view == View::Git,
+        changes: view == View::Changes,
+        task,
+        select_file: (view == View::Changes).then(|| changes_select_file(root)),
         cwd,
         agents: task_agents(root),
         review: crate::project::is_initialised(root).then(|| crate::link::review_sink(root)),
