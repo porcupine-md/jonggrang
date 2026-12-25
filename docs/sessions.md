@@ -12,11 +12,31 @@ session at a time.
 | Kept when stopped | a stopped session keeps its saved state. Starting it again restores its spaces |
 | Branch teams | a [branch](branches.md) team is a second space in the parent's session, not a session of its own |
 
+## Start a team: the Session step
+
+![jonggrang up in demo-app opens the wizard. Step 2, Session, lists Default session: default first and preselected, with docs-site's team in it, then New session and the session scratch. n goes to the Summary, w applies. jonggrang attach then shows demo-app's space in the sidebar below jonggrang:docs-site](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/up-default-session.gif)
+
+`jonggrang up` in demo-app, while docs-site's team already runs in `default`.
+
+The wizard's Session step offers three kinds of row:
+
+| Row | Where the team opens |
+|---|---|
+| Default session | a new space in `default`. First and preselected |
+| New session | a session of its own, named after the directory. Edit the name in the row |
+| Other sessions | a new space in that session. A stopped one is started |
+
+`n` goes to the Summary, `w` applies and starts the team. `jonggrang attach`
+then shows the new space next to the other teams in `default`.
+
 ## Inside candi: Sessions…
 
-![In candi, ctrl+b S opens the Sessions dialog over the demo-app team: demo-app marked here, docs-site below; Down and Enter jump to docs-site, whose lead and board fill the screen](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/sessions-jump.gif)
+![In candi, ctrl+b S opens the Sessions dialog over demo-app's space: default marked here with 2 spaces, scratch below; Down and Enter jump to the session scratch, whose lead and board fill the screen](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/sessions-jump.gif)
 
-`ctrl+b S` lists the sessions. `↓` and `↵` jump from demo-app to docs-site.
+`default` holds two spaces, docs-site and demo-app. `ctrl+b S` lists the
+sessions. `↓` and `↵` jump to the session `scratch`. To move between
+docs-site and demo-app, pick their space in the sidebar instead: they are
+in the same session.
 
 Open the list in one of three ways:
 
@@ -46,9 +66,11 @@ A mouse click on a row opens its actions: **Jump to**, **Stop…** or
 
 ## From a shell: the attach picker
 
-![After ctrl+b q detaches, jonggrang attach in demo-app shows the session picker: demo-app marked project and preselected, docs-site below; Enter attaches to demo-app](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/attach-picker.gif)
+![jonggrang attach in demo-app shows the session picker: default marked project and preselected, with the teams docs-site and demo-app; scratch below. Enter attaches to default with demo-app's space focused](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/attach-picker.gif)
 
-`ctrl+b q` detaches. `jonggrang attach` then shows the picker, with this project's session preselected.
+`jonggrang attach` in demo-app, after `ctrl+b q` detached. The picker
+preselects `default`, the session `up` recorded. `↵` attaches and focuses
+demo-app's space.
 
 `jonggrang attach` joins a session. With more than one session on a
 terminal it shows a picker first:
@@ -84,6 +106,11 @@ session it joins holds this project's space, that space is focused first.
 before the shared session existed keeps using it.
 
 ## Stop one team: down
+
+![In a new shell tab of demo-app's space, jonggrang down closes that space: jonggrang:demo-app leaves the sidebar and docs-site's lead, worker and board stay on screen](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/down.gif)
+
+`jonggrang down` in a shell tab of demo-app's space. demo-app's space
+closes. docs-site's team keeps running in `default`.
 
 ```bash
 jonggrang down          # asks first when a task is in progress or an agent works
