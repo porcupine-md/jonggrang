@@ -22,6 +22,9 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - `-s` is the short form of `--session` in `up`, `attach` and `branch`.
 - e2e scenario `up-default-session`: two projects share `default` as
   two spaces, and `down` in one leaves the other running.
+- Shift-drag (or alt-drag) selects text in Claude Code and pi panes,
+  which grab the mouse. A pane's own OSC 52 copy becomes its last copy,
+  so `Send to lead…` works there too.
 
 ### Changed
 
@@ -36,6 +39,12 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   (preselected; `s` skips to it), then New session with the
   per-project name, then the other sessions.
 - `attach` focuses the project's space in the session it joins.
+- On a terminal, `up` asks where to run (Default, New session, then
+  running and stopped sessions) whenever the project has no session
+  yet, even with a `jonggrang.yaml`. A project whose session is active,
+  or `up` typed inside candi, attaches without asking.
+- The Sessions dialog names the teams in a shared session, and the
+  agents sidebar groups agents per team.
 
 ### Docs
 
@@ -47,6 +56,9 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - New animations: the Quickstart GIF shows the up wizard's Session
   step. The Sessions page has GIFs for the Session step, Sessions…,
   the attach picker and `down`, all in the shared `default` session.
+- Files and git page: new GIFs for the viewer, git, the `changes` tab
+  and diff review. Guide: a new GIF for quoting pane text to the lead
+  and a re-recorded task-flow GIF.
 - The README lists the shared session, `down`, the diff viewer, the
   `changes` tab, diff review, quote to the lead and the security page.
 - `docs/commands.md` covers every command in `jonggrang --help`,
