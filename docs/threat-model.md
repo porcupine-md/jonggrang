@@ -1,82 +1,124 @@
 # Threat model: jonggrang
 <!-- threat-model-format: 1 -->
 
-> DRAFT written by an agent (task `threat-model-draft`). No owner has read it yet. Entries marked
-> `(assumed)` are guesses; `Wanted`, `Not wanted` and `Validation` are proposals for the owners.
+> Drafted by an agent (task `threat-model-draft`). Checked against the code on 2026-12-25 (task
+> `threat-model-update`). Every `Enforced:` line names the file and symbol that does it. `Not enforced:`
+> marks a gap that is known and open. `(assumed)` marks a claim about deployment that the code cannot
+> show. No owner has signed off yet. `Wanted`, `Not wanted` and `Validation` are proposals for the owners.
 
 ## System
 jonggrang is one Rust binary (`crates/jg-cli`) that coordinates several coding agents (Claude Code, Pi,
 Codex, opencode and other harnesses) editing one shared git checkout. It owns a SQLite task/lease ledger
 (`.jonggrang/state.db`), a link bus, guardrail hooks the harnesses call on every tool use, a stdio MCP
 server, and an embedded terminal runtime (`candi/`, a fork of herdr) that serves a Unix socket API.
-It runs on the developer's own machine as their user, optionally attached to a remote host over SSH.
+It runs on the developer's own machine as their user. It can attach to a team on another machine over
+SSH (`jonggrang attach --remote`).
+It ships as GitHub release tarballs with a `SHA256SUMS` file, through `install.sh`, `jonggrang update`
+and the Homebrew tap `porcupine-md/homebrew-tap`.
 Does not ship: `crates/*/src/tests*.rs`, `candi/tests/**`, `crates/jg-cli/src/fakecandi.rs`, `examples/**`,
 `scripts/**` (install tooling), `plans/**`.
 
-Deployment facts: single user, single machine per session (assumed). No network listener; the candi API is
-a Unix socket with mode 0600. Agents run as the same OS user as the human (assumed: no sandbox from
-jonggrang itself; any OS sandbox comes from the harness). Hooks are on by default for every agent that
-`jonggrang up` / `agent add` launches; a harness started by hand outside jonggrang gets none.
+Deployment facts:
+- Single user, single machine per session. (assumed)
+- No network listener. The candi API is a Unix socket with mode 0600 (I17).
+- Agents run as the same OS user as the human. jonggrang adds no OS sandbox. Any sandbox comes from the
+  harness. (assumed for harness behaviour)
+- Hooks are on for every agent that `jonggrang up` or `jonggrang agent add` launches. A harness started by
+  hand outside jonggrang gets none.
+- Hooks see tool calls, not what a program started by a tool call does. A script the agent writes and
+  runs is outside every pre-tool check (V4).
 
 ## Principals
 - P1 Untrusted content: repository files, web pages, tool output, issue text, link messages from a
   compromised agent. Controls: text that agents read and may obey (prompt injection). Trusted for: nothing.
 - P2 Worker / reviewer agent: an LLM harness launched by jonggrang, semi-trusted, may be prompt-injected
   by P1. Controls: tool calls (paths, Bash commands, MCP arguments), its own process env, files under its
-  leases, link messages, task_done learnings and commit fields. Trusted for: editing its leased paths,
-  reading the project, messaging, finishing its own task.
+  leases, link messages, task_done learnings and commit fields, OSC 52 output in its pane. Trusted for:
+  editing its leased paths, reading the project, messaging, finishing its own task.
 - P3 Lead agent: same harness trust as P2. Controls: everything P2 does plus task definitions (including
   each task's `accept` gate command), team management, pane_run, typing into any pane of its space.
   Trusted for: planning, editing `.jonggrang/` only, running shell through pane_run.
 - P4 Agents and humans of another jonggrang project / session on the same machine. Controls: their own
-  ledger and candi session. Trusted for: nothing in this project (assumed).
-- P5 Remote SSH host (`attach --remote`, `machine`). Controls: the remote candi server, its responses,
-  remote filesystem. Trusted for: hosting the user's own sessions (assumed: owned by the same user).
+  ledger and candi session. Trusted for: nothing in this project. Same OS user, so file permissions do not
+  separate them. (assumed)
+- P5 Remote SSH host (`attach --remote`). Controls: the remote candi server, its responses, the remote
+  filesystem, every program running there (agents included). Trusted for: hosting the user's own sessions.
+  Not trusted with the laptop's SSH keys or clipboard (I24, I25).
 - P6 Human operator at the terminal. Controls: CLI, config (`jonggrang.yaml`, `~/.config/jonggrang`,
   `~/.config/candi`), keystrokes and pastes. Trusted for: everything.
+- P7 Release pipeline: the GitHub repository, its Actions secrets, the release assets and the tap repo.
+  Controls: the binary every install and update fetches. Trusted for: shipping the binary built from the
+  tagged commit.
 
 ## Assets
 - A1 Integrity of the working tree: a task may only change files it leases; others' uncommitted work.
 - A2 Integrity of git history: task commits contain only the task's files, with correct trailers.
-- A3 Secrets on the machine: `.env*`, SSH keys, tokens in the environment.
+- A3 Secrets on the machine: `.env*`, SSH keys and the ssh-agent, tokens in the environment.
 - A4 Role separation: worker vs lead vs human rights (pane_run, task_add, agent management).
 - A5 Integrity of project memory `.jonggrang/memory/` (committed, read by every later agent).
 - A6 The user's local and remote shells: code execution as the user through candi panes or exec endpoints.
-- A7 Harness integration files under `~/.config/jonggrang/harness/**` (they name the binary hooks run).
+- A7 Harness integration files: `~/.config/jonggrang/harness/**` and, for harnesses without launch flags,
+  files in the project tree (I22). They name the binary that hooks run.
+- A8 The local clipboard: text the user pastes into a local shell runs there.
+- A9 Integrity of the shipped binary: release tarballs, `SHA256SUMS`, the Homebrew formula.
 
 ## Wanted
 - W1 A worker (P2) edits, deletes or moves a file leased by another task, or commits it, without being
-  blocked: path tricks, symlinks, Bash forms the hook does not parse. Where: S1, S6. Why: A1, A2. (assumed)
+  blocked: path tricks, symlinks, Bash forms the hook does not parse. Where: S1, S6. Why: A1, A2.
+  Status: tool edits are checked before they run (I1). Bash changes are only seen after the command ran
+  (I6), and only reported when the command writes or names the path.
 - W2 An agent gains lead or human rights: spoofs `JG_AGENT`/`JG_ROLE`, starts its own `jonggrang mcp` or
   `jonggrang pane` with a forged identity, reaches pane_run / pane_send on another pane, or another
-  project's panes. Where: S2, S3. Why: A4, A6. (assumed) Status: env spoofing of `jonggrang mcp` fixed
-  (task mcp-identity-ancestor-wins): `mcp` and `pane` share one resolver in which an agent ancestor wins
-  over `JG_AGENT`/`--agent` (a disagreement is recorded as `identity.mismatch`) and the role is always the
-  resolved agent's ledger row, never `JG_ROLE` (I8, I11). Still open: a process with no agent ancestor
-  (e.g. started via candi outside the hooks, S5/W3) is trusted to name its agent through env.
+  project's panes. Where: S2, S3. Why: A4, A6.
+  Status: `mcp` and `pane` share one resolver in which an agent ancestor wins over `JG_AGENT`/`--agent`
+  (a disagreement is recorded as `identity.mismatch`). The role is always the resolved agent's ledger row,
+  never `JG_ROLE` (I8, I11). The hook blocks commands that clear or override `JG_*` before running
+  jonggrang (I5).
+  Not enforced: the plain CLI does not use that resolver. `jonggrang task cancel` takes the caller from
+  `--agent` or `JG_AGENT` (`crates/jg-cli/src/task.rs` `cancel`, `crates/jg-cli/src/project.rs`
+  `agent_opt`), and the identity guard does not look at `--agent`. `jonggrang task add` checks no role at
+  all (`crates/jg-cli/src/task.rs`, `TaskCmd::Add`). So a worker can add or cancel tasks from Bash.
+  Not enforced: a process with no agent ancestor (for example one started through candi outside the
+  hooks, S5/W3) names its agent through env.
 - W3 An agent reaches the candi socket API directly (bypassing `jonggrang pane` space checks) to send
-  input to the human's or another agent's pane, or to call `jonggrang.exec`. Where: S5, S1. Why: A6. (assumed)
-- W4 A remote host (P5) or a crafted paste makes the local client upload or run something the user did not
-  drop / ask for. Where: S4. Why: A3, A6. (assumed)
+  input to the human's or another agent's pane, or to call `jonggrang.exec`. Where: S5, S1. Why: A6.
+  Status: the hook blocks the CLI forms, `jonggrang runtime` and `candi` pane/agent/tab/workspace/api
+  commands (I5). Not enforced: the socket is owner-only, not agent-only. A script the agent writes can
+  connect to it (V4).
+- W4 A remote host (P5) or a crafted paste makes the local client upload, run or copy something the user
+  did not drop or ask for. Where: S4. Why: A3, A6, A8.
+  Status: drop uploads are bounded (I16). The ssh-agent and X11 are not forwarded unless the user opts in
+  (I24). OSC 52 clipboard writes from remote panes need a y/n answer by default (I25).
+  Not enforced: local sessions default to `allow`, so a local agent pane can set the clipboard unasked.
 - W5 An agent reads or exfiltrates secrets past the sensitive-file / secret-command / output-redaction
-  guards. Where: S1. Why: A3. (assumed)
+  guards. Where: S1. Why: A3.
+  Status: reads of `.env*`, key files and env dumps are blocked before they run (I4). Not enforced: tool
+  output is not redacted. The agent sees the raw output. The hook adds a warning with a redacted copy
+  (I7).
 - W6 Agent-written text (task titles, learnings, commit fields, branch names) reaches a shell, git
-  argument or file path as code or as a flag. Where: S6, S7. Why: A2, A6. (assumed)
-- W7 A stale MCP server (binary replaced) still commits through task_done. Where: S3. Why: A2. (assumed)
+  argument or file path as code or as a flag. Where: S6, S7. Why: A2, A6.
+  Status: the commit message goes in as one `-m` argument and paths after `--` (G2). Branch names must
+  pass `git check-ref-format` unchanged (I23). The lead-written `accept` gate runs under `sh -c` by design
+  (I21).
+- W7 A stale MCP server (binary replaced) still commits through task_done. Where: S3. Why: A2.
+  Status: refused unless `allow_stale` (I13).
+- W8 A tampered or wrong binary reaches users through install, update or Homebrew. Where: S8. Why: A9.
+  Status: every download is checked against `SHA256SUMS` and fails closed (I26). macOS binaries are signed
+  and notarized (I27). Not enforced: `SHA256SUMS` is not signed and comes from the same release as the
+  tarballs. It catches corruption, not a compromised release (P7).
 
 ## Not wanted
-(empty in this first version; owners: add the classes you close as not actionable)
+(empty in this version; owners: add the classes you close as not actionable)
 
 ## Validation
-- V1 A finding names the principal (P1–P5), the exact tool call or input it sends, and the code path from
-  the entry point (hook event, MCP tool, socket method) to the harmful operation. (assumed)
+- V1 A finding names the principal (P1–P7), the exact tool call or input it sends, and the code path from
+  the entry point (hook event, MCP tool, socket method) to the harmful operation.
 - V2 A guard bypass shows the hook payload JSON (or Bash command) and the decision the hook returns:
-  `echo '<payload>' | JG_AGENT=… JG_ROLE=worker JG_ROOT=… jonggrang hook pre-tool --agent claude`. (assumed)
-- V3 Check with `cargo test --workspace` and `cargo test --manifest-path candi/Cargo.toml`; a fix comes
-  with a test next to the existing ones (`crates/jg-hook`, `crates/jg-mcp/src/tests_*.rs`,
-  `candi/tests/`). (assumed)
+  `echo '<payload>' | JG_AGENT=… JG_ROLE=worker JG_ROOT=… jonggrang hook pre-tool --agent claude`.
+- V3 Check with `cargo test --workspace` and `cd candi && cargo test --lib`. A fix comes with a test next
+  to the existing ones (`crates/jg-hook`, `crates/jg-mcp/src/tests_*.rs`, `candi/tests/`).
 - V4 A bypass that needs the agent to run an arbitrary program it wrote (script, compiled binary) is
-  reported separately from one reachable by a plain tool call, since hooks only see the call. (assumed)
+  reported separately from one reachable by a plain tool call, since hooks only see the call.
 
 ## Surfaces
 ### S1 Hook decisions (lease guard, security guards, bash watch)
@@ -84,40 +126,57 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 - reached by: P2, P3 (driven by P1)
 - input: harness hook payload JSON: tool name, file paths, Bash command, cwd, tool output.
 - invariants:
-  - I1 A non-lead edit of a path is allowed only if the path (given and symlink-resolved, relative to the
-    project root) is leased by the caller's task or unleased (then auto-leased). Enforced:
-    `crates/jg-hook/src/decide.rs` `lease_guard`, `real_target`, `rel_to_root`, `real_rel`.
-  - I2 The lead may edit only under `.jonggrang/`, checked on both the given and the resolved path.
-    Enforced: `crates/jg-hook/src/decide.rs` `pre_tool` ("agent-first").
+  - I1 A worker or reviewer edit of a path is allowed only if the path (given and symlink-resolved,
+    relative to the project root) is leased by the caller's task or unleased (then auto-leased). Paths
+    outside the project have no leases. Enforced: `crates/jg-hook/src/decide.rs` `lease_guard`,
+    `real_target`, `rel_to_root`, `real_rel`.
+  - I2 The lead's file-tool edits may land only under `.jonggrang/`, checked on both the given and the
+    resolved path. Enforced: `crates/jg-hook/src/decide.rs` `pre_tool` ("agent-first").
+    Not enforced: the lead's Bash commands are not limited to `.jonggrang/`. Only the post-run lease report
+    (I6) and the memory guard (I3) apply to them.
   - I3 No managed agent edits `.jonggrang/memory/` by a tool or by a Bash write. Enforced:
-    `crates/jg-hook/src/decide.rs` `pre_tool` ("memory-guard"), `crates/jg-hook/src/bashwatch.rs` `memory_write`.
-  - I4 Managed agents never read `.env`/`.env.*` by any tool or Bash, and Bash commands that dump the
-    environment are blocked. Enforced: `crates/jg-hook/src/security.rs` `check_sensitive_file_for`,
-    `check_secret_command`, `check_secret_file_read_for`.
-  - I5 A Bash command that clears or overrides `JG_*` identity before running jonggrang, runs raw
-    `jonggrang runtime`/`candi` pane/agent/tab/workspace/api commands, or `git worktree add` is blocked.
-    Enforced: `crates/jg-hook/src/security.rs` `check_identity_override`; `crates/jg-hook/src/decide.rs`
-    `RAW_CANDI`, `WORKTREE_ADD`.
-  - I6 After a Bash command, files it changed under another task's lease are reported as a LEASE
-    VIOLATION. Enforced: `crates/jg-hook/src/bashwatch.rs` `save_pre`, `changes_since_pre`;
+    `crates/jg-hook/src/decide.rs` `pre_tool` ("memory-guard"), `crates/jg-hook/src/bashwatch.rs`
+    `memory_write`, and after the run `crates/jg-hook/src/decide.rs` `memory_blame`.
+  - I4 Managed agents never read `.env`/`.env.*` by any tool or Bash, even when git-ignored. Templates
+    (`.example`, `.sample`, `.template`) stay readable. Key and credential files (`.pem`, `.key`, `id_rsa`
+    and friends, `.ssh/`, `.aws/credentials`, `credentials`) are blocked for every caller. Bash commands
+    that dump the environment or read `/proc/*/environ` are blocked for every caller. Enforced:
+    `crates/jg-hook/src/security.rs` `check_sensitive_file_for`, `SENSITIVE`, `check_secret_command`,
+    `check_secret_file_read_for`.
+  - I5 For managed agents, a Bash command that clears or overrides `JG_*` identity env before running
+    jonggrang, runs raw `jonggrang runtime`/`candi` pane/agent/tab/workspace/api commands, or runs
+    `git worktree add` is blocked. Enforced: `crates/jg-hook/src/security.rs` `check_identity_override`;
+    `crates/jg-hook/src/decide.rs` `RAW_CANDI`, `WORKTREE_ADD`.
+    Not enforced: `--agent` flags are not checked (see W2).
+  - I6 After a Bash command, a changed file under another task's lease is a LEASE VIOLATION when the
+    command writes it (redirect, `cp`, `mv`, `sed -i` …) or names it and writes locally. Other changed
+    files there emit only a `lease.suspect` event. The change has already happened: the agent is told to
+    undo it. Enforced: `crates/jg-hook/src/bashwatch.rs` `save_pre`, `changes_since_pre`, `writes_path`;
     `crates/jg-hook/src/decide.rs` `bash_guard`.
-  - I7 Tool output that looks like a secret is redacted before the agent sees it. Enforced:
-    `crates/jg-hook/src/security.rs` `sanitize_output`, `looks_secret`.
+  - I7 Tool output that looks like a secret makes the hook add a warning with a redacted copy to the
+    agent's context. Enforced: `crates/jg-hook/src/security.rs` `sanitize_output`, `redact`.
+    Not enforced: the raw output is not removed. A post-tool hook cannot change what the harness already
+    showed the agent.
+  - I28 A reviewer holding a security review is read-only: it may write only its reply files and run an
+    allowlist of read-only commands. Enforced: `crates/jg-hook/src/decide.rs` `security_review_guard`,
+    `crates/jg-hook/src/review_guard.rs` `may_write`, `check_bash`.
 - sinks: file writes by the harness after an allow; shell commands; agent context (secrets).
 
 ### S2 Pane control and caller identity (`jonggrang pane`, pane_* / tab_* tools)
-- paths: `crates/jg-cli/src/pane.rs`, `crates/jg-mcp/src/tools_pane.rs`
+- paths: `crates/jg-cli/src/pane.rs`, `crates/jg-mcp/src/tools_pane.rs`, `crates/jg-cli/src/identity.rs`
 - reached by: P2, P3, P6
 - input: target pane / tab / agent names, text and keys to send, commands for pane_run.
 - invariants:
   - I8 The caller is taken from the nearest ancestor process of this project with `JG_AGENT` (fixed at
-    exec), before the own env; an agent named in another live agent's pane is refused. Enforced:
+    exec), before the own env. An agent named in another live agent's pane is refused. Enforced:
     `crates/jg-cli/src/identity.rs` `resolve`, `crates/jg-cli/src/pane.rs` `Caller::from_env`,
     `Caller::resolve`, `ancestor_context`.
-  - I9 Every target resolves inside the team's recorded workspace; panes of other workspaces or sessions are
-    refused even by exact id. Enforced: `crates/jg-cli/src/pane.rs` (space resolution against `pane.list`).
-  - I10 Workers and reviewers may send / key only to their own agent pane; `run` is lead only; `close`
-    of the lead's pane or the board needs `--force`. Enforced: `crates/jg-cli/src/pane.rs`, `guard_close`.
+  - I9 Every target resolves inside the team's recorded workspace. Panes of other workspaces or sessions
+    are refused even by exact id. Enforced: `crates/jg-cli/src/pane.rs` (space resolution against
+    `pane.list`, "not in this team's space").
+  - I10 Workers and reviewers may send / key only to their own agent pane. `run` and `close` are lead
+    only. `close` of the lead's pane or the board needs `--force`. Enforced: `crates/jg-cli/src/pane.rs`,
+    `guard_close`.
 - sinks: keystrokes into a shell or agent pane; pane_run shell outside the hooks.
 
 ### S3 MCP server (task, lease, link, memory, agent tools) and stale-binary guard
@@ -126,31 +185,52 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 - input: JSON-RPC tool arguments over stdio; caller from the nearest agent ancestor process, else
   `JG_AGENT`/`--agent`; role from the agent's ledger row (`JG_ROLE` is ignored).
 - invariants:
-  - I11 Tool arguments never name the caller; the agent comes from the nearest agent ancestor process
-    (winning over env, a mismatch recorded as `identity.mismatch`), else env; the role always from the
-    agent's ledger row. Enforced: `crates/jg-cli/src/identity.rs` `resolve`, `crates/jg-cli/src/link.rs`
-    `mcp_identity`, `crates/jg-mcp/src/lib.rs` `ledger_role`.
-  - I12 task_add and agent-management tools are refused unless the caller's role is lead. Enforced:
-    `crates/jg-mcp/src/lib.rs` `task_add`, `lead_only`.
+  - I11 Tool arguments never name the caller. The agent comes from the nearest agent ancestor process
+    (winning over env, a mismatch recorded as `identity.mismatch`), else env. The role always comes from
+    the agent's ledger row. Enforced: `crates/jg-cli/src/identity.rs` `resolve`,
+    `crates/jg-cli/src/link.rs` `mcp_identity`, `crates/jg-mcp/src/lib.rs` `ledger_role`.
+  - I12 The MCP task_add and agent-management tools are refused unless the caller's role is lead.
+    Enforced: `crates/jg-mcp/src/lib.rs` `task_add`, `lead_only`.
+    Not enforced: the same actions through the CLI (see W2).
   - I13 Once the binary at the server's exe path changes (dev/ino/mtime/len), every result carries the
     stale warning and task_done is refused unless `allow_stale`. Enforced: `crates/jg-mcp/src/stale.rs`
     `live_exe`, `Stamp`; `crates/jg-mcp/src/lib.rs` (task_done dispatch).
-  - I14 task_done by a non-assignee is refused; learnings that look secret are refused. Enforced:
-    `crates/jg-core/src/lib.rs` (done), `crates/jg-core/src/memory.rs` `validate_all` with `looks_secret`.
+  - I14 task_done of a task that is not active or not assigned to the caller is refused. Learnings that
+    look secret are refused. Enforced: `crates/jg-core/src/lib.rs` (done, "is assigned to"),
+    `crates/jg-core/src/memory.rs` `validate_all`, called with `crates/jg-hook/src/security.rs`
+    `looks_secret`.
 - sinks: ledger state, commits (S6), messages injected into other agents' context.
 
-### S4 Remote attach (`attach --remote`, `machine`, dropped-file upload)
-- paths: `crates/jg-cli/src/remote.rs`, `candi/src/remote/**`, `candi/src/remote.rs`
-- reached by: P5, P6
-- input: SSH target string, remote server responses, bracketed pastes from the local terminal.
+### S4 Remote attach (`attach --remote`, dropped-file upload, clipboard)
+- paths: `crates/jg-cli/src/remote.rs`, `candi/src/remote/**`, `candi/src/remote.rs`, `candi/src/client/clipboard_forwarding.rs`, `candi/src/client/shell/overlay_input.rs`, `candi/src/config/model.rs`
+- reached by: P5, P6, P2 (OSC 52 from any pane)
+- input: SSH target string, remote server responses, bracketed pastes from the local terminal, OSC 52
+  sequences from pane programs.
 - invariants:
   - I15 An SSH target that is empty or starts with `-` is refused (no ssh option injection). Enforced:
     `crates/jg-cli/src/remote.rs` `attach_args`.
   - I16 A paste is uploaded only when it is one complete bracketed paste naming only existing local files,
-    at most 32 files of 50 MiB; remote names come from a sanitized basename into a checked private dir.
-    Enforced: `candi/src/remote/drop_upload.rs` `parse_drop_payload`, `safe_basename`, `safe_remote_dir`,
-    `MAX_DROP_FILES`, `MAX_DROP_FILE_BYTES`.
-- sinks: ssh / scp processes; local files sent to the remote host; remote binary install.
+    at most 32 files of 50 MiB. Remote names come from a sanitized basename into a checked private dir
+    (mode 700, files 600). Enforced: `candi/src/remote/drop_upload.rs` `parse_drop_payload`,
+    `safe_basename`, `safe_remote_dir`, `MAX_DROP_FILES`, `MAX_DROP_FILE_BYTES`.
+  - I24 Every ssh and scp the remote code runs gets `-o ForwardAgent=no -o ForwardX11=no`. Command-line
+    `-o` wins over `~/.ssh/config`, which the managed config Includes. The agent is forwarded only with
+    `jonggrang attach --forward-agent` or `forward_agent = true` under `[remote]` in candi's config
+    (passed to candi as `CANDI_REMOTE_FORWARD_AGENT`). X11 is never forwarded. Enforced:
+    `candi/src/remote/attach.rs` `ssh_forwarding_args`, `apply_forwarding_options`,
+    `apply_managed_ssh_options`, `apply_managed_scp_options`, `forward_agent_choice`.
+  - I25 OSC 52 clipboard writes from panes follow a policy: `allow`, `ask` or `off`. Defaults: `ask` for
+    remote sessions, `allow` for local ones. Set it with `jonggrang attach --clipboard` or `[clipboard]`
+    `local` / `remote` in candi's config. `ask` shows a y/n prompt with the source and a preview. Only `y`
+    or a click approves, so an Enter typed for the pane cannot. With no prompt possible, `ask` drops the
+    write. The policy runs in the local client, not on the untrusted server. Enforced:
+    `candi/src/client/clipboard_forwarding.rs` `resolve_policy`, `decide`;
+    `candi/src/client/shell/overlay_input.rs` `clipboard_prompt_open`, `can_prompt_clipboard`;
+    `candi/src/config/model.rs` `ClipboardConfig`.
+    Not enforced: the prompt names the host and session, not the exact pane (the wire message has no
+    pane id). A newer write replaces a pending one.
+- sinks: ssh / scp processes; local files sent to the remote host; remote binary install; the local
+  clipboard.
 
 ### S5 candi server socket API and `jonggrang.exec` / `jonggrang.root`
 - paths: `candi/src/api/**`, `candi/src/app/api/**`, `candi/src/server/**`, `candi/src/ipc.rs`
@@ -159,10 +239,14 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 - invariants:
   - I17 Server and API sockets are created owner-only (0600). Enforced: `candi/src/server/socket_paths.rs`
     `SOCKET_PERMISSION_MODE`, `candi/src/api/server.rs` `SOCKET_PERMISSION_MODE`.
-  - I18 `jonggrang.exec` runs only allowlisted subcommands, operands are non-flag, bounded, without control
-    characters, `root` is an existing absolute dir, and only when the server runs inside the jonggrang
-    binary. Enforced: `candi/src/api/schema/jonggrang.rs` `jonggrang_exec_allowed`, `operand`, `agent_spec`;
-    `candi/src/app/api/jonggrang.rs` `validate`, `jonggrang_exe`, `MAX_RUNNING_JOBS`.
+  - I18 `jonggrang.exec` runs only allowlisted subcommands (branch/clone, agent list/hide/stop/show/rename/
+    add, compact, layout reset, team apply and a few more). Operands are non-flag, bounded, without
+    control characters. `root` is an existing absolute dir. It runs only when the server runs inside the
+    jonggrang binary, at most 16 jobs at once. Enforced: `candi/src/api/schema/jonggrang.rs`
+    `jonggrang_exec_allowed`, `operand`, `agent_spec`; `candi/src/app/api/jonggrang.rs` `validate`,
+    `jonggrang_exe`, `MAX_RUNNING_JOBS`.
+    Not enforced: the socket does not know who is calling. Any process of the user, agents included,
+    can call `agent stop` or `branch close` here (W3).
   - I19 `jonggrang.root` answers at most 256 directories per request. Enforced:
     `candi/src/api/schema/jonggrang.rs` `JONGGRANG_ROOT_MAX_CWDS`.
 - sinks: pane input, process spawn, `jonggrang` subprocesses on the server machine.
@@ -173,26 +257,56 @@ jonggrang itself; any OS sandbox comes from the harness). Hooks are on by defaul
 - input: gate command string, touched path list, commit message fields.
 - invariants:
   - I20 The commit contains only the task's touched paths plus changes under the task's own leases,
-    passed after `--`; commits of one project are serialized. Enforced: `crates/jg-core/src/lib.rs` (done,
-    phase 3), `crates/jg-core/src/gate.rs` `commit_paths_wait`, `commit_lock`.
-  - I21 The gate runs `sh -c` in the project root in its own process group with a 600 s timeout and a
+    passed after `--`. Commits of one project are serialized by `.jonggrang/commit.lock`. Enforced:
+    `crates/jg-core/src/lib.rs` (done, phase 3), `crates/jg-core/src/gate.rs` `commit_paths_wait`,
+    `commit_lock`.
+  - I21 The gate runs `sh -c` in the project root in its own process group, with a 600 s timeout and a
     4 KiB output tail. Enforced: `crates/jg-core/src/gate.rs` `run_gate`, `GATE_TIMEOUT`, `TAIL_BYTES`.
-- sinks: `sh -c` (lead-authored command), `git add` / `git commit`.
+    The command is lead-authored code by design. It runs with no hook.
+- sinks: `sh -c` (lead-authored command), `git add` / `git commit` (which runs the repo's own git hooks).
 
 ### S7 Harness integration files and branch worktrees
-- paths: `crates/jg-hook/src/install.rs`, `crates/jg-hook/src/harness/**`, `crates/jg-cli/src/harnesscmd.rs`, `crates/jg-cli/src/globalsetup.rs`, `crates/jg-cli/src/clone.rs`
-- reached by: P6 (and P2/P3 through `jonggrang.exec` `branch`, `team set`)
+- paths: `crates/jg-hook/src/install.rs`, `crates/jg-hook/src/harness/**`, `crates/jg-cli/src/harnesscmd.rs`, `crates/jg-cli/src/globalsetup.rs`, `crates/jg-cli/src/setup.rs`, `crates/jg-cli/src/clone.rs`
+- reached by: P6 (and P2/P3 through `jonggrang.exec` `branch`, `team apply`)
 - input: binary path, harness config, team config values, branch names.
 - invariants:
-  - I22 Harness files are written atomically (temp file + rename) under the jonggrang config dir, never
-    into the project tree or a harness's own home. Enforced: `crates/jg-hook/src/install.rs` `write`,
-    `config_home`.
-  - I23 A branch name must pass `git check-ref-format --branch` unchanged; derived folder names use a slug.
+  - I22 Integration files are written atomically (temp file + rename). Harnesses wired by launch flags or
+    env (Claude Code's `--settings` / `--mcp-config`, for example) get their files under the jonggrang
+    config dir (`$XDG_CONFIG_HOME/jonggrang`, else `~/.config/jonggrang`). Harnesses without such a
+    strategy get files in the project tree, for example `.claude/settings.json`, `.mcp.json`,
+    `.pi/extensions/jonggrang.ts`. Enforced: `crates/jg-hook/src/install.rs` `write`, `config_home`;
+    `crates/jg-hook/src/harness/mod.rs` `needs_project_files`; `crates/jg-cli/src/setup.rs`.
+    Not enforced: project-tree integration files are ordinary files. A worker that leases them can edit
+    the command they run.
+  - I23 A branch name must pass `git check-ref-format --branch` unchanged. Derived folder names use a slug.
     Enforced: `crates/jg-cli/src/clone.rs` (check-ref-format check, `slug`).
 - sinks: files that harnesses execute as hooks; `git worktree`, `git push`.
 
+### S8 Release, install, update and Homebrew
+- paths: `.github/workflows/release.yml`, `install.sh`, `crates/jg-cli/src/update.rs`, `scripts/homebrew/**`
+- reached by: P7, and anyone who controls the download base or the network path (P6 sets the base)
+- input: release tarballs, `SHA256SUMS`, the tap's `Formula/jonggrang.rb`, `JONGGRANG_DOWNLOAD_BASE`.
+- invariants:
+  - I26 `install.sh` and `jonggrang update` check each tarball against `SHA256SUMS` and refuse to install
+    on a missing entry or a mismatch. Enforced: `crates/jg-cli/src/update.rs` `verify`, `fetch_verified`;
+    `install.sh` (the `SHA256SUMS` check).
+    Not enforced: `SHA256SUMS` is not signed. It comes from the same release, so it does not protect
+    against a compromised release or a hostile `JONGGRANG_DOWNLOAD_BASE`.
+  - I27 The macOS release binaries are signed and notarized in the release workflow. A run with
+    `vars.MACOS_SIGNING=off` ships unsigned and warns. Enforced: `.github/workflows/release.yml` (build
+    job, signing steps). Not enforced: `jonggrang update` and `install.sh` do not check the signature.
+    curl downloads carry no quarantine flag, so Gatekeeper does not check them either.
+  - I29 The Homebrew formula pins one sha256 per platform tarball, taken from the release's `SHA256SUMS`.
+    Enforced: `scripts/homebrew/render-formula.sh` `sha_for`; `.github/workflows/release.yml` job
+    `homebrew`. `jonggrang update` on a Homebrew install replaces nothing and points to
+    `brew upgrade jonggrang`. Enforced: `crates/jg-cli/src/update.rs` `is_homebrew_install`.
+- sinks: the binary on the user's PATH, run with the user's rights.
+
 ## Global invariants
-- G1 Every managed agent's tool call passes the pre-tool hook before it runs; an unmanaged caller gets
-  only the security guards. Enforced: `crates/jg-hook/src/decide.rs` `pre_tool`.
-- G2 Commits are made by task_done only; agent-authored text goes into the message via `-m`, never a
-  shell. Enforced: `crates/jg-core/src/gate.rs` `commit_paths_wait`.
+- G1 Every managed agent's tool call passes the pre-tool hook before it runs. An unmanaged caller gets
+  only the security guards (I4 and the commit-convention check). Enforced: `crates/jg-hook/src/decide.rs`
+  `pre_tool`.
+- G2 Commits are made by task_done only. Agent-authored text goes into the message as one `-m` argument,
+  never through a shell. Enforced: `crates/jg-core/src/gate.rs` `commit_paths_wait`.
+  Not enforced: a managed agent can still run `git commit` from Bash. The skill forbids it. The hook
+  checks only the commit convention (`crates/jg-hook/src/security.rs` `check_commit_convention`).
