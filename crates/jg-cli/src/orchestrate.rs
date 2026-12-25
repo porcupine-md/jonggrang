@@ -1118,7 +1118,10 @@ pub fn join_running(
         );
         return Ok(Some(0));
     }
-    println!("team already running in session {}, attaching", bold(&session));
+    println!(
+        "team already running in session {}, attaching",
+        bold(&session)
+    );
     runtime::attach(root, Some(session)).map(Some)
 }
 
@@ -1641,7 +1644,17 @@ pub fn watch(p: &Project, interval: u64, json: bool) -> anyhow::Result<i32> {
             let _ = o.flush();
         }
         if board::all_done(&snap.tasks) {
+            // The board writes it too; whichever comes first wins.
+            let agents = p.ledger.list_agents().unwrap_or_default();
+            let file = crate::automate::summary_if_enabled(p, &agents, crate::style::now())
+                .unwrap_or_else(|e| {
+                    eprintln!("session summary: {e:#}");
+                    None
+                });
             summary(p, &snap, json);
+            if let (Some(f), false) = (file, json) {
+                println!("   {}", dim(&format!("summary: {}", f.display())));
+            }
             return Ok(0);
         }
         std::thread::sleep(interval);

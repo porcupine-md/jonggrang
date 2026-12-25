@@ -97,6 +97,33 @@ jonggrang --json report                 # machine-readable
 jonggrang report --html report.html     # also write one self-contained page (light and dark, no scripts)
 ```
 
+## Session summary
+
+When every task is done, the board writes a short summary. It is the same
+moment `all_done` automations fire. `jonggrang watch` writes it too before
+it exits. It is written once per drained board.
+
+| Where | What you get |
+|---|---|
+| `.jonggrang/reports/<time>.md` | the summary file, time in UTC, e.g. `20261225-070000.md` |
+| the lead | a board update: one headline line, the file path, tasks still open |
+| the board | a green banner with the headline and the path. Press `s` to dismiss it. |
+| `jonggrang status` | the same line under the header. `--json` has a `summary` field. |
+
+The summary lists:
+
+- tasks done and cancelled
+- tasks done after a failed gate
+- commits and wall time since the last `jonggrang up`
+- tokens and cost, from [Tokens and cost](#tokens-and-cost)
+- open follow-ups: tasks in review or blocked, gotchas added to project memory
+
+Turn it off in `jonggrang.yaml`:
+
+```yaml
+session_summary: false
+```
+
 ## Tokens and cost
 
 `jonggrang report` also shows tokens and cost per agent and per task.

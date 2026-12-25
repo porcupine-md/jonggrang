@@ -50,6 +50,32 @@ pub struct Snapshot {
     pub lanes: HashMap<String, Vec<LaneState>>,
     /// Tokens and cost by agent id, all tasks summed (absent: no data).
     pub usage: HashMap<String, Usage>,
+    /// The session summary not yet dismissed: (path, headline).
+    pub summary: Option<(String, String)>,
+}
+
+/// The latest session summary, unless the board's `s` key dismissed it.
+pub fn open_summary(l: &jg_core::SqliteLedger) -> Option<(String, String)> {
+    use crate::automate::{SUMMARY_DISMISSED, SUMMARY_HEADLINE, SUMMARY_PATH};
+    let path = l.get_meta(SUMMARY_PATH).ok().flatten()?;
+    if l.get_meta(SUMMARY_DISMISSED).ok().flatten().as_deref() == Some(path.as_str()) {
+        return None;
+    }
+    let head = l
+        .get_meta(SUMMARY_HEADLINE)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Some((path, head))
+}
+
+/// Hide the board's session summary banner until the next summary.
+pub fn dismiss_summary(l: &jg_core::SqliteLedger) -> anyhow::Result<()> {
+    use crate::automate::{SUMMARY_DISMISSED, SUMMARY_PATH};
+    if let Some(path) = l.get_meta(SUMMARY_PATH)? {
+        l.set_meta(SUMMARY_DISMISSED, &path)?;
+    }
+    Ok(())
 }
 
 /// The board's usage cell: `1.2M $3.10`, `1.2M` without a cost, `—` when
@@ -213,7 +239,9 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         lanes.insert(t.id.clone(), l.review_lanes(&t.id).unwrap_or_default());
     }
     let usage = usage_by_agent(&l.usage_totals().unwrap_or_default());
+    let summary = open_summary(l);
     Ok(Snapshot {
+        summary,
         usage,
         lanes,
         tasks,
@@ -340,6 +368,7 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
         "leases": s.leases,
         "events": s.events,
         "deadlock": s.deadlock(now()).map(|(c, woke)| json!({"cycle": c, "woke": woke})),
+        "summary": s.summary.as_ref().map(|(path, head)| json!({"path": path, "headline": head})),
     })
 }
 
@@ -386,6 +415,13 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         o.push_str(&format!(
             " {}\n",
             red(&bold(&format!("⚠ deadlock {c}{woke}")))
+        ));
+    }
+    if let Some((path, head)) = &s.summary {
+        o.push_str(&format!(
+            " {}  {}\n",
+            green(&bold(&format!("✔ {head}"))),
+            dim(&format!("summary: {path}"))
         ));
     }
 

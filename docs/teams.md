@@ -246,6 +246,9 @@ lead is never restarted: it gets one message saying how to reconnect its own
 server (`/mcp` in Claude Code). Set `auto_restart_stale: false` in
 `jonggrang.yaml` to restart by hand instead (`agent stop` + `agent restart`).
 
+`session_summary: false` stops the summary the board writes when every task
+is done. It is on by default. See [Session summary](commands.md#session-summary).
+
 Lead tools that run the CLI (`agent_add`, `agent_stop`, the `pane_*` tools
 and others) keep working on an old server. They run the binary now at the
 server's path. If nothing is there, they run `jonggrang` from PATH. If

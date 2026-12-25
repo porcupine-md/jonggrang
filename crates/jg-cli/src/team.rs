@@ -28,15 +28,16 @@
 //!   idle_secs: 300
 //! reuse_gone: true      # agent add restarts a gone agent first (default)
 //! auto_restart_stale: true   # restart idle agents left on a replaced binary
+//! session_summary: true      # write a summary when every task is done
 //! env_passthrough: [DATABASE_URL, AWS_*]   # secrets agents may still see
 //! ```
 //!
 //! Without the file `up` uses [`Team::default_team`]. Agent names become
 //! display names; ids are assigned when the team starts.
 use anyhow::{bail, Context};
+use jg_hook::harness::Effort;
 use jg_proto::{valid_agent_name, Role};
 use jg_runtime::layout::{Board, Preset};
-use jg_hook::harness::Effort;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -184,7 +185,11 @@ pub fn parse_effort(e: Option<&str>) -> anyhow::Result<Option<Effort>> {
 }
 
 /// Check that `harness` is available and can run `model` at `effort`.
-pub fn check_selection(harness: &str, model: Option<&str>, effort: Option<&str>) -> anyhow::Result<()> {
+pub fn check_selection(
+    harness: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> anyhow::Result<()> {
     if !crate::setup::KINDS.contains(&harness) {
         bail!(
             "unknown harness {harness:?}: use {}",
@@ -261,7 +266,10 @@ pub struct Team {
     /// named after the agent), `role` (a `workers` and a `reviewers` tab)
     /// or `pane` (the agents tab their entry names, shared). The lead
     /// stays in its tab with the board. See `crate::placement`.
-    #[serde(default, skip_serializing_if = "crate::placement::Placement::is_default")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::placement::Placement::is_default"
+    )]
     pub placement: crate::placement::Placement,
     #[serde(default)]
     pub tabs: Vec<TabSpec>,
@@ -285,6 +293,11 @@ pub struct Team {
     /// old binary (see `crate::restale`). On by default (then left out).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub auto_restart_stale: bool,
+    /// When every task is done the board writes a session summary to
+    /// `.jonggrang/reports/`, sends it to the lead and shows it on the board
+    /// (see `crate::automate::summary_tick`). On by default (then left out).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub session_summary: bool,
     /// Secret-looking environment variables agents still get (names, `*`
     /// wildcards allowed). Every other one is removed from agent panes,
     /// except what the agent's harness needs to authenticate.
@@ -435,6 +448,11 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   board restarts each idle worker/reviewer still on the old binary (same
 #   id, name, harness, tab), a busy one once its task is out of its hands,
 #   and tells the lead; the lead is only told how to reconnect its own.
+#
+# session_summary: true (default): when every task is done the board writes
+#   .jonggrang/reports/<time>.md (tasks, commits, time, tokens, open
+#   follow-ups), sends it to the lead and shows it on the board until you
+#   press s there. `false` turns it off.
 #
 # Agents start with secret-looking variables (*TOKEN*, *SECRET*,
 #   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) removed, except the API keys their
@@ -726,7 +744,11 @@ impl Team {
             .unwrap_or_else(|| "claude".into());
         let model = blank(model).or_else(|| prof.as_ref().and_then(|(_, p)| p.model.clone()));
         let effort = match blank(effort) {
-            Some(e) => Some(Effort::parse(&e).map_err(|x| anyhow::anyhow!("{x}"))?.to_string()),
+            Some(e) => Some(
+                Effort::parse(&e)
+                    .map_err(|x| anyhow::anyhow!("{x}"))?
+                    .to_string(),
+            ),
             None => prof.as_ref().and_then(|(_, p)| p.effort.clone()),
         };
         check_selection(&harness, model.as_deref(), effort.as_deref())?;
@@ -857,7 +879,12 @@ impl Team {
             }
             if let Some(f) = &a.focus {
                 if a.role() != Role::Reviewer {
-                    return Err(err("agents", i, "focus", "only a reviewer has a focus".into()));
+                    return Err(err(
+                        "agents",
+                        i,
+                        "focus",
+                        "only a reviewer has a focus".into(),
+                    ));
                 }
                 if !jg_proto::valid_lane(f) {
                     return Err(err(
@@ -1159,9 +1186,19 @@ mod tests {
     fn example_and_errors_name_every_harness() {
         let line = EXAMPLE
             .lines()
-            .find(|l| l.trim_start_matches('#').trim_start().starts_with("harness:"))
+            .find(|l| {
+                l.trim_start_matches('#')
+                    .trim_start()
+                    .starts_with("harness:")
+            })
             .expect("harness line");
-        let listed: Vec<&str> = line.split(':').nth(1).unwrap().split('|').map(str::trim).collect();
+        let listed: Vec<&str> = line
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('|')
+            .map(str::trim)
+            .collect();
         assert_eq!(listed, jg_hook::harness::KINDS, "{line}");
         let bad = "tabs:\n  - name: team\n    board: right\nagents:\n  - name: lead\n    role: lead\n    harness: nosuch\n    tab: team\n";
         let err = Team::parse(bad).unwrap_err().to_string();
@@ -1201,14 +1238,18 @@ mod tests {
     /// are checked; without them the file is unchanged.
     #[test]
     fn review_lanes_and_focus() {
-        let base = format!("{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n");
+        let base =
+            format!("{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n");
         let src = format!(
             "{base}  - name: sec\n    role: reviewer\n    harness: claude\n    tab: team\n    focus: security\n\
              review:\n  required: [code, security]\n  lanes:\n    security:\n      paths: [crates/jg-hook/**]\n"
         );
         let t = Team::parse(&src).unwrap();
         assert_eq!(t.agents[1].model().focus(), "security");
-        assert_eq!(shown_name("sec", Some(&t.agents[1].model())), "sec [security]");
+        assert_eq!(
+            shown_name("sec", Some(&t.agents[1].model())),
+            "sec [security]"
+        );
         assert_eq!(t.review.required, ["code", "security"]);
         assert_eq!(t.review.lanes["security"].paths, ["crates/jg-hook/**"]);
         let saved = serde_yaml::to_string(&t.compacted()).unwrap();
@@ -1217,17 +1258,21 @@ mod tests {
         assert!(plain.review.is_default());
         assert!(!serde_yaml::to_string(&plain).unwrap().contains("review"));
 
-        let e = Team::parse(&format!("{base}  - name: w\n    harness: claude\n    tab: team\n    focus: security\n"))
-            .unwrap_err()
-            .to_string();
+        let e = Team::parse(&format!(
+            "{base}  - name: w\n    harness: claude\n    tab: team\n    focus: security\n"
+        ))
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("only a reviewer has a focus"), "{e}");
         let e = Team::parse(&format!("{base}review:\n  required: [Sec!]\n"))
             .unwrap_err()
             .to_string();
         assert!(e.contains("review lane"), "{e}");
-        let e = Team::parse(&format!("{base}review:\n  required: [code]\n  lanes:\n    code: {{paths: ['a/[']}}\n"))
-            .unwrap_err()
-            .to_string();
+        let e = Team::parse(&format!(
+            "{base}review:\n  required: [code]\n  lanes:\n    code: {{paths: ['a/[']}}\n"
+        ))
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("review.lanes.code.paths"), "{e}");
         // The security lane's gate policy.
         let t = Team::parse(&format!(
@@ -1235,7 +1280,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(t.review.lanes["security"].fail_on.as_deref(), Some("high"));
-        assert_eq!(t.review.lanes["security"].min_confidence.as_deref(), Some("low"));
+        assert_eq!(
+            t.review.lanes["security"].min_confidence.as_deref(),
+            Some("low")
+        );
         for bad in ["fail_on: always", "min_confidence: sure"] {
             let e = Team::parse(&format!(
                 "{base}review:\n  required: [security]\n  lanes:\n    security: {{{bad}}}\n"
@@ -1249,24 +1297,53 @@ mod tests {
     #[test]
     fn profile_and_effort_errors_name_the_field() {
         let agent = |extra: &str| {
-            format!("{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n{extra}")
+            format!(
+                "{HEAD}  - name: lead\n    role: lead\n    harness: claude\n    tab: team\n{extra}"
+            )
         };
-        let e = Team::parse(&agent("    effort: turbo\n")).unwrap_err().to_string();
-        assert!(e.contains("agents[0].effort") && e.contains("unknown effort"), "{e}");
+        let e = Team::parse(&agent("    effort: turbo\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("agents[0].effort") && e.contains("unknown effort"),
+            "{e}"
+        );
         // claude cannot turn thinking off.
-        let e = Team::parse(&agent("    effort: off\n")).unwrap_err().to_string();
-        assert!(e.contains("agents[0].effort") && e.contains("claude cannot set effort off"), "{e}");
-        let e = Team::parse(&agent("    profile: nope\n")).unwrap_err().to_string();
-        assert!(e.contains("agents[0].profile") && e.contains("no profile named"), "{e}");
+        let e = Team::parse(&agent("    effort: off\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("agents[0].effort") && e.contains("claude cannot set effort off"),
+            "{e}"
+        );
+        let e = Team::parse(&agent("    profile: nope\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("agents[0].profile") && e.contains("no profile named"),
+            "{e}"
+        );
         let no_harness = format!("{HEAD}  - name: lead\n    role: lead\n    tab: team\n");
         let e = Team::parse(&no_harness).unwrap_err().to_string();
-        assert!(e.contains("agents[0].harness") && e.contains("profile"), "{e}");
+        assert!(
+            e.contains("agents[0].harness") && e.contains("profile"),
+            "{e}"
+        );
         let bad_prof = |p: &str| format!("{}profiles:\n  {p}\n", agent(""));
-        let e = Team::parse(&bad_prof("x: {harness: codex, effort: max}")).unwrap_err().to_string();
-        assert!(e.contains("profiles.x") && e.contains("codex cannot set effort max"), "{e}");
-        let e = Team::parse(&bad_prof("pi: {harness: pi}")).unwrap_err().to_string();
+        let e = Team::parse(&bad_prof("x: {harness: codex, effort: max}"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("profiles.x") && e.contains("codex cannot set effort max"),
+            "{e}"
+        );
+        let e = Team::parse(&bad_prof("pi: {harness: pi}"))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("named like a harness"), "{e}");
-        let e = Team::parse(&bad_prof("x: {harness: nosuch}")).unwrap_err().to_string();
+        let e = Team::parse(&bad_prof("x: {harness: nosuch}"))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("unknown harness"), "{e}");
         // autoscale may name a profile, not an unknown name.
         let auto = |h: &str| {
@@ -1293,9 +1370,15 @@ mod tests {
         assert_eq!(s.harness, "pi");
         assert_eq!(s.model.label(), "openai/gpt-5.5@xhigh");
         assert_eq!(s.model.profile.as_deref(), Some("deep"));
-        let e = t.select(None, None, None, Some("nope")).unwrap_err().to_string();
+        let e = t
+            .select(None, None, None, Some("nope"))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("unknown profile") && e.contains("deep"), "{e}");
-        let e = t.select(Some("claude"), None, Some("minimal"), None).unwrap_err().to_string();
+        let e = t
+            .select(Some("claude"), None, Some("minimal"), None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("claude cannot set effort minimal"), "{e}");
     }
 
@@ -1317,7 +1400,10 @@ mod tests {
     #[test]
     fn example_profiles_block_is_valid() {
         let lines: Vec<&str> = EXAMPLE.lines().collect();
-        let start = lines.iter().position(|l| *l == "# profiles:").expect("block");
+        let start = lines
+            .iter()
+            .position(|l| *l == "# profiles:")
+            .expect("block");
         let block: Vec<&str> = lines[start..]
             .iter()
             .take_while(|l| l.len() > 1)
@@ -1354,7 +1440,10 @@ mod tests {
     #[test]
     fn example_automations_block_is_valid() {
         let lines: Vec<&str> = EXAMPLE.lines().collect();
-        let start = lines.iter().position(|l| *l == "# automations:").expect("block");
+        let start = lines
+            .iter()
+            .position(|l| *l == "# automations:")
+            .expect("block");
         let block: Vec<&str> = lines[start..]
             .iter()
             .take_while(|l| l.len() > 1)
@@ -1362,7 +1451,12 @@ mod tests {
             .collect();
         let src = format!("{EXAMPLE}{}\n", block.join("\n"));
         let t = Team::parse(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-        let names: Vec<&str> = t.automations.rules.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<&str> = t
+            .automations
+            .rules
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
         assert_eq!(names, ["fix-failing", "tell-lead", "nightly"]);
     }
 

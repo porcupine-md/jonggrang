@@ -1207,6 +1207,177 @@ pub fn html(r: &Report, project: &str) -> String {
     o
 }
 
+// ───────────────────────────── session summary ─────────────────────────────
+
+/// What the end-of-session summary says (see [`summary_md`]).
+#[derive(Debug, Clone, Default)]
+pub struct SessionSummary {
+    pub done: usize,
+    pub cancelled: usize,
+    /// Done after at least one failed gate.
+    pub fixed: Vec<String>,
+    pub commits: usize,
+    pub span_secs: Option<i64>,
+    pub usage: Usage,
+    /// Tasks still in review or blocked: `(id, status, title)`.
+    pub open: Vec<(String, String, String)>,
+    /// Gotchas recorded in project memory during the session (titles).
+    pub gotchas: Vec<String>,
+}
+
+/// Collect the summary for the session `r` covers. `tasks`: every task now;
+/// `gotchas`: memory gotcha titles added in the window.
+pub fn session_summary(r: &Report, tasks: &[Task], gotchas: Vec<String>) -> SessionSummary {
+    let t = totals(r);
+    SessionSummary {
+        done: t.done,
+        cancelled: t.cancelled,
+        fixed: r
+            .tasks
+            .iter()
+            .filter(|t| t.gate_failures > 0 && t.done_at.is_some())
+            .map(|t| t.id.clone())
+            .collect(),
+        commits: t.commits,
+        span_secs: r.from_at.map(|f| r.to_at - f),
+        usage: r.usage.total,
+        open: tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    jg_proto::TaskStatus::Review | jg_proto::TaskStatus::Blocked
+                )
+            })
+            .map(|t| (t.id.clone(), t.status.as_str().to_string(), t.title.clone()))
+            .collect(),
+        gotchas,
+    }
+}
+
+/// The summary of the session since the last `jonggrang up`, from `p`'s
+/// ledger, at unix time `now`.
+pub fn build_session_summary(p: &Project, now: i64) -> anyhow::Result<SessionSummary> {
+    let events = p.ledger.events_since(0).context("read events")?;
+    let tasks = p.ledger.list_tasks(None).context("list tasks")?;
+    let agents = p.ledger.list_agents().unwrap_or_default();
+    let names = name_map(&agents);
+    let window = pick_window(&ReportArgs::default(), &events, now)?;
+    let mut r = build(&events, &tasks, &names, window.clone(), now);
+    r.usage = usage_summary(&p.ledger.usage_totals().unwrap_or_default(), &agents);
+    let mut gotchas = Vec::new();
+    for e in events.iter().filter(|e| e.kind == "memory.added") {
+        if !window.contains(e) {
+            continue;
+        }
+        for id in e.data["ids"].as_array().into_iter().flatten() {
+            let Some(id) = id.as_str() else { continue };
+            if let Ok(v) = p.ledger.mem_get(id) {
+                if v.node.kind == "gotcha" {
+                    gotchas.push(v.node.title);
+                }
+            }
+        }
+    }
+    Ok(session_summary(&r, &tasks, gotchas))
+}
+
+/// One line for the board banner and the lead's message.
+pub fn summary_headline(s: &SessionSummary) -> String {
+    let mut parts = vec![format!("{} done", s.done)];
+    if s.cancelled > 0 {
+        parts.push(format!("{} cancelled", s.cancelled));
+    }
+    if !s.fixed.is_empty() {
+        parts.push(format!("{} fixed after a failed gate", s.fixed.len()));
+    }
+    parts.push(format!("{} commits", s.commits));
+    if let Some(d) = s.span_secs {
+        parts.push(fmt_dur(d));
+    }
+    if s.usage.tokens() > 0 {
+        let cost = match s.usage.cost_usd {
+            Some(_) => format!(" {}", fmt_cost(s.usage.cost_usd)),
+            None => String::new(),
+        };
+        parts.push(format!("{} tokens{cost}", fmt_tokens(s.usage.tokens())));
+    }
+    if !s.open.is_empty() {
+        parts.push(format!("{} open", s.open.len()));
+    }
+    parts.join(" · ")
+}
+
+/// The summary as Markdown, written at unix time `at`.
+pub fn summary_md(s: &SessionSummary, at: i64) -> String {
+    use std::fmt::Write;
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "# Session summary
+"
+    );
+    let _ = writeln!(
+        o,
+        "Every task is done. Written {}.
+",
+        fmt_time(at)
+    );
+    let _ = writeln!(
+        o,
+        "| | |
+|---|---|"
+    );
+    let _ = writeln!(o, "| Done | {} |", s.done);
+    let _ = writeln!(o, "| Cancelled | {} |", s.cancelled);
+    let _ = writeln!(
+        o,
+        "| Fixed after a failed gate | {} |",
+        if s.fixed.is_empty() {
+            "0".to_string()
+        } else {
+            format!("{} ({})", s.fixed.len(), s.fixed.join(", "))
+        }
+    );
+    let _ = writeln!(o, "| Commits | {} |", s.commits);
+    let _ = writeln!(
+        o,
+        "| Time | {} |",
+        s.span_secs.map(fmt_dur).unwrap_or_else(|| "-".into())
+    );
+    let _ = writeln!(
+        o,
+        "| Tokens | {} |",
+        if s.usage.tokens() > 0 {
+            fmt_tokens(s.usage.tokens())
+        } else {
+            "—".into()
+        }
+    );
+    let _ = writeln!(o, "| Cost | {} |", fmt_cost(s.usage.cost_usd));
+    let _ = writeln!(
+        o,
+        "
+## Open follow-ups
+"
+    );
+    if s.open.is_empty() && s.gotchas.is_empty() {
+        let _ = writeln!(o, "None.");
+    }
+    for (id, st, title) in &s.open {
+        let _ = writeln!(o, "- {id} is {st}: {title}");
+    }
+    for g in &s.gotchas {
+        let _ = writeln!(o, "- gotcha added to memory: {g}");
+    }
+    let _ = writeln!(
+        o,
+        "
+Details: `jonggrang report`. Tokens and cost cover the whole ledger."
+    );
+    o
+}
+
 /// The usage tables of the HTML report.
 fn usage_html(o: &mut String, us: &UsageSummary) {
     use std::fmt::Write;

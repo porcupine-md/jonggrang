@@ -362,7 +362,101 @@ pub fn tick(p: &Project, _h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> 
         }
     };
     eng.automate.config_err = None;
-    tick_at(p, agents, eng, &team.automations, crate::style::now())
+    let now = crate::style::now();
+    if team.session_summary {
+        if let Err(e) = summary_tick(p, agents, now) {
+            eng.note(format!("session summary: {e:#}"));
+        }
+    }
+    tick_at(p, agents, eng, &team.automations, now)
+}
+
+/// [`summary_tick`] unless the team file sets `session_summary: false`
+/// (a broken team file counts as on).
+pub fn summary_if_enabled(
+    p: &Project,
+    agents: &[AgentInfo],
+    now: i64,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    if Team::load_or_default(&p.root).is_ok_and(|t| !t.session_summary) {
+        return Ok(None);
+    }
+    summary_tick(p, agents, now)
+}
+
+/// Meta keys of the session summary: the drained board it was written
+/// for, its path (relative to the project), its one-line headline, and the
+/// path the board's `s` key dismissed.
+pub const SUMMARY_KEY: &str = "summary.key";
+pub const SUMMARY_PATH: &str = "summary.path";
+pub const SUMMARY_HEADLINE: &str = "summary.headline";
+pub const SUMMARY_DISMISSED: &str = "summary.dismissed";
+
+/// When every task is done (the moment `all_done` rules fire), write the
+/// session summary once per drained board: `.jonggrang/reports/<time>.md`,
+/// a board update to the lead, and the board banner. A compare-and-set on
+/// [`SUMMARY_KEY`] makes exactly one of several boards write it. Returns
+/// the path written, if any.
+pub fn summary_tick(
+    p: &Project,
+    agents: &[AgentInfo],
+    now: i64,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let tasks = p.ledger.list_tasks(None)?;
+    if !crate::board::all_done(&tasks) {
+        return Ok(None);
+    }
+    let last = tasks.iter().map(|t| t.updated_at).max().unwrap_or(0);
+    let key = format!("{}:{last}", tasks.len());
+    let cur = p.ledger.get_meta(SUMMARY_KEY)?;
+    if cur.as_deref() == Some(key.as_str())
+        || !p.ledger.cas_meta(SUMMARY_KEY, cur.as_deref(), &key)?
+    {
+        return Ok(None);
+    }
+    let s = crate::report::build_session_summary(p, now)?;
+    let dir = p.root.join(".jonggrang").join("reports");
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    let file = dir.join(format!("{}.md", stamp(now)));
+    std::fs::write(&file, crate::report::summary_md(&s, now))
+        .with_context(|| format!("write {}", file.display()))?;
+    let rel = file
+        .strip_prefix(&p.root)
+        .unwrap_or(&file)
+        .display()
+        .to_string();
+    let headline = crate::report::summary_headline(&s);
+    p.ledger.set_meta(SUMMARY_PATH, &rel)?;
+    p.ledger.set_meta(SUMMARY_HEADLINE, &headline)?;
+    let _ = p.ledger.emit(
+        "session.summary",
+        None,
+        Some(JONGGRANG),
+        json!({"path": rel, "key": key, "headline": headline}),
+    );
+    if let Some(lead) = agents.iter().find(|a| a.role == Role::Lead) {
+        let mut body =
+            format!("[jonggrang] board update:\n- ✔ all done: {headline}\n- summary: {rel}");
+        for (id, st, _) in &s.open {
+            body.push_str(&format!("\n- {id} is still {st}"));
+        }
+        let msg = p.inbox.send(JONGGRANG, &lead.id, &body)?;
+        let _ = p.ledger.emit(
+            "link.sent",
+            None,
+            Some(JONGGRANG),
+            json!({"to": lead.id, "message_id": msg.id}),
+        );
+    }
+    Ok(Some(file))
+}
+
+/// `20261225-073005`: UTC, sortable, safe in a file name.
+fn stamp(t: i64) -> String {
+    crate::report::fmt_time(t)
+        .trim_end_matches('Z')
+        .replace(['-', ':'], "")
+        .replace(' ', "-")
 }
 
 /// [`tick`] with the rules and the time given (tests).
@@ -948,6 +1042,104 @@ mod tests {
         tick(&p, &h, &agents, &mut e).unwrap();
         tick(&p, &h, &agents, &mut e).unwrap();
         assert_eq!(fired(&p, "drained").len(), 1);
-        assert_eq!(p.inbox.unread("lead").unwrap()[0].body, "all done");
+        // The lead also gets the session summary's board update.
+        let bodies: Vec<String> = p
+            .inbox
+            .unread("lead")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body)
+            .collect();
+        assert!(bodies.iter().any(|b| b == "all done"), "{bodies:?}");
+    }
+
+    #[test]
+    fn session_summary_is_written_once_sent_to_the_lead_and_dismissable() {
+        let (dir, p) = setup();
+        let agents = p.ledger.list_agents().unwrap();
+        add(&p, "t1", None);
+        add(&p, "t2", Some("test -f ok"));
+        // Not all done yet: nothing.
+        assert_eq!(summary_tick(&p, &agents, 1_000).unwrap(), None);
+        // t2 fails its gate once, then passes; t1 passes.
+        let t = p.ledger.next_task("w1").unwrap().unwrap();
+        let first = t.id.clone();
+        let (_, g) = p.ledger.finish(&t.id, "w1").unwrap();
+        if first == "t2" {
+            assert!(!g.passed);
+            std::fs::write(dir.path().join("ok"), "").unwrap();
+            p.ledger.retry("t2").unwrap();
+        }
+        while let Some(t) = p.ledger.next_task("w1").unwrap() {
+            let (_, g) = p.ledger.finish(&t.id, "w1").unwrap();
+            if !g.passed {
+                std::fs::write(dir.path().join("ok"), "").unwrap();
+                p.ledger.retry(&t.id).unwrap();
+            }
+        }
+        p.ledger
+            .mem_add(
+                &jg_proto::MemBy::default(),
+                &[jg_proto::Learning {
+                    kind: "gotcha".into(),
+                    title: "Gate needs the ok file".into(),
+                    body: "b".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let tasks = p.ledger.list_tasks(None).unwrap();
+        assert!(crate::board::all_done(&tasks), "{tasks:?}");
+
+        let file = summary_tick(&p, &agents, 1_798_000_000)
+            .unwrap()
+            .expect("written");
+        assert!(file.starts_with(dir.path().join(".jonggrang/reports")));
+        assert!(file.file_name().unwrap().to_str().unwrap().ends_with(".md"));
+        let md = std::fs::read_to_string(&file).unwrap();
+        assert!(md.starts_with("# Session summary"), "{md}");
+        assert!(md.contains("| Done | 2 |"), "{md}");
+        assert!(
+            md.contains("| Fixed after a failed gate | 1 (t2) |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("gotcha added to memory: Gate needs the ok file"),
+            "{md}"
+        );
+        // Once per drained board.
+        assert_eq!(summary_tick(&p, &agents, 1_798_000_100).unwrap(), None);
+        let msgs = p.inbox.unread("lead").unwrap();
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert!(
+            msgs[0]
+                .body
+                .starts_with("[jonggrang] board update:\n- ✔ all done: 2 done"),
+            "{}",
+            msgs[0].body
+        );
+        assert!(
+            msgs[0].body.contains(".jonggrang/reports/"),
+            "{}",
+            msgs[0].body
+        );
+
+        // On the board until dismissed.
+        let (path, head) = crate::board::open_summary(&p.ledger).expect("open");
+        assert!(path.starts_with(".jonggrang/reports/") && head.starts_with("2 done"));
+        crate::board::dismiss_summary(&p.ledger).unwrap();
+        assert_eq!(crate::board::open_summary(&p.ledger), None);
+    }
+
+    #[test]
+    fn session_summary_can_be_turned_off_in_the_team_file() {
+        let on = Team::parse(crate::team::EXAMPLE.text()).unwrap();
+        assert!(on.session_summary);
+        let off = Team::parse(&format!(
+            "{}\nsession_summary: false\n",
+            crate::team::EXAMPLE.text()
+        ))
+        .unwrap();
+        assert!(!off.session_summary);
     }
 }

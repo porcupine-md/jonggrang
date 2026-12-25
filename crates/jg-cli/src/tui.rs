@@ -64,6 +64,7 @@ impl Data {
                 models: HashMap::new(),
                 lanes: HashMap::new(),
                 usage: HashMap::new(),
+                summary: None,
             },
             live: HashMap::new(),
             messages: Vec::new(),
@@ -330,7 +331,9 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
     let deadlock = d.snap.deadlock(d.now);
     let [head, banner, body, status, foot] = Layout::vertical([
         Constraint::Length(2),
-        Constraint::Length(u16::from(done || deadlock.is_some())),
+        Constraint::Length(u16::from(
+            done || deadlock.is_some() || d.snap.summary.is_some(),
+        )),
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(hint.len() as u16),
@@ -350,6 +353,18 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(text, Style::new().fg(Color::White).bg(Color::Red).bold()),
+            ])),
+            banner,
+        );
+    } else if let Some((path, head)) = &d.snap.summary {
+        let text = trunc(
+            &format!(" ✔ {head} · {path} · s dismiss "),
+            (area.width as usize).saturating_sub(1),
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(text, Style::new().fg(Color::Black).bg(Color::Green).bold()),
             ])),
             banner,
         );
@@ -450,7 +465,11 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
 /// Agent row under a right-click, if the click landed on one.
 fn agent_at(area: Rect, d: &Data, sel: Option<usize>, col: u16, row: u16) -> Option<usize> {
     let hint_h = hints(BOARD_HINTS, area.width).len() as u16;
-    let banner = u16::from(board::all_done(&d.snap.tasks) || d.snap.deadlock(d.now).is_some());
+    let banner = u16::from(
+        board::all_done(&d.snap.tasks)
+            || d.snap.deadlock(d.now).is_some()
+            || d.snap.summary.is_some(),
+    );
     let body_y = area.y + 2 + banner;
     let body_h = area.height.saturating_sub(2 + banner + 1 + hint_h);
     let body = Rect {
@@ -1229,6 +1248,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("y", "cycle that tab's layout"),
         ("h", "hide or show the selected pane"),
         ("o", "agent menu (right-click a row)"),
+        ("s", "dismiss the session summary banner"),
         ("?", "this help"),
         ("q  Ctrl-C", "quit"),
     ];
@@ -1807,6 +1827,13 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         KeyCode::Enter => match sel {
             Some(t) => ui.flash(jump(p, d, &t)),
             None => ui.flash("no task selected"),
+        },
+        KeyCode::Char('s') if d.snap.summary.is_some() => match board::dismiss_summary(&p.ledger) {
+            Ok(()) => {
+                ui.flash("summary dismissed");
+                return Flow::Refresh;
+            }
+            Err(e) => ui.flash(format!("dismiss summary: {e:#}")),
         },
         KeyCode::Char('r') => {
             if let Some(t) = sel {
@@ -3068,6 +3095,7 @@ mod tests {
                 lanes: Default::default(),
                 waits: vec![],
                 hidden: HashSet::new(),
+                summary: None,
                 usage: HashMap::from([
                     (
                         "worker-1".to_string(),
@@ -3530,6 +3558,30 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("+new") && out.contains("Esc back"), "{out}");
+    }
+
+    #[test]
+    fn session_summary_banner_replaces_all_done_until_dismissed() {
+        let mut d = data();
+        for t in &mut d.snap.tasks {
+            t.status = TaskStatus::Done;
+        }
+        d.snap.summary = Some((
+            ".jonggrang/reports/20261225-070000.md".into(),
+            "7 done · 5 commits · 2h07m".into(),
+        ));
+        let out = render(&d, &Ui::default(), 120, 30);
+        assert!(
+            out.contains(
+                "✔ 7 done · 5 commits · 2h07m · .jonggrang/reports/20261225-070000.md · s dismiss"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("all done · 7 task(s)"), "{out}");
+        // Dismissed (the snapshot has no open summary): the plain banner.
+        d.snap.summary = None;
+        let out = render(&d, &Ui::default(), 120, 30);
+        assert!(out.contains("✔ all done · 7 task(s)"), "{out}");
     }
 
     #[test]
