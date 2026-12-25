@@ -7,6 +7,11 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+pub mod isolate;
+mod rerun;
+pub use isolate::{GateConfig, IsolatedTree};
+pub use rerun::{decided_by, isolated_line, rerun_line, EVENT as ISOLATED_EVENT};
+
 pub const GATE_TIMEOUT: Duration = Duration::from_secs(600);
 pub const TAIL_BYTES: usize = 4096;
 
@@ -17,10 +22,21 @@ fn tail(buf: &[u8]) -> String {
 
 /// Run `sh -c <cmd>` in `root`; combined stdout+stderr, last 4 KiB kept.
 pub fn run_gate(root: &Path, cmd: &str, timeout: Duration) -> Result<GateResult> {
+    run_gate_env(root, cmd, timeout, &[])
+}
+
+/// [`run_gate`] with extra environment variables.
+pub fn run_gate_env(
+    root: &Path,
+    cmd: &str,
+    timeout: Duration,
+    env: &[(String, String)],
+) -> Result<GateResult> {
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(format!("exec 2>&1\n{cmd}"))
         .current_dir(root)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -73,11 +89,11 @@ pub fn run_gate(root: &Path, cmd: &str, timeout: Duration) -> Result<GateResult>
     Ok(GateResult {
         passed,
         output: tail(&buf),
-        left_out: Vec::new(),
+        ..Default::default()
     })
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Output> {
     Command::new("git")
         .args(args)
         .current_dir(root)
@@ -86,7 +102,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Output> {
         .map_err(|e| Error::Other(format!("git {}: {e}", args.first().unwrap_or(&""))))
 }
 
-fn git_ok(root: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn git_ok(root: &Path, args: &[&str]) -> Result<Output> {
     let o = git(root, args)?;
     if !o.status.success() {
         return Err(Error::Other(format!(
@@ -371,7 +387,7 @@ pub fn is_build_artifact(path: &str) -> bool {
 /// so the hooks never attribute it to the task. For each touched
 /// `Cargo.toml`, the nearest `Cargo.lock` at or above it (inside `root`) is
 /// added when git shows it changed (or untracked) and it isn't listed yet.
-fn cargo_locks(root: &Path, paths: &[String]) -> Vec<String> {
+pub(crate) fn cargo_locks(root: &Path, paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in paths {
         let p = Path::new(p);

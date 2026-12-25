@@ -723,15 +723,40 @@ pub struct MemView {
 // ───────────────────────────── ledger ─────────────────────────────
 
 /// Result of `Ledger::finish`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GateResult {
     pub passed: bool,
-    /// Last ~4 KiB of combined output.
+    /// Last ~4 KiB of combined output (of the run that decided the outcome).
     pub output: String,
     /// Touched paths left out of the task commit because another task
     /// leases them now, each as `path (leased by task tN)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
+    /// Set when the gate failed in the shared tree and ran again in an
+    /// isolated copy (`gate.isolate_on_fail`). None: the shared run decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<IsolatedGate>,
+}
+
+/// The isolated re-run of a gate that failed in the shared tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IsolatedGate {
+    /// The isolated run passed: the shared failure came from other work in
+    /// the tree, and this run decided the outcome.
+    pub passed: bool,
+    /// Last ~4 KiB of the shared run's output.
+    pub shared_output: String,
+    /// Changed files outside this task's leases, each as `path` or
+    /// `path (task tN)` when another task leases it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirty: Vec<String>,
+    /// The tasks that lease those files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<String>,
+    /// The isolated copy could not be set up (or cleaned up): why. The
+    /// shared run then decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// The board, leases, changesets, agents and events. Implemented by

@@ -697,8 +697,20 @@ impl Server<'_> {
                     gate.left_out.join(", ")
                 )
             };
+            let iso = match &gate.isolated {
+                Some(i) if i.passed => format!(
+                    "\nThe gate failed in the shared tree and passed in an isolated copy with \
+                     only this task's files: the failure came from other work in the tree ({}).",
+                    if i.dirty.is_empty() {
+                        "no other changed files".to_string()
+                    } else {
+                        i.dirty.join(", ")
+                    }
+                ),
+                _ => String::new(),
+            };
             Ok(format!(
-                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}{left}",
+                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}{left}{iso}",
                 t.id,
                 t.status.as_str()
             ))
@@ -708,8 +720,20 @@ impl Server<'_> {
             } else {
                 format!("{mem} They stay with the task and are committed when it is done.")
             };
+            let iso = match &gate.isolated {
+                Some(i) if i.error.is_none() => {
+                    "\nIt also failed in an isolated copy with only this task's files: \
+                     the failure is the task's own. Output below is from the isolated run."
+                        .to_string()
+                }
+                Some(i) => format!(
+                    "\nThe isolated re-run could not be set up ({}).",
+                    i.error.as_deref().unwrap_or("")
+                ),
+                None => String::new(),
+            };
             Err(format!(
-                "gate failed: task {} is now {} and its leases were released.{mem}\nGate output (tail):\n{}",
+                "gate failed: task {} is now {} and its leases were released.{mem}{iso}\nGate output (tail):\n{}",
                 t.id,
                 t.status.as_str(),
                 tail(&gate.output, 40, 2000)

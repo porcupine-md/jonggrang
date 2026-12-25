@@ -75,8 +75,9 @@ hook recorded: a modified, staged or deleted tracked file, or an untracked
 file that is neither ignored nor build output; these are listed in a
 `task.commit_extra` event), as `tN: <title>`, with `Jonggrang-Task` and
 `Jonggrang-Agent` trailers — or, while the team has a live reviewer, the task
-waits in `approval` until a reviewer approves it (see Review). Fail: the task
-goes to `review` and its leases are released. Done is also refused while link
+waits in `approval` until a reviewer approves it (see Review). Fail: the gate
+runs again in an isolated tree (see [Isolated re-run](#isolated-re-run)). If
+it fails there too, the task goes to `review` and its leases are released. Done is also refused while link
 messages are unread.
 
 Two kinds of touched path stay out of the commit:
@@ -84,7 +85,64 @@ Two kinds of touched path stay out of the commit:
 | Path | Why |
 |---|---|
 | leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
-| back at HEAD | there is nothing to commit. | Context use is shown on the board but never blocks
+| back at HEAD | there is nothing to commit. |
+
+### Isolated re-run
+
+The gate runs over the whole shared tree. Another task's uncommitted work
+can make it fail: a format check, a test, a build error. So when the gate
+fails, `task_done` runs it a second time in an isolated copy.
+
+The copy is a temporary git worktree at HEAD under `.git/jg-gate/`. Jonggrang
+copies in this task's files as they are in the shared tree: its touched
+files, every changed file under its leases, and the `Cargo.lock` next to a
+changed `Cargo.toml`. Other tasks' changes stay out.
+
+| Isolated run | Outcome |
+|---|---|
+| passes | The failure came from other work in the tree. The task is done (or waits in `approval`) and is committed as usual. |
+| fails | The failure is the task's own. The task goes to `review` with the isolated run's output. |
+| cannot be set up (no HEAD, not a git repo) | The shared run decides, as before. |
+
+Each re-run is a `task.gate_isolated` event. It holds `passed`, `cause`
+(`other work in the tree` or `the task's own change`), `dirty` (changed
+files outside the lease, each with the task that leases it) and `holders`
+(those tasks). The `task.done`, `task.approval` and `task.review` events
+carry `gate_run`: `shared` or `isolated`, the run that decided the outcome.
+The board's event list shows both. The `task_done` reply says when the
+isolated run decided.
+
+The worktree is removed when the run ends, also on a timeout or a panic.
+Jonggrang removes only the worktree it made. It never runs
+`git worktree prune` and never touches your other worktrees.
+
+Configure it in the `gate:` block of `jonggrang.yaml`:
+
+```yaml
+gate:
+  isolate_on_fail: true          # default; false: a failed gate goes to review as before
+  isolate_env:                   # environment of the isolated run
+    - "CARGO_TARGET_DIR={root}/target"
+  isolate_copy:                  # untracked or ignored files the gate needs
+    - ".jonggrang/*.py"
+    - ".jonggrang/*.sh"
+```
+
+| Key | Meaning |
+|---|---|
+| `isolate_on_fail` | Re-run a failed gate in isolation. On by default. |
+| `isolate_env` | `NAME=VALUE` sets a variable. `{root}` is the shared tree's path. A bare `NAME` keeps its current value, a relative path made absolute against the shared tree. The default points `CARGO_TARGET_DIR` at the shared `target/` so the build cache is reused. Use the same idea for other tools' cache dirs. |
+| `isolate_copy` | Globs of files the worktree lacks because git does not track them. They are copied from the shared tree. |
+
+Caveats:
+
+- The isolated run builds from a different path, so the first run in a
+  session recompiles the workspace crates. Dependencies come from the cache.
+- With the default `CARGO_TARGET_DIR`, the isolated build writes the
+  binaries in the shared `target/`. The next build in the shared tree
+  writes them again.
+- The re-run doubles the time of a gate that fails for the task's own
+  reason. Context use is shown on the board but never blocks
 anything: each agent's harness compacts on its own. Humans retry with
 `jonggrang task retry tN`.
 

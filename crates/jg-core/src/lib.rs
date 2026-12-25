@@ -1536,12 +1536,15 @@ impl Ledger for SqliteLedger {
         })?;
 
         // Phase 2: gate.
+        // A shared-tree failure runs again in an isolated tree (gate/isolate.rs).
         let mut gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
-            Some(cmd) => gate::run_gate(&self.root, cmd, gate::GATE_TIMEOUT)?,
+            Some(cmd) => {
+                let shared = gate::run_gate(&self.root, cmd, gate::GATE_TIMEOUT)?;
+                self.gate_rerun_isolated(id, agent, cmd, shared, gate::GATE_TIMEOUT)?
+            }
             None => GateResult {
                 passed: true,
-                output: String::new(),
-                left_out: Vec::new(),
+                ..Default::default()
             },
         };
 
@@ -1648,7 +1651,7 @@ impl Ledger for SqliteLedger {
                     &format!("task.{}", st.as_str()),
                     Some(id),
                     Some(agent),
-                    &json!({ "commit": note }),
+                    &json!({ "commit": note, "gate_run": gate::decided_by(&gate) }),
                 )?;
             } else {
                 leases_park::tx_park(tx, &self.root, id, Some(agent))?;
@@ -1658,7 +1661,7 @@ impl Ledger for SqliteLedger {
                     "task.review",
                     Some(id),
                     Some(agent),
-                    &json!({ "gate": "failed" }),
+                    &json!({ "gate": "failed", "gate_run": gate::decided_by(&gate) }),
                 )?;
             }
             tx_get_task(tx, id)

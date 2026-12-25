@@ -359,6 +359,20 @@ fails, the task's paths are unstaged again (`git reset -- <paths>`), a
 `task.commit_failed` event is emitted, and the task stays claimed/running
 with its leases: run `done` again (the gate runs again).
 
+A gate that fails in the shared tree runs again in an isolated tree
+(`jg-core/src/gate/isolate.rs`, `gate/rerun.rs`): a detached `git worktree`
+at HEAD under `.git/jg-gate/<task>-<pid>-<nanos>`, with the task's own files
+copied in from the shared tree (touched paths and changes under its lease
+globs, minus paths another task leases now, plus the `Cargo.lock` of a
+changed `Cargo.toml`) and the `gate.isolate_copy` globs. The run gets the
+`gate.isolate_env` variables. Its result decides the outcome and is stored in
+`GateResult::isolated` (`IsolatedGate`: `passed`, `shared_output`, `dirty`,
+`holders`, `error`) and a `task.gate_isolated` event. `IsolatedTree` removes
+the worktree on drop (`git worktree remove --force --force`, then the dir
+and its own admin dir by hand), so a timeout or a panic cleans up too.
+`GateConfig::load` reads the `gate:` block of `jonggrang.yaml`; a missing or
+bad block gives the default (on). See [guards.md](guards.md#isolated-re-run).
+
 Full test suites run at a **barrier**: when no lease is held.
 
 ## Link bus
