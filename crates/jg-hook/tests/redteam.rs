@@ -247,3 +247,36 @@ fn e2e_socket_helpers_are_blocked() {
         Some("candi-scope")
     );
 }
+
+/// Exporting a computed value is not a literal secret: this repo's own
+/// build script (`export RUSTFLAGS="${out# }"`) runs; scripts that export
+/// a literal secret stay blocked.
+#[test]
+fn scripts_exporting_computed_values_run() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = std::fs::canonicalize(repo_root).unwrap();
+    for cmd in [
+        "./scripts/install.sh --help",
+        "sh scripts/install.sh --help",
+    ] {
+        let o = bash(cmd, &repo_root);
+        assert!(!blocked(&o), "{cmd}: {:?}", o.decision);
+    }
+    let (_d, root) = repo();
+    let w = |p: &str, s: &str| std::fs::write(root.join(p), s).unwrap();
+    w(
+        "src/flags.sh",
+        "#!/bin/sh\nout=\"$1\"\nexport RUSTFLAGS=\"${out# }\"\n",
+    );
+    w(
+        "src/key.sh",
+        "#!/bin/sh\nexport API_KEY=canary-test-literal\n",
+    );
+    w(
+        "src/blob.sh",
+        "#!/bin/sh\nexport CONFIG=k9F2mQ7xL4pZ8vR1tW6yB3nH5jD0sA\n",
+    );
+    assert!(!blocked(&bash("sh src/flags.sh", &root)));
+    assert!(blocked(&bash("sh src/key.sh", &root)));
+    assert!(blocked(&bash("sh src/blob.sh", &root)));
+}

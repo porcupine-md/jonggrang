@@ -51,8 +51,74 @@ pub fn split_segments(command: &str) -> Vec<String> {
 
 // ───────────────────────── block-secret-commands ─────────────────────────
 
-static EXPORT_LITERAL: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^export\s+[A-Za-z_][A-Za-z0-9_]*=[^$]"));
+/// `export NAME=value` (options such as `-x` before the name allowed).
+static EXPORT_ASSIGN: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^export\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*)=(.*)$"));
+/// Variable names that hold secrets: `API_KEY`, `GITHUB_TOKEN`,
+/// `AWS_SECRET_ACCESS_KEY`, `DB_PASSWORD`, …
+static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    re_i(concat!(
+        r"(^|_)(SECRETS?|TOKENS?|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|APIKEY|KEY)(_|$)",
+        r"|(API|ACCESS|PRIVATE|SECRET)_?KEY"
+    ))
+});
+/// Parameter expansions and command substitutions: `$X`, `${X#…}`,
+/// `$(cmd)`, `` `cmd` ``, `$1`, `$@`. A closing brace, paren or backtick
+/// may be missing: segments are cut at `)` and quotes.
+static EXPANSION: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\$\{[^}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]|\$\([^)]*\)?|`[^`]*`?")
+});
+
+/// Shannon entropy of `s` in bits per character.
+fn entropy(s: &str) -> f64 {
+    let mut counts = std::collections::HashMap::new();
+    for c in s.chars() {
+        *counts.entry(c).or_insert(0usize) += 1;
+    }
+    let n = s.chars().count() as f64;
+    counts
+        .values()
+        .map(|&k| {
+            let p = k as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// A word that looks like a generated credential: long, token-shaped,
+/// mixing letters and digits, high entropy. Paths are left out.
+fn high_entropy_word(w: &str) -> bool {
+    w.len() >= 20
+        && !w.starts_with(['/', '~', '.'])
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+/=_.-".contains(c))
+        && w.chars().any(|c| c.is_ascii_digit())
+        && w.chars().any(|c| c.is_ascii_alphabetic())
+        && entropy(w) >= 3.5
+}
+
+/// Does this `export NAME=value` segment put a literal secret in the
+/// environment? Yes when the name is a secret name and the value holds a
+/// literal, or when the literal value looks like a secret (a known token
+/// shape or a high-entropy word). A value made only of expansions
+/// (`$X`, `${out# }`, `$(cmd)`) is computed, never a literal: allowed.
+fn exports_literal_secret(seg: &str) -> bool {
+    let Some(c) = EXPORT_ASSIGN.captures(seg) else {
+        return false;
+    };
+    let (name, value) = (&c[1], &c[2]);
+    let literal = strip_word(&EXPANSION.replace_all(value, " "));
+    if literal.trim().is_empty() {
+        return false;
+    }
+    if SECRET_NAME.is_match(name) && !matches!(name, "PWD" | "OLDPWD") {
+        return true;
+    }
+    looks_secret(&literal).is_some()
+        || literal
+            .split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';'))
+            .any(high_entropy_word)
+}
 static AWS: LazyLock<Regex> =
     LazyLock::new(|| re(r"\baws\s+(configure\s+list|sts\s+get-session-token)\b"));
 static GH: LazyLock<Regex> = LazyLock::new(|| re(r"\bgh\s+auth\s+(token|status)\b"));
@@ -281,7 +347,7 @@ pub fn check_secret_command(command: &str) -> Option<String> {
                 "DENIED: '{seg}' dumps all env vars into LLM context. Use 'run-with-secrets <profile> <cmd>' to access credentials safely."
             ));
         }
-        if EXPORT_LITERAL.is_match(&seg) {
+        if exports_literal_secret(&seg) {
             return Some(format!(
                 "DENIED: '{seg}' may export a literal secret. Use a secret manager reference instead."
             ));
@@ -1679,6 +1745,37 @@ mod tests {
             vec!["echo", "env", "ls", "grep x", "printenv"]
         );
         assert_eq!(split_segments("echo `env`"), vec!["echo", "env"]);
+    }
+
+    #[test]
+    fn export_of_a_computed_value_is_not_a_literal_secret() {
+        for c in [
+            r#"export RUSTFLAGS="${out# }""#,
+            r#"export RUSTFLAGS="${out# }"#,
+            r#"export RUSTFLAGS="$RUSTFLAGS $relr""#,
+            "export GITHUB_TOKEN=$GH_TOKEN",
+            "export API_KEY=\"$(pass show api)\"",
+            "export API_KEY=`pass show api`",
+            "export PATH=$HOME/bin:$PATH",
+            "export RUST_LOG=debug",
+            "export CARGO_TARGET_DIR=/home/u/.cache/target-x86_64-linux-gnu",
+            "export RUSTFLAGS=\"-C link-arg=-Wl,-z,pack-relative-relocs\"",
+            "export PWD=/tmp",
+            "export JG_AGENT=",
+        ] {
+            assert!(check_secret_command(c).is_none(), "{c}");
+        }
+        for c in [
+            "export API_KEY=abc123",
+            "export GITHUB_TOKEN=\"literal\"",
+            "export AWS_SECRET_ACCESS_KEY=x$Y",
+            "export -x DB_PASSWORD='hunter2'",
+            "export X=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "export CONFIG=k9F2mQ7xL4pZ8vR1tW6yB3nH5jD0sA",
+        ] {
+            let r = check_secret_command(c).unwrap_or_default();
+            assert!(r.contains("literal secret"), "{c}: {r}");
+        }
     }
 
     #[test]
