@@ -69,6 +69,7 @@ fn run(tmp: &Path, args: &[&str]) -> (i32, Value, String) {
 
 /// Pids marked as part of a sandbox under `tmp` (`E2E_SANDBOX=<tmp>/jg-e2e-…`
 /// in their environment), whether or not its dir still exists.
+#[cfg(target_os = "linux")]
 fn marked_under(tmp: &Path) -> Vec<String> {
     let want = format!("E2E_SANDBOX={}/jg-e2e-", tmp.display());
     std::fs::read_dir("/proc")
@@ -82,6 +83,26 @@ fn marked_under(tmp: &Path) -> Vec<String> {
             })
         })
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Without /proc (macOS): `ps -E` appends each own process's environment to
+/// its command line.
+#[cfg(not(target_os = "linux"))]
+fn marked_under(tmp: &Path) -> Vec<String> {
+    let want = format!("E2E_SANDBOX={}/jg-e2e-", tmp.display());
+    let out = Command::new("ps")
+        .args(["-A", "-E", "-ww", "-o", "pid=,command="])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run ps");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.to_string();
+            words.any(|w| w.starts_with(&want)).then_some(pid)
+        })
         .collect()
 }
 

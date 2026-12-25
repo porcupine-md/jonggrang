@@ -242,4 +242,36 @@ fn print_ready_message(api_socket: &Path, client_socket: &Path) {
 /// Initialize logging for the server process.
 fn init_logging() {
     crate::logging::init_file_logging("candi-server.log");
+    log_panics();
+}
+
+/// Write every panic of the server (any thread) to candi-server.log, then
+/// run the previous hook. A detached server's stderr is usually discarded,
+/// so without this a panicking request handler only shows up to clients as
+/// "receiving on a closed channel".
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("{}", panic_report(info));
+        previous(info);
+    }));
+}
+
+fn panic_report(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(non-string payload)".into());
+    let location = info
+        .location()
+        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+        .unwrap_or_else(|| "unknown location".into());
+    let thread = std::thread::current();
+    format!(
+        "server panic in thread '{}' at {location}: {payload}\n{}",
+        thread.name().unwrap_or("<unnamed>"),
+        std::backtrace::Backtrace::force_capture()
+    )
 }

@@ -24,8 +24,10 @@ checks its own sandbox, so other runs on the same machine don't fail it.
 Each scenario prints `PASS`, `FAIL`, `SKIP` (a `requires:` check failed,
 with the reason) or `XFAIL` (it failed and is marked `known_fail`: a known
 product bug), with its time. A failure also prints the step, the last lines
-of every pane and a ledger excerpt (tasks, agents, leases, recent events).
-The exit status is 1 when anything FAILs.
+of every pane, the tail of the sandbox session's `candi-server.log` (the
+candi server logs its panics there, with a backtrace; `--json`:
+`detail.server_log`) and a ledger excerpt (tasks, agents, leases, recent
+events). The exit status is 1 when anything FAILs.
 
 **Isolation.** Every scenario gets a fresh sandbox under `/tmp/jg-e2e-<id>`
 (`$TMPDIR/jg-e2e-<id>` when `TMPDIR` is at most 40 characters):

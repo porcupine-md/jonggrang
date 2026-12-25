@@ -299,7 +299,7 @@ impl Sandbox {
         for sig in [libc::SIGTERM, libc::SIGKILL] {
             let left = marked_processes(&self.base);
             for pid in &left {
-                // SAFETY: plain kill(2) on a pid we found under /proc.
+                // SAFETY: plain kill(2) on a pid carrying the sandbox mark.
                 unsafe {
                     libc::kill(*pid, sig);
                 }
@@ -356,14 +356,50 @@ fn wait_timeout(mut child: Child, t: Duration) -> Option<bool> {
 pub fn marked_processes(base: &Path) -> Vec<i32> {
     let want = format!("{MARK}={}", base.display()).into_bytes();
     let me = std::process::id() as i32;
+    pids_with_env(|kv| kv == want.as_slice())
+        .into_iter()
+        .filter(|pid| *pid != me)
+        .collect()
+}
+
+/// Pids with an environment entry (`K=V`) for which `hit` holds: from
+/// `/proc/<pid>/environ` on Linux.
+#[cfg(target_os = "linux")]
+fn pids_with_env(hit: impl Fn(&[u8]) -> bool) -> Vec<i32> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
-        .filter(|pid| *pid != me)
         .filter(|pid| {
             std::fs::read(format!("/proc/{pid}/environ"))
-                .is_ok_and(|raw| raw.split(|b| *b == 0).any(|kv| kv == want.as_slice()))
+                .is_ok_and(|raw| raw.split(|b| *b == 0).any(&hit))
+        })
+        .collect()
+}
+
+/// Without /proc (macOS): `ps -E` appends each own process's environment
+/// to its command line; entries are matched word by word (sandbox paths
+/// have no spaces).
+#[cfg(not(target_os = "linux"))]
+fn pids_with_env(hit: impl Fn(&[u8]) -> bool) -> Vec<i32> {
+    std::process::Command::new("ps")
+        .args(["-A", "-E", "-ww", "-o", "pid=,command="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| ps_env_pids(&String::from_utf8_lossy(&o.stdout), hit))
+        .unwrap_or_default()
+}
+
+/// Parse `ps -o pid=,command=` lines (environment appended) into the pids
+/// with a word for which `hit` holds.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn ps_env_pids(out: &str, hit: impl Fn(&[u8]) -> bool) -> Vec<i32> {
+    out.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse::<i32>().ok()?;
+            words.any(|w| hit(w.as_bytes())).then_some(pid)
         })
         .collect()
 }
@@ -387,6 +423,15 @@ mod tests {
         for k in ["HOME", "PATH", "TERM", "SSH_AUTH_SOCK", "JG_E2E_REMOTE"] {
             assert!(!scrubbed(k), "{k}");
         }
+    }
+
+    #[test]
+    fn ps_output_with_environment_finds_marked_pids() {
+        let out = "  101 /bin/zsh -l HOME=/u E2E_SANDBOX=/tmp/jg-e2e-ab PATH=/bin\n  \
+                   102 jonggrang runtime server E2E_SANDBOX=/tmp/jg-e2e-other\n  \
+                   103 /usr/sbin/syslogd\n";
+        let hit = |w: &[u8]| w == b"E2E_SANDBOX=/tmp/jg-e2e-ab";
+        assert_eq!(ps_env_pids(out, hit), vec![101]);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use jg_runtime::Candi;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -515,7 +516,21 @@ fn read_pane(sb: &Sandbox, sel: &PaneSel) -> anyhow::Result<String> {
 
 /// For a failure report: the last lines of every pane of the session, and
 /// a ledger excerpt.
-pub fn diagnostics(sb: &Sandbox) -> (Vec<Value>, Value) {
+/// The last lines of the sandbox session's candi server log
+/// (`<base>/config/candi/sessions/<session>/candi-server.log`), where the
+/// server logs its panics: its stderr is discarded, so this is the only
+/// place a server crash on a CI runner shows. Empty when there is none.
+fn server_log_tail(base: &Path, session: &str, lines: usize) -> String {
+    let log = base
+        .join("config/candi/sessions")
+        .join(session)
+        .join("candi-server.log");
+    std::fs::read(&log)
+        .map(|raw| tail(&String::from_utf8_lossy(&raw), lines))
+        .unwrap_or_default()
+}
+
+pub fn diagnostics(sb: &Sandbox) -> (Vec<Value>, Value, String) {
     let mut panes = Vec::new();
     if let Ok(h) = candi(sb) {
         let all = h
@@ -571,8 +586,15 @@ pub fn diagnostics(sb: &Sandbox) -> (Vec<Value>, Value) {
                 .collect(),
         );
     }
-    (panes, ledger)
+    (
+        panes,
+        ledger,
+        server_log_tail(&sb.base, &sb.session, SERVER_LOG_LINES),
+    )
 }
+
+/// Server log lines a failure report carries (a panic's backtrace included).
+const SERVER_LOG_LINES: usize = 80;
 
 #[cfg(test)]
 mod tests {
@@ -587,6 +609,23 @@ mod tests {
         assert!(exit_ok(Some(&ExitSpec::Word("any".into())), Some(9)));
         assert!(exit_ok(Some(&ExitSpec::Word("nonzero".into())), Some(1)));
         assert!(!exit_ok(Some(&ExitSpec::Word("nonzero".into())), Some(0)));
+    }
+
+    #[test]
+    fn a_failure_report_carries_the_server_log_tail() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(server_log_tail(base.path(), "s1", 2), "");
+        let dir = base.path().join("config/candi/sessions/s1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("candi-server.log"),
+            "a\nb\nserver panic at x.rs:1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            server_log_tail(base.path(), "s1", 2),
+            "b\nserver panic at x.rs:1"
+        );
     }
 
     #[test]

@@ -459,6 +459,12 @@ fn print_report(r: &Report) {
                     println!("      │ {l}");
                 }
             }
+            if let Some(log) = r.detail["server_log"].as_str().filter(|l| !l.is_empty()) {
+                println!("      {}", dim("── candi server log"));
+                for l in log.lines() {
+                    println!("      │ {l}");
+                }
+            }
             if !r.detail["ledger"].is_null() {
                 println!("      {}", dim("── ledger"));
                 let text = serde_json::to_string_pretty(&r.detail["ledger"]).unwrap_or_default();
@@ -624,9 +630,9 @@ fn run_one(
     report.notes.extend(sb.teardown(keep));
     report.secs = start.elapsed().as_secs_f64();
     if let Some((n, label, err)) = failure {
-        let (panes, ledger) = diag.unwrap_or_default();
+        let (panes, ledger, server_log) = diag.unwrap_or_default();
         report.detail = json!({"step": n, "label": label, "error": err,
-            "panes": panes, "ledger": ledger});
+            "panes": panes, "ledger": ledger, "server_log": server_log});
         match &s.known_fail {
             Some(why) => {
                 report.outcome = Outcome::XFail;
