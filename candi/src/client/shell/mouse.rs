@@ -680,6 +680,34 @@ impl ClientShellState {
     ///
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
+    /// How long after a drag the pane's app handled an OSC 52 write still
+    /// counts as that pane's copy.
+    const PANE_APP_COPY_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// An OSC 52 clipboard write reached this client (decoded `bytes`). The
+    /// server does not say which pane wrote it, so it counts as a pane's copy
+    /// only right after a left drag that pane's own app took (Claude Code and
+    /// pi copy a mouse selection with OSC 52). Then it becomes `last_copy`,
+    /// so "Send to lead…" and prefix+y send it. Returns whether it was kept.
+    pub(crate) fn note_pane_clipboard_write(
+        &mut self,
+        bytes: &[u8],
+        now: std::time::Instant,
+    ) -> bool {
+        let Some((pane_id, ended)) = self.pane_app_drag_end.take() else {
+            return false;
+        };
+        if now.saturating_duration_since(ended) > Self::PANE_APP_COPY_WINDOW {
+            return false;
+        }
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.last_copy = Some((pane_id, text));
+        true
+    }
+
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
@@ -770,6 +798,10 @@ impl ClientShellState {
                 self.push_pane_mouse_event(&hit, mouse, modifiers, outcome);
                 if mouse.kind == MouseEventKind::Up(button) {
                     self.pane_mouse_gesture = None;
+                    if button == MouseButton::Left {
+                        self.pane_app_drag_end =
+                            Some((hit.pane_id.clone(), std::time::Instant::now()));
+                    }
                 }
                 return;
             }
@@ -2109,7 +2141,16 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .cloned();
                 if let Some(hit) = pane_hit {
-                    if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
+                    // Shift forces Candi's own selection in a pane whose app
+                    // takes the mouse (Claude Code, pi), as tmux and most
+                    // terminals do. A plain drag still goes to the app.
+                    let force_selection = mouse
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::SHIFT);
+                    if hit.mouse_reporting
+                        && !force_selection
+                        && super::contains(hit.inner_rect, point)
+                    {
                         self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
                         self.pane_mouse_gesture = Some(ClientPaneMouseGesture {
                             last_position: self.pane_mouse_position(&hit, mouse),

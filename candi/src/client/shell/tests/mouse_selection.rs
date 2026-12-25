@@ -1230,3 +1230,146 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
     assert!(outside.repaint);
     assert!(state.overlay.is_none());
 }
+
+fn mouse_reporting_state() -> (ClientShellState, PaneHit) {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.panes[0].mouse_reporting = true;
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).expect("composed frame");
+    let pane = state.hits.panes[0].clone();
+    (state, pane)
+}
+
+fn left(kind: MouseEventKind, pane: &PaneHit, col: u16, modifiers: KeyModifiers) -> RawInputEvent {
+    RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind,
+        column: pane.inner_rect.x + col,
+        row: pane.inner_rect.y + 1,
+        modifiers,
+    })
+}
+
+fn forwards_to_pane(outcome: &ClientShellInput) -> bool {
+    outcome
+        .requests
+        .iter()
+        .any(|request| matches!(request, ClientMessage::ClientShellPaneInput { .. }))
+}
+
+#[test]
+fn shift_drag_in_a_mouse_reporting_pane_makes_a_candi_selection() {
+    let (mut state, pane) = mouse_reporting_state();
+    let shift = KeyModifiers::SHIFT;
+    let down = state.handle_raw_events(vec![left(
+        MouseEventKind::Down(MouseButton::Left),
+        &pane,
+        1,
+        shift,
+    )]);
+    assert!(
+        !forwards_to_pane(&down),
+        "shift-drag must not reach the app"
+    );
+    assert!(state.pane_mouse_gesture.is_none());
+    assert!(state.selection.is_some());
+    let drag = state.handle_raw_events(vec![left(
+        MouseEventKind::Drag(MouseButton::Left),
+        &pane,
+        6,
+        shift,
+    )]);
+    assert!(!forwards_to_pane(&drag));
+    let up = state.handle_raw_events(vec![left(
+        MouseEventKind::Up(MouseButton::Left),
+        &pane,
+        6,
+        shift,
+    )]);
+    assert!(!forwards_to_pane(&up));
+    assert!(
+        up.actions.iter().any(|action| matches!(action,
+            ClientShellAction::Endpoint { request, .. }
+                if matches!(request.method, crate::api::schema::Method::PaneSelectionRead(_)))),
+        "the selection is read for copying: {:?}",
+        up.actions
+    );
+}
+
+#[test]
+fn plain_drag_in_a_mouse_reporting_pane_still_goes_to_the_app() {
+    let (mut state, pane) = mouse_reporting_state();
+    let none = KeyModifiers::empty();
+    let down = state.handle_raw_events(vec![left(
+        MouseEventKind::Down(MouseButton::Left),
+        &pane,
+        1,
+        none,
+    )]);
+    assert!(forwards_to_pane(&down));
+    assert!(state.selection.is_none());
+    state.handle_raw_events(vec![left(
+        MouseEventKind::Drag(MouseButton::Left),
+        &pane,
+        6,
+        none,
+    )]);
+    let up = state.handle_raw_events(vec![left(
+        MouseEventKind::Up(MouseButton::Left),
+        &pane,
+        6,
+        none,
+    )]);
+    assert!(forwards_to_pane(&up));
+    assert!(state.selection.is_none());
+    assert!(matches!(&state.pane_app_drag_end, Some((pane_id, _)) if pane_id == "pane_1"));
+}
+
+#[test]
+fn osc52_right_after_an_app_drag_is_that_panes_copy() {
+    let (mut state, pane) = mouse_reporting_state();
+    let none = KeyModifiers::empty();
+    assert!(!state.can_quote("pane_1"));
+    state.handle_raw_events(vec![left(
+        MouseEventKind::Down(MouseButton::Left),
+        &pane,
+        1,
+        none,
+    )]);
+    state.handle_raw_events(vec![left(
+        MouseEventKind::Up(MouseButton::Left),
+        &pane,
+        6,
+        none,
+    )]);
+    let now = std::time::Instant::now();
+    assert!(state.note_pane_clipboard_write(b"error: boom\n", now));
+    assert_eq!(
+        state.last_copy,
+        Some(("pane_1".to_owned(), "error: boom\n".to_owned()))
+    );
+    assert!(state.can_quote("pane_1"));
+    // One write per drag: a later write with no new drag is not a pane copy.
+    assert!(!state.note_pane_clipboard_write(b"other", now));
+    assert_eq!(
+        state.last_copy.as_ref().map(|(_, text)| text.as_str()),
+        Some("error: boom\n")
+    );
+}
+
+#[test]
+fn osc52_without_a_recent_app_drag_is_not_a_pane_copy() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let now = std::time::Instant::now();
+    assert!(!state.note_pane_clipboard_write(b"text", now));
+    assert!(state.last_copy.is_none());
+
+    state.pane_app_drag_end = Some(("pane_1".into(), now));
+    assert!(!state.note_pane_clipboard_write(b"late", now + std::time::Duration::from_secs(6)));
+    assert!(state.last_copy.is_none());
+
+    state.pane_app_drag_end = Some(("pane_1".into(), now));
+    assert!(!state.note_pane_clipboard_write(b"  \n", now));
+    assert!(state.last_copy.is_none());
+}

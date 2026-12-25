@@ -50,7 +50,8 @@ next_tab = "prefix+n"
 
 The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
 project: Send to lead… (first, when you selected or copied text in that
-pane), Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
+pane; in an agent pane a plain drag copies through the agent, `shift`+drag
+selects in candi, see [Point the lead at any text](guide.md#point-the-lead-at-any-text)), Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
 agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
 agent list opens that agent's pane menu, so you can reach these items without
 finding the pane first.

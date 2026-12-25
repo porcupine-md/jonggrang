@@ -922,6 +922,22 @@ fn run_mouse_conformance() -> Report {
             for &(gesture_name, steps) in GESTURES {
                 for &(mods, mods_label) in &MOUSE_MODS {
                     for &(column, row) in &starts {
+                        // Shift+left press in a pane that reports the mouse is
+                        // Candi's own selection by design (as in tmux), so the
+                        // user can select text in Claude Code or pi panes.
+                        let shift_selects = mods == ghostty::MOD_SHIFT
+                            && !tracking.is_empty()
+                            && steps.iter().any(|step| {
+                                step.action == ghostty::MOUSE_ACTION_PRESS
+                                    && step.button == Some(ghostty::MOUSE_BUTTON_LEFT)
+                            });
+                        if shift_selects {
+                            tally.candi_owned += 1;
+                            report.owned.push(format!(
+                                "{pane_name}\t{mods_label}+{gesture_name}@{column},{row}"
+                            ));
+                            continue;
+                        }
                         let mut expected = Vec::new();
                         let mut actual = Vec::new();
                         let mut owned = false;

@@ -2042,6 +2042,15 @@ async fn run_client_loop(
                         // A pane set the clipboard with OSC 52: apply the
                         // clipboard policy (allow | ask | off) before it
                         // reaches the local clipboard.
+                        // Right after a drag a pane's app took (Claude
+                        // Code, pi), the write is that pane's copy: "Send to
+                        // lead…" and prefix+y can send it, whatever the policy.
+                        if let (Some(shell), Some(bytes)) = (
+                            state.shell.as_mut(),
+                            clipboard_forwarding::decode_clipboard_payload(&data),
+                        ) {
+                            shell.note_pane_clipboard_write(&bytes, std::time::Instant::now());
+                        }
                         let policy = clipboard_forwarding::current_policy(!endpoint_id.is_local());
                         let can_ask = state
                             .shell

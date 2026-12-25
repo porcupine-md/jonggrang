@@ -264,8 +264,16 @@ reviewer's findings, the board, a shell. The lead learns where it came from.
    Enter sends; Esc cancels.
 
 **Agent panes take the mouse.** Claude Code and pi turn on mouse
-reporting, so a drag in their pane goes to the agent, not to candi. The
-menu then has no **Send to lead…**. Use copy mode there:
+reporting, so a plain drag in their pane goes to the agent. Three ways
+still work there:
+
+| Way | What happens |
+|---|---|
+| plain drag | The agent copies the text (OSC 52). When that copy comes within 5 seconds of the drag, candi keeps it as the pane's copy. Right-click **Send to lead…** or `ctrl+b y` then sends it. |
+| `shift`+drag | candi selects the text itself, as in any other pane. Some terminals keep shift+drag for their own selection and never pass it on. |
+| copy mode | Keys only. Works in every pane. |
+
+Copy mode:
 
 | Key | What |
 |---|---|

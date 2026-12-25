@@ -1037,6 +1037,10 @@ pub(crate) struct ClientShellState {
     /// The text copied last from a pane selection, and its pane: what
     /// "Send to lead…" sends when the selection is already gone.
     pub(super) last_copy: Option<(String, String)>,
+    /// The pane whose own app (Claude Code, pi: mouse reporting on) took
+    /// the last left drag, and when it ended. An OSC 52 write that follows
+    /// soon after is that pane's copy (see `note_pane_clipboard_write`).
+    pub(super) pane_app_drag_end: Option<(String, std::time::Instant)>,
     pub(super) last_pane_click: Option<ClientPaneClick>,
     pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
     pub(super) selection_autoscroll_deadline: Option<std::time::Instant>,
@@ -1202,6 +1206,7 @@ impl ClientShellState {
             replaying_url_click: false,
             selection: None,
             last_copy: None,
+            pane_app_drag_end: None,
             last_pane_click: None,
             selection_autoscroll: None,
             selection_autoscroll_deadline: None,
