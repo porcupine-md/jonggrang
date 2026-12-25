@@ -569,10 +569,18 @@ fn render_rename_overlay(
     let [save, clear, cancel] = rs.as_slice() else {
         return None;
     };
+    let primary = if matches!(
+        v.target,
+        super::state::ClientRenameTarget::SendToLead { .. }
+    ) {
+        " ↵ send "
+    } else {
+        " ↵ save "
+    };
     button(
         b,
         *save,
-        " ↵ save ",
+        primary,
         Style::default()
             .fg(p.accent_foreground())
             .bg(p.accent)

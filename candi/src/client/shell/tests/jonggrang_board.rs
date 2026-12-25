@@ -927,3 +927,114 @@ fn old_server_without_root_lookup_keeps_menus_hidden_quietly() {
     assert!(root_request(&outcome).is_none());
     assert!(state.visible_endpoint_notice.is_none());
 }
+
+fn send_to_lead_overlay(state: &ClientShellState) -> (&str, String, String) {
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title,
+            target: ClientRenameTarget::SendToLead { pane_id, text, .. },
+            ..
+        })) => (*title, pane_id.clone(), text.clone()),
+        _ => panic!("send to lead comment box"),
+    }
+}
+
+#[test]
+fn pane_menu_sends_the_copied_selection_to_the_lead() {
+    let project = Project::new("quote");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    // Nothing selected or copied: no item.
+    assert!(!menu_labels(&mut state, "pane_1").contains(&"Send to lead…".to_string()));
+    state.overlay = None;
+
+    state.last_copy = Some(("pane_1".into(), "error: boom\n".into()));
+    let labels = menu_labels(&mut state, "pane_1");
+    assert_eq!(labels[0], "Send to lead…", "{labels:?}");
+    state.overlay = None;
+    activate(&mut state, "pane_1", "Send to lead…");
+    let (title, pane, text) = send_to_lead_overlay(&state);
+    assert_eq!(
+        (title, pane.as_str(), text.as_str()),
+        ("send to lead: comment", "pane_1", "error: boom\n")
+    );
+    if let Some(ClientShellOverlay::Rename(rename)) = state.overlay.as_mut() {
+        rename.input = TextEditor::new("why?", false);
+    }
+    let sent = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        run_jonggrang(&sent),
+        vec![(
+            project.root(),
+            vec![
+                "link".to_owned(),
+                "quote".into(),
+                "--pane".into(),
+                "pane_1".into(),
+                "--text=error: boom\n".into(),
+                "--comment=why?".into(),
+            ]
+        )]
+    );
+    // Another pane's copy does not offer the item here.
+    state.last_copy = Some(("pane_9".into(), "x".into()));
+    assert!(!menu_labels(&mut state, "pane_1").contains(&"Send to lead…".to_string()));
+}
+
+#[test]
+fn a_live_selection_is_read_before_the_comment_box() {
+    use crate::api::schema::{PaneSelectionReadParams, ResponseResult};
+    let project = Project::new("quote-live");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let mut sel = crate::selection::Selection::absolute_range("pane_1".to_string(), (3, 0), (4, 5));
+    sel.finish();
+    state.selection = Some(sel);
+    let outcome = activate(&mut state, "pane_1", "Send to lead…");
+    let id = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::PaneSelectionRead(PaneSelectionReadParams { pane_id, .. }) => {
+                    assert_eq!(pane_id, "pane_1");
+                    Some(request.id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("selection read");
+    state.handle_endpoint_result(
+        "boot-1",
+        &id,
+        Ok(ResponseResult::PaneSelection {
+            pane_id: "pane_1".into(),
+            text: "line one\nline two".into(),
+        }),
+    );
+    let (_, pane, text) = send_to_lead_overlay(&state);
+    assert_eq!(
+        (pane.as_str(), text.as_str()),
+        ("pane_1", "line one\nline two")
+    );
+    // Esc cancels: nothing runs.
+    let out = state.handle_input_bytes(b"\x1b");
+    assert!(run_jonggrang(&out).is_empty());
+}
+
+#[test]
+fn the_send_to_lead_key_uses_the_last_copy() {
+    let project = Project::new("quote-key");
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let out = prefix_key(&mut state, b"y");
+    assert!(run_jonggrang(&out).is_empty());
+    let notice = state.visible_endpoint_notice.as_ref().expect("notice");
+    assert!(notice.body.contains("Select text"), "{}", notice.body);
+
+    state.last_copy = Some(("pane_1".into(), "copied".into()));
+    prefix_key(&mut state, b"y");
+    let (_, pane, text) = send_to_lead_overlay(&state);
+    assert_eq!((pane.as_str(), text.as_str()), ("pane_1", "copied"));
+    // An empty comment is fine: no --comment.
+    let sent = state.handle_input_bytes(b"\r");
+    assert_eq!(run_jonggrang(&sent)[0].1.len(), 5);
+}

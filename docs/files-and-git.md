@@ -174,7 +174,7 @@ It is sent from you (`human`), or from the agent in `$JG_AGENT` when the
 viewer runs as an agent. It looks like this:
 
 ````text
-[diff review] t3 src/count.rs:2-3
+[quote] from the diff of task t3: src/count.rs:2-3
 Review of task t3: 1 comment. Fix exactly what is quoted.
 
 ## 1. src/count.rs:2-3 (old 2, new 2-3)

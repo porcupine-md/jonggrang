@@ -101,9 +101,16 @@ impl ClientContextMenuOverlay {
                 has_manual_label,
                 right_click_passthrough,
                 jonggrang,
+                quote,
                 ..
             } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
+                let mut items = vec![];
+                // The selection first: right after selecting, it is what the
+                // user came for.
+                if *quote && jonggrang.is_some() {
+                    items.push(item("Send to lead…", Action::SendToLead));
+                }
+                items.push(item("Rename pane", Action::RenamePane));
                 if *has_manual_label {
                     items.push(item("Clear pane name", Action::ClearPaneName));
                 }
@@ -284,6 +291,7 @@ impl ClientShellState {
                 .retain(|root| root != &context.root);
             self.jonggrang_ledger_refresh.push(context.root.clone());
         }
+        let quote = self.can_quote(&pane_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -292,6 +300,7 @@ impl ClientShellState {
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
                 jonggrang,
+                quote,
             },
             x,
             y,
@@ -419,6 +428,7 @@ impl ClientShellState {
                             | ClientContextMenuAction::AddWorkerPi
                             | ClientContextMenuAction::HideAgent
                             | ClientContextMenuAction::HiddenAgents
+                            | ClientContextMenuAction::SendToLead
                     )
                 }) {
                     self.activate_jonggrang_context_action(pane_id, jonggrang, action, outcome);
@@ -777,6 +787,7 @@ impl ClientShellState {
                 .to_vec()
         };
         match action {
+            ClientContextMenuAction::SendToLead => self.quote_pane(pane_id, outcome),
             ClientContextMenuAction::ShowBoard => self.show_board(Some(pane_id), outcome),
             ClientContextMenuAction::RenameAgent => {
                 if let Some(name) = jonggrang.agent {

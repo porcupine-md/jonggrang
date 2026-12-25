@@ -31,6 +31,7 @@ mod orchestrate;
 mod pane;
 mod placement;
 mod project;
+mod quote;
 mod relayout;
 mod remote;
 mod rename;
@@ -398,6 +399,11 @@ pub enum LinkCmd {
     },
     /// Agents with status, current task and context use.
     List,
+    /// Send text selected in a pane to the lead, with its source: the agent,
+    /// its role and task, the tab and the time (candi's "Send to lead…").
+    /// The text comes from --text or stdin. Agents may quote only their own
+    /// pane.
+    Quote(quote::QuoteArgs),
 }
 
 #[derive(Subcommand)]

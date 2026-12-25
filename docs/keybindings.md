@@ -9,6 +9,7 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `m` (also `shift+F10` / Menu, no prefix) | pane menu: everything right-click offers, from the keyboard |
 | `i` | hide the focused agent pane (it keeps running; `agent hide`) |
 | `I` | pick a hidden agent to show again (`agent show`) |
+| `y` | send the text you copied last to the lead, with a comment ([Point the lead at any text](guide.md#point-the-lead-at-any-text)) |
 | `B` | next blocked agent |
 | `v` / `-` | split right / down |
 | `x` / `z` | close / zoom the pane |
@@ -48,7 +49,8 @@ next_tab = "prefix+n"
 ```
 
 The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
-project: Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
+project: Send to lead… (first, when you selected or copied text in that
+pane), Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
 agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
 agent list opens that agent's pane menu, so you can reach these items without
 finding the pane first.

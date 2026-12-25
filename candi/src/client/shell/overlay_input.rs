@@ -810,6 +810,19 @@ impl ClientShellState {
                 self.create_clone(root, trimmed, outcome);
                 None
             }
+            ClientRenameTarget::SendToLead {
+                root,
+                pane_id,
+                text,
+            } => {
+                self.run_jonggrang_job(
+                    root,
+                    super::jonggrang::quote_args(&pane_id, &text, trimmed),
+                    "Send to lead".into(),
+                    outcome,
+                );
+                None
+            }
         };
         if let Some(method) = method {
             self.push_endpoint_method(method, outcome);

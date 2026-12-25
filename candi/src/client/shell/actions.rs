@@ -74,6 +74,10 @@ impl ClientShellState {
                     self.pick_hidden_agent(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::SendToLead {
+                    self.send_last_copy_to_lead(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::PaneMenu {
                     self.open_focused_pane_menu(outcome);
                     return;
@@ -294,6 +298,24 @@ impl ClientShellState {
             return;
         };
         let pane_id = selection.pane_id.clone();
+        self.request_selection_read(
+            outcome,
+            live,
+            PendingEndpointKind::SelectionCopy { pane_id },
+        );
+    }
+
+    /// Read the current selection's text; `kind` says what the answer is for.
+    pub(super) fn request_selection_read(
+        &mut self,
+        outcome: &mut ClientShellInput,
+        live: bool,
+        kind: PendingEndpointKind,
+    ) {
+        let Some(selection) = self.selection.as_ref() else {
+            return;
+        };
+        let pane_id = selection.pane_id.clone();
         let content_revision = self
             .pane_surface
             .as_ref()
@@ -318,7 +340,7 @@ impl ClientShellState {
                     content_revision,
                 },
             ),
-            PendingEndpointKind::SelectionCopy,
+            kind,
             outcome,
         );
     }
@@ -615,11 +637,26 @@ impl ClientShellState {
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);
                 return (repaint, outcome.actions);
             }
-            PendingEndpointKind::SelectionCopy => {
+            PendingEndpointKind::SelectionToLead { pane_id } => {
+                let mut outcome = ClientShellInput::default();
+                match result {
+                    Ok(crate::api::schema::ResponseResult::PaneSelection { text, .. })
+                        if !text.trim().is_empty() =>
+                    {
+                        self.last_copy = Some((pane_id.clone(), text));
+                        self.open_send_to_lead(pane_id, &mut outcome);
+                    }
+                    Ok(_) => self.send_to_lead_notice("The selection is empty."),
+                    Err(_) => {}
+                }
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::SelectionCopy { pane_id } => {
                 return match result {
                     Ok(crate::api::schema::ResponseResult::PaneSelection { text, .. })
                         if !text.is_empty() =>
                     {
+                        self.last_copy = Some((pane_id, text.clone()));
                         (
                             false,
                             vec![ClientShellAction::ClipboardWrite(text.into_bytes())],

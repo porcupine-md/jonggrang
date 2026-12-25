@@ -224,13 +224,17 @@ automations:
   those. Not for done or approval tasks.
 - A worker asking for scope changes: add a task or say no. Don't let workers
   widen their own scope.
-- **`[diff review] <task> <file>:<lines>`** (the human selected lines in a
-  diff and commented): fix exactly what is quoted, nothing else. If the task
-  is still open, `link_send` the note to its assignee. If it is done or in
-  review, add a follow-up task (`deps` on it, `paths` covering the quoted
-  files, the quoted lines and the comment in its goal), or
-  `jonggrang task retry tN` with the note when the task should run again. No
-  task id means the working tree: add a task for it.
+- **`[quote] from …`** is the human pointing at text: lines they selected in
+  a pane or a diff, in a fenced block, then their comment. The first line
+  names the source: an agent with its role and task, a tab and pane, or the
+  diff of a task. Answer or act about exactly that text, and name the source
+  in your reply ("worker-2's output for t4 shows …"). A question: answer it.
+  An instruction about an agent's work: `link_send` it to that agent while
+  its task is open; for a done or review task add a follow-up task (`deps`
+  on it, the quoted text and the comment in its goal) or
+  `jonggrang task retry tN` with the note. A diff quote ("Fix exactly what
+  is quoted"): fix exactly that, nothing else; no task id means the working
+  tree, so add a task for it.
 - Watch with `jonggrang status --json`, `jonggrang lease list` and
   `jonggrang link list`.
 - When every task is done, summarise for the human and stop.

@@ -226,6 +226,38 @@ default (`--interval`). Each round:
 - writes a session summary when every task is done (see
   [Session summary](commands.md#session-summary)).
 
+## Point the lead at any text
+
+You can send any text on screen to the lead: an agent's output, the
+reviewer's findings, the board, a shell. The lead learns where it came from.
+
+1. Select the text with the mouse. candi copies it when you let go.
+2. Right-click the same pane and pick **Send to lead…**, or press
+   `ctrl+b y`. The key sends the text you copied last, from any pane.
+3. Type a question or an instruction in the comment box, or leave it empty.
+   Enter sends; Esc cancels.
+
+The toast says `sent to lead`. The lead gets one message:
+
+````text
+[quote] from worker-2 (worker, task t4: Add the API)
+claude · tab team · pane p_3 · 2026-12-25 10:04:00Z
+```
+error[E0425]: cannot find value `store` in this scope
+```
+
+why does this fail?
+````
+
+A pane that is not an agent shows as `[quote] from <tab> pane <id>`. The
+lead answers or acts about exactly that text and names the source. Comments
+from a diff ([Review a diff](files-and-git.md#review-a-diff)) arrive in the
+same shape.
+
+From a script, the same command: `jonggrang link quote --pane <id>
+[--lines A-B] [--comment TEXT]`, with the text on stdin or in `--text`. A
+human may quote any pane. An agent may quote only its own pane.
+
 ## Regenerating the README demo
 
 The README Quickstart GIF and its three stills are recorded by a script,

@@ -320,6 +320,13 @@ pub(super) enum ClientRenameTarget {
     NewClone {
         root: String,
     },
+    /// The comment box of "Send to lead…": `jonggrang link quote` with
+    /// `text`, selected in `pane_id`, run in the project root.
+    SendToLead {
+        root: String,
+        pane_id: String,
+        text: String,
+    },
 }
 
 #[derive(Debug)]
@@ -543,6 +550,8 @@ pub(super) enum ClientContextMenuAction {
     AddWorkerClaude,
     AddWorkerPi,
     HideAgent,
+    /// "Send to lead…": the pane's selection (or last copy) to the lead.
+    SendToLead,
     /// Opens the hidden-agents picker from the pane menu.
     HiddenAgents,
     /// Index into `ClientContextMenuTarget::HiddenAgents::agents`.
@@ -609,6 +618,8 @@ pub(super) enum ClientContextMenuTarget {
         right_click_passthrough: bool,
         /// Set when the pane is inside a jonggrang project.
         jonggrang: Option<super::jonggrang::JonggrangPane>,
+        /// The pane has a selection or copied text to send to the lead.
+        quote: bool,
     },
     /// Picker of hidden jonggrang agents (`jonggrang agent show`).
     HiddenAgents { root: String, agents: Vec<String> },
@@ -737,7 +748,14 @@ pub(super) enum PendingEndpointKind {
     WorktreeRemove {
         forced: bool,
     },
-    SelectionCopy,
+    SelectionCopy {
+        pane_id: String,
+    },
+    /// "Send to lead…" with a live selection: read it, then open the
+    /// comment box.
+    SelectionToLead {
+        pane_id: String,
+    },
     PaneScroll {
         pane_id: String,
         serial: u64,
@@ -1016,6 +1034,9 @@ pub(crate) struct ClientShellState {
     pub(super) host_reports_all_keys: bool,
     pub(super) replaying_url_click: bool,
     pub(super) selection: Option<crate::selection::Selection<String>>,
+    /// The text copied last from a pane selection, and its pane: what
+    /// "Send to lead…" sends when the selection is already gone.
+    pub(super) last_copy: Option<(String, String)>,
     pub(super) last_pane_click: Option<ClientPaneClick>,
     pub(super) selection_autoscroll: Option<ClientSelectionAutoscroll>,
     pub(super) selection_autoscroll_deadline: Option<std::time::Instant>,
@@ -1180,6 +1201,7 @@ impl ClientShellState {
             host_reports_all_keys: false,
             replaying_url_click: false,
             selection: None,
+            last_copy: None,
             last_pane_click: None,
             selection_autoscroll: None,
             selection_autoscroll_deadline: None,

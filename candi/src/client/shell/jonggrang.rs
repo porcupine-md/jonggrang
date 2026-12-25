@@ -1539,6 +1539,81 @@ impl ClientShellState {
         true
     }
 
+    /// Whether `pane_id` has text "Send to lead…" can send: a selection on
+    /// screen, or the text copied last from it.
+    pub(super) fn can_quote(&self, pane_id: &str) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|s| s.pane_id == pane_id && s.is_visible())
+            || self.last_copy.as_ref().is_some_and(|(p, _)| p == pane_id)
+    }
+
+    /// "Send to lead…" on `pane_id`: read a live selection first, else use
+    /// the text copied last from the pane; then the comment box.
+    pub(super) fn quote_pane(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+        let live = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.pane_id == pane_id && s.is_visible());
+        if live {
+            self.request_selection_read(
+                outcome,
+                true,
+                PendingEndpointKind::SelectionToLead { pane_id },
+            );
+        } else if self.last_copy.as_ref().is_some_and(|(p, _)| *p == pane_id) {
+            self.open_send_to_lead(pane_id, outcome);
+        } else {
+            self.send_to_lead_notice("Select text in the pane first.");
+        }
+        outcome.repaint = true;
+    }
+
+    /// The key (`prefix+y`): send the text copied last, from whichever pane.
+    pub(super) fn send_last_copy_to_lead(&mut self, outcome: &mut ClientShellInput) {
+        match self.last_copy.as_ref().map(|(p, _)| p.clone()) {
+            Some(pane_id) => self.open_send_to_lead(pane_id, outcome),
+            None => {
+                self.send_to_lead_notice("Select text in a pane first: it is copied, then sent.")
+            }
+        }
+        outcome.repaint = true;
+    }
+
+    /// The comment box for the text copied last from `pane_id`.
+    pub(super) fn open_send_to_lead(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+        let Some(text) = self
+            .last_copy
+            .as_ref()
+            .filter(|(p, _)| *p == pane_id)
+            .map(|(_, t)| t.clone())
+        else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        let Some(context) = pane_context(snapshot, &pane_id, &self.jonggrang_ledgers, roots) else {
+            self.send_to_lead_notice(NOT_PROJECT);
+            return;
+        };
+        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title: "send to lead: comment",
+            input: TextEditor::new("", false),
+            target: ClientRenameTarget::SendToLead {
+                root: context.root,
+                pane_id,
+                text,
+            },
+        }));
+        outcome.repaint = true;
+    }
+
+    pub(super) fn send_to_lead_notice(&mut self, body: &str) {
+        self.jonggrang_notice_with(ClientEndpointNoticeKind::Rejected, "Send to lead", body, 6);
+    }
+
     /// Run `jonggrang <args>` in `root` on the server; only a failure is shown.
     pub(super) fn run_jonggrang(
         &mut self,
@@ -1551,9 +1626,37 @@ impl ClientShellState {
     }
 }
 
+/// `link quote` for text selected in `pane_id`, as the server allowlist
+/// takes it: the text and comment as single `=` arguments, so neither can
+/// be read as a flag.
+pub(super) fn quote_args(pane_id: &str, text: &str, comment: &str) -> Vec<String> {
+    let mut args = vec![
+        "link".to_string(),
+        "quote".into(),
+        "--pane".into(),
+        pane_id.into(),
+        format!("--text={text}"),
+    ];
+    if !comment.trim().is_empty() {
+        args.push(format!("--comment={}", comment.trim()));
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_args_pass_the_server_allowlist() {
+        let args = quote_args("p3", "-rf\n```x```", "  why?  ");
+        assert_eq!(args[4], "--text=-rf\n```x```");
+        assert_eq!(args[5], "--comment=why?");
+        assert!(crate::api::schema::jonggrang_exec_allowed(&args));
+        let args = quote_args("p3", "ok", "");
+        assert_eq!(args.len(), 5);
+        assert!(crate::api::schema::jonggrang_exec_allowed(&args));
+    }
 
     #[test]
     fn board_command_uses_the_server_binary() {

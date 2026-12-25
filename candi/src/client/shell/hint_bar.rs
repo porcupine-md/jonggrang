@@ -805,7 +805,7 @@ mod tests {
     fn hints_follow_rebound_keys() {
         let mut config = Config::default();
         config.keys.prefix = crate::config::BindingConfig::one("ctrl+a");
-        config.keys.split_vertical = crate::config::BindingConfig::one("prefix+y");
+        config.keys.split_vertical = crate::config::BindingConfig::one("prefix+u");
         config.keys.help = crate::config::BindingConfig::one("f1");
         let keybinds = LiveKeybindConfig {
             prefix: config.prefix_keys(),
@@ -814,7 +814,7 @@ mod tests {
         let normal = render(ClientShellMode::Terminal, 160, &keybinds);
         assert!(normal.contains("ctrl+a prefix"), "{normal}");
         assert!(normal.contains("f1 keys"), "{normal}");
-        assert!(normal.contains("ctrl+a y split"), "{normal}");
+        assert!(normal.contains("ctrl+a u split"), "{normal}");
         let prefix = render(ClientShellMode::Prefix, 160, &keybinds);
         assert!(!prefix.contains("? keys"), "{prefix}");
     }

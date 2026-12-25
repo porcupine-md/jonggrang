@@ -346,16 +346,18 @@ fn fence(c: &Comment) -> String {
     "`".repeat(n)
 }
 
-/// The link-bus message for `comments` (at least one). The first line is
-/// `[diff review] <task> <file>:<lines>` so the lead sees what it is.
+/// The link-bus message for `comments` (at least one). It has the shape of
+/// `jonggrang link quote` messages, so the lead handles both the same way:
+/// `[quote] from the diff of task <task>: <file>:<lines>` (or `the
+/// uncommitted diff`), a detail line, fenced blocks, then the comments.
 pub fn format_message(task: Option<&str>, comments: &[Comment]) -> String {
     let Some(first) = comments.first() else {
         return String::new();
     };
-    let mut head = String::from("[diff review]");
-    if let Some(t) = task {
-        head.push_str(&format!(" {t}"));
-    }
+    let mut head = match task {
+        Some(t) => format!("[quote] from the diff of task {t}:"),
+        None => "[quote] from the uncommitted diff:".into(),
+    };
     head.push_str(&format!(" {}:{}", first.file, lines_label(first)));
     if comments.len() > 1 {
         head.push_str(&format!(" (+{} more)", comments.len() - 1));
@@ -1304,7 +1306,7 @@ mod tests {
         c2.body = "Why?".into();
         assert_eq!(
             format_message(Some("t7"), &[c.clone()]),
-            "[diff review] t7 src/count.rs:old 2\n\
+            "[quote] from the diff of task t7: src/count.rs:old 2\n\
              Review of task t7: 1 comment. Fix exactly what is quoted.\n\
              \n\
              ## 1. src/count.rs:old 2 (old 2)\n\
@@ -1316,7 +1318,7 @@ mod tests {
         );
         let m = format_message(None, &[c, c2]);
         assert!(
-            m.starts_with("[diff review] src/count.rs:old 2 (+1 more)\n"),
+            m.starts_with("[quote] from the uncommitted diff: src/count.rs:old 2 (+1 more)\n"),
             "{m}"
         );
         assert!(m.contains("working tree diff: 2 comments"), "{m}");
@@ -1369,7 +1371,7 @@ mod tests {
         let s = sent.lock().unwrap().clone();
         assert_eq!(s.len(), 1);
         assert!(
-            s[0].starts_with("[diff review] t7 src/count.rs:1 (+1 more)"),
+            s[0].starts_with("[quote] from the diff of task t7: src/count.rs:1 (+1 more)"),
             "{}",
             s[0]
         );

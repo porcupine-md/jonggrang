@@ -159,6 +159,7 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # show_board = "prefix+a" # jonggrang board: focus it, or split one off the focused pane
 # hide_agent = "prefix+i" # hide the focused jonggrang agent pane (it keeps running)
 # show_hidden_agent = "prefix+shift+i" # pick a hidden jonggrang agent to show
+# send_to_lead = "prefix+y" # send the last copied selection to the jonggrang lead
 # pane_menu = ["prefix+m", "shift+f10", "menu"] # the right-click pane menu, from the keyboard
 # sessions = "prefix+shift+s" # session list: status, jump, stop, remove
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"

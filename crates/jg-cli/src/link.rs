@@ -147,7 +147,24 @@ pub fn send_to_lead(p: &Project, body: &str) -> anyhow::Result<String> {
 /// Store `body` from `from` in the lead's inbox (a `link.sent` event marks
 /// it a diff review). Returns the lead's id.
 fn post_to_lead(p: &Project, from: &str, body: &str) -> anyhow::Result<String> {
-    let to = lead_name(p).unwrap_or_else(|| "lead".into());
+    post_message(p, from, "lead", body, "diff_review").map(|(to, _)| to)
+}
+
+/// Store `body` from `from` for `to` (`lead` = the team's lead) and record
+/// a `link.sent` event of `kind` (`quote`, `diff_review`). Returns the
+/// recipient's id and the message id; delivery is the caller's.
+pub fn post_message(
+    p: &Project,
+    from: &str,
+    to: &str,
+    body: &str,
+    kind: &str,
+) -> anyhow::Result<(String, i64)> {
+    let to = if to == "lead" {
+        lead_name(p).unwrap_or_else(|| "lead".into())
+    } else {
+        resolve_lead(p, to)
+    };
     let from_id = canon_agent(&p.ledger, from);
     let to_id = canon_agent(&p.ledger, &to);
     if from_id == to_id {
@@ -161,9 +178,9 @@ fn post_to_lead(p: &Project, from: &str, body: &str) -> anyhow::Result<String> {
         "link.sent",
         None,
         Some(&from_id),
-        json!({"to": to_id, "message_id": msg.id, "kind": "diff_review"}),
+        json!({"to": to_id, "message_id": msg.id, "kind": kind}),
     );
-    Ok(to_id)
+    Ok((to_id, msg.id))
 }
 
 /// A diff review sink for the viewers: opens the project at `root` on each
@@ -277,6 +294,7 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        LinkCmd::Quote(a) => crate::quote::run(p, a, json),
         LinkCmd::List => {
             let rows = agent_rows(p)?;
             if json {
@@ -454,7 +472,7 @@ mod tests {
         assert_eq!(lead_name(&p).as_deref(), Some("boss"));
         assert_eq!(resolve_lead(&p, "lead"), "boss");
         assert_eq!(resolve_lead(&p, "worker-1"), "worker-1");
-        let body = "[diff review] t1 a.rs:3\nfix it\n";
+        let body = "[quote] from the diff of task t1: a.rs:3\nfix it\n";
         assert_eq!(post_to_lead(&p, "human", body).unwrap(), "a1");
         let got = p.inbox.unread("a1").unwrap();
         assert_eq!(got.len(), 1);

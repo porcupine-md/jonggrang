@@ -66,6 +66,17 @@ fn operand(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// The largest quoted selection a client may send.
+pub const MAX_QUOTE_BYTES: usize = 64 * 1024;
+
+/// `PREFIX…`: a `--text=` / `--comment=` argument of `link quote`. Any text
+/// (it is one argv element, never a shell word) except NUL, up to
+/// [`MAX_QUOTE_BYTES`].
+fn quote_value(arg: &str, prefix: &str) -> bool {
+    arg.strip_prefix(prefix)
+        .is_some_and(|v| v.len() <= MAX_QUOTE_BYTES && !v.contains('\0'))
+}
+
 /// Whether `args` (after `--root <root>`) is one of the commands a client may
 /// run on the server. Everything else is rejected:
 ///
@@ -86,6 +97,9 @@ fn operand(value: &str) -> bool {
 /// - Settings "Team": `--json harness list`, `--json team show [--global]`,
 ///   `--json team set [--global] …` with only the wizard's flags, values
 ///   checked (SPEC = `KIND[:MODEL][@EFFORT]`)
+/// - pane "Send to lead…": `link quote --pane PANE --text=TEXT
+///   [--comment=TEXT]` (the text as one `=` argument, so a leading `-` is
+///   never a flag; at most [`MAX_QUOTE_BYTES`])
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -118,6 +132,10 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["--json", "harness", "list"] => true,
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
+        ["link", "quote", "--pane", pane, text] => operand(pane) && quote_value(text, "--text="),
+        ["link", "quote", "--pane", pane, text, comment] => {
+            operand(pane) && quote_value(text, "--text=") && quote_value(comment, "--comment=")
+        }
         _ => false,
     }
 }
@@ -300,6 +318,41 @@ mod tests {
         ] {
             assert!(allowed(args), "{args:?}");
         }
+    }
+
+    #[test]
+    fn allowlist_takes_a_quote_with_any_text() {
+        assert!(allowed(&[
+            "link",
+            "quote",
+            "--pane",
+            "p3",
+            "--text=-rf /\n`x`"
+        ]));
+        assert!(allowed(&[
+            "link",
+            "quote",
+            "--pane",
+            "p3",
+            "--text=error",
+            "--comment=why?"
+        ]));
+        assert!(!allowed(&["link", "quote", "--pane", "-x", "--text=a"]));
+        assert!(!allowed(&["link", "quote", "--pane", "p3", "--text", "a"]));
+        assert!(!allowed(&[
+            "link",
+            "quote",
+            "--pane",
+            "p3",
+            "--comment=a",
+            "--text=a"
+        ]));
+        assert!(!allowed(&["link", "send", "lead", "hi"]));
+        assert!(!allowed(&[
+            "link", "quote", "--pane", "p3", "--text=a", "--to=x"
+        ]));
+        let big = format!("--text={}", "x".repeat(super::MAX_QUOTE_BYTES + 1));
+        assert!(!allowed(&["link", "quote", "--pane", "p3", &big]));
     }
 
     #[test]

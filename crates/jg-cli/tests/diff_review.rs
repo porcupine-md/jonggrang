@@ -131,7 +131,7 @@ fn selected_lines_reach_the_leads_inbox() {
     let v = inbox(root, "boss");
     let batch = v["batch"].as_str().expect("a message for the lead");
     assert!(
-        batch.contains("[diff review] t1 todo/store.py:1-2"),
+        batch.contains("[quote] from the diff of task t1: todo/store.py:1-2"),
         "{batch}"
     );
     assert!(

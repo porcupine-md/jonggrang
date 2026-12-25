@@ -399,6 +399,9 @@ pub struct KeysConfig {
     pub hide_agent: BindingConfig,
     /// Pick a hidden jonggrang agent to show again. Default: "prefix+shift+i".
     pub show_hidden_agent: BindingConfig,
+    /// Send the last copied selection to the jonggrang lead, with a comment
+    /// (`jonggrang link quote`). Default: "prefix+y".
+    pub send_to_lead: BindingConfig,
     /// Open the focused pane's context menu from the keyboard.
     /// Default: ["prefix+m", "shift+f10", "menu"].
     pub pane_menu: BindingConfig,
@@ -549,6 +552,8 @@ pub(crate) struct KeysConfigOverlay {
     hide_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_hidden_agent: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_to_lead: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pane_menu: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -704,6 +709,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(show_board);
         apply_field!(hide_agent);
         apply_field!(show_hidden_agent);
+        apply_field!(send_to_lead);
         apply_field!(pane_menu);
         apply_field!(sessions);
         apply_field!(focus_agent);
@@ -815,6 +821,7 @@ impl KeysConfig {
         copy_effective_action_field!(show_board, keybinds.show_board);
         copy_effective_action_field!(hide_agent, keybinds.hide_agent);
         copy_effective_action_field!(show_hidden_agent, keybinds.show_hidden_agent);
+        copy_effective_action_field!(send_to_lead, keybinds.send_to_lead);
         copy_effective_action_field!(pane_menu, keybinds.pane_menu);
         copy_effective_action_field!(sessions, keybinds.sessions);
         copy_effective_indexed_field!(focus_agent, keybinds.focus_agent);
@@ -1279,6 +1286,7 @@ impl Default for KeysConfig {
             show_board: BindingConfig::one("prefix+a"),
             hide_agent: BindingConfig::one("prefix+i"),
             show_hidden_agent: BindingConfig::one("prefix+shift+i"),
+            send_to_lead: BindingConfig::one("prefix+y"),
             pane_menu: BindingConfig::Many(vec![
                 "prefix+m".into(),
                 "shift+f10".into(),

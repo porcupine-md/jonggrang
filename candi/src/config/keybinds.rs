@@ -379,6 +379,7 @@ pub struct Keybinds {
     pub show_board: ActionKeybinds,
     pub hide_agent: ActionKeybinds,
     pub show_hidden_agent: ActionKeybinds,
+    pub send_to_lead: ActionKeybinds,
     pub pane_menu: ActionKeybinds,
     pub sessions: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
@@ -568,6 +569,7 @@ impl Config {
             show_board: empty_action!(),
             hide_agent: empty_action!(),
             show_hidden_agent: empty_action!(),
+            send_to_lead: empty_action!(),
             pane_menu: empty_action!(),
             sessions: empty_action!(),
             focus_agent: Vec::new(),
@@ -707,6 +709,7 @@ impl Config {
             apply_action!(keybinds.show_board, show_board, source);
             apply_action!(keybinds.hide_agent, hide_agent, source);
             apply_action!(keybinds.show_hidden_agent, show_hidden_agent, source);
+            apply_action!(keybinds.send_to_lead, send_to_lead, source);
             apply_action!(keybinds.pane_menu, pane_menu, source);
             apply_action!(keybinds.sessions, sessions, source);
             apply_indexed!(
