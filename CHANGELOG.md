@@ -22,9 +22,10 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - `-s` is the short form of `--session` in `up`, `attach` and `branch`.
 - e2e scenario `up-default-session`: two projects share `default` as
   two spaces, and `down` in one leaves the other running.
-- Shift-drag (or alt-drag) selects text in Claude Code and pi panes,
-  which grab the mouse. A pane's own OSC 52 copy becomes its last copy,
-  so `Send to lead…` works there too.
+- Shift-drag selects text in Claude Code and pi panes, which grab the
+  mouse. A plain drag there still goes to the agent; its OSC 52 copy
+  right after the drag becomes the pane's last copy, so `Send to lead…`
+  and `ctrl+b y` work there too.
 
 ### Changed
 
@@ -41,8 +42,9 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - `attach` focuses the project's space in the session it joins.
 - On a terminal, `up` asks where to run (Default, New session, then
   running and stopped sessions) whenever the project has no session
-  yet, even with a `jonggrang.yaml`. A project whose session is active,
-  or `up` typed inside candi, attaches without asking.
+  yet, even with a `jonggrang.yaml`. A project that already has a
+  session (running, or stopped with its state saved), or `up` typed
+  inside candi, attaches without asking.
 - The Sessions dialog names the teams in a shared session, and the
   agents sidebar groups agents per team.
 
