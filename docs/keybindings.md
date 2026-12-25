@@ -93,9 +93,16 @@ restarts, `esc` cancels. The lead is never restarted from the menu.
 **Board.** `jonggrang board` stays open after everything is done (a "all
 done" banner). `?` opens help.
 
+Tasks are grouped by status, newest first in each group. The groups go:
+running, claimed, waiting, approval and review, blocked, queued, done,
+cancelled. `jonggrang status` uses the same order. `jonggrang task list`
+keeps the order tasks were added, oldest first, so scripts get a stable list.
+
 | Key | Action |
 |---|---|
 | `j` / `k` | select a task (`g` / `G` first / last) |
+| mouse wheel | same as `j` / `k`. In a diff, links or memory it scrolls. |
+| right-click | agent menu for the agent row under the pointer |
 | Enter | jump to that worker's pane |
 | `d` | diff of the selected task (`jonggrang diff t1`) |
 | `f` | open the task's file in the viewer |
@@ -111,6 +118,7 @@ done" banner). `?` opens help.
 | `y` | cycle the selected agent's tab layout (`layout --save`) |
 | `h` | hide or show the selected agent's pane (`agent hide` / `agent show`) |
 | `o` | agent menu for the selected agent |
+| `s` | dismiss the session summary banner |
 | `?` | help |
 | `q` | quit |
 

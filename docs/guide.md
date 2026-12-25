@@ -217,6 +217,8 @@ default (`--interval`). Each round:
 - prompts idle reviewers toward tasks awaiting approval.
 - adds and stops workers when the team file has an `autoscale:` block (see
   [Teams](teams.md)).
+- lists tasks grouped by status, newest first in each group (see
+  [Keybindings](keybindings.md)).
 - writes a session summary when every task is done (see
   [Session summary](commands.md#session-summary)).
 

@@ -1731,6 +1731,28 @@ fn scroll_of(view: &mut View) -> Option<&mut usize> {
     }
 }
 
+/// A mouse wheel step: one Up or Down key, in every view that scrolls.
+/// The board captures the mouse (for its right-click menu), so the
+/// terminal no longer turns the wheel into arrow keys for it. `None`: not
+/// a wheel event, or the help screen or a text prompt is open (there an
+/// arrow key would close it or change a field).
+fn wheel(p: &Project, d: &Data, ui: &mut Ui, kind: MouseEventKind) -> Option<Flow> {
+    let code = match kind {
+        MouseEventKind::ScrollDown => KeyCode::Down,
+        MouseEventKind::ScrollUp => KeyCode::Up,
+        _ => return None,
+    };
+    if ui.view == View::Help || !matches!(ui.prompt, None | Some(Prompt::Menu { .. })) {
+        return None;
+    }
+    Some(handle_key(
+        p,
+        d,
+        ui,
+        KeyEvent::new(code, KeyModifiers::NONE),
+    ))
+}
+
 fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
     if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
         return Flow::Quit;
@@ -2648,6 +2670,12 @@ fn event_loop(
                     if let Some(i) = agent_at(area, data, selected(data, ui), m.column, m.row) {
                         ui.agent_sel = i;
                         open_agent_menu(data, ui);
+                        dirty = true;
+                    }
+                }
+                TermEvent::Mouse(m) => {
+                    if let Some(f) = wheel(p, data, ui, m.kind) {
+                        flow = f;
                         dirty = true;
                     }
                 }
@@ -3654,6 +3682,40 @@ mod tests {
         assert!(out.contains("\u{25cc} worker-2"), "{out}");
         assert!(out.contains("hidden"), "{out}");
         assert!(widest(&out) <= 60, "{out}");
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_the_task_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let d = data();
+        let mut ui = Ui::default();
+        assert_eq!(selected(&d, &ui), Some(0));
+        for _ in 0..3 {
+            assert!(wheel(&p, &d, &mut ui, MouseEventKind::ScrollDown).is_some());
+        }
+        assert_eq!(selected(&d, &ui), Some(3));
+        wheel(&p, &d, &mut ui, MouseEventKind::ScrollUp);
+        assert_eq!(selected(&d, &ui), Some(2));
+        // Not a wheel event: nothing happens.
+        assert!(wheel(&p, &d, &mut ui, MouseEventKind::Moved).is_none());
+        assert_eq!(selected(&d, &ui), Some(2));
+        // Help stays open: the wheel does not act as a key there.
+        ui.view = View::Help;
+        assert!(wheel(&p, &d, &mut ui, MouseEventKind::ScrollDown).is_none());
+        assert_eq!(ui.view, View::Help);
+        // The diff view scrolls.
+        ui.view = View::Diff {
+            task: "t2".into(),
+            lines: (0..50).map(|i| format!("line {i}")).collect(),
+            scroll: 0,
+        };
+        wheel(&p, &d, &mut ui, MouseEventKind::ScrollDown);
+        assert!(
+            matches!(ui.view, View::Diff { scroll: 1, .. }),
+            "{:?}",
+            ui.view
+        );
     }
 
     #[test]
