@@ -175,3 +175,50 @@ fn allow_stale_runs_task_done_anyway() {
     );
     assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Done);
 }
+
+/// An executable shell script at `dir/name`.
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// The lead's server outlived a reinstall that left nothing at its exe path
+/// (an older server even spawned `…/jonggrang (deleted)` as is): the spawn
+/// fails with ENOENT. The fallback runs instead; when that is missing too,
+/// the error names both paths and says how to recover.
+#[test]
+fn a_missing_binary_falls_back_and_the_error_names_the_path() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = PathBuf::from(format!(
+        "{} (deleted)",
+        d.path().join("jonggrang").display()
+    ));
+    let fallback = script(d.path(), "fallback", "echo ran \"$@\"");
+    let out = crate::run_exe(&gone, Some(&fallback), &["agent", "add"], &[]).unwrap();
+    assert_eq!(out, "ran agent add");
+
+    let none = d.path().join("nope");
+    let e = crate::run_exe(&gone, Some(&none), &["agent", "add"], &[]).unwrap_err();
+    assert!(e.contains(&gone.display().to_string()), "{e}");
+    assert!(e.contains(&none.display().to_string()), "{e}");
+    assert!(e.contains("No such file or directory"), "{e}");
+    assert!(e.contains("restart this agent's MCP server"), "{e}");
+    let e = crate::run_exe(&gone, None, &["x"], &[]).unwrap_err();
+    assert!(e.contains(&gone.display().to_string()), "{e}");
+}
+
+#[test]
+fn run_exe_passes_args_and_agent_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let p = script(d.path(), "who", "echo \"$JG_AGENT $1\"");
+    let out = crate::run_exe(&p, None, &["hi"], &[("JG_AGENT", "a9")]).unwrap();
+    assert_eq!(out, "a9 hi");
+    let fail = script(d.path(), "fail", "echo nope >&2; exit 3");
+    assert_eq!(
+        crate::run_exe(&fail, None, &["x"], &[]).unwrap_err(),
+        "nope"
+    );
+}

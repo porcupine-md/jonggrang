@@ -301,20 +301,10 @@ pub(crate) fn argv(name: &str, args: &Map<String, Value>) -> Option<Result<Vec<S
 /// caller's rights, whatever this server's environment says).
 #[cfg(not(test))]
 fn run_as(me: &str, argv: &[String]) -> ToolOut {
-    let out = std::process::Command::new(crate::jonggrang_exe())
-        .args(argv)
-        .env("JG_AGENT", me)
-        .output()
-        .map_err(|e| format!("jonggrang: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if out.status.success() {
-        Ok(if stdout.is_empty() {
-            "(ok)".into()
-        } else {
-            stdout
-        })
-    } else {
-        Err(if !stderr.is_empty() { stderr } else { stdout })
-    }
+    crate::run_exe(
+        &crate::jonggrang_exe(),
+        Some(std::path::Path::new("jonggrang")),
+        argv,
+        &[("JG_AGENT", me)],
+    )
 }

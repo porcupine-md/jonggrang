@@ -229,10 +229,50 @@ pub(crate) fn jonggrang_exe() -> std::path::PathBuf {
 }
 
 pub(crate) fn run_jonggrang(args: &[impl AsRef<std::ffi::OsStr>]) -> ToolOut {
-    let out = std::process::Command::new(jonggrang_exe())
-        .args(args.iter().map(|a| a.as_ref()))
-        .output()
-        .map_err(|e| format!("jonggrang: {e}"))?;
+    run_exe(
+        &jonggrang_exe(),
+        Some(std::path::Path::new("jonggrang")),
+        args,
+        &[],
+    )
+}
+
+/// Run `exe args` with `env` added and turn its output into a [`ToolOut`].
+/// When `exe` cannot be found (the binary was moved or deleted after this
+/// server started) `fallback` (`jonggrang` on PATH) is tried once. A spawn
+/// error names every path tried, so a missing binary is visible.
+pub(crate) fn run_exe(
+    exe: &std::path::Path,
+    fallback: Option<&std::path::Path>,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    env: &[(&str, &str)],
+) -> ToolOut {
+    let run = |p: &std::path::Path| {
+        let mut c = std::process::Command::new(p);
+        c.args(args.iter().map(|a| a.as_ref()));
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.output()
+    };
+    let out = match run(exe) {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let first = format!("cannot run {}: {e}", exe.display());
+            match fallback.filter(|f| *f != exe) {
+                Some(f) => run(f).map_err(|e2| {
+                    format!(
+                        "jonggrang: {first}; nor {}: {e2}. The jonggrang binary was moved or \
+                         deleted after this MCP server started: reinstall it, or restart this \
+                         agent's MCP server (Claude Code: /mcp)",
+                        f.display()
+                    )
+                })?,
+                None => return Err(format!("jonggrang: {first}")),
+            }
+        }
+        Err(e) => return Err(format!("jonggrang: cannot run {}: {e}", exe.display())),
+    };
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {

@@ -246,6 +246,12 @@ lead is never restarted: it gets one message saying how to reconnect its own
 server (`/mcp` in Claude Code). Set `auto_restart_stale: false` in
 `jonggrang.yaml` to restart by hand instead (`agent stop` + `agent restart`).
 
+Lead tools that run the CLI (`agent_add`, `agent_stop`, the `pane_*` tools
+and others) keep working on an old server. They run the binary now at the
+server's path. If nothing is there, they run `jonggrang` from PATH. If
+that fails too, the error names both paths and says to restart the MCP
+server.
+
 The board (`jonggrang board`) and `jonggrang watch` restart themselves too.
 Between two rounds they check whether their own binary was replaced: either
 `/proc/self/exe` shows "(deleted)", or the installed file's fingerprint is
