@@ -9,7 +9,7 @@ const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ci/fixtures");
 struct World {
     _dir: tempfile::TempDir,
     p: Project,
-    gh: Gh,
+    gh: Box<dyn Forge>,
     /// The fake gh's answer files.
     fake: PathBuf,
 }
@@ -37,7 +37,7 @@ fn world() -> World {
     World {
         _dir: dir,
         p,
-        gh: Gh::at(bin),
+        gh: forge::with_bin(forge::Kind::Github, bin),
         fake,
     }
 }
@@ -71,7 +71,7 @@ impl World {
     }
 
     fn poll(&self, cfg: &Config) -> Vec<String> {
-        poll(&self.p, &self.gh, cfg, false).unwrap()
+        poll(&self.p, &*self.gh, cfg, false).unwrap()
     }
 
     fn events(&self, kind: &str) -> Vec<Event> {
@@ -242,7 +242,9 @@ fn a_running_commit_stays_pending() {
 #[test]
 fn gh_missing_or_logged_out_means_off() {
     let w = world();
-    let missing = Gh::at("/nonexistent/gh").check(&w.p.root).unwrap_err();
+    let missing = forge::with_bin(forge::Kind::Github, "/nonexistent/gh".into())
+        .check(&w.p.root)
+        .unwrap_err();
     assert!(missing.contains("not installed"), "{missing}");
     assert!(w.gh.check(&w.p.root).is_ok());
     std::fs::write(w.fake.join("logged-out"), "").unwrap();

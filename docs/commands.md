@@ -23,6 +23,7 @@
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Undo a done task](#undo-a-done-task) |
 | `jonggrang task import FILE` | add the tasks of a plan YAML file. Ids already on the board are skipped. `--dry-run` lists them |
 | `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
+| `jonggrang task import --gitlab [QUERY]` / `--issues [QUERY]` | the same for GitLab issues (default `label:jonggrang`), or for the forge detected from the remote. See [Forges](forges.md) |
 | `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only. See [below](#free-a-stuck-lease) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |

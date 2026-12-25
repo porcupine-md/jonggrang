@@ -325,6 +325,11 @@ pub struct Team {
     /// while it is the default.
     #[serde(default, skip_serializing_if = "crate::github::Config::is_default")]
     pub github: crate::github::Config,
+    /// `forge: github|gitlab`: which forge CLI (gh, glab) CI reactions and
+    /// issue import use. Unset: detected from the origin remote (see
+    /// `crate::forge` and docs/forges.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<crate::forge::Kind>,
     /// The `gate:` block (`isolate_on_fail`, `isolate_env`, `isolate_copy`), see `jg_core::gate::isolate`. Left out while it is the default.
     #[serde(default, skip_serializing_if = "jg_core::gate::GateConfig::is_default")]
     pub gate: jg_core::gate::GateConfig,

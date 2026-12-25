@@ -1,10 +1,13 @@
 # CI reactions
 
-After you push, jonggrang can watch the GitHub Actions runs for the pushed
-commit. When a run fails, the board adds a fix task for each failed job.
-A worker then picks the task up like any other.
+After you push, jonggrang can watch the CI runs for the pushed commit:
+GitHub Actions runs or GitLab pipelines. When a run fails, the board adds a
+fix task for each failed job. A worker then picks the task up like any other.
 
-It uses the [gh CLI](https://cli.github.com). It is off by default.
+It uses the [gh CLI](https://cli.github.com) on GitHub and
+[glab](https://gitlab.com/gitlab-org/cli) on GitLab. See
+[Forges](forges.md) for how jonggrang picks one and what each runs. The
+examples below use gh. It is off by default.
 
 ## Turn it on
 
@@ -17,14 +20,14 @@ ci:
   pr_comments: false # new pull request comments become tasks too
 ```
 
-Then install gh and log in:
+Then install the forge CLI and log in:
 
 ```bash
-gh auth login
+gh auth login        # or: glab auth login
 jonggrang doctor     # the `ci` line says on, or why it is off
 ```
 
-When gh is missing or not logged in, the feature stays off. `jonggrang
+When the CLI is missing or not logged in, the feature stays off. `jonggrang
 doctor` shows a warning with the reason, and the board logs it once.
 
 ## What the board does
@@ -98,7 +101,7 @@ commit. Further comments go to the lead as messages.
 | `jonggrang ci watch` | watch the upstream commit of the current branch, else HEAD, and check its runs now |
 | `jonggrang ci watch --sha SHA` | watch that commit instead |
 
-`ci watch` needs gh. With `react: false` it records the runs but adds no
+`ci watch` needs the forge CLI (gh or glab). With `react: false` it records the runs but adds no
 task.
 
 ## Events

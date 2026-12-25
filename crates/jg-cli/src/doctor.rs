@@ -114,7 +114,12 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
     for (n, ok, d) in crate::security::doctor_checks() {
         checks.push(check(&n, if ok { Level::Ok } else { Level::Warn }, d));
     }
-    // CI reactions (docs/ci.md): when ci.react is on, say whether gh works.
+    // The forge (docs/forges.md): which one, and whether its CLI works. A
+    // missing CLI only matters to CI reactions and issue import.
+    let (d, ok) = crate::forge::doctor_line(root);
+    checks.push(check("forge", if ok { Level::Ok } else { Level::Info }, d));
+    // CI reactions (docs/ci.md): when ci.react is on, say whether the forge
+    // CLI (gh or glab) works.
     if let Some((n, ok, d)) = crate::ci::doctor_check(root) {
         checks.push(check(&n, if ok { Level::Ok } else { Level::Warn }, d));
     }

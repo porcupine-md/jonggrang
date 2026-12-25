@@ -2,16 +2,17 @@
 //! turn a failed run into a fix task (docs/ci.md).
 //!
 //! The board calls [`tick`] every round. It does nothing while the team
-//! file's `ci.react` is off or gh is missing or logged out. Otherwise, at
+//! file's `ci.react` is off or the forge CLI (gh or glab, see
+//! `crate::forge`) is missing or logged out. Otherwise, at
 //! most every [`POLL_SECS`], a background thread:
 //! 1. watches the upstream commit of the current branch when it moved (a
 //!    push from this checkout): a `ci.watch` event;
 //! 2. lists the runs of every watched commit not settled yet
-//!    (`gh run list --commit`); each completed run is one `ci.run` event,
+//!    (`gh run list --commit`, or GitLab pipelines through `glab api`); each completed run is one `ci.run` event,
 //!    and a commit whose runs all completed gets `ci.settled`;
 //! 3. for each failed job of a failed run adds a task
 //!    `ci-fix-<shortsha>-<job>` (`ci.fix`), with the failed steps and the
-//!    end of their log (`gh run view --log-failed`) in its goal, redacted;
+//!    end of their log (`gh run view --log-failed`, `glab api …/trace`) in its goal, redacted;
 //! 4. stops at `ci.max_attempts` fix tasks per job and branch since that
 //!    workflow last passed there: then the lead gets a message (`ci.limit`).
 //! 5. with `ci.pr_comments`, each new comment on the branch's pull request
@@ -34,11 +35,10 @@ use std::path::Path;
 use std::process::Command;
 use std::thread::JoinHandle;
 
-pub mod gh;
 #[cfg(test)]
 mod tests;
 
-pub use gh::Gh;
+use crate::forge::{self, Forge, Job, Run};
 
 /// Seconds between two board polls.
 pub const POLL_SECS: i64 = 30;
@@ -125,7 +125,7 @@ pub fn run(root: &Path, c: CiCmd, json: bool) -> anyhow::Result<i32> {
         CiCmd::Status => status(&crate::project::open(root)?, json),
         CiCmd::Watch { sha } => {
             crate::setup::auto_init(root)?;
-            watch_cmd(&crate::project::open(root)?, &Gh::default(), sha, json)
+            watch_cmd(&crate::project::open(root)?, &*forge::open(root), sha, json)
         }
     }
 }
@@ -262,7 +262,7 @@ pub fn add_watch(p: &Project, seen: &mut Seen, sha: &str, branch: &str) -> anyho
 /// commit. Returns one line per thing done.
 pub fn poll(
     p: &Project,
-    gh: &Gh,
+    fg: &dyn Forge,
     cfg: &Config,
     follow_upstream: bool,
 ) -> anyhow::Result<Vec<String>> {
@@ -284,24 +284,24 @@ pub fn poll(
         .map(|w| (w.0.clone(), w.1.clone()))
         .collect();
     for (sha, branch) in pending {
-        notes.extend(check_commit(p, gh, cfg, &mut seen, &sha, &branch)?);
+        notes.extend(check_commit(p, fg, cfg, &mut seen, &sha, &branch)?);
     }
     if cfg.react && cfg.pr_comments {
-        notes.extend(pr_comments(p, gh, cfg, &mut seen)?);
+        notes.extend(pr_comments(p, fg, cfg, &mut seen)?);
     }
     Ok(notes)
 }
 
 fn check_commit(
     p: &Project,
-    gh: &Gh,
+    fg: &dyn Forge,
     cfg: &Config,
     seen: &mut Seen,
     sha: &str,
     branch: &str,
 ) -> anyhow::Result<Vec<String>> {
     let mut notes = Vec::new();
-    let runs = gh.runs(&p.root, sha)?;
+    let runs = fg.runs(&p.root, sha)?;
     for r in &runs {
         if !r.completed() || seen.runs.contains(&r.database_id) {
             continue;
@@ -343,7 +343,7 @@ fn check_commit(
                 json!({"workflow": r.workflow(), "branch": b, "run": r.database_id}),
             )?;
             if cfg.react {
-                notes.extend(react(p, gh, cfg, seen, sha, b, r)?);
+                notes.extend(react(p, fg, cfg, seen, sha, b, r)?);
             } else {
                 notes.push("ci: ci.react is off: no fix task".into());
             }
@@ -359,19 +359,31 @@ fn check_commit(
 /// A failed run: a fix task per failed job, or a message to the lead.
 fn react(
     p: &Project,
-    gh: &Gh,
+    fg: &dyn Forge,
     cfg: &Config,
     seen: &mut Seen,
     sha: &str,
     branch: &str,
-    run: &gh::Run,
+    run: &Run,
 ) -> anyhow::Result<Vec<String>> {
-    let jobs = gh.jobs(&p.root, run.database_id)?;
-    let failed: Vec<&gh::Job> = jobs.iter().filter(|j| gh::failed(&j.conclusion)).collect();
+    let jobs = fg.jobs(&p.root, run)?;
+    let failed: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| forge::failed(&j.conclusion))
+        .collect();
     if failed.is_empty() {
         return Ok(vec![]);
     }
-    let log = gh.log_failed(&p.root, run.database_id).unwrap_or_default();
+    let todo: Vec<&Job> = failed
+        .iter()
+        .copied()
+        .filter(|j| !seen.handled(sha, &j.name))
+        .collect();
+    let logs = if todo.is_empty() {
+        Default::default()
+    } else {
+        fg.failed_logs(&p.root, run, &todo)
+    };
     let mut notes = Vec::new();
     for job in failed {
         if seen.handled(sha, &job.name) {
@@ -395,15 +407,19 @@ fn react(
             notes.push(format!("ci: {} hit the limit: told the lead", job.name));
             continue;
         }
+        let log = logs.get(&job.name).map(String::as_str).unwrap_or("");
+        let accept = fg
+            .job_command(&p.root, run, job)
+            .or_else(|| default_gate(&p.root));
         let task = fix_task(
             &p.root,
             sha,
             branch,
             run,
             job,
-            &log,
-            n + 1,
-            cfg.max_attempts,
+            log,
+            accept,
+            (n + 1, cfg.max_attempts),
         );
         let id = free_id(p, task.id.as_deref().unwrap_or("ci-fix"));
         let added = p
@@ -486,24 +502,25 @@ pub fn slug(s: &str) -> String {
 
 // ───────────────────────────── the fix task ─────────────────────────────
 
-/// The task for one failed job (its id is a base for [`free_id`]).
+/// The task for one failed job (its id is a base for [`free_id`]). `log`
+/// is the job's cleaned log, `accept` its gate, `attempt` (n, max).
 #[allow(clippy::too_many_arguments)]
 pub fn fix_task(
     root: &Path,
     sha: &str,
     branch: &str,
-    run: &gh::Run,
-    job: &gh::Job,
+    run: &Run,
+    job: &Job,
     log: &str,
-    attempt: usize,
-    max: usize,
+    accept: Option<String>,
+    attempt: (usize, usize),
 ) -> NewTask {
+    let (attempt, max) = attempt;
     let steps = job.failed_steps();
-    let tail = job_log(log, &job.name, LOG_LINES);
+    let lines: Vec<&str> = log.lines().collect();
+    let tail = lines[lines.len().saturating_sub(LOG_LINES)..].join("\n");
     let tail = redact(&tail);
     let paths = paths_in_log(root, &tail);
-    let accept =
-        job_command(root, run.workflow(), &job.name, &steps).or_else(|| default_gate(root));
     let mut goal = format!(
         "CI job '{}' of workflow '{}' failed on commit {} (branch {branch}).\nRun: {}\nFailed steps: {}\nFix task {attempt} of {max} for this job since it last passed.\n\n",
         job.name,
@@ -513,7 +530,7 @@ pub fn fix_task(
         if steps.is_empty() { "(none named)".to_string() } else { steps.join(", ") },
     );
     if tail.trim().is_empty() {
-        goal.push_str("gh gave no log for the failed steps. Open the run to read it.\n");
+        goal.push_str("The forge gave no log for the failed job. Open the run to read it.\n");
     } else {
         goal.push_str(&format!(
             "Last lines of the failed step log (secrets redacted):\n```\n{}\n```\n",
@@ -550,7 +567,7 @@ pub fn redact(text: &str) -> String {
         .map(|l| {
             l.split(' ')
                 .map(|w| {
-                    if jg_hook::security::looks_secret(w).is_some() {
+                    if jg_hook::security::looks_secret(w).is_some() || gitlab_token(w) {
                         "<REDACTED>"
                     } else {
                         w
@@ -561,6 +578,22 @@ pub fn redact(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A GitLab token (`glpat-…`, `glptt-…`, `glrt-…`, `gldt-…`, `glcbt-…`,
+/// `glsoat-…`) inside `word`: jg-hook's patterns do not know them.
+fn gitlab_token(word: &str) -> bool {
+    ["glpat-", "glptt-", "glrt-", "gldt-", "glcbt-", "glsoat-"]
+        .iter()
+        .any(|p| {
+            word.match_indices(p).any(|(i, _)| {
+                word[i + p.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .count()
+                    >= 20
+            })
+        })
 }
 
 /// The last `n` lines of `job`'s part of a `--log-failed` output, without
@@ -578,7 +611,7 @@ pub fn job_log(log: &str, job: &str, n: usize) -> String {
     lines[from..].join("\n")
 }
 
-fn clean_line(l: &str) -> String {
+pub(crate) fn clean_line(l: &str) -> String {
     // `2024-05-01T10:00:00.1234567Z text`
     let l = match l.split_once(' ') {
         Some((ts, rest)) if ts.len() >= 20 && ts.ends_with('Z') && ts.as_bytes()[4] == b'-' => rest,
@@ -727,8 +760,13 @@ pub fn default_gate(root: &Path) -> Option<String> {
 
 // ───────────────────────────── pull request comments ─────────────────────────────
 
-fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::Result<Vec<String>> {
-    let Some(pr) = gh.pr(&p.root)? else {
+fn pr_comments(
+    p: &Project,
+    fg: &dyn Forge,
+    cfg: &Config,
+    seen: &mut Seen,
+) -> anyhow::Result<Vec<String>> {
+    let Some(pr) = fg.review(&p.root)? else {
         return Ok(vec![]);
     };
     let ours: Vec<&Event> = seen
@@ -780,7 +818,7 @@ fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::R
         // get a task from it (same check as issue import).
         let writer = *writers
             .entry(who.to_string())
-            .or_insert_with(|| who != "unknown" && gh.can_write(&p.root, who));
+            .or_insert_with(|| who != "unknown" && fg.can_write(&p.root, who));
         if !writer {
             data["untrusted"] = json!(who);
             notes.push(format!(
@@ -810,7 +848,7 @@ fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::R
                     goal: format!(
                         "{}\n\nAddress the comment. This task leases nothing: call lease_extend with the files you change.",
                         crate::github::untrusted_block(
-                            &format!("Review comment on pull request #{}", pr.number),
+                            &format!("Review comment on {} #{}", fg.kind().review_name(), pr.number),
                             who,
                             &c.url,
                             &body,
@@ -849,7 +887,7 @@ fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::R
 pub struct Outcome {
     pub notes: Vec<String>,
     pub badge: Option<String>,
-    /// Why the feature is off (gh missing or logged out).
+    /// Why the feature is off (the forge CLI missing or logged out).
     pub off: Option<String>,
 }
 
@@ -907,8 +945,8 @@ pub fn tick(p: &Project, st: &mut State) -> Vec<String> {
     st.last = t;
     let root = p.root.clone();
     st.job = Some(std::thread::spawn(move || {
-        let gh = Gh::default();
-        if let Err(why) = gh.check(&root) {
+        let fg = forge::open(&root);
+        if let Err(why) = fg.check(&root) {
             return Ok(Outcome {
                 notes: vec![],
                 badge: None,
@@ -916,7 +954,7 @@ pub fn tick(p: &Project, st: &mut State) -> Vec<String> {
             });
         }
         let p = crate::project::open(&root)?;
-        let notes = poll(&p, &gh, &cfg, true)?;
+        let notes = poll(&p, &*fg, &cfg, true)?;
         Ok(Outcome {
             notes,
             badge: badge(&Seen::read(&p)?),
@@ -955,7 +993,7 @@ pub fn badge(seen: &Seen) -> Option<String> {
         .collect();
     let mark = if runs
         .iter()
-        .any(|e| gh::failed(e.data["conclusion"].as_str().unwrap_or("")))
+        .any(|e| forge::failed(e.data["conclusion"].as_str().unwrap_or("")))
     {
         "✗"
     } else if !seen.settled.contains(sha) {
@@ -975,25 +1013,33 @@ pub fn doctor_check(root: &Path) -> Option<(String, bool, String)> {
     if !cfg.react {
         return None;
     }
-    Some(match Gh::default().check(root) {
+    let kind = forge::detect(root);
+    Some(match forge::of(kind).check(root) {
         Ok(()) => (
             "ci".into(),
             true,
-            "on: gh is installed and logged in".into(),
+            format!(
+                "on: {} ({}) is installed and logged in",
+                kind.id(),
+                kind.cli()
+            ),
         ),
         Err(why) => (
             "ci".into(),
             false,
-            format!("off: {why}. Install gh and run `gh auth login`"),
+            format!(
+                "off: {why}. Install {cli} and run `{cli} auth login`",
+                cli = kind.cli()
+            ),
         ),
     })
 }
 
 // ───────────────────────────── commands ─────────────────────────────
 
-fn watch_cmd(p: &Project, gh: &Gh, sha: Option<String>, json: bool) -> anyhow::Result<i32> {
+fn watch_cmd(p: &Project, fg: &dyn Forge, sha: Option<String>, json: bool) -> anyhow::Result<i32> {
     let cfg = Config::load(&p.root)?;
-    if let Err(why) = gh.check(&p.root) {
+    if let Err(why) = fg.check(&p.root) {
         bail!("ci: {why}");
     }
     let (sha, branch) = match sha {
@@ -1015,7 +1061,7 @@ fn watch_cmd(p: &Project, gh: &Gh, sha: Option<String>, json: bool) -> anyhow::R
     };
     let mut seen = Seen::read(p)?;
     add_watch(p, &mut seen, &sha, &branch)?;
-    let notes = poll(p, gh, &cfg, false)?;
+    let notes = poll(p, fg, &cfg, false)?;
     if json {
         crate::task::print_json(
             &json!({"sha": sha, "branch": branch, "react": cfg.react, "notes": notes}),
@@ -1077,7 +1123,8 @@ fn rows(seen: &Seen) -> Vec<Row> {
 
 fn status(p: &Project, json: bool) -> anyhow::Result<i32> {
     let cfg = Config::load(&p.root)?;
-    let gh_state = Gh::default().check(&p.root);
+    let fg = forge::open(&p.root);
+    let gh_state = fg.check(&p.root);
     let seen = Seen::read(p)?;
     let rows = rows(&seen);
     if json {
@@ -1085,6 +1132,7 @@ fn status(p: &Project, json: bool) -> anyhow::Result<i32> {
             "react": cfg.react,
             "max_attempts": cfg.max_attempts,
             "pr_comments": cfg.pr_comments,
+            "forge": fg.kind().id(),
             "gh": gh_state.as_ref().err().map(String::as_str).unwrap_or("ok"),
             "commits": rows,
         }));
@@ -1109,7 +1157,7 @@ fn status(p: &Project, json: bool) -> anyhow::Result<i32> {
         }
         for run in &r.runs {
             let c = run["conclusion"].as_str().unwrap_or("");
-            let mark = if gh::failed(c) { "✗" } else { "✓" };
+            let mark = if forge::failed(c) { "✗" } else { "✓" };
             println!(
                 "  {mark} {} ({c}) {}",
                 run["workflow"].as_str().unwrap_or(""),

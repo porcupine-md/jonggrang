@@ -11,7 +11,7 @@ These pages hold the details.
 | [Onboarding](onboarding.md) | `jonggrang onboard`, alias `setup`: the setup wizard. `--check` reports the machine |
 | [Getting started](guide.md) | the first `up`, where harness config lives, tasks and plans, task statuses, starting and watching a team |
 | [Teams](teams.md) | `jonggrang.yaml`, tabs and placement, compact mode, agents and profiles, autoscale, watchdog, automations, harnesses, the global team config |
-| [CI reactions](ci.md) | watch the CI runs of pushed commits with gh, turn a failed run into a fix task, `jonggrang ci status`, `jonggrang ci watch` |
+| [CI reactions](ci.md) | watch the CI runs of pushed commits with gh or glab, turn a failed run into a fix task, `jonggrang ci status`, `jonggrang ci watch` |
 | [Keybindings](keybindings.md) | candi terminal keys, the pane menu, board keys, viewer tabs, diff keys, sending text to the lead |
 | [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
@@ -20,6 +20,7 @@ These pages hold the details.
 | [How agents are guarded](guards.md) | hooks, leases, gates, waits, review lanes, secrets, the link bus |
 | [Security](security.md) | what agents cannot reach (secrets, other tasks' files, other agents' rights), the red-team results, the limits |
 | [GitHub issues](github.md) | `task import --github`: issues as tasks, a comment on the issue when the task is done, `close_issues` |
+| [Forges](forges.md) | GitHub (gh) or GitLab (glab): detection from the remote, `forge:`, `task import --gitlab` and `--issues`, GitLab query syntax |
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |

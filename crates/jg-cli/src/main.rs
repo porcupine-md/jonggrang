@@ -20,6 +20,7 @@ mod engine;
 #[cfg(test)]
 mod fakecandi;
 mod files;
+mod forge; // GitHub (gh) or GitLab (glab): docs/forges.md
 mod github;
 mod globalsetup;
 mod harnesscmd;

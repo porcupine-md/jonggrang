@@ -128,6 +128,7 @@ All pages live in [docs/](docs/README.md).
 | [Security](docs/security.md) | what agents cannot do, what was tested, what is not protected |
 | [CI reactions](docs/ci.md) | a failed CI run on a pushed commit becomes a fix task |
 | [GitHub issues](docs/github.md) | import issues as tasks, comment on the issue when its task is done |
+| [Forges](docs/forges.md) | GitHub through gh or GitLab through glab, picked from the git remote |
 | [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |

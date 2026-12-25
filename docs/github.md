@@ -5,6 +5,10 @@ gets a comment with the commit. It uses the [GitHub CLI](https://cli.github.com/
 `gh`, logged in with `gh auth login`, run in the project so `gh` finds the
 repository from the git remote.
 
+GitLab issues work the same way through `glab`: `task import --gitlab`, or
+`task import --issues` for the forge detected from the remote. See
+[Forges](forges.md) for detection and the GitLab query syntax.
+
 ## Import issues
 
 ```bash
