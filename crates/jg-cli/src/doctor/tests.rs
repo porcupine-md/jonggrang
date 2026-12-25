@@ -75,9 +75,9 @@ fn doctor_finds_stuck_leases_and_says_what_frees_them() {
     assert!(c
         .iter()
         .any(|c| c.detail.contains("a.rs, b.rs held by done")));
-    assert_eq!(fix("a.rs"), "jonggrang task cancel done");
+    assert!(fix("a.rs").starts_with("no command frees this lease yet"));
     assert!(fix("lib/**").starts_with("jonggrang agent restart worker-2"));
-    assert_eq!(fix("x/**"), "jonggrang task cancel nosuch");
+    assert!(fix("x/**").starts_with("no command frees this lease yet"));
 
     // Nothing stuck: one ok line.
     let c = lease_checks(&tasks, &leases[..1], &agents);
@@ -173,4 +173,29 @@ fn doctor_text_marks_levels_and_counts() {
     ]);
     assert!(t.contains("→ do x"), "{t}");
     assert!(t.contains("1 failed, 1 warnings"), "{t}");
+}
+
+#[test]
+fn doctor_stuck_lease_fix_per_status() {
+    let none = "no command frees this lease yet. Tell the lead, and attach `jonggrang doctor --report` to a bug report";
+    let cancel = "jonggrang task cancel t1 --reason \"stuck lease\"";
+    let want = |s: Option<TaskStatus>| -> String {
+        match s {
+            Some(TaskStatus::Review | TaskStatus::Blocked) => "jonggrang task retry t1".into(),
+            Some(TaskStatus::Queued) => cancel.into(),
+            Some(TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting) => {
+                format!("jonggrang agent restart worker-1  (or: {cancel})")
+            }
+            Some(TaskStatus::Done | TaskStatus::Approval | TaskStatus::Cancelled) | None => {
+                none.into()
+            }
+        }
+    };
+    for s in TaskStatus::ALL.into_iter().map(Some).chain([None]) {
+        assert_eq!(stuck_fix("t1", s, "worker-1"), want(s), "{s:?}");
+    }
+    // Every printed command names a real subcommand with its required flags.
+    for s in [TaskStatus::Queued, TaskStatus::Running] {
+        assert!(stuck_fix("t1", Some(s), "w").contains("--reason"));
+    }
 }

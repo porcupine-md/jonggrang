@@ -262,6 +262,7 @@ fn remote_check(host: &str) -> Check {
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=5",
+            "--",
             host,
             "sh -lc 'jonggrang --version'",
         ]),
@@ -396,26 +397,14 @@ pub fn lease_checks(tasks: &[Task], leases: &[Lease], agents: &[AgentInfo]) -> V
         let agent = agents.iter().find(|a| a.id == holder || a.name == holder);
         let name = agent.map(|a| a.name.as_str()).unwrap_or(holder);
         let status = t.map(|t| t.status);
+        let holder_gone = agent.is_none_or(is_gone);
         let why = match status {
-            None => Some((
-                "the task no longer exists".to_string(),
-                format!("jonggrang task cancel {task}"),
-            )),
-            Some(s) if !s.is_active() => Some((
-                format!("task {task} is {}", s.as_str()),
-                match s {
-                    TaskStatus::Review | TaskStatus::Blocked => {
-                        format!("jonggrang task retry {task}")
-                    }
-                    _ => format!("jonggrang task cancel {task}"),
-                },
-            )),
-            Some(_) if agent.is_none_or(is_gone) => Some((
-                format!("its holder {name} is gone"),
-                format!("jonggrang agent restart {name}  (or: jonggrang task cancel {task})"),
-            )),
+            None => Some("the task no longer exists".to_string()),
+            Some(s) if !s.is_active() => Some(format!("task {task} is {}", s.as_str())),
+            Some(_) if holder_gone => Some(format!("its holder {name} is gone")),
             Some(_) => None,
         };
+        let why = why.map(|w| (w, stuck_fix(task, status, name)));
         if let Some((why, fix)) = why {
             out.push(
                 check(
@@ -435,6 +424,23 @@ pub fn lease_checks(tasks: &[Task], leases: &[Lease], agents: &[AgentInfo]) -> V
         ));
     }
     out
+}
+
+/// What frees a stuck lease of `task` (status `None`: the task is gone),
+/// held by `holder`. Only commands that work for that status; otherwise
+/// what to do instead.
+pub fn stuck_fix(task: &str, status: Option<TaskStatus>, holder: &str) -> String {
+    let cancel = format!("jonggrang task cancel {task} --reason \"stuck lease\"");
+    match status {
+        Some(TaskStatus::Review | TaskStatus::Blocked) => format!("jonggrang task retry {task}"),
+        Some(TaskStatus::Queued) => cancel,
+        Some(TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting) => {
+            format!("jonggrang agent restart {holder}  (or: {cancel})")
+        }
+        Some(TaskStatus::Done | TaskStatus::Approval | TaskStatus::Cancelled) | None => {
+            "no command frees this lease yet. Tell the lead, and attach `jonggrang doctor --report` to a bug report".into()
+        }
+    }
 }
 
 /// An agent marked working that has not been seen for this long is stale.

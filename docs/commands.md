@@ -54,7 +54,7 @@ What it checks:
 | each harness | a harness the team file starts is not on PATH (fail). Installed ones show their `--version`. Others are listed under `not installed`. |
 | `<harness> hooks` | old project files from an earlier `init` are still there (warn) |
 | `database` | `.jonggrang/state.db` is missing or does not open (fail) |
-| `stuck lease` | a task that is not claimed, running or waiting still holds a lease, or the holder is gone (warn). The fix is `jonggrang task retry`, `jonggrang task cancel` or `jonggrang agent restart`. |
+| `stuck lease` | a task that is not claimed, running or waiting still holds a lease, or the holder is gone (warn). The fix depends on the task's status, see below. |
 | `gone agents` | info only. `jonggrang agent prune` forgets them. |
 | `stale agent` | an agent marked working was not seen for 30 minutes (warn) |
 | `.gitignore` | `.jonggrang/` is not ignored (warn) |
@@ -67,6 +67,15 @@ jonggrang --json doctor              # {ok, checks: [{name, level, detail, fix}]
 jonggrang doctor --report            # plain text to paste into a bug report
 jonggrang doctor --remote my-server  # also the jonggrang version on that SSH host
 ```
+
+What frees a stuck lease:
+
+| Task status | Fix |
+|---|---|
+| review, blocked | `jonggrang task retry <task>` |
+| queued | `jonggrang task cancel <task> --reason "stuck lease"` |
+| claimed, running, waiting, holder gone | `jonggrang agent restart <holder>`, or cancel the task as above |
+| done, approval, cancelled, or the task is gone | no command frees it yet. Tell the lead and attach `jonggrang doctor --report`. |
 
 `--report` prints a fenced plain-text block. It holds no environment values
 and no tokens. Your home directory shows as `~`.
