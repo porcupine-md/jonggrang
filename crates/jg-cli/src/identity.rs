@@ -117,9 +117,83 @@ impl Caller {
     }
 }
 
+/// The lead-only rule, without the process and ledger lookups. Refused:
+/// an agent ancestor whose ledger role is not lead (no row counts as not
+/// lead), or an own `--agent` / `JG_AGENT` that names a registered agent
+/// that is not the lead. Allowed: the lead, and nobody (a human at a plain
+/// terminal), and an own name that matches no agent (also a human: without
+/// an agent ancestor the name proves nothing either way).
+fn lead_refusal(caller: &Caller, role: Option<Role>) -> Option<String> {
+    let agent = caller.agent.as_deref()?;
+    match role {
+        Some(Role::Lead) => None,
+        Some(r) => Some(format!("{agent} is a {}", r.as_str())),
+        None if caller.from_ancestor => Some(format!("{agent} is not a registered agent")),
+        None => None,
+    }
+}
+
+/// Refuse a lead-only CLI command (`what`, e.g. "task add") unless the
+/// caller is the lead or a human. The caller is resolved like `jonggrang
+/// mcp` does ([`resolve`]): an agent ancestor wins over `flag` and
+/// `JG_AGENT`, so `--agent lead` does not make a worker the lead. Returns
+/// who acts: the agent, or None for a human.
+pub(crate) fn require_lead(
+    p: &crate::project::Project,
+    flag: Option<String>,
+    what: &str,
+) -> anyhow::Result<Option<String>> {
+    let caller = resolve(&p.root, flag, false);
+    caller.report_mismatch(&p.ledger, what);
+    if let Some(why) = lead_refusal(&caller, caller.role(&p.ledger)) {
+        let _ = p.ledger.emit(
+            "identity.refused",
+            None,
+            caller.agent.as_deref(),
+            serde_json::json!({ "command": what, "reason": why }),
+        );
+        anyhow::bail!(
+            "{what} refused: only the lead may run it ({why}); link_send the lead to propose it"
+        );
+    }
+    Ok(caller.agent)
+}
+
+/// The agent a CLI command acts for in project `root`: an agent ancestor
+/// wins over `flag` (`--agent`) and `JG_AGENT`, with a warning when they
+/// name someone else. None: nobody (a human).
+pub(crate) fn acting_agent(p: &crate::project::Project, flag: Option<String>) -> Option<String> {
+    let caller = resolve(&p.root, flag, false);
+    caller.report_mismatch(&p.ledger, "cli");
+    caller.agent
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lead_only_commands_refuse_workers_and_allow_the_lead_and_humans() {
+        let anc = |a: &str| caller_from(Some(a.into()), None, None, None, "/p".into());
+        let own = |a: &str| caller_from(None, None, Some(a.into()), None, "/p".into());
+        // A worker, whether named by its ancestor or by its own env.
+        assert!(lead_refusal(&anc("w1"), Some(Role::Worker)).is_some());
+        assert!(lead_refusal(&anc("r1"), Some(Role::Reviewer)).is_some());
+        assert!(lead_refusal(&own("w1"), Some(Role::Worker)).is_some());
+        // An ancestor with no ledger row is not trusted as the lead.
+        assert!(lead_refusal(&anc("ghost"), None).is_some());
+        // The lead.
+        assert!(lead_refusal(&anc("lead"), Some(Role::Lead)).is_none());
+        assert!(lead_refusal(&own("lead"), Some(Role::Lead)).is_none());
+        // A human: nobody, or an own name that is no agent.
+        let human = caller_from(None, None, None, None, "/p".into());
+        assert!(lead_refusal(&human, None).is_none());
+        assert!(lead_refusal(&own("me"), None).is_none());
+        // `--agent lead` under a worker ancestor still acts as the worker.
+        let w = caller_from(Some("w1".into()), None, Some("lead".into()), None, "/p".into());
+        assert_eq!(w.agent.as_deref(), Some("w1"));
+        assert!(lead_refusal(&w, Some(Role::Worker)).is_some());
+    }
 
     fn c(anc: Option<&str>, own: Option<&str>) -> Caller {
         caller_from(

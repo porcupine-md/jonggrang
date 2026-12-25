@@ -563,6 +563,54 @@ pub fn check_identity_override(command: &str) -> Option<String> {
     ))
 }
 
+/// The values a command passes to `--agent` (`--agent x`, `--agent=x`) on
+/// the `jonggrang` commands it runs. The caller compares them with its own
+/// agent: naming another agent is posing as it.
+pub fn jonggrang_agent_flags(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in split_segments(command) {
+        let w = words(&seg);
+        let Some(start) = w.iter().position(|x| prog(x) == "jonggrang") else {
+            continue;
+        };
+        // `task add --agent` and `hook --agent` take an agent kind
+        // (claude, pi), not an identity.
+        let sub: Vec<&str> = w[start + 1..]
+            .iter()
+            .filter(|x| !x.starts_with('-'))
+            .take(2)
+            .map(String::as_str)
+            .collect();
+        if matches!(sub.as_slice(), ["hook", ..] | ["task", "add"]) {
+            continue;
+        }
+        let mut i = start + 1;
+        while i < w.len() {
+            if w[i] == "--agent" {
+                if let Some(v) = w.get(i + 1) {
+                    out.push(v.clone());
+                }
+                i += 2;
+                continue;
+            }
+            if let Some(v) = w[i].strip_prefix("--agent=") {
+                out.push(v.to_string());
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The message for `--agent <other>` on a jonggrang command.
+pub fn agent_flag_denial(other: &str, me: &str) -> String {
+    format!(
+        "IDENTITY GUARD: this command runs jonggrang with --agent {other}, but you are {me}. \
+         An agent's jonggrang identity is fixed by its pane. Drop --agent: jonggrang acts \
+         for you without it."
+    )
+}
+
 // ───────────────────────── block-sensitive-files ─────────────────────────
 
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| re_i(r"\.example$"));

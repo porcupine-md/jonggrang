@@ -513,6 +513,23 @@ fn main() {
 
 /// The commands that start or shape a team from the global config: before
 /// it exists, they hint at `onboard` ([`first_run_hint`]).
+/// The agent and team commands only the lead (or a human) may run
+/// ([`identity::require_lead`]); the task ones are checked in `task::run`.
+fn lead_only_command(c: &Cmd) -> Option<&'static str> {
+    Some(match c {
+        Cmd::Agent(AgentCmd::Add(_)) => "agent add",
+        Cmd::Agent(AgentCmd::Stop(_)) => "agent stop",
+        Cmd::Agent(AgentCmd::Restart(_)) => "agent restart",
+        Cmd::Agent(AgentCmd::Forget(_)) => "agent forget",
+        Cmd::Agent(AgentCmd::Prune) => "agent prune",
+        Cmd::Agent(AgentCmd::Hide(_)) => "agent hide",
+        Cmd::Agent(AgentCmd::Show(_)) => "agent show",
+        Cmd::Agent(AgentCmd::Rename { .. }) => "agent rename",
+        Cmd::Team(wizard::TeamCmd::Apply(_)) => "team apply",
+        _ => return None,
+    })
+}
+
 fn wants_global_config(c: &Cmd) -> bool {
     matches!(c, Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_))
 }
@@ -560,6 +577,14 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         c => c,
     };
     let root = project::resolve_root(cli.root.as_deref());
+    // Team management is lead-only: refuse a worker or reviewer agent that
+    // runs these from Bash (MCP refuses them already). A human keeps access.
+    // Without a ledger there are no agents, so nobody to refuse.
+    if let Some(what) = lead_only_command(&cmd) {
+        if project::is_initialised(&root) {
+            identity::require_lead(&project::open(&root)?, None, what)?;
+        }
+    }
     match cmd {
         Cmd::Onboard(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),

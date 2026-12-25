@@ -474,6 +474,45 @@ fn identity_override_blocked_for_managed() {
     }
 }
 
+/// `--agent <other>` on a jonggrang command poses as another agent:
+/// blocked. The own id passes, and `task add` / `hook` take a kind there.
+#[test]
+fn agent_flag_naming_another_agent_blocked() {
+    let (_d, root) = tmp();
+    let l = FakeLedger::new(&root);
+    let i = FakeInbox::default();
+    let id = ident(Some("w1"), Some(Role::Worker), &root);
+    let decide = |cmd: &str| {
+        decide_raw(
+            "claude",
+            HookEvent::PreTool,
+            &claude("Bash", json!({"command": cmd}), &root),
+            &id,
+            &l,
+            &i,
+        )
+    };
+    for cmd in [
+        "jonggrang task cancel t1 --reason x --agent lead",
+        "jonggrang task done --agent=w2",
+        "./target/debug/jonggrang link send --agent lead --to w2 hi",
+        "cd /x && jonggrang task next --agent w2",
+    ] {
+        let o = decide(cmd);
+        assert_eq!(o.policy, Some("identity-guard"), "{cmd}");
+        assert!(reason(&o).contains("--agent"), "{cmd}");
+    }
+    for cmd in [
+        "jonggrang task next --agent w1",
+        "jonggrang task add --title T --agent pi",
+        "jonggrang hook pre_tool --agent claude",
+        "jonggrang task list",
+        "cargo run -- --agent lead",
+    ] {
+        assert_ne!(decide(cmd).policy, Some("identity-guard"), "{cmd}");
+    }
+}
+
 #[test]
 fn worktree_add_blocked_for_managed() {
     let (_d, root) = tmp();

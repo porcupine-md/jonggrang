@@ -1,5 +1,5 @@
 //! `task *`, `lease list`, `diff`, `agent register`.
-use crate::project::{agent_required, Project};
+use crate::project::Project;
 use crate::style::*;
 use crate::TaskCmd;
 use anyhow::{bail, Context};
@@ -82,10 +82,17 @@ pub fn print_json(v: &impl serde::Serialize) {
     );
 }
 
+/// The agent a task command acts for ([`crate::identity::acting_agent`]):
+/// an agent ancestor wins over `--agent` and `JG_AGENT`.
+fn agent_required(p: &Project, flag: Option<String>) -> anyhow::Result<String> {
+    crate::identity::acting_agent(p, flag).context("no agent: pass --agent <name> or set JG_AGENT")
+}
+
 pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
     let l = &p.ledger;
     match cmd {
         TaskCmd::Import { plan } => {
+            crate::identity::require_lead(p, None, "task import")?;
             let text = std::fs::read_to_string(&plan)
                 .with_context(|| format!("read {}", plan.display()))?;
             let tasks = jg_core::parse_plan(&text)?;
@@ -129,6 +136,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             Ok(0)
         }
         TaskCmd::Add(a) => {
+            crate::identity::require_lead(p, None, "task add")?;
             let role = Role::parse(&a.role).context("--role must be lead, worker or reviewer")?;
             if let Some(prof) = a.profile.as_deref() {
                 let team = crate::team::Team::load_or_default(&p.root)?;
@@ -205,7 +213,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             Ok(0)
         }
         TaskCmd::Next { who } => {
-            let me = agent_required(who.agent)?;
+            let me = agent_required(p, who.agent)?;
             if let Some(t) = l.current_task(&me)? {
                 if json {
                     print_json(&named(l, &t));
@@ -241,7 +249,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             Ok(0)
         }
         TaskCmd::Current { who } => {
-            let me = agent_required(who.agent)?;
+            let me = agent_required(p, who.agent)?;
             match l.current_task(&me)? {
                 Some(t) if json => print_json(&with_memory(p, &named(l, &t))),
                 Some(t) => {
@@ -260,7 +268,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             who,
         } => done(p, id, learnings, commit.into(), who.agent, json),
         TaskCmd::Block { reason, who } => {
-            let me = agent_required(who.agent)?;
+            let me = agent_required(p, who.agent)?;
             if reason.trim().is_empty() {
                 bail!("a reason is required");
             }
@@ -287,7 +295,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             reason,
             who,
         } => {
-            let me = agent_required(who.agent)?;
+            let me = agent_required(p, who.agent)?;
             if on.is_none() && path.is_none() {
                 bail!("give --on <task> and/or --path <path>");
             }
@@ -320,6 +328,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             Ok(0)
         }
         TaskCmd::Retry { id } => {
+            crate::identity::require_lead(p, None, "task retry")?;
             let t = l.retry(&id)?;
             if json {
                 print_json(&named(l, &t));
@@ -341,12 +350,8 @@ fn cancel(
     agent: Option<String>,
     json: bool,
 ) -> anyhow::Result<i32> {
-    let by = crate::project::agent_opt(agent).unwrap_or_else(|| "human".into());
-    if let Ok(a) = p.ledger.get_agent(&by) {
-        if a.role != Role::Lead {
-            bail!("task cancel refused: only the lead may cancel tasks ({by} is a {}); link_send the lead to propose it", a.role.as_str());
-        }
-    }
+    let by = crate::identity::require_lead(p, agent, "task cancel")?
+        .unwrap_or_else(|| "human".into());
     let r = p.ledger.cancel_task(id, &by, reason)?;
     let names = AgentNames::of(&p.ledger);
     let mut told = None;
@@ -404,7 +409,7 @@ fn done(
     json: bool,
 ) -> anyhow::Result<i32> {
     let l = &p.ledger;
-    let me = agent_required(agent)?;
+    let me = agent_required(p, agent)?;
     let learnings = parse_learnings(learnings.as_deref())?;
     let id = match id {
         Some(id) => id,

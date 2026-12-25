@@ -73,11 +73,13 @@ Deployment facts:
   Status: `mcp` and `pane` share one resolver in which an agent ancestor wins over `JG_AGENT`/`--agent`
   (a disagreement is recorded as `identity.mismatch`). The role is always the resolved agent's ledger row,
   never `JG_ROLE` (I8, I11). The hook blocks commands that clear or override `JG_*` before running
-  jonggrang (I5).
-  Not enforced: the plain CLI does not use that resolver. `jonggrang task cancel` takes the caller from
-  `--agent` or `JG_AGENT` (`crates/jg-cli/src/task.rs` `cancel`, `crates/jg-cli/src/project.rs`
-  `agent_opt`), and the identity guard does not look at `--agent`. `jonggrang task add` checks no role at
-  all (`crates/jg-cli/src/task.rs`, `TaskCmd::Add`). So a worker can add or cancel tasks from Bash.
+  jonggrang, or that pass `--agent` naming another agent (I5). Fixed: the lead-only CLI commands use the
+  same resolver and refuse a worker or reviewer (I12). The `task` commands that act for an agent (`next`,
+  `current`, `done`, `block`, `wait`) take it from that resolver too, so `--agent` cannot name someone
+  else under an agent ancestor.
+  Not enforced: `link`, `memory` and `security` CLI commands still take the caller from `--agent` or
+  `JG_AGENT` (`crates/jg-cli/src/project.rs` `agent_opt`). The hook's `--agent` check covers them for
+  managed agents.
   Not enforced: a process with no agent ancestor (for example one started through candi outside the
   hooks, S5/W3) names its agent through env.
 - W3 An agent reaches the candi socket API directly (bypassing `jonggrang pane` space checks) to send
@@ -144,10 +146,12 @@ Deployment facts:
     `crates/jg-hook/src/security.rs` `check_sensitive_file_for`, `SENSITIVE`, `check_secret_command`,
     `check_secret_file_read_for`.
   - I5 For managed agents, a Bash command that clears or overrides `JG_*` identity env before running
-    jonggrang, runs raw `jonggrang runtime`/`candi` pane/agent/tab/workspace/api commands, or runs
-    `git worktree add` is blocked. Enforced: `crates/jg-hook/src/security.rs` `check_identity_override`;
-    `crates/jg-hook/src/decide.rs` `RAW_CANDI`, `WORKTREE_ADD`.
-    Not enforced: `--agent` flags are not checked (see W2).
+    jonggrang, passes `--agent` naming another agent to a jonggrang command, runs raw
+    `jonggrang runtime`/`candi` pane/agent/tab/workspace/api commands, or runs `git worktree add` is
+    blocked. `--agent` is compared by ledger id, so the agent's own id, name or alias passes. `task add`
+    and `hook` take an agent kind there and are skipped. Enforced: `crates/jg-hook/src/security.rs`
+    `check_identity_override`, `jonggrang_agent_flags`; `crates/jg-hook/src/decide.rs` `RAW_CANDI`,
+    `WORKTREE_ADD`.
   - I6 After a Bash command, a changed file under another task's lease is a LEASE VIOLATION when the
     command writes it (redirect, `cp`, `mv`, `sed -i` …) or names it and writes locally. Other changed
     files there emit only a `lease.suspect` event. The change has already happened: the agent is told to
@@ -189,9 +193,13 @@ Deployment facts:
     (winning over env, a mismatch recorded as `identity.mismatch`), else env. The role always comes from
     the agent's ledger row. Enforced: `crates/jg-cli/src/identity.rs` `resolve`,
     `crates/jg-cli/src/link.rs` `mcp_identity`, `crates/jg-mcp/src/lib.rs` `ledger_role`.
-  - I12 The MCP task_add and agent-management tools are refused unless the caller's role is lead.
-    Enforced: `crates/jg-mcp/src/lib.rs` `task_add`, `lead_only`.
-    Not enforced: the same actions through the CLI (see W2).
+  - I12 The MCP task_add and agent-management tools are refused unless the caller's role is lead. The
+    same actions through the CLI are refused for a worker or reviewer: `task add`, `cancel`, `retry`,
+    `import`, `agent add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename`, and `team
+    apply`. The CLI caller comes from the same resolver as MCP. A human with no agent identity keeps full
+    access. A refusal is recorded as `identity.refused`. Enforced: `crates/jg-mcp/src/lib.rs` `task_add`,
+    `lead_only`; `crates/jg-cli/src/identity.rs` `require_lead`, `crates/jg-cli/src/task.rs` `run`,
+    `crates/jg-cli/src/main.rs` `lead_only_command`.
   - I13 Once the binary at the server's exe path changes (dev/ino/mtime/len), every result carries the
     stale warning and task_done is refused unless `allow_stale`. Enforced: `crates/jg-mcp/src/stale.rs`
     `live_exe`, `Stamp`; `crates/jg-mcp/src/lib.rs` (task_done dispatch).

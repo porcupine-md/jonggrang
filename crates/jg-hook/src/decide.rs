@@ -258,6 +258,13 @@ fn pre_tool(st: &mut St) -> Block {
         if let Some(r) = security::check_identity_override(cmd) {
             return Some(("identity-guard", r));
         }
+        // `--agent <other>` on a jonggrang command poses as another agent
+        // (compared by ledger id, so the own name or alias passes).
+        for other in security::jonggrang_agent_flags(cmd) {
+            if canon_agent(st.ledger, &other) != agent {
+                return Some(("identity-guard", security::agent_flag_denial(&other, &agent)));
+            }
+        }
     }
 
     let role = st.id.role.unwrap_or(Role::Worker);

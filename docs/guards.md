@@ -221,6 +221,32 @@ files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
 
+## Who runs a command
+
+An agent cannot act as another agent, or as the lead, from Bash.
+
+- jonggrang finds the caller from its process ancestors: the nearest one
+  that runs as an agent of this project. That wins over `JG_AGENT` and
+  `--agent`. A human's shell has no such ancestor.
+- Only the lead or a human may run these commands. A worker or reviewer is
+  refused with `… refused: only the lead may run it`:
+
+  | Group | Commands |
+  |---|---|
+  | tasks | `task add`, `task cancel`, `task retry`, `task import` |
+  | agents | `agent add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename` |
+  | team | `team apply` |
+
+- `task next`, `current`, `done`, `block` and `wait` act for the resolved
+  agent. Under an agent ancestor, `--agent` cannot name someone else.
+- The hook blocks a jonggrang command whose `--agent` names another agent.
+  The agent's own id, name or alias passes. `task add --agent` and
+  `hook --agent` take an agent kind, so they are not checked.
+- The hook also blocks a command that clears or sets `JG_AGENT`, `JG_ROLE`,
+  `JG_ROOT` or the candi pane variables before it runs jonggrang.
+- Refusals are recorded as `identity.refused` events. A different
+  `JG_AGENT` under an agent ancestor is recorded as `identity.mismatch`.
+
 ## Secrets in the environment
 
 Agent panes start without secret-looking
