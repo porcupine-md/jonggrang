@@ -1,0 +1,19 @@
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run tests
+        run: cargo test --lib
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo clippy -- -D warnings
+      - name: Build docs
+        run: |
+          cargo doc
+          echo done

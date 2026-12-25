@@ -1,0 +1,6 @@
+{"jobs":[
+ {"name":"test","conclusion":"failure","steps":[
+   {"name":"Checkout","conclusion":"success"},
+   {"name":"Run tests","conclusion":"failure"}]},
+ {"name":"lint","conclusion":"success","steps":[{"name":"Clippy","conclusion":"success"}]}
+]}

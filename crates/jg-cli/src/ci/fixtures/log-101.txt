@@ -1,0 +1,8 @@
+test	Run tests	2026-12-24T10:00:00.1234567Z running 3 tests
+test	Run tests	2026-12-24T10:00:01.1234567Z test store::adds ... FAILED
+test	Run tests	2026-12-24T10:00:01.2234567Z thread 'store::adds' panicked at src/store.rs:12:5:
+test	Run tests	2026-12-24T10:00:01.3234567Z assertion failed: left == right
+test	Run tests	2026-12-24T10:00:01.4234567Z   at /home/runner/work/app/app/src/lib.rs:3
+test	Run tests	2026-12-24T10:00:01.5234567Z env GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789
+test	Run tests	2026-12-24T10:00:01.6234567Z missing/file.rs does not exist
+test	Run tests	2026-12-24T10:00:02.0000000Z error: test failed, to rerun pass `--lib`

@@ -1,0 +1,112 @@
+# CI reactions with a fake gh on PATH (docs/ci.md).
+#
+# The sandbox repo gets a bare remote and pushes to it, so the current
+# branch has an upstream. The fake gh answers `run list` with one failed
+# run for any commit, `run view --json jobs` with a failed `test` job and
+# `run view --log-failed` with a log that names src/app.py and carries a
+# token. Then:
+# - `ci watch` (no --sha: the upstream commit) adds ci-fix-<sha>-test, with
+#   the log in its goal, the token redacted, src/app.py leased and the
+#   workflow step as its gate;
+# - two more pushed commits fail the same job: the second gets a task, the
+#   third hits max_attempts (2) and adds none;
+# - `ci status` lists the commits and their tasks;
+# - with gh logged out, `ci watch` refuses and `ci status` says why.
+name: ci-react
+description: a failed CI run on a pushed commit becomes a fix task; the limit holds; gh logged out means off
+timeout: 120
+covers:
+  - "crates/jg-cli/src/ci.rs"
+  - "crates/jg-cli/src/ci/**"
+  - "e2e/29-ci-react.yaml"
+env:
+  FAKE_GH_DIR: "${E2E_SANDBOX}/gh"
+files:
+  src/app.py: "def add(a, b):\n    return a - b\n"
+  .github/workflows/ci.yml: |
+    name: CI
+    on: [push]
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - name: Unit tests
+            run: grep -q "a + b" src/app.py
+  jonggrang.yaml: |
+    ci:
+      react: true
+      max_attempts: 2
+steps:
+  - name: a fake gh and a remote to push to
+    run: |
+      set -e
+      mkdir -p "$FAKE_GH_DIR/bin"
+      cat > "$FAKE_GH_DIR/bin/gh" <<'EOF'
+      #!/bin/sh
+      d="$FAKE_GH_DIR"
+      echo "$*" >> "$d/calls.log"
+      case "$1 $2" in
+        "--version "*) echo "gh version 2.60.0 (fake)" ;;
+        "auth status") [ -f "$d/logged-out" ] && { echo "not logged in" >&2; exit 1; }; echo ok ;;
+        "run list")
+          n=$(wc -l < "$d/calls.log")
+          printf '[{"databaseId":%s,"name":"CI","workflowName":"CI","status":"completed","conclusion":"failure","headBranch":"main","url":"https://example.invalid/run/%s"}]\n' "$n" "$n" ;;
+        "run view")
+          case "$*" in
+            *--log-failed*)
+              printf 'test\tUnit tests\t2026-12-24T10:00:00.0000000Z FAIL src/app.py:2 add(1, 2) == -1\n'
+              printf 'test\tUnit tests\t2026-12-24T10:00:01.0000000Z GITHUB_TOKEN=ghp_e2eabcdefghijklmnopqrstuvwxyz012345\n' ;;
+            *) echo '{"jobs":[{"name":"test","conclusion":"failure","steps":[{"name":"Unit tests","conclusion":"failure"}]}]}' ;;
+          esac ;;
+        *) echo "fake gh: $*" >&2; exit 2 ;;
+      esac
+      EOF
+      chmod +x "$FAKE_GH_DIR/bin/gh"
+      git init -q --bare "$E2E_SANDBOX/remote.git"
+      git remote add origin "$E2E_SANDBOX/remote.git"
+      git push -q -u origin HEAD:main 2>&1
+      git branch -q -u origin/main
+      git rev-parse --short=7 HEAD
+    expect: '([0-9a-f]{7})'
+    save: SHA1
+  - name: watch the pushed commit
+    run: PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci watch
+    expect: 'added ci-fix-${SHA1}-test'
+  - task: {id: "ci-fix-${SHA1}-test", status: queued}
+  - name: the goal holds the log, redacted, and the gate is the workflow step
+    run: jonggrang --json task get "ci-fix-${SHA1}-test"
+    expect: 'FAIL src/app.py:2'
+    not_expect: 'ghp_e2eabcdefghijklmnopqrstuvwxyz012345'
+  - run: jonggrang --json task get "ci-fix-${SHA1}-test"
+    expect: 'grep -q \\"a \+ b\\" src/app.py'
+  - run: jonggrang --json task get "ci-fix-${SHA1}-test"
+    expect: '"paths":\s*\[\s*"src/app.py"\s*\]'
+  - name: a second pushed commit fails the same job
+    run: |
+      set -e
+      echo "# 2" >> src/app.py && git commit -qam two && git push -q 2>&1
+      PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci watch
+    expect: 'added ci-fix-[0-9a-f]{7}-test'
+  - name: the third hits max_attempts
+    run: |
+      set -e
+      echo "# 3" >> src/app.py && git commit -qam three && git push -q 2>&1
+      PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci watch
+    expect: 'test hit the limit'
+    not_expect: 'added ci-fix'
+  - name: two fix tasks in all
+    run: jonggrang task list | grep -c '^.*ci-fix-'
+    expect: '(?m)^2$'
+  - name: ci status lists the commits and their tasks
+    run: PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci status
+    expect: 'fix task ci-fix-${SHA1}-test'
+  - name: gh logged out means off
+    run: |
+      touch "$FAKE_GH_DIR/logged-out"
+      PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci watch
+    exit: nonzero
+    expect: 'not logged in'
+  - name: ci status says why it is off (doctor uses the same check)
+    run: PATH="$FAKE_GH_DIR/bin:$PATH" jonggrang ci status
+    expect: 'ci off: gh is not logged in'
