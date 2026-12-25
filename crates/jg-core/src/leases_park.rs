@@ -165,3 +165,149 @@ impl SqliteLedger {
         self.read(|tx| tx_leases(tx, "WHERE holder = ?1", &[&PARKED]))
     }
 }
+
+// ───────────────────────── hand off a touched file ─────────────────────────
+//
+// `lease_release {glob, commit: true}`: a task gives up a file it already
+// touched before its own task_done, so another task can edit it (a shared
+// hot file such as main.rs). The task's change to those files is committed
+// first, as a partial task commit, and the files leave its touched list.
+// Leases are exclusive, so the file's change since the task's recorded base
+// is the task's alone; the commit is refused when that base differs from
+// HEAD (someone's change was there before the task touched the file).
+
+/// What [`SqliteLedger::release_lease_commit`] did.
+#[derive(Debug)]
+pub struct Handed {
+    pub released: crate::leasereq::Released,
+    /// The partial commit, when there was a change to commit.
+    pub commit: Option<String>,
+    /// The files in that commit.
+    pub paths: Vec<String>,
+}
+
+/// The `Jonggrang-Partial` trailer of a partial task commit.
+pub const PARTIAL_TRAILER: &str = "Jonggrang-Partial: true";
+
+/// The file at HEAD as text; `None` when HEAD has no such file.
+fn head_text(root: &Path, path: &str) -> Option<String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["show", &format!("HEAD:./{path}")])
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The message of a partial commit: `<id> (partial): <title>`, a line on
+/// what it holds, and the task commit's trailers plus [`PARTIAL_TRAILER`].
+pub fn partial_message(task: &Task, paths: &[String]) -> String {
+    let full = crate::task_commit_message_with(task, &CommitFields::default());
+    let trailers = full
+        .find("\nJonggrang-Task:")
+        .map(|i| &full[i + 1..])
+        .unwrap_or("");
+    let task_line = format!("Jonggrang-Task: {}\n", task.id);
+    let trailers = trailers.replacen(&task_line, &format!("{task_line}{PARTIAL_TRAILER}\n"), 1);
+    let list: Vec<String> = paths.iter().map(|p| format!("- {p}")).collect();
+    format!(
+        "{} (partial): {}\n\nPartial commit: the task's change to the files below, committed\n\
+         before task_done so another task can edit them. The rest of the task\n\
+         comes in its own commit.\n\n{}\n\n{trailers}",
+        task.id,
+        task.title,
+        list.join("\n")
+    )
+}
+
+impl SqliteLedger {
+    /// `lease_release {glob, commit: true}`: commit what `agent`'s current
+    /// task changed in the touched files under the lease globs `glob`
+    /// covers (one partial commit, [`PARTIAL_TRAILER`]), drop them from its
+    /// touched list, then release those globs. Refused, changing nothing,
+    /// when a touched file's base differs from HEAD.
+    pub fn release_lease_commit(&self, agent: &str, glob_: &str) -> Result<Handed> {
+        let g = crate::glob::normalize(glob_.trim());
+        let me = self.read(|tx| crate::tx_canon(tx, agent))?;
+        let Some(task) = self.current_task(&me)? else {
+            return Err(Error::Refused(
+                "you have no current task; call task_next first".into(),
+            ));
+        };
+        let mine = self.read(|tx| tx_leases(tx, "WHERE task_id = ?1", &[&task.id]))?;
+        let targets: Vec<String> = mine
+            .iter()
+            .filter(|l| l.glob == g || crate::glob::matches(&g, &l.glob))
+            .map(|l| l.glob.clone())
+            .collect();
+        let under = |p: &str| targets.iter().any(|t| crate::glob::matches(t, p));
+        let touched: Vec<Touched> = self
+            .touched(&task.id)?
+            .into_iter()
+            .filter(|t| under(&t.path))
+            .collect();
+        if targets.is_empty() || touched.is_empty() {
+            // Nothing to hand off: the plain release says what is wrong, if anything.
+            let released = self.release_lease(&me, glob_)?;
+            return Ok(Handed {
+                released,
+                commit: None,
+                paths: vec![],
+            });
+        }
+        let root = self.root.clone();
+        let mixed: Vec<String> = touched
+            .iter()
+            .filter(|t| head_text(&root, &t.path) != t.base)
+            .map(|t| format!("`{}`", t.path))
+            .collect();
+        if !mixed.is_empty() {
+            return Err(Error::Refused(format!(
+                "not released: {} changed between HEAD and the moment your task {} first \
+                 touched it, so its commit would carry a change that is not yours. Keep the \
+                 lease until task_done, or ask the lead",
+                mixed.join(", "),
+                task.id
+            )));
+        }
+        let changed: Vec<String> = gate::changed_paths(&root);
+        let mut paths: Vec<String> = changed.iter().filter(|p| under(p)).cloned().collect();
+        paths.sort();
+        paths.dedup();
+        let mut commit = None;
+        if !paths.is_empty() && gate::is_work_tree(&root) {
+            let mut shown = task.clone();
+            if let Some(a) = &task.assignee {
+                shown.assignee = Some(self.get_agent(a).map(|x| x.name).unwrap_or(a.clone()));
+            }
+            commit = gate::commit_paths(&root, &paths, &partial_message(&shown, &paths))?;
+        }
+        let forget: Vec<String> = touched.iter().map(|t| t.path.clone()).collect();
+        self.write(|tx| {
+            for p in &forget {
+                tx.execute(
+                    "DELETE FROM bases WHERE task_id = ?1 AND path = ?2",
+                    params![task.id, p],
+                )
+                .ctx("forget touched")?;
+            }
+            tx_emit(
+                tx,
+                "task.commit_partial",
+                Some(&task.id),
+                Some(&me),
+                &json!({ "commit": commit, "paths": paths, "globs": targets }),
+            )?;
+            Ok(())
+        })?;
+        let released = self.release_lease(&me, glob_)?;
+        Ok(Handed {
+            released,
+            commit,
+            paths,
+        })
+    }
+}

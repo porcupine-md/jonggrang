@@ -316,9 +316,10 @@ impl SqliteLedger {
                 let list: Vec<String> = hit.iter().map(|p| format!("`{p}`")).collect();
                 return Err(Error::Refused(format!(
                     "not released: your task {} already touched {} under `{g}`; touched files \
-                     stay leased until the task is done (they are part of its commit). Release \
-                     a narrower lease glob that holds none of them, or tell the requester when \
-                     you will be done",
+                     stay leased until the task is done (they are part of its commit). To hand \
+                     them off now, call lease_release {{glob, commit: true}}: your change to them \
+                     is committed first as a partial commit. Or release a narrower lease glob \
+                     that holds none of them, or tell the requester when you will be done",
                     cur.id,
                     list.join(", ")
                 )));

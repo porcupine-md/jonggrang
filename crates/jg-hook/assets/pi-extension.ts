@@ -264,8 +264,9 @@ export default function (pi: ExtensionAPI) {
     path: Type.String({ description: "The file you need to edit, relative to the project root" }),
     reason: Type.String({ description: "Why you need it (what you will change), shown to the holder" }),
   }));
-  mcpTool("lease_release", "Lease: release", "Give up lease globs of your current task (e.g. to answer a lease request). Whole globs only; refused, releasing nothing, when your task already touched a file under them.", Type.Object({
+  mcpTool("lease_release", "Lease: release", "Give up lease globs of your current task (e.g. to answer a lease request). Whole globs only; refused, releasing nothing, when your task already touched a file under them, unless commit is true: then your change to them is committed first as a partial task commit.", Type.Object({
     glob: Type.String({ description: "A lease glob of your task (as jg_lease_list shows it), or a broader glob covering several" }),
+    commit: Type.Optional(Type.Boolean({ description: "Hand off touched files: commit your change to them now (partial commit, no gate), then release" })),
   }));
   mcpTool("lease_requests", "Lease: requests", "List open lease requests addressed to you (answer with jg_lease_release or jg_link_send) and sent by you.", none);
   mcpTool("lease_extend", "Lease: extend", "Add a file glob to your current task's leases so you may edit it. Fails if another task holds an overlapping lease.", Type.Object({

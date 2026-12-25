@@ -165,6 +165,40 @@ own task touched a file under it) or replies why not; `lease_requests` lists
 the open ones. The lead sees `⇄ lease request #7: …` in its board update and
 steps in only if they cannot agree.
 
+## Hand off a touched file
+
+Some files need a small edit from many tasks, such as `main.rs`, `team.rs` or
+the README index. The first task that touches one holds it until its own
+`task_done`. Then the other tasks wait, and the holder's gate runs over their
+half-done work. To let go of such a file early, the holder calls:
+
+```
+lease_release {glob: "crates/jg-cli/src/main.rs", commit: true}
+```
+
+| Step | What happens |
+|---|---|
+| check | each touched file under the glob must match HEAD at the moment the task first touched it. If not, it is refused and nothing changes |
+| commit | the task's change to the files under the glob is committed alone, as `<task> (partial): <title>` with a `Jonggrang-Partial: true` trailer. No gate runs |
+| forget | the files leave the task's touched list, so its final commit does not take them again |
+| release | the lease globs go, and open lease requests for them are answered |
+
+The next task leases the file and edits it on top of that commit. Its own
+commit holds only its own change. If the first task needs the file again, it
+leases it again, and its new change goes into its final commit.
+
+Partial commits can land before the task's gate has run. The task's final gate
+still covers that change.
+
+Why a partial commit and not shared leases. Leases stay exclusive, so a
+file's change since a task first touched it belongs to that task alone. That
+makes "commit only this task's hunk" a whole-file commit, which needs no new
+patch tracking. Shared leases with hunk tracking (several tasks editing one
+file at once) would need every Edit's old and new text, a merge at commit
+time, and a rule for overlapping hunks. A task that wrote a file with Bash or
+Write would leave no hunks to track. The partial commit keeps today's model
+and adds one step to it.
+
 A lease can outlive its task, for example when the task is done or gone
 from the ledger. `jonggrang doctor` reports it as a stuck lease. The lead or a
 human frees it with `jonggrang lease release --task <task>`. A running task's

@@ -24,7 +24,7 @@ pub mod usage;
 pub(crate) use agents::tx_agent_model;
 pub use agents::{valid_profile_name, AgentModel};
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
-pub use leases_park::{is_parked, PARKED as PARKED_HOLDER};
+pub use leases_park::{is_parked, Handed, PARKED as PARKED_HOLDER, PARTIAL_TRAILER};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.
 pub fn db_path(root: &Path) -> PathBuf {

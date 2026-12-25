@@ -26,9 +26,10 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "lease_release",
-            "Give up lease globs of your current task (e.g. to answer a lease_request). Whole globs only: every lease glob the given glob covers is released. Refused, releasing nothing, when your task already touched a file under them. Open requests for released paths are answered (the requesters get a link message).",
+            "Give up lease globs of your current task (e.g. to answer a lease_request). Whole globs only: every lease glob the given glob covers is released. Refused, releasing nothing, when your task already touched a file under them, unless commit is true: then your change to those files is committed first as a partial task commit (only your task's change; refused when the file was already changed before you touched it), so another task can edit a shared file before your task is done. Open requests for released paths are answered (the requesters get a link message).",
             json!({
                 "glob": {"type": "string", "description": "A lease glob of your task (as lease_list shows it), or a broader glob covering several."},
+                "commit": {"type": "boolean", "description": "Hand off touched files: commit your change to them now (partial commit, no gate), then release. Default false."},
             }),
             &["glob"],
         ),
@@ -99,8 +100,8 @@ fn lease_request(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let body = format!(
         "lease_request #{id}: {asker} (task {from}) asks you to release `{path}`, which your \
          task {to} leases as `{glob}`.{why}\nTo answer: if you do not need it, call \
-         lease_release {{glob: \"{glob}\"}} ({asker} is told automatically; refused if your task \
-         already touched files under it). Otherwise link_send {asker} why not and when you \
+         lease_release {{glob: \"{glob}\"}} ({asker} is told automatically; if your task \
+         already touched files under it, add commit: true to commit your change to them first). Otherwise link_send {asker} why not and when you \
          expect to be done, or make the change for them.",
         id = r.id,
         from = r.from_task,
@@ -121,7 +122,21 @@ fn lease_release(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let me = srv.me()?;
     let glob = req_str(args, "glob")?;
     let l = ledger(srv)?;
-    let rel = l.release_lease(me, &glob).map_err(fmt_err)?;
+    let commit = args.get("commit").and_then(Value::as_bool).unwrap_or(false);
+    let mut partial = None;
+    let rel = if commit {
+        let h = l.release_lease_commit(me, &glob).map_err(fmt_err)?;
+        if let Some(c) = &h.commit {
+            partial = Some(format!(
+                " Partial commit {} holds your change to {}; it is no longer in your task's touched list.",
+                &c[..c.len().min(10)],
+                h.paths.join(", ")
+            ));
+        }
+        h.released
+    } else {
+        l.release_lease(me, &glob).map_err(fmt_err)?
+    };
     let names = AgentNames::of(srv.ledger);
     let mut told = Vec::new();
     for r in &rel.answered {
@@ -143,6 +158,9 @@ fn lease_release(srv: &Server, args: &Map<String, Value>) -> ToolOut {
         rel.task_id,
         globs.join(", ")
     );
+    if let Some(p) = partial {
+        out.push_str(&p);
+    }
     if !told.is_empty() {
         out.push_str(&format!(" Answered requests: {}.", told.join(", ")));
     }
