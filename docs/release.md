@@ -107,6 +107,37 @@ on these names. Do not change them without changing all three.
   installs it explicitly, so keep the version in `.github/workflows/ci.yml`
   (`Install Rust (candi)`) in sync with that file.
 
+### Action pins
+
+Every `uses:` in `.github/workflows/` and `candi/.github/workflows/` is
+pinned to a full commit SHA. A `# vX.Y.Z` comment names the tag. Never pin
+to a bare `@vN` tag: CI checks for it.
+
+To bump an action:
+
+1. Find the tag: `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name`.
+2. Get its commit: `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`. If
+   `object.type` is `tag`, the tag is annotated. Then run
+   `gh api repos/<owner>/<repo>/git/tags/<sha> --jq .object.sha` to get the
+   commit.
+3. Check that its `action.yml` says `using: node24` or `composite`.
+4. Read the release notes of every new major for input changes.
+
+The last bump moved everything off Node 20:
+
+| Action | From | To | Note |
+|---|---|---|---|
+| `actions/upload-artifact` | v4.6.2 | v7.0.2 | Node 24. We keep the default zip upload. |
+| `actions/download-artifact` | v4.3.0 | v8.0.2 | Node 24. A digest mismatch now fails the run. We download by name or pattern, so the v5 path change for single downloads by ID does not apply. |
+| `Swatinem/rust-cache` | untagged v2 commit | v2.9.3 | Same major. Already ran on Node 24. |
+
+These already run on Node 24 or are composite. They stay on their major:
+`actions/checkout` v6.0.3, `actions/cache` v6.1.0, `vercel-labs/setup-zig`
+v1.0.2, `oven-sh/setup-bun` v2.2.0, `dtolnay/rust-toolchain` v1,
+`taiki-e/install-action` v2.87.22, `cachix/install-nix-action` v31.11.1.
+`dtolnay/rust-toolchain` has no release tags, only branches, so its comment
+stays `# v1`.
+
 ## Dry run
 
 To build everything without publishing:
