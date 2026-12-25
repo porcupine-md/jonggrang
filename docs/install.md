@@ -3,7 +3,20 @@
 Linux and macOS, x86_64 and arm64. No sudo. Windows is not supported yet.
 
 ```bash
+curl -fsSL https://jonggrang.dev/install.sh | sh
+```
+
+`jonggrang.dev/install.sh` redirects to [`install.sh`](../install.sh) in this
+repository. If the redirect is down, use the file directly:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+```
+
+Or install with [Homebrew](#homebrew):
+
+```bash
+brew install porcupine-md/tap/jonggrang
 ```
 
 The installer:
@@ -50,9 +63,9 @@ Set these in the environment of `sh`:
 
 ```bash
 # pin a version
-curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | JONGGRANG_VERSION=v0.30.0 sh
+curl -fsSL https://jonggrang.dev/install.sh | JONGGRANG_VERSION=v0.30.0 sh
 # install somewhere else
-curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | JONGGRANG_INSTALL_DIR=~/bin sh
+curl -fsSL https://jonggrang.dev/install.sh | JONGGRANG_INSTALL_DIR=~/bin sh
 ```
 
 Put the install directory on `PATH`. The installer tells you when it is not.

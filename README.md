@@ -17,7 +17,7 @@ A real session: Claude Code, a lead and one worker, one small task.
 Install on Linux or macOS, no sudo:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+curl -fsSL https://jonggrang.dev/install.sh | sh
 ```
 
 Or install with Homebrew on macOS or Linux:

@@ -293,7 +293,7 @@ prompt='\$ *$'
 
 wait_prompt 10
 sleep 1
-type_cmd "curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh"
+type_cmd "curl -fsSL https://jonggrang.dev/install.sh | sh"
 wait_for 'Run onboarding now' 60
 sleep 1.5
 type_cmd "y"

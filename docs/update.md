@@ -27,7 +27,7 @@ guard apply as for any update.
 `install.sh` takes the same pin:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh \
+curl -fsSL https://jonggrang.dev/install.sh \
   | JONGGRANG_VERSION=v0.30.0 sh
 ```
 
@@ -117,7 +117,7 @@ This holds for `--check`, `--yes`, `--version` and `--force` too. With
   into a directory you own instead:
 
   ```sh
-  curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh \
+  curl -fsSL https://jonggrang.dev/install.sh \
     | JONGGRANG_INSTALL_DIR="$HOME/.local/bin" sh
   ```
 

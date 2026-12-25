@@ -379,6 +379,7 @@ serves the new files.
 | `tools/build-docs.py` | builds `docs/*.html` from this repository's `docs/` |
 | `wrangler.jsonc` | the deploy config: Workers Builds runs `npx wrangler deploy`, which serves the folder as static files |
 | `.assetsignore` | files that are not served: `.git`, `tools`, the config |
+| `_redirects` | `/install.sh` and `/install` redirect (302) to `install.sh` on this repository's `main`, so `curl -fsSL https://jonggrang.dev/install.sh \| sh` runs the script from here |
 
 If a push gets no check run, the Git connection in Cloudflare is the first
 thing to check. Workers Builds needs `wrangler.jsonc` to deploy.

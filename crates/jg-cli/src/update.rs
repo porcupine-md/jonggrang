@@ -30,7 +30,7 @@ const DEFAULT_BASE: &str = "https://github.com/porcupine-md/jonggrang/releases";
 const API_LATEST: &str = "https://api.github.com/repos/porcupine-md/jonggrang/releases/latest";
 const API_RELEASES: &str =
     "https://api.github.com/repos/porcupine-md/jonggrang/releases?per_page=50";
-const INSTALLER: &str = "https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh";
+const INSTALLER: &str = "https://jonggrang.dev/install.sh";
 /// What a Homebrew install runs instead of `jonggrang update`.
 pub const BREW_UPGRADE: &str = "brew upgrade jonggrang";
 /// `--check` exit code when a newer release exists.

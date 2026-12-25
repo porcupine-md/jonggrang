@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the jonggrang release binary (Linux, macOS).
 #
-#   curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+#   curl -fsSL https://jonggrang.dev/install.sh | sh
 #
 # Environment:
 #   JONGGRANG_VERSION        release tag to install, e.g. v0.30.0 (default: latest)
