@@ -56,6 +56,7 @@ impl Data {
             snap: Snapshot {
                 tasks: Vec::new(),
                 ready: Default::default(),
+                waits_lease: Default::default(),
                 agents: Vec::new(),
                 leases: Vec::new(),
                 events: Vec::new(),
@@ -601,7 +602,22 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             Style::new()
         };
         // A waiting task shows what it waits on before its title: ⏳t2.
+        // A dep-ready task another task's lease blocks shows that task:
+        // lease:t2.
         let mut tw = title_w;
+        if let Some(h) = d
+            .snap
+            .waits_lease
+            .get(&t.id)
+            .filter(|_| t.status == TaskStatus::Queued)
+        {
+            let mark = format!("lease:{h} ");
+            let mw = Line::raw(mark.as_str()).width();
+            if mw + 4 <= tw {
+                spans.push(Span::styled(mark, Style::new().fg(Color::Yellow)));
+                tw -= mw;
+            }
+        }
         if let Some(w) = d
             .snap
             .wait_of(&t.id)
@@ -1019,6 +1035,16 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     )];
     if t.status == TaskStatus::Queued && d.snap.ready.contains(&t.id) {
         head.push(Span::styled(" (ready)", accent()));
+    } else if let Some(h) = d
+        .snap
+        .waits_lease
+        .get(&t.id)
+        .filter(|_| t.status == TaskStatus::Queued)
+    {
+        head.push(Span::styled(
+            format!(" (waits lease: {h})"),
+            Style::new().fg(Color::Yellow),
+        ));
     }
     if let Some(a) = &t.assignee {
         head.push(Span::styled("  ", dim()));
@@ -3107,6 +3133,7 @@ mod tests {
             snap: Snapshot {
                 tasks,
                 ready,
+                waits_lease: Default::default(),
                 agents: vec![
                     agent("lead", "claude", "idle", Some(0.21), "w1-p1"),
                     agent("worker-1", "claude", "working", Some(0.47), "w1-p3"),
@@ -3433,6 +3460,27 @@ mod tests {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
         }
         assert!(!out.contains("deadlock"), "{out}");
+    }
+
+    /// A dep-ready task another task's lease blocks is not shown as ready:
+    /// the list names the holder before the title, the detail says why.
+    #[test]
+    fn board_with_a_lease_blocked_task() {
+        let mut d = data();
+        let t6 = d.snap.tasks.iter().find(|t| t.id == "t6").unwrap();
+        assert_eq!(t6.status, TaskStatus::Queued);
+        d.snap.ready.remove("t6");
+        d.snap.waits_lease.insert("t6".into(), "t2".into());
+        let ui = Ui {
+            sel: Some("t6".into()),
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 140, 34);
+        assert!(widest(&out) <= 140, "{out}");
+        for want in ["lease:t2 ", "(waits lease: t2)"] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        assert!(!out.contains("(ready)"), "{out}");
     }
 
     #[test]

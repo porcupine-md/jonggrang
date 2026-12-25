@@ -69,8 +69,12 @@ Unknown fields are errors. Ids already on the board are skipped. See
 The same flags exist on `task add`: `--title` (required), `--goal`, `--paths`
 (comma-separated), `--deps`, `--agent`, `--role`, `--accept`, `--id`.
 
-A task is ready when it is queued and every dependency is done. `task list
---status queued` filters the board. Statuses: `queued`, `claimed`, `running`,
+A task is ready when it is queued, every dependency is done, and no other
+task holds a lease that overlaps its paths. That is the task `task next`
+would hand out. A queued task that waits only on another task's lease shows
+`waits lease: <task>` in `task list`, `task get` and the board. Their
+`--json` output has `"ready": false` and `"waits_lease": "<task>"`.
+`task list --status queued` filters the board. Statuses: `queued`, `claimed`, `running`,
 `waiting`, `approval` (gate passed, awaiting a reviewer), `review` (gate
 failed), `blocked`, `done`, `cancelled` (dropped by the lead with `task cancel
 tN --reason "…"`; its queued dependents become blocked).

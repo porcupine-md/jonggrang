@@ -6,7 +6,6 @@ use anyhow::{bail, Context};
 use clap::Args;
 use jg_proto::*;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::io::IsTerminal;
 
 /// The repo's commit convention lines for `task done`: rendered into the
@@ -185,11 +184,15 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 None => None,
             };
             let tasks = l.list_tasks(st)?;
-            let ready: HashSet<String> = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
+            // Ready as task_next sees it: deps done and no other task's lease
+            // in the way (those show `waits lease: <task>`).
+            let (ready, held) = crate::board::claimable(&l.ready_tasks()?, &l.leases()?);
             if json {
                 let v: Vec<Value> = tasks
                     .iter()
-                    .map(|t| with_ready(&named(l, t), ready.contains(&t.id)))
+                    .map(|t| {
+                        with_ready(&named(l, t), ready.contains(&t.id), held.get(&t.id).map(String::as_str))
+                    })
                     .collect();
                 print_json(&v);
             } else if tasks.is_empty() {
@@ -197,18 +200,21 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             } else {
                 let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
                 for t in &tasks {
-                    println!("{}", task_line(&named(l, t), ready.contains(&t.id), id_w));
+                    let lease = held.get(&t.id).map(String::as_str);
+                    println!("{}", task_line(&named(l, t), ready.contains(&t.id), lease, id_w));
                 }
             }
             Ok(0)
         }
         TaskCmd::Get { id } => {
             let t = l.get_task(&id)?;
-            let ready = l.ready_tasks()?.iter().any(|r| r.id == t.id);
+            let (ready, held) = crate::board::claimable(&l.ready_tasks()?, &l.leases()?);
+            let lease = held.get(&t.id).map(String::as_str);
+            let ready = ready.contains(&t.id);
             if json {
-                print_json(&with_ready(&named(l, &t), ready));
+                print_json(&with_ready(&named(l, &t), ready, lease));
             } else {
-                print_task(&named(l, &t), ready, &l.touched(&t.id).unwrap_or_default());
+                print_task(&named(l, &t), ready, lease, &l.touched(&t.id).unwrap_or_default());
             }
             Ok(0)
         }
@@ -224,7 +230,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                         me,
                         bold(&t.id)
                     );
-                    print_task(&named(l, &t), false, &[]);
+                    print_task(&named(l, &t), false, None, &[]);
                 }
                 return Ok(0);
             }
@@ -234,7 +240,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                         print_json(&with_memory(p, &named(l, &t)));
                     } else {
                         println!("{} {} claimed {}", green("✔"), me, bold(&t.id));
-                        print_task(&named(l, &t), false, &[]);
+                        print_task(&named(l, &t), false, None, &[]);
                         print_memory(p, &t);
                     }
                 }
@@ -253,7 +259,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             match l.current_task(&me)? {
                 Some(t) if json => print_json(&with_memory(p, &named(l, &t))),
                 Some(t) => {
-                    print_task(&named(l, &t), false, &l.touched(&t.id).unwrap_or_default());
+                    print_task(&named(l, &t), false, None, &l.touched(&t.id).unwrap_or_default());
                     print_memory(p, &t);
                 }
                 None if json => println!("null"),
@@ -558,15 +564,20 @@ fn named(l: &dyn Ledger, t: &Task) -> Task {
     t
 }
 
-fn with_ready(t: &Task, ready: bool) -> Value {
+/// `ready`: task_next would hand it out now. `lease`: the task whose lease
+/// blocks this dep-ready one.
+fn with_ready(t: &Task, ready: bool, lease: Option<&str>) -> Value {
     let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
         m.insert("ready".into(), json!(ready));
+        if let Some(h) = lease {
+            m.insert("waits_lease".into(), json!(h));
+        }
     }
     v
 }
 
-fn task_line(t: &Task, ready: bool, id_w: usize) -> String {
+fn task_line(t: &Task, ready: bool, lease: Option<&str>, id_w: usize) -> String {
     let icon = status_color(t.status, status_icon(t.status));
     let st = status_color(t.status, &format!("{:<9}", t.status.as_str()));
     let who = t
@@ -577,6 +588,8 @@ fn task_line(t: &Task, ready: bool, id_w: usize) -> String {
     let extra = if t.status == TaskStatus::Queued {
         if ready {
             cyan("ready")
+        } else if let Some(h) = lease {
+            yellow(&format!("waits lease: {h}"))
         } else {
             dim(&format!("waits {}", t.deps.join(",")))
         }
@@ -591,8 +604,8 @@ fn task_line(t: &Task, ready: bool, id_w: usize) -> String {
     )
 }
 
-fn print_task(t: &Task, ready: bool, touched: &[Touched]) {
-    println!("{}", task_line(t, ready, id_width([t.id.as_str()])));
+fn print_task(t: &Task, ready: bool, lease: Option<&str>, touched: &[Touched]) {
+    println!("{}", task_line(t, ready, lease, id_width([t.id.as_str()])));
     let kv = |k: &str, v: String| println!("    {} {v}", dim(&format!("{k:<8}")));
     if !t.goal.trim().is_empty() {
         kv("goal", t.goal.trim().to_string());
@@ -786,7 +799,7 @@ mod tests {
         ];
         let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
         assert_eq!(id_w, ID_MAX);
-        let lines: Vec<String> = tasks.iter().map(|t| task_line(t, false, id_w)).collect();
+        let lines: Vec<String> = tasks.iter().map(|t| task_line(t, false, None, id_w)).collect();
         let col = |l: &str, s: &str| l.find(s).map(|b| l[..b].chars().count());
         for (l, t) in lines.iter().zip(&tasks) {
             assert_eq!(col(l, "running"), col(&lines[0], "running"), "{lines:#?}");

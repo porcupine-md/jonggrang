@@ -46,7 +46,11 @@ pub fn sort_newest_first(tasks: &mut Vec<Task>) {
 
 pub struct Snapshot {
     pub tasks: Vec<Task>,
+    /// Queued tasks `task_next` would hand out now: deps done and no lease
+    /// overlap with another task.
     pub ready: HashSet<String>,
+    /// Dep-ready tasks blocked by another task's lease: task → that task.
+    pub waits_lease: HashMap<String, String>,
     pub agents: Vec<AgentInfo>,
     pub leases: Vec<Lease>,
     pub events: Vec<Event>,
@@ -201,11 +205,33 @@ impl Snapshot {
 /// How long a broken deadlock stays on the board.
 pub const DEADLOCK_SHOW_SECS: i64 = 300;
 
+/// Split dep-ready tasks the way `task_next` does: claimable ones, and the
+/// ones another task's lease blocks (task → the task holding that lease).
+/// A task's own lease rows do not block it (a handoff keeps them).
+pub fn claimable(ready: &[Task], leases: &[Lease]) -> (HashSet<String>, HashMap<String, String>) {
+    let mut ok = HashSet::new();
+    let mut blocked = HashMap::new();
+    for t in ready {
+        let holder = leases.iter().find(|l| {
+            l.task_id != t.id && t.paths.iter().any(|g| jg_core::globs_overlap(g, &l.glob))
+        });
+        match holder {
+            Some(l) => {
+                blocked.insert(t.id.clone(), l.task_id.clone());
+            }
+            None => {
+                ok.insert(t.id.clone());
+            }
+        }
+    }
+    (ok, blocked)
+}
+
 pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let l = &p.ledger;
     let mut tasks = l.list_tasks(None)?;
     sort_newest_first(&mut tasks);
-    let ready = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
+    let (ready, waits_lease) = claimable(&l.ready_tasks()?, &l.leases()?);
     let events = recent_events(p, n_events)?;
     let agents = l.list_agents()?;
     // The ledger stores agent ids; a snapshot is for showing, so it carries
@@ -256,6 +282,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         lanes,
         tasks,
         ready,
+        waits_lease,
         agents,
         leases,
         events,
@@ -338,6 +365,9 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
         .map(|t| {
             let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
             v["ready"] = json!(s.ready.contains(&t.id));
+            if let Some(h) = s.waits_lease.get(&t.id) {
+                v["waits_lease"] = json!(h);
+            }
             if let Some(w) = s.wait_of(&t.id) {
                 v["wait"] = json!(w);
             }
@@ -450,10 +480,26 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         .max()
         .unwrap_or(0)
         .min(16);
+    // "waits lease: tN" is wider than every status word.
+    let state_w = s
+        .tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Queued)
+        .filter_map(|t| s.waits_lease.get(&t.id))
+        .map(|h| "waits lease: ".len() + h.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(8);
     for t in &s.tasks {
         let icon = status_color(t.status, status_icon(t.status));
+        let held_by = s
+            .waits_lease
+            .get(&t.id)
+            .filter(|_| t.status == TaskStatus::Queued);
         let state = if t.status == TaskStatus::Queued && s.ready.contains(&t.id) {
             cyan("ready")
+        } else if let Some(h) = held_by {
+            yellow(&format!("waits lease: {h}"))
         } else {
             status_color(t.status, t.status.as_str())
         };
@@ -491,7 +537,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             icon,
             bold(&id_cell(&t.id, id_w)),
             pad(&trunc(&t.title, title_w), title_w),
-            pad(&state, 8),
+            pad(&state, state_w),
             pad(&who, 10),
             pad(&deps, deps_w),
             globs
@@ -888,5 +934,35 @@ mod tests {
             progress_line(&tasks[..1]),
             format!("{} 1/1", "█".repeat(20))
         );
+    }
+
+    #[test]
+    fn claimable_splits_ready_tasks_by_lease_overlap() {
+        let lease = |task: &str, glob: &str| Lease {
+            glob: glob.into(),
+            task_id: task.into(),
+            holder: "worker-1".into(),
+            acquired_at: 0,
+        };
+        let with = |id: &str, path: &str| {
+            let mut t = task(id, TaskStatus::Queued);
+            t.paths = vec![path.into()];
+            t
+        };
+        let ready = [
+            with("blocked", "crates/x/tests/cli.rs"),
+            with("free", "docs/x.md"),
+            // A handed-off task keeps its own lease rows: they do not block it.
+            with("handed", "src/a.rs"),
+        ];
+        let leases = [
+            lease("holder", "crates/x/tests/**"),
+            lease("handed", "src/a.rs"),
+        ];
+        let (ok, waits) = claimable(&ready, &leases);
+        assert!(ok.contains("free") && ok.contains("handed"), "{ok:?}");
+        assert!(!ok.contains("blocked"));
+        assert_eq!(waits.get("blocked").map(String::as_str), Some("holder"));
+        assert_eq!(waits.len(), 1);
     }
 }
