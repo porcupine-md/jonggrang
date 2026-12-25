@@ -207,6 +207,9 @@ fn row_hint(o: &Onboard, f: &Field) -> String {
             "space: turn stale-agent restarts {}",
             on_off(o.cur.auto_restart_stale)
         ),
+        Field::Notifications => {
+            format!("space: turn notifications {}", on_off(o.cur.notifications))
+        }
         Field::Machine => "↵: type an SSH target like user@host (empty: none)".into(),
     }
 }
@@ -505,6 +508,9 @@ fn explain(o: &Onboard, f: &Field) -> Vec<String> {
         ],
         Field::AutoRestartStale => vec![
             "After a reinstall the board restarts idle agents on the old binary (auto_restart_stale).".into(),
+        ],
+        Field::Notifications => vec![
+            "A candi toast and an OS notification when a gate fails, a task is rejected, the lead waits or all is done (notify: enabled).".into(),
         ],
         Field::Machine => vec!["An SSH target (user@host) Apply saves with `jonggrang machine add`.".into()],
     }

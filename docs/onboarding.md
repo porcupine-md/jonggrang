@@ -14,7 +14,7 @@ full-screen wizard with six steps:
 | 2. **Harnesses** | what the lead, the workers and the reviewer run |
 | 3. **Team** | worker count, review lanes, autoscale, placement |
 | 4. **Integrations** | candi's agent-state hooks for installed harnesses |
-| 5. **Preferences** | candi theme and prefix key, session upgrades, stale-agent restarts, a saved SSH machine |
+| 5. **Preferences** | candi theme and prefix key, session upgrades, stale-agent restarts, notifications, a saved SSH machine |
 | 6. **Summary** | the diff of every file that would change. Apply (or `w`) writes it |
 
 New here? Press `↵` on **Next** through every step, then on **Apply**. The
@@ -206,8 +206,13 @@ nothing else names one, and the wizard preselects New session. Projects
 that already recorded a session keep it. `up --session NAME` picks a
 session for one run. See [Sessions](sessions.md).
 
-It also sets the team file's `auto_restart_stale`. It can save an SSH
-machine (`jonggrang machine add <target>`).
+It also sets two keys of the team file:
+
+- `auto_restart_stale`
+- `notify: enabled`, the **Notifications** row. On by default. See
+  [Notifications](notifications.md).
+
+It can save an SSH machine (`jonggrang machine add <target>`).
 
 ### Summary
 
@@ -222,7 +227,7 @@ button to write.
   value changed are rewritten. Comments, key order and other keys stay as
   they are. If a rewritten key loses comments, the old file is kept as
   `jonggrang.yaml.bak`. Onboard also manages `autoscale:` (only `enabled`
-  changes) and `auto_restart_stale:`.
+  changes), `auto_restart_stale:` and `notify:` (only `enabled` changes).
 - **candi's `config.toml`** is edited key by key. Its path is
   `$CANDI_CONFIG_PATH`, else `~/.config/candi/config.toml`. Other lines and
   comments are kept. A key you set back to candi's default is left out. A

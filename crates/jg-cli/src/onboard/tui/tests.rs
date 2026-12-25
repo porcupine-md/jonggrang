@@ -495,7 +495,7 @@ fn onboard_summary_diffs_and_write_applies() {
     press(&mut o, " ");
     assert_eq!(o.value(&Field::Integration("claude"), &o.cur), "update");
     press(&mut o, "n ");
-    press(&mut o, "vvvv\nme@box\n");
+    press(&mut o, "vvvvv\nme@box\n");
     assert_eq!(o.cur.machine, "me@box");
     press(&mut o, "n");
     assert_eq!(o.step, Step::Summary);

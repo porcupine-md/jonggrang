@@ -1,0 +1,50 @@
+# Notifications: a fake worker's gate fails, the board sends a candi toast
+# and an OS notification. The OS commands (notify-send, osascript,
+# terminal-notifier) are stubs in the sandbox's bin that append their
+# arguments to a log, so nothing pops up on the machine running the test.
+name: notify
+description: a gate failure produces a toast (notify.sent event) and a stubbed OS notification
+timeout: 150
+covers:
+  - "crates/jg-cli/src/notify.rs"
+  - "crates/jg-cli/src/notify/**"
+  - "crates/jg-cli/src/engine.rs"
+  - "e2e/30-notify.yaml"
+files:
+  src/a.txt: "a\n"
+steps:
+  - name: stub OS notifiers that log their arguments
+    run: |
+      set -e
+      for c in notify-send osascript terminal-notifier; do
+        cat > "$E2E_SANDBOX/bin/$c" <<EOF
+      #!/bin/sh
+      printf '%s\n' "\$*" >> "$E2E_RECORDS/notify.log"
+      EOF
+        chmod +x "$E2E_SANDBOX/bin/$c"
+      done
+  - run: jonggrang up --no-start --no-interactive --agents $E2E_HARNESS --lead $E2E_HARNESS --workers 0 --no-files --no-git
+  - run: >-
+      jonggrang task add --id fail-a --title "Edit a" --goal "Append a line to src/a.txt."
+      --paths src/a.txt --accept "false"
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - agent: {name: lead, role: lead, kind: "${E2E_HARNESS}"}
+  - run: jonggrang agent add --harness $E2E_HARNESS
+    as: lead
+  - agent: {name: worker-1, role: worker}
+  - task: {id: fail-a, status: review}
+    timeout: 60
+  - name: the board sent a toast for the gate failure
+    wait: jonggrang --json events | grep notify.sent
+    expect: 'gate failed: fail-a'
+    timeout: 30
+  - run: jonggrang --json events | grep notify.sent
+    expect: '"toast":"sent"'
+  - name: the stubbed OS channel got the same notification
+    wait: cat "$E2E_RECORDS/notify.log"
+    expect: "gate failed: fail-a"
+    timeout: 30
+  - name: one notification for one failure
+    run: jonggrang --json events | grep -c notify.sent
+    expect: "(?m)^1$"

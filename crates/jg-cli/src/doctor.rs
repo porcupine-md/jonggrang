@@ -107,10 +107,15 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
         checks.extend(agent_checks(&agents, crate::style::now()));
     }
     checks.push(gitignore_check(root));
+    checks.push(notify_check(root));
     checks.push(disk_check(&root.join(".jonggrang")));
     // The security lane needs git, node and the pinned skill: a missing one
     // only matters to teams that review for security.
     for (n, ok, d) in crate::security::doctor_checks() {
+        checks.push(check(&n, if ok { Level::Ok } else { Level::Warn }, d));
+    }
+    // CI reactions (docs/ci.md): when ci.react is on, say whether gh works.
+    if let Some((n, ok, d)) = crate::ci::doctor_check(root) {
         checks.push(check(&n, if ok { Level::Ok } else { Level::Warn }, d));
     }
 
@@ -359,6 +364,33 @@ fn database_check(root: &Path, p: Option<&crate::project::Project>) -> Check {
         ),
         Some(Err(e)) => check("database", Level::Fail, e.to_string()),
         None => check("database", Level::Fail, format!("{shown} does not open")),
+    }
+}
+
+/// Which OS channel notifications use here, and whether they are on.
+fn notify_check(root: &Path) -> Check {
+    let s = crate::notify::load(root);
+    let ch = crate::notify::channel();
+    if !s.enabled {
+        return check("notifications", Level::Info, "off (notify: enabled: false)");
+    }
+    let os = if s.os {
+        format!("OS channel {}", ch.name())
+    } else {
+        "OS channel off".to_string()
+    };
+    let c = check(
+        "notifications",
+        Level::Info,
+        format!(
+            "on; {os}; candi toast {}",
+            if s.toast { "on" } else { "off" }
+        ),
+    );
+    if s.os && ch == crate::notify::Channel::Osc && std::env::consts::OS == "linux" {
+        c.fix("install notify-send (libnotify) for desktop notifications")
+    } else {
+        c
     }
 }
 

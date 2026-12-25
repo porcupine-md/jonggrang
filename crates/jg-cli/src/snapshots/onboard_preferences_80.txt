@@ -1,16 +1,16 @@
  1 Checks · 2 Harnesses · 3 Team · 4 Integrations · 5 Preferences · 6 Summary
  Step 5 of 6 · Preferences
- candi's theme and prefix key, session upgrades, restarts and an SSH machine.
- All optional; press Next to keep them.
+ candi's theme and prefix key, session upgrades, restarts, notifications and an
+ SSH machine. All optional; press Next to keep them.
 ╭ Preferences ─────────────────────────────────────────────────────────────────╮
 │› candi theme           nord                                                  │
 │  candi prefix key      ctrl+b                                                │
 │  Upgrade sessions      on                                                    │
 │  Restart stale agents  on                                                    │
+│  Notifications         on                                                    │
 │  Add SSH machine       none                                                  │
 │                                                                              │
 │  candi's colours ([theme] name in candi's config.toml).                      │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

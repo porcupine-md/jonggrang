@@ -66,7 +66,7 @@ impl Step {
                 "candi hooks that show each agent's state (working, idle) in candi. Turn on the ones marked missing or outdated, or press Next."
             }
             Step::Preferences => {
-                "candi's theme and prefix key, session upgrades, restarts and an SSH machine. All optional; press Next to keep them."
+                "candi's theme and prefix key, session upgrades, restarts, notifications and an SSH machine. All optional; press Next to keep them."
             }
             Step::Summary => {
                 "Every change, before anything is written. Nothing is written until you press Apply."
@@ -119,6 +119,8 @@ pub struct Values {
     pub autoscale: bool,
     pub placement: Placement,
     pub auto_restart_stale: bool,
+    /// Notifications on (the team file's `notify: enabled`).
+    pub notifications: bool,
     pub prefs: Prefs,
     /// Harnesses whose candi integration to install or update.
     pub integrations: BTreeSet<String>,
@@ -161,6 +163,7 @@ impl Values {
             autoscale: team.autoscale.enabled,
             placement: a.placement,
             auto_restart_stale: team.auto_restart_stale,
+            notifications: team.notify.enabled.unwrap_or(true),
             prefs: prefs.clone(),
             integrations: BTreeSet::new(),
             machine: String::new(),
@@ -183,6 +186,7 @@ pub enum Field {
     Prefix,
     AutoUpgrade,
     AutoRestartStale,
+    Notifications,
     Machine,
 }
 
@@ -201,6 +205,7 @@ impl Field {
             Field::Prefix => "candi prefix key".into(),
             Field::AutoUpgrade => "Upgrade sessions".into(),
             Field::AutoRestartStale => "Restart stale agents".into(),
+            Field::Notifications => "Notifications".into(),
             Field::Machine => "Add SSH machine".into(),
         }
     }
@@ -408,6 +413,7 @@ impl Onboard {
         let cur = Values {
             autoscale: orig.autoscale,
             auto_restart_stale: orig.auto_restart_stale,
+            notifications: orig.notifications,
             lanes: if cur.reviewer.is_some() && orig.reviewer.is_some() {
                 orig.lanes.clone()
             } else {
@@ -510,7 +516,11 @@ impl Onboard {
                 if self.candi_editable() {
                     v.extend([Field::Theme, Field::Prefix, Field::AutoUpgrade]);
                 }
-                v.extend([Field::AutoRestartStale, Field::Machine]);
+                v.extend([
+                    Field::AutoRestartStale,
+                    Field::Notifications,
+                    Field::Machine,
+                ]);
                 v
             }
         }
@@ -555,6 +565,7 @@ impl Onboard {
             Field::Prefix => v.prefs.prefix_shown().into(),
             Field::AutoUpgrade => on_off(v.prefs.auto_upgrade_on()),
             Field::AutoRestartStale => on_off(v.auto_restart_stale),
+            Field::Notifications => on_off(v.notifications),
             Field::Machine => {
                 if v.machine.is_empty() {
                     "none".into()
@@ -589,6 +600,7 @@ impl Onboard {
             Step::Preferences => {
                 o.prefs != c.prefs
                     || o.auto_restart_stale != c.auto_restart_stale
+                    || o.notifications != c.notifications
                     || o.machine != c.machine
             }
         }
@@ -641,6 +653,7 @@ impl Onboard {
             Step::Preferences => {
                 c.prefs = o.prefs;
                 c.auto_restart_stale = o.auto_restart_stale;
+                c.notifications = o.notifications;
                 c.machine = o.machine;
             }
         }
@@ -740,6 +753,7 @@ impl Onboard {
                 };
             }
             Field::AutoRestartStale => c.auto_restart_stale = !c.auto_restart_stale,
+            Field::Notifications => c.notifications = !c.notifications,
             Field::Prefix | Field::Machine => self.edit(),
         }
     }
@@ -1162,6 +1176,10 @@ impl Onboard {
         }
         t.autoscale.enabled = c.autoscale;
         t.auto_restart_stale = c.auto_restart_stale;
+        if t.notify.enabled.unwrap_or(true) != c.notifications {
+            // On is the default: leave the key out rather than write `true`.
+            t.notify.enabled = (!c.notifications).then_some(false);
+        }
         // More agents than max_agents: raise it to fit them (never past the
         // limit, never lowered), else Team::validate rejects the file.
         let need = t.agents.len().max(1);
