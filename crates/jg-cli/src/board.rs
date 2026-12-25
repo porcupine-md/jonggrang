@@ -34,6 +34,16 @@ fn rank(s: TaskStatus) -> u8 {
     }
 }
 
+/// The board's task order: grouped by status (running, claimed, waiting,
+/// approval and review, blocked, queued, done, cancelled), newest first
+/// inside each group. `tasks` must come in the order they were added, as
+/// `list_tasks` returns them.
+pub fn sort_newest_first(tasks: &mut Vec<Task>) {
+    let mut v: Vec<(usize, Task)> = std::mem::take(tasks).into_iter().enumerate().collect();
+    v.sort_by_key(|(i, t)| (rank(t.status), std::cmp::Reverse(*i)));
+    *tasks = v.into_iter().map(|(_, t)| t).collect();
+}
+
 pub struct Snapshot {
     pub tasks: Vec<Task>,
     pub ready: HashSet<String>,
@@ -194,7 +204,7 @@ pub const DEADLOCK_SHOW_SECS: i64 = 300;
 pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let l = &p.ledger;
     let mut tasks = l.list_tasks(None)?;
-    tasks.sort_by_key(|t| (rank(t.status), t.created_at, natural(&t.id)));
+    sort_newest_first(&mut tasks);
     let ready = l.ready_tasks()?.into_iter().map(|t| t.id).collect();
     let events = recent_events(p, n_events)?;
     let agents = l.list_agents()?;
@@ -253,22 +263,6 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
         hidden,
         models,
     })
-}
-
-/// Sort key for ids like t2 < t10.
-fn natural(id: &str) -> (String, u64) {
-    let digits: String = id
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    let n = digits
-        .chars()
-        .rev()
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0);
-    (id[..id.len() - digits.len()].to_string(), n)
 }
 
 fn recent_events(p: &Project, n: usize) -> anyhow::Result<Vec<Event>> {
@@ -820,6 +814,53 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn board_lists_tasks_newest_first_within_each_status() {
+        use TaskStatus::*;
+        // Insertion order, as list_tasks returns it.
+        let mut tasks = vec![
+            task("t1", Done),
+            task("t2", Queued),
+            task("t3", Running),
+            task("t4", Done),
+            task("t5", Queued),
+            task("t6", Review),
+            task("t7", Cancelled),
+            task("t8", Running),
+            task("t10", Queued),
+        ];
+        sort_newest_first(&mut tasks);
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t8", "t3", "t6", "t10", "t5", "t2", "t4", "t1", "t7"]);
+    }
+
+    #[test]
+    fn snapshot_shows_the_newest_task_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        for id in ["a", "b", "c"] {
+            p.ledger
+                .add_task(jg_proto::NewTask {
+                    id: Some(id.into()),
+                    title: id.into(),
+                    goal: id.into(),
+                    role: Role::Worker,
+                    paths: vec![],
+                    deps: vec![],
+                    agent: None,
+                    profile: None,
+                    graph: None,
+                    accept: None,
+                    preview: None,
+                    reviews: None,
+                })
+                .unwrap();
+        }
+        let s = snapshot(&p, 0).unwrap();
+        let ids: Vec<&str> = s.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
     }
 
     /// `jonggrang status` header with cancelled tasks: the count appears

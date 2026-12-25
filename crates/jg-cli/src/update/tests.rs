@@ -77,6 +77,8 @@ fn ctx(w: &World, current: &str) -> Ctx {
         mirror: true,
         asset: ASSET.into(),
         exe: w.exe.clone(),
+        releases_url: format!("file://{}", w.root.join("releases.json").display()),
+        channel_file: Some(w.root.join("config/update-channel")),
     }
 }
 
@@ -325,4 +327,104 @@ fn update_leaves_a_homebrew_install_alone() {
         assert_eq!(run_with(&c, args, true).unwrap(), 0);
     }
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+}
+
+/// A fake GitHub release list at `<root>/releases.json`.
+fn release_list(root: &Path, tags: &[(&str, bool)]) {
+    std::fs::create_dir_all(root).unwrap();
+    let list: Vec<_> = tags
+        .iter()
+        .map(|(t, pre)| json!({"tag_name": t, "prerelease": pre, "draft": false}))
+        .collect();
+    std::fs::write(
+        root.join("releases.json"),
+        serde_json::to_vec(&list).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn update_prerelease_order_is_semver() {
+    assert!(v("0.32.0-rc.10") > v("0.32.0-rc.9"));
+    assert!(v("0.32.0-beta.2") > v("0.32.0-alpha.9"));
+    assert!(v("0.32.0-rc.1") < v("0.32.0-rc.1.1"));
+    assert!(v("0.32.0-1") < v("0.32.0-rc"));
+}
+
+#[test]
+fn update_newest_release_takes_prereleases_and_skips_drafts() {
+    let list = br#"[
+        {"tag_name": "v0.31.5", "prerelease": false, "draft": false},
+        {"tag_name": "v0.32.0-rc.2", "prerelease": true, "draft": false},
+        {"tag_name": "v0.33.0", "prerelease": false, "draft": true},
+        {"tag_name": "nightly", "prerelease": true, "draft": false}
+    ]"#;
+    assert_eq!(newest_release(list).unwrap(), v("0.32.0-rc.2"));
+    assert!(newest_release(b"[]").is_err());
+    assert!(newest_release(b"{}").is_err());
+}
+
+#[test]
+fn update_beta_channel_installs_a_prerelease_and_is_remembered() {
+    let w = world();
+    release(&w.root, "latest/download", "0.31.5");
+    release(&w.root, "download/v0.32.0-rc.1", "0.32.0-rc.1");
+    release_list(&w.root, &[("v0.31.5", false), ("v0.32.0-rc.1", true)]);
+    let c = ctx(&w, "0.31.5");
+    let file = c.channel_file.clone().unwrap();
+
+    // Stable (nothing saved): 0.31.5 is the latest, nothing to do.
+    assert_eq!(run_with(&c, &yes(), false).unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(&w.exe).unwrap(), "old");
+
+    // --check --channel beta reports the prerelease and saves nothing.
+    let check = UpdateArgs {
+        check: true,
+        channel: Some(Channel::Beta),
+        ..Default::default()
+    };
+    assert_eq!(run_with(&c, &check, false).unwrap(), EXIT_UPDATE_AVAILABLE);
+    assert!(!file.exists());
+
+    // --channel beta installs it and saves the channel.
+    let beta = UpdateArgs {
+        channel: Some(Channel::Beta),
+        ..yes()
+    };
+    assert_eq!(run_with(&c, &beta, false).unwrap(), 0);
+    let out = run_exe(&w.exe);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0.32.0-rc.1"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "beta");
+    assert_eq!(saved_channel(Some(&file)), Channel::Beta);
+
+    // A plain update keeps using beta: the next prerelease.
+    release(&w.root, "download/v0.32.0-rc.2", "0.32.0-rc.2");
+    release_list(&w.root, &[("v0.32.0-rc.2", true), ("v0.32.0-rc.1", true)]);
+    assert_eq!(run_with(&ctx(&w, "0.32.0-rc.1"), &yes(), false).unwrap(), 0);
+    let out = run_exe(&w.exe);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0.32.0-rc.2"));
+
+    // --channel stable switches back and saves it.
+    let stable = UpdateArgs {
+        channel: Some(Channel::Stable),
+        ..yes()
+    };
+    assert_eq!(
+        run_with(&ctx(&w, "0.32.0-rc.2"), &stable, false).unwrap(),
+        0
+    );
+    assert_eq!(saved_channel(Some(&file)), Channel::Stable);
+    assert_eq!(saved_channel(None), Channel::Stable);
+}
+
+#[test]
+fn update_downgrade_question_says_downgrade() {
+    let exe = Path::new("/x/jonggrang");
+    let q = confirm_question(exe, &v("0.31.5"), &v("0.30.0"));
+    assert!(
+        q.starts_with("Downgrade /x/jonggrang from 0.31.5 to 0.30.0"),
+        "{q}"
+    );
+    let q = confirm_question(exe, &v("0.30.0"), &v("0.31.5"));
+    assert!(q.starts_with("Replace"), "{q}");
 }

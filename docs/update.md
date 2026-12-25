@@ -8,13 +8,53 @@ jonggrang update --check          # exit 0: up to date, 10: an update exists
 jonggrang update                  # latest release; asks before replacing
 jonggrang update --yes            # same, without asking (scripts, CI)
 jonggrang update --version v0.30.0  # exactly this release; may downgrade
+jonggrang update --channel beta   # follow prereleases too; remembered
+jonggrang update --channel stable # back to full releases only; remembered
 ```
+
+## Roll back
+
+`--version` installs one exact release. An older one is a rollback.
+
+```sh
+jonggrang update --version v0.30.0
+```
+
+On a downgrade it asks `Downgrade <path> from 0.31.5 to 0.30.0? [y/N]`.
+Pass `--yes` to skip the question. The checksum check and the Homebrew
+guard apply as for any update.
+
+`install.sh` takes the same pin:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh \
+  | JONGGRANG_VERSION=v0.30.0 sh
+```
+
+## Channels
+
+| Channel | Installs |
+|---|---|
+| `stable` (default) | the latest full release |
+| `beta` | the newest release, prereleases included |
+
+- `--channel` is saved in `~/.config/jonggrang/update-channel`
+  (`$XDG_CONFIG_HOME/jonggrang/update-channel` when that is set).
+  A plain `jonggrang update` keeps using it.
+- `--check --channel beta` only looks. It does not save the channel.
+- `beta` reads the release list from the GitHub API.
+  `JONGGRANG_RELEASES_URL` replaces that URL, for a mirror or a test.
+- Going back to `stable` never downgrades. If you run a prerelease newer
+  than the latest stable release, `update` says you are up to date. Use
+  `--version` to go back to a stable release.
+- `--json` output has a `channel` field.
 
 ## What it does
 
-1. Finds the latest release: the GitHub API (`releases/latest`, `tag_name`),
-   else the `/releases/latest` redirect. It never installs an older version
-   unless you name one with `--version`.
+1. Finds the latest release. On `stable`: the GitHub API
+   (`releases/latest`, `tag_name`), else the `/releases/latest` redirect.
+   On `beta`: the newest tag in the GitHub release list, drafts skipped.
+   It never installs an older version unless you name one with `--version`.
 2. Downloads the asset for this machine and `SHA256SUMS`, and checks the
    tarball's sha256. A missing entry or a mismatch stops the update; nothing
    is replaced.

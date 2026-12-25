@@ -6,7 +6,12 @@
 //! `JONGGRANG_DOWNLOAD_BASE`); assets `jonggrang-<os>-<arch>.tar.gz`, each
 //! holding one `jonggrang` at its root, plus `SHA256SUMS` over them.
 //!
-//! The latest version comes from the GitHub API (default base), the
+//! Channels: `stable` (the default) takes the latest release. `beta` takes
+//! the newest release in the GitHub release list, prereleases included
+//! (`JONGGRANG_RELEASES_URL` replaces that list's URL). `--channel` is saved
+//! in `$XDG_CONFIG_HOME/jonggrang/update-channel` for later runs.
+//!
+//! The stable latest version comes from the GitHub API (default base), the
 //! `/latest` redirect (an http mirror), or else from the downloaded latest
 //! binary's own `--version` (a `file://` mirror). Downloads go through
 //! `curl` (no HTTP client in the dependency tree); the checksum is checked
@@ -23,6 +28,8 @@ use std::process::Command;
 
 const DEFAULT_BASE: &str = "https://github.com/porcupine-md/jonggrang/releases";
 const API_LATEST: &str = "https://api.github.com/repos/porcupine-md/jonggrang/releases/latest";
+const API_RELEASES: &str =
+    "https://api.github.com/repos/porcupine-md/jonggrang/releases?per_page=50";
 const INSTALLER: &str = "https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh";
 /// What a Homebrew install runs instead of `jonggrang update`.
 pub const BREW_UPGRADE: &str = "brew upgrade jonggrang";
@@ -35,16 +42,100 @@ pub struct UpdateArgs {
     /// when one is available.
     #[arg(long)]
     pub check: bool,
-    /// Install this release (e.g. v0.30.0) instead of the latest; allows a
-    /// downgrade.
+    /// Install this release (e.g. v0.30.0) instead of the latest. An older
+    /// one rolls back: it asks first unless --yes.
     #[arg(long, value_name = "vX.Y.Z")]
     pub version: Option<String>,
+    /// Release channel: stable (default) or beta (prereleases too). Saved
+    /// in your user config, so later runs keep using it.
+    #[arg(long, value_enum)]
+    pub channel: Option<Channel>,
     /// Replace the binary without asking.
     #[arg(long, short = 'y')]
     pub yes: bool,
     /// Replace even a cargo build (a binary under a cargo target dir).
     #[arg(long)]
     pub force: bool,
+}
+
+/// Which releases `update` follows.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Channel {
+    /// Full releases only.
+    #[default]
+    Stable,
+    /// The newest release, prereleases included.
+    Beta,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Channel> {
+        match s.trim() {
+            "stable" => Some(Channel::Stable),
+            "beta" => Some(Channel::Beta),
+            _ => None,
+        }
+    }
+}
+
+/// The saved channel file: `$XDG_CONFIG_HOME/jonggrang/update-channel`,
+/// else `~/.config/jonggrang/update-channel`.
+pub fn channel_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("jonggrang").join("update-channel"))
+}
+
+/// The saved channel, `stable` when none is saved or the file is unreadable.
+pub fn saved_channel(file: Option<&Path>) -> Channel {
+    file.and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| Channel::parse(&s))
+        .unwrap_or_default()
+}
+
+fn save_channel(file: &Path, c: Channel) -> Result<()> {
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    std::fs::write(file, format!("{}\n", c.as_str()))
+        .with_context(|| format!("writing {}", file.display()))
+}
+
+/// The newest non-draft release tag in a GitHub release list (JSON array of
+/// `{tag_name, draft, prerelease}`). Tags that are not versions are skipped.
+pub fn newest_release(list: &[u8]) -> Result<Version> {
+    let v: serde_json::Value = serde_json::from_slice(list).context("reading the release list")?;
+    let arr = v
+        .as_array()
+        .context("the release list is not a JSON array")?;
+    arr.iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter_map(|r| r["tag_name"].as_str())
+        .filter_map(|t| Version::parse(t).ok())
+        .max()
+        .context("the release list has no release")
+}
+
+/// The question `update` asks before replacing the binary.
+pub fn confirm_question(exe: &Path, current: &Version, target: &Version) -> String {
+    if target < current {
+        format!("Downgrade {} from {current} to {target}?", exe.display())
+    } else {
+        format!("Replace {} ({current}) with {target}?", exe.display())
+    }
 }
 
 /// A release version: `X.Y.Z[-pre]` (a leading `v` and `+build` ignored).
@@ -106,8 +197,33 @@ impl Ord for Version {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => pre_cmp(a, b),
             })
+    }
+}
+
+/// Semver prerelease order: dot-separated, numeric parts compared as numbers
+/// and lower than text parts, a shorter list first when equal so far.
+fn pre_cmp(a: &str, b: &str) -> Ordering {
+    let mut x = a.split('.');
+    let mut y = b.split('.');
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                let o = match (p.parse::<u64>(), q.parse::<u64>()) {
+                    (Ok(m), Ok(n)) => m.cmp(&n),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => p.cmp(q),
+                };
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+        }
     }
 }
 
@@ -169,6 +285,10 @@ pub struct Ctx {
     pub mirror: bool,
     pub asset: String,
     pub exe: PathBuf,
+    /// The GitHub release list the beta channel reads.
+    pub releases_url: String,
+    /// Where the channel is saved; `None`: not saved, `stable` assumed.
+    pub channel_file: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -195,6 +315,11 @@ pub fn run(args: UpdateArgs, json: bool) -> Result<i32> {
             .to_string(),
         asset: asset_name(std::env::consts::OS, std::env::consts::ARCH)?,
         exe,
+        releases_url: std::env::var("JONGGRANG_RELEASES_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| API_RELEASES.into()),
+        channel_file: channel_file(),
     };
     run_with(&ctx, &args, json)
 }
@@ -215,12 +340,33 @@ pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
         }
         return Ok(0);
     }
+    let channel = match args.channel {
+        Some(c) => {
+            if !args.check {
+                if let Some(f) = &ctx.channel_file {
+                    save_channel(f, c)?;
+                }
+            }
+            c
+        }
+        None => saved_channel(ctx.channel_file.as_deref()),
+    };
     let work = WorkDir::new()?;
     let pinned = args.version.as_deref().map(Version::parse).transpose()?;
-    let (target, mut fetched) = match &pinned {
-        Some(v) => (v.clone(), None),
-        None => latest(ctx, &work)?,
+    let (target, mut fetched) = match (&pinned, channel) {
+        (Some(v), _) => (v.clone(), None),
+        (None, Channel::Beta) => (
+            newest_release(&curl(&[
+                "-fsSL",
+                "-H",
+                "Accept: application/vnd.github+json",
+                &ctx.releases_url,
+            ])?)?,
+            None,
+        ),
+        (None, Channel::Stable) => latest(ctx, &work)?,
     };
+    let ch = channel.as_str();
     let current = &ctx.current;
     let wanted = match &pinned {
         Some(v) => v != current,
@@ -230,12 +376,12 @@ pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
         if json {
             println!(
                 "{}",
-                json!({"current": current.to_string(), "latest": target.to_string(), "update_available": wanted})
+                json!({"current": current.to_string(), "latest": target.to_string(), "update_available": wanted, "channel": ch})
             );
         } else if wanted {
             println!("update available: jonggrang {current} → {target} (run `jonggrang update`)");
         } else {
-            println!("jonggrang {current} is up to date (latest release: {target})");
+            println!("jonggrang {current} is up to date (latest {ch} release: {target})");
         }
         return Ok(if wanted { EXIT_UPDATE_AVAILABLE } else { 0 });
     }
@@ -243,12 +389,12 @@ pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
         if json {
             println!(
                 "{}",
-                json!({"current": current.to_string(), "updated": false})
+                json!({"current": current.to_string(), "updated": false, "channel": ch})
             );
         } else if pinned.is_some() {
             println!("jonggrang {current} is already installed");
         } else {
-            println!("jonggrang {current} is up to date (latest release: {target})");
+            println!("jonggrang {current} is up to date (latest {ch} release: {target})");
         }
         return Ok(0);
     }
@@ -260,19 +406,15 @@ pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
         );
     }
     probe_writable(&ctx.exe)?;
-    if !args.yes
-        && !confirm(&format!(
-            "Replace {} ({current}) with {target}?",
-            ctx.exe.display()
-        ))?
-    {
+    if !args.yes && !confirm(&confirm_question(&ctx.exe, current, &target))? {
         println!("not updated");
         return Ok(1);
     }
     let bin = match fetched.take() {
         Some(b) => b,
+        // A pinned or beta release is fetched by its tag; stable by `latest`.
         None => fetch_verified(
-            &ctx.dir_url(pinned.as_ref()),
+            &ctx.dir_url((pinned.is_some() || channel == Channel::Beta).then_some(&target)),
             &ctx.asset,
             &work.sub("release")?,
         )?,
@@ -285,7 +427,7 @@ pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
     if json {
         println!(
             "{}",
-            json!({"from": current.to_string(), "to": got.to_string(), "path": ctx.exe, "updated": true})
+            json!({"from": current.to_string(), "to": got.to_string(), "path": ctx.exe, "updated": true, "channel": ch})
         );
     } else {
         println!(
