@@ -1,0 +1,186 @@
+# A real lead plans on its own. The scenario adds no task and no worker:
+# it starts a lead and a reviewer, prompts the lead with a goal only (as a
+# user would, `jonggrang pane prompt lead …`), and then checks the ledger
+# and the event log, never the panes:
+# - the lead added at least 2 tasks itself (task.added with agent = lead),
+#   each with a kebab-case id, leased paths and a real gate;
+# - the lead added workers (agent.added with by = lead), never more than
+#   max_agents at once;
+# - every task the lead planned is done, each approved by the reviewer
+#   (tasks the lead cancelled itself, a re-plan, are left out);
+# - the lead stopped the workers it added (agent.stopped with by = lead);
+# - the lead changed no project file itself (no task commit is its own);
+#   its hook.blocked events are listed;
+# - with --real, the code the workers wrote passes `python3 -m unittest`.
+#
+# With the fake harness the lead follows a scripted plan (E2E_FAKE_PLAN, see
+# crates/jg-cli/src/e2e/fake.rs): after the prompt reaches its pane it adds
+# two text-file tasks and two workers through its MCP server and stops
+# the workers when both tasks are done. That covers the plumbing in CI:
+# prompt delivery, lead-only tools, the events the checks read.
+name: lead-plans
+description: the lead plans tasks from a goal, sizes the team, gets them reviewed and stops the workers
+real_ok: true
+timeout: 360
+covers:
+  - "crates/jg-cli/src/{agentcmd,board,orchestrate,reviewflow,pane,team,task}.rs"
+  - "crates/jg-cli/assets/skill/**"
+  - "crates/jg-cli/src/e2e/fake.rs"
+  - "crates/jg-mcp/src/{lib,tools_agent,tools_pane}.rs"
+  - "e2e/27-lead-plans.yaml"
+requires:
+  - {run: "command -v python3", reason: "needs python3"}
+env:
+  E2E_FAKE_PLAN: "${E2E_SANDBOX}/plan.json"
+  GOAL: >-
+    Build a todo module: todo/store.py (add, list, done) and todo/fmt.py (render a list
+    as text), each with unittest tests under tests/. Plan it as 2 or 3 tasks, add
+    ${E2E_HARNESS} workers, and stop them when done.
+files:
+  todo/__init__.py: ""
+  tests/__init__.py: ""
+  README.md: "A tiny todo module. Tests: python3 -m unittest\n"
+steps:
+  - name: the fake lead's scripted plan
+    run: |
+      cat > "$E2E_SANDBOX/plan.json" <<'EOF'
+      {"workers": 2, "harness": "claude", "tasks": [
+        {"id": "todo-store", "title": "Todo store", "goal": "Write the store notes.",
+         "paths": ["todo/store.txt"], "accept": "grep -q edited todo/store.txt"},
+        {"id": "todo-fmt", "title": "Todo formatter", "goal": "Write the formatter notes.",
+         "paths": ["todo/fmt.txt"], "deps": ["todo-store"], "accept": "grep -q edited todo/fmt.txt"}
+      ]}
+      EOF
+    only: fake
+  - name: the checker (reads the ledger, the event log and git)
+    run: |
+      cat > "$E2E_SANDBOX/check.py" <<'EOF'
+      import json, re, subprocess, sys
+
+      def jg(*args):
+          out = subprocess.run(["jonggrang", "--json", *args], capture_output=True, text=True, check=True).stdout
+          return out
+
+      def events():
+          return [json.loads(l) for l in jg("events").splitlines() if l.strip()]
+
+      agents = json.loads(jg("agent", "list"))
+      lead = next(a for a in agents if a["role"] == "lead")
+      names = {a["id"]: a["name"] for a in agents}
+      ev = events()
+      tasks = {t["id"]: t for t in json.loads(jg("task", "list"))}
+      planned = [e["task_id"] for e in ev if e["kind"] == "task.added" and e["agent"] == lead["id"]]
+      added = [e for e in ev if e["kind"] == "agent.added" and (e["data"] or {}).get("by") == lead["id"]]
+      stopped = [e for e in ev if e["kind"] == "agent.stopped" and (e["data"] or {}).get("by") == lead["id"]]
+      what = sys.argv[1]
+
+      def fail(msg):
+          print("FAIL:", msg)
+          sys.exit(1)
+
+      if what == "plan":
+          if len(planned) < 2:
+              fail(f"the lead added {len(planned)} task(s) itself, want at least 2 (all tasks: {list(tasks)})")
+          for tid in planned:
+              t = tasks[tid]
+              if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)+", tid):
+                  fail(f"task id {tid!r} is not kebab-case")
+              if not t["paths"]:
+                  fail(f"task {tid} leases no paths")
+              gate = (t["accept"] or "").strip()
+              if gate in ("", "true", ":", "exit 0"):
+                  fail(f"task {tid} has no real gate: {gate!r}")
+              print(f"task {tid}: paths={t['paths']} deps={t['deps']} accept={gate!r}")
+      elif what == "done":
+          # A lead may re-plan: tasks it cancelled itself do not count.
+          dropped = [t for t in planned if tasks[t]["status"] == "cancelled"
+                     and any(e["kind"] == "task.cancelled" and e["task_id"] == t and e["agent"] == lead["id"] for e in ev)]
+          if dropped:
+              print("cancelled by the lead (re-planned):", ", ".join(dropped))
+          planned = [t for t in planned if t not in dropped]
+          if len(planned) < 2:
+              fail(f"the lead kept {len(planned)} task(s), want at least 2")
+          left = [f"{t}={tasks[t]['status']}" for t in planned if tasks[t]["status"] != "done"]
+          if left:
+              fail("not done yet: " + ", ".join(left))
+          approved = {e["task_id"] for e in ev if e["kind"] == "review.approved"}
+          missing = [t for t in planned if t not in approved]
+          if missing:
+              fail(f"done without a review.approved event: {missing}")
+          print("done and approved:", ", ".join(planned))
+      elif what == "team":
+          workers = [e["data"]["name"] for e in added if e["data"].get("role") == "worker"]
+          if not workers:
+              fail("the lead added no worker (no agent.added with by = lead)")
+          cap = int(re.search(r"max_agents:\s*(\d+)", open("jonggrang.yaml").read()).group(1))
+          live = peak = 2  # the lead and the reviewer
+          for e in ev:
+              if e["kind"] == "agent.added" and e["data"].get("role") == "worker":
+                  live += 1
+              elif e["kind"] == "agent.stopped" and e["data"].get("name") in workers:
+                  live -= 1
+              peak = max(peak, live)
+          if peak > cap:
+              fail(f"{peak} agents at once, max_agents is {cap}")
+          print(f"workers added by the lead: {workers}; peak team {peak} of max_agents {cap}")
+      elif what == "stopped":
+          workers = {e["data"]["name"] for e in added if e["data"].get("role") == "worker"}
+          gone = {e["data"]["name"] for e in stopped}
+          if workers - gone:
+              fail(f"the lead has not stopped: {sorted(workers - gone)}")
+          print(f"the lead stopped: {sorted(gone)}")
+      elif what == "hands-off":
+          own = [t for t in tasks.values() if t.get("assignee") in (lead["id"], lead["name"])]
+          if own:
+              fail(f"the lead took tasks itself: {[t['id'] for t in own]}")
+          log = subprocess.run(["git", "log", "--format=%B%x00"], capture_output=True, text=True).stdout
+          mine = [m for m in log.split("\0") if re.search(rf"^Jonggrang-Agent: {re.escape(lead['name'])}$", m, re.M)]
+          if mine:
+              fail(f"{len(mine)} commit(s) attributed to the lead")
+          blocked = [e for e in ev if e["kind"] == "hook.blocked" and e["agent"] == lead["id"]]
+          for e in blocked:
+              d = e["data"] or {}
+              print(f"lead hook.blocked: {d.get('policy')} {d.get('path') or ''}")
+          print(f"no change attributed to the lead; {len(blocked)} hook.blocked event(s) for it")
+      else:
+          fail(f"unknown check {what}")
+      EOF
+  - run: >-
+      jonggrang up --no-start --no-interactive --agents $E2E_HARNESS --lead $E2E_HARNESS
+      --reviewer $E2E_HARNESS --workers 0 --max-agents 4 --no-files --no-git
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - agent: {name: lead, role: lead, kind: "${E2E_HARNESS}"}
+  - agent: {name: reviewer, role: reviewer}
+  - name: prompt the lead with a goal only
+    run: jonggrang pane prompt lead --wait 60 "$GOAL"
+    timeout: 90
+    only: real
+  # candi never sees the fake as a ready agent, so `pane prompt` would wait
+  # for nothing: type the same goal into its pane instead.
+  - name: type the goal into the fake lead's pane
+    run: jonggrang pane send lead "$GOAL"
+    only: fake
+  - pane: {agent: lead}
+    expect: "e2e-fake: lead prompted: Build a todo module"
+    only: fake
+  - name: the lead planned at least 2 tasks with paths and gates
+    wait: python3 "$E2E_SANDBOX/check.py" plan
+    timeout: 60
+  - name: the lead added workers within max_agents
+    wait: python3 "$E2E_SANDBOX/check.py" team
+    timeout: 60
+  - name: every planned task is done and approved
+    wait: python3 "$E2E_SANDBOX/check.py" done
+    timeout: 240
+  - name: the lead stopped the workers it added
+    wait: python3 "$E2E_SANDBOX/check.py" stopped
+    timeout: 60
+  - name: the lead changed no project file itself
+    run: python3 "$E2E_SANDBOX/check.py" hands-off
+  - name: the planned team stayed within max_agents
+    run: python3 "$E2E_SANDBOX/check.py" team
+  - name: the workers' code passes its tests
+    run: python3 -m unittest -v 2>&1
+    expect: "Ran [1-9][0-9]* tests?[\\s\\S]*OK"
+    only: real

@@ -641,6 +641,17 @@ pub(crate) fn tx_insert_task(
     t: &NewTask,
     paths: &[String],
 ) -> Result<Task> {
+    tx_insert_task_by(tx, id, t, paths, None)
+}
+
+/// [`tx_insert_task`] whose `task.added` event names the agent `by`.
+pub(crate) fn tx_insert_task_by(
+    tx: &Transaction,
+    id: &str,
+    t: &NewTask,
+    paths: &[String],
+    by: Option<&str>,
+) -> Result<Task> {
     let ts = now();
     tx.execute(
         &format!(
@@ -664,13 +675,7 @@ pub(crate) fn tx_insert_task(
         ],
     )
     .ctx("add task")?;
-    tx_emit(
-        tx,
-        "task.added",
-        Some(id),
-        None,
-        &json!({ "title": t.title }),
-    )?;
+    tx_emit(tx, "task.added", Some(id), by, &json!({ "title": t.title }))?;
     tx_get_task(tx, id)
 }
 
@@ -1240,6 +1245,10 @@ impl Ledger for SqliteLedger {
     }
 
     fn add_task(&self, t: NewTask) -> Result<Task> {
+        self.add_task_by(t, None)
+    }
+
+    fn add_task_by(&self, t: NewTask, by: Option<&str>) -> Result<Task> {
         let paths = validate_new_task(&t)?;
         self.write(|tx| {
             let id = match &t.id {
@@ -1259,7 +1268,7 @@ impl Ledger for SqliteLedger {
                     return Err(Error::Invalid(format!("dependency {d} does not exist")));
                 }
             }
-            tx_insert_task(tx, &id, &t, &paths)
+            tx_insert_task_by(tx, &id, &t, &paths, by)
         })
     }
 

@@ -53,6 +53,21 @@ fn open_creates_db_and_reopens() {
 }
 
 #[test]
+fn task_added_names_the_agent_that_added_it() {
+    let (_d, l) = setup();
+    l.add_task(nt("by hand", &[])).unwrap();
+    l.add_task_by(nt("planned", &[]), Some("lead")).unwrap();
+    let who: Vec<Option<String>> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "task.added")
+        .map(|e| e.agent)
+        .collect();
+    assert_eq!(who, [None, Some("lead".to_string())]);
+}
+
+#[test]
 fn add_task_ids_and_validation() {
     let (_d, l) = setup();
     assert_eq!(l.add_task(nt("a", &[])).unwrap().id, "t1");

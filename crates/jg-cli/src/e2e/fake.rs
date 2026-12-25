@@ -9,7 +9,11 @@
 //! - worker: `task_next`; for a claimed task, append a line to every leased
 //!   path that is a plain file path (no glob), then `task_done`.
 //! - reviewer: `review_next`, then `review_approve` what it claimed.
-//! - lead (and anything else): idles.
+//! - lead: idles, unless `E2E_FAKE_PLAN=<file>` names a scripted plan
+//!   ([`Lead`]): then it waits for a prompt typed into its pane, adds the
+//!   plan's tasks and workers, waits until every task is done and stops the
+//!   workers it added.
+//! - anything else: idles.
 //!
 //! Every action is printed to the pane (`e2e-fake: …` lines), so scenarios
 //! can wait for them. `E2E_FAKE_IDLE=1` makes any role idle.
@@ -196,6 +200,10 @@ pub fn run(kind: &str, args: &[String]) -> anyhow::Result<i32> {
     let mut mcp = None;
     let mut worker = Worker::default();
     let mut left = std::collections::HashSet::new();
+    let mut lead = match std::env::var_os("E2E_FAKE_PLAN").filter(|f| !f.is_empty()) {
+        Some(f) if role == "lead" => Some(Lead::load(Path::new(&f))?),
+        _ => None,
+    };
     loop {
         if !root.as_os_str().is_empty() && !root.exists() {
             return Ok(0);
@@ -211,6 +219,7 @@ pub fn run(kind: &str, args: &[String]) -> anyhow::Result<i32> {
                 let step = match role.as_str() {
                     "worker" => work(m, &mut worker, &root, args),
                     "reviewer" => review(m, &mut left),
+                    "lead" => lead.as_mut().map_or(Ok(()), |l| l.step(m)),
                     _ => Ok(()),
                 };
                 if let Err(e) = step {
@@ -300,6 +309,159 @@ fn work(m: &mut Mcp, w: &mut Worker, root: &Path, args: &[String]) -> anyhow::Re
         if err { " (error)" } else { "" }
     ));
     Ok(())
+}
+
+/// A scripted lead (`E2E_FAKE_PLAN`): the plan file is JSON,
+/// `{"tasks": [<task_add arguments>…], "workers": N, "harness": "claude"}`.
+/// It does what a real lead is asked to do, in order, through its own MCP
+/// server (so every event carries the lead as its agent): wait for a
+/// prompt (any line typed into its pane), `task_add` each task,
+/// `agent_add` the workers, poll `task_list` until every task of the plan
+/// is done, `agent_stop` the workers it added.
+pub struct Lead {
+    plan: Value,
+    prompt: std::sync::mpsc::Receiver<String>,
+    stage: LeadStage,
+    added: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeadStage {
+    Prompt,
+    Plan,
+    Wait,
+    Stop,
+    Done,
+}
+
+impl Lead {
+    fn load(file: &Path) -> anyhow::Result<Lead> {
+        let text = std::fs::read_to_string(file)
+            .with_context(|| format!("read plan {}", file.display()))?;
+        let plan: Value = serde_json::from_str(&text).context("plan JSON")?;
+        // The prompt arrives on the pane's tty: one line per Enter.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Lead {
+            plan,
+            prompt: rx,
+            stage: LeadStage::Prompt,
+            added: Vec::new(),
+        })
+    }
+
+    fn tasks(&self) -> Vec<Value> {
+        self.plan["tasks"].as_array().cloned().unwrap_or_default()
+    }
+
+    fn step(&mut self, m: &mut Mcp) -> anyhow::Result<()> {
+        // Read messages: the board reports to the lead on the link bus.
+        let _ = m.tool("link_inbox", json!({}))?;
+        match self.stage {
+            LeadStage::Prompt => {
+                while let Ok(line) = self.prompt.try_recv() {
+                    let line = strip_paste(&line);
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let short: String = line.trim().chars().take(60).collect();
+                    say(&format!("lead prompted: {short}"));
+                    self.stage = LeadStage::Plan;
+                }
+            }
+            LeadStage::Plan => {
+                for t in self.tasks() {
+                    let id = t["id"].as_str().unwrap_or_default().to_string();
+                    let (text, err) = m.tool("task_add", t)?;
+                    let first = text.lines().next().unwrap_or_default();
+                    // Already there (a retried round): fine.
+                    if err && !text.contains("already") {
+                        bail!("task_add {id}: {first}");
+                    }
+                    say(&format!("lead added task {id}"));
+                }
+                let n = self.plan["workers"].as_u64().unwrap_or(1);
+                let harness = self.plan["harness"].as_str().unwrap_or("claude");
+                for _ in 0..n {
+                    let (text, err) = m.tool("agent_add", json!({"harness": harness}))?;
+                    if err {
+                        bail!("agent_add: {}", text.lines().next().unwrap_or_default());
+                    }
+                    let v = first_json(&text).unwrap_or(Value::Null);
+                    let name = ["name", "id"]
+                        .iter()
+                        .find_map(|k| v[*k].as_str().or(v["agent"][*k].as_str()))
+                        .unwrap_or_default()
+                        .to_string();
+                    say(&format!("lead added worker {name}"));
+                    self.added.push(name);
+                }
+                self.stage = LeadStage::Wait;
+            }
+            LeadStage::Wait => {
+                let (text, _) = m.tool("task_list", json!({"status": "done"}))?;
+                let done = done_ids(&text);
+                if self
+                    .tasks()
+                    .iter()
+                    .filter_map(|t| t["id"].as_str())
+                    .all(|id| done.iter().any(|d| d == id))
+                {
+                    say("lead: every task is done");
+                    self.stage = LeadStage::Stop;
+                }
+            }
+            LeadStage::Stop => {
+                for name in std::mem::take(&mut self.added) {
+                    let (text, err) = m.tool("agent_stop", json!({"agent": name}))?;
+                    say(&format!(
+                        "lead stopped {name}{}",
+                        if err {
+                            format!(" (error: {})", text.lines().next().unwrap_or_default())
+                        } else {
+                            String::new()
+                        }
+                    ));
+                }
+                say("lead plan done");
+                self.stage = LeadStage::Done;
+            }
+            LeadStage::Done => {}
+        }
+        Ok(())
+    }
+}
+
+/// A typed line without bracketed-paste marks and other escape bytes.
+pub fn strip_paste(line: &str) -> String {
+    line.replace("\x1b[200~", "")
+        .replace("\x1b[201~", "")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+/// Task ids in a `task_list` result (a JSON array of rows after any text).
+pub fn done_ids(text: &str) -> Vec<String> {
+    let Some(at) = text.find('[') else {
+        return Vec::new();
+    };
+    serde_json::Deserializer::from_str(&text[at..])
+        .into_iter::<Value>()
+        .next()
+        .and_then(Result::ok)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(String::from))
+        .collect()
 }
 
 fn review(m: &mut Mcp, left: &mut std::collections::HashSet<String>) -> anyhow::Result<()> {
@@ -432,6 +594,16 @@ mod tests {
         let v = first_json("Claimed task t1.\n{\"paths\": [\"a\"]}\nYour leased paths: a").unwrap();
         assert_eq!(v["paths"][0], "a");
         assert!(first_json("nothing").is_none());
+    }
+
+    #[test]
+    fn lead_reads_done_ids_and_plain_prompts() {
+        assert_eq!(
+            done_ids("[{\"id\": \"store\", \"status\": \"done\"}, {\"id\": \"fmt\"}]"),
+            ["store", "fmt"]
+        );
+        assert!(done_ids("no tasks").is_empty());
+        assert_eq!(strip_paste("\x1b[200~plan it\x1b[201~\r"), "plan it");
     }
 
     #[test]

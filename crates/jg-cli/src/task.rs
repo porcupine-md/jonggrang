@@ -150,7 +150,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                     );
                 }
             }
-            let t = l.add_task(NewTask {
+            let nt = NewTask {
                 id: a.id,
                 title: a.title,
                 goal: a.goal,
@@ -168,7 +168,11 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                         .filter(|s| !s.is_empty())
                         .collect()
                 }),
-            })?;
+            };
+            // An agent running `task add` (a pi lead does) is named on the
+            // task.added event, as with the MCP `task_add`.
+            let by = std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty());
+            let t = l.add_task_by(nt, by.as_deref())?;
             if json {
                 print_json(&named(l, &t));
             } else {

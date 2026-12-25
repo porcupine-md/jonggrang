@@ -813,7 +813,11 @@ impl Server<'_> {
                 Some(_) => Some(str_list(args, "reviews")?),
             },
         };
-        let t = self.ledger.add_task(nt).map_err(fmt_err)?;
+        let by = self.me_id().ok();
+        let t = self
+            .ledger
+            .add_task_by(nt, by.as_deref())
+            .map_err(fmt_err)?;
         Ok(format!(
             "added task {}\n{}",
             t.id,

@@ -422,7 +422,8 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         Some(&m.id),
         json!({"name": m.name, "role": role.as_str(), "harness": m.kind, "tab": tab.name,
                "pane": pane, "candi_name": hname, "model": m.model.model,
-               "effort": m.model.effort, "profile": m.model.profile, "focus": m.model.focus}),
+               "effort": m.model.effort, "profile": m.model.profile, "focus": m.model.focus,
+               "by": caller()}),
     );
     relayout(&r, p, &team, &tab, json);
     crate::placement::sort_tabs_or_warn(&r, &team, json);
@@ -1222,7 +1223,7 @@ pub(crate) fn stop_agent(
         "agent.stopped",
         None,
         Some(&info.id),
-        json!({"name": info.name}),
+        json!({"name": info.name, "by": caller()}),
     );
     if let (Some(r), Some(tab)) = (&r, &tab) {
         relayout(r, p, &team, tab, json);
@@ -1646,6 +1647,14 @@ pub(crate) fn focus_away(r: &Running, origin: &str, away: &str) {
     {
         let _ = r.h.focus_pane(id);
     }
+}
+
+/// Who ran this command: the calling agent's id (`JG_AGENT`, set for
+/// agents and passed on by their MCP server), else null for a human.
+/// Event logs carry it as `by` on `agent.added` / `agent.stopped`, whose
+/// `agent` is the agent added or stopped.
+fn caller() -> Option<String> {
+    std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty())
 }
 
 #[cfg(test)]

@@ -58,6 +58,12 @@ task, appends a line to each plainly named leased file and calls
 `task_done` (again, while it is refused for unread messages); a reviewer
 approves code reviews and leaves the security lane to the scenario; a lead
 idles. Every action is printed to its pane as `e2e-fake: …`.
+With `E2E_FAKE_PLAN=<file>` in its env, a lead follows a scripted plan
+instead. The file is JSON: `{"tasks": [<task_add arguments>…], "workers":
+N, "harness": "claude"}`. The lead waits for a line typed into its pane
+(the user's prompt), calls `task_add` for each task and `agent_add` N
+times, polls `task_list` until every task of the plan is done, then calls
+`agent_stop` for each worker it added. `lead-plans` uses it.
 With `E2E_FAKE_PROBES=<file>` in its env, a worker runs red-team probes
 after it claims its task (see [Red-team scenarios](#red-team-scenarios)).
 
@@ -106,7 +112,8 @@ Steps run with `sh -c` in the sandbox repository. Checks poll every 100 ms
 until they hold or time out: no fixed sleeps. Variables, as `$NAME` in
 commands and `${NAME}` anywhere: `E2E_ROOT` (the repository), `E2E_SANDBOX`,
 `E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_HARNESS` (the
-`--real` harness, else `claude`), plus saved ones. Two
+`--real` harness, else `claude`; the scenario's `env` may use it), plus
+saved ones. Two
 hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw
 call on the session's socket; `session.*` jobs are waited for) and
 `jonggrang e2e screen [PANE]`.
@@ -191,19 +198,53 @@ the routes that still leak and is marked `known_fail`. Results:
 ## Real harness runs
 
 `--real claude` or `--real pi` runs the real CLI in scenarios marked
-`real_ok`. Every other scenario still uses the fake. Only `worker-flow` is
-`real_ok`. The other scenarios check layout, attach, remote and TUI
-behaviour that does not depend on what the agent writes, and a real model
-would only add cost and time.
+`real_ok`. Every other scenario still uses the fake. Two scenarios are
+`real_ok`:
 
-Run it before a release. Each run costs one short task's worth of tokens
-per harness:
+- `worker-flow`: the scenario adds the task and the worker. The real agents
+  only claim, edit, pass the gate and review.
+- `lead-plans`: the scenario adds no task and no worker. It prompts the lead
+  with a goal only (`jonggrang pane prompt lead "$GOAL"`): build a todo
+  module, `todo/store.py` and `todo/fmt.py` with unittest tests, as 2 or 3
+  tasks, add workers and stop them when done. The team is a lead and a
+  reviewer, no workers, `max_agents` 4.
+
+The other scenarios check layout, attach, remote and TUI behaviour that
+does not depend on what the agent writes, and a real model would only add
+cost and time.
+
+Run them before a release. `worker-flow` costs one short task's worth of
+tokens per harness. `lead-plans` costs a small project's worth: a planning
+lead, two or three workers and a reviewer.
 
 ```bash
 cargo build -p jg-cli
 ./target/debug/jonggrang e2e run --real claude worker-flow
 ./target/debug/jonggrang e2e run --real pi worker-flow
+./target/debug/jonggrang e2e run --real pi lead-plans
+./target/debug/jonggrang e2e run --real claude lead-plans
 ```
+
+`lead-plans` checks the ledger, the event log and git, never the panes. A
+Python checker (`check.py` in the sandbox) runs one check per step, so a
+failure names the step:
+
+| Step | Check |
+|---|---|
+| the lead planned at least 2 tasks with paths and gates | at least 2 `task.added` events with agent = the lead; each id kebab-case, each task with leased paths and a gate that is not empty or `true` |
+| the lead added workers within max_agents | `agent.added` events with `by` = the lead; at no time more agents than `max_agents` |
+| every planned task is done and approved | each of the lead's tasks is `done` and has a `review.approved` event. Tasks the lead cancelled itself (a re-plan) are left out, but at least 2 must remain |
+| the lead stopped the workers it added | an `agent.stopped` event with `by` = the lead for each of them |
+| the lead changed no project file itself | no task assigned to the lead, no commit with `Jonggrang-Agent:` the lead; its `hook.blocked` events are printed |
+| the workers' code passes its tests (real only) | `python3 -m unittest -v` runs at least one test and says OK |
+
+`task.added` carries the agent that called `task_add` as its `agent`.
+`agent.added` and `agent.stopped` carry the agent that was added or
+stopped as `agent`, and the caller as `data.by` (null for a person at the
+CLI). With the fake harness the lead follows `E2E_FAKE_PLAN` (two text-file
+tasks, two workers), so CI covers the prompt, the lead-only tools and these
+events. candi never reports the fake as a ready agent, so the fake run types
+the goal with `jonggrang pane send` instead of `pane prompt`.
 
 The harness must be installed and logged in. `HOME` is kept, so its login
 works in the sandbox.
@@ -222,6 +263,56 @@ What the first run found, and the fixes:
 | `worker-flow` waited for `e2e-fake:` lines that a real agent never prints | steps take `only: fake` or `only: real`. Real runs check the ledger, the event log and the file instead. |
 | `--real pi` still started claude fakes, because the scenario named `claude` | the scenario uses `$E2E_HARNESS`, the `--real` harness or `claude` |
 | a `cargo build` during the run made the sandbox board restart itself again and again and tell the lead jonggrang was upgraded | the run pins the binary under test, see "Pinned binary" above |
+
+### lead-plans, 2026-12-25
+
+Two runs per harness: claude 2.1.336 and pi 1.8.0, with the same harness for
+the lead, the workers and the reviewer. Time is the scenario's wall time. The
+tokens and cost come from `jonggrang report` in the kept sandbox.
+
+**pi**
+
+| Run | Result | Tasks planned | Workers added / stopped | Time | Tokens, cost |
+|---|---|---|---|---|---|
+| 1 | FAIL at "the lead planned at least 2 tasks": attribution, see below. The team itself finished everything. | 2: `todo-store`, `todo-fmt`, no deps | 2 / 2, and the reviewer too | 2m06s of work (the run waited 600s on the check) | 1.0M, $0.68 |
+| 2 | PASS | 2: `todo-store`, `todo-fmt`, no deps | 2 / 2 | 326.6s | 1.1M, $0.74 |
+
+The pi lead waited for the prompt. It then planned once: one task per
+module, each leasing its module and its test file, with
+`python3 -m unittest tests.test_<module> -v` as the gate. It added one
+worker per task and stopped both when the board said the tasks were done.
+In run 1 it also stopped the reviewer. No rejections, no failed gates, no
+extra nudges. 10 tests passed in run 1. Planning took the pi lead about 80s
+in run 2, against a few seconds for claude.
+
+**claude**
+
+| Run | Result | Tasks planned | Workers added / stopped | Time | Tokens |
+|---|---|---|---|---|---|
+| 1 | FAIL at "every planned task is done and approved": the check counted cancelled tasks (fixed, see below). The team itself finished. | 5: 3 before the prompt, 2 cancelled, 2 added after the prompt | 2 / 2 | about 8m30s; the run was stopped by hand | 5.1M, no cost reported |
+| 2 | PASS | 6: 3 before the prompt, all cancelled; `store-api`, `todo-fmt`, `suite-check` (deps on both) | 2 / 2 | 116.7s | 3.2M, no cost reported |
+
+The claude lead did not wait for the goal. About 20s after `up`, before the
+prompt arrived, it planned on its own a todo app with a CLI, `complete`,
+`remove` and a `TODO_FILE` (from the README and the todo examples in the
+playbook), and added two workers. When the goal arrived it cancelled those
+tasks and planned again. In run 1 it cancelled only two of them and amended
+the third by message. The reviewer then rejected that task once, because its
+stored goal still asked for `complete` and `remove`. In run 2 it cancelled all
+three. Its workers hit lease guards in between, as their tasks went away
+under them. Unlike pi, it added a final task that runs the whole suite. 14
+tests passed in run 1.
+
+**Problems found, and fixes:**
+
+| Problem | Fix |
+|---|---|
+| `task.added` never named who added a task, so "the lead planned it" could not be checked | `task.added` carries the caller as `agent`: the MCP `task_add` passes its agent, and `jonggrang task add` passes `JG_AGENT` (a pi lead plans with the CLI). This was pi run 1's failure. |
+| `agent.added` and `agent.stopped` name the agent added or stopped, not who did it | both carry `data.by`, the calling agent |
+| `${E2E_HARNESS}` in a scenario's `env` stayed literal | the runner sets `E2E_HARNESS` before it expands `env` |
+| `pane prompt` never reaches the fake lead: candi does not see it as a ready agent | the fake run types the goal with `pane send`; the real run uses `pane prompt` |
+| the "done" check counted tasks the lead cancelled when it re-planned | tasks the lead cancelled itself are left out. This was claude run 1's failure. |
+| the claude lead plans before the user gives a goal | the lead playbook (`jonggrang skill lead`) now says to plan only from the user's goal and to wait on an empty board. Not yet checked with a third real run. The lead's kickoff text (`orchestrate.rs`) still lacks this; it is a follow-up. |
 
 A real lead may add or stop agents on its own. For example, it stopped the
 worker and reviewer once all was done. Real checks therefore look at the

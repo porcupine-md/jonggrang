@@ -560,20 +560,20 @@ fn run_one(
             return report;
         }
     };
-    for (k, v) in &s.env {
-        let v = sb.expand(v);
-        sb.env.insert(k.clone(), v);
-    }
-    let scale = (if real.is_some() { 10 } else { 1 }) * slow.max(1);
-    sb.scale = scale;
     // The harness the scenario's agents should use: the real one, else
-    // claude (a fake).
+    // claude (a fake). Set first, so the scenario's `env` may use it.
     sb.env
         .insert("E2E_HARNESS".into(), real.unwrap_or("claude").into());
     if let Some(k) = real {
         sb.env.insert("E2E_REAL".into(), k.into());
         report.notes.push(format!("real harness: {k}"));
     }
+    for (k, v) in &s.env {
+        let v = sb.expand(v);
+        sb.env.insert(k.clone(), v);
+    }
+    let scale = (if real.is_some() { 10 } else { 1 }) * slow.max(1);
+    sb.scale = scale;
     let deadline = start + Duration::from_secs(s.timeout_secs() * scale);
     let mut failure: Option<(usize, String, String)> = None;
     for (i, st) in s.steps.iter().enumerate() {

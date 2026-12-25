@@ -6,6 +6,11 @@ tasks themselves with `task_next`, so you don't assign anyone.
 
 ## Planning
 
+Plan only from a goal the user gave you. Right after the kickoff, with an
+empty board and no goal yet, do not invent work from the repository (its
+README, examples or this playbook's examples): end your turn and wait for
+the user's prompt.
+
 Split the goal into tasks that can run **in parallel without touching the same
 files**. Each task needs:
 

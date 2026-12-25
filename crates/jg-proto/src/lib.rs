@@ -743,6 +743,13 @@ pub trait Ledger {
 
     // tasks
     fn add_task(&self, t: NewTask) -> Result<Task>;
+    /// [`Ledger::add_task`] for an agent (`by`, its id): the `task.added`
+    /// event carries it as its agent, so the log shows who planned the
+    /// task. The default (for fakes) drops `by`.
+    fn add_task_by(&self, t: NewTask, by: Option<&str>) -> Result<Task> {
+        let _ = by;
+        self.add_task(t)
+    }
     /// Add a whole plan. `jg_core::SqliteLedger` validates everything first
     /// (unique ids, deps in the plan or on the board, forward references
     /// allowed, no cycles) and inserts all tasks in one transaction: an
