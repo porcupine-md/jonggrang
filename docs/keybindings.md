@@ -110,7 +110,9 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | `d` | the selected task's commit in the [`changes` tab](files-and-git.md#changes); outside the session its diff (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `v` select lines and `c` comment for the lead, `Esc` back |
 | `f` | open the task's file in the viewer |
 | `D` | uncommitted changes |
+| `I` | import GitHub issues (`is:open label:jonggrang`), see [GitHub issues](github.md) |
 | `r` | retry a review or blocked task (`task retry`) |
+| `R` | on a done task: revert it after a confirm (`task revert`). `y` reverts, `R` again restarts the board, `n` or `Esc` cancels. On any other task: restart the board on the installed jonggrang |
 | `b` | block the task and tell its worker |
 | `l` | link messages |
 | `m` | project memory (Enter shows a node) |

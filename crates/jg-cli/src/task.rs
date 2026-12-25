@@ -8,6 +8,8 @@ use jg_proto::*;
 use serde_json::{json, Value};
 use std::io::IsTerminal;
 
+pub mod revert;
+
 /// The repo's commit convention lines for `task done`: rendered into the
 /// task commit after the goal as `Context:` … `Caveats:`.
 #[derive(Args, Default)]
@@ -90,50 +92,7 @@ fn agent_required(p: &Project, flag: Option<String>) -> anyhow::Result<String> {
 pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
     let l = &p.ledger;
     match cmd {
-        TaskCmd::Import { plan } => {
-            crate::identity::require_lead(p, None, "task import")?;
-            let text = std::fs::read_to_string(&plan)
-                .with_context(|| format!("read {}", plan.display()))?;
-            let tasks = jg_core::parse_plan(&text)?;
-            // Ids already on the board are skipped (re-import is idempotent);
-            // the rest is validated as a whole and added in one transaction.
-            let mut fresh = Vec::new();
-            let mut skipped = Vec::new();
-            for t in tasks {
-                if let Some(id) = &t.id {
-                    if l.get_task(id).is_ok() {
-                        skipped.push(id.clone());
-                        continue;
-                    }
-                }
-                fresh.push(t);
-            }
-            let added = l.add_tasks(fresh)?;
-            if json {
-                print_json(&json!({"added": added, "skipped": skipped}));
-            } else {
-                for t in &added {
-                    println!("{} {}  {}", green("+"), bold(&t.id), t.title);
-                }
-                for id in &skipped {
-                    println!(
-                        "{} {}  {}",
-                        dim("="),
-                        bold(id),
-                        dim("skipped: already on the board (not updated)")
-                    );
-                }
-                println!(
-                    "{}",
-                    dim(&format!(
-                        "imported {} task(s) from {}",
-                        added.len(),
-                        plan.display()
-                    ))
-                );
-            }
-            Ok(0)
-        }
+        TaskCmd::Import(a) => crate::github::import(p, a, json),
         TaskCmd::Add(a) => {
             crate::identity::require_lead(p, None, "task add")?;
             let role = Role::parse(&a.role).context("--role must be lead, worker or reviewer")?;
@@ -231,6 +190,9 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                     lease,
                     &l.touched(&t.id).unwrap_or_default(),
                 );
+                if let Some(g) = l.last_gate_rerun(&t.id).ok().flatten() {
+                    println!("    {} {}", dim("gate run"), jg_core::gate::rerun_line(&g));
+                }
             }
             Ok(0)
         }
@@ -293,7 +255,11 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             learnings,
             commit,
             who,
-        } => done(p, id, learnings, commit.into(), who.agent, json),
+        } => {
+            let code = done(p, id, learnings, commit.into(), who.agent, json)?;
+            crate::github::sync_quiet(p);
+            Ok(code)
+        }
         TaskCmd::Block { reason, who } => {
             let me = agent_required(p, who.agent)?;
             if reason.trim().is_empty() {
@@ -364,7 +330,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        TaskCmd::Cancel { id, reason, who } => cancel(p, &id, &reason, who.agent, json),
+        TaskCmd::Cancel { id, reason, who } => {
+            let code = cancel(p, &id, &reason, who.agent, json)?;
+            crate::github::sync_quiet(p);
+            Ok(code)
+        }
+        TaskCmd::Revert(a) => revert::run(p, a, json),
     }
 }
 
@@ -522,6 +493,15 @@ fn done(
         }
     }
     let (t, gate) = l.finish_with(&id, &me, &commit)?;
+    if !json {
+        if let Some(i) = &gate.isolated {
+            println!(
+                "  {} gate run: {}",
+                dim("…"),
+                jg_core::gate::isolated_line(i)
+            );
+        }
+    }
     if json {
         print_json(&json!({"task": t, "gate": gate, "memory": nodes}));
     } else if gate.passed {

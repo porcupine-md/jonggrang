@@ -120,6 +120,11 @@ pub enum Prompt {
     Stop {
         who: String,
     },
+    /// `R` on a done task: revert it (`task revert`). `R` again restarts.
+    Revert {
+        id: String,
+        lines: Vec<String>,
+    },
     /// Right-click or `o` on the selected agent. `m` and Enter are taken.
     Menu {
         who: String,
@@ -457,6 +462,11 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
             format!("{g} {k}")
         };
         l2.push(Span::styled(text, Style::new().fg(col)));
+    }
+    if let Some((b, failed)) = crate::ci::header_badge() {
+        l2.push(Span::raw("  "));
+        let col = if failed { Color::Red } else { Color::Gray };
+        l2.push(Span::styled(b, Style::new().fg(col)));
     }
     f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), r);
 }
@@ -1262,7 +1272,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("f", "the task's file in the viewer"),
         ("D", "uncommitted changes (diffs)"),
         ("r", "retry (review/blocked → queued)"),
-        ("R", "restart the board (on a new jonggrang build)"),
+        ("R", "restart the board; on a done task: revert it"),
+        ("I", "import GitHub issues (is:open label:jonggrang)"),
         ("b", "block the task (tells its worker)"),
         ("l", "link messages"),
         ("m", "project memory (⏎ shows a node)"),
@@ -1377,6 +1388,15 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
             Line::raw(format!(" stop {who}?")),
             Line::styled(" y stops · n/esc cancels", dim()),
         ],
+        Prompt::Revert { id, lines } => {
+            let mut v = vec![Line::raw(format!(" revert {id}?"))];
+            v.extend(lines.iter().map(|l| Line::raw(format!(" {l}"))));
+            v.push(Line::styled(
+                " y reverts · R restarts the board · n/esc cancels",
+                dim(),
+            ));
+            v
+        }
         Prompt::Menu { who, sel, hidden } => {
             let items = menu_items(*hidden);
             let mut lines = vec![Line::raw(format!(" {who}"))];
@@ -1850,7 +1870,17 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             ));
         }
         KeyCode::Char('D') => ui.flash(crate::files::open_from_board(&p.root, None, true)),
-        KeyCode::Char('R') => return Flow::Restart,
+        KeyCode::Char('I') => {
+            ui.flash(crate::github::import_from_board(p));
+            return Flow::Refresh;
+        }
+        KeyCode::Char('R') => match sel.filter(|t| t.status == TaskStatus::Done) {
+            Some(t) => match crate::task::revert::board_lines(p, &t.id) {
+                Ok(lines) => ui.prompt = Some(Prompt::Revert { id: t.id, lines }),
+                Err(e) => ui.flash(format!("revert {}: {e:#}", t.id)),
+            },
+            None => return Flow::Restart,
+        },
         KeyCode::Enter => match sel {
             Some(t) => ui.flash(jump(p, d, &t)),
             None => ui.flash("no task selected"),
@@ -1970,6 +2000,22 @@ fn prompt_key(p: &Project, _d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
                 sel = (c as u8 - b'1') as usize;
                 ui.prompt = None;
                 return submit_prompt(p, ui, Prompt::Menu { who, sel, hidden });
+            }
+            _ => {}
+        },
+        Prompt::Revert { id, .. } => match k.code {
+            KeyCode::Char('y') => {
+                ui.prompt = None;
+                ui.flash(crate::task::revert::board_apply(p, &id));
+                return Flow::Refresh;
+            }
+            KeyCode::Char('R') => {
+                ui.prompt = None;
+                return Flow::Restart;
+            }
+            KeyCode::Char('n') => {
+                ui.prompt = None;
+                ui.flash("not reverted");
             }
             _ => {}
         },
@@ -2162,6 +2208,7 @@ fn submit_prompt(p: &Project, ui: &mut Ui, prompt: Prompt) -> Flow {
         Prompt::Menu { who, sel, hidden } => {
             return menu_action(p, ui, &who, sel, hidden);
         }
+        Prompt::Revert { id, .. } => crate::task::revert::board_apply(p, &id),
     };
     ui.flash(msg);
     Flow::Refresh

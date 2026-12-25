@@ -20,7 +20,9 @@
 
 | Command | What |
 |---|---|
-| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
+| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Undo a done task](#undo-a-done-task) |
+| `jonggrang task import FILE` | add the tasks of a plan YAML file. Ids already on the board are skipped. `--dry-run` lists them |
+| `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
 | `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only. See [below](#free-a-stuck-lease) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
@@ -38,7 +40,9 @@
 | `jonggrang git` | the git UI: stage, commit, branches, stash, push and pull |
 | `jonggrang events` | the event log as NDJSON |
 | `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost. `--json`, `--html FILE` |
+| `jonggrang ci …` | CI reactions: `status` shows the watched commits, their runs and fix tasks. `watch [--sha SHA]` watches a pushed commit now. See [CI reactions](ci.md) |
 | `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space. `--report` for a bug report. See [below](#doctor) |
+| `jonggrang notify` | `test`: send a sample notification through every channel. `show`: the settings in effect and the OS channel. See [Notifications](notifications.md) |
 
 ## Install, update and internals
 
@@ -130,6 +134,39 @@ jonggrang lease release --task t7 --force     # t7 is still running
 
 Each freed task gets a `lease.freed` event. Open lease requests for the
 freed paths are closed.
+
+### Undo a done task
+
+`jonggrang task revert <task>` undoes a done task's commits. Only the lead
+or a human may run it.
+
+```bash
+jonggrang task revert t7 --dry-run   # list the commits and files, change nothing
+jonggrang task revert t7             # revert, asks first if later tasks may break
+jonggrang task revert t7 --yes       # do not ask
+```
+
+What it does:
+
+1. Finds the task's commits by their `Jonggrang-Task: t7` trailer.
+2. Refuses when a file those commits touched has uncommitted changes.
+3. Lists later done tasks that depend on t7 or touched the same files. It
+   asks before going on. `--yes` skips the question. Without a terminal it
+   refuses unless you pass `--yes`.
+4. Reverts the commits newest first into one commit,
+   `revert t7: <title>`. The commit has the trailers `Jonggrang-Reverts: t7`
+   and `Co-authored-by`. It has no `Jonggrang-Task` trailer, so `diff t7`
+   still shows the task's own work.
+5. Marks t7 `cancelled` with the note `reverted`. There is no separate
+   reverted status. Queued tasks that depend on t7 become blocked, as with
+   `task cancel`.
+
+If the revert conflicts, it is aborted. The files t7 touched go back to
+`HEAD` and nothing is committed. Other files in the checkout are not
+touched. The event log gets a `task.reverted` event.
+
+On the board, `R` on a done task asks, then reverts it
+([Keybindings](keybindings.md)).
 
 ## Session report
 

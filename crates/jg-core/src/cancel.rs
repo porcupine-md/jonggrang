@@ -79,6 +79,9 @@ pub fn assignee_notice(task: &Task, by_name: &str) -> String {
     )
 }
 
+/// Note and cancel reason of a task whose commits were reverted.
+pub const REVERTED: &str = "reverted";
+
 /// Note a dependent gets when `dep` is cancelled.
 pub fn dep_note(dep: &str) -> String {
     format!("dep {dep} cancelled")
@@ -95,6 +98,13 @@ impl SqliteLedger {
         let mut r = self.write(|tx| tx_cancel(tx, &root, id, by, reason))?;
         r.dropped_memory = self.prune_cancelled_memory(Some(id))?;
         Ok(r)
+    }
+
+    /// Record that done task `id` was reverted by `by` in revert commit
+    /// `commit` (`jonggrang task revert`). The task becomes `cancelled`
+    /// with the note and reason [`REVERTED`]. Refused unless it is done.
+    pub fn mark_reverted(&self, id: &str, by: &str, commit: &str) -> Result<CancelResult> {
+        self.write(|tx| tx_mark_reverted(tx, id, by, commit))
     }
 
     /// Remove the memory nodes that a cancelled task wrote and git does not
@@ -241,6 +251,20 @@ fn tx_cancel(
             "left_dirty": left_dirty,
         }),
     )?;
+    let blocked = tx_block_dependents(tx, id, &by_id)?;
+    Ok(CancelResult {
+        task: tx_get_task(tx, id)?,
+        from: t.status,
+        assignee,
+        blocked,
+        released,
+        dropped_memory: Vec::new(),
+        left_dirty,
+    })
+}
+
+/// Block every queued task that depends on `id`, with [`dep_note`].
+fn tx_block_dependents(tx: &Transaction, id: &str, by_id: &str) -> Result<Vec<TaskId>> {
     let note = dep_note(id);
     let mut blocked = Vec::new();
     for d in tx_tasks(tx, "WHERE status = 'queued'", &[])? {
@@ -258,19 +282,51 @@ fn tx_cancel(
             tx,
             "task.blocked",
             Some(&d.id),
-            Some(&by_id),
+            Some(by_id),
             &json!({ "from": "queued", "note": note }),
         )?;
         blocked.push(d.id);
     }
+    Ok(blocked)
+}
+
+/// Mark done task `id` as reverted, after its commits were reverted in git:
+/// status `cancelled`, note and cancel reason [`REVERTED`], event
+/// `task.reverted`. Queued dependents become blocked, as on a cancel.
+fn tx_mark_reverted(tx: &Transaction, id: &str, by: &str, commit: &str) -> Result<CancelResult> {
+    let t = tx_get_task(tx, id)?;
+    if t.status != TaskStatus::Done {
+        return Err(Error::Refused(format!(
+            "task {id} is {}: only a done task can be reverted",
+            t.status.as_str()
+        )));
+    }
+    let by_id = crate::tx_find_agent(tx, by)?
+        .map(|a| a.id)
+        .unwrap_or_else(|| by.to_string());
+    let released = tx_release(tx, id)?;
+    tx_set(tx, id, TaskStatus::Cancelled, None, Some(REVERTED))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO cancels (task_id, by, reason, at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, by_id, REVERTED, now()],
+    )
+    .ctx("record revert")?;
+    tx_emit(
+        tx,
+        "task.reverted",
+        Some(id),
+        Some(&by_id),
+        &json!({ "by": tx_shown(tx, &by_id), "commit": commit }),
+    )?;
+    let blocked = tx_block_dependents(tx, id, &by_id)?;
     Ok(CancelResult {
         task: tx_get_task(tx, id)?,
         from: t.status,
-        assignee,
+        assignee: None,
         blocked,
         released,
         dropped_memory: Vec::new(),
-        left_dirty,
+        left_dirty: Vec::new(),
     })
 }
 
@@ -424,5 +480,26 @@ mod tests {
         ));
         // A cancelled dep never makes a task ready.
         assert!(l.ready_tasks().unwrap().iter().all(|t| t.id == "d"));
+    }
+
+    #[test]
+    fn mark_reverted_turns_a_done_task_into_cancelled() {
+        let (_d, l) = setup();
+        l.add_task(nt("a", &[], &[])).unwrap();
+        l.add_task(nt("b", &[], &["a"])).unwrap();
+        let e = l.mark_reverted("a", "lead", "abc").unwrap_err();
+        assert!(matches!(e, Error::Refused(_)), "{e}");
+        l.set_status("a", TaskStatus::Done, None).unwrap();
+        let r = l.mark_reverted("a", "lead", "abc1234").unwrap();
+        assert_eq!(r.from, TaskStatus::Done);
+        assert_eq!(r.task.status, TaskStatus::Cancelled);
+        assert_eq!(r.task.note.as_deref(), Some(REVERTED));
+        assert_eq!(r.blocked, vec!["b".to_string()]);
+        let info = l.cancel_info("a").unwrap().unwrap();
+        assert_eq!(info.reason, REVERTED);
+        let ev = l.events_since(0).unwrap();
+        let e = ev.iter().find(|e| e.kind == "task.reverted").unwrap();
+        assert_eq!(e.data["commit"], "abc1234");
+        assert!(l.mark_reverted("a", "lead", "x").is_err());
     }
 }

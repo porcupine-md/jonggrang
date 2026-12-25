@@ -79,6 +79,20 @@ would hand out. A queued task that waits only on another task's lease shows
 failed), `blocked`, `done`, `cancelled` (dropped by the lead with `task cancel
 tN --reason "…"`; its queued dependents become blocked).
 
+### Undo a task
+
+A done task's work is in its commits. To take it back out:
+
+```bash
+jonggrang task revert tN --dry-run   # what would be reverted
+jonggrang task revert tN             # revert it into one commit
+```
+
+The task then shows as cancelled with the note `reverted`. It refuses when
+the task's files have uncommitted changes. It warns when later done tasks
+build on it. On the board, select the task and press `R`. Details:
+[Undo a done task](commands.md#undo-a-done-task).
+
 ## Start the team
 
 ```bash
