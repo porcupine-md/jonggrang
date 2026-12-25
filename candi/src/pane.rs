@@ -5352,7 +5352,13 @@ mod tests {
             std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let original_path = std::env::var_os("PATH");
-        std::env::set_var("PATH", &bin);
+        // Prepend, never replace: other tests spawn git and sh through PATH
+        // while this one runs. `fake-shell` exists only in `bin`.
+        let mut test_path = vec![bin.clone()];
+        if let Some(path) = original_path.as_ref() {
+            test_path.extend(std::env::split_paths(path));
+        }
+        std::env::set_var("PATH", std::env::join_paths(test_path).unwrap());
 
         let cmd = pane_shell_command_builder_for_target(
             PaneShellConfig::new("fake-shell", crate::config::ShellModeConfig::Login),

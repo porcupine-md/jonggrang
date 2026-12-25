@@ -181,6 +181,17 @@ fn assert_kimi_hook(
     );
 }
 
+/// `dir` followed by the entries of `path`: tests put fakes first on PATH
+/// without hiding real tools from tests running at the same time.
+#[cfg(unix)]
+fn path_with_first(dir: &Path, path: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(path) = path {
+        dirs.extend(std::env::split_paths(path));
+    }
+    std::env::join_paths(dirs).unwrap()
+}
+
 fn unique_base() -> PathBuf {
     clear_integration_path_env();
     unique_base_without_clearing_env()
@@ -323,15 +334,18 @@ fn command_available_requires_executable_file_on_path() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let original_path = std::env::var_os("PATH");
-    std::env::set_var("PATH", &bin);
+    // Prepend, never replace: other tests spawn git and sh through PATH
+    // while this one runs. The name is unique so no real command matches.
+    std::env::set_var("PATH", path_with_first(&bin, original_path.as_deref()));
 
-    let command = bin.join("claude");
+    let name = format!("candi-test-cmd-{}", std::process::id());
+    let command = bin.join(&name);
     fs::write(&command, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&command, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!command_available("claude"));
+    assert!(!command_available(&name));
 
     fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(command_available("claude"));
+    assert!(command_available(&name));
 
     if let Some(path) = original_path {
         std::env::set_var("PATH", path);

@@ -1925,8 +1925,15 @@ mod tests {
                 .expect("fake clipboard command should be executable");
         }
 
+        // Prepend, never replace: other tests spawn git and sh through PATH
+        // while this one runs. The fakes come first, so they still win.
+        let mut test_path = vec![temp_dir.clone()];
+        if let Some(path) = cleanup.old_path.as_ref() {
+            test_path.extend(std::env::split_paths(path));
+        }
+        let test_path = std::env::join_paths(test_path).expect("test path should be valid");
         unsafe {
-            std::env::set_var("PATH", &temp_dir);
+            std::env::set_var("PATH", test_path);
             std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
             std::env::set_var("DISPLAY", ":0");
             std::env::set_var("CANDI_TEST_XCLIP_PAYLOAD", &payload);

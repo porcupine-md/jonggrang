@@ -539,6 +539,36 @@ mod tests {
         }
     }
 
+    /// Recovery skips a generation whose flock is still held. After a test
+    /// drops a generation, a child forked by a concurrent test may hold a copy
+    /// of its descriptor (and so the lock) until it execs. Retry until the
+    /// count matches or the deadline passes, and return the last count.
+    fn recover_until(parent: &Path, now: SystemTime, want: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = recover_for_test(parent, now);
+            if got == want || Instant::now() >= deadline {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `create_generation` after its parent lock or old generations were
+    /// dropped: the same fork window applies. Retry until it succeeds.
+    fn create_generation_eventually(root: &Path, now: SystemTime) -> Generation {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match create_generation(root, now) {
+                Ok(generation) => return generation,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("create generation: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn recovery_preserves_live_and_recent_but_removes_abandoned_generations() {
         let mut ledger = test_ledger();
@@ -553,7 +583,7 @@ mod tests {
         drop(generation);
         assert_eq!(recover_for_test(parent, SystemTime::now()), 1);
         assert!(image.exists()); // Grace protects terminal work after a crash.
-        assert_eq!(recover_for_test(parent, later), 0);
+        assert_eq!(recover_until(parent, later, 0), 0);
         assert!(!generation_path.exists());
     }
 
@@ -575,7 +605,7 @@ mod tests {
         drop(generations); // Empty abandoned generations, as after an early crash.
         assert!(create_generation(root, now).is_err());
         let recovered =
-            create_generation(root, now + STALE_GRACE + Duration::from_secs(1)).unwrap();
+            create_generation_eventually(root, now + STALE_GRACE + Duration::from_secs(1));
         assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
         drop(recovered);
     }
