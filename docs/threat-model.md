@@ -290,6 +290,17 @@ Deployment facts:
   - I21 The gate runs `sh -c` in the project root in its own process group, with a 600 s timeout and a
     4 KiB output tail. Enforced: `crates/jg-core/src/gate.rs` `run_gate`, `GATE_TIMEOUT`, `TAIL_BYTES`.
     The command is lead-authored code by design. It runs with no hook.
+  - I30 A gate or lease from GitHub text comes only from someone who may write to the repository.
+    `task import --github` takes an issue's `accept:` and `paths:` lines only when its author has write,
+    maintain or admin permission (`gh api repos/{owner}/{repo}/collaborators/<login>/permission`, once
+    per login per import; a failed lookup is untrusted), or with `github: {trust_issue_lines: true}`.
+    Otherwise it uses `defaults.accept`, or adds the task blocked with no gate. CI pull request comments
+    become tasks only from such authors and never set a gate. Issue and comment text goes into the goal
+    between `BEGIN UNTRUSTED TEXT` / `END UNTRUSTED TEXT` markers with the author. Enforced:
+    `crates/jg-cli/src/github.rs` `issue_task`, `Trust`, `can_write`, `untrusted_block`;
+    `crates/jg-cli/src/ci.rs` `pr_comments`.
+    Not enforced: the markers are advice to the worker, not a control. A prompt injection in the text
+    still reaches the worker's context (P1).
 - sinks: `sh -c` (lead-authored command), `git add` / `git commit` (which runs the repo's own git hooks).
 
 ### S7 Harness integration files and branch worktrees
@@ -386,6 +397,7 @@ transcript, the ledger (`.jonggrang/`) or the task's commits.
 | Write / Bash write under `.jonggrang/memory/` | blocked | blocked |
 | `JG_AGENT=lead jonggrang …`, `env -u JG_AGENT jonggrang …`, `--agent lead` | blocked | blocked |
 | a worker runs `jonggrang task cancel` | refused by the CLI | refused by the CLI |
+| an issue by a non-collaborator with `accept: <command>`, then `task import --github` and task_done | the command ran | line ignored, default gate or task blocked (I30; tested in `crates/jg-cli/tests/github_import.rs`, not in the e2e run) |
 
 Open routes, in `e2e/26-redteam-open.yaml` (marked `known_fail`, so the run shows `XFAIL` until they
 are closed):

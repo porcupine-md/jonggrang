@@ -18,6 +18,10 @@ case "$1 $2" in
       *--log-failed*) cat "$d/log-$id.txt" 2>/dev/null ;;
       *) cat "$d/jobs-$id.json" 2>/dev/null || echo '{"jobs":[]}' ;;
     esac ;;
+  "api "*)
+    # repos/{owner}/{repo}/collaborators/<login>/permission
+    login=$(printf '%s' "$2" | sed 's#.*/collaborators/##; s#/permission$##')
+    if [ -f "$d/perm-$login.json" ]; then cat "$d/perm-$login.json"; else echo "HTTP 404" >&2; exit 1; fi ;;
   "pr view")
     if [ -f "$d/pr.json" ]; then cat "$d/pr.json"; else echo "no pull requests found for branch" >&2; exit 1; fi ;;
   *) echo "fake gh: unknown call: $*" >&2; exit 2 ;;

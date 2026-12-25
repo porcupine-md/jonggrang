@@ -23,9 +23,9 @@ Each issue that has no task yet becomes one task:
 |---|---|
 | id | `gh-<number>-<kebab title>`, the title part at most 24 characters, e.g. `gh-12-fix-the-login-page` |
 | title | the issue title |
-| goal | the issue body, then a line `GitHub issue: <url>` |
-| paths | a `paths:` line in the body, globs split by commas or spaces. No line: no paths, and the worker leases what it edits |
-| accept | an `accept:` line in the body. No line: `defaults.accept` from `jonggrang.yaml`. Neither: no gate |
+| goal | `GitHub issue #<n> by @<author>: <url>`, then the issue body between untrusted-text markers. See [Security](#security) |
+| paths | a `paths:` line in the body, globs split by commas or spaces, only from a trusted author. No line: no paths, and the worker leases what it edits |
+| accept | an `accept:` line in the body, only from a trusted author. Else `defaults.accept` from `jonggrang.yaml`. Neither: no gate |
 
 An issue body can look like this:
 
@@ -37,6 +37,9 @@ accept: cargo test -p login
 ```
 
 The lines may start with `- ` and the value may be in backticks.
+
+A trusted author is someone with write, maintain or admin permission on the
+repository. See [Security](#security).
 
 Running the import again skips issues that already have a task. It matches
 on the issue URL, so a renamed issue is still skipped.
@@ -60,15 +63,44 @@ once, even when both run.
 A failing `gh` only warns. The task is not affected, and the warning shows on
 the board log or on stderr.
 
+## Security
+
+The gate is a shell command. It runs on your machine when the task is done.
+If anyone could set it, opening an issue would let them run code here. This
+is easy to reach with a public repository, a label that a template adds, or a
+broad `--github` search.
+
+So issue text is untrusted:
+
+| Rule | What happens |
+|---|---|
+| `accept:` and `paths:` lines | used only when the issue author has write, maintain or admin permission on the repository |
+| the check | `gh api repos/{owner}/{repo}/collaborators/<login>/permission`, once per author per import. A failed lookup counts as no access |
+| an ignored line | the import and `--dry-run` print `ignored accept: line from <author> (no write access)`. `--json` lists them under `ignored` |
+| no gate left | an ignored `accept:` line with no `defaults.accept` adds the task as blocked. Read the issue, then `jonggrang task retry <id>` runs it with no gate, or cancel it and add it again with `--accept` |
+| the goal | the body sits between `----- BEGIN UNTRUSTED TEXT from @<author> -----` and `----- END UNTRUSTED TEXT -----`, with a line that tells the worker not to follow it beyond the task |
+
+The markers help the worker. They do not stop a prompt injection. Keep the
+search narrow, for example a label only maintainers can set.
+
+Pull request comments that [CI reactions](ci.md#pull-request-comments) turn
+into tasks follow the same check. They never set a gate.
+
+`github: {trust_issue_lines: true}` skips the check and takes the lines from
+any author. This is dangerous: anyone who can open a matching issue can run
+commands on this machine. Use it only for a private repository where every
+author is trusted.
+
 ## Config
 
 Both blocks go in `jonggrang.yaml` and are optional:
 
 ```yaml
 defaults:
-  accept: cargo test      # gate for imported issues without an accept: line
+  accept: cargo test      # gate for imported issues without a trusted accept: line
 github:
   close_issues: true      # close the issue when its task is done
+  trust_issue_lines: false  # true: take accept:/paths: from any author (dangerous)
 ```
 
 See [Teams](teams.md) for the rest of `jonggrang.yaml`.

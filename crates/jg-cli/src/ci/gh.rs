@@ -206,6 +206,12 @@ impl Gh {
         self.run(root, &["run", "view", &id.to_string(), "--log-failed"])
     }
 
+    /// Has `login` write, maintain or admin permission on the repository?
+    /// A failed lookup is false.
+    pub fn can_write(&self, root: &Path, login: &str) -> bool {
+        crate::github::can_write(root, &self.bin.to_string_lossy(), login)
+    }
+
     /// The current branch's pull request, if there is one.
     pub fn pr(&self, root: &Path) -> anyhow::Result<Option<Pr>> {
         match self.run(

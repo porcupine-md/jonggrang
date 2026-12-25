@@ -767,14 +767,27 @@ fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::R
         .filter(|e| e.data["head"] == pr.head_ref_oid.as_str() && e.data["task"].is_string())
         .count();
     let mut total = ours.iter().filter(|e| e.data["task"].is_string()).count();
+    let mut writers: HashMap<String, bool> = HashMap::new();
     for c in pr.comments.iter().filter(|c| !known.contains(&c.id)) {
         let who = c
             .author
             .as_ref()
             .map(|a| a.login.as_str())
-            .unwrap_or("someone");
+            .filter(|l| !l.is_empty())
+            .unwrap_or("unknown");
         let mut data = json!({"pr": pr.number, "head": pr.head_ref_oid, "comment": c.id});
-        if used >= cfg.max_attempts {
+        // Comment text is untrusted: only people who may write to the repo
+        // get a task from it (same check as issue import).
+        let writer = *writers
+            .entry(who.to_string())
+            .or_insert_with(|| who != "unknown" && gh.can_write(&p.root, who));
+        if !writer {
+            data["untrusted"] = json!(who);
+            notes.push(format!(
+                "ci: PR #{} comment by {who} skipped (no write access)",
+                pr.number
+            ));
+        } else if used >= cfg.max_attempts {
             tell_lead(
                 p,
                 &format!(
@@ -795,10 +808,13 @@ fn pr_comments(p: &Project, gh: &Gh, cfg: &Config, seen: &mut Seen) -> anyhow::R
                     id: Some(id),
                     title: format!("PR #{} comment by {who}", pr.number),
                     goal: format!(
-                        "A review comment on pull request #{} ({}) by {who}:\n\n{}\n\nAddress it. This task leases nothing: call lease_extend with the files you change.",
-                        pr.number,
-                        c.url,
-                        body.trim()
+                        "{}\n\nAddress the comment. This task leases nothing: call lease_extend with the files you change.",
+                        crate::github::untrusted_block(
+                            &format!("Review comment on pull request #{}", pr.number),
+                            who,
+                            &c.url,
+                            &body,
+                        )
                     ),
                     role: Role::Worker,
                     paths: vec![],

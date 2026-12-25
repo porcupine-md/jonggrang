@@ -83,8 +83,11 @@ next failure adds no task. The lead gets a message with the run link instead.
 With `pr_comments: true` the board also reads the pull request of the
 current branch (`gh pr view`). The first time it sees a pull request, it
 skips the comments already there. Each new comment after that becomes a task
-`ci-pr-<number>-<n>`. The task holds the comment text, redacted, and leases
-nothing. A pull request gets at most `max_attempts` such tasks per head
+`ci-pr-<number>-<n>`, when its author has write, maintain or admin permission
+on the repository. Other comments add no task. The task holds the comment
+text, redacted, between untrusted-text markers, and leases nothing. Its gate
+is the project default, never text from the comment. See
+[GitHub issues, Security](github.md#security). A pull request gets at most `max_attempts` such tasks per head
 commit. Further comments go to the lead as messages.
 
 ## Commands
