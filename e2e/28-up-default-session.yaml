@@ -6,9 +6,15 @@
 # `default` here is the sandbox's own: XDG_CONFIG_HOME points into the
 # sandbox, so its socket is <sandbox>/config/candi/candi.sock, never yours.
 # Each step unsets CANDI_SESSION and JG_ROOT, which the runner sets.
+#
+# Then a third project, with its own jonggrang.yaml and no session recorded,
+# runs `up` on a terminal (a pane of the sandbox session, CANDI_SESSION
+# unset): the Session picker asks where to run, Enter starts the team in the
+# default session. After `down`, a second `up` goes straight to the recorded
+# session without asking.
 name: up-default-session
-description: two projects share the default session as two spaces; down of one leaves the other
-timeout: 150
+description: two projects share the default session as two spaces; down of one leaves the other; the Session picker
+timeout: 300
 covers:
   - "crates/jg-cli/src/{orchestrate,runtime,main}.rs"
   - "crates/jg-cli/src/onboard/up.rs"
@@ -78,6 +84,55 @@ steps:
   - name: an invalid session name is refused
     run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && ! jonggrang up --session 'bad name' --no-files --no-git 2>&1
     expect: 'a session name is letters'
+
+  - name: project three has its own jonggrang.yaml and no session recorded
+    run: |
+      set -e
+      unset CANDI_SESSION JG_ROOT
+      mkdir -p "$E2E_SANDBOX/three"
+      cd "$E2E_SANDBOX/three"
+      git init -q
+      jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+      test -f jonggrang.yaml
+      if grep -q '"session"' .jonggrang/runtime.json 2>/dev/null; then exit 1; fi
+      echo ready
+    expect: '(?m)^ready$'
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+  - run: jonggrang e2e api workspace.create '{"cwd":"'"$E2E_SANDBOX/three"'","label":"tui"}'
+  - run: jonggrang e2e api pane.list
+    expect: '"pane_id": "([^"]+)"'
+    save: P
+  - wait: jonggrang e2e screen "$P"
+    expect: '\$\s*$'
+  - name: up on a terminal asks where to run (Session picker)
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"env -u CANDI_SESSION -u JG_ROOT ${E2E_BIN} up --no-files --no-git --settle-secs 1; echo up-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: '(?s)This project has no session yet.*● Default session: default.*New session: \[ three[^\]]*\].*Apply \+ start'
+    timeout: 30
+  - name: enter starts the team in the default session
+    run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'up-exit=0'
+    timeout: 60
+  - name: project three recorded the default session
+    run: cat "$E2E_SANDBOX/three/.jonggrang/runtime.json"
+    expect: '"session": "default"'
+  - wait: jonggrang e2e api --session default workspace.list
+    expect: '"label": "jonggrang:three"'
+  - name: down in project three keeps the recorded session
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/three" && jonggrang down --yes
+    expect: 'team stopped: space \S+ closed in session default'
+  - name: a second up goes straight to the recorded session without asking
+    run: jonggrang e2e api pane.send_input '{"pane_id":"'"$P"'","text":"clear; env -u CANDI_SESSION -u JG_ROOT ${E2E_BIN} up --no-files --no-git --settle-secs 1; echo up2-exit=$?","keys":["enter"]}'
+  - wait: jonggrang e2e screen "$P"
+    expect: 'up2-exit=0'
+    not_expect: 'no session yet'
+    timeout: 60
+  - wait: jonggrang e2e api --session default workspace.list
+    expect: '"label": "jonggrang:three"'
+  - run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/three" && jonggrang down --yes
 teardown:
   - run: unset CANDI_SESSION; jonggrang runtime --session fresh-one server stop
   - run: unset CANDI_SESSION; jonggrang runtime server stop

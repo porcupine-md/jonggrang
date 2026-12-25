@@ -29,6 +29,17 @@ The wizard's Session step offers three kinds of row:
 `n` goes to the Summary, `w` applies and starts the team. `jonggrang attach`
 then shows the new space next to the other teams in `default`.
 
+`up` on a terminal asks where to run whenever the project has no session
+yet, or its recorded session was deleted. A project that has its own
+`jonggrang.yaml` gets no wizard. Instead it gets the
+[Session picker](guide.md#the-session-picker): the same rows alone, where
+`↵` starts the team in the session on the row and `q` quits. A project that
+already has a session (recorded in `.jonggrang/runtime.json`, running or
+stopped with its state saved) is never asked: `up` opens it, also after
+`jonggrang down`. Nothing asks when `-s/--session`, `$CANDI_SESSION` (inside
+a candi pane) or a branch sets the session, or with `--default`,
+`--no-interactive`, `--dry-run`, `--no-start` or no terminal.
+
 ## The agents sidebar with several teams
 
 When the agents sidebar lists agents from more than one space, it groups
@@ -110,7 +121,7 @@ jonggrang up -s docs-site              # the same
 | Command | Session it uses |
 |---|---|
 | `attach` | `--session`, else the session `up` recorded for this project, else `default` (or the per-project session with `per_project = true`) |
-| `up` | `--session`, else `$CANDI_SESSION`, else the session recorded for this project (running, or stopped with its state saved), else `default` (or the per-project session with `per_project = true`) |
+| `up` | `--session`, else `$CANDI_SESSION`, else the session recorded for this project (running, or stopped with its state saved), else on a terminal the session you pick, else `default` (or the per-project session with `per_project = true`) |
 
 `attach` without a terminal behaves like `--session`: no picker. When the
 session it joins holds this project's space, that space is focused first.

@@ -95,10 +95,18 @@ session's server when none is listening. The session is, in this order:
 2. `$CANDI_SESSION`;
 3. the session recorded in `.jonggrang/runtime.json`, while it runs or is
    stopped with its state saved (a project keeps the session it has);
-4. the shared session `default`, where every team is a space of its own.
-   With `[session] per_project = true` in candi's `config.toml` (see
-   [onboarding](onboarding.md#preferences)) it is the per-project session
-   instead.
+4. on a terminal, your choice: the project has no session yet (or its
+   recorded one was deleted), so `up` asks where to run. In a new project
+   this is the wizard's Session step. Otherwise it is the
+   [Session picker](#the-session-picker);
+5. off a terminal, the shared session `default`, where every team is a
+   space of its own. With `[session] per_project = true` in candi's
+   `config.toml` (see [onboarding](onboarding.md#preferences)) it is the
+   per-project session instead.
+
+`up` asks only in case 4. A session that is already known is never asked
+about: `up` opens it directly. `--default`, `--no-interactive`,
+`--dry-run` and `--no-start` never ask either.
 
 Then `up` opens the tabs and agents of the team file (see [Teams](teams.md)). With no team file the lead (claude) starts
 alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs.
@@ -162,7 +170,9 @@ wizard before it writes or starts anything:
    `s` skips to the default session. With `[session] per_project = true`
    the New session row is preselected instead, and `s` keeps it. This step
    is hidden when `--session`, `$CANDI_SESSION` or a
-   branch sets the session.
+   branch sets the session, or when the project already has a session
+   (the one in `.jonggrang/runtime.json`, running or stopped with its
+   state saved).
 3. **Summary**: shows what would be written (`.jonggrang/`, the `.gitignore`
    diff, harness wiring, the `jonggrang.yaml` diff for Customize) and where
    the team starts. Press `w` (or the **Apply + start** button) to write
@@ -180,7 +190,31 @@ Keys and buttons are the same as in [onboarding](onboarding.md#keys):
 - `q` quits and writes nothing.
 
 Choosing Default is remembered, so later runs of `up` start straight away.
-A project that has a `jonggrang.yaml` starts as before, with no wizard.
+A project that has a `jonggrang.yaml` starts with no wizard. It may still
+get the Session picker.
+
+### The Session picker
+
+When `up` shows no wizard (the project has its own `jonggrang.yaml`, or you
+chose Default before), it still asks where to run when the project has no
+session yet, or its recorded session was deleted. It shows the wizard's
+Session step alone, with the same list: **Default session: default** first
+and preselected, then **New session: [name]**, then the other sessions,
+running ones first. With `[session] per_project = true` the New session
+row is preselected.
+
+- `↵` on a row starts the team in that session. On New session, `↵` opens
+  the name field, and `↵` again starts the team there;
+- `space` chooses a row without starting;
+- **Apply + start** (`tab`, then `↵`) or `w` starts the team in the chosen
+  session;
+- `q` or `esc` quits. Nothing is written and nothing starts.
+
+The picker does not show when `-s/--session`, `$CANDI_SESSION` (`up` typed
+inside a candi pane) or a branch sets the session, with `--default`,
+`--no-interactive`, `--dry-run` or `--no-start`, or off a terminal. After
+the first start the session is recorded, so later runs of `up` (also after
+`jonggrang down`) go to it without asking.
 
 | Flag | What |
 |---|---|

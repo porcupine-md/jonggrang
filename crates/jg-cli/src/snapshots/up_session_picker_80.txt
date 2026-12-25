@@ -1,0 +1,24 @@
+ 1 Session
+ This project has no session yet: pick where its team runs. ↵ starts it there.
+╭ 1 · Session ─────────────────────────────────────────────────────────────────╮
+│› ● Default session: default  running  2 spaces · 9 panes  team: shop, blog   │
+│    all teams together, one space per project                                 │
+│  ○ New session: [ demo ]                                                     │
+│                                                                              │
+│  Other sessions (the team opens as a workspace; a stopped one is started):   │
+│  ○ demo  running  1 space · 1 pane                                           │
+│  ○ work  running  2 spaces · 5 panes  team: api, web                         │
+│  ○ old   stopped                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ jonggrang up · demo ─────────────────────────────────────────────────────────╯
+                                                              [ Apply + start ]
+ ↵ apply + start  space choose  tab buttons  q quit  ? help

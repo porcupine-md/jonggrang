@@ -646,3 +646,134 @@ fn up_customize_enter_on_lead_opens_the_harness_picker() {
     assert!(w.team.picker.is_none());
     assert_eq!(w.team.cur.lead.spec(), "pi");
 }
+
+/// When `up` shows the Session picker instead of the full wizard: only when
+/// nothing decides the session and the project has none it can use.
+#[test]
+fn up_session_picker_only_when_no_session_is_known() {
+    use crate::runtime::known_session;
+    let s = |x: &str| Some(x.to_string());
+    // `usable`: "alive" runs, "saved" is stopped with its state on disk.
+    let usable = |n: &str| n == "alive" || n == "saved";
+    let known = |rec| known_session(rec, usable).is_some();
+    let a = UpArgs::default();
+    // A recorded session that runs, or is stopped with its state saved: no
+    // question, up opens it directly.
+    assert!(!wants_session_picker(
+        true,
+        &a,
+        false,
+        known(Some(s("alive")))
+    ));
+    assert!(!wants_session_picker(
+        true,
+        &a,
+        false,
+        known(Some(s("saved")))
+    ));
+    // The recorded session was deleted, or nothing is recorded: ask.
+    assert!(wants_session_picker(
+        true,
+        &a,
+        false,
+        known(Some(s("gone")))
+    ));
+    assert!(wants_session_picker(true, &a, false, known(None)));
+    // A jonggrang.yaml skips the wizard, but the picker still asks.
+    assert!(!wants_wizard(true, &a, true, false));
+    assert!(wants_session_picker(true, &a, false, false));
+    // $CANDI_SESSION (inside a candi pane) or a branch decides it.
+    assert!(!wants_session_picker(true, &a, true, false));
+    // No terminal, and the flags that decide or start nothing.
+    assert!(!wants_session_picker(false, &a, false, false));
+    for a in [
+        UpArgs {
+            session: Some("x".into()),
+            ..UpArgs::default()
+        },
+        UpArgs {
+            default: true,
+            ..UpArgs::default()
+        },
+        UpArgs {
+            no_interactive: true,
+            ..UpArgs::default()
+        },
+        UpArgs {
+            dry_run: true,
+            ..UpArgs::default()
+        },
+        UpArgs {
+            no_start: true,
+            ..UpArgs::default()
+        },
+    ] {
+        assert!(!wants_session_picker(true, &a, false, false), "{a:?}");
+    }
+}
+
+fn picker(per_project: bool) -> UpWizard {
+    wiz(
+        Some(PROJECT_TEAM),
+        None,
+        &WizardArgs::default(),
+        Some(sessions()),
+    )
+    .with_per_project(per_project)
+    .session_only()
+}
+
+#[test]
+fn up_session_picker_enter_starts_there_and_q_quits() {
+    let mut w = picker(false);
+    assert_eq!(w.steps(), vec![UpStep::Session]);
+    assert_eq!(w.session, SessionChoice::Shared, "default preselected");
+    // ↵ on Default session: start there; the team is left as it is.
+    assert_eq!(press(&mut w, "\n"), Some(UpAction::Write));
+    let o = w.outcome().unwrap();
+    assert_eq!(o.session.as_deref(), Some("default"));
+    assert!(o.plan.is_none() && !o.default_team);
+    // Space chooses an existing session without starting; ↵ starts.
+    let mut w = picker(false);
+    assert_eq!(press(&mut w, "vv "), None);
+    assert_eq!(w.session, SessionChoice::Existing("demo".into()));
+    assert_eq!(press(&mut w, "v\n"), Some(UpAction::Write));
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("work"));
+    // n / b / s do not leave the only step.
+    let mut w = picker(false);
+    assert_eq!(press(&mut w, "nbs"), None);
+    assert_eq!(w.step, UpStep::Session);
+    // A new name: ↵ opens the field, ↵ again starts there.
+    assert_eq!(press(&mut w, "v\n\x08\x08\x08\x08fresh"), None);
+    assert_eq!(press(&mut w, "\n"), Some(UpAction::Write));
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("fresh"));
+    // A taken name keeps the field open with the reason.
+    let mut w = picker(false);
+    assert_eq!(press(&mut w, "v\n\x08\x08\x08\x08work\n"), None);
+    assert!(w.flash.as_deref().unwrap_or("").contains("exists"));
+    // Apply (tab ↵) and w start with the choice; q and esc quit.
+    let mut w = picker(false);
+    assert_eq!(press(&mut w, "\t\n"), Some(UpAction::Write));
+    let mut w = picker(false);
+    assert_eq!(press(&mut w, "w"), Some(UpAction::Write));
+    assert_eq!(press(&mut picker(false), "q"), Some(UpAction::Quit));
+    assert_eq!(press(&mut picker(false), "\x1b"), Some(UpAction::Quit));
+}
+
+#[test]
+fn up_session_picker_per_project_preselects_new() {
+    let mut w = picker(true);
+    assert_eq!(w.session, SessionChoice::New("demo".into()));
+    assert_eq!(press(&mut w, "w"), Some(UpAction::Write));
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("demo"));
+}
+
+#[test]
+fn up_session_picker_snapshots() {
+    let w = picker(false);
+    for (cols, rows) in [(80, 24), (120, 40)] {
+        let out = render(&w, cols, rows);
+        assert!(out.lines().all(|l| l.chars().count() <= cols as usize));
+        snapshot(&format!("up_session_picker_{cols}"), &out);
+    }
+}

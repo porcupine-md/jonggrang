@@ -98,8 +98,27 @@ pub fn up_session(
 ) -> String {
     flag.filter(|s| !s.is_empty())
         .or_else(|| env.filter(|s| !s.is_empty()))
-        .or_else(|| recorded.flatten().filter(|s| !s.is_empty() && usable(s)))
+        .or_else(|| known_session(recorded, usable))
         .unwrap_or_else(default)
+}
+
+/// The session this project already has: the one recorded in runtime.json
+/// (`recorded`, see [`recorded_session`]) while it is usable (its server
+/// answers, or it is stopped with its state saved). `None`: the project has
+/// no session yet, or its recorded one was deleted; on a terminal `up` then
+/// asks where to run.
+pub fn known_session(
+    recorded: Option<Option<String>>,
+    usable: impl Fn(&str) -> bool,
+) -> Option<String> {
+    recorded.flatten().filter(|s| !s.is_empty() && usable(s))
+}
+
+/// [`known_session`] for `root`, with the real candi sessions.
+pub fn project_known_session(root: &Path) -> Option<String> {
+    known_session(recorded_session(root), |s| {
+        jg_runtime::Candi::for_session(s).is_ok() || session_exists(s)
+    })
 }
 
 /// The shared candi session every team joins unless told otherwise: candi's
@@ -795,6 +814,20 @@ mod tests {
             fallback_session(&root, false, true),
             default_session(&root, false)
         );
+    }
+
+    /// A project knows its session while the recorded one runs or is
+    /// stopped with its state saved; a deleted one (or none) is unknown.
+    #[test]
+    fn known_session_is_a_usable_recorded_one() {
+        let s = |x: &str| Some(x.to_string());
+        let usable = |n: &str| n == "alive" || n == "saved";
+        assert_eq!(known_session(Some(s("alive")), usable), s("alive"));
+        assert_eq!(known_session(Some(s("saved")), usable), s("saved"));
+        assert_eq!(known_session(Some(s("gone")), usable), None);
+        assert_eq!(known_session(Some(s("")), usable), None);
+        assert_eq!(known_session(Some(None), usable), None);
+        assert_eq!(known_session(None, usable), None);
     }
 
     #[test]

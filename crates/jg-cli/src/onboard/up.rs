@@ -16,6 +16,15 @@
 //!    harness wiring, `jonggrang.yaml` for Customize) and where the team
 //!    starts; `w` writes and starts.
 //!
+//! The Session step is also hidden when this project already has a
+//! session (the one in `.jonggrang/runtime.json`, running or stopped with
+//! its state saved): `up` opens that one.
+//!
+//! Without the wizard (a project with its own `jonggrang.yaml`, or Default
+//! chosen before), `up` on a terminal still asks where to run when nothing
+//! decides it and the project has no session: the **Session picker**, the
+//! Session step alone ([`UpWizard::session_only`], [`wants_session_picker`]).
+//!
 //! [`UpWizard`] is pure (keys in, [`UpOutcome`] out); [`up`] does the
 //! writing and starting.
 use super::checks::{self, Probe};
@@ -259,6 +268,9 @@ pub struct UpWizard {
     pub flash: Option<String>,
     /// The focused navigation button (Tab), `None`: the rows.
     pub focus: Option<Button>,
+    /// Only the Session step ([`UpWizard::session_only`]): `up` in a
+    /// project that has no session yet, when the full wizard is not shown.
+    pub only_session: bool,
 }
 
 impl UpWizard {
@@ -306,7 +318,20 @@ impl UpWizard {
             help: false,
             flash: None,
             focus: None,
+            only_session: false,
         })
+    }
+
+    /// The Session step alone, as the picker `up` shows when this project
+    /// has no session yet and the full wizard is not shown: ↵ on a row (or
+    /// Apply) starts the team there, the team itself is left as it is.
+    pub fn session_only(mut self) -> UpWizard {
+        self.only_session = true;
+        self.choice = TeamChoice::Keep;
+        self.orig_choice = TeamChoice::Keep;
+        self.step = UpStep::Session;
+        self.set_cursor(0);
+        self
     }
 
     /// `[session] per_project = true`: preselect a new per-project session
@@ -341,6 +366,9 @@ impl UpWizard {
     }
 
     pub fn steps(&self) -> Vec<UpStep> {
+        if self.only_session {
+            return vec![UpStep::Session];
+        }
         let mut v = vec![UpStep::Team];
         if self.sessions.is_some() {
             v.push(UpStep::Session);
@@ -427,6 +455,26 @@ impl UpWizard {
                 _ if enter => self.team.edit(),
                 _ => self.team.toggle(),
             },
+            UpStep::Session if self.only_session => match self.cursor {
+                // Space chooses, ↵ chooses and starts the team there.
+                0 => {
+                    self.session = SessionChoice::Shared;
+                    return enter.then_some(UpAction::Write);
+                }
+                1 => {
+                    let now = match &self.session {
+                        SessionChoice::New(n) => n.clone(),
+                        _ => self.default_session.clone(),
+                    };
+                    self.editing_session = Some(now);
+                }
+                c => {
+                    if let Some(name) = self.others().get(c - 2).map(|s| s.name.clone()) {
+                        self.session = SessionChoice::Existing(name);
+                        return enter.then_some(UpAction::Write);
+                    }
+                }
+            },
             UpStep::Session => match self.cursor {
                 0 => {
                     self.session = SessionChoice::Shared;
@@ -497,7 +545,7 @@ impl UpWizard {
         });
         Ok(UpOutcome {
             plan,
-            default_team: self.choice == TeamChoice::Keep && !self.has_file,
+            default_team: self.choice == TeamChoice::Keep && !self.has_file && !self.only_session,
             session,
         })
     }
@@ -591,6 +639,21 @@ impl UpWizard {
             UpStep::Summary => false,
         }
     }
+
+    /// This step's Next applies (w, Apply): the Summary, or the Session
+    /// picker.
+    pub fn applies(&self) -> bool {
+        self.step == UpStep::Summary || self.only_session
+    }
+
+    /// The line under the step bar.
+    pub fn about(&self) -> &'static str {
+        if self.only_session {
+            "This project has no session yet: pick where its team runs. ↵ starts it there."
+        } else {
+            self.step.about()
+        }
+    }
 }
 
 /// One key.
@@ -604,7 +667,13 @@ pub fn key(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
     }
     if let Some(text) = w.editing_session.as_mut() {
         match k.code {
-            KeyCode::Enter => w.commit_session(),
+            KeyCode::Enter => {
+                w.commit_session();
+                // The Session picker: a good name starts the team there.
+                if w.only_session && w.editing_session.is_none() && w.flash.is_none() {
+                    return Some(UpAction::Write);
+                }
+            }
             KeyCode::Esc => {
                 w.editing_session = None;
                 w.flash = None;
@@ -659,12 +728,12 @@ pub fn key(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
 
 /// The buttons this step shows.
 pub fn nav_of(w: &UpWizard) -> Nav {
-    let next = match (w.step, w.no_start) {
-        (UpStep::Summary, true) => "Apply",
-        (UpStep::Summary, false) => "Apply + start",
+    let next = match (w.applies(), w.no_start) {
+        (true, true) => "Apply",
+        (true, false) => "Apply + start",
         _ => nav::NEXT,
     };
-    Nav::back_next(w.step != UpStep::Team, next)
+    Nav::back_next(w.step != UpStep::Team && !w.only_session, next)
 }
 
 /// Press a navigation button: Back, Next, or on the Summary Apply (as w).
@@ -674,7 +743,7 @@ pub fn press(w: &mut UpWizard, b: Button) -> Option<UpAction> {
             w.back();
             None
         }
-        Button::Next if w.step == UpStep::Summary => match w.outcome() {
+        Button::Next if w.applies() => match w.outcome() {
             Ok(_) => Some(UpAction::Write),
             Err(e) => {
                 w.flash = Some(format!("cannot apply: {e:#}"));
@@ -722,6 +791,8 @@ fn key_rows(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
             w.focus = None;
             w.down()
         }
+        // The Session picker has one step: nothing to move to or skip.
+        KeyCode::Char('n' | 'b' | 's') | KeyCode::Right | KeyCode::Left if w.only_session => {}
         KeyCode::Char('n') | KeyCode::Right => w.next(),
         KeyCode::Char('b') | KeyCode::Left => w.back(),
         KeyCode::Char('s') => w.skip(),
@@ -729,7 +800,7 @@ fn key_rows(w: &mut UpWizard, k: KeyEvent) -> Option<UpAction> {
         KeyCode::Enter => return w.select(true),
         KeyCode::Char('+') | KeyCode::Char('=') => w.team.bump(true),
         KeyCode::Char('-') => w.team.bump(false),
-        KeyCode::Char('w') if w.step == UpStep::Summary => match w.outcome() {
+        KeyCode::Char('w') if w.applies() => match w.outcome() {
             Ok(_) => return Some(UpAction::Write),
             Err(e) => w.flash = Some(format!("cannot write: {e:#}")),
         },
@@ -941,7 +1012,7 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
             "↵",
             match b {
                 Button::Back | Button::Defaults => "back",
-                Button::Next if w.step == UpStep::Summary => apply,
+                Button::Next if w.applies() => apply,
                 Button::Next => "next",
             },
         ));
@@ -950,6 +1021,10 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
         return Line::from(v);
     }
     match w.step {
+        _ if w.only_session => {
+            v.extend(k("↵", apply));
+            v.extend(k("space", "choose"));
+        }
         UpStep::Summary => {
             v.extend(k("w", apply));
             v.extend(k("↑↓", "scroll"));
@@ -960,7 +1035,7 @@ fn keys_line(w: &UpWizard) -> Line<'static> {
             v.extend(k("n", "next"));
         }
     }
-    if w.step != UpStep::Team {
+    if w.step != UpStep::Team && !w.only_session {
         v.extend(k("b", "back"));
     }
     v.extend(k("tab", "buttons"));
@@ -979,6 +1054,16 @@ const HELP: &[(&str, &str)] = &[
     ("tab", "focus ‹ Back / Next ›; ↵ or a click presses"),
     ("w", "Summary: write, then start the team"),
     ("q / esc", "quit: write nothing, start nothing"),
+];
+
+/// The Session picker's keys.
+const HELP_SESSION: &[(&str, &str)] = &[
+    ("↑↓ / j k", "move"),
+    ("↵", "start the team in the session on the row"),
+    ("space", "choose the row (on New session: type a name)"),
+    ("w", "start the team in the chosen session"),
+    ("tab", "focus the Apply button; ↵ or a click presses"),
+    ("q / esc", "quit: start nothing"),
 ];
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -1009,7 +1094,7 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
     let [top, about, body, buttons, keys] = areas(area);
     f.render_widget(Paragraph::new(bar(w)), top);
     f.render_widget(
-        Paragraph::new(Line::styled(format!(" {}", w.step.about()), dim())),
+        Paragraph::new(Line::styled(format!(" {}", w.about()), dim())),
         about,
     );
     let idx = w.steps().iter().position(|s| *s == w.step).unwrap_or(0) + 1;
@@ -1080,9 +1165,10 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
         super::tui::draw_picker(f, &w.team, area);
     }
     if w.help {
-        let r = centered(area, 56, HELP.len() as u16 + 2);
+        let help = if w.only_session { HELP_SESSION } else { HELP };
+        let r = centered(area, 56, help.len() as u16 + 2);
         f.render_widget(Clear, r);
-        let lines: Vec<Line> = HELP
+        let lines: Vec<Line> = help
             .iter()
             .map(|(k, what)| {
                 Line::from(vec![
@@ -1142,6 +1228,24 @@ pub fn wants_wizard(interactive: bool, a: &UpArgs, has_file: bool, chose_default
         return false;
     }
     a.setup || !(has_file || chose_default)
+}
+
+/// Whether `up` asks where to run with the Session picker (the wizard's
+/// Session step alone), when the full wizard is not shown: a person at a
+/// terminal, a team that starts, and nothing that decides the session:
+/// no `--session`, no `$CANDI_SESSION`, not a branch (`decided`), and no
+/// session this project already has (`known`: its recorded one, running
+/// or stopped with its state saved). `--default`, `--no-interactive`,
+/// `--dry-run` and `--no-start` never ask.
+pub fn wants_session_picker(interactive: bool, a: &UpArgs, decided: bool, known: bool) -> bool {
+    let off = !interactive || a.default || a.no_interactive || a.dry_run || a.no_start;
+    !off && a.session.is_none() && !decided && !known
+}
+
+/// `$CANDI_SESSION` (inside a candi pane) or a branch decides the session.
+fn session_decided(root: &Path) -> bool {
+    std::env::var("CANDI_SESSION").is_ok_and(|s| !s.is_empty())
+        || crate::clone::clone_of(root).is_some()
 }
 
 /// The team flags of `up` as the wizard's: `--reviewer`, `--max-agents`,
@@ -1224,6 +1328,38 @@ impl Probe for Quick {
     }
 }
 
+/// The Session picker on this terminal: the session chosen (`None`: q).
+/// Choosing the per-project name claims it, as `up` would.
+fn pick_session(root: &Path, a: &UpArgs) -> anyhow::Result<Option<String>> {
+    let file = team::path(root);
+    let project_session = crate::runtime::default_session(root, false);
+    let w = UpWizard::new(
+        crate::project::project_name(root),
+        file.clone(),
+        wizard::load(&Target::project(root))?,
+        file.is_file(),
+        None,
+        checks::report(&Quick, None),
+        &WizardArgs::default(),
+        Some(gather_sessions()),
+        project_session.clone(),
+        Vec::new(),
+        a.no_start,
+    )?
+    .with_per_project(crate::runtime::per_project())
+    .session_only();
+    let Some(out) = run_tui(w)? else {
+        return Ok(None);
+    };
+    let s = out
+        .session
+        .unwrap_or_else(|| crate::runtime::SHARED_SESSION.into());
+    if s == project_session {
+        crate::runtime::default_session(root, true);
+    }
+    Ok(Some(s))
+}
+
 /// `jonggrang up`: the wizard when [`wants_wizard`], else today's setup
 /// (auto-init, team flags written to jonggrang.yaml); then start the team
 /// unless `--no-start`.
@@ -1261,9 +1397,10 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
         let global = team::global_path()
             .filter(|g| g.is_file())
             .and_then(|g| Team::load_source(&team::Source::Global(g)).ok());
+        // A session the project already has is never asked about either.
         let hidden = a.session.is_some()
-            || std::env::var("CANDI_SESSION").is_ok_and(|s| !s.is_empty())
-            || crate::clone::clone_of(root).is_some();
+            || session_decided(root)
+            || crate::runtime::project_known_session(root).is_some();
         let sessions = (!hidden).then(gather_sessions);
         let project_session = crate::runtime::default_session(root, false);
         let w = UpWizard::new(
@@ -1319,6 +1456,20 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
         };
         return crate::setup::set_up(root, a.agents.as_deref(), plan.as_ref(), json);
     } else {
+        // No wizard: still ask where to run when nothing decides it and the
+        // project has no session yet (before anything is written).
+        if wants_session_picker(
+            tty && !json,
+            &a,
+            session_decided(root),
+            crate::runtime::project_known_session(root).is_some(),
+        ) {
+            let Some(s) = pick_session(root, &a)? else {
+                println!("up: quit, nothing started");
+                return Ok(0);
+            };
+            a.session = Some(s);
+        }
         crate::setup::auto_init_with(root, a.agents.as_deref(), true)?;
         let flags = team_flags(&a, a.no_start);
         if flags.changes_team() && !a.dry_run {

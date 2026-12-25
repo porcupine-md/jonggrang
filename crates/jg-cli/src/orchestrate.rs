@@ -28,8 +28,9 @@ pub struct UpArgs {
     pub workers: Option<Vec<String>>,
     /// candi session to run the team in: joined when it exists (a stopped
     /// one is started), created when it does not. Default: $CANDI_SESSION,
-    /// else the session this project's team ran in, else the shared
-    /// `default` session, where every team is a space of its own.
+    /// else the session this project's team ran in, else on a terminal the
+    /// session you pick (asked), else the shared `default` session, where
+    /// every team is a space of its own.
     #[arg(short = 's', long)]
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
