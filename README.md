@@ -14,13 +14,19 @@ A real session: Claude Code, a lead and one worker, one small task.
 
 ## Quickstart
 
-1. Install. Linux and macOS, no sudo:
-   `curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh`
-2. Set up the machine: `jonggrang onboard`. The installer offers to run it.
-3. Start a team in your project: `cd my-project && jonggrang up`. The first
-   run opens a short wizard.
-4. Open the workspace: `jonggrang attach`. You see the board, the lead and
-   the workers.
+Install on Linux or macOS, no sudo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
+```
+
+Then set up the machine, start a team in your project and open the workspace:
+
+```bash
+jonggrang onboard               # once per machine; the installer offers to run it
+cd my-project && jonggrang up   # first run opens a short wizard
+jonggrang attach                # the board, the lead and the workers
+```
 
 Install options, macOS notes and building from source: [Installing](docs/install.md).
 The full tour: [Getting started](docs/guide.md).
