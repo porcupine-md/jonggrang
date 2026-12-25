@@ -1,0 +1,67 @@
+# Two projects run `up` with no session named (no --session, no
+# $CANDI_SESSION, nothing recorded): both teams land in the shared `default`
+# session as two spaces. `down` in one closes only its own space; the other
+# team keeps running and `default` keeps running.
+#
+# `default` here is the sandbox's own: XDG_CONFIG_HOME points into the
+# sandbox, so its socket is <sandbox>/config/candi/candi.sock, never yours.
+# Each step unsets CANDI_SESSION and JG_ROOT, which the runner sets.
+name: up-default-session
+description: two projects share the default session as two spaces; down of one leaves the other
+timeout: 150
+covers:
+  - "crates/jg-cli/src/{orchestrate,runtime,main}.rs"
+  - "crates/jg-cli/src/onboard/up.rs"
+  - "e2e/28-up-default-session.yaml"
+steps:
+  - name: the default session is the sandbox's own (XDG_CONFIG_HOME in the sandbox)
+    run: 'case "$XDG_CONFIG_HOME" in "$E2E_SANDBOX"/*) echo sandboxed;; *) exit 1;; esac'
+    expect: '^sandboxed'
+  - name: set up project one (the sandbox repo) and project two
+    run: |
+      set -e
+      unset CANDI_SESSION JG_ROOT
+      jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+      mkdir -p "$E2E_SANDBOX/two"
+      cd "$E2E_SANDBOX/two"
+      git init -q
+      jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git
+  - name: project one starts in the shared default session
+    run: unset CANDI_SESSION JG_ROOT; jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: project two starts in the same session
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: both recorded the default session
+    run: grep -h '"session"' .jonggrang/runtime.json "$E2E_SANDBOX/two/.jonggrang/runtime.json"
+    expect: '(?s)"session": "default".*"session": "default"'
+  - name: both teams are spaces in default
+    wait: jonggrang e2e api --session default workspace.list
+    expect: '(?s)"label": "jonggrang:[^"]*".*"label": "jonggrang:two"|(?s)"label": "jonggrang:two".*"label": "jonggrang:[^"]*"'
+  - name: exactly two jonggrang spaces
+    run: "jonggrang e2e api --session default workspace.list | grep -o '\"label\": *\"jonggrang:' | wc -l"
+    expect: '^\s*2\s*$'
+  - name: a second up in project one joins its team in default
+    run: unset CANDI_SESSION JG_ROOT; jonggrang up --no-files --no-git
+    expect: 'team already running in session default'
+  - name: down in project two closes only its space
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang down --yes
+    expect: 'team stopped: space \S+ closed in session default'
+    not_expect: 'session stopped'
+  - name: one jonggrang space left, and it is project one's
+    wait: "jonggrang e2e api --session default workspace.list | grep -o '\"label\": *\"jonggrang:[^\"]*' | sort | uniq -c"
+    expect: '^\s*1 "label": *"jonggrang:'
+    not_expect: 'jonggrang:two'
+  - name: project one's team still runs
+    run: unset CANDI_SESSION JG_ROOT; jonggrang up --no-files --no-git
+    expect: 'team already running in session default'
+  - name: project two forgot its space but kept the session
+    run: cat "$E2E_SANDBOX/two/.jonggrang/runtime.json"
+    expect: '"session": "default"'
+    not_expect: '"workspace"'
+  - name: project two's agents are gone
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang --json status
+    expect: '"status": "gone"'
+    not_expect: '"status": "(idle|working|starting)"'
+teardown:
+  - run: unset CANDI_SESSION; jonggrang runtime server stop

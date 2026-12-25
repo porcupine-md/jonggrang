@@ -6,10 +6,12 @@
 //! 1. **Team**: Default (the global team when there is one, else the lead
 //!    alone, which adds workers itself) or Customize (the onboard team
 //!    fields, written to the project's `jonggrang.yaml`), or Quit.
-//! 2. **Session**: a new candi session (a name field pre-filled with the one
-//!    `up` would pick) or any existing session (running ones first), where
-//!    the team opens as a workspace. Hidden when `--session`,
-//!    `$CANDI_SESSION` or a branch decides it.
+//! 2. **Session**: the shared `default` session (first, preselected: every
+//!    team in one session, one space per project), a new candi session (a
+//!    name field pre-filled with the per-project name) or any other existing
+//!    session (running ones first), where the team opens as a workspace.
+//!    Hidden when `--session`, `--new-session`, `$CANDI_SESSION` or a branch
+//!    decides it.
 //! 3. **Summary**: what would be written (`.jonggrang/`, `.gitignore`,
 //!    harness wiring, `jonggrang.yaml` for Customize) and where the team
 //!    starts; `w` writes and starts.
@@ -172,7 +174,9 @@ impl UpStep {
     fn about(self) -> &'static str {
         match self {
             UpStep::Team => "Who starts: the default team, or a team of your own for this project.",
-            UpStep::Session => "Where the team runs: a new candi session, or one that exists.",
+            UpStep::Session => {
+                "Where the team runs: the shared default session, a new one, or one that exists."
+            }
             UpStep::Summary => "What would be written, and where the team starts. w goes ahead.",
         }
     }
@@ -191,6 +195,8 @@ pub enum TeamChoice {
 /// The Session step's choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionChoice {
+    /// The shared `default` session: every team in one session.
+    Shared,
     New(String),
     Existing(String),
 }
@@ -238,9 +244,12 @@ pub struct UpWizard {
     pub team: Onboard,
     /// `None`: the Session step is hidden.
     pub sessions: Option<Vec<SessionInfo>>,
-    /// The session `up` would pick for this project.
+    /// The per-project session name (the New session field's pre-fill).
     pub default_session: String,
     pub session: SessionChoice,
+    /// The preselected choice (`s` skip goes back to it): Shared, or New
+    /// with the per-project name under `[session] per_project = true`.
+    orig_session: SessionChoice,
     /// The new-session name being typed.
     pub editing_session: Option<String>,
     /// `.jonggrang/`, `.gitignore`, harness wiring (setup::init_preview).
@@ -288,7 +297,8 @@ impl UpWizard {
             orig_choice: TeamChoice::Keep,
             team: o,
             sessions,
-            session: SessionChoice::New(default_session.clone()),
+            session: SessionChoice::Shared,
+            orig_session: SessionChoice::Shared,
             default_session,
             editing_session: None,
             preview,
@@ -297,6 +307,37 @@ impl UpWizard {
             flash: None,
             focus: None,
         })
+    }
+
+    /// `[session] per_project = true`: preselect a new per-project session
+    /// instead of the shared one.
+    pub fn with_per_project(mut self, on: bool) -> UpWizard {
+        if on {
+            self.session = SessionChoice::New(self.default_session.clone());
+            self.orig_session = self.session.clone();
+        }
+        self
+    }
+
+    /// The shared `default` session, as gathered (`None`: not on disk yet).
+    pub fn shared(&self) -> Option<&SessionInfo> {
+        self.sessions
+            .as_ref()?
+            .iter()
+            .find(|s| s.name == crate::runtime::SHARED_SESSION)
+    }
+
+    /// The sessions listed below the New row: all but `default`, which is
+    /// the first row.
+    pub fn others(&self) -> Vec<&SessionInfo> {
+        self.sessions
+            .as_ref()
+            .map(|v| {
+                v.iter()
+                    .filter(|s| s.name != crate::runtime::SHARED_SESSION)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn steps(&self) -> Vec<UpStep> {
@@ -335,7 +376,7 @@ impl UpWizard {
                 self.choice = self.orig_choice;
                 self.team.cur = self.team.orig.clone();
             }
-            UpStep::Session => self.session = SessionChoice::New(self.default_session.clone()),
+            UpStep::Session => self.session = self.orig_session.clone(),
             UpStep::Summary => {}
         }
         self.next();
@@ -352,7 +393,7 @@ impl UpWizard {
                         0
                     }
             }
-            UpStep::Session => 1 + self.sessions.as_ref().map_or(0, Vec::len),
+            UpStep::Session => 2 + self.others().len(),
             UpStep::Summary => self.summary_lines().len(),
         }
     }
@@ -386,19 +427,25 @@ impl UpWizard {
                 _ if enter => self.team.edit(),
                 _ => self.team.toggle(),
             },
-            UpStep::Session => {
-                if self.cursor == 0 {
-                    let now = match &self.session {
-                        SessionChoice::New(n) => n.clone(),
-                        SessionChoice::Existing(_) => self.default_session.clone(),
-                    };
-                    self.editing_session = Some(now);
-                } else if let Some(s) = self.sessions.as_ref().and_then(|v| v.get(self.cursor - 1))
-                {
-                    self.session = SessionChoice::Existing(s.name.clone());
+            UpStep::Session => match self.cursor {
+                0 => {
+                    self.session = SessionChoice::Shared;
                     self.next();
                 }
-            }
+                1 => {
+                    let now = match &self.session {
+                        SessionChoice::New(n) => n.clone(),
+                        _ => self.default_session.clone(),
+                    };
+                    self.editing_session = Some(now);
+                }
+                c => {
+                    if let Some(name) = self.others().get(c - 2).map(|s| s.name.clone()) {
+                        self.session = SessionChoice::Existing(name);
+                        self.next();
+                    }
+                }
+            },
             UpStep::Summary => {}
         }
         None
@@ -415,7 +462,13 @@ impl UpWizard {
             .sessions
             .as_ref()
             .is_some_and(|v| v.iter().any(|s| s.name == name));
-        if !jg_runtime::valid_session_name(&name) {
+        if name == crate::runtime::SHARED_SESSION {
+            // `default` typed by name: the first row.
+            self.session = SessionChoice::Shared;
+            self.editing_session = None;
+            self.flash = None;
+            self.next();
+        } else if !jg_runtime::valid_session_name(&name) {
             self.flash = Some(format!(
                 "{name:?}: a session name is letters, digits, `.`, `_` and `-` (at most 64)"
             ));
@@ -437,10 +490,11 @@ impl UpWizard {
             TeamChoice::Customize => self.team.changes()?.team,
             TeamChoice::Keep => None,
         };
-        let session = match &self.session {
-            SessionChoice::New(n) if *n == self.default_session => None,
-            SessionChoice::New(n) | SessionChoice::Existing(n) => Some(n.clone()),
-        };
+        // Hidden step: `up` picks (flag, env or branch decided it).
+        let session = self.sessions.as_ref().map(|_| match &self.session {
+            SessionChoice::Shared => crate::runtime::SHARED_SESSION.to_string(),
+            SessionChoice::New(n) | SessionChoice::Existing(n) => n.clone(),
+        });
         Ok(UpOutcome {
             plan,
             default_team: self.choice == TeamChoice::Keep && !self.has_file,
@@ -491,6 +545,10 @@ impl UpWizard {
                 }
                 if self.sessions.is_some() {
                     out.push(match &self.session {
+                        SessionChoice::Shared => format!(
+                            "session: {} (shared): the team opens as a space in it",
+                            crate::runtime::SHARED_SESSION
+                        ),
                         SessionChoice::New(n) => format!("session: new candi session {n}"),
                         SessionChoice::Existing(n) => {
                             let running = self
@@ -529,7 +587,7 @@ impl UpWizard {
                 self.choice != self.orig_choice
                     || (self.choice == TeamChoice::Customize && self.team.cur != self.team.orig)
             }
-            UpStep::Session => self.session != SessionChoice::New(self.default_session.clone()),
+            UpStep::Session => self.session != self.orig_session,
             UpStep::Summary => false,
         }
     }
@@ -748,16 +806,60 @@ fn team_lines(w: &UpWizard, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// `2 spaces · 5 panes  team: api, web` for a running session.
+fn session_detail(s: &SessionInfo) -> String {
+    let teams = if s.teams.is_empty() {
+        String::new()
+    } else {
+        format!("  team: {}", s.teams.join(", "))
+    };
+    format!(
+        "{} space{} · {} pane{}{teams}",
+        s.spaces,
+        if s.spaces == 1 { "" } else { "s" },
+        s.panes,
+        if s.panes == 1 { "" } else { "s" },
+    )
+}
+
 fn session_lines(w: &UpWizard, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
+    let shared = crate::runtime::SHARED_SESSION;
+    let mut first = radio(
+        w.cursor == 0,
+        w.session == SessionChoice::Shared,
+        format!("Default session: {shared}  "),
+    );
+    match w.shared() {
+        Some(s) if s.running => {
+            first
+                .spans
+                .push(Span::styled("running  ", Style::default().fg(Color::Green)));
+            first.spans.push(Span::styled(
+                crate::style::trunc(&session_detail(s), width.saturating_sub(36)),
+                dim(),
+            ));
+        }
+        Some(_) => first
+            .spans
+            .push(Span::styled("stopped: it is started", dim())),
+        None => first
+            .spans
+            .push(Span::styled("not there yet: it is created", dim())),
+    }
+    out.push(first);
+    out.push(Line::styled(
+        crate::style::trunc("    all teams together, one space per project", width),
+        dim(),
+    ));
     let new_on = matches!(w.session, SessionChoice::New(_));
     let name = match (&w.editing_session, &w.session) {
         (Some(t), _) => format!("{t}▏"),
         (None, SessionChoice::New(n)) => n.clone(),
-        (None, SessionChoice::Existing(_)) => w.default_session.clone(),
+        (None, _) => w.default_session.clone(),
     };
-    let mut first = radio(w.cursor == 0, new_on, "New session: ".into());
-    first.spans.push(Span::styled(
+    let mut second = radio(w.cursor == 1, new_on, "New session: ".into());
+    second.spans.push(Span::styled(
         format!("[ {name} ]"),
         if w.editing_session.is_some() {
             Style::default().fg(Color::Black).bg(Color::White)
@@ -765,14 +867,14 @@ fn session_lines(w: &UpWizard, width: usize) -> Vec<Line<'static>> {
             Style::default().add_modifier(Modifier::BOLD)
         },
     ));
-    out.push(first);
-    let list = w.sessions.clone().unwrap_or_default();
+    out.push(second);
+    let list = w.others();
     out.push(Line::raw(""));
     out.push(Line::styled(
         if list.is_empty() {
             "  No other candi sessions.".to_string()
         } else {
-            "  Existing sessions (the team opens as a workspace; a stopped one is started):"
+            "  Other sessions (the team opens as a workspace; a stopped one is started):"
                 .to_string()
         },
         dim(),
@@ -784,28 +886,14 @@ fn session_lines(w: &UpWizard, width: usize) -> Vec<Line<'static>> {
         .unwrap_or(4)
         + 2;
     for (i, s) in list.iter().enumerate() {
-        let sel = w.cursor == i + 1;
+        let sel = w.cursor == i + 2;
         let on = w.session == SessionChoice::Existing(s.name.clone());
         let mut l = radio(sel, on, format!("{:<nw$}", s.name));
         if s.running {
             l.spans
                 .push(Span::styled("running  ", Style::default().fg(Color::Green)));
-            let teams = if s.teams.is_empty() {
-                String::new()
-            } else {
-                format!("  team: {}", s.teams.join(", "))
-            };
             l.spans.push(Span::styled(
-                crate::style::trunc(
-                    &format!(
-                        "{} space{} · {} pane{}{teams}",
-                        s.spaces,
-                        if s.spaces == 1 { "" } else { "s" },
-                        s.panes,
-                        if s.panes == 1 { "" } else { "s" },
-                    ),
-                    width.saturating_sub(nw + 16),
-                ),
+                crate::style::trunc(&session_detail(s), width.saturating_sub(nw + 16)),
                 dim(),
             ));
         } else {
@@ -951,7 +1039,12 @@ pub fn draw(f: &mut Frame, w: &UpWizard) {
             (team_lines(w, width), offset(row, h))
         }
         UpStep::Session => {
-            let row = if w.cursor == 0 { 0 } else { w.cursor + 2 };
+            // Default row, its hint, New row, blank, header, the others.
+            let row = match w.cursor {
+                0 => 0,
+                1 => 2,
+                c => c + 3,
+            };
             (session_lines(w, width), offset(row, h))
         }
         UpStep::Summary => {
@@ -1092,6 +1185,21 @@ pub fn team_flags(a: &UpArgs, with_agents: bool) -> WizardArgs {
     w
 }
 
+/// The session `--new-session` names: `name`, or when it is empty the
+/// per-project one (claimed when `claim`). An invalid name is an error.
+fn new_session_name(root: &Path, name: &str, claim: bool) -> anyhow::Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(crate::runtime::default_session(root, claim));
+    }
+    if !jg_runtime::valid_session_name(name) {
+        anyhow::bail!(
+            "--new-session {name:?}: a session name is letters, digits, `.`, `_` and `-` (at most 64)"
+        );
+    }
+    Ok(name.to_string())
+}
+
 /// `--lead none`: a team without a lead.
 fn lead_is_none(a: &UpArgs) -> bool {
     a.lead
@@ -1139,6 +1247,10 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let tty = std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal();
+    // `--new-session [NAME]`: a session of this project's own.
+    if let Some(n) = a.new_session.take() {
+        a.session = Some(new_session_name(root, &n, !a.dry_run)?);
+    }
     // This project's team already runs (or is stopped) in its recorded
     // session: join it, never start a second team or show the wizard.
     if !a.no_start && !a.dry_run {
@@ -1165,6 +1277,7 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
             || std::env::var("CANDI_SESSION").is_ok_and(|s| !s.is_empty())
             || crate::clone::clone_of(root).is_some();
         let sessions = (!hidden).then(gather_sessions);
+        let project_session = crate::runtime::default_session(root, false);
         let w = UpWizard::new(
             crate::project::project_name(root),
             file.clone(),
@@ -1174,10 +1287,11 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
             checks::report(&Quick, None),
             &team_flags(&a, true),
             sessions,
-            crate::runtime::default_session(root, false),
+            project_session.clone(),
             crate::setup::init_preview(root, &kinds)?,
             a.no_start,
-        )?;
+        )?
+        .with_per_project(crate::runtime::per_project());
         let Some(out) = run_tui(w)? else {
             println!("up: quit, nothing written");
             return Ok(0);
@@ -1191,8 +1305,12 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 .ledger
                 .set_meta(DEFAULT_META, "default")?;
         }
-        if out.session.is_some() {
-            a.session = out.session;
+        if let Some(s) = out.session {
+            // The per-project name chosen: claim it, as `up` would.
+            if s == project_session && !a.no_start {
+                crate::runtime::default_session(root, true);
+            }
+            a.session = Some(s);
         }
     } else if a.no_start && !a.dry_run {
         let flags = team_flags(&a, true);

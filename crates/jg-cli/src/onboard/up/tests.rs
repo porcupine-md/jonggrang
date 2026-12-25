@@ -50,6 +50,13 @@ fn sessions() -> Vec<SessionInfo> {
             panes: 1,
             teams: vec![],
         },
+        SessionInfo {
+            name: "default".into(),
+            running: true,
+            spaces: 2,
+            panes: 9,
+            teams: vec!["shop".into(), "blog".into()],
+        },
     ];
     sort_sessions(&mut v);
     v
@@ -340,18 +347,14 @@ fn up_flags_prefill_customize() {
 fn up_session_step_lists_sessions_and_takes_a_name() {
     let mut w = wiz(None, None, &WizardArgs::default(), Some(sessions()));
     assert_eq!(w.steps(), [UpStep::Team, UpStep::Session, UpStep::Summary]);
-    let names: Vec<_> = w
-        .sessions
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|s| s.name.as_str())
-        .collect();
+    // `default` is the first row, not in the list below New.
+    let names: Vec<_> = w.others().iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["demo", "work", "old"], "running first");
     press(&mut w, "n");
     assert_eq!(w.step, UpStep::Session);
+    assert_eq!(w.rows(), 2 + 3);
     // ↵ on a running session picks it and moves on.
-    press(&mut w, "vv\n");
+    press(&mut w, "vvv\n");
     assert_eq!(w.step, UpStep::Summary);
     assert_eq!(w.outcome().unwrap().session.as_deref(), Some("work"));
     assert!(w
@@ -360,14 +363,15 @@ fn up_session_step_lists_sessions_and_takes_a_name() {
         .any(|l| l.contains("work (running)")));
     // A stopped one is started.
     press(&mut w, "b");
-    press(&mut w, "vvv\n");
+    press(&mut w, "vvvv\n");
     assert!(w
         .summary_lines()
         .iter()
         .any(|l| l.contains("old (stopped)")));
-    // The name field: a taken name is refused, a bad one too, a new one taken.
+    // The name field (row 2): a taken name is refused, a bad one too, a
+    // new one taken.
     press(&mut w, "b");
-    press(&mut w, "\n\x08\x08\x08\x08work\n");
+    press(&mut w, "v\n\x08\x08\x08\x08work\n");
     assert!(w.flash.as_deref().unwrap().contains("exists"));
     assert!(w.editing_session.is_some());
     press(&mut w, "\x08\x08\x08\x08a b\n");
@@ -375,18 +379,69 @@ fn up_session_step_lists_sessions_and_takes_a_name() {
     press(&mut w, "\x08\x08\x08fresh\n");
     assert_eq!(w.step, UpStep::Summary);
     assert_eq!(w.outcome().unwrap().session.as_deref(), Some("fresh"));
-    // The project's own default name (even when it exists) = up's own pick.
-    press(&mut w, "b\n");
+    // The per-project name (even when it exists) is a new session too.
+    press(&mut w, "bv\n");
     for _ in 0..5 {
         press(&mut w, "\x08");
     }
     press(&mut w, "demo\n");
-    assert_eq!(w.outcome().unwrap().session, None);
-    // Skip = a new session with the default name.
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("demo"));
+    // `default` typed by name is the first row.
+    press(&mut w, "bv\n");
+    for _ in 0..4 {
+        press(&mut w, "\x08");
+    }
+    press(&mut w, "default\n");
+    assert_eq!(w.session, SessionChoice::Shared);
+    // Skip = the shared default session.
     press(&mut w, "b");
-    press(&mut w, "vv\n");
+    press(&mut w, "vvv\n");
     press(&mut w, "bs");
-    assert_eq!(w.outcome().unwrap().session, None);
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("default"));
+}
+
+#[test]
+fn up_session_default_first_and_preselected_new_second() {
+    let mut w = wiz(None, None, &WizardArgs::default(), Some(sessions()));
+    assert_eq!(w.session, SessionChoice::Shared, "preselected");
+    assert!(!w.step_changed(UpStep::Session));
+    press(&mut w, "n");
+    let shown = render(&w, 100, 24);
+    let row = |t: &str| shown.lines().position(|l| l.contains(t)).unwrap();
+    assert!(row("● Default session: default") < row("New session: [ demo ]"));
+    assert!(row("New session:") < row("demo  running"));
+    assert!(shown.contains("team: shop, blog"), "{shown}");
+    assert!(shown.contains("all teams together, one space per project"));
+    assert!(shown.contains("the shared default session, a new one"));
+    // ↵ on the first row: the shared session, on to the Summary.
+    press(&mut w, "\n");
+    assert_eq!(w.step, UpStep::Summary);
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("default"));
+    assert!(w
+        .summary_lines()
+        .iter()
+        .any(|l| l.starts_with("session: default (shared)")));
+    // ↵ on the second row edits the per-project name.
+    press(&mut w, "bv\n");
+    assert_eq!(w.editing_session.as_deref(), Some("demo"));
+    press(&mut w, "\n");
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("demo"));
+    assert!(w.step_changed(UpStep::Session));
+    // Skip goes back to the shared session.
+    press(&mut w, "bs");
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("default"));
+    // `default` not there yet: it is created.
+    let mut w = wiz(None, None, &WizardArgs::default(), Some(vec![]));
+    press(&mut w, "n");
+    let shown = render(&w, 100, 24);
+    assert!(shown.contains("not there yet: it is created"), "{shown}");
+    assert!(shown.contains("No other candi sessions."));
+    // `[session] per_project = true`: the new per-project session is
+    // preselected, and skip keeps it.
+    let mut w = wiz(None, None, &WizardArgs::default(), Some(sessions())).with_per_project(true);
+    assert_eq!(w.session, SessionChoice::New("demo".into()));
+    press(&mut w, "ns");
+    assert_eq!(w.outcome().unwrap().session.as_deref(), Some("demo"));
 }
 
 #[test]
@@ -487,7 +542,7 @@ fn up_wizard_snapshots() {
     for (cols, rows) in [(80, 24), (120, 40)] {
         snapshot(&format!("up_session_{cols}"), &render(&w, cols, rows));
     }
-    press(&mut w, "vv\n");
+    press(&mut w, "vvv\n");
     for (cols, rows) in [(80, 24), (120, 40)] {
         snapshot(&format!("up_summary_{cols}"), &render(&w, cols, rows));
     }

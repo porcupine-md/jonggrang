@@ -2,8 +2,9 @@
 # session, in a project without jonggrang.yaml:
 # - `init` is gone; off a terminal `up --no-start`, `--default` and
 #   `--no-interactive` never prompt;
-# - the Session step (shown when $CANDI_SESSION does not decide it) lists
-#   the existing sessions and pre-fills the name field with the project's;
+# - the Session step (shown when $CANDI_SESSION does not decide it) shows
+#   the shared default session first (preselected), the name field
+#   pre-filled with the project's, then the other sessions;
 # - Customize writes jonggrang.yaml (with --no-start nothing starts): 9
 #   workers raise max_agents to 10, and the Next / Back buttons move (tab,
 #   enter);
@@ -50,9 +51,9 @@ steps:
     timeout: 30
   - name: n goes to the Session step
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["n"]}'
-  - name: it lists the sandbox session and pre-fills the project's name
+  - name: the shared default session first, then the project's name, then the sandbox session
     wait: jonggrang e2e screen "$P"
-    expect: '(?s)Where the team runs.*New session: \[ repo[^\]]*\](?s:.*)${E2E_SESSION}\s+running'
+    expect: '(?s)Where the team runs.*● Default session: default.*New session: \[ repo[^\]]*\](?s:.*)${E2E_SESSION}\s+running'
   - name: q quits writing nothing
     run: jonggrang e2e api pane.send_keys '{"pane_id":"'"$P"'","keys":["q"]}'
   - wait: jonggrang e2e screen "$P"

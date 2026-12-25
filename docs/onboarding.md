@@ -192,6 +192,20 @@ This step edits candi's `config.toml`:
 - `[keys] prefix`
 - `[session] auto_upgrade`
 
+One more key in the same `[session]` table is not in the wizard. Add it by
+hand to keep one candi session per project instead of the shared `default`
+session:
+
+```toml
+[session]
+per_project = true
+```
+
+With it, `up` uses a session named after the project's directory when
+nothing else names one, and the wizard preselects New session. Projects
+that already recorded a session keep it. `up --new-session` does the same
+for one run. See [Sessions](sessions.md).
+
 It also sets the team file's `auto_restart_stale`. It can save an SSH
 machine (`jonggrang machine add <target>`).
 

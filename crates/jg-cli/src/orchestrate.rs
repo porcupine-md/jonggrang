@@ -27,11 +27,24 @@ pub struct UpArgs {
     #[arg(long, value_delimiter = ',', value_name = "SPECS")]
     pub workers: Option<Vec<String>>,
     /// candi session name (default: $CANDI_SESSION, else the session this
-    /// project's team still runs in, else one per project: its directory
-    /// name, plus a short hash when another project already uses that
-    /// name). Its server is started when none is running.
+    /// project's team ran in (running, or stopped with its state saved),
+    /// else the shared `default` session, where every team is a space of
+    /// its own). Its server is started when none is running.
     #[arg(long)]
     pub session: Option<String>,
+    /// A session of this project's own instead of the shared `default`
+    /// one: NAME, or without it the per-project name (the directory name,
+    /// plus a short hash when another project already uses it). Global
+    /// config: `[session] per_project = true` in candi's config.toml makes
+    /// this the default.
+    #[arg(
+        long,
+        value_name = "NAME",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "session"
+    )]
+    pub new_session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
     /// shell commands) and the "trust this folder" dialog is left to you.
     /// Default is full automation: no permission prompts, trust accepted;
@@ -1294,13 +1307,15 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         clone.as_ref().map(|(r, n)| (r.as_path(), n.as_str())),
         a.session.clone(),
         std::env::var("CANDI_SESSION").ok(),
-        |s| Candi::for_session(s).is_ok(),
+        // A recorded session counts while it runs or is stopped with its
+        // state saved: a project keeps the session it already has.
+        |s| Candi::for_session(s).is_ok() || crate::runtime::session_exists(s),
         |s, w| {
             Candi::for_session(s)
                 .and_then(|h| h.call("workspace.get", json!({ "workspace_id": w })))
                 .is_ok()
         },
-        |r| crate::runtime::default_session(r, true),
+        |r| crate::runtime::up_default(r, true),
     );
     let name = place.session.clone();
     // A session always wins over an inherited CANDI_SOCKET_PATH: when
@@ -1714,9 +1729,235 @@ pub fn clock(at: i64) -> String {
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
+/// `jonggrang down`: stop this project's team and nothing else.
+#[derive(Args, Debug, Default)]
+pub struct DownArgs {
+    /// Do not ask, even when a task is claimed or an agent is working.
+    /// Needed off a terminal in that case.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
+/// What `down` does in a session that has `workspaces` (before closing):
+/// the workspaces to close (only the team's own, when it is there) and
+/// whether to stop the server after. The server stops only for a session
+/// other than the shared `default` that the team's space leaves empty.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DownPlan {
+    pub close: Vec<String>,
+    pub stop_server: bool,
+}
+
+pub fn down_plan(session: &str, workspace: &str, workspaces: &[String]) -> DownPlan {
+    let present = workspaces.iter().any(|w| w == workspace);
+    DownPlan {
+        close: if present {
+            vec![workspace.to_string()]
+        } else {
+            vec![]
+        },
+        stop_server: present
+            && session != crate::runtime::SHARED_SESSION
+            && workspaces.iter().all(|w| w == workspace),
+    }
+}
+
+/// What keeps the team busy: claimed or running tasks and working agents,
+/// as one line (`None`: idle).
+fn busy(p: &Project) -> Option<String> {
+    let tasks = p
+        .ledger
+        .list_tasks(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting
+            )
+        })
+        .count();
+    let agents = p
+        .ledger
+        .list_agents()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.status == "working")
+        .count();
+    (tasks + agents > 0).then(|| format!("{tasks} task(s) in progress, {agents} agent(s) working"))
+}
+
+/// `jonggrang down`: close this project's team space (its agents, board
+/// and viewers go with it) in the session `up` recorded, mark its agents
+/// gone and forget the space in runtime.json (the session name stays, so
+/// the next `up` comes back to it). Other spaces of the session are never
+/// touched; the server is stopped only when the session is not the shared
+/// `default` and nothing else is left in it.
+pub fn down(p: &Project, a: DownArgs, json: bool) -> anyhow::Result<i32> {
+    use std::io::IsTerminal;
+    let root = &p.root;
+    let session = crate::runtime::recorded_session(root)
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::runtime::SHARED_SESSION.to_string());
+    let Some(workspace) = crate::runtime::recorded_workspace(root) else {
+        if json {
+            print_json(&json!({"down": false, "reason": "no team recorded"}));
+        } else {
+            println!("no team recorded for this project: nothing to stop");
+        }
+        return Ok(0);
+    };
+    if let (Some(why), false) = (busy(p), a.yes) {
+        let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        if !tty || json {
+            bail!("the team is busy ({why}); pass --yes to stop it anyway");
+        }
+        eprint!("The team is busy ({why}). Stop it? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            println!("down: nothing stopped");
+            return Ok(0);
+        }
+    }
+    let h = Candi::for_session(&session).ok();
+    let workspaces: Vec<String> = h
+        .as_ref()
+        .and_then(|h| h.call("workspace.list", json!({})).ok())
+        .and_then(|v| {
+            v.get("workspaces")
+                .or_else(|| v.pointer("/result/workspaces"))
+                .and_then(|w| w.as_array())
+                .cloned()
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w.get("workspace_id").and_then(|i| i.as_str()))
+        .map(str::to_string)
+        .collect();
+    let plan = down_plan(&session, &workspace, &workspaces);
+    // The ledger and runtime.json first: closing the space may end this
+    // process when it runs in one of its panes.
+    let mut gone = 0;
+    for ag in p.ledger.list_agents()? {
+        if ag.status == "gone" {
+            continue;
+        }
+        gone += 1;
+        p.ledger.register_agent(AgentInfo {
+            pane_id: None,
+            status: "gone".into(),
+            ..ag
+        })?;
+    }
+    let _ = p.ledger.emit(
+        "team.down",
+        None,
+        None,
+        json!({ "session": session, "workspace": workspace }),
+    );
+    forget_workspace(root)?;
+    if json {
+        print_json(
+            &json!({"down": true, "session": session, "workspace": workspace,
+            "closed": !plan.close.is_empty(), "server_stopped": plan.stop_server,
+            "agents_gone": gone}),
+        );
+    } else {
+        let what = if plan.close.is_empty() {
+            "was not running in"
+        } else {
+            "closed in"
+        };
+        println!(
+            "{} team stopped: space {} {what} session {}{}",
+            green("✔"),
+            bold(&workspace),
+            bold(&session),
+            if plan.stop_server {
+                " (nothing else ran there: session stopped)"
+            } else {
+                ""
+            }
+        );
+    }
+    std::io::stdout().flush()?;
+    if let Some(h) = &h {
+        for w in &plan.close {
+            let _ = h.call(
+                "workspace.close",
+                json!({ "workspace_id": w, "close_group": false }),
+            );
+        }
+        if plan.stop_server {
+            let _ = h.call("server.stop", json!({}));
+        }
+    }
+    Ok(0)
+}
+
+/// Drop `workspace` (and the board pane) from runtime.json, keeping the
+/// session: the next `up` starts a fresh team in the same session.
+fn forget_workspace(root: &std::path::Path) -> anyhow::Result<()> {
+    let f = crate::link::runtime_file(root);
+    let Ok(text) = std::fs::read_to_string(&f) else {
+        return Ok(());
+    };
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap_or(json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.remove("workspace");
+        o.remove("board_pane");
+    }
+    std::fs::write(&f, serde_json::to_string_pretty(&v)?)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `down` in the shared session closes only its own space and never
+    /// stops the server; a per-project session left empty is stopped.
+    #[test]
+    fn down_closes_only_its_space_in_a_shared_session() {
+        let ws = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = down_plan("default", "w1", &ws(&["w1", "w2", "w3"]));
+        assert_eq!(p.close, ["w1"]);
+        assert!(!p.stop_server);
+        // Alone in `default`: still not stopped (the user's own session).
+        let p = down_plan("default", "w1", &ws(&["w1"]));
+        assert_eq!((p.close.len(), p.stop_server), (1, false));
+        // A per-project session: stopped once it is empty, not before.
+        assert!(down_plan("app", "w1", &ws(&["w1"])).stop_server);
+        assert!(!down_plan("app", "w1", &ws(&["w1", "w2"])).stop_server);
+        // The space is gone already: nothing to close, nothing stopped.
+        let p = down_plan("app", "w9", &ws(&["w1"]));
+        assert!(p.close.is_empty() && !p.stop_server);
+        assert!(!down_plan("app", "w1", &[]).stop_server);
+    }
+
+    #[test]
+    fn down_forgets_the_workspace_but_keeps_the_session() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".jonggrang")).unwrap();
+        let f = crate::link::runtime_file(d.path());
+        std::fs::write(
+            &f,
+            r#"{"session":"default","workspace":"w1","board_pane":"w1:p2","socket":"/s"}"#,
+        )
+        .unwrap();
+        forget_workspace(d.path()).unwrap();
+        assert_eq!(
+            crate::runtime::recorded_session(d.path()),
+            Some(Some("default".into()))
+        );
+        assert_eq!(crate::runtime::recorded_workspace(d.path()), None);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert!(v.get("board_pane").is_none() && v["socket"] == "/s");
+    }
 
     #[test]
     fn a_team_of_shells_is_dead_and_any_live_pane_keeps_it() {

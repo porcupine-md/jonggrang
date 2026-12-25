@@ -84,26 +84,66 @@ pub fn project_session(root: &Path, sessions: Option<&Path>, claim: bool) -> Str
 }
 
 /// The session `up` uses: `--session`, else `$CANDI_SESSION`, else the
-/// session recorded in runtime.json while its server still answers (a team
-/// started before per-project sessions keeps its session, so `up` never
-/// starts a second team beside it), else `default`. `alive` asks whether a
-/// session's server is listening; `default` is only called when needed.
+/// session recorded in runtime.json while it is usable (its server answers,
+/// or it is stopped with its state saved: a project that recorded its own
+/// session keeps it, and `up` never starts a second team beside it), else
+/// `default` (the shared session, see [`up_default`]). `usable` asks about
+/// a recorded session; `default` is only called when needed.
 pub fn up_session(
     flag: Option<String>,
     env: Option<String>,
     recorded: Option<Option<String>>,
-    alive: impl Fn(&str) -> bool,
+    usable: impl Fn(&str) -> bool,
     default: impl FnOnce() -> String,
 ) -> String {
     flag.filter(|s| !s.is_empty())
         .or_else(|| env.filter(|s| !s.is_empty()))
-        .or_else(|| recorded.flatten().filter(|s| !s.is_empty() && alive(s)))
+        .or_else(|| recorded.flatten().filter(|s| !s.is_empty() && usable(s)))
         .unwrap_or_else(default)
 }
 
-/// [`project_session`] in candi's real sessions directory.
+/// The shared candi session every team joins unless told otherwise: candi's
+/// own default session (`<config>/candi.sock`). Each project's team is a
+/// space (`jonggrang:<project>`) in it.
+pub const SHARED_SESSION: &str = "default";
+
+/// [`project_session`] in candi's real sessions directory: the per-project
+/// name (`up --new-session`, `[session] per_project = true`).
 pub fn default_session(root: &Path, claim: bool) -> String {
     project_session(root, jg_runtime::sessions_dir().as_deref(), claim)
+}
+
+/// `[session] per_project` in candi's config.toml (`src`): `true` keeps
+/// one session per project instead of the shared one. Anything else
+/// (missing, not a bool, not TOML) is `false`.
+pub fn per_project_in(src: &str) -> bool {
+    src.parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|d| d.get("session")?.get("per_project")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// [`per_project_in`] for the real candi config.toml.
+pub fn per_project() -> bool {
+    crate::onboard::candi_cfg::path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|s| per_project_in(&s))
+}
+
+/// The session `up` falls back to when nothing names one: the shared
+/// `default`, or with `per_project` the project's own name ([`default_session`],
+/// claimed when `claim`).
+pub fn fallback_session(root: &Path, claim: bool, per_project: bool) -> String {
+    if per_project {
+        default_session(root, claim)
+    } else {
+        SHARED_SESSION.to_string()
+    }
+}
+
+/// [`fallback_session`] with the real config.
+pub fn up_default(root: &Path, claim: bool) -> String {
+    fallback_session(root, claim, per_project())
 }
 
 /// The subcommand that selects candi.
@@ -373,18 +413,28 @@ pub fn up_action(
     }
 }
 
-/// A named candi session on disk (running or stopped).
+/// A candi session on disk (running or stopped). `default` lives in the
+/// config directory itself: it exists once its state was saved there.
 pub fn session_exists(name: &str) -> bool {
-    jg_runtime::sessions_dir().is_some_and(|d| d.join(name).is_dir())
+    jg_runtime::sessions_dir().is_some_and(|d| {
+        if name == SHARED_SESSION {
+            d.parent()
+                .is_some_and(|c| c.join("session.json").is_file() || c.join("candi.sock").exists())
+        } else {
+            d.join(name).is_dir()
+        }
+    })
 }
 
 /// `jonggrang attach`: `--session`; else, on a terminal with more than one
 /// candi session, the session picker (the project's session preselected);
 /// exactly one session is attached to directly; else (or off a terminal)
-/// the project's recorded session, else its default session.
+/// the project's recorded session, else the session `up` would use (the
+/// shared `default`, or the per-project one). The project's space is
+/// focused first when the chosen session runs it.
 pub fn attach(root: &Path, session: Option<String>) -> anyhow::Result<i32> {
     use crate::remote::picker::{self, Choice};
-    let recorded = || recorded_session(root).unwrap_or_else(|| Some(default_session(root, false)));
+    let recorded = || recorded_session(root).unwrap_or_else(|| Some(up_default(root, false)));
     let choice = if session.is_some() || !picker::is_tty() {
         Choice::Default
     } else {
@@ -402,18 +452,35 @@ pub fn attach(root: &Path, session: Option<String>) -> anyhow::Result<i32> {
     };
     let session = match choice {
         Choice::Quit => return Ok(0),
-        // candi's default session is the one `attach` reaches without a name.
-        Choice::Session(s) => Some(s).filter(|s| s != "default"),
+        Choice::Session(s) => Some(s),
         Choice::Default => match session {
             Some(s) => Some(s),
             None => recorded(),
         },
     };
+    focus_team(root, session.as_deref().unwrap_or(SHARED_SESSION));
+    // candi's default session is the one `attach` reaches without a name.
+    let session = session.filter(|s| s != SHARED_SESSION);
     let args = match &session {
         Some(s) => candi_args(&["session", "attach", s]),
         None => candi_args(&[]),
     };
     Ok(run_candi(args))
+}
+
+/// Focus this project's recorded workspace in `session`, when that is the
+/// session it was recorded in and its server answers: in a shared session
+/// `attach` then lands on the project's space, not on another team's.
+fn focus_team(root: &Path, session: &str) {
+    let rec = recorded_session(root)
+        .flatten()
+        .unwrap_or_else(|| SHARED_SESSION.to_string());
+    let (true, Some(ws)) = (rec == session, recorded_workspace(root)) else {
+        return;
+    };
+    if let Ok(h) = Candi::for_session(session) {
+        let _ = h.call("workspace.focus", serde_json::json!({ "workspace_id": ws }));
+    }
 }
 
 /// This project's team for the picker's team column: its name and
@@ -699,6 +766,46 @@ mod tests {
             panic!("default computed")
         });
         assert_eq!(n, "jonggrang");
+    }
+
+    /// The shared session: --session > $CANDI_SESSION > a recorded session
+    /// (running or stopped with saved state) > `default`, or the
+    /// per-project name with `[session] per_project = true`.
+    #[test]
+    fn up_falls_back_to_the_shared_default_session() {
+        let s = |x: &str| Some(x.to_string());
+        // `usable`: "mine" runs, "saved" is stopped with its state on disk.
+        let usable = |n: &str| n == "mine" || n == "saved";
+        let shared = || SHARED_SESSION.to_string();
+        let pick = |flag, env, rec| up_session(flag, env, rec, usable, shared);
+        assert_eq!(pick(None, None, None), "default");
+        assert_eq!(pick(None, None, Some(None)), "default");
+        assert_eq!(pick(None, None, Some(s("gone"))), "default");
+        // A project that recorded its own session keeps it.
+        assert_eq!(pick(None, None, Some(s("mine"))), "mine");
+        assert_eq!(pick(None, None, Some(s("saved"))), "saved");
+        assert_eq!(pick(None, s("env"), Some(s("mine"))), "env");
+        assert_eq!(pick(s("flag"), s("env"), Some(s("mine"))), "flag");
+        // The fallback: shared, or the project's own with per_project.
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("My App");
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(fallback_session(&root, false, false), "default");
+        assert_eq!(
+            fallback_session(&root, false, true),
+            default_session(&root, false)
+        );
+    }
+
+    #[test]
+    fn per_project_is_read_from_the_session_table() {
+        assert!(!per_project_in(""));
+        assert!(!per_project_in("[session]\nauto_upgrade = false\n"));
+        assert!(per_project_in("[session]\nper_project = true\n"));
+        assert!(!per_project_in("[session]\nper_project = false\n"));
+        assert!(!per_project_in("[session]\nper_project = \"yes\"\n"));
+        assert!(!per_project_in("not toml ["));
+        assert!(!per_project_in("per_project = true\n"));
     }
 
     #[test]

@@ -6,8 +6,9 @@ session at a time.
 
 | Fact | Detail |
 |---|---|
-| One per project | `up` names the session after the project's directory. It adds a short hash when another project already uses that name |
-| Recorded | `up` writes the session and the team's space to `.jonggrang/runtime.json` |
+| One shared session by default | every team runs in the session `default`, one space per project (`jonggrang:<project>`). Switching projects is switching spaces |
+| A separate one | `up --new-session` (or the wizard's New session row) gives the project a session of its own, named after its directory, with a short hash when another project already uses that name. `--new-session NAME` picks the name. `[session] per_project = true` in candi's `config.toml` makes that the default for every project |
+| Recorded | `up` writes the session and the team's space to `.jonggrang/runtime.json`. A project that recorded its own session keeps it |
 | Kept when stopped | a stopped session keeps its saved state. Starting it again restores its spaces |
 | Branch teams | a [branch](branches.md) team is a second space in the parent's session, not a session of its own |
 
@@ -70,10 +71,29 @@ jonggrang up --session docs-site       # start or join the team in that session
 
 | Command | Session it uses |
 |---|---|
-| `attach` | `--session`, else the session `up` recorded for this project, else the project's default |
-| `up` | `--session`, else `$CANDI_SESSION`, else the session this project's team still runs in, else one per project |
+| `attach` | `--session`, else the session `up` recorded for this project, else `default` (or the per-project session with `per_project = true`) |
+| `up` | `--session` or `--new-session`, else `$CANDI_SESSION`, else the session recorded for this project (running, or stopped with its state saved), else `default` (or the per-project session with `per_project = true`) |
 
-`attach` without a terminal behaves like `--session`: no picker.
+`attach` without a terminal behaves like `--session`: no picker. When the
+session it joins holds this project's space, that space is focused first.
+
+`up` never moves a running team. A project that recorded its own session
+before the shared session existed keeps using it.
+
+## Stop one team: down
+
+```bash
+jonggrang down          # asks first when a task is in progress or an agent works
+jonggrang down --yes    # no question
+```
+
+`down` closes this project's space in its recorded session. The agents, the
+board and the viewers in it stop, and the agents are marked gone. Other
+teams' spaces in the same session keep running. The `default` session
+itself keeps running. A session of the project's own is stopped when
+nothing else is left in it. `down` keeps the session name in
+`.jonggrang/runtime.json`, so the next `up` starts the team in the same
+session. Off a terminal, a busy team needs `--yes`.
 
 ## When the team already runs
 
@@ -91,7 +111,12 @@ Details: [Start the team](guide.md#start-the-team).
 `jonggrang attach --remote <ssh-target>` shows the same picker over that
 machine's sessions. Inside, **Sessions…** lists the remote machine's
 sessions, and a jump reconnects to the chosen session on the same host.
-See [Remote teams](remote.md).
+A team on another machine is started there with `jonggrang up`, so the
+same rules apply: it opens in that machine's own `default` session unless
+told otherwise. `attach --remote` itself is unchanged: when it skips the
+picker (one session, or no terminal) and no `--session` is given, it still
+joins the session named after the project's directory. Pass
+`--session default` to reach the shared one. See [Remote teams](remote.md).
 
 ## Plain CLI
 
@@ -102,3 +127,6 @@ without a UI:
 jonggrang runtime session list
 jonggrang runtime session stop <name>
 ```
+
+`runtime session stop` stops every team in that session. To stop only one
+team, use `jonggrang down` in its project.

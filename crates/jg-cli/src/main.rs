@@ -146,6 +146,13 @@ enum Cmd {
     /// Start the team in a candi workspace (tabs and agents from
     /// jonggrang.yaml, else the default team).
     Up(orchestrate::UpArgs),
+    /// Stop this project's team: close its space in the candi session `up`
+    /// recorded (agents, board and viewers go with it) and mark its agents
+    /// gone. Other teams' spaces in the same session are never touched;
+    /// the shared `default` session keeps running, a per-project session
+    /// left empty is stopped. Asks first when a task is in progress or an
+    /// agent works (`--yes` skips; off a terminal `--yes` is needed then).
+    Down(orchestrate::DownArgs),
     /// An isolated team on its own branch, in a worktree beside the
     /// repository: `branch feat/login` keeps the branch name verbatim, folder
     /// `<repo>.clones/feat-login`, own ledger and candi workspace.
@@ -241,7 +248,8 @@ enum Cmd {
         list: bool,
     },
     /// Attach this terminal to the team's candi session (`--session`, else
-    /// the one `up` recorded for this project, else the project's default).
+    /// the one `up` recorded for this project, else the shared `default`
+    /// session, or the per-project one with `[session] per_project = true`).
     /// `--remote <ssh-target>`: a team running on another machine, over SSH.
     Attach {
         /// candi session name (with --remote: default this project's
@@ -537,6 +545,7 @@ fn lead_only_command(c: &Cmd) -> Option<&'static str> {
         Cmd::Agent(AgentCmd::Show(_)) => "agent show",
         Cmd::Agent(AgentCmd::Rename { .. }) => "agent rename",
         Cmd::Team(wizard::TeamCmd::Apply(_)) => "team apply",
+        Cmd::Down(_) => "down",
         _ => return None,
     })
 }
@@ -623,6 +632,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             }
             onboard::up::up(&root, a, json)
         }
+        Cmd::Down(a) => orchestrate::down(&project::open(&root)?, a, json),
         // A clone is its own project: `up` there needs no JG_ROOT check.
         Cmd::Clone(a) => clone::run(&root, a, json),
         Cmd::Files(a) => files::run(&root, a, json),

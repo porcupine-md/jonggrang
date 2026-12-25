@@ -87,10 +87,21 @@ jonggrang up
 jonggrang attach
 ```
 
-`up` starts a candi session (`--session`, else `$CANDI_SESSION`, else one per
-project named after its directory, with a short hash suffix when another
-project already owns that name) if none is listening, then opens the tabs and agents of the
-team file (see [Teams](teams.md)). With no team file the lead (claude) starts
+`up` opens the team as a space in a candi session, and starts that
+session's server when none is listening. The session is, in this order:
+
+1. `--session NAME`, or `--new-session [NAME]` (a session of the project's
+   own; without NAME it is named after the project's directory, with a
+   short hash suffix when another project already owns that name);
+2. `$CANDI_SESSION`;
+3. the session recorded in `.jonggrang/runtime.json`, while it runs or is
+   stopped with its state saved (a project keeps the session it has);
+4. the shared session `default`, where every team is a space of its own.
+   With `[session] per_project = true` in candi's `config.toml` (see
+   [onboarding](onboarding.md#preferences)) it is the per-project session
+   instead.
+
+Then `up` opens the tabs and agents of the team file (see [Teams](teams.md)). With no team file the lead (claude) starts
 alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs; the lead
 plans, then adds workers sized to the work. `--lead SPEC|none` and
 `--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
@@ -138,14 +149,19 @@ wizard before it writes or starts anything:
      a larger value is kept), and the Summary says so.
    - **Quit**.
 2. **Session**: pick where the team runs:
-   - a new candi session, in a name field pre-filled with the name `up`
-     would pick;
-   - any existing session, running ones first, shown with their spaces,
-     panes and teams. The team opens as a workspace in the session you
-     pick. A stopped session is started first.
+   - **Default session: default**, first and preselected: all teams
+     together, one space per project. When it runs, its spaces and teams
+     are shown. When it is stopped or missing, it is started or created;
+   - **New session**, in a name field pre-filled with the per-project name
+     (the directory name, with a short hash when taken);
+   - any other existing session, running ones first, shown with their
+     spaces, panes and teams. The team opens as a workspace in the session
+     you pick. A stopped session is started first.
 
-   This step is hidden when `--session`, `$CANDI_SESSION` or a branch sets
-   the session.
+   `s` skips to the default session. With `[session] per_project = true`
+   the New session row is preselected instead, and `s` keeps it. This step
+   is hidden when `--session`, `--new-session`, `$CANDI_SESSION` or a
+   branch sets the session.
 3. **Summary**: shows what would be written (`.jonggrang/`, the `.gitignore`
    diff, harness wiring, the `jonggrang.yaml` diff for Customize) and where
    the team starts. Press `w` (or the **Apply + start** button) to write
@@ -186,7 +202,13 @@ marked `◂ project`. `↑↓` (or `j`/`k`) moves, `↵` attaches (a stopped
 session is started), `q` or `esc` quits. With exactly one session `attach`
 joins it directly. `--session NAME` skips the picker, and so does a
 non-terminal run: both join `--session`, else the recorded session, else
-the project's default session.
+the session `up` would use (`default`, or the per-project one with
+`per_project = true`). When that session holds this project's space, the
+space is focused first.
+
+`jonggrang down` stops this project's team: it closes the team's space,
+marks its agents gone and leaves every other space alone. See
+[Sessions](sessions.md#stop-one-team-down).
 
 `attach --remote <ssh-target>` joins a team on another machine, with the
 same picker over that machine's sessions (see [Remote teams](remote.md)).
