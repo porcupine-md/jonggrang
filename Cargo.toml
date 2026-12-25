@@ -6,7 +6,7 @@ members = ["crates/*"]
 exclude = ["candi"]
 
 [workspace.package]
-version = "0.32.0"
+version = "0.33.0"
 edition = "2021"
 license = "MIT"
 

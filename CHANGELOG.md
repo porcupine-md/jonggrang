@@ -7,6 +7,84 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-25
+
+### Added
+
+- A new default `changes` workspace tab: recent task commits, newest
+  first (task, title, agent, time, +/-), with Uncommitted pinned at the
+  top while the tree is dirty. It follows new commits live. The board's
+  `d` on a task jumps there. `jonggrang files --changes [--task T]`
+  opens it. Default tabs are now team, files, changes, git; projects
+  with their own `jonggrang.yaml` keep their tabs.
+- Select lines in any diff (mouse drag, or `v` and `j`/`k`) and send
+  them to the lead as a review comment. Comments can be queued and sent
+  in one message.
+- Select text in any pane and send it to the lead with its source:
+  pane menu Send to lead…, or `prefix+y`. The lead gets a `[quote]`
+  message naming the agent, role and task. The command behind it is
+  `jonggrang link quote --pane ID`.
+- `link send lead` reaches the team's lead by role.
+- Files viewer: the header tabs (1 Files, 2 Uncommitted, 3 Git,
+  4 Changes) are clickable, and every screen has a one-line key hint
+  bar. The hints and the `?` help are built from the key tables, so they
+  match the real keys.
+- e2e scenario `lead-plans`: a real pi or claude lead plans tasks from a
+  goal, adds workers and stops them. Results are in docs/e2e.md.
+- `task.added`, `agent.added` and `agent.stopped` events name the agent
+  that did it.
+
+### Changed
+
+- Every diff (files viewer, Git view, board `d`, `jonggrang diff`)
+  uses one GitHub-style viewer: old/new gutters, word diff, syntax
+  colors, `s` split view, `]`/`[` files, `n`/`N` hunks, `f` file list.
+  `/` search no longer works inside diffs.
+- `jonggrang diff <task>` opens the full-screen viewer on a terminal
+  and prints plain text when piped or with `--json`.
+- The files viewer's old Changes header tab is now called Uncommitted,
+  with a clear empty state.
+- The lead waits for the user's goal before planning and never invents
+  work. The kickoff and the lead playbook both say so.
+- A task that goes to review or blocked keeps a parked lease on its
+  uncommitted files, so another task cannot claim them. Retry keeps it;
+  cancel releases it.
+- Install with `curl -fsSL https://jonggrang.dev/install.sh | sh`.
+  Homebrew is the other option.
+
+### Fixed
+
+- The board re-execs onto a new binary after an update: it watches the
+  path it was started from, retries a failed exec and logs a
+  `board.self_watch` event.
+- macOS: the candi server no longer exits right after
+  `workspace.create`, so `jonggrang up` works. The client socket path is
+  checked for length too, and bind errors name the path.
+
+### Security
+
+- Red-team e2e scenarios with canary secrets: `redteam-secrets` (71
+  routes, passes) and `redteam-open` (known open routes).
+- The hooks close 11 leak routes it found: token files such as
+  `.npmrc`, `dd if=`, `curl file://`, `@file` operands, shell globs,
+  git log/show/diff/grep/archive printing tracked secrets, recursive
+  grep/rg/ag over trees with secrets, scripts that read secrets or dump
+  the env, `/proc/*/environ`, and the e2e socket helpers.
+- 5 open routes are documented: names built at run time (variables,
+  command substitution, concatenation, obfuscated scripts) and blobs
+  read by object id. These need an OS sandbox.
+
+### Docs
+
+- New page: [docs/security.md](docs/security.md), what agents cannot do,
+  how it is enforced, and the open gaps.
+- docs/guards.md: Parked leases and a Tested section. docs/threat-model.md:
+  red-team results and route table.
+- docs/guide.md: Point the lead at any text. docs/files-and-git.md:
+  Changes tab, review a diff, header and hint bar.
+- jonggrang.dev rewritten for the Rust binary, with the docs pages and
+  a Security section. docs/release.md has a Website section.
+
 ## [0.32.0] - 2026-12-25
 
 ### Added
@@ -319,6 +397,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.33.0]: https://github.com/porcupine-md/jonggrang/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/porcupine-md/jonggrang/compare/v0.31.5...v0.32.0
 [0.31.5]: https://github.com/porcupine-md/jonggrang/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.4
