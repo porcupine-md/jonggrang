@@ -7,6 +7,51 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-25
+
+### Added
+
+- `jonggrang down` stops this project's team only: it closes the
+  project's space, marks its agents gone and keeps the session name in
+  `.jonggrang/runtime.json`. Other teams in the same session keep
+  running. It stops the server only for a non-default session left
+  empty. It asks when the team is busy (`--yes` skips the question).
+  Only the lead or the human can run it.
+- `[session] per_project = true` in candi's `config.toml` gives every
+  project its own session again, named after its directory.
+- `-s` is the short form of `--session` in `up`, `attach` and `branch`.
+- e2e scenario `up-default-session`: two projects share `default` as
+  two spaces, and `down` in one leaves the other running.
+
+### Changed
+
+- Teams gather in the shared candi session `default`, one space per
+  project. Switching projects is switching spaces. The order is:
+  `-s/--session NAME`, then `$CANDI_SESSION`, then the session the
+  project recorded, then `default`.
+- `up -s/--session NAME` joins session NAME when it exists (a stopped
+  one is started) and creates it when it does not. An invalid name is
+  refused before anything starts.
+- The up wizard's Session step lists Default session first
+  (preselected; `s` skips to it), then New session with the
+  per-project name, then the other sessions.
+- `attach` focuses the project's space in the session it joins.
+
+### Docs
+
+- README and jonggrang.dev open with three ideas: Harness
+  orchestration, Zero trust security, and build your agent team in
+  minutes. Each links to its docs page.
+- Sessions, guide, onboarding, commands and architecture pages describe
+  the shared session, `down` and `-s/--session`.
+
+### Upgrade notes
+
+- Projects that already recorded a session keep it. To move one to the
+  shared session, run `jonggrang down`, then `up --session default`.
+- `attach --remote` without a picker still uses the project's
+  directory-name session on the host.
+
 ## [0.33.0] - 2026-12-25
 
 ### Added
