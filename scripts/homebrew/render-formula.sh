@@ -25,9 +25,12 @@ if [ ! -r "$sums" ]; then
   exit 2
 fi
 
+# Read the file once: SHA256SUMS_FILE may be a pipe, as in <(gh release download ...).
+sums_text="$(cat "$sums")"
+
 sha_for() {
   local asset="jonggrang-$1.tar.gz" sha
-  sha="$(awk -v a="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == a) print $1 }' "$sums")"
+  sha="$(printf '%s\n' "$sums_text" | awk -v a="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == a) print $1 }')"
   if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
     echo "render-formula: no sha256 for $asset in $sums" >&2
     exit 1
@@ -40,7 +43,9 @@ mac_intel="$(sha_for macos-x86_64)"
 linux_arm="$(sha_for linux-aarch64)"
 linux_intel="$(sha_for linux-x86_64)"
 
-base='https://github.com/porcupine-md/jonggrang/releases/download/v#{version}'
+# The version goes into each url literally. brew audit --strict flags a
+# version line (or #{version}) that it can already read from the url.
+base="https://github.com/porcupine-md/jonggrang/releases/download/v$version"
 
 cat <<EOF
 # The class name must be the CamelCase form of the file base name
@@ -52,7 +57,6 @@ cat <<EOF
 class Jonggrang < Formula
   desc "Run a team of coding agents in one git checkout"
   homepage "https://github.com/porcupine-md/jonggrang"
-  version "$version"
   license "MIT"
 
   # One prebuilt binary per platform. Each tarball holds ./jonggrang.

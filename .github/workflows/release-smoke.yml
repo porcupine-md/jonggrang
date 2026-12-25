@@ -1,0 +1,62 @@
+name: Release smoke
+
+# Runs the macos-arm64 binary on an Apple Silicon runner (macos-15). The
+# arm64 build is cross-compiled on macos-15-intel and cannot run there.
+# This lives outside release.yml: the macos-15 queue is slow and sometimes
+# cancels the job, and that must not mark a published release as failed.
+# See docs/release.md#portability-notes.
+#
+# - After every Release run that succeeded: uses that run's artifact, so dry
+#   runs are covered too.
+# - By hand: smokes a published release (input tag, default the latest).
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, vX.Y.Z (default: the latest GitHub release)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    name: smoke (macos-arm64)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Download the Release run's artifact
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: jonggrang-macos-arm64.tar.gz
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Download the release asset
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then
+            TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          echo "release: $TAG"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern jonggrang-macos-arm64.tar.gz
+
+      - name: Run it
+        run: |
+          set -euo pipefail
+          tar -xzf jonggrang-macos-arm64.tar.gz
+          lipo -archs jonggrang
+          ./jonggrang --version
+          codesign -v --strict --verbose=2 jonggrang || echo "::warning::binary is unsigned"

@@ -26,13 +26,12 @@ expect() {
 }
 
 expect 'class Jonggrang < Formula'
-expect '  version "1.2.3"'
 expect '  license "MIT"'
 expect '  homepage "https://github.com/porcupine-md/jonggrang"'
 expect '    bin.install "jonggrang"'
 expect '    assert_match version.to_s, shell_output("#{bin}/jonggrang --version")'
 
-base='https://github.com/porcupine-md/jonggrang/releases/download/v#{version}'
+base='https://github.com/porcupine-md/jonggrang/releases/download/v1.2.3'
 expect "      url \"$base/jonggrang-macos-arm64.tar.gz\""
 expect "      url \"$base/jonggrang-macos-x86_64.tar.gz\""
 expect "      url \"$base/jonggrang-linux-aarch64.tar.gz\""
@@ -63,9 +62,17 @@ grep -q '^linux .*linux-x86_64' "$work/blocks" || fail "linux-x86_64 url not in 
 
 [ "$(grep -c 'sha256 "' "$out")" -eq 4 ] || fail "expected 4 sha256 lines"
 
+# No version line and no #{version}: brew audit --strict calls them redundant.
+! grep -q '^  version ' "$out" || fail "formula has a version line"
+! grep -Fq '#{version}' "$out" || fail "formula uses #{version}"
+
 if command -v ruby > /dev/null 2>&1; then
   ruby -c "$out" > /dev/null || fail "ruby -c rejects the formula"
 fi
+
+# A pipe works as SHA256SUMS_FILE (it can be read only once).
+bash "$render" 1.2.3 <(cat "$fixture") | cmp -s - <(bash "$render" 1.2.3 "$fixture") ||
+  fail "render from a pipe differs from render from a file"
 
 # Bad input is refused.
 if bash "$render" 1.2 "$fixture" > /dev/null 2>&1; then

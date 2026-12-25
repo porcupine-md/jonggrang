@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Changed
+
+- The macOS arm64 smoke test moved to its own workflow,
+  `release-smoke.yml`. A cancelled smoke run no longer marks a published
+  release as failed.
+- The Homebrew formula has no `version` line. The version is read from
+  each url. `brew audit --strict` is clean, and `homebrew-check.yml` now
+  fails on audit findings.
+
 ## [0.31.5] - 2026-12-25
 
 ### Added

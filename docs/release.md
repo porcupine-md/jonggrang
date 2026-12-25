@@ -81,9 +81,17 @@ on these names. Do not change them without changing all three.
   `jonggrang --version`. Instead `lipo -archs dist/jonggrang` must print
   `arm64` (before and after signing) and the binary must contain the Cargo
   workspace version string. Signing and notarization are unchanged.
-- A separate job, `smoke (macos-arm64, non-blocking)`, runs the binary on
-  `macos-15` (`continue-on-error`). The publish job does not wait for it, so
-  a queued or failed smoke run never holds up a release.
+- `.github/workflows/release-smoke.yml` runs the arm64 binary on `macos-15`.
+  It is a separate workflow, not a job in `release.yml`:
+
+  | Trigger | What it smokes |
+  |---|---|
+  | a `Release` run succeeded | that run's `jonggrang-macos-arm64.tar.gz` artifact, dry runs included |
+  | by hand (Actions, Release smoke, Run workflow) | the asset of release `tag`, default the latest |
+
+  The `macos-15` queue is slow and sometimes cancels the job. A failed or
+  cancelled smoke run never holds up a release and never turns the Release
+  run red.
 - candi builds libghostty-vt with zig 0.16.0, so every runner installs zig.
   See `candi/README.md`.
 
@@ -267,7 +275,7 @@ succeeds. The release itself is not affected.
 ### Bump the tap by hand
 
 ```sh
-v=0.31.4
+v=0.31.5
 tap="$(mktemp -d)"
 git clone https://github.com/porcupine-md/homebrew-tap "$tap"
 curl -fsSL -o "$tap/SHA256SUMS" \
@@ -298,25 +306,23 @@ brew audit --strict --formula porcupine-md/tap/jonggrang
 
 A version mismatch fails the check. It usually means the `homebrew` job
 did not push, for example because `HOMEBREW_TAP_TOKEN` is not set. An audit
-finding only warns. Fix it in `scripts/homebrew/render-formula.sh`.
+finding also fails the check. Fix it in `scripts/homebrew/render-formula.sh`.
+
+The formula has no `version` line. Each `url` holds the version literally,
+and Homebrew reads it from there. `brew audit --strict` flags a `version`
+line that repeats it.
 
 ## Untested
 
-The workflows have not run on GitHub yet. The first tag push or dry run will
-be their first test. Watch these:
+These ran green for v0.31.5: the release workflow, the cross-compiled
+macos-arm64 build, signing and notarization, the `homebrew` job and
+`homebrew-check.yml` (Release run 51713564937, Homebrew check run
+51717659911).
 
-- `ubuntu-22.04-arm` must be available to the repository. If it is not,
-  switch to a different arm64 runner. Cross-compiling would also need zig to
-  target aarch64.
-- The `macos-15-intel` image name. (The signing and notarization path is
-  tested end to end: dry run 51616313667 signed and notarized both macOS
-  builds.) `macos-14` is retired (dry run 51497173454 never started the arm64 job:
-  "macos-14-arm64-us-default is not supported"), and `macos-15` queued until
-  cancelled, so arm64 is cross-compiled on `macos-15-intel` (see the
-  portability notes). `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary
-  running on older macOS whatever the runner version.
-- The `homebrew` job and `homebrew-check.yml` have not run on GitHub yet.
-  Formula 0.31.4 was pushed to the tap by hand. `brew audit --strict` has
-  not run against it.
-- The pinned action SHAs: the checkout, rust-toolchain, setup-zig and
-  rust-cache pins are copied from `candi/.github/workflows/ci.yml`.
+Still untested:
+
+| What | Status |
+|---|---|
+| Linux aarch64 binary | built on `ubuntu-22.04-arm`, never run by us |
+| macOS arm64 binary | run only by `release-smoke.yml` (`--version`, `lipo`, `codesign`) |
+| `release-smoke.yml` | new, has not run on GitHub yet |

@@ -88,11 +88,7 @@ jobs:
       - name: brew test
         run: brew test porcupine-md/tap/jonggrang
 
-      # Non-fatal: a new brew release can add style rules before the
-      # formula template catches up. Fix what it reports in
-      # scripts/homebrew/render-formula.sh.
+      # Fatal: the formula is audit-clean. A new brew release can add style
+      # rules. Fix what it reports in scripts/homebrew/render-formula.sh.
       - name: brew audit
-        run: |
-          if ! brew audit --strict --formula porcupine-md/tap/jonggrang; then
-            echo "::warning::brew audit --strict reported problems; fix them in scripts/homebrew/render-formula.sh"
-          fi
+        run: brew audit --strict --formula porcupine-md/tap/jonggrang
