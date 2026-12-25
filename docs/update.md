@@ -46,6 +46,30 @@ v0.20.x are the old JavaScript line and have no such assets.
 - A running candi session upgrades in place on the next `jonggrang up` or
   attach, and keeps its panes.
 
+## Homebrew installs
+
+Homebrew owns a binary it installed. `jonggrang update` does not replace it.
+
+```sh
+brew upgrade jonggrang
+```
+
+`jonggrang update` checks where the running binary really lives (symlinks
+resolved). If that path is inside a Homebrew Cellar (`…/Cellar/jonggrang/…`
+under any prefix), it:
+
+- prints that Homebrew installed it and to run `brew upgrade jonggrang`,
+- downloads nothing and exits 0.
+
+This holds for `--check`, `--yes`, `--version` and `--force` too. With
+`--json` it prints `"installed_by": "homebrew"` and `"updated": false`.
+
+| Prefix | Cellar path |
+|---|---|
+| macOS Apple silicon | `/opt/homebrew/Cellar/jonggrang/` |
+| macOS Intel | `/usr/local/Cellar/jonggrang/` |
+| Linux | `/home/linuxbrew/.linuxbrew/Cellar/jonggrang/` |
+
 ## When it refuses
 
 - **Not writable**: if the binary's directory is not yours (say

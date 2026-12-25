@@ -24,6 +24,8 @@ use std::process::Command;
 const DEFAULT_BASE: &str = "https://github.com/porcupine-md/jonggrang/releases";
 const API_LATEST: &str = "https://api.github.com/repos/porcupine-md/jonggrang/releases/latest";
 const INSTALLER: &str = "https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh";
+/// What a Homebrew install runs instead of `jonggrang update`.
+pub const BREW_UPGRADE: &str = "brew upgrade jonggrang";
 /// `--check` exit code when a newer release exists.
 pub const EXIT_UPDATE_AVAILABLE: i32 = 10;
 
@@ -198,6 +200,21 @@ pub fn run(args: UpdateArgs, json: bool) -> Result<i32> {
 }
 
 pub fn run_with(ctx: &Ctx, args: &UpdateArgs, json: bool) -> Result<i32> {
+    if is_homebrew_install(&ctx.exe) {
+        if json {
+            println!(
+                "{}",
+                json!({"current": ctx.current.to_string(), "installed_by": "homebrew", "updated": false, "run": BREW_UPGRADE})
+            );
+        } else {
+            println!(
+                "jonggrang {} was installed by Homebrew ({}). Run `{BREW_UPGRADE}` to update it.",
+                ctx.current,
+                ctx.exe.display()
+            );
+        }
+        return Ok(0);
+    }
     let work = WorkDir::new()?;
     let pinned = args.version.as_deref().map(Version::parse).transpose()?;
     let (target, mut fetched) = match &pinned {
@@ -387,6 +404,17 @@ fn binary_version(bin: &Path) -> Result<Version> {
                 text.trim()
             )
         })
+}
+
+/// Inside a Homebrew Cellar: a `Cellar/jonggrang/` pair of path components,
+/// under any prefix (`/opt/homebrew`, `/usr/local`,
+/// `/home/linuxbrew/.linuxbrew`, a custom one). `exe` must be canonical:
+/// the `bin/jonggrang` symlink brew puts on PATH points into the Cellar.
+pub fn is_homebrew_install(exe: &Path) -> bool {
+    let parts: Vec<_> = exe.components().map(|c| c.as_os_str()).collect();
+    parts
+        .windows(2)
+        .any(|w| w[0] == "Cellar" && w[1] == "jonggrang")
 }
 
 /// Under a cargo target dir (an ancestor `target/` holding CACHEDIR.TAG).

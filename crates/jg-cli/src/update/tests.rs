@@ -278,3 +278,51 @@ fn update_read_only_dir_suggests_the_installer() {
         "{e}"
     );
 }
+
+#[test]
+fn update_detects_a_homebrew_cellar() {
+    for p in [
+        "/opt/homebrew/Cellar/jonggrang/0.31.0/bin/jonggrang",
+        "/usr/local/Cellar/jonggrang/0.31.0/bin/jonggrang",
+        "/home/linuxbrew/.linuxbrew/Cellar/jonggrang/0.31.0/bin/jonggrang",
+        "/custom/prefix/Cellar/jonggrang/0.31.0_1/bin/jonggrang",
+    ] {
+        assert!(is_homebrew_install(Path::new(p)), "{p}");
+    }
+    for p in [
+        "/opt/homebrew/bin/jonggrang",
+        "/home/me/.local/bin/jonggrang",
+        "/opt/homebrew/Cellar/other/1.0/bin/jonggrang",
+        "/home/me/Cellar-jonggrang/bin/jonggrang",
+        "/home/me/cellar/jonggrang/bin/jonggrang",
+    ] {
+        assert!(!is_homebrew_install(Path::new(p)), "{p}");
+    }
+}
+
+#[test]
+fn update_leaves_a_homebrew_install_alone() {
+    let w = world();
+    let cellar = w.root.join("brew/Cellar/jonggrang/0.30.0/bin");
+    std::fs::create_dir_all(&cellar).unwrap();
+    let exe = cellar.join("jonggrang");
+    std::fs::write(&exe, "old").unwrap();
+    release(&w.root, "latest/download", "0.31.0");
+    let c = Ctx {
+        exe: exe.clone(),
+        ..ctx(&w, "0.30.0")
+    };
+    let check = UpdateArgs {
+        check: true,
+        ..Default::default()
+    };
+    let forced = UpdateArgs {
+        force: true,
+        ..yes()
+    };
+    for args in [&check, &yes(), &forced, &UpdateArgs::default()] {
+        assert_eq!(run_with(&c, args, false).unwrap(), 0);
+        assert_eq!(run_with(&c, args, true).unwrap(), 0);
+    }
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+}
