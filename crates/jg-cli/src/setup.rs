@@ -1,4 +1,4 @@
-//! Setting a project up (`up`, `up --no-start`) and `doctor`.
+//! Setting a project up (`up`, `up --no-start`). `doctor` is in `crate::doctor`.
 use crate::style::*;
 use crate::task::print_json;
 use anyhow::{bail, Context};
@@ -126,7 +126,11 @@ pub fn migrate_project_files(root: &Path, quiet: bool) -> anyhow::Result<Vec<Pat
             jg_hook::harness::config_dir(root).join("harness").display()
         );
         for p in &removed {
-            let what = if p.exists() { "our entries taken out" } else { "deleted" };
+            let what = if p.exists() {
+                "our entries taken out"
+            } else {
+                "deleted"
+            };
             eprintln!("  {} {}  {}", dim("•"), rel(root, p), dim(what));
         }
     }
@@ -165,7 +169,10 @@ fn apply_init_with(
         written.push(team);
     }
     let bin = hook_bin()?;
-    for k in kinds.iter().filter(|k| jg_hook::harness::needs_project_files(k)) {
+    for k in kinds
+        .iter()
+        .filter(|k| jg_hook::harness::needs_project_files(k))
+    {
         written.extend(jg_hook::install(k, root, &bin)?);
     }
     if fresh {
@@ -358,7 +365,12 @@ pub fn set_up(
         } else {
             "nothing written into the project"
         };
-        println!("  {} {}  {}", dim("•"), pad(&format!("{k}: {at}"), 32), dim(note));
+        println!(
+            "  {} {}  {}",
+            dim("•"),
+            pad(&format!("{k}: {at}"), 32),
+            dim(note)
+        );
     }
     if let Some(b) = &backup {
         println!(
@@ -377,12 +389,11 @@ pub fn set_up(
     Ok(0)
 }
 
-use jg_hook::on_path;
 
 /// The command names harness `kind` may be installed as (its spec's
 /// `commands`, as `jonggrang harness list` uses them; e.g. qodercli is
 /// `qoder` or `qodercli`), else the kind itself.
-fn harness_commands(kind: &str) -> Vec<&str> {
+pub(crate) fn harness_commands(kind: &str) -> Vec<&str> {
     match jg_hook::harness::get(kind) {
         Some(spec) if !spec.commands.is_empty() => spec.commands.to_vec(),
         _ => vec![kind],
@@ -390,95 +401,11 @@ fn harness_commands(kind: &str) -> Vec<&str> {
 }
 
 /// The first of [`harness_commands`] that `lookup` finds.
-fn harness_on_path(kind: &str, lookup: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn harness_on_path(
+    kind: &str,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     harness_commands(kind).into_iter().find_map(lookup)
-}
-
-
-pub fn doctor(root: &Path, json: bool) -> anyhow::Result<i32> {
-    let mut checks: Vec<(String, bool, String)> = Vec::new();
-    let mut add = |name: &str, ok: bool, detail: String| checks.push((name.into(), ok, detail));
-
-    match jg_runtime::Candi::connect() {
-        Ok(h) => match h.ping() {
-            Ok(()) => add(
-                "candi",
-                true,
-                format!("socket {}", h.socket_path().display()),
-            ),
-            Err(e) => add("candi", false, e.to_string()),
-        },
-        Err(e) => add("candi", false, e.to_string()),
-    }
-    for k in KINDS {
-        match harness_on_path(k, on_path) {
-            Some(p) => add(&format!("{k} on PATH"), true, p.display().to_string()),
-            None => add(
-                &format!("{k} on PATH"),
-                false,
-                format!("not found (looked for {})", harness_commands(k).join(", ")),
-            ),
-        }
-    }
-    let db = jg_core::db_path(root);
-    if db.is_file() {
-        match crate::project::open(root) {
-            Ok(p) => match p.ledger.list_tasks(None) {
-                Ok(t) => add(
-                    "database",
-                    true,
-                    format!("{} ({} tasks)", rel(root, &db), t.len()),
-                ),
-                Err(e) => add("database", false, e.to_string()),
-            },
-            Err(e) => add("database", false, format!("{e:#}")),
-        }
-    } else {
-        add("database", false, "missing: run `jonggrang up --no-start`".into());
-    }
-    // Where each harness's hooks and tools come from: launch flags/env
-    // with shared files in jonggrang's config dir, or (left over from an
-    // older init, until the next init/up removes them) project files.
-    for k in KINDS {
-        let at = jg_hook::harness::integration(k, root);
-        let leftover = at.starts_with("project files from an older");
-        add(&format!("{k} hooks"), !leftover, at);
-    }
-    let gi = std::fs::read_to_string(root.join(".gitignore"))
-        .map(|s| {
-            s.lines()
-                .any(|l| l.trim().trim_matches('/') == ".jonggrang")
-        })
-        .unwrap_or(false);
-    add(
-        ".gitignore",
-        gi,
-        if gi {
-            ".jonggrang/ ignored".into()
-        } else {
-            ".jonggrang/ not ignored".into()
-        },
-    );
-
-    // The security lane: git, node and the pinned security-audit skill.
-    for (n, ok, d) in crate::security::doctor_checks() {
-        add(&n, ok, d);
-    }
-
-    let all_ok = checks.iter().all(|c| c.1);
-    if json {
-        let v: Vec<_> = checks
-            .iter()
-            .map(|(n, ok, d)| json!({"check": n, "ok": ok, "detail": d}))
-            .collect();
-        print_json(&json!({"ok": all_ok, "checks": v}));
-    } else {
-        for (n, ok, d) in &checks {
-            let mark = if *ok { green("✔") } else { red("✗") };
-            println!(" {mark} {}  {}", pad(n, 14), dim(d));
-        }
-    }
-    Ok(if all_ok { 0 } else { 1 })
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ From a git checkout (after `jonggrang onboard` once per machine, see
 cd your-project
 jonggrang up                    # first run: the wizard below, then the team starts
 jonggrang up --no-start         # or only set the project up: .jonggrang/, .gitignore
-jonggrang doctor
+jonggrang doctor                # checks, with the command that fixes each problem
 ```
 
 `up` sets a fresh project up by itself, and so do `task add` and

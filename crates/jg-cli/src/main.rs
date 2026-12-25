@@ -12,6 +12,7 @@ mod autoscale;
 mod board;
 mod clone;
 mod compact;
+mod doctor;
 mod e2e;
 mod e2elane;
 mod engine;
@@ -210,8 +211,11 @@ enum Cmd {
     /// stash, push/pull): a `git` tab in the jonggrang candi session when
     /// run inside it, else in this terminal.
     Git(files::GitArgs),
-    /// Check candi, agent CLIs, hooks and the database.
-    Doctor,
+    /// Check versions, candi, agent CLIs and hooks, the database, stuck
+    /// leases, gone or stale agents and disk space; say what fixes each.
+    /// Exit 1 when a check fails. `--report`: a block to paste into a bug
+    /// report.
+    Doctor(doctor::DoctorArgs),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -559,7 +563,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     match cmd {
         Cmd::Onboard(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
-        Cmd::Doctor => setup::doctor(&root, json),
+        Cmd::Doctor(a) => doctor::run(&root, &a, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
         Cmd::Task(c) => {
             // Creating work is how a project starts: set it up first, as `up` does.

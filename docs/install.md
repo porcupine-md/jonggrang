@@ -101,7 +101,7 @@ A team also needs the CLI of each harness it uses on `PATH`: `claude`, `pi`,
 |---|---|
 | `jonggrang --version` | `jonggrang X (candi Y)` |
 | `jonggrang onboard` | the setup wizard: checks the machine, shows install commands for missing harnesses, sets up the team, candi integrations and preferences |
-| `jonggrang doctor` | candi socket, agent CLIs, hooks, database, gitignore. For the security lane also git, node and the security-audit skill |
+| `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, disk space ([details](commands.md#doctor)). `--report` prints a block to paste into a bug report. |
 
 ## Update
 

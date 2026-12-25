@@ -19,7 +19,7 @@
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
 | `jonggrang events` | event log |
 | `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost (`--json`, `--html FILE`) |
-| `jonggrang doctor` | candi, CLIs, hooks (project files or passed at launch), database |
+| `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space; `--report` for a bug report ([below](#doctor)) |
 | `jonggrang skill` | the playbook agents read first (`skill --list`) |
 | `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
 | `jonggrang runtime …` | the embedded candi CLI |
@@ -31,6 +31,45 @@ output.
 
 `jonggrang <command> --help` is the contract. If this file and `--help`
 disagree, trust `--help`.
+
+## Doctor
+
+`jonggrang doctor` checks the machine, the candi session and the project.
+Each line has a level. A line that needs action shows the command to type
+after `→`.
+
+| Mark | Level | Exit code |
+|---|---|---|
+| `✔` | ok | 0 |
+| `·` | info | 0 |
+| `!` | warn | 0 |
+| `✗` | fail | 1 |
+
+What it checks:
+
+| Check | Fails or warns when |
+|---|---|
+| `jonggrang` | never: the version, embedded candi version, OS and binary path |
+| `candi server` | the session does not answer (fail), runs a different candi (warn), or no session runs (warn) |
+| each harness | a harness the team file starts is not on PATH (fail). Installed ones show their `--version`. Others are listed under `not installed`. |
+| `<harness> hooks` | old project files from an earlier `init` are still there (warn) |
+| `database` | `.jonggrang/state.db` is missing or does not open (fail) |
+| `stuck lease` | a task that is not claimed, running or waiting still holds a lease, or the holder is gone (warn). The fix is `jonggrang task retry`, `jonggrang task cancel` or `jonggrang agent restart`. |
+| `gone agents` | info only. `jonggrang agent prune` forgets them. |
+| `stale agent` | an agent marked working was not seen for 30 minutes (warn) |
+| `.gitignore` | `.jonggrang/` is not ignored (warn) |
+| `disk` | less than 1 GB free where `.jonggrang/` lives (warn), less than 100 MB (fail) |
+| `git`, `node`, `security skill` | missing (warn): only the security review lane needs them |
+
+```bash
+jonggrang doctor                     # the checks, with fixes
+jonggrang --json doctor              # {ok, checks: [{name, level, detail, fix}]}
+jonggrang doctor --report            # plain text to paste into a bug report
+jonggrang doctor --remote my-server  # also the jonggrang version on that SSH host
+```
+
+`--report` prints a fenced plain-text block. It holds no environment values
+and no tokens. Your home directory shows as `~`.
 
 ## Session report
 
