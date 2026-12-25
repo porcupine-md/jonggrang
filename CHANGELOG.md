@@ -7,14 +7,81 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-25
+
+### Added
+
+- `jonggrang update --version vX.Y.Z` installs an exact release, so you
+  can roll back. It asks before a downgrade unless `--yes`.
+- `jonggrang update --channel stable|beta`: beta also takes prereleases.
+  The choice is saved.
+- `jonggrang doctor` checks the jonggrang and candi versions, the running
+  server, each harness's version and stuck leases. Each problem comes
+  with a fix command. `--report` prints a copyable report.
+- `jonggrang lease release [GLOB] [--task ID] [--dry-run] [--force]`
+  frees stuck leases (lead or human only).
+- Token use and cost per agent and per task, in `jonggrang report` and
+  on the board.
+- A session summary when every task is done: written to
+  `.jonggrang/reports/`, and the lead is told.
+- `agent restart --gone` starts agents that are gone.
+- The board shows `waits lease: <task>` for a ready task that waits on
+  another task's lease.
+- e2e scenario steps take `only: fake|real`. `worker-flow` passes with
+  the real claude and pi harnesses.
+- CI runs the tests and the key e2e scenarios on macOS (macos-15-intel).
+
 ### Changed
 
+- The board lists the newest tasks first in each status group.
+- `agent restart --idle` and `--all` restart live agents only. They no
+  longer revive agents that are gone.
+- Ready-task nudges respect leases: a task whose paths another task
+  leases is not offered, and one nudge holds a task for one agent.
 - The macOS arm64 smoke test moved to its own workflow,
   `release-smoke.yml`. A cancelled smoke run no longer marks a published
   release as failed.
 - The Homebrew formula has no `version` line. The version is read from
   each url. `brew audit --strict` is clean, and `homebrew-check.yml` now
   fails on audit findings.
+- GitHub Actions moved off Node 20 actions. CI checks that every action
+  is pinned to a commit SHA.
+- The whole root workspace is rustfmt-clean, and CI checks it.
+
+### Fixed
+
+- Mouse-wheel scrolling works again on the board.
+- MCP `agent_add` failing with "No such file or directory" after a
+  reinstall: it retries `jonggrang` from PATH and says to restart the MCP
+  server.
+- `task_done` no longer commits files that another task leases. They are
+  left out and reported.
+- `task cancel` drops the memory nodes the cancelled task wrote.
+- `jonggrang up` fails with a clear error naming the path when the candi
+  socket path is too long for a Unix socket.
+- The candi server logs its panics, with a backtrace, to
+  `candi-server.log`. e2e failure reports show the end of that log.
+- macOS test fixes: short socket paths in tests, and no `/proc` needed by
+  the e2e runner.
+- Flaky candi tests that raced on PATH.
+
+### Security
+
+- Lead-only CLI commands (`task add/cancel/retry/import`, `agent …`,
+  `team apply`) check the caller's identity and refuse workers and
+  reviewers.
+- `attach --remote`: ssh and scp run with `ForwardAgent=no` and
+  `ForwardX11=no`. Opt in with `--forward-agent` or
+  `remote.forward_agent`.
+- OSC 52 clipboard writes from panes follow a policy (`allow`, `ask` or
+  `off`). Remote panes default to `ask`. Set it with `[clipboard]` or
+  `attach --clipboard`.
+
+### Docs
+
+- The threat model was checked against the code. Wrong claims are fixed
+  and open gaps are marked "Not enforced".
+- docs/release.md: CI on macOS, action pins and the Untested section.
 
 ## [0.31.5] - 2026-12-25
 
@@ -252,6 +319,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.32.0]: https://github.com/porcupine-md/jonggrang/compare/v0.31.5...v0.32.0
 [0.31.5]: https://github.com/porcupine-md/jonggrang/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.4
 [0.31.3]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.3
