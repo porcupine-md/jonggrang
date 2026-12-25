@@ -474,15 +474,6 @@ impl AgentNames {
     }
 }
 
-/// An agent's identity is split from its label:
-/// - `id` is stable, made once when the agent is registered (`a1`, `a2`, …;
-///   agents from ledgers made before ids existed keep their old name as id).
-///   `JG_AGENT` carries it, because a running process's env can't change.
-///   Tasks (`assignee`), leases (`holder`), link messages (`from`/`to`) and
-///   events store the id.
-/// - `name` is the unique, editable display name (see [`valid_agent_name`]);
-///   former names stay in `aliases`.
-///
 /// Tokens an agent's harness used, and their cost when the harness reports
 /// it. Summed per agent and task in the ledger.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -529,6 +520,15 @@ pub struct UsageRow {
     pub usage: Usage,
 }
 
+/// An agent's identity is split from its label:
+/// - `id` is stable, made once when the agent is registered (`a1`, `a2`, …;
+///   agents from ledgers made before ids existed keep their old name as id).
+///   `JG_AGENT` carries it, because a running process's env can't change.
+///   Tasks (`assignee`), leases (`holder`), link messages (`from`/`to`) and
+///   events store the id.
+/// - `name` is the unique, editable display name (see [`valid_agent_name`]);
+///   former names stay in `aliases`.
+///
 /// Everything that takes an agent accepts id, name or alias
 /// ([`Ledger::resolve_agent`]); everything that shows one shows `name`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -919,16 +919,21 @@ pub trait Ledger {
         Ok(None)
     }
     /// Add `delta` to `agent`'s total for `task` and move the cursor for
-    /// `source`, in one transaction.
+    /// `source` from `expected` to `cursor`, in one transaction. A
+    /// compare-and-set: when the stored cursor is no longer `expected`
+    /// (another hook of the same agent read the same lines first), nothing
+    /// changes and it returns `false`, so parallel hooks never count a line
+    /// twice.
     fn record_usage(
         &self,
         _agent: &str,
         _task: Option<&str>,
         _source: &str,
+        _expected: Option<&str>,
         _cursor: &str,
         _delta: &Usage,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<bool> {
+        Ok(false)
     }
     /// Every agent/task total.
     fn usage_totals(&self) -> Result<Vec<UsageRow>> {

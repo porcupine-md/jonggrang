@@ -2066,10 +2066,11 @@ impl Ledger for SqliteLedger {
         agent: &str,
         task: Option<&str>,
         source: &str,
+        expected: Option<&str>,
         cursor: &str,
         delta: &Usage,
-    ) -> Result<()> {
-        self.record_usage_impl(agent, task, source, cursor, delta)
+    ) -> Result<bool> {
+        self.record_usage_impl(agent, task, source, expected, cursor, delta)
     }
 
     fn usage_totals(&self) -> Result<Vec<UsageRow>> {

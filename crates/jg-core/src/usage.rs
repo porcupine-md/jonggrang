@@ -49,10 +49,23 @@ impl SqliteLedger {
         agent: &str,
         task: Option<&str>,
         source: &str,
+        expected: Option<&str>,
         cursor: &str,
         d: &Usage,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.write(|tx| {
+            // Compare-and-set: another hook moved the cursor first.
+            let now: Option<String> = tx
+                .query_row(
+                    "SELECT cursor FROM usage_cursors WHERE agent = ?1 AND source = ?2",
+                    params![agent, source],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ctx("usage cursor")?;
+            if now.as_deref() != expected {
+                return Ok(false);
+            }
             if !d.is_empty() {
                 tx.execute(
                     "INSERT INTO usage (agent, task_id, input, output, cache_read, cache_write, cost)
@@ -81,7 +94,7 @@ impl SqliteLedger {
                 params![agent, source, cursor],
             )
             .ctx("usage cursor")?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -133,15 +146,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let l = SqliteLedger::open(d.path()).unwrap();
         assert_eq!(l.usage_cursor("a2", "/t.jsonl").unwrap(), None);
-        l.record_usage("a2", Some("t1"), "/t.jsonl", "c1", &u(10, 5, None))
-            .unwrap();
-        l.record_usage("a2", Some("t1"), "/t.jsonl", "c2", &u(1, 1, Some(0.5)))
-            .unwrap();
-        l.record_usage("a2", None, "/t.jsonl", "c3", &u(3, 0, None))
-            .unwrap();
+        let ok = |r: Result<bool>| assert!(r.unwrap(), "cursor moved");
+        ok(l.record_usage("a2", Some("t1"), "/t.jsonl", None, "c1", &u(10, 5, None)));
+        ok(l.record_usage(
+            "a2",
+            Some("t1"),
+            "/t.jsonl",
+            Some("c1"),
+            "c2",
+            &u(1, 1, Some(0.5)),
+        ));
+        ok(l.record_usage("a2", None, "/t.jsonl", Some("c2"), "c3", &u(3, 0, None)));
         // An empty delta only moves the cursor.
-        l.record_usage("a3", Some("t1"), "/p.jsonl", "p1", &Usage::default())
-            .unwrap();
+        ok(l.record_usage("a3", Some("t1"), "/p.jsonl", None, "p1", &Usage::default()));
         assert_eq!(
             l.usage_cursor("a2", "/t.jsonl").unwrap().as_deref(),
             Some("c3")
@@ -156,5 +173,31 @@ mod tests {
         assert_eq!(rows[0].usage, u(3, 0, None));
         assert_eq!(rows[1].task_id.as_deref(), Some("t1"));
         assert_eq!(rows[1].usage, u(11, 6, Some(0.5)));
+    }
+
+    /// Two hooks of one agent run at once (parallel tool calls): both read
+    /// cursor c1 and the same new lines. Only the first counts them.
+    #[test]
+    fn usage_cursor_is_compare_and_set() {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        assert!(l
+            .record_usage("a2", Some("t1"), "/t", None, "c1", &u(1, 0, None))
+            .unwrap());
+        let delta = u(100, 10, Some(0.25));
+        assert!(l
+            .record_usage("a2", Some("t1"), "/t", Some("c1"), "c2", &delta)
+            .unwrap());
+        assert!(!l
+            .record_usage("a2", Some("t1"), "/t", Some("c1"), "c2", &delta)
+            .unwrap());
+        // A first read raced the same way: the second one finds a cursor.
+        assert!(!l
+            .record_usage("a2", Some("t1"), "/t", None, "c9", &delta)
+            .unwrap());
+        assert_eq!(l.usage_cursor("a2", "/t").unwrap().as_deref(), Some("c2"));
+        let rows = l.usage_totals().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage, u(101, 10, Some(0.25)));
     }
 }

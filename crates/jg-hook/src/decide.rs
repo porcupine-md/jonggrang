@@ -816,7 +816,8 @@ fn record_usage(st: &St, agent: &str) -> Result<()> {
         .ledger
         .resolve_agent(agent)?
         .unwrap_or_else(|| agent.to_string());
-    let cur = crate::usage::Cursor::parse(st.ledger.usage_cursor(&id, &src)?.as_deref());
+    let stored = st.ledger.usage_cursor(&id, &src)?;
+    let cur = crate::usage::Cursor::parse(stored.as_deref());
     let Some((delta, next)) = crate::usage::read_new(Path::new(&src), &cur) else {
         return Ok(());
     };
@@ -825,7 +826,16 @@ fn record_usage(st: &St, agent: &str) -> Result<()> {
     }
     let task = st.ledger.current_task(&id)?.map(|t| t.id);
     st.ledger
-        .record_usage(&id, task.as_deref(), &src, &next.to_json(), &delta)
+        .record_usage(
+            &id,
+            task.as_deref(),
+            &src,
+            stored.as_deref(),
+            &next.to_json(),
+            &delta,
+        )
+        // `false`: a parallel hook recorded these lines first.
+        .map(|_| ())
 }
 
 fn post_tool(st: &mut St) -> Block {
