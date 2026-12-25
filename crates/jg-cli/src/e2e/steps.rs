@@ -270,6 +270,7 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                         for (field, want) in [("status", &c.status), ("role", &c.role), ("kind", &c.kind)] {
                             if let Some(want) = want {
                                 let have = a[field].as_str().unwrap_or("");
+                                let want = &sb.expand(want);
                                 let re = regex::Regex::new(want).map_err(|e| e.to_string())?;
                                 if !re.is_match(have) {
                                     return Err(format!("agent {} {field} is {have:?} (want /{want}/)", c.name));

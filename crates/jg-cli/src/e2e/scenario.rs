@@ -117,6 +117,21 @@ pub struct Step {
     /// later steps (also exported as `$NAME`).
     #[serde(default)]
     pub save: Option<String>,
+    /// `fake`: only with the fake harness. `real`: only under `--real`
+    /// (in a `real_ok` scenario). Unset: always.
+    #[serde(default)]
+    pub only: Option<String>,
+}
+
+impl Step {
+    /// Whether this step runs: `real` is true under `--real`.
+    pub fn runs(&self, real: bool) -> bool {
+        match self.only.as_deref() {
+            Some("fake") => !real,
+            Some("real") => real,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -286,6 +301,11 @@ impl Step {
         for r in self.expect.iter().chain(&self.not_expect) {
             regex_lite_check(r).with_context(|| format!("step {}", i + 1))?;
         }
+        if let Some(o) = &self.only {
+            if o != "fake" && o != "real" {
+                bail!("step {}: only must be `fake` or `real`", i + 1);
+            }
+        }
         if let Some(ExitSpec::Word(w)) = &self.exit {
             if w != "any" && w != "nonzero" {
                 bail!("step {}: exit must be a number, `any` or `nonzero`", i + 1);
@@ -401,6 +421,19 @@ mod tests {
         assert!(s.validate(0).is_err(), "pane needs expect");
         let s: Step = serde_yaml::from_str("run: x\nexit: maybe").unwrap();
         assert!(s.validate(0).is_err());
+    }
+
+    #[test]
+    fn only_picks_fake_or_real_runs() {
+        let step = |y: &str| serde_yaml::from_str::<Step>(y).unwrap();
+        let always = step("run: x");
+        assert!(always.runs(false) && always.runs(true));
+        let fake = step("run: x\nonly: fake");
+        fake.validate(0).unwrap();
+        assert!(fake.runs(false) && !fake.runs(true));
+        let real = step("run: x\nonly: real");
+        assert!(!real.runs(false) && real.runs(true));
+        assert!(step("run: x\nonly: sometimes").validate(0).is_err());
     }
 
     #[test]

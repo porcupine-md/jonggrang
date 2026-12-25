@@ -274,6 +274,41 @@ fn scenario_dir(flag: Option<&Path>) -> anyhow::Result<PathBuf> {
     anyhow::bail!("no scenarios: no e2e/*.yaml here or in the source tree (pass --dir)")
 }
 
+/// A private copy of the binary under test for one `e2e run`: a hard link
+/// next to it (instant, same filesystem), else a copy in the temp dir.
+/// A rebuild during the run replaces the original file, not this one, so
+/// the sandboxes do not see an "upgrade" (board re-exec, stale-agent
+/// restarts, "jonggrang was upgraded" messages). Removed on drop.
+struct Pinned {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Pinned {
+    fn new(exe: &Path) -> anyhow::Result<Pinned> {
+        let name = format!(".jg-e2e-bin-{}", std::process::id());
+        let near = exe.parent().map(|d| d.join(&name));
+        for dir in near.into_iter().chain([std::env::temp_dir().join(&name)]) {
+            let path = dir.join("jonggrang");
+            let _ = std::fs::remove_dir_all(&dir);
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            if std::fs::hard_link(exe, &path).is_ok() || std::fs::copy(exe, &path).is_ok() {
+                return Ok(Pinned { dir, path });
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        anyhow::bail!("cannot copy {} for the run", exe.display())
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// The binary under test: $JG_E2E_BIN, else this one.
 fn binary() -> anyhow::Result<PathBuf> {
     match std::env::var("JG_E2E_BIN") {
@@ -321,6 +356,8 @@ fn run_all(a: RunArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     let exe = binary()?;
+    let pinned = Pinned::new(&exe)?;
+    let exe_run = pinned.path.clone();
     let all = scenario::load_dir(&scenario_dir(a.dir.as_deref())?)?;
     let chosen = scenario::select(all, &a.scenarios)?;
     let mut reports = Vec::new();
@@ -332,7 +369,7 @@ fn run_all(a: RunArgs, json: bool) -> anyhow::Result<i32> {
         if !json {
             eprintln!("{} {} {}", dim("…"), bold(&s.name), dim(&s.description));
         }
-        let r = run_one(s, &exe, a.real.as_deref(), a.slow, a.keep, json);
+        let r = run_one(s, &exe_run, a.real.as_deref(), a.slow, a.keep, json);
         if !json {
             print_report(&r);
         }
@@ -495,6 +532,9 @@ fn run_one(
     }
     let scale = (if real.is_some() { 10 } else { 1 }) * slow.max(1);
     sb.scale = scale;
+    // The harness the scenario's agents should use: the real one, else
+    // claude (a fake).
+    sb.env.insert("E2E_HARNESS".into(), real.unwrap_or("claude").into());
     if let Some(k) = real {
         sb.env.insert("E2E_REAL".into(), k.into());
         report.notes.push(format!("real harness: {k}"));
@@ -502,6 +542,9 @@ fn run_one(
     let deadline = start + Duration::from_secs(s.timeout_secs() * scale);
     let mut failure: Option<(usize, String, String)> = None;
     for (i, st) in s.steps.iter().enumerate() {
+        if !st.runs(real.is_some()) {
+            continue;
+        }
         let t0 = Instant::now();
         if !json {
             eprint!("  {} {}", dim(&format!("{:>2}.", i + 1)), st.label());

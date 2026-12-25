@@ -40,6 +40,13 @@ always runs, also after a failure, a timeout or Ctrl-C: it stops the
 session, kills every process that carries the sandbox's `E2E_SANDBOX`
 marker and removes the directory (unless `--keep`).
 
+**Pinned binary.** `e2e run` first hard-links the binary under test into
+`.jg-e2e-bin-<pid>/` next to it, or copies it to the temp dir when it
+cannot link. Every sandbox runs that copy. It is removed when the run ends.
+A `cargo build` during the run then replaces only the original. Without
+this, the board in a sandbox sees a new build, restarts itself and tells
+the lead that jonggrang was upgraded.
+
 **The fake harness.** `bin/claude`, `bin/pi`, … run `jonggrang e2e
 fake-agent`, so `up` and `agent add` start it exactly like the real CLI.
 It records its argv and environment in `$E2E_RECORDS/agent-<id>.json`
@@ -72,6 +79,7 @@ steps:
     stdin: '...'
     env: {K: v}
     timeout: 30              # seconds (default 30)
+    only: fake               # fake: only with the fake harness; real: only under --real
   - spawn: jonggrang runtime --session "$E2E_SESSION" server   # background, killed at teardown
   - wait: jonggrang e2e api session.list     # re-run until exit and expect hold
     expect: 'jg-e2e'
@@ -93,7 +101,8 @@ teardown:                    # always run after the steps, best effort
 Steps run with `sh -c` in the sandbox repository. Checks poll every 100 ms
 until they hold or time out: no fixed sleeps. Variables, as `$NAME` in
 commands and `${NAME}` anywhere: `E2E_ROOT` (the repository), `E2E_SANDBOX`,
-`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, plus saved ones. Two
+`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_HARNESS` (the
+`--real` harness, else `claude`), plus saved ones. Two
 hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw
 call on the session's socket; `session.*` jobs are waited for) and
 `jonggrang e2e screen [PANE]`.
@@ -140,6 +149,45 @@ the host's bridge for that client exited.
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
+
+## Real harness runs
+
+`--real claude` or `--real pi` runs the real CLI in scenarios marked
+`real_ok`. Every other scenario still uses the fake. Only `worker-flow` is
+`real_ok`. The other scenarios check layout, attach, remote and TUI
+behaviour that does not depend on what the agent writes, and a real model
+would only add cost and time.
+
+Run it before a release. Each run costs one short task's worth of tokens
+per harness:
+
+```bash
+cargo build -p jg-cli
+./target/debug/jonggrang e2e run --real claude worker-flow
+./target/debug/jonggrang e2e run --real pi worker-flow
+```
+
+The harness must be installed and logged in. `HOME` is kept, so its login
+works in the sandbox.
+
+Last run, 2026-12-25:
+
+| Harness | Version | worker-flow |
+|---|---|---|
+| claude | Claude Code 2.1.336 | PASS, 25.5s |
+| pi | pi 1.8.0 | PASS, 36.3s |
+
+What the first run found, and the fixes:
+
+| Problem | Fix |
+|---|---|
+| `worker-flow` waited for `e2e-fake:` lines that a real agent never prints | steps take `only: fake` or `only: real`. Real runs check the ledger, the event log and the file instead. |
+| `--real pi` still started claude fakes, because the scenario named `claude` | the scenario uses `$E2E_HARNESS`, the `--real` harness or `claude` |
+| a `cargo build` during the run made the sandbox board restart itself again and again and tell the lead jonggrang was upgraded | the run pins the binary under test, see "Pinned binary" above |
+
+A real lead may add or stop agents on its own. For example, it stopped the
+worker and reviewer once all was done. Real checks therefore look at the
+ledger, not at agent panes.
 
 **In CI.** The `macos` job in `.github/workflows/ci.yml` runs on
 `macos-15-intel`:
