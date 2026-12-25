@@ -2,8 +2,17 @@
 
 jonggrang runs a team of coding agents in one git checkout. A lead plans
 the work as tasks. Workers claim tasks and edit only the files their task
-leases. Hooks enforce the leases, so there are no worktrees and no
-per-agent branches.
+leases. There are no worktrees and no per-agent branches.
+
+- **Harness orchestration**: Claude Code, Pi, Codex and opencode work as
+  one team. Any harness can be the lead, a worker or a reviewer.
+  [Harnesses](docs/teams.md#harnesses).
+- **Zero trust security**: every agent is untrusted by default. Hooks
+  check each tool call against rules for secrets, leases and identity.
+  [Security](docs/security.md) says what is covered and what is not.
+- **Build your agent team in minutes**: one binary, `jonggrang onboard`,
+  `jonggrang up`. The lead plans the work and sizes the team.
+  [Getting started](docs/guide.md).
 
 It is one binary. The terminal workspace, candi, is built in. candi is a
 fork of herdr. Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jonggrang).
