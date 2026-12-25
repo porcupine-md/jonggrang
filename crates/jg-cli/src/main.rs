@@ -10,6 +10,7 @@ mod agentcmd;
 mod automate;
 mod autoscale;
 mod board;
+mod ci;
 mod clone;
 mod compact;
 mod doctor;
@@ -19,6 +20,7 @@ mod engine;
 #[cfg(test)]
 mod fakecandi;
 mod files;
+mod github;
 mod globalsetup;
 mod harnesscmd;
 mod hook;
@@ -26,6 +28,7 @@ mod identity;
 mod lease;
 mod link;
 mod memory;
+mod notify;
 mod onboard;
 mod orchestrate;
 mod pane;
@@ -47,6 +50,7 @@ mod task;
 mod team;
 mod tui;
 mod update;
+mod watchdog;
 mod wizard;
 
 #[derive(Parser)]
@@ -109,6 +113,11 @@ enum Cmd {
     /// reviewer's reply, advise a full audit.
     #[command(subcommand)]
     Security(security::SecurityCmd),
+    /// Notifications for board events (candi toast with a sound, OS
+    /// notification): `notify test` sends a sample through every channel,
+    /// `notify show` prints the settings in effect.
+    #[command(subcommand)]
+    Notify(notify::NotifyCmd),
     /// Project memory: what agents learned, committed with the code.
     #[command(subcommand)]
     Memory(memory::MemoryCmd),
@@ -225,6 +234,11 @@ enum Cmd {
     /// Exit 1 when a check fails. `--report`: a block to paste into a bug
     /// report.
     Doctor(doctor::DoctorArgs),
+    /// CI reactions: watch the CI runs of pushed commits (gh) and turn a
+    /// failed run into a fix task. `ci status`, `ci watch [--sha SHA]`.
+    /// See docs/ci.md.
+    #[command(subcommand)]
+    Ci(ci::CiCmd),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -305,8 +319,9 @@ pub enum HarnessCmd {
 
 #[derive(Subcommand)]
 pub enum TaskCmd {
-    /// Import tasks from a plan YAML file.
-    Import { plan: PathBuf },
+    /// Import tasks from a plan YAML file, or from GitHub issues with
+    /// --github.
+    Import(github::ImportArgs),
     /// Add one task.
     Add(task::AddArgs),
     /// List tasks.
@@ -376,6 +391,8 @@ pub enum TaskCmd {
         #[command(flatten)]
         who: AgentArg,
     },
+    /// Revert a done task's commit.
+    Revert(task::revert::RevertArgs),
 }
 
 #[derive(Subcommand)]
@@ -609,6 +626,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Onboard(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
+        Cmd::Ci(c) => ci::run(&root, c, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
         Cmd::Task(c) => {
             // Creating work is how a project starts: set it up first, as `up` does.
@@ -621,6 +639,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Lease(LeaseCmd::Release(a)) => lease::release(&project::open(&root)?, &a, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
         Cmd::Security(c) => security::run(&root, c, json),
+        Cmd::Notify(c) => notify::run(&root, c, json),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),

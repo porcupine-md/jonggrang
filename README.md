@@ -118,7 +118,7 @@ All pages live in [docs/](docs/README.md).
 | [Installing](docs/install.md) | installer options, macOS, from source, the npm version |
 | [Onboarding](docs/onboarding.md) | `jonggrang onboard`, the setup wizard |
 | [Getting started](docs/guide.md) | first `up`, tasks and plans, starting and watching a team |
-| [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, harnesses, `team apply`, restarting agents |
+| [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, watchdog, harnesses, `team apply`, restarting agents |
 | [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; sending text to the lead |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down` |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
@@ -126,6 +126,9 @@ All pages live in [docs/](docs/README.md).
 | [Files and git](docs/files-and-git.md) | the file viewer, the `changes` tab, the diff viewer and diff review, the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |
 | [Security](docs/security.md) | what agents cannot do, what was tested, what is not protected |
+| [CI reactions](docs/ci.md) | a failed CI run on a pushed commit becomes a fix task |
+| [GitHub issues](docs/github.md) | import issues as tasks, comment on the issue when its task is done |
+| [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |
 | [Updating](docs/update.md) | `jonggrang update` |

@@ -285,6 +285,10 @@ pub struct Team {
     /// file and of `up --json` while it is the default.
     #[serde(default, skip_serializing_if = "crate::automate::Config::is_default")]
     pub automations: crate::automate::Config,
+    /// The `ci:` block (see `crate::ci`, docs/ci.md); left out of the file
+    /// and of `up --json` while it is the default (react off).
+    #[serde(default, skip_serializing_if = "crate::ci::Config::is_default")]
+    pub ci: crate::ci::Config,
     /// `agent add` (CLI, the lead's agent_add, the board, autoscale) first
     /// restarts a gone agent of the same role and harness that holds no
     /// task instead of adding a new one. On by default (then left out of
@@ -313,6 +317,24 @@ pub struct Team {
     /// `required: [code]`; then left out of the file).
     #[serde(default, skip_serializing_if = "jg_proto::ReviewConfig::is_default")]
     pub review: jg_proto::ReviewConfig,
+    /// The `defaults:` block: `accept`, the gate for tasks that bring none
+    /// (GitHub issues without an `accept:` line). Left out while empty.
+    #[serde(default, skip_serializing_if = "crate::github::Defaults::is_default")]
+    pub defaults: crate::github::Defaults,
+    /// The `github:` block (`close_issues`), see `crate::github`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "crate::github::Config::is_default")]
+    pub github: crate::github::Config,
+    /// The `gate:` block (`isolate_on_fail`, `isolate_env`, `isolate_copy`), see `jg_core::gate::isolate`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "jg_core::gate::GateConfig::is_default")]
+    pub gate: jg_core::gate::GateConfig,
+    /// The `watchdog:` block (see `crate::watchdog`). Left out of the file
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "crate::watchdog::Config::is_default")]
+    pub watchdog: crate::watchdog::Config,
+    /// The `notify:` block, see `crate::notify`. Left out while empty.
+    #[serde(default, skip_serializing_if = "crate::notify::Config::is_default")]
+    pub notify: crate::notify::Config,
 }
 
 fn yes() -> bool {
@@ -442,6 +464,16 @@ const EXAMPLE_TEMPLATE: &str = "\
 #     do: run
 #     command: cargo test
 #
+# watchdog: the board watches agents that hold a task (on by default). An
+#   agent is stuck when its context reaches context_handoff %, when it works
+#   for stuck_minutes with rising tokens but no edit, task call or message,
+#   or when the same tool call fails 3 times. The board nudges it, then
+#   requeues and restarts it (no edits) or asks it to hand off (edits).
+# watchdog:
+#   enabled: true
+#   stuck_minutes: 15
+#   context_handoff: 90
+#
 # reuse_gone: true (default) makes `agent add` (and the lead's agent_add,
 #   the board and autoscale) restart a gone agent of the same role and
 #   harness that holds no task (same id, name, tab) before adding a new
@@ -456,6 +488,24 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   .jonggrang/reports/<time>.md (tasks, commits, time, tokens, open
 #   follow-ups), sends it to the lead and shows it on the board until you
 #   press s there. `false` turns it off.
+#
+# gate: a gate that fails in the shared tree runs again in a temporary
+#   git worktree at HEAD with only the task's files (on by default). It
+#   passes there: the failure came from other work, and the task is done.
+# gate:
+#   isolate_on_fail: true
+#   isolate_env: [\"CARGO_TARGET_DIR={root}/target\"]
+#   isolate_copy: [\".jonggrang/*.py\", \".jonggrang/*.sh\"]
+#
+# defaults: accept is the gate for tasks that bring none, such as GitHub
+#   issues without an `accept:` line (`task import --github`).
+# defaults:
+#   accept: cargo test
+#
+# github: close_issues: true closes an imported issue when its task is
+#   done. Off by default: the issue only gets a comment.
+# github:
+#   close_issues: true
 #
 # Agents start with secret-looking variables (*TOKEN*, *SECRET*,
 #   *PASSWORD*, *_KEY, AWS_*, GH_*, ...) removed, except the API keys their
@@ -795,6 +845,7 @@ impl Team {
                 None => anyhow::anyhow!("{TEAM_FILE}: {section}[{i}].{field}: {msg}"),
             }
         };
+        self.watchdog.validate(src)?;
         if self.tabs.is_empty() {
             bail!("{TEAM_FILE}: tabs: at least one tab is needed");
         }
