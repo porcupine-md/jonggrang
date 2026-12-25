@@ -712,22 +712,30 @@ pub(crate) fn launch(
 
 #[derive(Args)]
 pub struct RestartArgs {
-    /// Agent name, id or former name (a gone agent). Or use --idle / --all.
-    #[arg(required_unless_present_any = ["idle", "all"], conflicts_with_all = ["idle", "all"])]
+    /// Agent name, id or former name (a gone agent). Or use --idle / --all / --gone.
+    #[arg(
+        required_unless_present_any = ["idle", "all", "gone"],
+        conflicts_with_all = ["idle", "all", "gone"]
+    )]
     pub agent: Option<String>,
-    /// Restart every idle agent (no task, not working) and every gone one:
-    /// a fresh context, same id, name, harness, model and tab.
+    /// Restart every live idle agent (no task, not working): a fresh
+    /// context, same id, name, harness, model and tab. Gone agents are left
+    /// out (--gone).
     #[arg(long, conflicts_with = "all")]
     pub idle: bool,
-    /// Restart every agent, working ones too: they lose their current
+    /// Restart every live agent, working ones too: they lose their current
     /// context, but their task and leases stay theirs and they get a
     /// `▶ resume` prompt.
     #[arg(long)]
     pub all: bool,
-    /// With --idle / --all: the lead too (left out by default).
+    /// Start every gone agent again (stopped, or its pane died). Alone, or
+    /// with --idle / --all to add them to those.
+    #[arg(long)]
+    pub gone: bool,
+    /// With --idle / --all / --gone: the lead too (left out by default).
     #[arg(long)]
     pub include_lead: bool,
-    /// With --idle / --all: print who would restart and change nothing
+    /// With --idle / --all / --gone: print who would restart and change nothing
     /// (`--json`: structured).
     #[arg(long)]
     pub dry_run: bool,
@@ -751,14 +759,32 @@ pub(crate) struct RestartSkip {
     pub why: String,
 }
 
-/// Who `--idle` / `--all` restarts, pure. `task(id)`: the task the agent
-/// holds. The lead only with `include_lead`; working agents only with `all`.
+/// Which agents `agent restart --idle|--all|--gone` picks.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RestartSel {
+    /// Live idle agents (`--idle` or `--all`).
+    pub idle: bool,
+    /// Working agents too (`--all`).
+    pub all: bool,
+    /// Gone agents (`--gone`).
+    pub gone: bool,
+    pub include_lead: bool,
+}
+
+/// Who `--idle` / `--all` / `--gone` restarts, pure. `task(id)`: the task
+/// the agent holds. The lead only with `include_lead`; working agents only
+/// with `all`; gone agents only with `gone`.
 pub(crate) fn restart_plan(
     agents: &[AgentInfo],
     task: impl Fn(&str) -> Option<String>,
-    all: bool,
-    include_lead: bool,
+    sel: RestartSel,
 ) -> (Vec<RestartPick>, Vec<RestartSkip>) {
+    let RestartSel {
+        idle,
+        all,
+        gone: with_gone,
+        include_lead,
+    } = sel;
     let mut pick = Vec::new();
     let mut skip = Vec::new();
     for a in agents {
@@ -769,6 +795,16 @@ pub(crate) fn restart_plan(
             skip.push(RestartSkip {
                 name: a.name.clone(),
                 why: "the lead (--include-lead)".into(),
+            });
+        } else if gone && !with_gone {
+            skip.push(RestartSkip {
+                name: a.name.clone(),
+                why: "gone (--gone)".into(),
+            });
+        } else if !gone && !idle && !all {
+            skip.push(RestartSkip {
+                name: a.name.clone(),
+                why: "live (--idle)".into(),
             });
         } else if working && !all {
             skip.push(RestartSkip {
@@ -832,24 +868,27 @@ pub(crate) fn restart_lines(pick: &[RestartPick], skip: &[RestartSkip]) -> Vec<S
     v
 }
 
-/// `jonggrang agent restart <agent>` (a gone agent) or `--idle` / `--all`.
+/// `jonggrang agent restart <agent>` (a gone agent) or `--idle` / `--all`
+/// / `--gone`.
 pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
     match a.agent {
         Some(agent) => restart_one(p, &agent, json),
-        None => restart_many(p, a.all, a.include_lead, a.dry_run, json),
+        None => {
+            let sel = RestartSel {
+                idle: a.idle || a.all,
+                all: a.all,
+                gone: a.gone,
+                include_lead: a.include_lead,
+            };
+            restart_many(p, sel, a.dry_run, json)
+        }
     }
 }
 
-fn restart_many(
-    p: &Project,
-    all: bool,
-    include_lead: bool,
-    dry_run: bool,
-    json: bool,
-) -> anyhow::Result<i32> {
+fn restart_many(p: &Project, sel: RestartSel, dry_run: bool, json: bool) -> anyhow::Result<i32> {
     let agents = p.ledger.list_agents()?;
     let task = |id: &str| p.ledger.current_task(id).ok().flatten().map(|t| t.id);
-    let (pick, skip) = restart_plan(&agents, task, all, include_lead);
+    let (pick, skip) = restart_plan(&agents, task, sel);
     let lines = restart_lines(&pick, &skip);
     let working = pick.iter().filter(|x| x.working).count();
     // The menu asks with `--all --dry-run`: how many --all would interrupt.

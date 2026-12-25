@@ -155,7 +155,8 @@ jonggrang agent add --role reviewer --focus security   # reviews the security la
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
 jonggrang agent restart --idle --dry-run  # who a fresh-context restart of the idle agents would hit
-jonggrang agent restart --idle            # ... restart them (and every gone agent)
+jonggrang agent restart --idle            # ... restart them (live agents only)
+jonggrang agent restart --gone            # start every gone agent again
 jonggrang agent restart --all             # working ones too: their task and leases stay theirs
 jonggrang agent forget worker-2           # drop a gone agent (no task): its name is free again
 jonggrang agent prune                     # forget every gone agent not holding a task
@@ -201,19 +202,27 @@ Every change is broadcast to all agents (a message to `*`), for example:
 
 ### Restart agents with a fresh context
 
-![A right-click on the space in the sidebar opens the space menu; Restart agents… offers Idle agents only (safe), All agents, or Cancel; Idle agents only shows the plan "Restart: reviewer, worker-1, worker-2 (gone)"; after restart each pane starts a new claude session, which finds no task and goes idle](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/restart-agents.gif)
+![A right-click on the space in the sidebar opens the space menu; Restart agents… offers Idle agents only (safe), All agents, or Cancel; Idle agents only shows the plan of who restarts; after restart each pane starts a new claude session, which finds no task and goes idle](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/restart-agents.gif)
 
-**Restart agents…** from the space menu, idle agents only. The gone
-worker-2 is started again too.
+**Restart agents…** from the space menu, idle agents only.
 
-`jonggrang agent restart --idle` restarts every idle
-agent (no task, not working) and every gone one with a fresh context. Each
-keeps its id, name, harness, model, effort and home tab. A hidden agent is
-parked again.
+`jonggrang agent restart --idle` restarts every live idle agent (no task,
+not working) with a fresh context. Each keeps its id, name, harness, model,
+effort and home tab. A hidden agent is parked again.
+
+Gone agents (stopped, or their pane died) are not started by `--idle` or
+`--all`. The plan lists each one under `Keep:` as `gone (--gone)`.
+
+| To start gone agents | Type |
+|---|---|
+| one of them | `jonggrang agent restart <name>` |
+| all of them | `jonggrang agent restart --gone` |
+| all of them and the idle ones | `jonggrang agent restart --idle --gone` |
 
 - `--all` also restarts working agents. They lose their current context but
   keep their task and leases. Each gets a `▶ resume` message to call
   `task_current` and carry on.
+- `--gone` also starts every gone agent. It works alone or with `--idle` / `--all`.
 - `--include-lead` includes the lead, which is left out by default.
 - `--dry-run` prints the plan and changes nothing: `Restart: …`,
   `Restart (working, loses its current context; task and leases kept): …`,

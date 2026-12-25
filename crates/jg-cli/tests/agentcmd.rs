@@ -930,6 +930,60 @@ fn restart_idle_and_all_keep_tasks_and_leave_the_lead() {
     assert!(names(&v).contains(&"lead".to_string()), "{v}");
 }
 
+#[test]
+fn restart_idle_leaves_gone_agents_unless_gone_is_given() {
+    let p = team();
+    p.ok(
+        None,
+        &["agent", "register", "--name", "worker-2", "--pane", "p3"],
+    );
+    p.ok(None, &["agent", "stop", "worker-2"]);
+    let names = |v: &Value| -> Vec<String> {
+        v["restart"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // --idle and --all: live agents only; the gone one is kept and says why.
+    for flag in ["--idle", "--all"] {
+        let v = p.json(None, &["--json", "agent", "restart", flag, "--dry-run"]);
+        assert_eq!(names(&v), ["worker-1"], "{flag}: {v}");
+        let lines = v["lines"].to_string();
+        assert!(lines.contains("worker-2: gone (--gone)"), "{lines}");
+    }
+    // --gone alone: only the gone one. With --idle: both.
+    let v = p.json(None, &["--json", "agent", "restart", "--gone", "--dry-run"]);
+    assert_eq!(names(&v), ["worker-2"], "{v}");
+    assert!(v["lines"].to_string().contains("worker-2 (gone)"), "{v}");
+    let v = p.json(
+        None,
+        &["--json", "agent", "restart", "--idle", "--gone", "--dry-run"],
+    );
+    assert_eq!(names(&v), ["worker-1", "worker-2"], "{v}");
+
+    // A real --idle run does not bring worker-2 back.
+    let splits = p.fake.calls("pane.split").len();
+    let v = p.json(None, &["--json", "agent", "restart", "--idle"]);
+    assert_eq!(v["restarted"], json!(["worker-1"]), "{v}");
+    assert_eq!(p.fake.calls("pane.split").len(), splits + 1);
+    let list = p.json(None, &["--json", "agent", "list"]);
+    let w2 = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "worker-2")
+        .unwrap();
+    assert_eq!(w2["status"], "gone", "{list}");
+
+    // --gone brings it back.
+    let v = p.json(None, &["--json", "agent", "restart", "--gone"]);
+    assert_eq!(v["restarted"], json!(["worker-2"]), "{v}");
+    assert!(!pane_of(&p, "worker-2").is_empty());
+}
+
 fn pane_of(p: &Proj, name: &str) -> String {
     let v = p.json(None, &["--json", "agent", "list"]);
     let a = v
