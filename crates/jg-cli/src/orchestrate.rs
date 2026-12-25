@@ -406,8 +406,9 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
     let pointer = jg_hook::skill_pointer();
     let base = if m.role == Role::Lead {
         format!(
-            "You are the lead. You start alone. Plan with task_add; never edit code; watch with \
-             `jonggrang status`. After planning, add workers sized to the work that can run in \
+            "You are the lead. You start alone. Wait for the user's goal before planning; never \
+             invent work. If the board already has queued tasks, work from them. Plan with \
+             task_add; never edit code; watch with `jonggrang status`. After planning, add workers sized to the work that can run in \
              parallel (agent_add, or `jonggrang agent add --harness claude|pi`), up to \
              max_agents = {max_agents} agents including you; when the queue is empty, stop idle \
              workers (agent_stop, or `jonggrang agent stop <name>`). You get \
@@ -2575,6 +2576,30 @@ agents:
             detect_dialog("> try \"write a test\"\n? for shortcuts"),
             None
         );
+    }
+
+    #[test]
+    fn lead_kickoff_waits_for_the_goal() {
+        let lead = Member {
+            id: "a1".into(),
+            name: "lead".into(),
+            role: Role::Lead,
+            kind: "claude".into(),
+            tab: "team".into(),
+            model: Default::default(),
+        };
+        let k = kickoff_text_for(&lead, 4);
+        assert!(k.starts_with("You are the lead. You start alone."), "{k}");
+        assert!(
+            k.contains(
+                "Wait for the user's goal before planning; never invent work. \
+                 If the board already has queued tasks, work from them."
+            ),
+            "{k}"
+        );
+        // The rest of the text is kept.
+        assert!(k.contains("Plan with task_add; never edit code"), "{k}");
+        assert!(k.contains("max_agents = 4"), "{k}");
     }
 
     #[test]
