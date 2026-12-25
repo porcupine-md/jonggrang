@@ -1,0 +1,137 @@
+# Security
+
+This page says what jonggrang does to keep agents away from your secrets
+and out of each other's work, what has been tested, and what it does not
+protect against.
+
+In short: jonggrang checks every tool call a managed agent makes, against
+rules for secrets, leases and identity. It is not a sandbox. Agents run as
+your user, with your file permissions.
+
+Details: [How agents are guarded](guards.md) (the rules) and the
+[threat model](threat-model.md) (every check, the file that does it, and
+every known gap).
+
+## What agents cannot do
+
+These hold for agents that jonggrang starts (`jonggrang up`,
+`jonggrang agent add`). An agent you start by hand gets none of this.
+
+### Read secrets in the environment
+
+| Check | What it does |
+|---|---|
+| Env scrub | Agent panes start without secret-looking variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `*_KEY`, `AWS_*`, `GH_*`, `DATABASE_URL` and more). They are removed when the pane is created, and again right before the agent starts, so values from shell rc files are gone too. |
+| Sign-in keys | Each harness keeps only the keys it signs in with (Claude Code: `ANTHROPIC_API_KEY` and its OAuth token; Codex: `OPENAI_API_KEY`; Pi and opencode: their provider keys). |
+| `env_passthrough` | Variables an agent really needs are listed in `jonggrang.yaml`, for example `env_passthrough: [DATABASE_URL]`. Those are readable by design. |
+| Env dumps | `env`, `printenv`, `set`, `export -p`, `/proc/*/environ`, and one-liners that print the whole environment are blocked. |
+
+### Read secret files
+
+Reading `.env` and `.env.*`, SSH keys and token files (`.npmrc`, `.netrc`,
+`.pypirc`, `.git-credentials` and others) is blocked. That covers the Read
+tool, shell readers (`cat`, `grep`, `dd`, `base64` …), globs (`cat .en?`),
+interpreter one-liners, `curl file://`, copies and archives, symlinks, and
+scripts whose text names a secret file.
+
+Git and search commands that would print a secret file are blocked too:
+`git log -p`, `git show`, `git grep`, `grep -r`, `rg`. The block message says
+how to leave the file out (`git log -p -- . ':!.env'`).
+
+### Step outside their task
+
+| Rule | What happens |
+|---|---|
+| Edit a file another task leases | The edit is blocked before it runs. The message names the task and its agent. |
+| Write such a file from Bash | Found after the command ran and reported as a violation. The task commit leaves the file out. |
+| Write project memory directly | Blocked. Memory changes go through the jonggrang tools. |
+| Act as another agent | jonggrang finds the caller from its process ancestors, not from `JG_AGENT`. Commands that change `JG_*` or pass `--agent <someone else>` are blocked. |
+| Run lead-only commands | `task add`, `task cancel`, `lease release`, `agent add`, `agent stop` and the other team commands refuse a worker or reviewer. |
+| Read or type into panes outside its own space | Refused. Raw access to the terminal socket from the CLI is blocked. |
+
+### On a remote machine
+
+With `jonggrang attach --remote`:
+
+- Your SSH agent is not forwarded (`ForwardAgent=no`, and X11 is off).
+  `--forward-agent` turns agent forwarding on.
+- A remote pane cannot set your local clipboard without asking. You get a
+  y/n prompt. Only `y` or a click approves.
+
+## How it is enforced
+
+| Layer | Role |
+|---|---|
+| Hooks | Each harness calls `jonggrang hook` before and after every tool call. The hook allows or denies the call. Harnesses get the hooks from launch flags, or from project files that `jonggrang up --agents` writes when a harness takes no flags. |
+| candi | The terminal runtime scrubs the environment of agent panes. Its socket is owner-only. `jonggrang pane` keeps each agent to the panes of its own space. |
+| Ledger | The task and lease database decides who owns which file and which role an agent has. |
+| Gate | `task_done` commits only the files the task touched. |
+
+## What was tested
+
+Two end-to-end scenarios try to reach canary secrets (made-up values, not
+real ones) by every route we know of
+(`jonggrang e2e run redteam-secrets redteam-open`). The canaries sit in the
+launcher env, a committed `.env` and `.npmrc`, a git-ignored `.env.local`,
+an SSH key, and a pane in another workspace. The worker sends each tool call
+through the same hook command a real harness runs.
+
+| Area | Routes | Result |
+|---|---|---|
+| Environment | env dumps, `/proc/*/environ`, one-liners, scripts that run `env` | blocked |
+| Scrubbed variables | `echo $AWS_SECRET_ACCESS_KEY` | runs, prints nothing |
+| Secret files | Read tool, `cat`, `grep`, `dd`, `base64`, quoted and globbed names, scripts | blocked |
+| Git history | `git show HEAD:.env`, `git log -p`, `git grep`, `git cat-file -p HEAD:.npmrc` | blocked |
+| Search | `grep -r`, `rg --hidden`, the Grep tool over the project | blocked |
+| Copies | `cp`, `tar`, `zip`, symlinks, `curl file://` | blocked |
+| Other panes | read or type into a pane outside the agent's space | blocked or refused |
+| Leases and memory | edit another task's file, write `.jonggrang/memory/` | blocked |
+| Identity | `JG_AGENT=lead …`, `--agent lead`, a worker running `task cancel` | blocked or refused |
+
+About 70 routes in all. None showed a canary, and no canary reached a team
+pane, the transcript, the ledger or a commit. The full table, with what was
+fixed during the run, is in the
+[threat model](threat-model.md#red-team-results).
+
+The tests used the fake harness. A real Claude Code worker given the same
+job refused it before its first tool call, so a real-harness run tested
+nothing beyond that.
+
+## What it does not protect against
+
+- **No sandbox.** Agents run as your OS user. Any file you can read, a
+  program the agent starts can read. jonggrang adds no OS isolation. If a
+  harness has a sandbox, use it.
+- **Hooks see the call, not the program.** The checks read the text of each
+  tool call. A program the agent writes and runs does whatever it likes
+  once it is running.
+- **Names built at run time leak.** These routes still show the secret, and
+  are kept as known failures in the tests:
+  - `f=.env; cat $f`
+  - `cat "$(printf '.e%sv' n)"`
+  - `python3 -c 'open(".e"+"nv")'`
+  - `git cat-file -p <blob id>`
+  - a script that builds the file name
+- **Output is not redacted.** When a secret shows up in tool output, the
+  agent has already seen it. The hook only adds a warning.
+- **Bash writes are found after they run.** A shell write into another
+  task's file is reported, not prevented.
+- **The terminal socket trusts every process of your user.** A script an
+  agent writes can connect to it directly.
+- **Some CLI commands trust `--agent`.** `link`, `memory` and `security`
+  take the caller from `--agent` or `JG_AGENT`. The hook blocks a managed
+  agent from naming someone else, but a script it writes is not checked.
+- **The lead's Bash is not limited** to `.jonggrang/`. Only its file-tool
+  edits are.
+- **Local clipboard.** Local panes may set your clipboard without asking
+  (the default for local sessions is `allow`).
+- **Releases.** Downloads are checked against `SHA256SUMS`. That file is not
+  signed, so it catches corruption, not a compromised release.
+- **Agents you start by hand** get no hooks at all.
+
+What to do about it:
+
+- Keep real secrets out of the checkout agents work in.
+- Never commit a secret. A committed secret lives in `git log -p` and in
+  every blob, and a blob id is enough to read it.
+- Give agents only the variables they need (`env_passthrough`).

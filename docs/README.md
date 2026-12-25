@@ -17,6 +17,7 @@ These pages hold the details.
 | [Remote teams](remote.md) | attach to a team on another machine over SSH, saved machines |
 | [Files and git](files-and-git.md) | the read-only viewer, the git UI, the embedded candi CLI |
 | [How agents are guarded](guards.md) | hooks, leases, gates, waits, review lanes, secrets, the link bus |
+| [Security](security.md) | what agents cannot reach (secrets, other tasks' files, other agents' rights), the red-team results, the limits |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |
 | [Updating](update.md) | `jonggrang update`: self-update from GitHub releases |

@@ -104,6 +104,7 @@ All pages live in [docs/](docs/README.md).
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
 | [Files and git](docs/files-and-git.md) | the file viewer, the diff viewer and the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |
+| [Security](docs/security.md) | what agents cannot do, what was tested, what is not protected |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |
 | [Updating](docs/update.md) | `jonggrang update` |
