@@ -66,6 +66,7 @@ impl Data {
                 lanes: HashMap::new(),
                 usage: HashMap::new(),
                 summary: None,
+                stuck: HashMap::new(),
             },
             live: HashMap::new(),
             messages: Vec::new(),
@@ -912,6 +913,12 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             spans.push(Span::styled(
                 format!("  {:>3}", ago(d.now, a.last_seen)),
                 dim(),
+            ));
+        }
+        if let Some(r) = d.snap.stuck.get(&a.id) {
+            spans.push(Span::styled(
+                format!("  stuck: {r}"),
+                Style::new().fg(Color::Red),
             ));
         }
         lines.push(Line::from(spans));
@@ -3186,6 +3193,7 @@ mod tests {
                 waits: vec![],
                 hidden: HashSet::new(),
                 summary: None,
+                stuck: HashMap::new(),
                 usage: HashMap::from([
                     (
                         "worker-1".to_string(),

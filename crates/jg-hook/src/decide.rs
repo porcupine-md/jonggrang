@@ -868,6 +868,17 @@ fn post_tool(st: &mut St) -> Block {
         }
     }
     if let Some(agent) = st.id.agent.clone() {
+        if let Some((tool, sig)) = failed_call(st.input) {
+            // The board's watchdog counts repeats of the same failing call.
+            if let Err(e) = st.ledger.emit(
+                "tool.failed",
+                None,
+                Some(&agent),
+                serde_json::json!({"tool": tool, "sig": sig}),
+            ) {
+                st.note("tool-failed", e);
+            }
+        }
         if st.tool() == Some(&Tool::Bash) {
             if let Some(b) = bash_guard(st, &agent) {
                 heartbeat(st, &agent, "working");
@@ -880,6 +891,41 @@ fn post_tool(st: &mut St) -> Block {
         heartbeat(st, &agent, "working");
     }
     None
+}
+
+/// A post_tool payload for a failed call: (tool name, a short signature of
+/// the call: tool plus its command, path or pattern). Claude and its kin
+/// send `PostToolUseFailure`; others put a non-empty `error` in the payload.
+pub fn failed_call(input: &HookInput) -> Option<(String, String)> {
+    let raw = &input.raw;
+    let named = raw.get("hook_event_name").and_then(|v| v.as_str()) == Some("PostToolUseFailure");
+    let error = raw
+        .get("error")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !named && !error {
+        return None;
+    }
+    let tool = raw
+        .get("tool_name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| input.tool.as_ref().map(|t| format!("{t:?}")))
+        .unwrap_or_else(|| "tool".into());
+    let arg = input
+        .command
+        .as_deref()
+        .or(input.file_path.as_deref())
+        .or(input.pattern.as_deref())
+        .unwrap_or("");
+    let arg: String = arg.split_whitespace().collect::<Vec<_>>().join(" ");
+    let arg: String = arg.chars().take(160).collect();
+    let sig = if arg.is_empty() {
+        tool.clone()
+    } else {
+        format!("{tool}: {arg}")
+    };
+    Some((tool, sig))
 }
 
 /// bash-guard (post half): which git-visible paths changed while the Bash

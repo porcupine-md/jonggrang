@@ -262,6 +262,12 @@ pub struct Engine {
     pub automate: crate::automate::State,
     /// State kept across rounds by `restale::tick`.
     pub restale: crate::restale::State,
+    /// State kept across rounds by `ci::tick` (CI reactions, docs/ci.md).
+    pub ci: crate::ci::State,
+    /// State kept across rounds by `notify::tick`.
+    pub notify: crate::notify::State,
+    /// State kept across rounds by `watchdog::tick`.
+    pub watchdog: crate::watchdog::State,
 }
 
 impl Engine {
@@ -298,6 +304,9 @@ impl Engine {
         self.reclaim(p, &agents, &panes, &live)?;
         self.wake(p, &agents)?;
         self.notify_lead(p, &agents)?;
+        for line in crate::github::sync(p) {
+            self.note(line);
+        }
 
         if let Some(h) = &h {
             let pending = self.kickoff(p, h, &agents, &mut live);
@@ -317,6 +326,16 @@ impl Engine {
             crate::autoscale::tick(p, h, &agents, self)?;
             crate::automate::tick(p, h, &agents, self)?;
             crate::restale::tick(p, &agents, &live, self)?;
+        }
+        // CI reactions: polls gh in a background thread, at most every 30s.
+        for n in crate::ci::tick(p, &mut self.ci) {
+            self.note(n);
+        }
+        // Without candi too: it reads the ledger, and live status falls
+        // back to each agent's last heartbeat.
+        crate::watchdog::tick(p, &agents, &live, self)?;
+        if let Err(e) = crate::notify::tick(p, h.as_ref(), &agents, &live, &mut self.notify) {
+            self.note_failure("notify", format!("notify: {e}"));
         }
         Ok(Round {
             live,

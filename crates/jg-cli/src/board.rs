@@ -66,6 +66,8 @@ pub struct Snapshot {
     pub usage: HashMap<String, Usage>,
     /// The session summary not yet dismissed: (path, headline).
     pub summary: Option<(String, String)>,
+    /// Stuck agents by id: the watchdog's reason (see `crate::watchdog`).
+    pub stuck: HashMap<String, String>,
 }
 
 /// The latest session summary, unless the board's `s` key dismissed it.
@@ -284,7 +286,9 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     }
     let usage = usage_by_agent(&l.usage_totals().unwrap_or_default());
     let summary = open_summary(l);
+    let stuck = crate::watchdog::stuck_reasons(l);
     Ok(Snapshot {
+        stuck,
         summary,
         usage,
         lanes,
@@ -647,8 +651,13 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 .map(|t| bold(t))
                 .unwrap_or_else(|| dim("—"));
             let mark = if hidden { "\u{25cc} " } else { "  " };
+            let stuck = s
+                .stuck
+                .get(&a.id)
+                .map(|r| format!("  {}", red(&format!("stuck: {r}"))))
+                .unwrap_or_default();
             o.push_str(&format!(
-                " {mark}{}  {}  {}  {}  {}  {}  {}  {}\n",
+                " {mark}{}  {}  {}  {}  {}  {}  {}  {}{stuck}\n",
                 pad(&name, name_w),
                 pad(&kind, 6),
                 pad(&dim(a.role.as_str()), 8),

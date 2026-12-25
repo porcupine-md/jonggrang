@@ -150,6 +150,14 @@ impl Restarter for Cli {
     }
 }
 
+/// The installed binary as a [`Restarter`] (`agent stop` + `agent restart`).
+pub fn installed_restarter(p: &Project) -> Box<dyn Restarter> {
+    Box::new(Cli {
+        exe: installed_exe(),
+        root: p.root.clone(),
+    })
+}
+
 /// Agents with a queued `team apply` change that may take it now: idle
 /// (no task, not working) and their pane ready. Pure, for the board round.
 pub fn due_config_changes(

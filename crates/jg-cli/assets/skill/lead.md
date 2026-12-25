@@ -217,6 +217,11 @@ automations:
 - **blocked**: answer the reason by `link_send` to the worker, or add the
   missing task. Then `jonggrang task retry tN`.
 - **deadlock** `t3 → t4 → t3`: tell one side to proceed differently or block.
+- **Watchdog** (on by default): the board finds stuck agents (context at
+  90%, no progress for 15 minutes, the same failing call 3 times), nudges
+  them, then requeues and restarts them (no edits) or asks them to hand off
+  (edits). Do not nudge or restart them yourself. Act only on a
+  `[jonggrang] watchdog:` message that asks you to.
 - A task no longer needed (replaced, obsolete): `task_cancel {task, reason}` /
   `jonggrang task cancel tN --reason "…"`. ⊘ cancelled is terminal (the id
   stays taken): its leases go, its agent goes idle and is told, and queued

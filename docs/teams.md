@@ -41,6 +41,10 @@ autoscale:             # optional: let the board size the team (off by default)
   min_workers: 1       # never stop below this many workers
   harnesses: [claude, deep] # harnesses or profiles; added workers take these in turn, balanced
   idle_secs: 300       # an idle worker is stopped after this long without work
+watchdog:              # optional: on by default with these values
+  enabled: true
+  stuck_minutes: 15    # minutes of work with no progress before an agent is stuck
+  context_handoff: 90  # context use (percent) at which an agent is stuck
 ```
 
 **Tab kinds.** `kind:` says what a tab shows:
@@ -332,6 +336,37 @@ With an `autoscale:` block enabled, every orchestrator round sizes the team:
   work waits at `max_agents`. The board log shows the same.
 
 Autoscale adds workers only; add a reviewer yourself.
+
+## Watchdog
+
+Every orchestrator round the board checks each agent that holds a claimed
+or running task. The agent is stuck when one of these is true:
+
+| Reason | Shown as |
+|---|---|
+| Its context is at `context_handoff` % or more. | `context 92%` |
+| For `stuck_minutes` it is working and its tokens rise, but it makes no file edit, task call or message. | `no progress for 15m` |
+| The same tool call failed 3 times in a row, with no progress between. | `same call failed 3x (Bash: cargo test)` |
+
+What the board does:
+
+1. It sends the agent a message with the reason and what to do.
+2. If the agent is still stuck `stuck_minutes / 2` later, or right away when
+   its context is at 95% or more:
+   - no uncommitted edits in the task's files: the task goes back to the
+     queue and the agent restarts with a fresh context.
+   - edits: the agent is asked to call `task_handoff` with a note.
+3. If it still holds the task `stuck_minutes / 2` after that, the lead gets
+   a message with the commands to restart it: `jonggrang agent stop <name>`,
+   then `jonggrang agent restart <name>`.
+
+The watchdog never discards edits. The lead is told about every restart.
+
+The agent's board row shows `stuck: <reason>` until it recovers. The event
+log records `agent.stuck` and `agent.recovered` (see `jonggrang events`).
+The hook records each failed tool call as a `tool.failed` event.
+
+Turn it off with `watchdog: {enabled: false}`.
 
 ## Automations
 
