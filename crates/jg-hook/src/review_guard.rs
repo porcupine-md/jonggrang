@@ -92,9 +92,13 @@ pub fn check_bash(cmd: &str) -> Result<(), String> {
     for ok in ["2>/dev/null", "2>&1", "</dev/null"] {
         s = s.replace(ok, " ");
     }
-    for bad in [";", "&", ">", "<", "`", "$(", "${", "\n", "\r", "(", ")", "{", "}"] {
+    for bad in [
+        ";", "&", ">", "<", "`", "$(", "${", "\n", "\r", "(", ")", "{", "}",
+    ] {
         if s.contains(bad) {
-            return Err(format!("`{bad}` is not allowed (one read-only command, or a pipe of them)"));
+            return Err(format!(
+                "`{bad}` is not allowed (one read-only command, or a pipe of them)"
+            ));
         }
     }
     if s.trim().is_empty() {
@@ -110,7 +114,10 @@ pub fn check_bash(cmd: &str) -> Result<(), String> {
         match prog {
             // Not `security install` (it replaces the skill the gate runs)
             // nor `audit`: only the two review steps.
-            "jonggrang" => match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+            "jonggrang" => match (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            ) {
                 (Some("security"), Some("packet" | "gate")) | (Some("diff"), _) => {}
                 _ => {
                     return Err(
@@ -119,7 +126,10 @@ pub fn check_bash(cmd: &str) -> Result<(), String> {
                 }
             },
             "git" => {
-                let sub = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+                let sub = args
+                    .iter()
+                    .find(|a| !a.starts_with('-'))
+                    .map(String::as_str);
                 if !sub.is_some_and(|s| GIT_READ.contains(&s)) {
                     return Err("only `git show`, `git log` and `git diff`".into());
                 }
@@ -140,7 +150,9 @@ fn bad_opts(prog: &str, args: &[String]) -> Result<(), String> {
     for a in args {
         let name = a.split('=').next().unwrap_or(a);
         if bad.contains(&name) {
-            return Err(format!("`{prog} {name}` is not allowed (it writes or runs a program)"));
+            return Err(format!(
+                "`{prog} {name}` is not allowed (it writes or runs a program)"
+            ));
         }
     }
     Ok(())

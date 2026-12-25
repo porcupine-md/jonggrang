@@ -86,7 +86,10 @@ pub fn verdict(run: &Value) -> anyhow::Result<Verdict> {
         tail.push(format!("skipped {}", list(&skip, true)));
     }
     if !xfail.is_empty() {
-        tail.push(format!("known failures (not blocking) {}", list(&xfail, true)));
+        tail.push(format!(
+            "known failures (not blocking) {}",
+            list(&xfail, true)
+        ));
     }
     if !fail.is_empty() {
         let mut text = format!(
@@ -102,7 +105,10 @@ pub fn verdict(run: &Value) -> anyhow::Result<Verdict> {
             text.push_str(&format!(" {}{}.", t[..1].to_uppercase(), &t[1..]));
         }
         for s in &fail {
-            text.push_str(&format!("\n\n── {} FAIL", s["name"].as_str().unwrap_or("?")));
+            text.push_str(&format!(
+                "\n\n── {} FAIL",
+                s["name"].as_str().unwrap_or("?")
+            ));
             if let Some(r) = s["reason"].as_str().filter(|r| !r.is_empty()) {
                 text.push_str(&format!(": {r}"));
             }
@@ -175,7 +181,17 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 pub fn touched(root: &Path, commits: &[String]) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for c in commits {
-        let s = git(root, &["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", c])?;
+        let s = git(
+            root,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--root",
+                c,
+            ],
+        )?;
         out.extend(s.lines().filter(|l| !l.is_empty()).map(str::to_string));
     }
     out.sort();
@@ -193,7 +209,11 @@ fn e2e_reviewer(p: &Project, who: Option<&str>) -> Result<String, String> {
         .get_agent(who)
         .map_err(|_| format!("{who} is not an agent of this team"))?;
     if a.role != Role::Reviewer {
-        return Err(format!("{} is a {}, not an e2e reviewer", a.name, a.role.as_str()));
+        return Err(format!(
+            "{} is a {}, not an e2e reviewer",
+            a.name,
+            a.role.as_str()
+        ));
     }
     let focus = p.ledger.agent_focus(&a.id).map_err(|e| e.to_string())?;
     if focus != E2E_LANE {
@@ -237,7 +257,11 @@ fn prepare(root: &Path, sha: &str, who: &str, here: bool) -> anyhow::Result<(Pat
         bail!("could not export commit {sha} to {}", src.display());
     }
     let target = base.join("target");
-    eprintln!("building commit {} in {} …", &sha[..sha.len().min(12)], src.display());
+    eprintln!(
+        "building commit {} in {} …",
+        &sha[..sha.len().min(12)],
+        src.display()
+    );
     let st = Command::new("cargo")
         .args(["build", "-q", "-p", "jg-cli", "--bin", "jonggrang"])
         .current_dir(&src)
@@ -263,7 +287,9 @@ fn run_scenarios(bin: &Path, dir: &Path, names: &[String], keep: bool) -> anyhow
     if keep {
         c.arg("--keep");
     }
-    let out = c.output().with_context(|| format!("run {}", bin.display()))?;
+    let out = c
+        .output()
+        .with_context(|| format!("run {}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     serde_json::from_str(&text).with_context(|| {
         format!(
@@ -295,7 +321,11 @@ pub fn review(root: &Path, o: ReviewOpts, json: bool) -> anyhow::Result<i32> {
     let me = e2e_reviewer(&p, o.who.as_deref());
     let commits = crate::security::task_commits(root, &t.id)?;
     let Some(sha) = commits.last().cloned() else {
-        bail!("task {} has no commit (no `Jonggrang-Task: {}` trailer)", t.id, t.id);
+        bail!(
+            "task {} has no commit (no `Jonggrang-Task: {}` trailer)",
+            t.id,
+            t.id
+        );
     };
     let paths = touched(root, &commits)?;
     let me_id = me.clone().unwrap_or_else(|_| "anyone".into());
@@ -303,7 +333,11 @@ pub fn review(root: &Path, o: ReviewOpts, json: bool) -> anyhow::Result<i32> {
         (PathBuf::new(), root.join("e2e"))
     } else {
         if t.status != TaskStatus::Approval {
-            bail!("task {} is {}, not awaiting approval", t.id, t.status.as_str());
+            bail!(
+                "task {} is {}, not awaiting approval",
+                t.id,
+                t.status.as_str()
+            );
         }
         if let Err(why) = &me {
             bail!("{why}");
@@ -321,7 +355,11 @@ pub fn review(root: &Path, o: ReviewOpts, json: bool) -> anyhow::Result<i32> {
             crate::task::print_json(&json!({"task": t.id, "commit": sha, "touched": paths,
                 "scenarios": names}));
         } else if names.is_empty() {
-            println!("{}: no e2e scenario covers its {} touched path(s)", t.id, paths.len());
+            println!(
+                "{}: no e2e scenario covers its {} touched path(s)",
+                t.id,
+                paths.len()
+            );
         } else {
             println!("{}: jonggrang e2e run {}", t.id, names.join(" "));
         }
@@ -367,7 +405,10 @@ fn act(p: &Project, task: &str, me: Result<String, String>, v: &Verdict) -> (Str
                 ),
                 true,
             ),
-            Err(e) => (format!("{}\nApproving the e2e lane failed: {e}", v.text), false),
+            Err(e) => (
+                format!("{}\nApproving the e2e lane failed: {e}", v.text),
+                false,
+            ),
         };
     }
     match p
@@ -395,7 +436,10 @@ fn act(p: &Project, task: &str, me: Result<String, String>, v: &Verdict) -> (Str
                 true,
             )
         }
-        Err(e) => (format!("Rejecting the e2e lane failed: {e}\n{}", v.text), false),
+        Err(e) => (
+            format!("Rejecting the e2e lane failed: {e}\n{}", v.text),
+            false,
+        ),
     }
 }
 
@@ -417,14 +461,32 @@ mod tests {
     #[test]
     fn touched_paths_pick_the_scenarios_that_cover_them() {
         let all = [
-            cover("worker-flow", &["crates/jg-cli/src/{board,agentcmd}.rs", "crates/jg-core/**"]),
-            cover("placement-order", &["crates/jg-cli/src/placement.rs", "crates/jg-cli/src/placement/**"]),
+            cover(
+                "worker-flow",
+                &["crates/jg-cli/src/{board,agentcmd}.rs", "crates/jg-core/**"],
+            ),
+            cover(
+                "placement-order",
+                &[
+                    "crates/jg-cli/src/placement.rs",
+                    "crates/jg-cli/src/placement/**",
+                ],
+            ),
             cover("remote-attach", &["candi/src/remote/**"]),
             cover("nothing", &[]),
         ];
-        assert_eq!(scenarios_for(&s(&["crates/jg-cli/src/board.rs"]), &all), ["worker-flow"]);
         assert_eq!(
-            scenarios_for(&s(&["candi/src/remote/ssh.rs", "crates/jg-cli/src/placement/tests.rs"]), &all),
+            scenarios_for(&s(&["crates/jg-cli/src/board.rs"]), &all),
+            ["worker-flow"]
+        );
+        assert_eq!(
+            scenarios_for(
+                &s(&[
+                    "candi/src/remote/ssh.rs",
+                    "crates/jg-cli/src/placement/tests.rs"
+                ]),
+                &all
+            ),
             ["placement-order", "remote-attach"],
             "in scenario order"
         );
@@ -456,20 +518,36 @@ mod tests {
         x["reason"] = json!("known: compact ignores placement");
         let v = verdict(&json!({"scenarios": [sc("worker-flow", "PASS", 1.0), f, x]})).unwrap();
         assert!(!v.approve);
-        assert!(v.text.starts_with("e2e: 1 of 3 scenario(s) failed: placement-order (8.0s)."), "{}", v.text);
+        assert!(
+            v.text
+                .starts_with("e2e: 1 of 3 scenario(s) failed: placement-order (8.0s)."),
+            "{}",
+            v.text
+        );
         assert!(v.text.contains("Passed worker-flow (1.0s)."), "{}", v.text);
         assert!(v.text.contains("Known failures (not blocking) compact-placed-tab (2.0s: known: compact ignores placement)"), "{}", v.text);
         assert!(v.text.contains("── placement-order FAIL: step 4 (layout): tabs differ\nwant [team, worker-1]\ngot [team, worker-2]"), "{}", v.text);
-        assert!(v.text.contains("── pane w1:1\nline\nlast line"), "{}", v.text);
-        assert!(v.text.ends_with("Rerun: `jonggrang e2e run placement-order`"), "{}", v.text);
+        assert!(
+            v.text.contains("── pane w1:1\nline\nlast line"),
+            "{}",
+            v.text
+        );
+        assert!(
+            v.text
+                .ends_with("Rerun: `jonggrang e2e run placement-order`"),
+            "{}",
+            v.text
+        );
     }
 
     #[test]
     fn known_failures_and_skips_do_not_block() {
         let mut k = sc("remote-attach", "SKIP", 0.0);
         k["reason"] = json!("host l4 unreachable");
-        let v = verdict(&json!({"scenarios": [sc("a", "PASS", 1.0), sc("b", "XFAIL", 2.0), k.clone()]}))
-            .unwrap();
+        let v = verdict(
+            &json!({"scenarios": [sc("a", "PASS", 1.0), sc("b", "XFAIL", 2.0), k.clone()]}),
+        )
+        .unwrap();
         assert!(v.approve);
         assert_eq!(
             v.text,
@@ -478,9 +556,18 @@ mod tests {
         );
         let v = verdict(&json!({"scenarios": [k]})).unwrap();
         assert!(v.approve, "skip-only approves");
-        assert!(v.text.starts_with("e2e: nothing ran, every scenario was skipped"), "{}", v.text);
+        assert!(
+            v.text
+                .starts_with("e2e: nothing ran, every scenario was skipped"),
+            "{}",
+            v.text
+        );
         let v = verdict(&json!({"scenarios": []})).unwrap();
-        assert!(v.approve && v.text == "e2e: no scenario covers this change", "{}", v.text);
+        assert!(
+            v.approve && v.text == "e2e: no scenario covers this change",
+            "{}",
+            v.text
+        );
     }
 
     /// Every scenario in the source tree says what it covers, and every

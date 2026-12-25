@@ -289,14 +289,21 @@ impl Step {
             bail!(
                 "step {}: needs exactly one of run|spawn|wait|pane|task|agent|lease|layout, has {}",
                 i + 1,
-                if a.is_empty() { "none".into() } else { a.join(", ") }
+                if a.is_empty() {
+                    "none".into()
+                } else {
+                    a.join(", ")
+                }
             );
         }
         if a[0] == "pane" && self.expect.is_none() {
             bail!("step {}: `pane` needs `expect`", i + 1);
         }
         if self.save.is_some() && self.expect.is_none() {
-            bail!("step {}: `save` needs `expect` (with a capture group)", i + 1);
+            bail!(
+                "step {}: `save` needs `expect` (with a capture group)",
+                i + 1
+            );
         }
         for r in self.expect.iter().chain(&self.not_expect) {
             regex_lite_check(r).with_context(|| format!("step {}", i + 1))?;
@@ -372,10 +379,7 @@ pub fn select(all: Vec<Scenario>, wanted: &[String]) -> anyhow::Result<Vec<Scena
     for w in wanted {
         let hits: Vec<&Scenario> = all
             .iter()
-            .filter(|s| {
-                s.name == *w
-                    || s.path.file_stem().is_some_and(|x| x == w.as_str())
-            })
+            .filter(|s| s.name == *w || s.path.file_stem().is_some_and(|x| x == w.as_str()))
             .collect();
         let hits = if hits.is_empty() {
             all.iter()
@@ -393,11 +397,17 @@ pub fn select(all: Vec<Scenario>, wanted: &[String]) -> anyhow::Result<Vec<Scena
             [one] => out.push((*one).clone()),
             [] => bail!(
                 "no scenario {w:?} (have: {})",
-                all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                all.iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             many => bail!(
                 "scenario {w:?} is ambiguous: {}",
-                many.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                many.iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }
@@ -457,12 +467,24 @@ mod tests {
             teardown: vec![],
             path: PathBuf::from(format!("e2e/{f}.yaml")),
         };
-        let all = vec![mk("worker-flow", "01-worker-flow"), mk("lease-guard", "02-lease-guard")];
+        let all = vec![
+            mk("worker-flow", "01-worker-flow"),
+            mk("lease-guard", "02-lease-guard"),
+        ];
         let names = |v: Vec<Scenario>| v.into_iter().map(|s| s.name).collect::<Vec<_>>();
         assert_eq!(names(select(all.clone(), &[]).unwrap()).len(), 2);
-        assert_eq!(names(select(all.clone(), &["lease-guard".into()]).unwrap()), ["lease-guard"]);
-        assert_eq!(names(select(all.clone(), &["01-worker-flow".into()]).unwrap()), ["worker-flow"]);
-        assert_eq!(names(select(all.clone(), &["02".into()]).unwrap()), ["lease-guard"]);
+        assert_eq!(
+            names(select(all.clone(), &["lease-guard".into()]).unwrap()),
+            ["lease-guard"]
+        );
+        assert_eq!(
+            names(select(all.clone(), &["01-worker-flow".into()]).unwrap()),
+            ["worker-flow"]
+        );
+        assert_eq!(
+            names(select(all.clone(), &["02".into()]).unwrap()),
+            ["lease-guard"]
+        );
         assert!(select(all.clone(), &["0".into()]).is_err());
         assert!(select(all, &["zzz".into()]).is_err());
     }

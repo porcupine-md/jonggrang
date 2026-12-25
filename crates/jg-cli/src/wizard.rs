@@ -466,7 +466,9 @@ impl Answers {
             self.reuse_gone = true;
         }
         if let Some(p) = &a.placement {
-            self.placement = p.parse().map_err(|e: String| anyhow::anyhow!("--placement {e}"))?;
+            self.placement = p
+                .parse()
+                .map_err(|e: String| anyhow::anyhow!("--placement {e}"))?;
         }
         Ok(())
     }

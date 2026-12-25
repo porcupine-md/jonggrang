@@ -180,7 +180,9 @@ fn spoofed_env_under_an_agent_ancestor_is_ignored() {
     let d = project();
     jg(
         d.path(),
-        &["agent", "register", "--name", "boss", "--role", "lead", "--kind", "claude"],
+        &[
+            "agent", "register", "--name", "boss", "--role", "lead", "--kind", "claude",
+        ],
     );
     let root = d.path().to_str().unwrap();
     let inner = [

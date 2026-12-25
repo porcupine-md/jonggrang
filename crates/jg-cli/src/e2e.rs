@@ -35,8 +35,14 @@ extern "C" fn on_signal(_: libc::c_int) {
 fn catch_signals() {
     // SAFETY: the handler only stores to an atomic (async-signal-safe).
     unsafe {
-        libc::signal(libc::SIGINT, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
     }
 }
 
@@ -225,15 +231,25 @@ pub fn run(cmd: E2eCmd, root: Option<&Path>, json: bool) -> anyhow::Result<i32> 
             if json {
                 crate::task::print_json(
                     &all.iter()
-                        .map(|s| json!({"name": s.name, "description": s.description,
+                        .map(|s| {
+                            json!({"name": s.name, "description": s.description,
                             "real_ok": s.real_ok, "known_fail": s.known_fail, "covers": s.covers,
-                            "file": s.path}))
+                            "file": s.path})
+                        })
                         .collect::<Vec<_>>(),
                 );
             } else {
                 for s in &all {
-                    let mark = if s.known_fail.is_some() { yellow(" (known_fail)") } else { String::new() };
-                    println!("{}  {}{mark}", bold(&format!("{:<18}", s.name)), s.description);
+                    let mark = if s.known_fail.is_some() {
+                        yellow(" (known_fail)")
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "{}  {}{mark}",
+                        bold(&format!("{:<18}", s.name)),
+                        s.description
+                    );
                 }
             }
             Ok(0)
@@ -312,8 +328,9 @@ impl Drop for Pinned {
 /// The binary under test: $JG_E2E_BIN, else this one.
 fn binary() -> anyhow::Result<PathBuf> {
     match std::env::var("JG_E2E_BIN") {
-        Ok(b) if !b.is_empty() => Ok(std::fs::canonicalize(&b)
-            .map_err(|e| anyhow::anyhow!("JG_E2E_BIN={b}: {e}"))?),
+        Ok(b) if !b.is_empty() => {
+            Ok(std::fs::canonicalize(&b).map_err(|e| anyhow::anyhow!("JG_E2E_BIN={b}: {e}"))?)
+        }
         _ => Ok(std::env::current_exe()?),
     }
 }
@@ -352,7 +369,10 @@ struct Report {
 fn run_all(a: RunArgs, json: bool) -> anyhow::Result<i32> {
     if let Some(k) = &a.real {
         if !jg_hook::harness::KINDS.contains(&k.as_str()) {
-            anyhow::bail!("--real {k}: not a harness ({})", jg_hook::harness::KINDS.join(" | "));
+            anyhow::bail!(
+                "--real {k}: not a harness ({})",
+                jg_hook::harness::KINDS.join(" | ")
+            );
         }
     }
     let exe = binary()?;
@@ -417,7 +437,10 @@ fn print_report(r: &Report) {
         "{word} {}  {}{}",
         bold(&format!("{:<18}", r.name)),
         dim(&format!("{:>6.1}s", r.secs)),
-        r.reason.as_ref().map(|x| format!("  {x}")).unwrap_or_default()
+        r.reason
+            .as_ref()
+            .map(|x| format!("  {x}"))
+            .unwrap_or_default()
     );
     if r.outcome == Outcome::Fail || r.outcome == Outcome::XFail {
         if let Some(e) = r.detail["error"].as_str() {
@@ -427,7 +450,11 @@ fn print_report(r: &Report) {
         }
         if r.outcome == Outcome::Fail {
             for p in r.detail["panes"].as_array().into_iter().flatten() {
-                println!("      {} {}", dim("── pane"), p["pane"].as_str().unwrap_or(""));
+                println!(
+                    "      {} {}",
+                    dim("── pane"),
+                    p["pane"].as_str().unwrap_or("")
+                );
                 for l in p["tail"].as_str().unwrap_or("").lines() {
                     println!("      │ {l}");
                 }
@@ -534,7 +561,8 @@ fn run_one(
     sb.scale = scale;
     // The harness the scenario's agents should use: the real one, else
     // claude (a fake).
-    sb.env.insert("E2E_HARNESS".into(), real.unwrap_or("claude").into());
+    sb.env
+        .insert("E2E_HARNESS".into(), real.unwrap_or("claude").into());
     if let Some(k) = real {
         sb.env.insert("E2E_REAL".into(), k.into());
         report.notes.push(format!("real harness: {k}"));
@@ -550,7 +578,10 @@ fn run_one(
             eprint!("  {} {}", dim(&format!("{:>2}.", i + 1)), st.label());
         }
         let res = if Instant::now() >= deadline {
-            Err(anyhow::anyhow!("scenario timeout ({}s) reached", s.timeout_secs() * scale))
+            Err(anyhow::anyhow!(
+                "scenario timeout ({}s) reached",
+                s.timeout_secs() * scale
+            ))
         } else {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 steps::run(&mut sb, st, deadline)
@@ -562,11 +593,17 @@ fn run_one(
             eprintln!(
                 "  {}{}",
                 dim(&format!("{secs:.1}s")),
-                if res.is_ok() { String::new() } else { format!(" {}", red("✗")) }
+                if res.is_ok() {
+                    String::new()
+                } else {
+                    format!(" {}", red("✗"))
+                }
             );
         }
-        report.steps.push(json!({"step": i + 1, "label": st.label(), "ok": res.is_ok(),
-            "secs": (secs * 10.0).round() / 10.0}));
+        report.steps.push(
+            json!({"step": i + 1, "label": st.label(), "ok": res.is_ok(),
+            "secs": (secs * 10.0).round() / 10.0}),
+        );
         if let Err(e) = res {
             failure = Some((i + 1, st.label(), format!("{e:#}")));
             break;
@@ -577,7 +614,11 @@ fn run_one(
     let td_deadline = Instant::now() + Duration::from_secs(60);
     for st in &s.teardown {
         if let Err(e) = steps::run(&mut sb, st, td_deadline) {
-            report.notes.push(format!("teardown step `{}`: {}", st.label(), first_line(&format!("{e:#}"))));
+            report.notes.push(format!(
+                "teardown step `{}`: {}",
+                st.label(),
+                first_line(&format!("{e:#}"))
+            ));
         }
     }
     report.notes.extend(sb.teardown(keep));
@@ -597,7 +638,9 @@ fn run_one(
             }
         }
     } else if let Some(why) = &s.known_fail {
-        report.notes.push(format!("marked known_fail ({why}) but passed: drop the mark"));
+        report.notes.push(format!(
+            "marked known_fail ({why}) but passed: drop the mark"
+        ));
     }
     report
 }

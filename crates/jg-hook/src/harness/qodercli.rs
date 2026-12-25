@@ -164,7 +164,11 @@ fn render(event: HookEvent, d: &HookDecision) -> HookOutput {
         (_, HookDecision::Allow { .. }) => Value::Null,
     };
     HookOutput {
-        stdout: if v.is_null() { String::new() } else { v.to_string() },
+        stdout: if v.is_null() {
+            String::new()
+        } else {
+            v.to_string()
+        },
         stderr: String::new(),
         exit_code: 0,
     }

@@ -37,13 +37,30 @@ fn ident(agent: &str, root: &Path) -> Identity {
 /// `other`'s task t9 leases `src/theirs/**`; `me` runs t1 on `src/mine/**`.
 fn ledger(root: &Path) -> FakeLedger {
     FakeLedger::new(root)
-        .with_task(task("t1", Some("me"), TaskStatus::Running, &["src/mine/**"]))
-        .with_task(task("t9", Some("other"), TaskStatus::Running, &["src/theirs/**"]))
+        .with_task(task(
+            "t1",
+            Some("me"),
+            TaskStatus::Running,
+            &["src/mine/**"],
+        ))
+        .with_task(task(
+            "t9",
+            Some("other"),
+            TaskStatus::Running,
+            &["src/theirs/**"],
+        ))
 }
 
 fn run_hook(kind: &str, event: HookEvent, payload: Value, root: &Path) -> HookOutput {
     let l = ledger(root);
-    run(kind, event, &payload.to_string(), &ident("me", root), &l, &FakeInbox::default())
+    run(
+        kind,
+        event,
+        &payload.to_string(),
+        &ident("me", root),
+        &l,
+        &FakeInbox::default(),
+    )
 }
 
 fn json_file(p: &Path) -> Value {
@@ -69,7 +86,15 @@ fn viable_adapters_are_available_and_stubs_are_not() {
         assert!(harness::require(k).is_ok(), "{k}");
     }
     for k in [
-        "cursor", "devin", "hermes", "mastracode", "antigravity", "grok", "letta", "amp", "goose",
+        "cursor",
+        "devin",
+        "hermes",
+        "mastracode",
+        "antigravity",
+        "grok",
+        "letta",
+        "amp",
+        "goose",
     ] {
         assert!(!harness::KINDS.contains(&k), "{k}");
         assert!(harness::require(k).is_err(), "{k}");
@@ -86,7 +111,10 @@ fn launch_writes_only_the_shared_dir() {
         for f in &l.files {
             assert!(f.starts_with(&dir), "{k}: {}", f.display());
         }
-        let top: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let top: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(top, ["home"], "{k}");
         // Project files are never installed for these.
         assert!(install(k, &root, Path::new(BIN)).is_err(), "{k}");
@@ -112,13 +140,19 @@ fn qoder_normalizes_claude_shaped_payloads() {
         json!({"hook_event_name":"PreToolUse","tool_name":"Write",
                "tool_input":{"file_path":"src/a.rs","content":"x"}}),
     );
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Write), Some("src/a.rs")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Write), Some("src/a.rs"))
+    );
     let i = norm(
         "qodercli",
         HookEvent::PostTool,
         json!({"tool_name":"Edit","tool_input":{"file_path":"b.rs"},"tool_response":{"ok":"done"}}),
     );
-    assert_eq!((i.tool, i.output.as_deref()), (Some(Tool::Edit), Some("done")));
+    assert_eq!(
+        (i.tool, i.output.as_deref()),
+        (Some(Tool::Edit), Some("done"))
+    );
 }
 
 #[test]
@@ -134,7 +168,13 @@ fn qoder_denies_an_edit_in_a_foreign_lease() {
     let v: Value = serde_json::from_str(&o.stdout).unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert!(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("t9"), "{v}");
+    assert!(
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("t9"),
+        "{v}"
+    );
     // Own lease: allowed, nothing printed.
     let o = run_hook(
         "qodercli",
@@ -153,13 +193,27 @@ fn qoder_launch_passes_settings_and_mcp_config() {
     let m = dir.join("mcp.json");
     assert_eq!(
         l.args,
-        ["--settings", s.to_str().unwrap(), "--mcp-config", m.to_str().unwrap()]
+        [
+            "--settings",
+            s.to_str().unwrap(),
+            "--mcp-config",
+            m.to_str().unwrap()
+        ]
     );
     let settings = json_file(&s);
     let pre = &settings["hooks"]["PreToolUse"][0];
     assert_eq!(pre["matcher"], "*");
-    assert_eq!(pre["hooks"][0]["command"], format!("{BIN} hook pre_tool --agent qodercli"));
-    for e in ["PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SessionStart"] {
+    assert_eq!(
+        pre["hooks"][0]["command"],
+        format!("{BIN} hook pre_tool --agent qodercli")
+    );
+    for e in [
+        "PostToolUse",
+        "PostToolUseFailure",
+        "UserPromptSubmit",
+        "Stop",
+        "SessionStart",
+    ] {
         assert!(settings["hooks"][e].is_array(), "{e}");
     }
     assert_eq!(
@@ -171,7 +225,10 @@ fn qoder_launch_passes_settings_and_mcp_config() {
 #[test]
 fn qoder_model_and_effort_flags() {
     let l = model("qodercli", Some("ultimate"), Some(harness::Effort::Xhigh)).unwrap();
-    assert_eq!(l.args, ["--model", "ultimate", "--reasoning-effort", "xhigh"]);
+    assert_eq!(
+        l.args,
+        ["--model", "ultimate", "--reasoning-effort", "xhigh"]
+    );
     assert!(model("qodercli", None, Some(harness::Effort::Minimal)).is_err());
 }
 
@@ -185,16 +242,30 @@ fn crush_normalizes_its_payloads() {
         json!({"event":"PreToolUse","hook_event_name":"PreToolUse","session_id":"313909e",
                "cwd":"/p","tool_name":"bash","tool_input":{"command":"rm -rf /"},"tool_use_id":"call_01"}),
     );
-    assert_eq!((i.tool, i.command.as_deref()), (Some(Tool::Bash), Some("rm -rf /")));
+    assert_eq!(
+        (i.tool, i.command.as_deref()),
+        (Some(Tool::Bash), Some("rm -rf /"))
+    );
     let i = norm(
         "crush",
         HookEvent::PreTool,
         json!({"tool_name":"edit","tool_input":{"file_path":"src/a.rs","old_string":"a","new_string":"b"}}),
     );
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Edit), Some("src/a.rs")));
-    let i = norm("crush", HookEvent::PreTool, json!({"tool_name":"write","tool_input":{"file_path":"n.rs","content":""}}));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Edit), Some("src/a.rs"))
+    );
+    let i = norm(
+        "crush",
+        HookEvent::PreTool,
+        json!({"tool_name":"write","tool_input":{"file_path":"n.rs","content":""}}),
+    );
     assert_eq!(i.tool, Some(Tool::Write));
-    let i = norm("crush", HookEvent::PreTool, json!({"tool_name":"view","tool_input":{"file_path":"r.rs"}}));
+    let i = norm(
+        "crush",
+        HookEvent::PreTool,
+        json!({"tool_name":"view","tool_input":{"file_path":"r.rs"}}),
+    );
     assert_eq!(i.tool, Some(Tool::Read));
 }
 
@@ -227,22 +298,39 @@ fn crush_denies_with_its_json_and_says_nothing_otherwise() {
 fn crush_launch_moves_the_global_config_and_keeps_the_users() {
     let (_d, root) = tmp();
     let (l, dir) = launch("crush", &root);
-    assert_eq!(l.env, [("CRUSH_GLOBAL_CONFIG".to_string(), dir.display().to_string())]);
+    assert_eq!(
+        l.env,
+        [("CRUSH_GLOBAL_CONFIG".to_string(), dir.display().to_string())]
+    );
     let rc = std::fs::read_to_string(dir.join("crushrc")).unwrap();
     assert!(rc.starts_with("# jonggrang — crush config."), "{rc}");
     // The user's own global crushrc is sourced before ours.
-    let src = rc.find("source \"$jg_user_rc\"").expect("sources the user's crushrc");
+    let src = rc
+        .find("source \"$jg_user_rc\"")
+        .expect("sources the user's crushrc");
     let hook = rc.find("hook add PreToolUse").expect("pre-tool hook");
     assert!(src < hook);
     assert!(rc.contains(&format!(
         "hook add PreToolUse --name jonggrang-pre_tool --matcher '.*' --command '{BIN} hook pre_tool --agent crush' --timeout 60"
     )), "{rc}");
-    assert!(rc.contains("hook add TurnEnd --name jonggrang-stop --command"), "{rc}");
-    assert!(rc.contains("hook add TurnStart --name jonggrang-prompt_submit --command"), "{rc}");
-    assert!(rc.contains(&format!("mcp add jonggrang --command '{BIN}' --args mcp")), "{rc}");
+    assert!(
+        rc.contains("hook add TurnEnd --name jonggrang-stop --command"),
+        "{rc}"
+    );
+    assert!(
+        rc.contains("hook add TurnStart --name jonggrang-prompt_submit --command"),
+        "{rc}"
+    );
+    assert!(
+        rc.contains(&format!("mcp add jonggrang --command '{BIN}' --args mcp")),
+        "{rc}"
+    );
     // Crush cannot take a model at launch.
     assert!(model("crush", Some("x"), None).is_err());
-    assert_eq!(model("crush", None, None).unwrap(), harness::Launch::default());
+    assert_eq!(
+        model("crush", None, None).unwrap(),
+        harness::Launch::default()
+    );
 }
 
 // ───────────────────────────── kilo ─────────────────────────────
@@ -254,13 +342,19 @@ fn kilo_normalizes_the_plugin_payload() {
         HookEvent::PreTool,
         json!({"event":"tool.execute.before","tool":"bash","input":{"command":"ls"},"session_id":"s"}),
     );
-    assert_eq!((i.tool, i.command.as_deref()), (Some(Tool::Bash), Some("ls")));
+    assert_eq!(
+        (i.tool, i.command.as_deref()),
+        (Some(Tool::Bash), Some("ls"))
+    );
     let i = norm(
         "kilo",
         HookEvent::PreTool,
         json!({"tool":"edit","input":{"filePath":"src/a.rs","oldString":"a","newString":"b"}}),
     );
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Edit), Some("src/a.rs")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Edit), Some("src/a.rs"))
+    );
     let i = norm(
         "kilo",
         HookEvent::PreTool,
@@ -301,19 +395,29 @@ fn kilo_launch_points_at_plugin_dir_and_mcp_config() {
     assert!(plugin.contains(&format!("const BIN = \"{BIN}\";")));
     assert!(!plugin.contains("__JONGGRANG_BIN__"));
     assert!(plugin.contains("\"--agent\", \"kilo\""));
-    for h in ["\"tool.execute.before\"", "\"tool.execute.after\"", "\"chat.message\"", "session.idle"] {
+    for h in [
+        "\"tool.execute.before\"",
+        "\"tool.execute.after\"",
+        "\"chat.message\"",
+        "session.idle",
+    ] {
         assert!(plugin.contains(h), "{h}");
     }
     let c = json_file(&cfg);
     assert_eq!(c["mcp"]["jonggrang"]["type"], "local");
     assert_eq!(c["mcp"]["jonggrang"]["command"], json!([BIN, "mcp"]));
-    assert_eq!(c["mcp"]["jonggrang"]["environment"]["JG_AGENT"], "{env:JG_AGENT}");
+    assert_eq!(
+        c["mcp"]["jonggrang"]["environment"]["JG_AGENT"],
+        "{env:JG_AGENT}"
+    );
 }
 
 #[test]
 fn kilo_model_flag_and_no_effort() {
     assert_eq!(
-        model("kilo", Some("anthropic/claude-sonnet-4"), None).unwrap().args,
+        model("kilo", Some("anthropic/claude-sonnet-4"), None)
+            .unwrap()
+            .args,
         ["-m", "anthropic/claude-sonnet-4"]
     );
     assert!(model("kilo", Some("sonnet"), None).is_err());

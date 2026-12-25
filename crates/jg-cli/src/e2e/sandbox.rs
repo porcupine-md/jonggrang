@@ -76,7 +76,11 @@ pub fn scrubbed(name: &str) -> bool {
 
 impl Sandbox {
     /// `fakes`: harness kinds that get a fake binary on PATH.
-    pub fn create(exe: &Path, fakes: &[&str], files: &BTreeMap<String, String>) -> anyhow::Result<Sandbox> {
+    pub fn create(
+        exe: &Path,
+        fakes: &[&str],
+        files: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Sandbox> {
         let id = rand_hex();
         let base = temp_base().join(format!("jg-e2e-{id}"));
         std::fs::create_dir_all(&base).with_context(|| format!("create {}", base.display()))?;
@@ -84,7 +88,13 @@ impl Sandbox {
         let root = base.join("repo");
         let records = base.join("records");
         let bin_dir = base.join("bin");
-        for d in [&root, &records, &bin_dir, &base.join("config"), &base.join("state")] {
+        for d in [
+            &root,
+            &records,
+            &bin_dir,
+            &base.join("config"),
+            &base.join("state"),
+        ] {
             std::fs::create_dir_all(d)?;
         }
         // A debug build of candi keeps its sessions under `candi-dev`, while
@@ -153,7 +163,10 @@ impl Sandbox {
         }
         // Passes through to the real ssh; with $E2E_REMOTE_PREFIX it puts that
         // shell text in front of every remote command (see `ssh-wrap`).
-        write("ssh", &format!("#!/bin/sh\nexec {q} e2e ssh-wrap -- \"$@\"\n"))?;
+        write(
+            "ssh",
+            &format!("#!/bin/sh\nexec {q} e2e ssh-wrap -- \"$@\"\n"),
+        )?;
         Ok(())
     }
 
@@ -161,7 +174,11 @@ impl Sandbox {
         let git = |args: &[&str]| -> anyhow::Result<()> {
             let o = self.command("git").args(args).output()?;
             if !o.status.success() {
-                bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr));
+                bail!(
+                    "git {}: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&o.stderr)
+                );
             }
             Ok(())
         };
@@ -170,7 +187,9 @@ impl Sandbox {
         git(&["config", "user.name", "jonggrang e2e"])?;
         git(&["config", "commit.gpgsign", "false"])?;
         let mut files = files.clone();
-        files.entry("README.md".into()).or_insert_with(|| "# e2e sandbox\n".into());
+        files
+            .entry("README.md".into())
+            .or_insert_with(|| "# e2e sandbox\n".into());
         for (rel, text) in &files {
             if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
                 bail!("file {rel:?} must stay inside the repository");
@@ -210,8 +229,14 @@ impl Sandbox {
     }
 
     /// Start `script` in the background; its output goes to a log file.
-    pub fn spawn(&mut self, script: &str, extra: &BTreeMap<String, String>) -> anyhow::Result<PathBuf> {
-        let log = self.records.join(format!("spawn-{}.log", self.spawned.len() + 1));
+    pub fn spawn(
+        &mut self,
+        script: &str,
+        extra: &BTreeMap<String, String>,
+    ) -> anyhow::Result<PathBuf> {
+        let log = self
+            .records
+            .join(format!("spawn-{}.log", self.spawned.len() + 1));
         let f = std::fs::File::create(&log)?;
         let child = self
             .sh(script)
@@ -247,14 +272,13 @@ impl Sandbox {
         let stopped = if std::os::unix::net::UnixStream::connect(&sock).is_err() {
             Ok(Some(true))
         } else {
-            self
-            .command(&self.exe.display().to_string())
-            .args(["runtime", "session", "stop", &self.session])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|c| wait_timeout(c, Duration::from_secs(10)))
+            self.command(&self.exe.display().to_string())
+                .args(["runtime", "session", "stop", &self.session])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|c| wait_timeout(c, Duration::from_secs(10)))
         };
         if let Ok(Some(false)) | Err(_) = stopped {
             notes.push(format!("session {} did not stop cleanly", self.session));
@@ -350,7 +374,14 @@ mod tests {
 
     #[test]
     fn scrubs_what_would_reach_the_users_team() {
-        for k in ["JG_AGENT", "JG_ROOT", "CANDI_SOCKET_PATH", "CANDI_PANE_ID", "HERDR_ENV", "XDG_CONFIG_HOME"] {
+        for k in [
+            "JG_AGENT",
+            "JG_ROOT",
+            "CANDI_SOCKET_PATH",
+            "CANDI_PANE_ID",
+            "HERDR_ENV",
+            "XDG_CONFIG_HOME",
+        ] {
             assert!(scrubbed(k), "{k}");
         }
         for k in ["HOME", "PATH", "TERM", "SSH_AUTH_SOCK", "JG_E2E_REMOTE"] {

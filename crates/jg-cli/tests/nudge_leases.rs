@@ -70,7 +70,10 @@ fn project() -> tempfile::TempDir {
     git(root, &["init", "-q"]);
     git(root, &["config", "user.email", "test@example.com"]);
     git(root, &["config", "user.name", "Test"]);
-    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: init"]);
+    git(
+        root,
+        &["commit", "-q", "--allow-empty", "-m", "chore: init"],
+    );
     ok(root, None, &["up", "--no-start"]);
     for (id, paths) in [
         ("holder", "crates/x/tests/**"),
@@ -94,12 +97,8 @@ fn project() -> tempfile::TempDir {
             ],
         );
     }
-    let t: Value = serde_json::from_str(&ok(
-        root,
-        Some("worker-1"),
-        &["task", "next", "--json"],
-    ))
-    .unwrap();
+    let t: Value =
+        serde_json::from_str(&ok(root, Some("worker-1"), &["task", "next", "--json"])).unwrap();
     assert_eq!(t["id"], "holder");
     dir
 }

@@ -16,7 +16,12 @@ struct World {
 
 impl World {
     fn labels(&self) -> Vec<String> {
-        self.tabs.lock().unwrap().iter().map(|t| t.1.clone()).collect()
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.1.clone())
+            .collect()
     }
 
     /// The label of the tab `pane` is in.
@@ -172,8 +177,11 @@ fn agent(id: &str, name: &str, role: Role, pane: &str) -> AgentInfo {
 /// A project running in `w`: lead (pl), worker-1 (p1), worker-2 (p2),
 /// reviewer (p4); the team file is [`TEAM`] with `placement` set.
 fn project(dir: &std::path::Path, w: &World, placement: &str) -> Project {
-    std::fs::write(dir.join("jonggrang.yaml"), TEAM.replace("tabs:", &format!("placement: {placement}\ntabs:")))
-        .unwrap();
+    std::fs::write(
+        dir.join("jonggrang.yaml"),
+        TEAM.replace("tabs:", &format!("placement: {placement}\ntabs:")),
+    )
+    .unwrap();
     let p = crate::project::open_unchecked(dir).unwrap();
     std::fs::write(
         crate::link::runtime_file(dir),
@@ -187,7 +195,9 @@ fn project(dir: &std::path::Path, w: &World, placement: &str) -> Project {
         ("a3", "worker-2", Role::Worker, "p2"),
         ("a4", "reviewer", Role::Reviewer, "p4"),
     ] {
-        p.ledger.register_agent(agent(id, name, role, pane)).unwrap();
+        p.ledger
+            .register_agent(agent(id, name, role, pane))
+            .unwrap();
         p.ledger.set_home_tab(id, "team").unwrap();
     }
     p
@@ -200,11 +210,16 @@ fn team_of(p: &Project) -> Team {
 #[test]
 fn placement_parses_and_defaults_to_tab() {
     assert_eq!("role".parse::<Placement>(), Ok(Placement::Role));
-    assert!("side".parse::<Placement>().unwrap_err().contains("tab, role or pane"));
+    assert!("side"
+        .parse::<Placement>()
+        .unwrap_err()
+        .contains("tab, role or pane"));
     let t = Team::parse(TEAM).unwrap();
     assert_eq!(t.placement, Placement::Tab);
     // Left out of the file while it is the default.
-    assert!(!serde_yaml::to_string(&t.compacted()).unwrap().contains("placement"));
+    assert!(!serde_yaml::to_string(&t.compacted())
+        .unwrap()
+        .contains("placement"));
     let t = Team::parse(&TEAM.replace("tabs:", "placement: pane\ntabs:")).unwrap();
     assert_eq!(t.placement, Placement::Pane);
     assert!(Team::parse(&TEAM.replace("tabs:", "placement: side\ntabs:")).is_err());
@@ -230,14 +245,27 @@ fn tabs_go_main_workers_by_number_reviewers_then_files() {
     );
     assert_eq!(
         names(&got),
-        ["team", "worker-2", "worker-10", "workers", "rev", "reviewers", "duo", "files", "git"]
+        [
+            "team",
+            "worker-2",
+            "worker-10",
+            "workers",
+            "rev",
+            "reviewers",
+            "duo",
+            "files",
+            "git"
+        ]
     );
     assert!(got.tabs[1].synthetic && !got.tabs[0].synthetic);
     let workers = got.tabs.iter().find(|x| x.name == "workers").unwrap();
     assert_eq!(workers.layout, Preset::Grid);
     // Never written to the file.
     let yaml = serde_yaml::to_string(&got.compacted()).unwrap();
-    assert!(!yaml.contains("worker-2") && !yaml.contains("duo"), "{yaml}");
+    assert!(
+        !yaml.contains("worker-2") && !yaml.contains("duo"),
+        "{yaml}"
+    );
     // A `workers` tab of the team file is used, with its layout.
     let mut own = t.clone();
     own.tabs.insert(
@@ -272,7 +300,10 @@ fn home_tab_follows_the_placement() {
         assert_eq!(home("a4").as_deref(), Some(reviewer), "{pl}");
         // Every home is a tab of the live team.
         for id in ["a1", "a2", "a3", "a4"] {
-            assert!(agentcmd::team_tab_by_name(&t, &home(id).unwrap()).is_some(), "{pl} {id}");
+            assert!(
+                agentcmd::team_tab_by_name(&t, &home(id).unwrap()).is_some(),
+                "{pl} {id}"
+            );
         }
     }
     // A run-time choice wins over the file.
@@ -292,7 +323,9 @@ fn sort_tabs_orders_and_puts_hidden_last() {
     let d = tempfile::tempdir().unwrap();
     let w = world(
         d.path(),
-        &["hidden", "files", "worker-2", "team", "other", "git", "worker-1"],
+        &[
+            "hidden", "files", "worker-2", "team", "other", "git", "worker-1",
+        ],
         &[
             ("ph", "hidden"),
             ("pf", "files"),
@@ -336,7 +369,10 @@ fn a_new_placement_moves_running_agents() {
     );
     let p = project(d.path(), &w, "pane");
     let r = agentcmd::running(&p).unwrap();
-    assert!(apply(&p, &r, true).unwrap().is_empty(), "pane: all home already");
+    assert!(
+        apply(&p, &r, true).unwrap().is_empty(),
+        "pane: all home already"
+    );
     project(d.path(), &w, "tab");
     let moved = apply(&p, &r, true).unwrap();
     assert_eq!(moved.len(), 3, "{moved:?}");
@@ -365,12 +401,28 @@ fn hide_and_show_round_trip_recreates_the_own_tab() {
     let w = world(
         d.path(),
         &["team", "worker-1", "files"],
-        &[("pl", "team"), ("pb", "team"), ("p1", "worker-1"), ("pf", "files")],
+        &[
+            ("pl", "team"),
+            ("pb", "team"),
+            ("p1", "worker-1"),
+            ("pf", "files"),
+        ],
     );
     let p = project(d.path(), &w, "tab");
-    agentcmd::hide(&p, agentcmd::HideArgs { agent: "worker-1".into() }, true).unwrap();
+    agentcmd::hide(
+        &p,
+        agentcmd::HideArgs {
+            agent: "worker-1".into(),
+        },
+        true,
+    )
+    .unwrap();
     assert_eq!(w.tab_of("p1").as_deref(), Some("hidden"));
-    assert_eq!(w.labels(), ["team", "files", "hidden"], "its own tab closed");
+    assert_eq!(
+        w.labels(),
+        ["team", "files", "hidden"],
+        "its own tab closed"
+    );
     agentcmd::show(
         &p,
         agentcmd::ShowArgs {
@@ -381,7 +433,11 @@ fn hide_and_show_round_trip_recreates_the_own_tab() {
     )
     .unwrap();
     assert_eq!(w.tab_of("p1").as_deref(), Some("worker-1"));
-    assert_eq!(w.labels(), ["team", "worker-1", "files"], "recreated in its place");
+    assert_eq!(
+        w.labels(),
+        ["team", "worker-1", "files"],
+        "recreated in its place"
+    );
 }
 
 #[test]
@@ -391,7 +447,12 @@ fn stop_closes_the_agents_own_tab() {
     let w = world(
         d.path(),
         &["team", "worker-1", "worker-2"],
-        &[("pl", "team"), ("p1", "worker-1"), ("px", "worker-1"), ("p2", "worker-2")],
+        &[
+            ("pl", "team"),
+            ("p1", "worker-1"),
+            ("px", "worker-1"),
+            ("p2", "worker-2"),
+        ],
     );
     let p = project(d.path(), &w, "tab");
     agentcmd::stop(
@@ -407,7 +468,11 @@ fn stop_closes_the_agents_own_tab() {
     assert_eq!(w.c.calls("tab.close").len(), 1);
     // Pane placement: the shared tab stays.
     let d = tempfile::tempdir().unwrap();
-    let w = world(d.path(), &["team"], &[("pl", "team"), ("p1", "team"), ("p2", "team")]);
+    let w = world(
+        d.path(),
+        &["team"],
+        &[("pl", "team"), ("p1", "team"), ("p2", "team")],
+    );
     let p = project(d.path(), &w, "pane");
     agentcmd::stop(
         &p,
@@ -453,11 +518,18 @@ fn agent_place_moves_now_and_saves() {
     assert_eq!(duo[0].layout, Preset::Columns);
     // Saved: the tab and both agents (added to the file) placed in it.
     let file = Team::load_or_default(&p.root).unwrap();
-    let tab = file.tabs.iter().find(|t| t.name == "duo").expect("duo saved");
+    let tab = file
+        .tabs
+        .iter()
+        .find(|t| t.name == "duo")
+        .expect("duo saved");
     assert_eq!(tab.layout, Preset::Columns);
     for n in ["worker-1", "worker-2"] {
         let a = file.agents.iter().find(|a| a.name == n).expect(n);
-        assert_eq!((a.tab.as_str(), a.placement), ("duo", Some(Placement::Pane)));
+        assert_eq!(
+            (a.tab.as_str(), a.placement),
+            ("duo", Some(Placement::Pane))
+        );
     }
     let src = std::fs::read_to_string(d.path().join("jonggrang.yaml")).unwrap();
     assert!(src.contains("placement: tab"), "other keys stay: {src}");
@@ -470,7 +542,10 @@ fn agent_place_moves_now_and_saves() {
         save: false,
     };
     place_as_lead(&p, args, true).unwrap();
-    assert_eq!(w.labels(), ["team", "worker-1", "worker-2", "reviewer", "files"]);
+    assert_eq!(
+        w.labels(),
+        ["team", "worker-1", "worker-2", "reviewer", "files"]
+    );
     // Refused: the lead, --tab without pane.
     let bad = |agents: &[&str], to: &str, tab: Option<&str>| PlaceArgs {
         agents: agents.iter().map(|s| s.to_string()).collect(),
@@ -500,7 +575,11 @@ fn compact_in_tab_placement_hides_nothing() {
     assert_eq!(w.labels(), ["team", "worker-1"]);
     // Pane placement keeps hiding workers.
     let d = tempfile::tempdir().unwrap();
-    let w = world(d.path(), &["team"], &[("pl", "team"), ("pb", "team"), ("p1", "team")]);
+    let w = world(
+        d.path(),
+        &["team"],
+        &[("pl", "team"), ("pb", "team"), ("p1", "team")],
+    );
     let p = project(d.path(), &w, "pane");
     crate::compact::run(&p, "on", true).unwrap();
     assert!(!p.ledger.hidden_agents().unwrap().is_empty());
@@ -536,18 +615,52 @@ fn a_tab_added_later_sorts_in_among_the_placed_ones() {
     }
     assert_eq!(
         names(&t),
-        ["team", "worker-1", "worker-2", "worker-9", "worker-10", "reviewer", "files", "git"]
+        [
+            "team",
+            "worker-1",
+            "worker-2",
+            "worker-9",
+            "worker-10",
+            "reviewer",
+            "files",
+            "git"
+        ]
     );
     // A second reviewer goes after the first, before the file's tabs.
-    ensure_tab(&mut t, &placed, Placement::Tab, "reviewer-2", Role::Reviewer).unwrap();
+    ensure_tab(
+        &mut t,
+        &placed,
+        Placement::Tab,
+        "reviewer-2",
+        Role::Reviewer,
+    )
+    .unwrap();
     assert_eq!(
         names(&t),
-        ["team", "worker-1", "worker-2", "worker-9", "worker-10", "reviewer", "reviewer-2", "files", "git"]
+        [
+            "team",
+            "worker-1",
+            "worker-2",
+            "worker-9",
+            "worker-10",
+            "reviewer",
+            "reviewer-2",
+            "files",
+            "git"
+        ]
     );
     // An already placed tab keeps its settings when it is re-sorted.
     let mut t = with_tabs(&file, &placed, &[]);
-    t.tabs.iter_mut().find(|x| x.name == "worker-2").unwrap().layout = Preset::Columns;
-    let t = with_tabs(&t, &[a("worker-1", Role::Worker), a("worker-2", Role::Worker)], &[]);
+    t.tabs
+        .iter_mut()
+        .find(|x| x.name == "worker-2")
+        .unwrap()
+        .layout = Preset::Columns;
+    let t = with_tabs(
+        &t,
+        &[a("worker-1", Role::Worker), a("worker-2", Role::Worker)],
+        &[],
+    );
     let w2 = t.tabs.iter().find(|x| x.name == "worker-2").unwrap();
     assert_eq!(w2.layout, Preset::Columns);
     assert_eq!(t.tabs.iter().filter(|x| x.name == "worker-2").count(), 1);
@@ -555,10 +668,17 @@ fn a_tab_added_later_sorts_in_among_the_placed_ones() {
 
 /// The calls that change the workspace.
 fn changes(w: &World) -> usize {
-    ["pane.move", "tab.create", "tab.move", "tab.close", "pane.close", "tab.rename"]
-        .iter()
-        .map(|m| w.c.calls(m).len())
-        .sum()
+    [
+        "pane.move",
+        "tab.create",
+        "tab.move",
+        "tab.close",
+        "pane.close",
+        "tab.rename",
+    ]
+    .iter()
+    .map(|m| w.c.calls(m).len())
+    .sum()
 }
 
 /// A workspace missing files and git, worker-1 moved into the team tab and
@@ -592,10 +712,26 @@ fn layout_reset_plans_reopen_move_gather_and_keep() {
     assert_eq!(plan.reopen, ["files", "git"], "the board is there");
     assert_eq!(
         plan.moves,
-        [reset::Move { name: "worker-1".into(), from: "team".into(), to: "worker-1".into() }]
+        [reset::Move {
+            name: "worker-1".into(),
+            from: "team".into(),
+            to: "worker-1".into()
+        }]
     );
-    assert_eq!(plan.gather.iter().map(|u| u.pane.as_str()).collect::<Vec<_>>(), ["px"]);
-    assert_eq!(plan.keep.iter().map(|u| (u.pane.as_str(), u.tab.as_str())).collect::<Vec<_>>(), [("pn", "notes")]);
+    assert_eq!(
+        plan.gather
+            .iter()
+            .map(|u| u.pane.as_str())
+            .collect::<Vec<_>>(),
+        ["px"]
+    );
+    assert_eq!(
+        plan.keep
+            .iter()
+            .map(|u| (u.pane.as_str(), u.tab.as_str()))
+            .collect::<Vec<_>>(),
+        [("pn", "notes")]
+    );
     let lines = plan.lines();
     assert_eq!(
         lines,
@@ -618,7 +754,10 @@ fn layout_reset_dry_run_changes_nothing() {
     reset::run(&p, true, true).unwrap();
     assert_eq!(changes(&w), 0);
     assert_eq!(w.labels(), before);
-    assert_eq!(p.ledger.get_meta("layout.live.team").unwrap().as_deref(), Some("grid right"));
+    assert_eq!(
+        p.ledger.get_meta("layout.live.team").unwrap().as_deref(),
+        Some("grid right")
+    );
 }
 
 #[test]
@@ -630,14 +769,26 @@ fn layout_reset_restores_the_workspace_and_keeps_user_panes() {
     assert_eq!(w.tab_of("p1").as_deref(), Some("worker-1"));
     assert_eq!(w.tab_of("pl").as_deref(), Some("team"));
     assert_eq!(w.tab_of("pb").as_deref(), Some("team"), "the board stays");
-    assert_eq!(w.tab_of("px").as_deref(), Some("extra"), "the user's shell is gathered");
-    assert_eq!(w.tab_of("pn").as_deref(), Some("notes"), "a user tab is kept");
+    assert_eq!(
+        w.tab_of("px").as_deref(),
+        Some("extra"),
+        "the user's shell is gathered"
+    );
+    assert_eq!(
+        w.tab_of("pn").as_deref(),
+        Some("notes"),
+        "a user tab is kept"
+    );
     assert_eq!(
         w.labels(),
         ["team", "worker-1", "worker-2", "reviewer", "files", "git", "notes", "extra"]
     );
     assert!(w.c.calls("pane.close").is_empty() && w.c.calls("tab.close").is_empty());
-    assert_eq!(p.ledger.get_meta("layout.live.team").unwrap(), None, "preset from the file");
+    assert_eq!(
+        p.ledger.get_meta("layout.live.team").unwrap(),
+        None,
+        "preset from the file"
+    );
     // Done: a second run has nothing to change.
     let r = agentcmd::running(&p).unwrap();
     let team = team_of(&p);
@@ -661,19 +812,35 @@ fn layout_reset_turns_compact_off_shows_hidden_and_reopens_the_board() {
         ],
     );
     let p = project(d.path(), &w, "tab");
-    agentcmd::hide(&p, agentcmd::HideArgs { agent: "worker-2".into() }, true).unwrap();
-    p.ledger.set_meta("compact.state", r#"{"at":1,"hid":[],"board":null}"#).unwrap();
+    agentcmd::hide(
+        &p,
+        agentcmd::HideArgs {
+            agent: "worker-2".into(),
+        },
+        true,
+    )
+    .unwrap();
+    p.ledger
+        .set_meta("compact.state", r#"{"at":1,"hid":[],"board":null}"#)
+        .unwrap();
     let r = agentcmd::running(&p).unwrap();
     let team = team_of(&p);
     let plan = reset::plan(&team, &reset::survey(&p, &r, &team).unwrap());
     assert!(plan.compact_off);
     assert_eq!(plan.reopen, ["board"], "pb is gone");
     assert_eq!(plan.show, ["worker-2"]);
-    assert_eq!(&plan.lines()[..3], ["Compact: off", "Reopen: board", "Show: worker-2"]);
+    assert_eq!(
+        &plan.lines()[..3],
+        ["Compact: off", "Reopen: board", "Show: worker-2"]
+    );
     reset::run(&p, false, true).unwrap();
     assert!(!crate::compact::is_on(&p), "compact is off");
     assert_eq!(w.tab_of("p2").as_deref(), Some("worker-2"), "shown again");
     let board = crate::link::board_pane(&p.root).unwrap();
     assert_ne!(board, "pb", "a new board pane is recorded");
-    assert_eq!(w.tab_of(&board).as_deref(), Some("team"), "pulled into its tab");
+    assert_eq!(
+        w.tab_of(&board).as_deref(),
+        Some("team"),
+        "pulled into its tab"
+    );
 }

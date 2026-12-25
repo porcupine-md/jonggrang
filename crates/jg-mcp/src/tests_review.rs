@@ -350,7 +350,10 @@ fn lanes_against_a_real_ledger() {
     })
     .unwrap();
     l.next_task("worker-1").unwrap();
-    assert_eq!(l.finish("t1", "worker-1").unwrap().0.status, TaskStatus::Approval);
+    assert_eq!(
+        l.finish("t1", "worker-1").unwrap().0.status,
+        TaskStatus::Approval
+    );
     let i = FakeInbox::default();
     let sec = ident(Some("sec-1"), Some(Role::Reviewer));
     let (text, err) = call("review_next", json!({}), &sec, &l, &i);
@@ -365,7 +368,10 @@ fn lanes_against_a_real_ledger() {
     assert!(err && text.contains("reviews lane security"), "{text}");
     let (text, err) = call("review_approve", json!({"task": "t1"}), &sec, &l, &i);
     assert!(!err, "{text}");
-    assert!(text.contains("is now approval (waiting on lane code)"), "{text}");
+    assert!(
+        text.contains("is now approval (waiting on lane code)"),
+        "{text}"
+    );
     let (text, err) = call("review_approve", json!({"task": "t1"}), &reviewer(), &l, &i);
     assert!(!err && text.contains("task t1 is now done"), "{text}");
 }

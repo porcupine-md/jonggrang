@@ -43,7 +43,9 @@ fn project() -> tempfile::TempDir {
         let o = run(
             d.path(),
             None,
-            &["agent", "register", "--name", name, "--role", role, "--kind", "claude"],
+            &[
+                "agent", "register", "--name", name, "--role", role, "--kind", "claude",
+            ],
         );
         assert!(ok(&o), "register {name}: {}", err(&o));
     }
@@ -54,7 +56,9 @@ fn add(root: &Path, agent: Option<&str>, id: &str) -> Output {
     run(
         root,
         agent,
-        &["task", "add", "--id", id, "--title", "T", "--accept", "true"],
+        &[
+            "task", "add", "--id", id, "--title", "T", "--accept", "true",
+        ],
     )
 }
 
@@ -89,7 +93,11 @@ fn lead_and_human_may_run_them() {
     let root = d.path();
     assert!(ok(&add(root, Some("boss"), "t1")));
     assert!(ok(&add(root, None, "t2")));
-    let o = run(root, Some("boss"), &["task", "cancel", "t1", "--reason", "x"]);
+    let o = run(
+        root,
+        Some("boss"),
+        &["task", "cancel", "t1", "--reason", "x"],
+    );
     assert!(ok(&o), "{}", err(&o));
     let o = run(root, None, &["task", "cancel", "t2", "--reason", "x"]);
     assert!(ok(&o), "{}", err(&o));

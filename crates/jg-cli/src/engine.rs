@@ -221,9 +221,7 @@ pub fn held_for_other(
     now: i64,
     free: impl Fn(&str) -> bool,
 ) -> bool {
-    offer.is_some_and(|(other, at)| {
-        other != agent && now - at < NUDGE_HOLD_SECS && free(other)
-    })
+    offer.is_some_and(|(other, at)| other != agent && now - at < NUDGE_HOLD_SECS && free(other))
 }
 
 /// Result of one round.

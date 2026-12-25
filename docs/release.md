@@ -146,7 +146,7 @@ request. It has two jobs:
 
 | Job | Runner | Runs |
 |---|---|---|
-| `check` | `ubuntu-latest` | action pin check, candi rustfmt, clippy, `cargo test --workspace`, candi library tests |
+| `check` | `ubuntu-latest` | action pin check, `cargo fmt --all --check`, candi rustfmt, clippy, `cargo test --workspace`, candi library tests |
 | `macos` | `macos-15-intel` | build, `cargo test --workspace`, candi library tests, and the e2e scenarios `onboard`, `up-twice`, `up-wizard` and `worker-flow` with `--slow 3` |
 
 - The `macos` job exists because Linux CI missed two macOS-only bugs: the

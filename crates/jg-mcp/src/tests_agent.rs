@@ -141,9 +141,21 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
         ("agent_add", json!({"harness": "nosuch"}), "claude, pi"),
         ("agent_add", json!({"effort": "turbo"}), "unknown effort"),
         ("agent_restart", json!({}), "agent"),
-        ("agent_add", json!({"placement": "side"}), "tab, role or pane"),
-        ("agent_place", json!({"agents": [], "to": "tab"}), "at least one"),
-        ("agent_place", json!({"agents": ["w9"], "to": "left"}), "tab, role or pane"),
+        (
+            "agent_add",
+            json!({"placement": "side"}),
+            "tab, role or pane",
+        ),
+        (
+            "agent_place",
+            json!({"agents": [], "to": "tab"}),
+            "at least one",
+        ),
+        (
+            "agent_place",
+            json!({"agents": ["w9"], "to": "left"}),
+            "tab, role or pane",
+        ),
         ("agent_place", json!({"to": "tab"}), "agents"),
     ] {
         let (t, err) = call(tool, args, &lead, &l, &i);

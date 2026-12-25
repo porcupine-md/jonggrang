@@ -85,8 +85,9 @@ jobs:
             candi -> target
           save-if: ${{ github.event_name == 'push' }}
 
-      # `cargo fmt --check` is not run for the root workspace: the tree is not
-      # rustfmt-clean yet. Add it here once `cargo fmt --all --check` passes.
+      - name: rustfmt
+        run: cargo fmt --all --check
+
       - name: candi rustfmt
         working-directory: candi
         run: cargo fmt --all --check

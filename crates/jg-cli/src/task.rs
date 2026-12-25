@@ -191,7 +191,11 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 let v: Vec<Value> = tasks
                     .iter()
                     .map(|t| {
-                        with_ready(&named(l, t), ready.contains(&t.id), held.get(&t.id).map(String::as_str))
+                        with_ready(
+                            &named(l, t),
+                            ready.contains(&t.id),
+                            held.get(&t.id).map(String::as_str),
+                        )
                     })
                     .collect();
                 print_json(&v);
@@ -201,7 +205,10 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                 let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
                 for t in &tasks {
                     let lease = held.get(&t.id).map(String::as_str);
-                    println!("{}", task_line(&named(l, t), ready.contains(&t.id), lease, id_w));
+                    println!(
+                        "{}",
+                        task_line(&named(l, t), ready.contains(&t.id), lease, id_w)
+                    );
                 }
             }
             Ok(0)
@@ -214,7 +221,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             if json {
                 print_json(&with_ready(&named(l, &t), ready, lease));
             } else {
-                print_task(&named(l, &t), ready, lease, &l.touched(&t.id).unwrap_or_default());
+                print_task(
+                    &named(l, &t),
+                    ready,
+                    lease,
+                    &l.touched(&t.id).unwrap_or_default(),
+                );
             }
             Ok(0)
         }
@@ -259,7 +271,12 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             match l.current_task(&me)? {
                 Some(t) if json => print_json(&with_memory(p, &named(l, &t))),
                 Some(t) => {
-                    print_task(&named(l, &t), false, None, &l.touched(&t.id).unwrap_or_default());
+                    print_task(
+                        &named(l, &t),
+                        false,
+                        None,
+                        &l.touched(&t.id).unwrap_or_default(),
+                    );
                     print_memory(p, &t);
                 }
                 None if json => println!("null"),
@@ -356,8 +373,8 @@ fn cancel(
     agent: Option<String>,
     json: bool,
 ) -> anyhow::Result<i32> {
-    let by = crate::identity::require_lead(p, agent, "task cancel")?
-        .unwrap_or_else(|| "human".into());
+    let by =
+        crate::identity::require_lead(p, agent, "task cancel")?.unwrap_or_else(|| "human".into());
     let r = p.ledger.cancel_task(id, &by, reason)?;
     let names = AgentNames::of(&p.ledger);
     let mut told = None;
@@ -400,7 +417,12 @@ fn cancel(
         println!("  {}", dim(&format!("{n} is idle now and was told")));
     }
     for b in &r.blocked {
-        println!("  {} {} blocked: {}", red("■"), bold(b), jg_core::cancel::dep_note(id));
+        println!(
+            "  {} {} blocked: {}",
+            red("■"),
+            bold(b),
+            jg_core::cancel::dep_note(id)
+        );
     }
     if !r.dropped_memory.is_empty() {
         println!(
@@ -639,7 +661,14 @@ fn print_task(t: &Task, ready: bool, lease: Option<&str>, touched: &[Touched]) {
         kv("gate", a.clone());
     }
     if let Some(r) = &t.reviews {
-        kv("reviews", if r.is_empty() { "none".into() } else { r.join(", ") });
+        kv(
+            "reviews",
+            if r.is_empty() {
+                "none".into()
+            } else {
+                r.join(", ")
+            },
+        );
     }
     if let Some(n) = &t.note {
         kv("note", tail(n, 6));
@@ -812,7 +841,10 @@ mod tests {
         ];
         let id_w = id_width(tasks.iter().map(|t| t.id.as_str()));
         assert_eq!(id_w, ID_MAX);
-        let lines: Vec<String> = tasks.iter().map(|t| task_line(t, false, None, id_w)).collect();
+        let lines: Vec<String> = tasks
+            .iter()
+            .map(|t| task_line(t, false, None, id_w))
+            .collect();
         let col = |l: &str, s: &str| l.find(s).map(|b| l[..b].chars().count());
         for (l, t) in lines.iter().zip(&tasks) {
             assert_eq!(col(l, "running"), col(&lines[0], "running"), "{lines:#?}");

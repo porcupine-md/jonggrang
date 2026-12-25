@@ -960,7 +960,14 @@ fn restart_idle_leaves_gone_agents_unless_gone_is_given() {
     assert!(v["lines"].to_string().contains("worker-2 (gone)"), "{v}");
     let v = p.json(
         None,
-        &["--json", "agent", "restart", "--idle", "--gone", "--dry-run"],
+        &[
+            "--json",
+            "agent",
+            "restart",
+            "--idle",
+            "--gone",
+            "--dry-run",
+        ],
     );
     assert_eq!(names(&v), ["worker-1", "worker-2"], "{v}");
 

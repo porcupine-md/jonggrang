@@ -147,23 +147,26 @@ pub fn decide(
         }) {
             free.remove(i);
         } else {
-            let h = want_profile.or(want).map(str::to_string).unwrap_or_else(|| {
-                let next = last.map(|l| (l + 1) % len);
-                let (pos, h) = cfg
-                    .harnesses
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(pos, h)| {
-                        (
-                            live(h) + added.get(*h).unwrap_or(&0),
-                            usize::from(Some(*pos) != next),
-                            *pos,
-                        )
-                    })
-                    .expect("harnesses is not empty");
-                last = Some(pos);
-                h.clone()
-            });
+            let h = want_profile
+                .or(want)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let next = last.map(|l| (l + 1) % len);
+                    let (pos, h) = cfg
+                        .harnesses
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(pos, h)| {
+                            (
+                                live(h) + added.get(*h).unwrap_or(&0),
+                                usize::from(Some(*pos) != next),
+                                *pos,
+                            )
+                        })
+                        .expect("harnesses is not empty");
+                    last = Some(pos);
+                    h.clone()
+                });
             *added.entry(h.clone()).or_default() += 1;
             d.add.push(h);
         }
@@ -663,10 +666,24 @@ mod tests {
         pt.profile = Some("deep".into());
         let mut idle_claude = worker("w2", "claude");
         idle_claude.idle = true;
-        let d = decide(&c, 6, std::slice::from_ref(&pt), &[], &[idle_claude.clone()], 0);
+        let d = decide(
+            &c,
+            6,
+            std::slice::from_ref(&pt),
+            &[],
+            &[idle_claude.clone()],
+            0,
+        );
         assert_eq!(harnesses(&d), ["deep"]);
         deep.idle = true;
-        let d = decide(&c, 6, std::slice::from_ref(&pt), &[], &[idle_claude, deep], 0);
+        let d = decide(
+            &c,
+            6,
+            std::slice::from_ref(&pt),
+            &[],
+            &[idle_claude, deep],
+            0,
+        );
         assert!(d.add.is_empty());
     }
 

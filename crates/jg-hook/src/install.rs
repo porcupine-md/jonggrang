@@ -156,7 +156,10 @@ pub(crate) fn in_object(
 /// (`{event: [{matcher?, hooks: [{command}]}]}`, Claude and Codex). Only a
 /// group, event array or `hooks` object that removal emptied is dropped.
 /// Returns whether anything was removed.
-pub(crate) fn strip_hook_commands(doc: &mut Map<String, Value>, ours: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn strip_hook_commands(
+    doc: &mut Map<String, Value>,
+    ours: impl Fn(&str) -> bool,
+) -> bool {
     in_object(doc, "hooks", |hooks| {
         let mut any = false;
         hooks.retain(|_, v| {
@@ -185,7 +188,11 @@ pub(crate) fn strip_hook_commands(doc: &mut Map<String, Value>, ours: impl Fn(&s
 
 /// Write `m` back to `p`, or delete `p` when nothing is left in it.
 /// Returns whether the file changed.
-pub(crate) fn rewrite_or_remove(p: &Path, before: &Map<String, Value>, m: Map<String, Value>) -> Result<bool> {
+pub(crate) fn rewrite_or_remove(
+    p: &Path,
+    before: &Map<String, Value>,
+    m: Map<String, Value>,
+) -> Result<bool> {
     if &m == before {
         return Ok(false);
     }

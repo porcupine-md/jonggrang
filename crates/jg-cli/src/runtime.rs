@@ -295,8 +295,7 @@ pub fn team_state(
     ws_live: impl Fn(&str, &str) -> bool,
     exists: impl Fn(&str) -> bool,
 ) -> TeamState {
-    let (Some(session), Some(workspace)) =
-        (session.flatten().filter(|s| !s.is_empty()), workspace)
+    let (Some(session), Some(workspace)) = (session.flatten().filter(|s| !s.is_empty()), workspace)
     else {
         return TeamState::Absent;
     };
@@ -525,7 +524,10 @@ mod tests {
 
     #[test]
     fn up_team_state_from_the_recorded_session() {
-        assert_eq!(st(Some(Some("proj")), Some("w1"), true, true, true), running());
+        assert_eq!(
+            st(Some(Some("proj")), Some("w1"), true, true, true),
+            running()
+        );
         assert_eq!(
             st(Some(Some("proj")), Some("w1"), false, false, true),
             TeamState::Stopped {
@@ -534,12 +536,24 @@ mod tests {
             }
         );
         // Running server whose team workspace was closed: start a team.
-        assert_eq!(st(Some(Some("proj")), Some("w1"), true, false, true), TeamState::Absent);
+        assert_eq!(
+            st(Some(Some("proj")), Some("w1"), true, false, true),
+            TeamState::Absent
+        );
         // Session gone from disk, nothing recorded, default session, no workspace.
-        assert_eq!(st(Some(Some("proj")), Some("w1"), false, false, false), TeamState::Absent);
+        assert_eq!(
+            st(Some(Some("proj")), Some("w1"), false, false, false),
+            TeamState::Absent
+        );
         assert_eq!(st(None, None, true, true, true), TeamState::Absent);
-        assert_eq!(st(Some(None), Some("w1"), true, true, true), TeamState::Absent);
-        assert_eq!(st(Some(Some("proj")), None, true, true, true), TeamState::Absent);
+        assert_eq!(
+            st(Some(None), Some("w1"), true, true, true),
+            TeamState::Absent
+        );
+        assert_eq!(
+            st(Some(Some("proj")), None, true, true, true),
+            TeamState::Absent
+        );
     }
 
     #[test]
@@ -550,8 +564,14 @@ mod tests {
             restore: false,
         };
         assert_eq!(up_action(&running(), None, false, never_ask).unwrap(), want);
-        assert_eq!(up_action(&running(), Some("proj"), false, never_ask).unwrap(), want);
-        assert_eq!(up_action(&running(), Some(""), true, never_ask).unwrap(), want);
+        assert_eq!(
+            up_action(&running(), Some("proj"), false, never_ask).unwrap(),
+            want
+        );
+        assert_eq!(
+            up_action(&running(), Some(""), true, never_ask).unwrap(),
+            want
+        );
     }
 
     #[test]
@@ -569,12 +589,18 @@ mod tests {
             }
         );
         // Another session asked for: the stopped team is not in the way.
-        assert_eq!(up_action(&stopped, Some("other"), false, never_ask).unwrap(), UpAction::Start);
+        assert_eq!(
+            up_action(&stopped, Some("other"), false, never_ask).unwrap(),
+            UpAction::Start
+        );
     }
 
     #[test]
     fn up_starts_when_no_team_exists() {
-        assert_eq!(up_action(&TeamState::Absent, None, true, never_ask).unwrap(), UpAction::Start);
+        assert_eq!(
+            up_action(&TeamState::Absent, None, true, never_ask).unwrap(),
+            UpAction::Start
+        );
         assert_eq!(
             up_action(&TeamState::Absent, Some("x"), false, never_ask).unwrap(),
             UpAction::Start
@@ -706,9 +732,17 @@ mod tests {
             "remote-client-bridge",
             "--idle-timeout-v1"
         ])));
-        assert!(is_remote_bridge(&v(&["j", "--session=api", "remote-client-bridge"])));
+        assert!(is_remote_bridge(&v(&[
+            "j",
+            "--session=api",
+            "remote-client-bridge"
+        ])));
         assert!(!is_remote_bridge(&v(&["jonggrang", "session", "list"])));
-        assert!(!is_remote_bridge(&v(&["jonggrang", "--session", "remote-client-bridge"])));
+        assert!(!is_remote_bridge(&v(&[
+            "jonggrang",
+            "--session",
+            "remote-client-bridge"
+        ])));
         assert!(!is_remote_bridge(&v(&["jonggrang"])));
         use std::io::{Error, ErrorKind};
         assert!(closed_connection(&Error::from(ErrorKind::ConnectionReset)));

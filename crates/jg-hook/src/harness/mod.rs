@@ -575,7 +575,10 @@ pub fn integration(kind: &str, root: &Path) -> String {
 /// removed or changed.
 pub fn migrate(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    for s in ALL.iter().filter(|s| s.available && !needs_project_files(s.name)) {
+    for s in ALL
+        .iter()
+        .filter(|s| s.available && !needs_project_files(s.name))
+    {
         out.extend((s.uninstall)(root)?);
     }
     Ok(out)
@@ -655,8 +658,24 @@ mod tests {
     #[test]
     fn new_harness_slots_are_registered() {
         for k in [
-            "gemini", "qwen", "copilot", "droid", "cursor", "amp", "kimi", "crush", "goose", "omp",
-            "kilo", "devin", "hermes", "mastracode", "antigravity", "grok", "letta", "qodercli",
+            "gemini",
+            "qwen",
+            "copilot",
+            "droid",
+            "cursor",
+            "amp",
+            "kimi",
+            "crush",
+            "goose",
+            "omp",
+            "kilo",
+            "devin",
+            "hermes",
+            "mastracode",
+            "antigravity",
+            "grok",
+            "letta",
+            "qodercli",
         ] {
             let s = get(k).unwrap_or_else(|| panic!("{k} registered"));
             assert_eq!(KINDS.contains(&k), s.available, "{k}");
@@ -670,7 +689,10 @@ mod tests {
             assert_eq!(Effort::parse(&e.as_str().to_uppercase()).unwrap(), *e);
         }
         let err = Effort::parse("turbo").unwrap_err().to_string();
-        assert!(err.contains("off, minimal, low, medium, high, xhigh, max"), "{err}");
+        assert!(
+            err.contains("off, minimal, low, medium, high, xhigh, max"),
+            "{err}"
+        );
     }
 
     fn args_of(kind: &str, model: Option<&str>, effort: Option<Effort>) -> Result<Vec<String>> {
@@ -689,8 +711,13 @@ mod tests {
             ["--effort", "max"]
         );
         for e in [Effort::Off, Effort::Minimal] {
-            let err = check_model("claude", None, Some(e)).unwrap_err().to_string();
-            assert!(err.contains("claude cannot set effort") && err.contains("low"), "{err}");
+            let err = check_model("claude", None, Some(e))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("claude cannot set effort") && err.contains("low"),
+                "{err}"
+            );
         }
         assert!(args_of("claude", None, None).unwrap().is_empty());
     }
@@ -715,7 +742,9 @@ mod tests {
             args_of("codex", None, Some(Effort::Off)).unwrap(),
             ["-c", "model_reasoning_effort=\"none\""]
         );
-        let err = check_model("codex", None, Some(Effort::Max)).unwrap_err().to_string();
+        let err = check_model("codex", None, Some(Effort::Max))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("codex cannot set effort max"), "{err}");
     }
 
@@ -740,9 +769,13 @@ mod tests {
         assert!(Path::new(v).starts_with(launch_dir(d.path(), "opencode")));
         // A check writes nothing; effort needs provider/model; max is refused.
         check_model("opencode", Some("anthropic/claude"), Some(Effort::Low)).unwrap();
-        let err = check_model("opencode", Some("gpt"), None).unwrap_err().to_string();
+        let err = check_model("opencode", Some("gpt"), None)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("provider/model"), "{err}");
-        let err = check_model("opencode", None, Some(Effort::Low)).unwrap_err().to_string();
+        let err = check_model("opencode", None, Some(Effort::Low))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("provider/model"), "{err}");
         let err = check_model("opencode", Some("a/b"), Some(Effort::Max))
             .unwrap_err()

@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 fn fixture(name: &str, cwd: &Path) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes").join(name);
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fakes")
+        .join(name);
     std::fs::read_to_string(&p)
         .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
         .replace("__CWD__", &cwd.display().to_string())
@@ -58,7 +60,11 @@ fn opencode_install_writes_plugin_config_and_package() {
         r#"{"model":"anthropic/x","mcp":{"servers":{"other":{"type":"local","command":["o"]}}}}"#,
     )
     .unwrap();
-    std::fs::write(dir.join("package.json"), r#"{"dependencies":{"left-pad":"1.0.0"}}"#).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{"dependencies":{"left-pad":"1.0.0"}}"#,
+    )
+    .unwrap();
 
     let bin = Path::new("/opt/jg bin/jonggrang");
     let files = install("opencode", &root, bin).unwrap();
@@ -93,7 +99,10 @@ fn opencode_install_writes_plugin_config_and_package() {
 
     install("opencode", &root, Path::new("jonggrang")).unwrap();
     let cfg = json_file(&dir.join("opencode.json"));
-    assert_eq!(cfg["mcp"]["servers"]["jonggrang"]["command"], json!(["jonggrang", "mcp"]));
+    assert_eq!(
+        cfg["mcp"]["servers"]["jonggrang"]["command"],
+        json!(["jonggrang", "mcp"])
+    );
     assert!(read(&files[0]).contains("const BIN: string = \"jonggrang\";"));
 }
 
@@ -107,7 +116,10 @@ fn plugin(bin: &str) -> String {
 fn opencode_plugin_source_wires_every_hook() {
     let src = plugin("/opt/jg \"q\"/jonggrang");
     // The binary is a valid string literal (quotes escaped), placeholder gone.
-    assert!(src.contains(r#"const BIN: string = "/opt/jg \"q\"/jonggrang";"#), "{src}");
+    assert!(
+        src.contains(r#"const BIN: string = "/opt/jg \"q\"/jonggrang";"#),
+        "{src}"
+    );
     assert!(!src.contains("__JONGGRANG_BIN__"));
     for needle in [
         "import { Plugin } from \"@opencode/plugin\";",
@@ -146,16 +158,25 @@ fn opencode_normalize_tools() {
     let (_d, root) = tmp();
     let i = norm(HookEvent::PreTool, "opencode_pre_shell.json", &root);
     assert_eq!(i.kind, "opencode");
-    assert_eq!((i.tool.clone(), i.command.as_deref()), (Some(Tool::Bash), Some("cargo test -p jg-hook")));
+    assert_eq!(
+        (i.tool.clone(), i.command.as_deref()),
+        (Some(Tool::Bash), Some("cargo test -p jg-hook"))
+    );
     assert_eq!(i.session_id.as_deref(), Some("ses_01"));
     assert_eq!(i.cwd.as_deref(), Some(root.to_str().unwrap()));
     assert_eq!(i.raw["call_id"], "call_1");
 
     let i = norm(HookEvent::PreTool, "opencode_pre_edit.json", &root);
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Edit), Some("src/b/x.rs")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Edit), Some("src/b/x.rs"))
+    );
 
     let i = norm(HookEvent::PreTool, "opencode_pre_write_v1.json", &root);
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Write), Some("src/a/new.rs")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Write), Some("src/a/new.rs"))
+    );
 
     // A multi-file patch is an Edit carrying every path (checked before it runs).
     let i = norm(HookEvent::PreTool, "opencode_pre_patch_many.json", &root);
@@ -176,7 +197,10 @@ fn opencode_normalize_tools() {
         ("bash", Tool::Bash),
         ("subagent", Tool::Spawn),
         ("task", Tool::Spawn),
-        ("jonggrang_task_next", Tool::Other("jonggrang_task_next".into())),
+        (
+            "jonggrang_task_next",
+            Tool::Other("jonggrang_task_next".into()),
+        ),
     ] {
         let raw = json!({"tool": tool, "input": {}}).to_string();
         let i = normalize("opencode", HookEvent::PreTool, &raw).unwrap();
@@ -186,7 +210,10 @@ fn opencode_normalize_tools() {
     let raw = json!({"tool": "patch", "input": {"patchText":
         "*** Begin Patch\n*** Update File: src/b/y.rs\n@@\n-a\n+b\n*** End Patch"}});
     let i = normalize("opencode", HookEvent::PreTool, &raw.to_string()).unwrap();
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Edit), Some("src/b/y.rs")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Edit), Some("src/b/y.rs"))
+    );
 }
 
 #[test]
@@ -195,10 +222,17 @@ fn opencode_normalize_post_prompt_stop_session() {
     let i = norm(HookEvent::PostTool, "opencode_post_shell.json", &root);
     assert_eq!(i.output.as_deref(), Some("Cargo.toml\nsrc\n"));
     let i = norm(HookEvent::PromptSubmit, "opencode_prompt.json", &root);
-    assert_eq!(i.prompt.as_deref(), Some("Call jonggrang_task_next and start working."));
+    assert_eq!(
+        i.prompt.as_deref(),
+        Some("Call jonggrang_task_next and start working.")
+    );
     let i = norm(HookEvent::Stop, "opencode_stop.json", &root);
     assert_eq!(i.raw["stop_hook_active"], false);
-    let i = norm(HookEvent::SessionStart, "opencode_session_start.json", &root);
+    let i = norm(
+        HookEvent::SessionStart,
+        "opencode_session_start.json",
+        &root,
+    );
     assert_eq!((i.tool, i.prompt), (None, None));
     assert!(normalize("opencode", HookEvent::Stop, "").is_ok());
 }
@@ -215,8 +249,12 @@ fn opencode_render_round_trips_the_decision_the_plugin_reads() {
         HookEvent::SessionStart,
     ] {
         for d in [
-            HookDecision::Block { reason: "LEASE GUARD: no".into() },
-            HookDecision::Allow { context: Some("ctx".into()) },
+            HookDecision::Block {
+                reason: "LEASE GUARD: no".into(),
+            },
+            HookDecision::Allow {
+                context: Some("ctx".into()),
+            },
             HookDecision::Allow { context: None },
         ] {
             let o = render("opencode", ev, &d);
@@ -225,10 +263,17 @@ fn opencode_render_round_trips_the_decision_the_plugin_reads() {
             assert_eq!(back, d, "{ev:?}");
         }
     }
-    let o = render("opencode", HookEvent::PreTool, &HookDecision::Block { reason: "r".into() });
+    let o = render(
+        "opencode",
+        HookEvent::PreTool,
+        &HookDecision::Block { reason: "r".into() },
+    );
     let v: Value = serde_json::from_str(&o.stdout).unwrap();
     // The fields the plugin's `hook()` reads.
-    assert_eq!((v["decision"].as_str(), v["reason"].as_str()), (Some("block"), Some("r")));
+    assert_eq!(
+        (v["decision"].as_str(), v["reason"].as_str()),
+        (Some("block"), Some("r"))
+    );
 }
 
 // ───────────────────────── policies on opencode input ─────────────────────────
@@ -242,7 +287,14 @@ fn ident(agent: &str, root: &Path) -> Identity {
 }
 
 fn run_fixture(event: HookEvent, name: &str, root: &Path, l: &FakeLedger) -> Value {
-    let out = run("opencode", event, &fixture(name, root), &ident("w1", root), l, &FakeInbox::default());
+    let out = run(
+        "opencode",
+        event,
+        &fixture(name, root),
+        &ident("w1", root),
+        l,
+        &FakeInbox::default(),
+    );
     serde_json::from_str(&out.stdout).unwrap()
 }
 
@@ -264,8 +316,18 @@ fn opencode_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() 
     // The fixture patches src/a/lib.rs (t2's) and adds src/a/it's new.rs (free).
     let l = FakeLedger::new(&root)
         .with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]))
-        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/a/lib.rs"]));
-    let v = run_fixture(HookEvent::PreTool, "opencode_pre_patch_many.json", &root, &l);
+        .with_task(task(
+            "t2",
+            Some("w2"),
+            TaskStatus::Running,
+            &["src/a/lib.rs"],
+        ));
+    let v = run_fixture(
+        HookEvent::PreTool,
+        "opencode_pre_patch_many.json",
+        &root,
+        &l,
+    );
     assert_eq!(v["decision"], "block", "{v}");
     let r = v["reason"].as_str().unwrap();
     assert!(r.contains("src/a/lib.rs") && r.contains("t2"), "{r}");
@@ -274,7 +336,8 @@ fn opencode_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() 
     assert_eq!(l.count("record_base"), 0);
 
     // Without the foreign lease the patch is allowed and both files join t1.
-    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
+    let l =
+        FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
     let out = run(
         "opencode",
         HookEvent::PreTool,
@@ -291,14 +354,24 @@ fn opencode_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() 
 #[test]
 fn opencode_grep_over_key_files_is_blocked() {
     let (_d, root) = tmp();
-    let v = run_fixture(HookEvent::PreTool, "opencode_pre_grep.json", &root, &FakeLedger::new(&root));
+    let v = run_fixture(
+        HookEvent::PreTool,
+        "opencode_pre_grep.json",
+        &root,
+        &FakeLedger::new(&root),
+    );
     assert_eq!(v["decision"], "block", "{v}");
 }
 
 #[test]
 fn opencode_stop_with_an_unfinished_task_continues() {
     let (_d, root) = tmp();
-    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/a/**"]));
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
     let v = run_fixture(HookEvent::Stop, "opencode_stop.json", &root, &l);
     assert_eq!(v["decision"], "block", "{v}");
     assert!(v["reason"].as_str().unwrap().contains("t1"), "{v}");

@@ -22,7 +22,9 @@
 //! that `plugin/` inside `KILO_CONFIG_DIR` is loaded and that Kilo calls
 //! `experimental.chat.system.transform` (without it, prompt/session
 //! context is dropped; blocks still work).
-use super::{field, flatten_text, render_json, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy, Tools};
+use super::{
+    field, flatten_text, render_json, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy, Tools,
+};
 use crate::install::{write, write_json};
 use jg_proto::{Error, HookInput, Result, Tool};
 use serde_json::{json, Map, Value};

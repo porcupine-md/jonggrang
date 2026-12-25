@@ -740,9 +740,8 @@ fn find(repo: &Path, root: &Path, name: Option<&str>) -> anyhow::Result<Clone> {
         Some(n) => {
             let by_branch = clones.iter().position(|c| c.branch == n);
             let i = by_branch.or_else(|| clones.iter().position(|c| c.name == n));
-            i.map(|i| clones[i].clone()).with_context(|| {
-                format!("no branch or slug {n:?} (see `jonggrang branch list`)")
-            })
+            i.map(|i| clones[i].clone())
+                .with_context(|| format!("no branch or slug {n:?} (see `jonggrang branch list`)"))
         }
         None => {
             let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -1329,7 +1328,10 @@ mod tests {
 
         // Nothing anywhere: the lead alone. Only a global file: global.
         assert_eq!(inherited_config(&parent, &wt, None), None);
-        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("global"));
+        assert_eq!(
+            inherited_config(&parent, &wt, g()).as_deref(),
+            Some("global")
+        );
 
         // The parent's own file: the worktree's copy when it has one,
         // else the parent's file (e.g. not committed).
@@ -1340,11 +1342,17 @@ mod tests {
             Some(pf.display().to_string())
         );
         std::fs::write(crate::team::path(&wt), "agents: []\n").unwrap();
-        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("project"));
+        assert_eq!(
+            inherited_config(&parent, &wt, g()).as_deref(),
+            Some("project")
+        );
 
         // The running parent team's recorded choice wins.
         record(&parent, serde_json::json!({"team_config": global}));
-        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("global"));
+        assert_eq!(
+            inherited_config(&parent, &wt, g()).as_deref(),
+            Some("global")
+        );
         let other = base.join("other.yaml");
         std::fs::write(&other, "agents: []\n").unwrap();
         record(&parent, serde_json::json!({"team_config": other}));
@@ -1353,6 +1361,9 @@ mod tests {
             Some(other.display().to_string())
         );
         record(&parent, serde_json::json!({"team_config": pf}));
-        assert_eq!(inherited_config(&parent, &wt, g()).as_deref(), Some("project"));
+        assert_eq!(
+            inherited_config(&parent, &wt, g()).as_deref(),
+            Some("project")
+        );
     }
 }

@@ -58,7 +58,10 @@ fn every_available_harness_takes_hooks_at_launch() {
         assert!(!harness::needs_project_files(k), "{k}");
         let s = harness::get(k).unwrap();
         assert!(
-            matches!(s.strategies.first(), Some(Strategy::Flags(_) | Strategy::Env(_))),
+            matches!(
+                s.strategies.first(),
+                Some(Strategy::Flags(_) | Strategy::Env(_))
+            ),
             "{k}: launch flags or env come first"
         );
     }
@@ -95,14 +98,24 @@ fn shared_files_are_per_binary_and_stable() {
     let a = harness::global_dir(&home(&root), "pi", Path::new("/a/jonggrang"));
     let b = harness::global_dir(&home(&root), "pi", Path::new("/b/jonggrang"));
     assert_ne!(a, b);
-    assert_eq!(a, harness::global_dir(&home(&root), "pi", Path::new("/a/jonggrang")));
+    assert_eq!(
+        a,
+        harness::global_dir(&home(&root), "pi", Path::new("/a/jonggrang"))
+    );
     let ext = launch("pi", &root).files[0].clone();
     let t0 = std::fs::metadata(&ext).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     launch("pi", &root);
-    assert_eq!(std::fs::metadata(&ext).unwrap().modified().unwrap(), t0, "unchanged: not rewritten");
+    assert_eq!(
+        std::fs::metadata(&ext).unwrap().modified().unwrap(),
+        t0,
+        "unchanged: not rewritten"
+    );
     // No temp files left behind.
-    assert_eq!(files(ext.parent().unwrap()), [PathBuf::from("jonggrang.ts")]);
+    assert_eq!(
+        files(ext.parent().unwrap()),
+        [PathBuf::from("jonggrang.ts")]
+    );
 }
 
 #[test]
@@ -143,7 +156,10 @@ fn claude_gets_settings_and_mcp_config_flags() {
     assert_eq!(m["mcpServers"]["jonggrang"]["args"][0], "mcp");
     // A second launch rewrites the same files: no duplicated hooks.
     launch("claude", root);
-    assert_eq!(json(&settings)["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        json(&settings)["hooks"]["Stop"].as_array().unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -152,10 +168,16 @@ fn pi_gets_an_extension_flag() {
     let root = root.as_path();
     let l = launch("pi", root);
     let ext = shared(root, "pi").join("jonggrang.ts");
-    assert_eq!(l.args, ["--extension".to_string(), ext.display().to_string()]);
+    assert_eq!(
+        l.args,
+        ["--extension".to_string(), ext.display().to_string()]
+    );
     assert!(l.env.is_empty());
     let src = std::fs::read_to_string(&ext).unwrap();
-    assert!(src.contains(&format!("const BIN: string = \"{BIN}\";")), "bin filled in");
+    assert!(
+        src.contains(&format!("const BIN: string = \"{BIN}\";")),
+        "bin filled in"
+    );
 }
 
 #[test]
@@ -175,7 +197,10 @@ fn codex_gets_inline_config_overrides() {
         assert!(mcp.contains(&format!("\"{k}\"")), "{mcp}");
     }
     let hooks = &l.args[3];
-    assert!(hooks.starts_with("hooks={") && hooks.ends_with('}'), "{hooks}");
+    assert!(
+        hooks.starts_with("hooks={") && hooks.ends_with('}'),
+        "{hooks}"
+    );
     assert!(
         hooks.contains(&format!(
             r#"PreToolUse=[{{matcher="*",hooks=[{{type="command",command="\"{BIN}\" hook pre_tool --agent codex",timeout=60}}]}}]"#
@@ -193,8 +218,18 @@ fn codex_gets_inline_config_overrides() {
 #[test]
 fn codex_overrides_escape_the_binary_path() {
     let (_d, root) = project();
-    let o = harness::launch_in("codex", &root, Path::new("/a \"b\"/jonggrang"), &home(&root)).unwrap();
-    assert!(o.args[1].contains(r#"command="/a \"b\"/jonggrang""#), "{}", o.args[1]);
+    let o = harness::launch_in(
+        "codex",
+        &root,
+        Path::new("/a \"b\"/jonggrang"),
+        &home(&root),
+    )
+    .unwrap();
+    assert!(
+        o.args[1].contains(r#"command="/a \"b\"/jonggrang""#),
+        "{}",
+        o.args[1]
+    );
     assert!(
         o.args[3].contains(r#"command="\"/a \"b\"/jonggrang\" hook stop --agent codex""#),
         "{}",
@@ -249,7 +284,10 @@ fn migrate_removes_only_our_files_and_entries() {
     let removed = harness::migrate(root).unwrap();
     assert!(!removed.is_empty());
     assert_eq!(files(root), Vec::<PathBuf>::new(), "only ours was there");
-    assert!(std::fs::read_dir(root).unwrap().next().is_none(), "empty dirs gone too");
+    assert!(
+        std::fs::read_dir(root).unwrap().next().is_none(),
+        "empty dirs gone too"
+    );
     assert!(harness::migrate(root).unwrap().is_empty(), "idempotent");
 
     // Mixed with user content.
@@ -258,7 +296,10 @@ fn migrate_removes_only_our_files_and_entries() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, s).unwrap();
     };
-    w(".claude/settings.json", r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]},"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    w(
+        ".claude/settings.json",
+        r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]},"permissions":{"allow":["Bash(ls:*)"]}}"#,
+    );
     w(".mcp.json", r#"{"mcpServers":{"db":{"command":"pg-mcp"}}}"#);
     w(".codex/config.toml", "model = \"o3\"\n");
     w(".opencode/opencode.json", r#"{"theme":"dark"}"#);
@@ -284,7 +325,9 @@ fn migrate_removes_only_our_files_and_entries() {
     );
     assert!(!root.join(".codex/hooks.json").exists());
     assert_eq!(json(&root.join(".opencode/opencode.json"))["theme"], "dark");
-    assert!(json(&root.join(".opencode/opencode.json")).get("mcp").is_none());
+    assert!(json(&root.join(".opencode/opencode.json"))
+        .get("mcp")
+        .is_none());
     assert_eq!(
         std::fs::read_to_string(root.join(".opencode/plugins/jonggrang.ts")).unwrap(),
         "// hand-written\n"
@@ -295,7 +338,13 @@ fn migrate_removes_only_our_files_and_entries() {
 
 #[test]
 fn unknown_kind_is_refused() {
-    let err = harness::launch_in("nosuch", Path::new("/tmp"), Path::new(BIN), Path::new("/nonexistent")).unwrap_err();
+    let err = harness::launch_in(
+        "nosuch",
+        Path::new("/tmp"),
+        Path::new(BIN),
+        Path::new("/nonexistent"),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("unknown agent kind"), "{err}");
 }
 
@@ -361,7 +410,10 @@ fn migrate_keeps_user_empties_beside_our_entries() {
         v["extra"] = serde_json::json!({});
     });
     let changed = harness::migrate(root).unwrap();
-    assert!(changed.contains(&root.join(".claude/settings.json")), "{changed:?}");
+    assert!(
+        changed.contains(&root.join(".claude/settings.json")),
+        "{changed:?}"
+    );
     assert_eq!(
         json(&root.join(".claude/settings.json")),
         serde_json::json!({"env": {}, "permissions": {"deny": []}, "hooks": {"Notification": []}})

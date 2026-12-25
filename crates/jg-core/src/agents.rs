@@ -2,9 +2,9 @@
 //! `agent prune`) and the id high-water mark that keeps a forgotten id from
 //! being handed out again.
 use crate::{tx_current, tx_emit, tx_get_agent, Ctx, SqliteLedger};
-use serde::{Deserialize, Serialize};
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// `meta` key: the highest `a<N>` ever allocated to an agent that has since
@@ -41,7 +41,10 @@ pub struct AgentModel {
 
 impl AgentModel {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.profile.is_none() && self.focus.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.profile.is_none()
+            && self.focus.is_none()
     }
 
     /// The review lane a reviewer with this selection works.
@@ -237,7 +240,10 @@ mod tests {
         // An empty selection clears it.
         l.set_agent_model("a9", &m).unwrap();
         l.set_agent_model("a9", &AgentModel::default()).unwrap();
-        assert!(l.get_meta(&format!("{MODEL_META_PREFIX}a9")).unwrap().is_none());
+        assert!(l
+            .get_meta(&format!("{MODEL_META_PREFIX}a9"))
+            .unwrap()
+            .is_none());
     }
 
     /// A ledger from before task profiles gets the column on open.
@@ -287,9 +293,8 @@ mod tests {
         l.add_task(serde_json::from_value(json!({"title": "y", "paths": ["b/**"]})).unwrap())
             .unwrap();
         assert!(l.next_task("a1").unwrap().is_some());
-        let bad = l.add_task(
-            serde_json::from_value(json!({"title": "z", "profile": "no way"})).unwrap(),
-        );
+        let bad =
+            l.add_task(serde_json::from_value(json!({"title": "z", "profile": "no way"})).unwrap());
         assert!(bad.unwrap_err().to_string().contains("profile"));
     }
 

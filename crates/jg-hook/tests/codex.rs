@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 fn fixture(name: &str, cwd: &Path) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes").join(name);
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fakes")
+        .join(name);
     std::fs::read_to_string(&p)
         .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
         .replace("__CWD__", &cwd.display().to_string())
@@ -34,10 +36,20 @@ fn codex_is_an_available_mcp_harness() {
     assert!(s.tools.via_mcp());
     assert!(s.skill_note.contains("mcp__jonggrang__"));
     let yolo = (s.launch_args)(true);
-    assert!(yolo.contains(&"--dangerously-bypass-approvals-and-sandbox"), "{yolo:?}");
+    assert!(
+        yolo.contains(&"--dangerously-bypass-approvals-and-sandbox"),
+        "{yolo:?}"
+    );
     let ask = (s.launch_args)(false);
-    assert!(!ask.contains(&"--dangerously-bypass-approvals-and-sandbox"), "{ask:?}");
-    assert!(ask.windows(2).any(|w| w == ["--ask-for-approval", "on-request"]), "{ask:?}");
+    assert!(
+        !ask.contains(&"--dangerously-bypass-approvals-and-sandbox"),
+        "{ask:?}"
+    );
+    assert!(
+        ask.windows(2)
+            .any(|w| w == ["--ask-for-approval", "on-request"]),
+        "{ask:?}"
+    );
     // Our hooks must run without an interactive `/hooks` review either way.
     for a in [yolo, ask] {
         assert!(a.contains(&"--dangerously-bypass-hook-trust"), "{a:?}");
@@ -77,7 +89,10 @@ fn codex_normalize_apply_patch_single_file_is_an_edit() {
     let raw = json!({"tool_name": "apply_patch", "tool_input": {"command":
         "*** Begin Patch\n*** Add File: notes/a.txt\n+hi\n*** End Patch"}});
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
-    assert_eq!((i.tool, i.file_path.as_deref()), (Some(Tool::Write), Some("notes/a.txt")));
+    assert_eq!(
+        (i.tool, i.file_path.as_deref()),
+        (Some(Tool::Write), Some("notes/a.txt"))
+    );
 }
 
 #[test]
@@ -88,7 +103,12 @@ fn codex_normalize_apply_patch_many_files_names_every_path() {
     assert_eq!(i.tool, Some(Tool::Edit));
     assert_eq!(
         i.file_paths,
-        ["src/a/new file.rs", "src/a/lib.rs", "src/a/core.rs", "src/a/gone.rs"]
+        [
+            "src/a/new file.rs",
+            "src/a/lib.rs",
+            "src/a/core.rs",
+            "src/a/gone.rs"
+        ]
     );
     assert_eq!(i.file_path.as_deref(), Some("src/a/new file.rs"));
     assert_eq!(i.command, None);
@@ -101,12 +121,22 @@ fn codex_normalize_shell_heredoc_patch_and_other_tools() {
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
     // Still a shell command (Bash guards), with the patched files listed.
     assert_eq!(i.tool, Some(Tool::Bash));
-    assert!(i.command.as_deref().unwrap().starts_with("apply_patch <<'EOF'"));
-    assert_eq!((i.file_path, i.file_paths), (None, vec!["old.rs".to_string()]));
+    assert!(i
+        .command
+        .as_deref()
+        .unwrap()
+        .starts_with("apply_patch <<'EOF'"));
+    assert_eq!(
+        (i.file_path, i.file_paths),
+        (None, vec!["old.rs".to_string()])
+    );
 
     let raw = json!({"tool_name": "mcp__jonggrang__task_next", "tool_input": {}});
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
-    assert_eq!(i.tool, Some(Tool::Other("mcp__jonggrang__task_next".into())));
+    assert_eq!(
+        i.tool,
+        Some(Tool::Other("mcp__jonggrang__task_next".into()))
+    );
 
     let raw = json!({"tool_name": "spawn_agent", "tool_input": {"message": "x"}});
     let i = normalize("codex", HookEvent::PreTool, &raw.to_string()).unwrap();
@@ -122,7 +152,10 @@ fn codex_normalize_post_prompt_stop_session() {
     assert!(out.contains("Cargo.toml\nsrc"), "{out}");
 
     let i = norm(HookEvent::PromptSubmit, "codex_prompt.json", &root);
-    assert_eq!(i.prompt.as_deref(), Some("Call task_next and start working."));
+    assert_eq!(
+        i.prompt.as_deref(),
+        Some("Call task_next and start working.")
+    );
     assert_eq!(i.tool, None);
 
     let i = norm(HookEvent::Stop, "codex_stop.json", &root);
@@ -147,7 +180,9 @@ fn block(r: &str) -> HookDecision {
 }
 
 fn allow(c: Option<&str>) -> HookDecision {
-    HookDecision::Allow { context: c.map(Into::into) }
+    HookDecision::Allow {
+        context: c.map(Into::into),
+    }
 }
 
 #[test]
@@ -160,12 +195,22 @@ fn codex_render_matches_codex_hook_output() {
             "permissionDecisionReason": "LEASE GUARD: no",
         }}))
     );
-    for ev in [HookEvent::PostTool, HookEvent::PromptSubmit, HookEvent::Stop] {
-        assert_eq!(rendered(ev, block("r")), Some(json!({"decision": "block", "reason": "r"})), "{ev:?}");
+    for ev in [
+        HookEvent::PostTool,
+        HookEvent::PromptSubmit,
+        HookEvent::Stop,
+    ] {
+        assert_eq!(
+            rendered(ev, block("r")),
+            Some(json!({"decision": "block", "reason": "r"})),
+            "{ev:?}"
+        );
     }
     assert_eq!(
         rendered(HookEvent::SessionStart, block("why")),
-        Some(json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "why"}}))
+        Some(
+            json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "why"}})
+        )
     );
     for (ev, name) in [
         (HookEvent::PreTool, "PreToolUse"),
@@ -175,7 +220,9 @@ fn codex_render_matches_codex_hook_output() {
     ] {
         assert_eq!(
             rendered(ev, allow(Some("ctx"))),
-            Some(json!({"hookSpecificOutput": {"hookEventName": name, "additionalContext": "ctx"}})),
+            Some(
+                json!({"hookSpecificOutput": {"hookEventName": name, "additionalContext": "ctx"}})
+            ),
             "{ev:?}"
         );
         assert_eq!(rendered(ev, allow(None)), None, "{ev:?}");
@@ -217,7 +264,9 @@ fn codex_install_writes_hooks_and_mcp_and_is_idempotent() {
         ("Stop", "stop", None),
         ("SessionStart", "session_start", None),
     ] {
-        let groups = v["hooks"][event].as_array().unwrap_or_else(|| panic!("{event}"));
+        let groups = v["hooks"][event]
+            .as_array()
+            .unwrap_or_else(|| panic!("{event}"));
         let ours = groups.last().unwrap();
         assert_eq!(ours["matcher"].as_str(), matcher, "{event}");
         let h = &ours["hooks"][0];
@@ -230,17 +279,34 @@ fn codex_install_writes_hooks_and_mcp_and_is_idempotent() {
         assert!(h["timeout"].is_u64());
     }
 
-    assert!(first_cfg.starts_with("model = \"gpt-5-codex\"\n"), "{first_cfg}");
-    assert!(first_cfg.contains("[mcp_servers.jonggrang]\ncommand = \"/opt/jg bin/jonggrang\"\nargs = [\"mcp\"]\n"), "{first_cfg}");
+    assert!(
+        first_cfg.starts_with("model = \"gpt-5-codex\"\n"),
+        "{first_cfg}"
+    );
+    assert!(
+        first_cfg.contains(
+            "[mcp_servers.jonggrang]\ncommand = \"/opt/jg bin/jonggrang\"\nargs = [\"mcp\"]\n"
+        ),
+        "{first_cfg}"
+    );
     for k in ["JG_AGENT", "JG_ROLE", "JG_KIND", "JG_ROOT"] {
-        assert!(first_cfg.contains(&format!("\"{k}\"")), "env_vars must pass {k}: {first_cfg}");
+        assert!(
+            first_cfg.contains(&format!("\"{k}\"")),
+            "env_vars must pass {k}: {first_cfg}"
+        );
     }
     assert!(first_cfg.contains("tool_timeout_sec = "), "{first_cfg}");
 
     // Idempotent.
     install("codex", &root, bin).unwrap();
-    assert_eq!(std::fs::read_to_string(dir.join("hooks.json")).unwrap(), first_hooks);
-    assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), first_cfg);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hooks.json")).unwrap(),
+        first_hooks
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        first_cfg
+    );
 
     // A different binary replaces ours instead of adding a second entry.
     install("codex", &root, Path::new("jonggrang")).unwrap();
@@ -248,7 +314,10 @@ fn codex_install_writes_hooks_and_mcp_and_is_idempotent() {
         serde_json::from_str(&std::fs::read_to_string(dir.join("hooks.json")).unwrap()).unwrap();
     let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(pre.len(), 2);
-    assert_eq!(pre[1]["hooks"][0]["command"], "jonggrang hook pre_tool --agent codex");
+    assert_eq!(
+        pre[1]["hooks"][0]["command"],
+        "jonggrang hook pre_tool --agent codex"
+    );
     let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     assert_eq!(cfg.matches("[mcp_servers.jonggrang]").count(), 1, "{cfg}");
     assert!(cfg.contains("command = \"jonggrang\""), "{cfg}");
@@ -292,7 +361,12 @@ fn codex_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() {
     // them, src/a/core.rs (the move target) is t2's.
     let l = FakeLedger::new(&root)
         .with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]))
-        .with_task(task("t2", Some("w2"), TaskStatus::Running, &["src/a/core.rs"]));
+        .with_task(task(
+            "t2",
+            Some("w2"),
+            TaskStatus::Running,
+            &["src/a/core.rs"],
+        ));
     let out = run(
         "codex",
         HookEvent::PreTool,
@@ -312,7 +386,8 @@ fn codex_patch_touching_a_free_and_a_foreign_file_is_denied_before_running() {
 
     // Without the foreign lease the same patch is allowed and every free
     // file joins t1's lease.
-    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
+    let l =
+        FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["docs/**"]));
     let out = run(
         "codex",
         HookEvent::PreTool,
@@ -344,7 +419,12 @@ fn codex_secret_read_through_exec_is_denied() {
 #[test]
 fn codex_stop_with_an_unfinished_task_continues() {
     let (_d, root) = tmp();
-    let l = FakeLedger::new(&root).with_task(task("t1", Some("w1"), TaskStatus::Running, &["src/a/**"]));
+    let l = FakeLedger::new(&root).with_task(task(
+        "t1",
+        Some("w1"),
+        TaskStatus::Running,
+        &["src/a/**"],
+    ));
     let out = run(
         "codex",
         HookEvent::Stop,

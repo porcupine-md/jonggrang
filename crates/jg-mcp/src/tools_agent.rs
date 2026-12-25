@@ -180,12 +180,19 @@ fn agent_place(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let agents: Vec<String> = match args.get("agents") {
         Some(Value::Array(a)) => a
             .iter()
-            .map(|v| v.as_str().map(str::to_string).ok_or("agents must be strings"))
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or("agents must be strings")
+            })
             .collect::<std::result::Result<_, _>>()?,
         Some(Value::String(s)) => vec![s.clone()],
         _ => return Err("agents: a list of agent names (or [\"all\"])".into()),
     };
-    let agents: Vec<String> = agents.into_iter().filter(|a| !a.trim().is_empty()).collect();
+    let agents: Vec<String> = agents
+        .into_iter()
+        .filter(|a| !a.trim().is_empty())
+        .collect();
     if agents.is_empty() {
         return Err("agents: name at least one agent".into());
     }

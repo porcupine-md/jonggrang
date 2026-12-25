@@ -389,7 +389,6 @@ pub fn set_up(
     Ok(0)
 }
 
-
 /// The command names harness `kind` may be installed as (its spec's
 /// `commands`, as `jonggrang harness list` uses them; e.g. qodercli is
 /// `qoder` or `qodercli`), else the kind itself.

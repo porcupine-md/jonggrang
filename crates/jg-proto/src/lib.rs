@@ -331,7 +331,10 @@ pub const MIN_CONFIDENCE: &[&str] = &["high", "medium", "low"];
 #[serde(deny_unknown_fields)]
 pub struct ReviewConfig {
     /// Lanes every task needs (default `[code]`).
-    #[serde(default = "default_required", skip_serializing_if = "is_default_required")]
+    #[serde(
+        default = "default_required",
+        skip_serializing_if = "is_default_required"
+    )]
     pub required: Vec<String>,
     /// Per-lane options (path filters).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -186,7 +186,9 @@ pub fn run(kind: &str, args: &[String]) -> anyhow::Result<i32> {
     record(kind, args)?;
     let role = std::env::var("JG_ROLE").unwrap_or_default();
     let agent = std::env::var("JG_AGENT").unwrap_or_default();
-    let root = std::env::var("JG_ROOT").map(PathBuf::from).unwrap_or_default();
+    let root = std::env::var("JG_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     say(&format!("{kind} agent {agent} role {role} ready"));
     let idle = std::env::var("E2E_FAKE_IDLE").is_ok_and(|v| !v.is_empty() && v != "0");
     let mut mcp = None;
@@ -229,7 +231,10 @@ fn work(m: &mut Mcp, w: &mut Worker, root: &Path) -> anyhow::Result<()> {
     // Read messages first: task_done is refused while any are unread.
     let (inbox, _) = m.tool("link_inbox", json!({}))?;
     if inbox.contains("From ") {
-        say(&format!("inbox: {}", inbox.lines().next().unwrap_or_default()));
+        say(&format!(
+            "inbox: {}",
+            inbox.lines().next().unwrap_or_default()
+        ));
     }
     let id = match w.current.clone() {
         Some(id) => id,
@@ -242,14 +247,21 @@ fn work(m: &mut Mcp, w: &mut Worker, root: &Path) -> anyhow::Result<()> {
             let task = first_json(&text).unwrap_or(Value::Null);
             let paths: Vec<String> = task["paths"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| p.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             for rel in editable(&paths) {
                 let p = root.join(&rel);
                 if let Some(d) = p.parent() {
                     std::fs::create_dir_all(d)?;
                 }
-                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p)?;
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&p)?;
                 writeln!(f, "edited by e2e fake for {id}")?;
                 say(&format!("edited {rel}"));
             }
@@ -274,7 +286,10 @@ fn work(m: &mut Mcp, w: &mut Worker, root: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     w.current = None;
-    say(&format!("done {id}{}: {first}", if err { " (error)" } else { "" }));
+    say(&format!(
+        "done {id}{}: {first}",
+        if err { " (error)" } else { "" }
+    ));
     Ok(())
 }
 
@@ -285,16 +300,25 @@ fn review(m: &mut Mcp, left: &mut std::collections::HashSet<String>) -> anyhow::
     };
     // The security lane is decided by `jonggrang security gate` on the
     // skill's verdict: a scenario plays that part.
-    if text.lines().next().is_some_and(|l| l.contains("lane security")) {
+    if text
+        .lines()
+        .next()
+        .is_some_and(|l| l.contains("lane security"))
+    {
         if left.insert(id.clone()) {
-            say(&format!("security review of {id} claimed, left to the scenario"));
+            say(&format!(
+                "security review of {id} claimed, left to the scenario"
+            ));
         }
         return Ok(());
     }
     say(&format!("reviewing {id}"));
     let (text, err) = m.tool("review_approve", json!({"task": id}))?;
     let first = text.lines().next().unwrap_or_default();
-    say(&format!("approved {id}{}: {first}", if err { " (error)" } else { "" }));
+    say(&format!(
+        "approved {id}{}: {first}",
+        if err { " (error)" } else { "" }
+    ));
     Ok(())
 }
 
@@ -383,7 +407,10 @@ mod tests {
 
     #[test]
     fn claimed_ids_from_tool_text() {
-        assert_eq!(claimed_id("Claimed task edit-a.\n{}").as_deref(), Some("edit-a"));
+        assert_eq!(
+            claimed_id("Claimed task edit-a.\n{}").as_deref(),
+            Some("edit-a")
+        );
         assert_eq!(
             claimed_id("Claimed review of task t3 (lane code).\n{}").as_deref(),
             Some("t3")
@@ -401,28 +428,40 @@ mod tests {
     #[test]
     fn only_plain_paths_are_edited() {
         let v = |a: &[&str]| editable(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(v(&["src/a.txt", "src/**", "x/*.rs", "/etc/passwd", "../x", "d/"]), ["src/a.txt"]);
+        assert_eq!(
+            v(&["src/a.txt", "src/**", "x/*.rs", "/etc/passwd", "../x", "d/"]),
+            ["src/a.txt"]
+        );
     }
 
     #[test]
     fn remote_command_gets_the_prefix() {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            prefix_remote_command(&s(&["-o", "BatchMode=yes", "-T", "l4", "sh", "-c", "x"]), "P; "),
+            prefix_remote_command(
+                &s(&["-o", "BatchMode=yes", "-T", "l4", "sh", "-c", "x"]),
+                "P; "
+            ),
             s(&["-o", "BatchMode=yes", "-T", "l4", "P; sh -c x"])
         );
         assert_eq!(
             prefix_remote_command(&s(&["-p22", "-tt", "host", "cmd"]), "P; "),
             s(&["-p22", "-tt", "host", "P; cmd"])
         );
-        assert_eq!(prefix_remote_command(&s(&["-N", "host"]), "P; "), s(&["-N", "host"]));
+        assert_eq!(
+            prefix_remote_command(&s(&["-N", "host"]), "P; "),
+            s(&["-N", "host"])
+        );
         assert_eq!(
             prefix_remote_command(&s(&["--", "host", "a", "b"]), "P; "),
             s(&["--", "host", "P; a b"])
         );
         // Options after the destination are still options.
         assert_eq!(
-            prefix_remote_command(&s(&["-T", "host", "-n", "-o", "X=1", "printf", "-n", "x"]), "P; "),
+            prefix_remote_command(
+                &s(&["-T", "host", "-n", "-o", "X=1", "printf", "-n", "x"]),
+                "P; "
+            ),
             s(&["-T", "host", "-n", "-o", "X=1", "P; printf -n x"])
         );
         assert_eq!(

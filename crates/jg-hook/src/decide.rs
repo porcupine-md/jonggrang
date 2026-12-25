@@ -262,7 +262,10 @@ fn pre_tool(st: &mut St) -> Block {
         // (compared by ledger id, so the own name or alias passes).
         for other in security::jonggrang_agent_flags(cmd) {
             if canon_agent(st.ledger, &other) != agent {
-                return Some(("identity-guard", security::agent_flag_denial(&other, &agent)));
+                return Some((
+                    "identity-guard",
+                    security::agent_flag_denial(&other, &agent),
+                ));
             }
         }
     }
@@ -383,7 +386,10 @@ fn security_review_guard(
     }
     if let Some(cmd) = command {
         if let Err(e) = crate::review_guard::check_bash(cmd) {
-            return Some(("security-review", why(format!("`{cmd}` is not allowed ({e})"))));
+            return Some((
+                "security-review",
+                why(format!("`{cmd}` is not allowed ({e})")),
+            ));
         }
     }
     if st.is_edit() && targets.is_empty() {

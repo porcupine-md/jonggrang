@@ -95,7 +95,13 @@ fn model_args(m: &super::ModelCtx) -> Result<Launch> {
     };
     let slug: String = format!("{provider}-{id}-{v}")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let p = dir.join("models").join(format!("{slug}.json"));
     let mut cfg = serde_json::Map::new();

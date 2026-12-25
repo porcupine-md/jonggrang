@@ -710,7 +710,10 @@ fn pull_rebase_autostash_stashes_and_notes_conflicts() {
     key(&mut a, KeyCode::Char('y'));
     wait(&mut a);
     assert!(a.git.modal.is_none(), "{:?}", a.git.modal);
-    assert_eq!(std::fs::read_to_string(r.join("f.txt")).unwrap(), "base\ndirty\n");
+    assert_eq!(
+        std::fs::read_to_string(r.join("f.txt")).unwrap(),
+        "base\ndirty\n"
+    );
     assert!(r.join("other.txt").exists());
     assert_eq!((a.git.status.head.ahead, a.git.status.head.behind), (1, 0));
 
@@ -732,7 +735,9 @@ fn pull_rebase_autostash_stashes_and_notes_conflicts() {
     key(&mut a, KeyCode::Char('y'));
     wait(&mut a);
     match &a.git.modal {
-        Some(Modal::Message { title, body, error, .. }) => {
+        Some(Modal::Message {
+            title, body, error, ..
+        }) => {
             assert!(*error);
             assert_eq!(title, "stash re-apply conflicted");
             let text = body.join("\n");
@@ -743,7 +748,10 @@ fn pull_rebase_autostash_stashes_and_notes_conflicts() {
         }
         m => panic!("{m:?}"),
     }
-    assert!(!a.git.status.conflicts.is_empty(), "work tree should show the conflict");
+    assert!(
+        !a.git.status.conflicts.is_empty(),
+        "work tree should show the conflict"
+    );
     assert!(git_out(&r, &["stash", "list"]).contains("autostash"));
 }
 

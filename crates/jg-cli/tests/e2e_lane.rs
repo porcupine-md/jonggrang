@@ -7,8 +7,17 @@ use std::process::{Command, Output, Stdio};
 const BIN: &str = env!("CARGO_BIN_EXE_jonggrang");
 
 fn git(root: &Path, args: &[&str]) {
-    let o = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 fn run(root: &Path, agent: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
@@ -54,7 +63,12 @@ fn ok(root: &Path, agent: Option<&str>, args: &[&str]) -> String {
 
 fn task_status(root: &Path, id: &str) -> Value {
     let v: Value = serde_json::from_str(&ok(root, None, &["task", "list", "--json"])).unwrap();
-    v.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone()
+    v.as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap()
+        .clone()
 }
 
 /// Worker `w` claims t1, edits src/lib.rs (through the lease hook) and
@@ -67,7 +81,12 @@ fn finish(root: &Path, body: &str) {
         "hook_event_name": "PreToolUse", "tool_name": "Write",
         "tool_input": {"file_path": file, "content": body},
     });
-    let o = run(root, Some("w"), &["hook", "pre_tool", "--agent", "claude"], Some(&payload.to_string()));
+    let o = run(
+        root,
+        Some("w"),
+        &["hook", "pre_tool", "--agent", "claude"],
+        Some(&payload.to_string()),
+    );
     assert!(!String::from_utf8_lossy(&o.stdout).contains("deny"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, body).unwrap();
@@ -75,7 +94,8 @@ fn finish(root: &Path, body: &str) {
     assert_eq!(v["task"]["status"], "approval", "{v}");
 }
 
-const SCENARIO: &str = "name: {NAME}\ndescription: d\ncovers:\n  - \"{GLOB}\"\nsteps:\n  - run: \"true\"\n";
+const SCENARIO: &str =
+    "name: {NAME}\ndescription: d\ncovers:\n  - \"{GLOB}\"\nsteps:\n  - run: \"true\"\n";
 
 #[test]
 fn e2e_review_maps_paths_to_scenarios_and_runner_json_to_the_lane() {
@@ -86,26 +106,66 @@ fn e2e_review_maps_paths_to_scenarios_and_runner_json_to_the_lane() {
     git(root, &["config", "user.name", "Test"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     ok(root, None, &["up", "--no-start"]);
-    for (f, n, g) in [("01-core.yaml", "core", "src/**"), ("02-docs.yaml", "docs", "docs/**")] {
+    for (f, n, g) in [
+        ("01-core.yaml", "core", "src/**"),
+        ("02-docs.yaml", "docs", "docs/**"),
+    ] {
         let p = root.join("e2e").join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, SCENARIO.replace("{GLOB}", g).replace("{NAME}", n)).unwrap();
     }
-    ok(root, None, &["agent", "register", "--name", "w", "--role", "worker"]);
-    ok(root, None, &["agent", "register", "--name", "rev", "--role", "reviewer"]);
-    ok(root, None, &["agent", "register", "--name", "coder", "--role", "reviewer"]);
+    ok(
+        root,
+        None,
+        &["agent", "register", "--name", "w", "--role", "worker"],
+    );
+    ok(
+        root,
+        None,
+        &["agent", "register", "--name", "rev", "--role", "reviewer"],
+    );
+    ok(
+        root,
+        None,
+        &["agent", "register", "--name", "coder", "--role", "reviewer"],
+    );
     {
         let l = jg_core::SqliteLedger::open(root).unwrap();
         let rev = jg_proto::Ledger::get_agent(&l, "rev").unwrap().id;
-        l.set_agent_model(&rev, &jg_core::AgentModel { focus: Some("e2e".into()), ..Default::default() })
-            .unwrap();
+        l.set_agent_model(
+            &rev,
+            &jg_core::AgentModel {
+                focus: Some("e2e".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     }
-    ok(root, None, &["task", "add", "--title", "Core change", "--id", "t1", "--paths", "src/**", "--reviews", "e2e"]);
+    ok(
+        root,
+        None,
+        &[
+            "task",
+            "add",
+            "--title",
+            "Core change",
+            "--id",
+            "t1",
+            "--paths",
+            "src/**",
+            "--reviews",
+            "e2e",
+        ],
+    );
     finish(root, "pub fn a() {}\n");
 
     // The plan: src/lib.rs is covered by `core` only.
-    let plan: Value =
-        serde_json::from_str(&ok(root, None, &["e2e", "review", "t1", "--plan", "--json"])).unwrap();
+    let plan: Value = serde_json::from_str(&ok(
+        root,
+        None,
+        &["e2e", "review", "t1", "--plan", "--json"],
+    ))
+    .unwrap();
     assert_eq!(plan["touched"], json!(["src/lib.rs"]));
     assert_eq!(plan["scenarios"], json!(["core"]));
 
@@ -119,18 +179,38 @@ fn e2e_review_maps_paths_to_scenarios_and_runner_json_to_the_lane() {
     )
     .unwrap();
     // Only an e2e reviewer acts.
-    let o = run(root, Some("coder"), &["e2e", "review", "t1", "--results", fail.to_str().unwrap()], None);
+    let o = run(
+        root,
+        Some("coder"),
+        &["e2e", "review", "t1", "--results", fail.to_str().unwrap()],
+        None,
+    );
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("No ledger change: coder reviews lane code, not e2e"));
+    assert!(String::from_utf8_lossy(&o.stdout)
+        .contains("No ledger change: coder reviews lane code, not e2e"));
     assert_eq!(task_status(root, "t1")["status"], "approval");
 
-    let o = run(root, Some("rev"), &["e2e", "review", "t1", "--results", fail.to_str().unwrap()], None);
+    let o = run(
+        root,
+        Some("rev"),
+        &["e2e", "review", "t1", "--results", fail.to_str().unwrap()],
+        None,
+    );
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("e2e lane of t1 rejected") && out.contains("boom"), "{out}");
+    assert!(
+        out.contains("e2e lane of t1 rejected") && out.contains("boom"),
+        "{out}"
+    );
     let t = task_status(root, "t1");
     assert_eq!(t["status"], "queued");
-    assert!(t["note"].as_str().unwrap().contains("(e2e): e2e: 1 of 1 scenario(s) failed: core (4.2s)"), "{t}");
+    assert!(
+        t["note"]
+            .as_str()
+            .unwrap()
+            .contains("(e2e): e2e: 1 of 1 scenario(s) failed: core (4.2s)"),
+        "{t}"
+    );
     let inbox = ok(root, Some("w"), &["link", "inbox"]);
     assert!(inbox.contains("The e2e review rejected task t1"), "{inbox}");
 
@@ -148,11 +228,21 @@ fn e2e_review_maps_paths_to_scenarios_and_runner_json_to_the_lane() {
     let v: Value = serde_json::from_str(&ok(
         root,
         Some("rev"),
-        &["e2e", "review", "t1", "--results", pass.to_str().unwrap(), "--json"],
+        &[
+            "e2e",
+            "review",
+            "t1",
+            "--results",
+            pass.to_str().unwrap(),
+            "--json",
+        ],
     ))
     .unwrap();
     assert_eq!(v["approve"], json!(true), "{v}");
     assert_eq!(v["applied"], json!(true), "{v}");
-    assert_eq!(v["text"], "e2e: passed core (3.0s); known failures (not blocking) docs (1.0s: known)");
+    assert_eq!(
+        v["text"],
+        "e2e: passed core (3.0s); known failures (not blocking) docs (1.0s: known)"
+    );
     assert_eq!(task_status(root, "t1")["status"], "done");
 }

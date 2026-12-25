@@ -29,7 +29,10 @@
 //! docs above and the source (`internal/cmd/root.go`,
 //! `internal/agent/tools/*.go`); in particular whether a relocated global
 //! crushrc may `source` another file.
-use super::{field, flatten_text, model_not_supported, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy, Tools};
+use super::{
+    field, flatten_text, model_not_supported, Color, Launch, LaunchCtx, ModelCtx, Spec, Strategy,
+    Tools,
+};
 use crate::install::{shell_word, write};
 use crate::HookOutput;
 use jg_proto::{Error, HookDecision, HookEvent, HookInput, Result, Tool};

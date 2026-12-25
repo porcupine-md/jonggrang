@@ -88,7 +88,10 @@ fn caller_from(
 impl Caller {
     /// The agent's role from its ledger row (None without a row).
     pub(crate) fn role(&self, ledger: &dyn Ledger) -> Option<Role> {
-        ledger.get_agent(self.agent.as_deref()?).ok().map(|a| a.role)
+        ledger
+            .get_agent(self.agent.as_deref()?)
+            .ok()
+            .map(|a| a.role)
     }
 
     /// When the own `JG_AGENT` / `--agent` named another agent than the
@@ -98,7 +101,12 @@ impl Caller {
         let (Some(env), Some(anc)) = (self.env_agent.as_deref(), self.agent.as_deref()) else {
             return false;
         };
-        let id = |x: &str| ledger.get_agent(x).map(|a| a.id).unwrap_or_else(|_| x.to_string());
+        let id = |x: &str| {
+            ledger
+                .get_agent(x)
+                .map(|a| a.id)
+                .unwrap_or_else(|_| x.to_string())
+        };
         let (env_id, anc_id) = (id(env), id(anc));
         if env_id == anc_id {
             return false;
@@ -190,7 +198,13 @@ mod tests {
         assert!(lead_refusal(&human, None).is_none());
         assert!(lead_refusal(&own("me"), None).is_none());
         // `--agent lead` under a worker ancestor still acts as the worker.
-        let w = caller_from(Some("w1".into()), None, Some("lead".into()), None, "/p".into());
+        let w = caller_from(
+            Some("w1".into()),
+            None,
+            Some("lead".into()),
+            None,
+            "/p".into(),
+        );
         assert_eq!(w.agent.as_deref(), Some("w1"));
         assert!(lead_refusal(&w, Some(Role::Worker)).is_some());
     }
@@ -225,7 +239,13 @@ mod tests {
 
     #[test]
     fn the_ancestors_pane_wins() {
-        let x = caller_from(None, Some("a:1".into()), None, Some("b:2".into()), "/p".into());
+        let x = caller_from(
+            None,
+            Some("a:1".into()),
+            None,
+            Some("b:2".into()),
+            "/p".into(),
+        );
         assert_eq!(x.pane.as_deref(), Some("a:1"));
         let y = caller_from(None, None, None, Some("b:2".into()), "/p".into());
         assert_eq!(y.pane.as_deref(), Some("b:2"));

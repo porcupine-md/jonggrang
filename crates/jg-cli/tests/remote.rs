@@ -39,7 +39,10 @@ fn remote_machine_list_and_help_go_through_the_runtime() {
     let o = run(home, &["machine", "rm", "nosuch"]);
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!err.contains("Usage:\n  jonggrang machine list"), "rm reached remove: {err}");
+    assert!(
+        !err.contains("Usage:\n  jonggrang machine list"),
+        "rm reached remove: {err}"
+    );
 }
 
 #[test]

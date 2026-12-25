@@ -155,7 +155,9 @@ fn shell_command(ti: &Value) -> Option<String> {
         Value::Array(a) => {
             let words: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
             match words.as_slice() {
-                [sh, flag, script] if is_shell(sh) && flag.starts_with('-') && flag.contains('c') => {
+                [sh, flag, script]
+                    if is_shell(sh) && flag.starts_with('-') && flag.contains('c') =>
+                {
                     Some((*script).to_string())
                 }
                 [] => None,
@@ -224,7 +226,8 @@ fn patch_text(tool: &str, ti: &Value) -> Option<String> {
     }
     let cmd = shell_command(ti)?;
     let first = cmd.split_whitespace().next()?;
-    (matches!(first, "apply_patch" | "applypatch") && cmd.contains("*** Begin Patch")).then_some(cmd)
+    (matches!(first, "apply_patch" | "applypatch") && cmd.contains("*** Begin Patch"))
+        .then_some(cmd)
 }
 
 fn normalize(v: &Value, inp: &mut HookInput) -> Result<()> {
@@ -360,7 +363,9 @@ fn is_ours(cmd: &str, bin: &str) -> bool {
 /// Drop previous jonggrang handlers (and groups left empty) from every event.
 fn strip_ours(hooks: &mut Map<String, Value>, bin: &str) {
     for (_, v) in hooks.iter_mut() {
-        let Some(groups) = v.as_array_mut() else { continue };
+        let Some(groups) = v.as_array_mut() else {
+            continue;
+        };
         for g in groups.iter_mut() {
             if let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) {
                 hs.retain(|h| {
@@ -379,7 +384,8 @@ fn strip_ours(hooks: &mut Map<String, Value>, bin: &str) {
     hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
 }
 
-const BLOCK_BEGIN: &str = "# >>> jonggrang (written by `jonggrang init`; edits inside are replaced)";
+const BLOCK_BEGIN: &str =
+    "# >>> jonggrang (written by `jonggrang init`; edits inside are replaced)";
 const BLOCK_END: &str = "# <<< jonggrang";
 /// Env the MCP server needs: Codex passes stdio servers only a minimal
 /// environment plus the names listed in `env_vars`.
@@ -583,13 +589,22 @@ mod tests {
 
     #[test]
     fn codex_shell_command_forms() {
-        assert_eq!(shell_command(&json!({"command": "ls -a"})).as_deref(), Some("ls -a"));
+        assert_eq!(
+            shell_command(&json!({"command": "ls -a"})).as_deref(),
+            Some("ls -a")
+        );
         assert_eq!(
             shell_command(&json!({"command": ["bash", "-lc", "echo hi > x"]})).as_deref(),
             Some("echo hi > x")
         );
-        assert_eq!(shell_command(&json!({"command": ["git", "status"]})).as_deref(), Some("git status"));
-        assert_eq!(shell_command(&json!({"cmd": "pwd"})).as_deref(), Some("pwd"));
+        assert_eq!(
+            shell_command(&json!({"command": ["git", "status"]})).as_deref(),
+            Some("git status")
+        );
+        assert_eq!(
+            shell_command(&json!({"cmd": "pwd"})).as_deref(),
+            Some("pwd")
+        );
     }
 
     #[test]
@@ -606,7 +621,10 @@ mod tests {
         assert_eq!(a[0], "-c");
         assert_eq!(
             a[1],
-            format!("projects={{{}={{trust_level=\"trusted\"}}}}", toml_str(&repo.display().to_string()))
+            format!(
+                "projects={{{}={{trust_level=\"trusted\"}}}}",
+                toml_str(&repo.display().to_string())
+            )
         );
         // A single `-c` key (`projects`): Codex splits keys on `.`, and the
         // path has a dot in it.
@@ -637,9 +655,19 @@ mod tests {
         let bin = Path::new("/opt/jg/jonggrang");
         let first = merge_config_toml("model = \"o3\"\n\n[mcp_servers.jonggrang]\ncommand = \"old\"\n\n[mcp_servers.jonggrang.env]\nX = \"1\"\n\n[mcp_servers.other]\ncommand = \"o\"\n", bin);
         assert!(first.starts_with("model = \"o3\"\n"), "{first}");
-        assert!(first.contains("[mcp_servers.other]\ncommand = \"o\""), "{first}");
-        assert!(!first.contains("\"old\"") && !first.contains("X = \"1\""), "{first}");
-        assert_eq!(first.matches("[mcp_servers.jonggrang]").count(), 1, "{first}");
+        assert!(
+            first.contains("[mcp_servers.other]\ncommand = \"o\""),
+            "{first}"
+        );
+        assert!(
+            !first.contains("\"old\"") && !first.contains("X = \"1\""),
+            "{first}"
+        );
+        assert_eq!(
+            first.matches("[mcp_servers.jonggrang]").count(),
+            1,
+            "{first}"
+        );
         assert!(first.contains("command = \"/opt/jg/jonggrang\""), "{first}");
         // Idempotent, and a new bin replaces the block.
         assert_eq!(merge_config_toml(&first, bin), first);

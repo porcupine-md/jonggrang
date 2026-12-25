@@ -29,12 +29,18 @@ pub fn sh(
     stdin: Option<&str>,
     timeout: Duration,
 ) -> anyhow::Result<Ran> {
-    let out_path = sb.records.join(format!("cmd-{}.out", super::sandbox::rand_hex()));
+    let out_path = sb
+        .records
+        .join(format!("cmd-{}.out", super::sandbox::rand_hex()));
     let f = std::fs::File::create(&out_path)?;
     let mut child = sb
         .sh(script)
         .envs(env)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(f.try_clone()?)
         .stderr(f)
         .spawn()
@@ -125,7 +131,11 @@ fn match_text(step: &Step, sb: &Sandbox, text: &str) -> Result<Option<(String, S
             None => return Err(format!("no match for /{re}/")),
             Some(c) => {
                 if let Some(name) = &step.save {
-                    let v = c.get(1).or_else(|| c.get(0)).map(|m| m.as_str()).unwrap_or("");
+                    let v = c
+                        .get(1)
+                        .or_else(|| c.get(0))
+                        .map(|m| m.as_str())
+                        .unwrap_or("");
                     saved = Some((name.clone(), v.to_string()));
                 }
             }
@@ -142,12 +152,21 @@ fn match_text(step: &Step, sb: &Sandbox, text: &str) -> Result<Option<(String, S
 
 /// The environment a step's command runs with: its `env`, and `as`.
 fn step_env(sb: &Sandbox, step: &Step) -> anyhow::Result<BTreeMap<String, String>> {
-    let mut env: BTreeMap<String, String> =
-        step.env.iter().map(|(k, v)| (k.clone(), sb.expand(v))).collect();
+    let mut env: BTreeMap<String, String> = step
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), sb.expand(v)))
+        .collect();
     if let Some(who) = &step.as_agent {
         let a = agent_named(sb, who)?.ok_or_else(|| anyhow!("as: no agent {who:?}"))?;
-        env.insert("JG_AGENT".into(), a["id"].as_str().unwrap_or_default().into());
-        env.insert("JG_ROLE".into(), a["role"].as_str().unwrap_or_default().into());
+        env.insert(
+            "JG_AGENT".into(),
+            a["id"].as_str().unwrap_or_default().into(),
+        );
+        env.insert(
+            "JG_ROLE".into(),
+            a["role"].as_str().unwrap_or_default().into(),
+        );
     }
     Ok(env)
 }
@@ -169,10 +188,19 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
             let stdin = step.stdin.as_deref().map(|s| sb.expand(s));
             let r = sh(sb, &script, &env, stdin.as_deref(), left)?;
             if r.timed_out {
-                bail!("timed out after {}s; output:\n{}", left.as_secs(), tail(&r.out, 20));
+                bail!(
+                    "timed out after {}s; output:\n{}",
+                    left.as_secs(),
+                    tail(&r.out, 20)
+                );
             }
             if !exit_ok(step.exit.as_ref(), r.code) {
-                bail!("exit {:?} (want {:?}); output:\n{}", r.code, step.exit, tail(&r.out, 30));
+                bail!(
+                    "exit {:?} (want {:?}); output:\n{}",
+                    r.code,
+                    step.exit,
+                    tail(&r.out, 30)
+                );
             }
             match match_text(step, sb, &r.out) {
                 Ok(Some((k, v))) => {
@@ -238,7 +266,10 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                 if st != want_st {
                     return Err(format!(
                         "task {id} is {st} (want {want_st}){}",
-                        v["note"].as_str().map(|n| format!(", note: {n}")).unwrap_or_default()
+                        v["note"]
+                            .as_str()
+                            .map(|n| format!(", note: {n}"))
+                            .unwrap_or_default()
                     ));
                 }
                 if let Some(want) = t.assignee.as_ref().map(|a| sb.expand(a)) {
@@ -256,7 +287,6 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                 }
                 Ok(())
             })
-            
         }
         "agent" => {
             let c = step.agent.clone().unwrap();
@@ -264,16 +294,23 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                 let a = agent_named(sb, &c.name).map_err(|e| format!("{e:#}"))?;
                 match (a, c.present) {
                     (None, Some(false)) => return Ok(()),
-                    (Some(_), Some(false)) => return Err(format!("agent {} is registered", c.name)),
+                    (Some(_), Some(false)) => {
+                        return Err(format!("agent {} is registered", c.name))
+                    }
                     (None, _) => return Err(format!("no agent {}", c.name)),
                     (Some(a), _) => {
-                        for (field, want) in [("status", &c.status), ("role", &c.role), ("kind", &c.kind)] {
+                        for (field, want) in
+                            [("status", &c.status), ("role", &c.role), ("kind", &c.kind)]
+                        {
                             if let Some(want) = want {
                                 let have = a[field].as_str().unwrap_or("");
                                 let want = &sb.expand(want);
                                 let re = regex::Regex::new(want).map_err(|e| e.to_string())?;
                                 if !re.is_match(have) {
-                                    return Err(format!("agent {} {field} is {have:?} (want /{want}/)", c.name));
+                                    return Err(format!(
+                                        "agent {} {field} is {have:?} (want /{want}/)",
+                                        c.name
+                                    ));
                                 }
                             }
                         }
@@ -281,7 +318,6 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                 }
                 Ok(())
             })
-            
         }
         "lease" => {
             let c = step.lease.clone().unwrap();
@@ -305,7 +341,6 @@ pub fn run(sb: &mut Sandbox, step: &Step, deadline: Instant) -> anyhow::Result<(
                     _ => Ok(()),
                 }
             })
-            
         }
         "layout" => {
             let c = step.layout.clone().unwrap();
@@ -335,7 +370,8 @@ pub fn candi(sb: &Sandbox) -> anyhow::Result<Candi> {
         .join(&sb.session)
         .join("candi.sock");
     let h = Candi::with_socket(&sock);
-    h.ping().map_err(|e| anyhow!("session {}: {e}", sb.session))?;
+    h.ping()
+        .map_err(|e| anyhow!("session {}: {e}", sb.session))?;
     Ok(h)
 }
 
@@ -422,7 +458,9 @@ fn check_layout(sb: &Sandbox, c: &LayoutCheck) -> Result<(), String> {
                 .ok_or_else(|| format!("no agent {name}"))?;
             let pane = a["pane_id"].as_str().unwrap_or("");
             let Some((_, t)) = panes.iter().find(|(p, _)| p == pane) else {
-                return Err(format!("agent {name}'s pane {pane:?} is not in the workspace"));
+                return Err(format!(
+                    "agent {name}'s pane {pane:?} is not in the workspace"
+                ));
             };
             let have = label_of(t);
             if have != *tab {
@@ -512,7 +550,10 @@ pub fn diagnostics(sb: &Sandbox) -> (Vec<Value>, Value) {
             ledger["tasks"] = small(v, &["id", "status", "assignee", "note"]);
         }
         if let Ok(v) = jg_json(sb, &["agent", "list"]) {
-            ledger["agents"] = small(v, &["name", "id", "role", "kind", "status", "task", "pane_id"]);
+            ledger["agents"] = small(
+                v,
+                &["name", "id", "role", "kind", "status", "task", "pane_id"],
+            );
         }
         if let Ok(v) = jg_json(sb, &["lease", "list"]) {
             ledger["leases"] = small(v, &["glob", "task_id", "holder"]);
@@ -524,7 +565,11 @@ pub fn diagnostics(sb: &Sandbox) -> (Vec<Value>, Value) {
             .output()
             .map(|o| tail(&String::from_utf8_lossy(&o.stdout), 12))
             .unwrap_or_default();
-        ledger["events"] = Value::Array(ev.lines().map(|l| serde_json::from_str(l).unwrap_or(json!(l))).collect());
+        ledger["events"] = Value::Array(
+            ev.lines()
+                .map(|l| serde_json::from_str(l).unwrap_or(json!(l)))
+                .collect(),
+        );
     }
     (panes, ledger)
 }

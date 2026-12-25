@@ -179,7 +179,10 @@ fn init_writes_no_harness_files_and_is_idempotent() {
     let p = Proj::new();
     std::fs::write(p.root().join(".gitignore"), "target/").unwrap();
     let before = project_files(p.root());
-    p.ok(None, &["up", "--no-start", "--agents", "claude,pi,codex,opencode"]);
+    p.ok(
+        None,
+        &["up", "--no-start", "--agents", "claude,pi,codex,opencode"],
+    );
     assert!(p.root().join(".jonggrang/state.db").is_file());
     let mut expect = before.clone();
     expect.push("jonggrang.yaml".into()); // the team file, not a harness file
@@ -191,9 +194,19 @@ fn init_writes_no_harness_files_and_is_idempotent() {
     let first = p.read(".gitignore");
     let v = p.json(None, &["up", "--no-start", "--json"]);
     assert_eq!(v["created"], json!(false));
-    assert!(v["written"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().contains("/.jonggrang/")), "{v}");
     assert!(
-        v["integration"][0]["where"].as_str().unwrap().starts_with("launch flags"),
+        v["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.as_str().unwrap().contains("/.jonggrang/")),
+        "{v}"
+    );
+    assert!(
+        v["integration"][0]["where"]
+            .as_str()
+            .unwrap()
+            .starts_with("launch flags"),
         "{v}"
     );
     assert_eq!(p.read(".gitignore"), first);
@@ -224,7 +237,9 @@ fn init_migrates_old_project_files() {
     jg_hook::install("pi", p.root(), bin).unwrap();
     jg_hook::install("claude", p.root(), bin).unwrap();
     p.write(".pi/extensions/mine.ts", "// mine\n");
-    let s = p.read(".claude/settings.json").replacen('{', "{\"model\":\"opus\",", 1);
+    let s = p
+        .read(".claude/settings.json")
+        .replacen('{', "{\"model\":\"opus\",", 1);
     p.write(".claude/settings.json", &s);
     let o = p.run(None, &["up", "--no-start"], None);
     assert!(o.status.success());
@@ -1081,7 +1096,8 @@ fn skill_prints_anywhere_and_init_allows_it() {
     assert!(!p.root().join(".pi").exists());
     let home = p.root().join(".jonggrang/xdg/jonggrang");
     let l = jg_hook::harness::launch_in("claude", p.root(), Path::new(BIN), &home).unwrap();
-    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&l.files[0]).unwrap()).unwrap();
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&l.files[0]).unwrap()).unwrap();
     let allow = settings["permissions"]["allow"].as_array().unwrap();
     assert_eq!(allow.len(), 1, "{allow:?}");
     assert!(allow[0].as_str().unwrap().ends_with(" skill:*)"));
@@ -1182,8 +1198,14 @@ fn task_cancel_from_the_cli() {
         .status
         .success());
 
-    let out = p.ok(None, &["task", "cancel", "t1", "--reason", "replaced by t9"]);
-    assert!(out.contains("⊘ t1 cancelled (was claimed): replaced by t9"), "{out}");
+    let out = p.ok(
+        None,
+        &["task", "cancel", "t1", "--reason", "replaced by t9"],
+    );
+    assert!(
+        out.contains("⊘ t1 cancelled (was claimed): replaced by t9"),
+        "{out}"
+    );
     assert!(out.contains("worker-1 is idle now and was told"), "{out}");
     assert!(out.contains("t3 blocked: dep t1 cancelled"), "{out}");
 
@@ -1211,10 +1233,17 @@ fn task_cancel_from_the_cli() {
     let o = p.run(None, &["task", "cancel", "t1", "--reason", "x"], None);
     assert!(String::from_utf8_lossy(&o.stderr).contains("already cancelled"));
     assert!(!p
-        .run(None, &["task", "add", "--id", "t1", "--title", "again"], None)
+        .run(
+            None,
+            &["task", "add", "--id", "t1", "--title", "again"],
+            None
+        )
         .status
         .success());
     let report = p.ok(None, &["report"]);
-    assert!(report.contains("⊘ cancelled by human: replaced by t9"), "{report}");
+    assert!(
+        report.contains("⊘ cancelled by human: replaced by t9"),
+        "{report}"
+    );
     assert!(report.contains("⊘ 1 cancelled"), "{report}");
 }

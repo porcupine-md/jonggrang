@@ -74,10 +74,22 @@ fn a_security_review_is_read_only() {
             json!({"file_path": ".jonggrang/reviews/t3/review-verdicts.txt", "content": "{}"}),
             &root,
         ),
-        pre("Bash", json!({"command": "jonggrang security packet t3"}), &root),
-        pre("Bash", json!({"command": "jonggrang security gate t3"}), &root),
+        pre(
+            "Bash",
+            json!({"command": "jonggrang security packet t3"}),
+            &root,
+        ),
+        pre(
+            "Bash",
+            json!({"command": "jonggrang security gate t3"}),
+            &root,
+        ),
         pre("Bash", json!({"command": "jonggrang diff t3"}), &root),
-        pre("Bash", json!({"command": "git show HEAD~1:src/lib.rs | head -50"}), &root),
+        pre(
+            "Bash",
+            json!({"command": "git show HEAD~1:src/lib.rs | head -50"}),
+            &root,
+        ),
         pre("Bash", json!({"command": "rg -n unsafe crates"}), &root),
     ] {
         let o = decide(&raw, &id, &l);
@@ -85,24 +97,40 @@ fn a_security_review_is_read_only() {
     }
     // Blocked: other edits (even another task's reply), writes, programs.
     for raw in [
-        pre("Write", json!({"file_path": root.join("src/lib.rs"), "content": "x"}), &root),
+        pre(
+            "Write",
+            json!({"file_path": root.join("src/lib.rs"), "content": "x"}),
+            &root,
+        ),
         pre(
             "Edit",
             json!({"file_path": ".jonggrang/reviews/t4/review-output.txt", "old_string": "a", "new_string": "b"}),
             &root,
         ),
         pre("Bash", json!({"command": "cat src/lib.rs > /tmp/x"}), &root),
-        pre("Bash", json!({"command": "sed -i s/a/b/ src/lib.rs"}), &root),
+        pre(
+            "Bash",
+            json!({"command": "sed -i s/a/b/ src/lib.rs"}),
+            &root,
+        ),
         pre("Bash", json!({"command": "cargo test"}), &root),
         pre("Bash", json!({"command": "jonggrang task done"}), &root),
-        pre("Bash", json!({"command": "git diff --output=/tmp/x"}), &root),
+        pre(
+            "Bash",
+            json!({"command": "git diff --output=/tmp/x"}),
+            &root,
+        ),
         // Replacing the skill the gate runs with the reviewed commit's code.
         pre(
             "Bash",
             json!({"command": "jonggrang security install --from . --ref HEAD --force"}),
             &root,
         ),
-        pre("Bash", json!({"command": "git -C vendored-repo log"}), &root),
+        pre(
+            "Bash",
+            json!({"command": "git -C vendored-repo log"}),
+            &root,
+        ),
     ] {
         let o = decide(&raw, &id, &l);
         let r = blocked(&o).unwrap_or_else(|| panic!("allowed: {raw}"));

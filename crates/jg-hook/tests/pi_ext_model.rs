@@ -22,8 +22,9 @@ fn pi_params(block: &str) -> BTreeSet<String> {
         .lines()
         .filter_map(|l| {
             let (k, v) = l.trim().split_once(':')?;
-            (v.trim_start().starts_with("Type.") && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                .then(|| k.to_string())
+            (v.trim_start().starts_with("Type.")
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .then(|| k.to_string())
         })
         .collect()
 }
@@ -52,7 +53,9 @@ fn pi_agent_add_params_match_mcp() {
     let src = pi_extension_source(Path::new("jonggrang"));
     let pi = pi_params(pi_agent_add(&src));
     let mcp = mcp_params();
-    for k in ["role", "harness", "model", "effort", "profile", "focus", "name", "tab", "save", "fresh"] {
+    for k in [
+        "role", "harness", "model", "effort", "profile", "focus", "name", "tab", "save", "fresh",
+    ] {
         assert!(mcp.contains(k), "mcp agent_add lacks {k}: {mcp:?}");
     }
     let mut want = mcp.clone();
@@ -69,7 +72,10 @@ fn pi_agent_add_maps_new_params_to_cli_flags() {
     }
     assert!(b.contains("`--${k}=${String(p[k])}`"), "{b}");
     assert!(b.contains("[\"--save\"]"), "{b}");
-    assert!(b.contains("pass spec, or harness/model/effort, not both"), "{b}");
+    assert!(
+        b.contains("pass spec, or harness/model/effort, not both"),
+        "{b}"
+    );
 }
 
 /// Pi's `jg_agent_place` takes the MCP `agent_place` parameters and runs
@@ -77,7 +83,9 @@ fn pi_agent_add_maps_new_params_to_cli_flags() {
 #[test]
 fn pi_agent_place_matches_mcp() {
     let src = pi_extension_source(Path::new("jonggrang"));
-    let start = src.find("\"agent_place\",").expect("agent_place tool present");
+    let start = src
+        .find("\"agent_place\",")
+        .expect("agent_place tool present");
     let rest = &src[start..];
     let block = &rest[..rest.find("cliTool(").unwrap_or(rest.len())];
     let pi = pi_params(block);
@@ -91,7 +99,10 @@ fn pi_agent_place_matches_mcp() {
     )
     .unwrap();
     for k in &want {
-        assert!(mcp.contains(&format!("\"{k}\": {{")), "mcp agent_place lacks {k}");
+        assert!(
+            mcp.contains(&format!("\"{k}\": {{")),
+            "mcp agent_place lacks {k}"
+        );
     }
     assert!(block.contains("\"agent\", \"place\""), "{block}");
     assert!(block.contains("\"--json\", \"--\", ...agents"), "{block}");

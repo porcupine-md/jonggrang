@@ -949,8 +949,17 @@ fn task_add_takes_a_profile() {
         &i,
     );
     assert!(!err && t.contains("\"profile\": \"deep\""), "{t}");
-    assert_eq!(l.get_task("deep-work").unwrap().profile.as_deref(), Some("deep"));
-    let (t, err) = call("task_add", json!({"title": "y", "profile": "a b"}), &lead, &l, &i);
+    assert_eq!(
+        l.get_task("deep-work").unwrap().profile.as_deref(),
+        Some("deep")
+    );
+    let (t, err) = call(
+        "task_add",
+        json!({"title": "y", "profile": "a b"}),
+        &lead,
+        &l,
+        &i,
+    );
     assert!(err && t.contains("profile"), "{t}");
 }
 

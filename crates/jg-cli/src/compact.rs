@@ -756,8 +756,7 @@ mod tests {
         let p = project(dir.path(), &c.socket, 2);
         // As `agent place all --to tab` records it (the file still says pane).
         for id in ["a2", "a3"] {
-            crate::placement::set_agent_override(&p, id, crate::placement::Placement::Tab)
-                .unwrap();
+            crate::placement::set_agent_override(&p, id, crate::placement::Placement::Tab).unwrap();
         }
         let before = layout(&tabs, &panes);
         run(&p, "on", true).unwrap();

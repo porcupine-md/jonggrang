@@ -78,7 +78,10 @@ fn review_next(srv: &Server) -> ToolOut {
             task = crate::pretty(&srv.task_json(&t)),
             steps = jg_hook::review_guard::security_steps(
                 &t.id,
-                &srv.ledger.get_agent(&me).map(|a| a.kind).unwrap_or_default(),
+                &srv.ledger
+                    .get_agent(&me)
+                    .map(|a| a.kind)
+                    .unwrap_or_default(),
             ),
         ));
     }

@@ -73,7 +73,12 @@ fn pi_extension_has_the_reviewer_and_lease_tools() {
     assert!(tools.has_lease_request());
     // Review and lease tools go through `jonggrang mcp`, as Claude's do.
     assert!(src.contains("runBin([\"mcp\"]"), "mcp transport");
-    for n in ["review_next", "review_approve", "review_reject", "lease_request"] {
+    for n in [
+        "review_next",
+        "review_approve",
+        "review_reject",
+        "lease_request",
+    ] {
         assert!(src.contains(&format!("mcpTool(\"{n}\"")), "{n} via mcp");
     }
     // No tool is registered twice (Pi refuses to load duplicate names).

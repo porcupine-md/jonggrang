@@ -304,7 +304,11 @@ mod tests {
     fn tools_topic_names_every_harness() {
         let tools = tools_md();
         for spec in jg_hook::harness::ALL.iter().filter(|s| s.available) {
-            assert!(tools.contains(&format!("- {}: ", spec.name)), "{}", spec.name);
+            assert!(
+                tools.contains(&format!("- {}: ", spec.name)),
+                "{}",
+                spec.name
+            );
             if spec.tools.via_mcp() {
                 assert!(
                     tools.contains(&format!("`{}task_next`", spec.tools.prefix())),
@@ -313,7 +317,10 @@ mod tests {
                 );
             }
         }
-        assert!(!tools.contains("Claude Code:"), "no hard-coded harness intro");
+        assert!(
+            !tools.contains("Claude Code:"),
+            "no hard-coded harness intro"
+        );
     }
 
     /// Every MCP tool and every Pi `jg_` tool is in the main playbook (its

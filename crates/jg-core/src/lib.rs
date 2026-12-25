@@ -20,8 +20,8 @@ pub mod leasereq;
 pub mod review;
 pub mod usage;
 
-pub use agents::{valid_profile_name, AgentModel};
 pub(crate) use agents::tx_agent_model;
+pub use agents::{valid_profile_name, AgentModel};
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.

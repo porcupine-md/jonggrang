@@ -306,7 +306,10 @@ fn tx_settle(tx: &Transaction, t: &Task, note: Option<&str>) -> Result<bool> {
         return Ok(false);
     }
     let required = tx_required(tx, t)?;
-    if !required.iter().all(|l| approved.iter().any(|r| &r.lane == l)) {
+    if !required
+        .iter()
+        .all(|l| approved.iter().any(|r| &r.lane == l))
+    {
         return Ok(false);
     }
     let lanes: serde_json::Map<String, serde_json::Value> = approved
@@ -835,10 +838,15 @@ mod tests {
         assert_eq!(t.status, TaskStatus::Approval);
         assert_eq!(l.review_next("e1").unwrap().unwrap().id, "t2");
         assert_eq!(
-            l.review_approve("t2", "e1", Some("2 scenarios passed")).unwrap().status,
+            l.review_approve("t2", "e1", Some("2 scenarios passed"))
+                .unwrap()
+                .status,
             TaskStatus::Done
         );
-        assert_eq!(finish(&l, "t3", "candi/src/server/api.rs").status, TaskStatus::Approval);
+        assert_eq!(
+            finish(&l, "t3", "candi/src/server/api.rs").status,
+            TaskStatus::Approval
+        );
         // Configured paths replace the default.
         let mut cfg = l.review_config().unwrap();
         cfg.lanes.insert(
@@ -848,10 +856,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            super::lane_paths(&cfg, "e2e"),
-            ["e2e/**".to_string()]
-        );
+        assert_eq!(super::lane_paths(&cfg, "e2e"), ["e2e/**".to_string()]);
         assert!(super::lane_paths(&ReviewConfig::default(), "e2e")
             .iter()
             .any(|g| crate::glob::matches(g, "crates/jg-cli/src/pane.rs")));
@@ -874,7 +879,10 @@ mod tests {
         l.heartbeat("r1", Some("gone"), None).unwrap();
         focus(&l, "s1", "security");
         finish(&l, "t2", "src/t2/a.rs");
-        assert_eq!(l.review_approve("t2", "s1", None).unwrap().status, TaskStatus::Done);
+        assert_eq!(
+            l.review_approve("t2", "s1", None).unwrap().status,
+            TaskStatus::Done
+        );
     }
 
     #[test]
@@ -915,7 +923,10 @@ mod tests {
             l.review_approve("t1", "s1", None).unwrap().status,
             TaskStatus::Done
         );
-        assert_eq!(l.get_task("t1").unwrap().reviews, Some(vec!["security".into()]));
+        assert_eq!(
+            l.get_task("t1").unwrap().reviews,
+            Some(vec!["security".into()])
+        );
     }
 
     #[test]

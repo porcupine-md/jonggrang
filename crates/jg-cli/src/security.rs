@@ -127,7 +127,11 @@ pub fn run(root: &Path, cmd: SecurityCmd, json: bool) -> anyhow::Result<i32> {
             from,
         } => {
             if let Some(f) = &from {
-                check_from(root, f, std::env::var_os(FROM_OK_ENV).is_some_and(|v| v == "1"))?;
+                check_from(
+                    root,
+                    f,
+                    std::env::var_os(FROM_OK_ENV).is_some_and(|v| v == "1"),
+                )?;
             }
             let source = from.unwrap_or_else(|| SKILL_REPO.into());
             let r = git_ref.unwrap_or_else(|| PINNED_REF.into());
@@ -299,8 +303,11 @@ pub fn install(
                     &fetch,
                     &["fetch", "-q", source, "+refs/heads/*:refs/remotes/src/*"],
                 )?;
-                git(&fetch, &["rev-parse", "--verify", &format!("{want}^{{commit}}")])
-                    .with_context(|| format!("commit {want} is not in {source}"))?
+                git(
+                    &fetch,
+                    &["rev-parse", "--verify", &format!("{want}^{{commit}}")],
+                )
+                .with_context(|| format!("commit {want} is not in {source}"))?
             }
         };
         if !sha.starts_with(&want) {
@@ -349,7 +356,10 @@ pub fn install(
 /// fetched checkout) is refused. `.git` is skipped.
 fn copy_resolved(src: &Path, dst: &Path, top: &Path, depth: usize) -> anyhow::Result<()> {
     if depth > 32 {
-        bail!("{}: directories nest too deep (a link loop?)", src.display());
+        bail!(
+            "{}: directories nest too deep (a link loop?)",
+            src.display()
+        );
     }
     std::fs::create_dir_all(dst)?;
     let mut entries: Vec<_> = std::fs::read_dir(src)?.collect::<Result<_, _>>()?;
@@ -418,10 +428,18 @@ pub fn content_hash(dir: &Path) -> anyhow::Result<String> {
         .iter()
         .map(|f| dir.join(f).display().to_string())
         .collect();
-    let ids = hash_object(dir, &["--no-filters", "--stdin-paths"], abs.join("\n").as_bytes())?;
+    let ids = hash_object(
+        dir,
+        &["--no-filters", "--stdin-paths"],
+        abs.join("\n").as_bytes(),
+    )?;
     let ids: Vec<&str> = ids.lines().collect();
     if ids.len() != fs.len() {
-        bail!("git hash-object returned {} ids for {} files", ids.len(), fs.len());
+        bail!(
+            "git hash-object returned {} ids for {} files",
+            ids.len(),
+            fs.len()
+        );
     }
     let listing: String = fs
         .iter()
@@ -499,8 +517,12 @@ fn node(
 ) -> anyhow::Result<(i32, String, String)> {
     match node_version() {
         Some((m, _)) if m >= NODE_MIN => {}
-        Some((_, v)) => bail!("node {v} is too old: the security-audit skill needs node {NODE_MIN} or later"),
-        None => bail!("node is not on PATH: the security-audit skill needs node {NODE_MIN} or later"),
+        Some((_, v)) => {
+            bail!("node {v} is too old: the security-audit skill needs node {NODE_MIN} or later")
+        }
+        None => {
+            bail!("node is not on PATH: the security-audit skill needs node {NODE_MIN} or later")
+        }
     }
     let out = Command::new(node_bin())
         .arg(skill.join(script))
@@ -546,11 +568,18 @@ fn security_reviewer(p: &Project, who: Option<&str>) -> Result<String, String> {
         .get_agent(who)
         .map_err(|_| format!("{who} is not an agent of this team"))?;
     if a.role != Role::Reviewer {
-        return Err(format!("{} is a {}, not a security reviewer", a.name, a.role.as_str()));
+        return Err(format!(
+            "{} is a {}, not a security reviewer",
+            a.name,
+            a.role.as_str()
+        ));
     }
     let focus = p.ledger.agent_focus(&a.id).map_err(|e| e.to_string())?;
     if focus != SECURITY_LANE {
-        return Err(format!("{} reviews lane {focus}, not {SECURITY_LANE}", a.name));
+        return Err(format!(
+            "{} reviews lane {focus}, not {SECURITY_LANE}",
+            a.name
+        ));
     }
     Ok(a.id)
 }
@@ -592,12 +621,7 @@ pub fn packet(p: &Project, skill: &Path, task: &str, who: Option<&str>) -> anyho
         who,
         json!({"exit": code, "base": format!("{first}^"), "head": last}),
     );
-    let rel = |f: &Path| {
-        f.strip_prefix(&p.root)
-            .unwrap_or(f)
-            .display()
-            .to_string()
-    };
+    let rel = |f: &Path| f.strip_prefix(&p.root).unwrap_or(f).display().to_string();
     Ok(match code {
         0 => Outcome {
             code: 0,
@@ -660,17 +684,22 @@ fn act(p: &Project, task: &str, who: Option<&str>, a: Act) -> String {
     let me = security_reviewer(p, who);
     match a {
         Act::Approve(note) => match me {
-            Ok(me) => match p
-                .ledger
-                .review_approve_lane(task, &me, Some(SECURITY_LANE), Some(&note))
-            {
-                Ok(t) => format!(
-                    "{} security lane of {task} approved: {note} (task is {})",
-                    green("✔"),
-                    t.status.as_str()
-                ),
-                Err(e) => format!("{} {note}\nApproving the security lane failed: {e}", red("✗")),
-            },
+            Ok(me) => {
+                match p
+                    .ledger
+                    .review_approve_lane(task, &me, Some(SECURITY_LANE), Some(&note))
+                {
+                    Ok(t) => format!(
+                        "{} security lane of {task} approved: {note} (task is {})",
+                        green("✔"),
+                        t.status.as_str()
+                    ),
+                    Err(e) => format!(
+                        "{} {note}\nApproving the security lane failed: {e}",
+                        red("✗")
+                    ),
+                }
+            }
             Err(why) => format!("{note}\nNo ledger change: {why}."),
         },
         Act::Reject(reason) => match me {
@@ -686,7 +715,10 @@ fn act(p: &Project, task: &str, who: Option<&str>, a: Act) -> String {
                             t.title
                         );
                         if p.inbox.send(&me, a, &body).is_ok() {
-                            told = format!(" {} was told.", jg_proto::AgentNames::of(&p.ledger).name(a));
+                            told = format!(
+                                " {} was told.",
+                                jg_proto::AgentNames::of(&p.ledger).name(a)
+                            );
                         }
                     }
                     format!(
@@ -725,9 +757,16 @@ fn act(p: &Project, task: &str, who: Option<&str>, a: Act) -> String {
                 .find(|a| a.role == Role::Lead && a.status != "gone");
             match lead {
                 Some(l) if p.inbox.send(&me, &l.id, &text).is_ok() => {
-                    format!("{} {text}\nThe lead ({}) was told; the lane is not approved.", yellow("!"), l.name)
+                    format!(
+                        "{} {text}\nThe lead ({}) was told; the lane is not approved.",
+                        yellow("!"),
+                        l.name
+                    )
                 }
-                _ => format!("{} {text}\nNo lead to tell; the lane is not approved.", yellow("!")),
+                _ => format!(
+                    "{} {text}\nNo lead to tell; the lane is not approved.",
+                    yellow("!")
+                ),
             }
         }
     }
@@ -928,9 +967,17 @@ fn audit(root: &Path, skill: &Path, dry_run: bool, json: bool) -> anyhow::Result
 /// `doctor` lines: node, git, and the installed skill. (name, ok, detail).
 pub fn doctor_checks() -> Vec<(String, bool, String)> {
     let mut out = Vec::new();
-    let git_v = Command::new("git").arg("--version").output().ok().filter(|o| o.status.success());
+    let git_v = Command::new("git")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
     out.push(match git_v {
-        Some(o) => ("git".into(), true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Some(o) => (
+            "git".into(),
+            true,
+            String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        ),
         None => ("git".into(), false, "not on PATH".into()),
     });
     let dir = skill_dir();
@@ -938,7 +985,11 @@ pub fn doctor_checks() -> Vec<(String, bool, String)> {
     let has_skill = skill.is_some_and(|(_, i)| i);
     out.push(match node_version() {
         Some((m, v)) if m >= NODE_MIN => ("node".into(), true, v),
-        Some((_, v)) => ("node".into(), !has_skill, format!("{v}: the security-audit skill needs {NODE_MIN}+")),
+        Some((_, v)) => (
+            "node".into(),
+            !has_skill,
+            format!("{v}: the security-audit skill needs {NODE_MIN}+"),
+        ),
         None => (
             "node".into(),
             !has_skill,

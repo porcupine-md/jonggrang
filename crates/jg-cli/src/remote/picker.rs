@@ -154,7 +154,10 @@ impl Picker {
             KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
             KeyCode::End | KeyCode::Char('G') => self.cursor = last,
             KeyCode::Enter => {
-                return self.rows.get(self.cursor).map(|s| Pick::Attach(s.name.clone()))
+                return self
+                    .rows
+                    .get(self.cursor)
+                    .map(|s| Pick::Attach(s.name.clone()))
             }
             _ => {}
         }
@@ -266,11 +269,7 @@ fn draw(f: &mut Frame, p: &Picker) {
     for (i, text) in table.iter().enumerate().skip(1 + first).take(rows_h) {
         let row = i - 1;
         let s = &p.rows[row];
-        let mut st = if s.running {
-            Style::default()
-        } else {
-            dim
-        };
+        let mut st = if s.running { Style::default() } else { dim };
         if row == p.cursor {
             st = st.add_modifier(Modifier::REVERSED);
         }
@@ -278,7 +277,11 @@ fn draw(f: &mut Frame, p: &Picker) {
         lines.push(Line::from(vec![
             Span::styled(
                 dot.to_string(),
-                Style::default().fg(if s.running { Color::Green } else { Color::DarkGray }),
+                Style::default().fg(if s.running {
+                    Color::Green
+                } else {
+                    Color::DarkGray
+                }),
             ),
             Span::styled(format!("{rest:<w$}", w = inner_w.saturating_sub(3)), st),
         ]));
@@ -347,34 +350,39 @@ mod tests {
 
     #[test]
     fn attach_picker_only_with_more_than_one_session() {
-        assert_eq!(decide(vec![], None, false, true, never).unwrap(), Choice::Default);
+        assert_eq!(
+            decide(vec![], None, false, true, never).unwrap(),
+            Choice::Default
+        );
         assert_eq!(
             decide(vec![s("a", false)], Some("b".into()), false, true, never).unwrap(),
             Choice::Session("a".into())
         );
         let mut shown = false;
-        let c = decide(
-            vec![s("a", true), s("b", false)],
-            None,
-            false,
-            true,
-            |_| {
-                shown = true;
-                Ok(Some("b".into()))
-            },
-        )
+        let c = decide(vec![s("a", true), s("b", false)], None, false, true, |_| {
+            shown = true;
+            Ok(Some("b".into()))
+        })
         .unwrap();
         assert!(shown);
         assert_eq!(c, Choice::Session("b".into()));
-        let q = decide(vec![s("a", true), s("b", true)], None, false, true, |_| Ok(None));
+        let q = decide(vec![s("a", true), s("b", true)], None, false, true, |_| {
+            Ok(None)
+        });
         assert_eq!(q.unwrap(), Choice::Quit);
     }
 
     #[test]
     fn attach_session_flag_and_non_tty_skip_the_picker() {
         let two = || vec![s("a", true), s("b", true)];
-        assert_eq!(decide(two(), None, true, true, never).unwrap(), Choice::Default);
-        assert_eq!(decide(two(), None, false, false, never).unwrap(), Choice::Default);
+        assert_eq!(
+            decide(two(), None, true, true, never).unwrap(),
+            Choice::Default
+        );
+        assert_eq!(
+            decide(two(), None, false, false, never).unwrap(),
+            Choice::Default
+        );
         // Even one session: off a terminal, today's behaviour.
         assert_eq!(
             decide(vec![s("a", true)], None, false, false, never).unwrap(),
@@ -448,6 +456,9 @@ mod tests {
         p.counts = false;
         let t = p.table();
         assert!(t[0].contains("state") && !t[0].contains("spaces"), "{t:?}");
-        assert!(t[1].contains("proj ◂ project") && t[1].ends_with("running"), "{t:?}");
+        assert!(
+            t[1].contains("proj ◂ project") && t[1].ends_with("running"),
+            "{t:?}"
+        );
     }
 }

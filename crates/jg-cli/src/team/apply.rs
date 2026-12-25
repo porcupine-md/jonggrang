@@ -149,7 +149,10 @@ impl Plan {
             out.push(format!(
                 "Keep: {}{}",
                 c.name,
-                c.why.as_deref().map(|w| format!(" ({w})")).unwrap_or_default()
+                c.why
+                    .as_deref()
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default()
             ));
         }
         for c in &self.lead {
@@ -266,7 +269,8 @@ pub fn plan(wants: &[Want], lives: &[Live], max_agents: usize, now: bool) -> Pla
             stop: false,
         };
         if l.role == Role::Lead {
-            p.keep.push(c(Some("the lead; not in the team file".into())));
+            p.keep
+                .push(c(Some("the lead; not in the team file".into())));
         } else if l.role == Role::Worker && l.added && count < max_agents {
             count += 1;
             p.keep.push(c(Some(format!(
@@ -499,8 +503,15 @@ pub fn run(p: &Project, a: ApplyArgs, json_out: bool) -> anyhow::Result<i32> {
     }
     if a.dry_run || !plan.changes() {
         if !json_out && !a.dry_run {
-            println!("{} nothing to change: the running team matches the team file", green("✔"));
-            for l in plan.lines().iter().filter(|l| l.starts_with("Keep") || l.starts_with("Lead")) {
+            println!(
+                "{} nothing to change: the running team matches the team file",
+                green("✔")
+            );
+            for l in plan
+                .lines()
+                .iter()
+                .filter(|l| l.starts_with("Keep") || l.starts_with("Lead"))
+            {
                 println!("  {l}");
             }
             return Ok(0);

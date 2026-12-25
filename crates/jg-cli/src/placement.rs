@@ -123,7 +123,8 @@ pub(crate) fn agent_override(p: &Project, id: &str) -> Option<Placement> {
 }
 
 pub(crate) fn set_agent_override(p: &Project, id: &str, pl: Placement) -> anyhow::Result<()> {
-    p.ledger.set_meta(&format!("{AGENT_META}{id}"), pl.as_str())?;
+    p.ledger
+        .set_meta(&format!("{AGENT_META}{id}"), pl.as_str())?;
     Ok(())
 }
 
@@ -163,7 +164,8 @@ pub(crate) fn runtime_tabs(p: &Project) -> Vec<TabSpec> {
 }
 
 fn save_runtime_tabs(p: &Project, tabs: &[TabSpec]) -> anyhow::Result<()> {
-    p.ledger.set_meta(TABS_META, &serde_json::to_string(tabs)?)?;
+    p.ledger
+        .set_meta(TABS_META, &serde_json::to_string(tabs)?)?;
     Ok(())
 }
 
@@ -216,7 +218,11 @@ fn number(name: &str) -> u64 {
 /// already has (synthetic ones, from an earlier call) are sorted in with
 /// the new ones, so a tab added later still lands in its place. A tab the
 /// team file has is used as it is, where it is.
-pub(crate) fn with_tabs(team: &Team, agents: &[(String, Role, Placement)], extra: &[TabSpec]) -> Team {
+pub(crate) fn with_tabs(
+    team: &Team,
+    agents: &[(String, Role, Placement)],
+    extra: &[TabSpec],
+) -> Team {
     let mut t = team.clone();
     let mut add: Vec<((u8, u64, String), TabSpec)> = Vec::new();
     let mut want = |key: (u8, u64, String), spec: TabSpec| {
@@ -241,7 +247,10 @@ pub(crate) fn with_tabs(team: &Team, agents: &[(String, Role, Placement)], extra
             ),
             (Placement::Role, _) => {
                 let n = role_tab(*role);
-                want((if rev { 3 } else { 1 }, 0, n.into()), synthetic(n, Preset::Grid));
+                want(
+                    (if rev { 3 } else { 1 }, 0, n.into()),
+                    synthetic(n, Preset::Grid),
+                );
             }
         }
     }
@@ -432,7 +441,9 @@ pub(crate) fn apply(p: &Project, r: &Running, json: bool) -> anyhow::Result<Vec<
     }
     sort_tabs_or_warn(r, &team, json);
     if !moved.is_empty() {
-        let _ = p.ledger.emit("placement.applied", None, None, json!({"moved": moved}));
+        let _ = p
+            .ledger
+            .emit("placement.applied", None, None, json!({"moved": moved}));
     }
     Ok(moved)
 }
@@ -449,7 +460,10 @@ pub(crate) fn reapply(root: &std::path::Path, path: &std::path::Path) -> Option<
     match apply(&p, &r, true) {
         Ok(m) => Some(m),
         Err(e) => {
-            eprintln!("  {} placement not applied to the running team: {e:#}", yellow("!"));
+            eprintln!(
+                "  {} placement not applied to the running team: {e:#}",
+                yellow("!")
+            );
             None
         }
     }
@@ -465,7 +479,13 @@ pub fn apply_cmd(p: &Project, json: bool) -> anyhow::Result<i32> {
         println!("{} every agent is in its tab", green("✔"));
     } else {
         for m in &moved {
-            println!("{} {} → tab {} (from {})", green("✔"), bold(&m.name), m.to, m.from);
+            println!(
+                "{} {} → tab {} (from {})",
+                green("✔"),
+                bold(&m.name),
+                m.to,
+                m.from
+            );
         }
     }
     Ok(0)
@@ -498,21 +518,30 @@ pub struct PlaceArgs {
 pub fn place(p: &Project, a: PlaceArgs, json: bool) -> anyhow::Result<i32> {
     let caller = crate::pane::Caller::from_env(p)?;
     if caller.role != Role::Lead {
-        bail!("only the lead places agents ({} is a {})", caller.name, caller.role.as_str());
+        bail!(
+            "only the lead places agents ({} is a {})",
+            caller.name,
+            caller.role.as_str()
+        );
     }
     place_as_lead(p, a, json)
 }
 
 /// [`place`] once the caller is known to be the lead.
 fn place_as_lead(p: &Project, a: PlaceArgs, json: bool) -> anyhow::Result<i32> {
-    let to: Placement = a.to.parse().map_err(|e: String| anyhow::anyhow!("--to {e}"))?;
+    let to: Placement =
+        a.to.parse()
+            .map_err(|e: String| anyhow::anyhow!("--to {e}"))?;
     if to != Placement::Pane && (a.tab.is_some() || a.layout.is_some()) {
         bail!("--tab and --layout are for --to pane");
     }
     let layout = a
         .layout
         .as_deref()
-        .map(|l| l.parse::<Preset>().map_err(|e| anyhow::anyhow!("--layout {l:?}: {e}")))
+        .map(|l| {
+            l.parse::<Preset>()
+                .map_err(|e| anyhow::anyhow!("--layout {l:?}: {e}"))
+        })
         .transpose()?;
     let file = Team::load_or_default(&p.root)?;
     let team = augment(p, &file);
@@ -609,7 +638,12 @@ fn place_as_lead(p: &Project, a: PlaceArgs, json: bool) -> anyhow::Result<i32> {
             Some(t) => format!("pane in tab {t}"),
             None => to.as_str().to_string(),
         };
-        println!("{} {} placed: {whr} ({} moved)", green("✔"), names.join(", "), moved.len());
+        println!(
+            "{} {} placed: {whr} ({} moved)",
+            green("✔"),
+            names.join(", "),
+            moved.len()
+        );
         if let Some(path) = &saved {
             println!("  saved to {path}");
         }

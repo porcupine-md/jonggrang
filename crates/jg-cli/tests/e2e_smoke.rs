@@ -58,8 +58,12 @@ fn run(tmp: &Path, args: &[&str]) -> (i32, Value, String) {
         .output()
         .expect("spawn jonggrang");
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
-    let v: Value = serde_json::from_slice(&o.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({e}): {}\n{err}", String::from_utf8_lossy(&o.stdout)));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| {
+        panic!(
+            "not JSON ({e}): {}\n{err}",
+            String::from_utf8_lossy(&o.stdout)
+        )
+    });
     (o.status.code().unwrap_or(-1), v, err)
 }
 
@@ -105,7 +109,10 @@ fn worker_flow_passes_headless_and_cleans_up() {
     assert_eq!(v["failed"], 0);
     // Every step ran.
     let steps = s["steps"].as_array().unwrap();
-    assert!(steps.len() >= 10 && steps.iter().all(|st| st["ok"] == true), "{v:#}");
+    assert!(
+        steps.len() >= 10 && steps.iter().all(|st| st["ok"] == true),
+        "{v:#}"
+    );
     // Teardown left nothing: no note about it, no sandbox dir, no process.
     let notes = s["notes"].as_array().unwrap();
     assert!(notes.is_empty(), "{notes:?}");
@@ -113,11 +120,17 @@ fn worker_flow_passes_headless_and_cleans_up() {
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("jg-e2e-")))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("jg-e2e-"))
+        })
         .collect();
     assert!(dirs.is_empty(), "sandbox dirs left behind: {dirs:?}");
     let left = left_after_grace(&tmp.0);
-    assert!(left.is_empty(), "sandbox processes still running after {EXIT_GRACE:?}: {left:?}");
+    assert!(
+        left.is_empty(),
+        "sandbox processes still running after {EXIT_GRACE:?}: {left:?}"
+    );
 }
 
 #[test]
@@ -143,8 +156,18 @@ fn every_scenario_file_parses() {
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
-    for want in ["worker-flow", "lease-guard", "live-handoff", "remote-attach"] {
+    let names: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    for want in [
+        "worker-flow",
+        "lease-guard",
+        "live-handoff",
+        "remote-attach",
+    ] {
         assert!(names.contains(&want), "{names:?}");
     }
 }

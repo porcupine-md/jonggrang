@@ -165,7 +165,9 @@ pub fn due_config_changes(
                 .iter()
                 .any(|a| &a.id == *id && a.status != "gone" && a.pane_id.is_some())
                 && !has_task(id)
-                && live.get(*id).is_some_and(|s| jg_runtime::is_ready_status(s))
+                && live
+                    .get(*id)
+                    .is_some_and(|s| jg_runtime::is_ready_status(s))
         })
         .cloned()
         .collect()

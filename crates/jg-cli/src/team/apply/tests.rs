@@ -37,7 +37,12 @@ fn names(v: &[Change]) -> Vec<&str> {
 
 #[test]
 fn team_apply_plan_restarts_a_changed_spec() {
-    let wants = [want("worker-1", Role::Worker, "claude", m(Some("opus"), Some("high")))];
+    let wants = [want(
+        "worker-1",
+        Role::Worker,
+        "claude",
+        m(Some("opus"), Some("high")),
+    )];
     let lives = [live("worker-1", Role::Worker, "claude", m(None, None))];
     let p = plan(&wants, &lives, 4, false);
     assert_eq!(names(&p.restart), ["worker-1"]);
@@ -51,11 +56,21 @@ fn team_apply_plan_restarts_a_changed_spec() {
 fn team_apply_plan_matching_team_changes_nothing() {
     let wants = [
         want("lead", Role::Lead, "claude", m(Some("opus"), None)),
-        want("worker-1", Role::Worker, "pi", m(Some("openai/gpt-5.5"), Some("high"))),
+        want(
+            "worker-1",
+            Role::Worker,
+            "pi",
+            m(Some("openai/gpt-5.5"), Some("high")),
+        ),
     ];
     let lives = [
         live("lead", Role::Lead, "claude", m(Some("opus"), None)),
-        live("worker-1", Role::Worker, "pi", m(Some("openai/gpt-5.5"), Some("high"))),
+        live(
+            "worker-1",
+            Role::Worker,
+            "pi",
+            m(Some("openai/gpt-5.5"), Some("high")),
+        ),
     ];
     let p = plan(&wants, &lives, 4, false);
     assert!(!p.changes(), "{p:?}");
@@ -75,7 +90,11 @@ fn team_apply_plan_adds_missing_and_gone_agents() {
     let p = plan(&wants, &lives, 4, false);
     assert_eq!(names(&p.add), ["reviewer", "worker-1"]);
     assert_eq!(p.add[0].id, None, "never ran: a new agent");
-    assert_eq!(p.add[1].id.as_deref(), Some("id-worker-1"), "gone: restarted with its id");
+    assert_eq!(
+        p.add[1].id.as_deref(),
+        Some("id-worker-1"),
+        "gone: restarted with its id"
+    );
     assert_eq!(p.lines()[0], "Add: reviewer (pi)");
 }
 
@@ -118,7 +137,10 @@ fn team_apply_keeps_autoscaled_workers_within_max_agents() {
     let p = plan(&wants, &lives, 8, false);
     assert_eq!(names(&p.keep), ["worker-2", "worker-3"]);
     assert!(p.stop.is_empty());
-    assert!(p.lines().iter().any(|l| l.starts_with("Keep: worker-2 (extra worker")));
+    assert!(p
+        .lines()
+        .iter()
+        .any(|l| l.starts_with("Keep: worker-2 (extra worker")));
 }
 
 #[test]
@@ -138,7 +160,12 @@ fn team_apply_defers_busy_agents_unless_now() {
 
 #[test]
 fn team_apply_never_restarts_the_lead() {
-    let wants = [want("lead", Role::Lead, "claude", m(Some("opus"), Some("max")))];
+    let wants = [want(
+        "lead",
+        Role::Lead,
+        "claude",
+        m(Some("opus"), Some("max")),
+    )];
     let lives = [live("lead", Role::Lead, "claude", m(None, None))];
     let p = plan(&wants, &lives, 4, true);
     assert!(p.restart.is_empty());
@@ -221,15 +248,15 @@ fn team_apply_deferred_change_waits_until_the_agent_is_idle() {
         agent("a3", "working", Some("p3")),
         agent("a4", "gone", None),
     ];
-    let pending: Vec<String> = ["a1", "a2", "a3", "a4"].iter().map(|s| s.to_string()).collect();
-    let live: std::collections::HashMap<String, String> = [
-        ("a1", "idle"),
-        ("a2", "idle"),
-        ("a3", "working"),
-    ]
-    .iter()
-    .map(|(a, b)| (a.to_string(), b.to_string()))
-    .collect();
+    let pending: Vec<String> = ["a1", "a2", "a3", "a4"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let live: std::collections::HashMap<String, String> =
+        [("a1", "idle"), ("a2", "idle"), ("a3", "working")]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
     // a2 still holds a task, a3 works, a4 is gone: only a1 is due.
     let due = crate::restale::due_config_changes(&pending, &agents, |id| id == "a2", &live);
     assert_eq!(due, ["a1"]);
@@ -245,14 +272,20 @@ fn busy_extra() -> (Vec<Want>, Vec<Live>) {
     let wants = vec![want("lead", Role::Lead, "claude", m(None, None))];
     let mut w4 = live("worker-4", Role::Worker, "claude", m(None, None));
     w4.busy = true;
-    (wants, vec![live("lead", Role::Lead, "claude", m(None, None)), w4])
+    (
+        wants,
+        vec![live("lead", Role::Lead, "claude", m(None, None)), w4],
+    )
 }
 
 #[test]
 fn team_apply_defers_stopping_a_busy_agent() {
     let (wants, lives) = busy_extra();
     let p = plan(&wants, &lives, 4, false);
-    assert!(p.stop.is_empty(), "a busy agent is not stopped at once: {p:?}");
+    assert!(
+        p.stop.is_empty(),
+        "a busy agent is not stopped at once: {p:?}"
+    );
     assert_eq!(names(&p.later), ["worker-4"]);
     assert!(p.later[0].stop);
     assert_eq!(p.lines(), ["Later (busy): worker-4 → stop"]);

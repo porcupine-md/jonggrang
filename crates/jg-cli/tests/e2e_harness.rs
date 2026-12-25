@@ -263,7 +263,11 @@ fn e2e(kind: &str) {
     let mut expect = before.clone();
     expect.extend([".gitignore".to_string(), "jonggrang.yaml".to_string()]);
     expect.sort();
-    assert_eq!(w.project_files(), expect, "{kind}: init wrote harness files");
+    assert_eq!(
+        w.project_files(),
+        expect,
+        "{kind}: init wrote harness files"
+    );
 
     // A running team: board p0, lead p1; agents beside it in the team tab.
     let f = w.root.join("jonggrang.yaml");
@@ -275,15 +279,27 @@ fn e2e(kind: &str) {
             .to_string(),
     )
     .unwrap();
-    w.ok(&["agent", "register", "--name", "lead", "--role", "lead", "--pane", "p1"]);
+    w.ok(&[
+        "agent", "register", "--name", "lead", "--role", "lead", "--pane", "p1",
+    ]);
 
     // A refused model/effort is refused by `agent add` too, naming the harness.
     let (model, effort) = selection(&w, kind);
     if (model, effort) != (Some("prov/model-x"), Some(Effort::High)) {
         let o = w.run(&[
-            "agent", "add", "--harness", kind, "--model", "prov/model-x", "--effort", "high",
+            "agent",
+            "add",
+            "--harness",
+            kind,
+            "--model",
+            "prov/model-x",
+            "--effort",
+            "high",
         ]);
-        assert!(!o.status.success(), "{kind}: model+effort should be refused");
+        assert!(
+            !o.status.success(),
+            "{kind}: model+effort should be refused"
+        );
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(err.contains(kind), "{kind}: {err}");
     }
@@ -308,18 +324,31 @@ fn e2e(kind: &str) {
     let launch = harness::launch_in(kind, &w.root, &bin, &w.config_dir()).unwrap();
     let m = harness::model_launch(kind, &w.root, model, effort).unwrap();
     for part in [&launch.args, &m.args] {
-        assert!(contains_run(&argv, part), "{kind}: {part:?} not in {argv:?}");
+        assert!(
+            contains_run(&argv, part),
+            "{kind}: {part:?} not in {argv:?}"
+        );
     }
     for (k, v) in launch.env.iter().chain(&m.env) {
-        assert_eq!(env[k].as_str(), Some(v.as_str()), "{kind}: env {k} in {env}");
+        assert_eq!(
+            env[k].as_str(),
+            Some(v.as_str()),
+            "{kind}: env {k} in {env}"
+        );
     }
     // Permission flags for an unattended agent.
     let perm: Vec<String> = (harness::get(kind).unwrap().launch_args)(true)
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert!(contains_run(&argv, &perm), "{kind}: {perm:?} not in {argv:?}");
-    assert!(env["JG_AGENT"].as_str().is_some_and(|s| !s.is_empty()), "{env}");
+    assert!(
+        contains_run(&argv, &perm),
+        "{kind}: {perm:?} not in {argv:?}"
+    );
+    assert!(
+        env["JG_AGENT"].as_str().is_some_and(|s| !s.is_empty()),
+        "{env}"
+    );
 
     // Shared files went to the config dir (codex takes inline flags only).
     for f in &launch.files {
@@ -331,7 +360,11 @@ fn e2e(kind: &str) {
         );
     }
     // Still no harness file in the project (agent add --save not given).
-    assert_eq!(w.project_files(), expect, "{kind}: agent add wrote into the project");
+    assert_eq!(
+        w.project_files(),
+        expect,
+        "{kind}: agent add wrote into the project"
+    );
 }
 
 macro_rules! e2e_tests {
@@ -382,7 +415,10 @@ fn detection_lists_every_available_kind_on_path() {
         assert_eq!(row["available"], true, "{row}");
         assert_eq!(row["installed"], true, "{row}");
         assert!(
-            row["path"].as_str().unwrap().starts_with(w.bin.to_str().unwrap()),
+            row["path"]
+                .as_str()
+                .unwrap()
+                .starts_with(w.bin.to_str().unwrap()),
             "{row}"
         );
     }
