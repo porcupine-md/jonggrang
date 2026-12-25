@@ -127,12 +127,34 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
 
+## Send text to the lead
+
+Any text on screen can go to the lead, with its source: the agent, its role
+and task, the tab and the time. The lead gets it as a link message.
+
+| Where | How |
+|---|---|
+| any candi pane | select text, right-click, **Send to lead…**, write a comment, `↵` |
+| any candi pane | copy text, then `ctrl+b y` |
+| a diff | `v` or a mouse drag selects lines, `c` opens the comment box. See [Diff viewer](#diff-viewer) |
+
+From a script: `jonggrang link quote --pane ID --text TEXT --comment TEXT`.
+Details: [Point the lead at any text](guide.md#point-the-lead-at-any-text).
+
 ## File viewer
 
 `jonggrang files` (the `files`, `changes` and `git` tabs). The header shows
-the views with their keys: `1` Files, `2` Uncommitted, `3` Git, `4`
-Changes. Press the key or click the tab. The bottom row shows the main keys
-of the current screen, ending with `? help`; `?` lists them all. Details:
+the views with their keys. Press the key or click the tab.
+
+| Key | View |
+|---|---|
+| `1` | Files: the tree, code and markdown preview |
+| `2` | Uncommitted: changed files and their diffs against HEAD |
+| `3` | Git: stage, commit, branches, stash, push and pull |
+| `4` | Changes: recent task commits and the uncommitted diff |
+
+The bottom row is the hint bar. It shows the main keys of the current
+screen and ends with `? help`. `?` lists them all. Details:
 [Files and git](files-and-git.md#files).
 
 ## Changes view

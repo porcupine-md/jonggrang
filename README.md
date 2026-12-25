@@ -17,7 +17,7 @@ leases. There are no worktrees and no per-agent branches.
 It is one binary. The terminal workspace, candi, is built in. candi is a
 fork of herdr. Source: [github.com/porcupine-md/jonggrang](https://github.com/porcupine-md/jonggrang).
 
-![Quickstart: install, onboard, up, and a worker claiming a task until the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart.gif)
+![Quickstart: install, onboard, then jonggrang up with its wizard (Team, Session with the shared default session preselected, Summary), attach, and a worker claiming a task until the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/quickstart/quickstart.gif)
 
 A real session: Claude Code, a lead and one worker, one small task.
 
@@ -68,6 +68,18 @@ The full tour: [Getting started](docs/guide.md).
 - A passing gate commits the task's files. A failing one sends the task to
   review.
 
+## What you get
+
+| Feature | What it does |
+|---|---|
+| Shared `default` session | every team opens as a space in one candi session, one space per project. `-s/--session NAME` picks another. [Sessions](docs/sessions.md) |
+| `jonggrang down` | stops this project's team. Other teams keep running. [Stop one team](docs/sessions.md#stop-one-team-down) |
+| Diff viewer | GitHub-style diffs: split or unified, file list, hunk jumps. [Diffs](docs/files-and-git.md#diffs) |
+| `changes` tab | recent task commits with their diffs. [Changes](docs/files-and-git.md#changes) |
+| Diff review | select lines in a diff, comment, send the comments to the lead. [Review a diff](docs/files-and-git.md#review-a-diff) |
+| Quote to the lead | select text in any pane, right-click **Send to lead…**. [Point the lead at any text](docs/guide.md#point-the-lead-at-any-text) |
+| Guards | hooks check every tool call: leases, secrets, identity. [Security](docs/security.md) |
+
 ## Add work
 
 The lead adds tasks itself. You can add them too, one at a time or a whole
@@ -107,11 +119,11 @@ All pages live in [docs/](docs/README.md).
 | [Onboarding](docs/onboarding.md) | `jonggrang onboard`, the setup wizard |
 | [Getting started](docs/guide.md) | first `up`, tasks and plans, starting and watching a team |
 | [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, harnesses, `team apply`, restarting agents |
-| [Keybindings](docs/keybindings.md) | terminal, pane menu and board keys |
+| [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; sending text to the lead |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down` |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
-| [Files and git](docs/files-and-git.md) | the file viewer, the diff viewer and the git UI |
+| [Files and git](docs/files-and-git.md) | the file viewer, the `changes` tab, the diff viewer and diff review, the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |
 | [Security](docs/security.md) | what agents cannot do, what was tested, what is not protected |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |

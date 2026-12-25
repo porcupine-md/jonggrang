@@ -44,6 +44,14 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   minutes. Each links to its docs page.
 - Sessions, guide, onboarding, commands and architecture pages describe
   the shared session, `down` and `-s/--session`.
+- New animations: the Quickstart GIF shows the up wizard's Session
+  step. The Sessions page has GIFs for the Session step, Sessions…,
+  the attach picker and `down`, all in the shared `default` session.
+- The README lists the shared session, `down`, the diff viewer, the
+  `changes` tab, diff review, quote to the lead and the security page.
+- `docs/commands.md` covers every command in `jonggrang --help`,
+  `link quote` and `security` included. `docs/keybindings.md` adds the
+  viewer tabs, the hint bar and the ways to send text to the lead.
 
 ### Upgrade notes
 

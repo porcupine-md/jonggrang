@@ -1,29 +1,55 @@
 # Useful commands
 
+## Set up and run a team
+
 | Command | What |
 |---|---|
-| `jonggrang onboard` | guided setup, re-runnable (alias `setup`): checks, harnesses, team, candi integrations and preferences, then a diff before writing; `--check` reports the machine only ([Onboarding](onboarding.md)) |
-| `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags (`set`); `apply [--dry-run] [--now]`: make the running team match the team file (restart changed agents, add and stop the rest) |
+| `jonggrang onboard` | guided setup, re-runnable. Alias `setup`. Checks, harnesses, team, integrations, preferences, then a diff before writing. `--check` only reports the machine. See [Onboarding](onboarding.md) |
+| `jonggrang team …` | `show [--global]` prints the team config. `set` changes it with the wizard's flags, no questions. `apply [--dry-run] [--now]` makes the running team match the team file |
+| `jonggrang up` | set the project up and start the team. The first run on a terminal opens a wizard: Team, Session, Summary. The team opens as a space in the shared `default` session. `-s/--session NAME` joins that session, or creates it. When the team already runs, `up` attaches. Also `--setup`, `--default`, `--no-interactive`, `--no-start`. See [Sessions](sessions.md) |
+| `jonggrang attach` | join the team's session. With more than one session on a terminal, a picker comes first. `-s/--session NAME` skips it. `--remote <ssh-target>` joins a team on another machine |
+| `jonggrang down` | stop this project's team. Its space closes and its agents are marked gone. Other teams' spaces and the `default` session keep running. Asks first when the team is busy. `-y/--yes` skips the question. See [Sessions](sessions.md#stop-one-team-down) |
+| `jonggrang branch …` | `[name]` starts a second team on its own branch worktree. `list`, `close`. Old name: `clone` |
+| `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, `reconnect`, `rename`, `enable`, `disable` |
+| `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `list`, `place`, `rename`, `register`. `restart --idle` or `--all [--include-lead] [--dry-run]` gives agents a fresh context |
+| `jonggrang layout <tab> [preset]` | show or change a tab's layout. `layout apply` moves agents to their placement tabs. `layout reset [--dry-run]` puts the whole workspace back to jonggrang.yaml |
+| `jonggrang compact on\|off\|status` | small-screen mode: workers and reviewers hidden, the board on its own tab. `off` undoes it |
+| `jonggrang pane …` | candi inside the team's space: `list`, `read`, `wait`, `send`, `keys`. Lead only: `prompt`, `split`, `close`, `move`, `focus`, `run`, `tab-create`, `tab-close`, `tab-rename` |
+
+## Tasks, messages and memory
+
+| Command | What |
+|---|---|
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
-| `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only ([below](#free-a-stuck-lease)) |
-| `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs); piped or with `--json` it prints plain text |
-| `jonggrang up` / `attach` | set the project up and start the team, or attach to it when it already runs (a stopped team session is restored; first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml; the team opens as a space in the shared `default` session unless `-s/--session NAME` (joined, or created when missing) says otherwise, see [Sessions](sessions.md)) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
-| `jonggrang down` | stop this project's team: close its space in its session and mark its agents gone; other teams' spaces and the `default` session keep running ([Sessions](sessions.md#stop-one-team-down)). Asks first when the team is busy; `--yes` skips the question |
-| `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
-| `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |
-| `jonggrang agent …` | `add`, `stop`, `restart` (a gone agent, or `--idle` / `--all [--include-lead] [--dry-run]` for a fresh context), `forget`, `prune`, `hide`, `show`, `rename`, `list`, `register` |
-| `jonggrang layout <tab> [preset]` | show or change a tab's layout (`layout apply`: agents to their placement tabs; `layout reset [--dry-run]`: the whole workspace back to jonggrang.yaml) |
-| `jonggrang compact on\|off\|status` | small-screen mode: hide workers and reviewers, board on its own tab; `off` undoes it |
-| `jonggrang board` / `watch` / `status` | orchestrator, interactive or plain |
-| `jonggrang files` / `git` | viewer and git UI |
-| `jonggrang link …` | `send`, `inbox`, `list` |
+| `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only. See [below](#free-a-stuck-lease) |
+| `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
+| `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
-| `jonggrang events` | event log |
-| `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost (`--json`, `--html FILE`) |
-| `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space; `--report` for a bug report ([below](#doctor)) |
-| `jonggrang skill` | the playbook agents read first (`skill --list`) |
-| `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
-| `jonggrang runtime …` | the embedded candi CLI |
+| `jonggrang security …` | the security review lane: `install`, `packet tN`, `gate`, `audit`. See [Security](security.md) |
+
+## Watch and inspect
+
+| Command | What |
+|---|---|
+| `jonggrang board` | the interactive board. It runs the orchestrator loop |
+| `jonggrang watch` | the same loop as plain text. Exits when every task is done |
+| `jonggrang status` | the board once: tasks, agents, leases, recent events |
+| `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits. See [Files and git](files-and-git.md) |
+| `jonggrang git` | the git UI: stage, commit, branches, stash, push and pull |
+| `jonggrang events` | the event log as NDJSON |
+| `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost. `--json`, `--html FILE` |
+| `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space. `--report` for a bug report. See [below](#doctor) |
+
+## Install, update and internals
+
+| Command | What |
+|---|---|
+| `jonggrang update` | replace this binary with the latest release. `--check`, `--version vX.Y.Z`, `--channel stable\|beta`, `-y/--yes`. See [Updating](update.md) |
+| `jonggrang harness list` | each harness: supported, installed, path, version, integration |
+| `jonggrang skill` | the playbook agents read first. `skill --list` lists the topics |
+| `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes. `review tN [--plan] [--here]`: the e2e review lane |
+| `jonggrang runtime …` | the embedded candi CLI, e.g. `runtime session list` |
+| `jonggrang hook` / `mcp` | used by the agents' harnesses, not typed by hand: the hook entry point and the MCP server |
 
 Every command takes `--root DIR`. Without it the project root is `$JG_ROOT`,
 else the nearest ancestor with `.jonggrang/`, else the git toplevel, else
