@@ -676,10 +676,6 @@ impl ClientShellState {
         }
     }
 
-    /// Routes mouse input through overlays, shell controls, and pane interactions.
-    ///
-    /// Hit-test order determines which overlapping control receives the event;
-    /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     /// How long after a drag the pane's app handled an OSC 52 write still
     /// counts as that pane's copy.
     const PANE_APP_COPY_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
@@ -708,6 +704,10 @@ impl ClientShellState {
         true
     }
 
+    /// Routes mouse input through overlays, shell controls, and pane interactions.
+    ///
+    /// Hit-test order determines which overlapping control receives the event;
+    /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
