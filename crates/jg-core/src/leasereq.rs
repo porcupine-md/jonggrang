@@ -204,6 +204,16 @@ impl SqliteLedger {
                     "no task leases `{path}`: just edit it (your lease extends on the first edit)"
                 )));
             };
+            // A parked lease has no live holder to ask.
+            if crate::leases_park::is_parked(l) {
+                return Err(Error::Refused(format!(
+                    "`{path}` holds uncommitted work of task {t}, which is not running (parked \
+                     lease). Nobody can release it from a pane: ask the lead to retry {t} (its \
+                     assignee finishes it) or to free it with `jonggrang lease release --task {t}`, \
+                     or task_wait {{path}} until it is free.",
+                    t = l.task_id
+                )));
+            }
             if let Some(r) = tx_reqs(
                 tx,
                 "WHERE status = ?1 AND from_task = ?2 AND to_task = ?3 AND path = ?4",

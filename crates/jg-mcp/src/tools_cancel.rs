@@ -66,5 +66,12 @@ fn task_cancel(srv: &Server, args: &Map<String, Value>) -> ToolOut {
             r.dropped_memory.join(", ")
         ));
     }
+    if !r.left_dirty.is_empty() {
+        out.push_str(&format!(
+            " Its uncommitted changes stay in the checkout and are no longer leased: {}. \
+             Give them to a task that will commit them, or have them reverted.",
+            r.left_dirty.join(", ")
+        ));
+    }
     Ok(out)
 }

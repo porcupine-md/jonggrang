@@ -385,7 +385,20 @@ fn is_gone(a: &AgentInfo) -> bool {
 /// its holder is gone. Each says what frees it.
 pub fn lease_checks(tasks: &[Task], leases: &[Lease], agents: &[AgentInfo]) -> Vec<Check> {
     let mut by_task: Vec<(&str, &str, Vec<&str>)> = Vec::new();
-    for l in leases {
+    // A parked lease of a task in review or blocked is expected: it keeps
+    // that task's uncommitted files. Stuck only once the task is gone or
+    // finished.
+    let parked_ok = |l: &&Lease| {
+        jg_core::is_parked(l)
+            && tasks.iter().any(|t| {
+                t.id == l.task_id
+                    && matches!(
+                        t.status,
+                        TaskStatus::Review | TaskStatus::Blocked | TaskStatus::Queued
+                    )
+            })
+    };
+    for l in leases.iter().filter(|l| !parked_ok(l)) {
         match by_task.iter_mut().find(|(t, _, _)| *t == l.task_id) {
             Some(e) => e.2.push(&l.glob),
             None => by_task.push((&l.task_id, &l.holder, vec![&l.glob])),

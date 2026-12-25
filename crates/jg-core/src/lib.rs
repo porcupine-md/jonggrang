@@ -17,12 +17,14 @@ pub mod agents;
 pub mod cancel;
 pub mod handoff;
 pub mod leasereq;
+pub mod leases_park;
 pub mod review;
 pub mod usage;
 
 pub(crate) use agents::tx_agent_model;
 pub use agents::{valid_profile_name, AgentModel};
 pub use glob::{matches as glob_matches, normalize as normalize_path, overlap as globs_overlap};
+pub use leases_park::{is_parked, PARKED as PARKED_HOLDER};
 
 /// `.jonggrang/state.db` under `root`. Shared with `jg_link::SqliteInbox`.
 pub fn db_path(root: &Path) -> PathBuf {
@@ -1357,6 +1359,8 @@ impl Ledger for SqliteLedger {
     }
 
     fn next_task(&self, agent: &str) -> Result<Option<Task>> {
+        // Parked files back at HEAD no longer hold anything.
+        self.prune_parked()?;
         self.write(|tx| {
             let info = tx_get_agent(tx, agent)?;
             let agent = info.id.as_str();
@@ -1395,6 +1399,17 @@ impl Ledger for SqliteLedger {
                 Some(agent),
                 t.note.as_deref(),
             )?;
+            // Claimed again: its parked files are under its own globs now.
+            let unparked = leases_park::tx_unpark(tx, &t.id)?;
+            if !unparked.is_empty() {
+                tx_emit(
+                    tx,
+                    "lease.unparked",
+                    Some(&t.id),
+                    Some(agent),
+                    &json!({ "paths": unparked, "why": "claimed" }),
+                )?;
+            }
             handoff::tx_rebind_leases(tx, &t.id, &t.paths, agent)?;
             tx_emit(
                 tx,
@@ -1455,6 +1470,10 @@ impl Ledger for SqliteLedger {
             }
             if !status.is_active() {
                 tx_release(tx, id)?;
+                // Review / blocked keep a parked lease on uncommitted work.
+                if matches!(status, TaskStatus::Review | TaskStatus::Blocked) {
+                    leases_park::tx_park(tx, &self.root, id, t.assignee.as_deref())?;
+                }
             }
             let assignee = if status == TaskStatus::Queued {
                 None
@@ -1623,6 +1642,7 @@ impl Ledger for SqliteLedger {
                     &json!({ "commit": note }),
                 )?;
             } else {
+                leases_park::tx_park(tx, &self.root, id, Some(agent))?;
                 tx_set(tx, id, TaskStatus::Review, Some(agent), Some(&gate.output))?;
                 tx_emit(
                     tx,
@@ -1646,7 +1666,8 @@ impl Ledger for SqliteLedger {
                     t.status.as_str()
                 )));
             }
-            tx_release(tx, id)?;
+            // Parked rows stay until the task is claimed again.
+            leases_park::tx_release_unparked(tx, id)?;
             tx_set(tx, id, TaskStatus::Queued, None, t.note.as_deref())?;
             tx_emit(
                 tx,

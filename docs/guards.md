@@ -16,12 +16,40 @@ A real claude worker is asked to edit a file another task leases: the hook block
 - An edit to a path nobody leases adds that path to the agent's own lease
   (auto-extend). Unplanned files are still tracked.
 - Leases are released when the task is done, goes to review, is blocked,
-  retried or cancelled.
+  retried or cancelled. A task in review or blocked keeps a parked lease
+  (see below).
 - `jonggrang lease list` shows who holds what.
 - Symlinks are checked twice: as written and as their real target.
 - Two tasks may not hold overlapping globs. Overlap is decided segment by
   segment. So `tests/codex*.rs` and `tests/policies.rs` can be leased by
   different tasks at once, and so can `assets/codex*` and `assets/opencode*`.
+
+### Parked leases
+
+A task whose gate fails goes to review, and a blocked task stops. Its
+edits are not committed yet. They stay in the shared checkout. So the task
+keeps a parked lease on those files.
+
+- A parked lease covers only the files the task touched that still differ
+  from HEAD, not the task's whole globs. A file another task leases now is
+  left out: it is that task's to commit.
+- Another task whose paths overlap a parked file is not handed out.
+  `jonggrang task list` and the board show it as
+  `waits lease: <task> (parked)`. An edit of a parked file by another task
+  is blocked like any leased file. `lease list` shows the holder as
+  `(parked)`.
+- The parked task itself is not blocked. After `jonggrang task retry <task>`
+  the next claim takes the files back under the task's own globs.
+- A parked lease ends when the task is claimed again, done or cancelled, or
+  when the file is back at HEAD (committed, reverted or removed). The lead
+  frees one with `jonggrang lease release --task <task>`.
+- A cancel leaves the task's uncommitted files in the checkout and lists
+  them (`task_cancel` result, `left_dirty` in the `task.cancelled` event).
+  Give them to a task that will commit them, or have them reverted.
+- `lease_request` on a parked file is refused: there is no live holder to
+  ask. Ask the lead to retry the task or to free the lease.
+- `jonggrang doctor` does not report a parked lease of a task in review,
+  blocked or queued as stuck.
 
 ## Bash
 

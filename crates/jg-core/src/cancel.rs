@@ -49,6 +49,10 @@ pub struct CancelResult {
     pub released: usize,
     /// Ids of the task's uncommitted memory nodes, removed with it.
     pub dropped_memory: Vec<String>,
+    /// Files the task touched that are still uncommitted: the cancel leaves
+    /// them in the checkout (and frees any parked lease on them). Someone
+    /// must commit, move or revert them.
+    pub left_dirty: Vec<String>,
 }
 
 /// Statuses a task may be cancelled from.
@@ -87,7 +91,8 @@ impl SqliteLedger {
     /// Its uncommitted memory nodes are removed afterwards
     /// ([`SqliteLedger::prune_cancelled_memory`]).
     pub fn cancel_task(&self, id: &str, by: &str, reason: &str) -> Result<CancelResult> {
-        let mut r = self.write(|tx| tx_cancel(tx, id, by, reason))?;
+        let root = self.root.clone();
+        let mut r = self.write(|tx| tx_cancel(tx, &root, id, by, reason))?;
         r.dropped_memory = self.prune_cancelled_memory(Some(id))?;
         Ok(r)
     }
@@ -171,7 +176,13 @@ impl SqliteLedger {
     }
 }
 
-fn tx_cancel(tx: &Transaction, id: &str, by: &str, reason: &str) -> Result<CancelResult> {
+fn tx_cancel(
+    tx: &Transaction,
+    root: &std::path::Path,
+    id: &str,
+    by: &str,
+    reason: &str,
+) -> Result<CancelResult> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(Error::Invalid(format!(
@@ -193,6 +204,8 @@ fn tx_cancel(tx: &Transaction, id: &str, by: &str, reason: &str) -> Result<Cance
     let by_id = crate::tx_find_agent(tx, by)?
         .map(|a| a.id)
         .unwrap_or_else(|| by.to_string());
+    // Before the release: what the cancel leaves dirty in the checkout.
+    let left_dirty = crate::leases_park::tx_dirty_touched(tx, root, id)?;
     let released = tx_release(tx, id)?;
     // Not active any more: tx_set also clears the task's own wait.
     tx_set(tx, id, TaskStatus::Cancelled, None, Some(reason))?;
@@ -225,6 +238,7 @@ fn tx_cancel(tx: &Transaction, id: &str, by: &str, reason: &str) -> Result<Cance
             "reason": reason,
             "by": tx_shown(tx, &by_id),
             "assignee": t.assignee,
+            "left_dirty": left_dirty,
         }),
     )?;
     let note = dep_note(id);
@@ -256,6 +270,7 @@ fn tx_cancel(tx: &Transaction, id: &str, by: &str, reason: &str) -> Result<Cance
         blocked,
         released,
         dropped_memory: Vec::new(),
+        left_dirty,
     })
 }
 

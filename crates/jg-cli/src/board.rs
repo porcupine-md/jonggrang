@@ -207,7 +207,9 @@ pub const DEADLOCK_SHOW_SECS: i64 = 300;
 
 /// Split dep-ready tasks the way `task_next` does: claimable ones, and the
 /// ones another task's lease blocks (task → the task holding that lease).
-/// A task's own lease rows do not block it (a handoff keeps them).
+/// A task's own lease rows do not block it (a handoff keeps them). A parked
+/// lease (uncommitted work of a task in review or blocked) shows as
+/// `<task> (parked)`.
 pub fn claimable(ready: &[Task], leases: &[Lease]) -> (HashSet<String>, HashMap<String, String>) {
     let mut ok = HashSet::new();
     let mut blocked = HashMap::new();
@@ -216,6 +218,9 @@ pub fn claimable(ready: &[Task], leases: &[Lease]) -> (HashSet<String>, HashMap<
             l.task_id != t.id && t.paths.iter().any(|g| jg_core::globs_overlap(g, &l.glob))
         });
         match holder {
+            Some(l) if jg_core::is_parked(l) => {
+                blocked.insert(t.id.clone(), format!("{} (parked)", l.task_id));
+            }
             Some(l) => {
                 blocked.insert(t.id.clone(), l.task_id.clone());
             }
@@ -229,6 +234,9 @@ pub fn claimable(ready: &[Task], leases: &[Lease]) -> (HashSet<String>, HashMap<
 
 pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let l = &p.ledger;
+    // Parked files back at HEAD hold nothing any more (no git call when
+    // nothing is parked).
+    let _ = l.prune_parked();
     let mut tasks = l.list_tasks(None)?;
     sort_newest_first(&mut tasks);
     let (ready, waits_lease) = claimable(&l.ready_tasks()?, &l.leases()?);
@@ -964,5 +972,14 @@ mod tests {
         assert!(!ok.contains("blocked"));
         assert_eq!(waits.get("blocked").map(String::as_str), Some("holder"));
         assert_eq!(waits.len(), 1);
+        // A parked file of a task in review blocks too, and says so.
+        let mut parked = lease("inreview", "docs/x.md");
+        parked.holder = jg_core::PARKED_HOLDER.into();
+        let (ok, waits) = claimable(&ready, &[parked]);
+        assert!(!ok.contains("free"));
+        assert_eq!(
+            waits.get("free").map(String::as_str),
+            Some("inreview (parked)")
+        );
     }
 }
