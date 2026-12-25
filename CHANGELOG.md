@@ -7,6 +7,109 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-26
+
+### Added
+
+- CI reactions. With `ci: {react: true}` in `jonggrang.yaml`, the board
+  watches the CI runs of commits pushed from this checkout. A failed run
+  becomes a fix task `ci-fix-<shortsha>-<job>`. Its goal holds the
+  failed steps and the last 150 log lines, redacted. Its paths are the
+  repo files named in the log. Its gate is the job's command when it
+  can be derived, else a default.
+- `max_attempts` (default 2) caps the fix tasks per job. After that the
+  lead gets a message. `pr_comments: true` also turns new pull request
+  comments into tasks.
+- `jonggrang ci status` lists watched commits, their runs and fix tasks.
+  `jonggrang ci watch [--sha SHA]` checks a commit now. The board header
+  shows a CI badge (✓, ✗ or …).
+- Watchdog for stuck agents. An agent is stuck when its context is at
+  90% or more, when it works for 15 minutes with no progress, or when it
+  repeats the same failing tool call 3 times. The board nudges it first.
+  If it stays stuck, the board requeues the task and restarts the agent
+  when the task has no edits, or asks for `task_handoff` when it has.
+  Then it tells the lead. Edits are never thrown away. Board rows show
+  `stuck: <reason>`. Config: `watchdog: {enabled, stuck_minutes,
+  context_handoff}`.
+- `jonggrang task revert <id>` undoes a done task's commits in one
+  `revert <id>: <title>` commit. It refuses when the files have
+  uncommitted changes, warns about later tasks on the same files
+  (`--yes` skips the question), and aborts cleanly on a conflict.
+  `--dry-run` lists the commits and files. The task becomes cancelled
+  with the note `reverted`. On the board, `R` on a done task asks, then
+  reverts it.
+- Issue import. `jonggrang task import --github [QUERY]`,
+  `--gitlab [QUERY]` or `--issues [QUERY]` (the detected forge) adds a
+  task per new issue, with `--dry-run` and `--limit`. Running it again
+  skips issues already imported. The board's `I` key imports too.
+- When an imported task is done, jonggrang comments on the issue with
+  the commit sha(s). `github: {close_issues: true}` also closes it. A
+  cancelled task gets a comment with the reason.
+- `defaults: {accept: ...}` in `jonggrang.yaml` gives imported tasks a
+  default gate.
+- Forges: CI reactions and issue import work on GitHub (`gh`) and
+  GitLab (`glab`). The forge is picked from the origin remote, or set
+  with `forge: github|gitlab`. `jonggrang doctor` shows the forge and
+  whether its CLI is installed and logged in.
+- Notifications: a candi toast with a sound plus an OS notification
+  when all tasks are done, a gate fails, a reviewer rejects a task, the
+  lead waits for you, a CI run fails or an agent is stuck. Repeats are
+  dropped and bursts are grouped. `jonggrang notify test` sends a
+  sample through every channel. `jonggrang notify show` prints the
+  settings. Doctor and onboarding have a Notifications line.
+- `lease_release {glob, commit: true}` hands a touched shared file to
+  another task. It commits only this task's change to that file as a
+  partial commit, `<id> (partial): <title>`, then frees it.
+
+### Changed
+
+- A gate that fails in the shared tree runs again in an isolated copy:
+  a temporary git worktree at HEAD with only the task's files. Passing
+  there means the failure came from other tasks' work, and the task is
+  done. Config: `gate: {isolate_on_fail, isolate_env, isolate_copy}`,
+  on by default. `task get` and the board show which run decided.
+- `lease_release` on a touched file now points to `commit: true`
+  instead of only refusing.
+
+### Security
+
+- Issue import takes `accept:` and `paths:` lines from an issue only
+  when its author has write access to the repo (Developer or above on
+  GitLab). A failed lookup counts as no access. Otherwise the task gets
+  `defaults.accept`, or is added blocked with no gate. Import prints
+  each ignored line.
+- `github: {trust_issue_lines: true}` skips that check. It is off by
+  default and dangerous.
+- Imported issue text and PR comments are wrapped in BEGIN/END
+  UNTRUSTED TEXT markers with the author. PR comments from authors
+  without write access never become tasks, and a comment never sets a
+  gate.
+- CI logs are redacted before they go into a task goal, GitLab tokens
+  included. Notifications never carry log text.
+
+### Docs
+
+- New pages: `docs/ci.md`, `docs/forges.md`, `docs/github.md` and
+  `docs/notifications.md`, linked from the docs index and the README.
+- `docs/guards.md` covers the isolated gate re-run and the partial
+  commit handoff. `docs/teams.md` has a Watchdog section.
+- `docs/guide.md` has an Undo a task section. `docs/commands.md` and
+  `docs/keybindings.md` cover `task revert`, `R`, `I`, `ci`, `notify`
+  and the new `task import` flags.
+- `docs/threat-model.md` adds the issue-import route.
+
+### Upgrade notes
+
+- Notifications are on by default. Turn them off with
+  `notify: {enabled: false}` in `~/.config/jonggrang/jonggrang.yaml`
+  or in a project's `jonggrang.yaml`. `os`, `toast` and `sound` turn single channels off,
+  and `events` picks which events notify.
+- CI reactions are off by default. Set `ci: {react: true}` in
+  `jonggrang.yaml` to turn them on. They need `gh` or `glab`, logged
+  in.
+- The isolated gate re-run is on by default. Untracked helpers your
+  gate needs must be listed in `gate: {isolate_copy: [...]}`.
+
 ## [0.34.0] - 2026-12-25
 
 ### Added
