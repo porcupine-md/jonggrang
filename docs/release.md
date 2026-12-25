@@ -139,6 +139,25 @@ v1.0.2, `oven-sh/setup-bun` v2.2.0, `dtolnay/rust-toolchain` v1,
 `dtolnay/rust-toolchain` has no release tags, only branches, so its comment
 stays `# v1`.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull
+request. It has two jobs:
+
+| Job | Runner | Runs |
+|---|---|---|
+| `check` | `ubuntu-latest` | action pin check, candi rustfmt, clippy, `cargo test --workspace`, candi library tests |
+| `macos` | `macos-15-intel` | build, `cargo test --workspace`, candi library tests, and the e2e scenarios `onboard`, `up-twice`, `up-wizard` and `worker-flow` with `--slow 3` |
+
+- The `macos` job exists because Linux CI missed two macOS-only bugs: the
+  tty input reader and the 1024-byte canonical line limit.
+- It uses the Intel runner. The arm64 runner queue is unreliable.
+- It is marked `continue-on-error` until it proves stable. A red `macos`
+  job shows in the checks but does not fail the workflow. Remove
+  `continue-on-error` after about ten green runs in a row.
+- Both jobs read the Rust toolchain from `rust-toolchain.toml` and use the
+  same cargo cache setup.
+
 ## Dry run
 
 To build everything without publishing:

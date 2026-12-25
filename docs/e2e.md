@@ -140,3 +140,21 @@ the host's bridge for that client exited.
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
+
+**In CI.** The `macos` job in `.github/workflows/ci.yml` runs on
+`macos-15-intel`:
+
+```bash
+./target/debug/jonggrang e2e run --slow 3 onboard up-twice up-wizard worker-flow
+```
+
+| Scenario | Covers |
+|---|---|
+| `onboard` | the onboard TUI in a candi pane |
+| `up-twice`, `up-wizard` | `up` and its first-run wizard |
+| `worker-flow` | agents start, claim a task, pass the gate, get reviewed |
+
+The job is `continue-on-error` for now. A failure shows in the checks but
+does not fail the workflow. See [Releasing, CI](release.md#ci). Linux CI
+runs no e2e scenarios. `cargo test --workspace` still runs `worker-flow`
+headless through the `e2e_smoke` test.
