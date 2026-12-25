@@ -8394,3 +8394,38 @@ fn no_handle_internal_event_bypass_in_module() {
         bypass_lines.join("\n  ")
     );
 }
+
+/// A workspace.create that fails answers with an error and leaves the server
+/// running: a failed request must never take the headless server down (on
+/// macOS CI the client only saw "receiving on a closed channel").
+#[test]
+fn failed_workspace_create_does_not_shut_down_the_server() {
+    let mut server = test_headless_server();
+    let workspaces_before = server.app.state.workspaces.len();
+    let request: api::schema::Request = serde_json::from_value(serde_json::json!({
+        "id": "create_fails",
+        "method": "workspace.create",
+        "params": { "source_workspace_id": "w_does_not_exist", "focus": false }
+    }))
+    .unwrap();
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request,
+        respond_to,
+        response_write_complete: None,
+    });
+    let response = response_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a failed create must still be answered");
+    let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert!(response.get("error").is_some(), "{response}");
+    assert_ne!(
+        response["error"]["code"], "server_unavailable",
+        "{response}"
+    );
+    assert!(!server.should_quit.load(Ordering::Acquire));
+    assert!(!server.app.state.should_quit);
+    assert!(!server.shutting_down);
+    assert_eq!(server.app.state.workspaces.len(), workspaces_before);
+    shutdown_test_runtimes(&mut server);
+}

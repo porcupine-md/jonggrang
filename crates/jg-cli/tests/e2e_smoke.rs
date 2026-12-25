@@ -25,8 +25,10 @@ fn scenarios() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e")
 }
 
-/// A fresh, short temp dir for one run (the sandbox's candi socket path
-/// must stay short), removed on drop.
+/// A fresh, short temp dir for one run, removed on drop. Keep it short: the
+/// sandbox's candi client socket, `<tmp>/jg-e2e-<id>/config/candi-dev/
+/// sessions/jg-e2e-<id>/candi-client.sock`, must fit macOS's 104-byte
+/// `sun_path`, and macOS resolves /tmp to /private/tmp (8 more bytes).
 struct PrivateTmp(PathBuf);
 
 impl PrivateTmp {
@@ -35,7 +37,7 @@ impl PrivateTmp {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
-        let p = PathBuf::from(format!("/tmp/jgsm-{}-{nanos:x}", std::process::id()));
+        let p = PathBuf::from(format!("/tmp/jg{nanos:x}"));
         std::fs::create_dir_all(&p).unwrap();
         PrivateTmp(p)
     }

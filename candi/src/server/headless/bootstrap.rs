@@ -100,8 +100,24 @@ pub fn run_server() -> io::Result<()> {
     });
 
     rt.shutdown_timeout(Duration::from_millis(100));
+    log_server_failure(&result);
     crate::logging::shutdown("server");
     result
+}
+
+/// The detached server's stderr is discarded, so an error that ends it (a
+/// socket that cannot be bound, a failed setup) must reach the log, or the
+/// only trace is a client's "receiving on a closed channel".
+fn log_server_failure(result: &io::Result<()>) {
+    if let Err(err) = result {
+        tracing::error!(
+            event = "server.failed",
+            subsystem = "server",
+            outcome = "error",
+            err = %err,
+            "candi server stopped with an error"
+        );
+    }
 }
 
 fn seed_startup_workspace_if_empty(app: &mut app::App) {
@@ -213,6 +229,7 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
     });
 
     rt.shutdown_timeout(Duration::from_millis(100));
+    log_server_failure(&result);
     crate::logging::shutdown("server");
     result
 }

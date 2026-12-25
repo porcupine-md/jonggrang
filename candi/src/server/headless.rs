@@ -331,7 +331,17 @@ impl HeadlessServer {
         let client_path = client_socket_path();
         prepare_socket_path(&client_path)?;
 
-        let listener = bind_local_listener(&client_path)?;
+        let listener = bind_local_listener(&client_path).map_err(|err| {
+            // A path past the OS limit (104 bytes on macOS) fails here.
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "cannot bind client socket {} ({} bytes): {err}",
+                    client_path.display(),
+                    client_path.as_os_str().len()
+                ),
+            )
+        })?;
         restrict_socket_permissions(&client_path)?;
         let client_socket_identity = socket_file_identity(&client_path)?;
         info!(path = %client_path.display(), "client protocol socket listening");

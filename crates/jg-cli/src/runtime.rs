@@ -453,8 +453,22 @@ fn session_socket(session: &str) -> Option<std::path::PathBuf> {
 }
 
 /// A socket path that cannot be bound fails here with the path, not as a
-/// silent server exit (the detached server's stderr is discarded).
+/// silent server exit (the detached server's stderr is discarded). The server
+/// also binds `<stem>-client.sock` next to `sock`, 7 bytes longer: that one
+/// is checked too (it is what failed on macOS CI).
 fn check_socket_len(sock: &Path) -> anyhow::Result<()> {
+    check_one_socket_len(sock)?;
+    check_one_socket_len(&client_socket_for(sock))
+}
+
+/// candi's client socket for the API socket `sock`: `<stem>-client.sock`
+/// in the same directory (candi's `derive_client_socket_from_api_socket`).
+fn client_socket_for(sock: &Path) -> std::path::PathBuf {
+    let stem = sock.file_stem().and_then(|s| s.to_str()).unwrap_or("candi");
+    sock.with_file_name(format!("{stem}-client.sock"))
+}
+
+fn check_one_socket_len(sock: &Path) -> anyhow::Result<()> {
     let len = sock.as_os_str().len();
     if len > MAX_SOCKET_PATH {
         bail!(
@@ -694,6 +708,13 @@ mod tests {
         let e = check_socket_len(Path::new(&long)).unwrap_err().to_string();
         assert!(e.contains("too long for a Unix socket"), "{e}");
         assert!(e.contains(&long), "{e}");
+        // The client socket is 7 bytes longer than the API socket: a path
+        // that fits only for the API socket is refused, naming the client one.
+        let dir = "a".repeat(MAX_SOCKET_PATH - "/candi.sock".len() - 1);
+        let edge = format!("/{dir}/candi.sock");
+        assert_eq!(edge.len(), MAX_SOCKET_PATH);
+        let e = check_socket_len(Path::new(&edge)).unwrap_err().to_string();
+        assert!(e.contains("candi-client.sock"), "{e}");
     }
 
     #[test]

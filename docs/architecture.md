@@ -75,11 +75,14 @@ There is no separate `candi` binary. `jg-cli` links candi as a library
   never uses herdr or an inherited `CANDI_SOCKET_PATH`. It starts that
   session's server when none is listening (`jonggrang runtime --session S
   server`, detached with `setsid`, waits up to 15 s for the socket). When
-  the session's socket path (`<candi config>/sessions/<S>/candi.sock`) is
-  too long for a Unix socket (103 bytes on macOS, 107 on Linux), `up`
-  fails at once with an error naming the path instead of starting a
-  server that cannot bind: use a shorter `HOME`/`XDG_CONFIG_HOME` or
-  session name. Integration tests that bind a fake candi socket use a
+  one of the session's socket paths (`<candi config>/sessions/<S>/candi.sock`
+  and the server's client socket `candi-client.sock` beside it, 7 bytes
+  longer) is too long for a Unix socket (103 bytes on macOS, 107 on
+  Linux), `up` fails at once with an error naming the path instead of
+  starting a server that cannot bind: use a shorter `HOME`/`XDG_CONFIG_HOME`
+  or session name. A candi server that fails to start or stops with an
+  error logs it at ERROR (`event="server.failed"`) in `candi-server.log`,
+  since the detached server's stderr is discarded. Integration tests that bind a fake candi socket use a
   short dir under `/tmp` (`crates/jg-cli/tests/common::short_tempdir`;
   `fakecandi` falls back to one), never a long `$TMPDIR`. So the
   flow is `jonggrang up`, then `jonggrang attach`. Without `--root`, `up`
