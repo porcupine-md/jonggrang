@@ -7,6 +7,36 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.31.5] - 2026-12-25
+
+### Added
+
+- Homebrew: `brew install porcupine-md/tap/jonggrang`. Each release bumps
+  the formula in the tap.
+- `jonggrang update` on a Homebrew install does not replace the binary. It
+  tells you to run `brew upgrade jonggrang`.
+- candi: right-click a space made by `jonggrang branch` (or the menu's
+  New branch…) to get Close branch….
+
+### Fixed
+
+- candi confirm dialogs wrap their detail line instead of cutting it off.
+- `jonggrang branch` no longer asks "Two team configs, use which?" in the
+  new worktree. The branch team uses the parent's config.
+- `up --lead none` is honoured in the written `jonggrang.yaml`.
+- `attach --remote` to a stopped session restarts its team's agents. The
+  "Connection reset by peer" line on detach is gone.
+- A bare image path pasted over `attach --remote` uploads like a drop.
+- Flaky tests: jg-cli `e2e_smoke` and candi `ssh_agent`.
+
+### Docs
+
+- README: one short Quickstart with copy-paste code blocks.
+- Images live in the porcupine-md/blobs repo, not in this repo.
+- New page: [docs/sessions.md](docs/sessions.md), switching sessions.
+- Animated GIFs recorded in candi for branches, the guide, guards, files
+  and git, teams, onboarding, remote and sessions.
+
 ## [0.31.4] - 2026-12-25
 
 0.31.3 was tagged but never published: the release workflow's macOS arm64
@@ -213,6 +243,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.31.5]: https://github.com/porcupine-md/jonggrang/compare/v0.31.4...v0.31.5
 [0.31.4]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.4
 [0.31.3]: https://github.com/porcupine-md/jonggrang/compare/v0.31.2...v0.31.3
 [0.31.2]: https://github.com/porcupine-md/jonggrang/compare/v0.31.1...v0.31.2
