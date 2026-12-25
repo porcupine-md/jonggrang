@@ -111,7 +111,8 @@ on these names. Do not change them without changing all three.
 
 Every `uses:` in `.github/workflows/` and `candi/.github/workflows/` is
 pinned to a full commit SHA. A `# vX.Y.Z` comment names the tag. Never pin
-to a bare `@vN` tag: CI checks for it.
+to a bare `@vN` tag. The CI step `Action pins use commit SHAs` in
+`.github/workflows/ci.yml` fails if one appears.
 
 To bump an action:
 

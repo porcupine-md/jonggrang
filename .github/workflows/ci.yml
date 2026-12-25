@@ -28,6 +28,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # Every action is pinned to a full commit SHA (docs/release.md,
+      # "Action pins"). Fail on a bare @vN tag.
+      - name: Action pins use commit SHAs
+        run: |
+          if grep -nE 'uses: [^@]+@v[0-9]' .github/workflows/*.yml candi/.github/workflows/*.yml; then
+            echo "::error::pin these actions to a full commit SHA with a # vX.Y.Z comment"
+            exit 1
+          fi
+
       # The toolchain version lives in the root rust-toolchain.toml (channel);
       # read it so CI, release and local development use the same compiler.
       - name: Read Rust toolchain
