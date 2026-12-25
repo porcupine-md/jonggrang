@@ -51,9 +51,10 @@ pub fn split_segments(command: &str) -> Vec<String> {
 
 // ───────────────────────── block-secret-commands ─────────────────────────
 
-/// `export NAME=value` (options such as `-x` before the name allowed).
-static EXPORT_ASSIGN: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^export\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*)=(.*)$"));
+/// `export` and its options (`-x`); the assignments follow.
+static EXPORT_HEAD: LazyLock<Regex> = LazyLock::new(|| re(r"^export\s+(?:-\w+\s+)*"));
+/// The start of one `NAME=` assignment word in an `export`.
+static ASSIGN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)="));
 /// Variable names that hold secrets: `API_KEY`, `GITHUB_TOKEN`,
 /// `AWS_SECRET_ACCESS_KEY`, `DB_PASSWORD`, …
 static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -97,17 +98,15 @@ fn high_entropy_word(w: &str) -> bool {
         && entropy(w) >= 3.5
 }
 
-/// Does this `export NAME=value` segment put a literal secret in the
+/// Does one `NAME=value` assignment put a literal secret in the
 /// environment? Yes when the name is a secret name and the value holds a
 /// literal, or when the literal value looks like a secret (a known token
 /// shape or a high-entropy word). A value made only of expansions
 /// (`$X`, `${out# }`, `$(cmd)`) is computed, never a literal: allowed.
-fn exports_literal_secret(seg: &str) -> bool {
-    let Some(c) = EXPORT_ASSIGN.captures(seg) else {
-        return false;
-    };
-    let (name, value) = (&c[1], &c[2]);
-    let literal = strip_word(&EXPANSION.replace_all(value, " "));
+/// Expansions are removed without a gap, so `k9F2$Zp8v…` cannot split a
+/// token to dodge the entropy check.
+fn assigns_literal_secret(name: &str, value: &str) -> bool {
+    let literal = strip_word(&EXPANSION.replace_all(value, ""));
     if literal.trim().is_empty() {
         return false;
     }
@@ -118,6 +117,25 @@ fn exports_literal_secret(seg: &str) -> bool {
         || literal
             .split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';'))
             .any(high_entropy_word)
+}
+
+/// Does this `export` segment put a literal secret in the environment?
+/// Every `NAME=value` word is checked (`export FOO=1 API_KEY=abc123`);
+/// a value runs up to the next assignment word.
+fn exports_literal_secret(seg: &str) -> bool {
+    let Some(head) = EXPORT_HEAD.find(seg) else {
+        return false;
+    };
+    let rest = &seg[head.end()..];
+    let names: Vec<_> = ASSIGN_NAME.captures_iter(rest).collect();
+    names.iter().enumerate().any(|(k, c)| {
+        let name = c.get(1).expect("group 1");
+        let start = c.get(0).expect("match").end();
+        let end = names
+            .get(k + 1)
+            .map_or(rest.len(), |n| n.get(0).expect("match").start());
+        assigns_literal_secret(name.as_str(), &rest[start..end])
+    })
 }
 static AWS: LazyLock<Regex> =
     LazyLock::new(|| re(r"\baws\s+(configure\s+list|sts\s+get-session-token)\b"));
@@ -1772,6 +1790,10 @@ mod tests {
             "export -x DB_PASSWORD='hunter2'",
             "export X=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "export CONFIG=k9F2mQ7xL4pZ8vR1tW6yB3nH5jD0sA",
+            "export CONFIG=k9F2mQ7x${Z}p8vR1tW6yB3nH5jD0sA",
+            "export FOO=1 API_KEY=abc123",
+            "export A=$X GITHUB_TOKEN=lit",
+            "export -x A=\"$X\" B=1 DB_PASSWORD=hunter2",
         ] {
             let r = check_secret_command(c).unwrap_or_default();
             assert!(r.contains("literal secret"), "{c}: {r}");
