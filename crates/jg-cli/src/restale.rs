@@ -327,13 +327,24 @@ pub fn tick_with(
 /// never take effect). They check between rounds with [`SelfWatch::check`]
 /// and re-exec the installed binary ([`reexec`]) with the same argv, cwd
 /// and env, so the board pane keeps its place.
+///
+/// What is watched is the path this process was started from ([`self_path`]:
+/// argv[0], looked up in `PATH` when it has no directory, symlinks kept so
+/// a Homebrew upgrade that repoints `bin/jonggrang` counts), never
+/// `$JONGGRANG_BIN`. It is compared with the file the process really runs
+/// ([`running_stamp`]: on Linux `/proc/self/exe`, which still stats the old
+/// inode after the installer's rename).
 pub struct SelfWatch {
     path: PathBuf,
-    /// Stamp of the file at `path` when this process started; `None` when
-    /// it was already replaced then (`/proc/self/exe` "(deleted)").
+    /// Stamp of the file this process runs; `None` when unknown (then any
+    /// file at `path` counts as a new build).
     start: Option<String>,
-    /// The stamp a re-exec was last attempted for: once per new build.
+    /// The stamp a re-exec was last attempted for: once per new build
+    /// (plus [`EXEC_RETRIES`] retries after a failed exec).
     tried: Option<String>,
+    /// Failed execs for `tried`, and when the last one failed.
+    failed: u32,
+    failed_at: Option<std::time::Instant>,
     /// Why the board still runs the old build, for its header.
     pub notice: Option<String>,
 }
@@ -358,16 +369,85 @@ pub const REEXEC_ENV: &str = "JG_BOARD_REEXEC";
 /// The line (and event) logged by a board that re-exec'd itself.
 pub const REEXEC_NOTE: &str = "board restarted on the new jonggrang build";
 
+/// A failed exec of a new build is retried this many times…
+pub const EXEC_RETRIES: u32 = 3;
+/// …this long apart (an install racing the exec, a full process table).
+pub const EXEC_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The path this process was started from: argv[0] made absolute (looked
+/// up in `PATH` when it has no `/`), when it is the file this process runs;
+/// else `current_exe` without Linux's " (deleted)".
+pub fn self_path() -> PathBuf {
+    let running = running_stamp();
+    let argv0 = std::env::args_os().next().map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    let path = std::env::var_os("PATH");
+    if let Some(p) = argv0.and_then(|a| resolve_argv0(&a, cwd.as_deref(), path.as_deref())) {
+        if running.is_none() || stamp(&p) == running {
+            return p;
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|p| live_exe(&p))
+        .unwrap_or_else(|| PathBuf::from("jonggrang"))
+}
+
+/// argv[0] as a path: absolute against `cwd` when it has a `/`, else the
+/// first executable file of that name in `path`.
+pub fn resolve_argv0(
+    a: &Path,
+    cwd: Option<&Path>,
+    path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if a.as_os_str().is_empty() {
+        return None;
+    }
+    if a.components().count() > 1 || a.is_absolute() {
+        return Some(if a.is_absolute() {
+            a.to_path_buf()
+        } else {
+            cwd?.join(a)
+        });
+    }
+    std::env::split_paths(path?)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(a))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    let Ok(m) = std::fs::metadata(p) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    m.is_file()
+}
+
+/// Stamp of the file this process runs. Linux: `/proc/self/exe`, which
+/// stats the running inode even once the installer renamed a new file over
+/// it. Elsewhere: `current_exe` now, so call it at startup.
+pub fn running_stamp() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(s) = stamp(Path::new("/proc/self/exe")) {
+        return Some(s);
+    }
+    let exe = std::env::current_exe().ok()?;
+    if exe.to_str().is_some_and(|s| s.ends_with(" (deleted)")) {
+        return None;
+    }
+    stamp(&exe)
+}
+
 impl SelfWatch {
-    /// For this process: the installed binary as it is now.
+    /// For this process: the path it was started from, and the file it runs.
     pub fn new() -> Self {
-        let replaced = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.to_str().map(|s| s.ends_with(" (deleted)")))
-            .unwrap_or(false);
-        let path = installed_exe();
-        let start = if replaced { None } else { stamp(&path) };
-        Self::at(path, start)
+        Self::at(self_path(), running_stamp())
     }
 
     /// Watch `path`, whose stamp at startup was `start`.
@@ -376,6 +456,8 @@ impl SelfWatch {
             path,
             start,
             tried: None,
+            failed: 0,
+            failed_at: None,
             notice: None,
         }
     }
@@ -396,9 +478,21 @@ impl SelfWatch {
             self.notice = None;
             return SelfStep::Fine;
         }
-        if enabled && self.tried.as_deref() != Some(now.as_str()) {
-            self.tried = Some(now);
-            return SelfStep::Reexec;
+        if enabled {
+            if self.tried.as_deref() != Some(now.as_str()) {
+                self.tried = Some(now);
+                self.failed = 0;
+                self.failed_at = None;
+                return SelfStep::Reexec;
+            }
+            // Same build, and its exec failed: retry a few times, spaced.
+            let due = self
+                .failed_at
+                .is_some_and(|t| t.elapsed() >= EXEC_RETRY_AFTER);
+            if due && self.failed <= EXEC_RETRIES {
+                self.failed_at = None;
+                return SelfStep::Reexec;
+            }
         }
         if self.notice.is_none() {
             self.notice = Some(SELF_NOTICE.to_string());
@@ -409,12 +503,22 @@ impl SelfWatch {
     /// `R` on the board: re-exec now, whatever was tried before.
     pub fn force(&mut self) -> SelfStep {
         self.tried = stamp(&self.path);
+        self.failed = 0;
+        self.failed_at = None;
         SelfStep::Reexec
     }
 
     /// [`reexec`] returned: keep running on the old build and say so.
     pub fn exec_failed(&mut self, e: &std::io::Error) {
+        self.failed += 1;
+        self.failed_at = Some(std::time::Instant::now());
         self.notice = Some(format!("{SELF_NOTICE} (restart failed: {e})"));
+    }
+
+    /// Tests: pretend the last failed exec was `ago` ago.
+    #[cfg(test)]
+    pub fn failed_ago(&mut self, ago: std::time::Duration) {
+        self.failed_at = std::time::Instant::now().checked_sub(ago);
     }
 }
 
@@ -447,8 +551,22 @@ pub fn reexec(_exe: &Path) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::Unsupported, "re-exec needs unix")
 }
 
-/// At board startup: if this process is a re-exec, log it once.
+/// At board startup: record what the board watches (event
+/// `board.self_watch`: path and stamps, to tell later why it did or did not
+/// restart) and, if this process is a re-exec, log that once.
 pub fn note_reexec(p: &Project, eng: &mut Engine) {
+    let path = self_path();
+    let _ = p.ledger.emit(
+        "board.self_watch",
+        None,
+        None,
+        json!({
+            "path": path,
+            "running": running_stamp(),
+            "installed": stamp(&path),
+            "version": env!("CARGO_PKG_VERSION"),
+        }),
+    );
     if std::env::var_os(REEXEC_ENV).is_none() {
         return;
     }

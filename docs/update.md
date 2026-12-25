@@ -83,6 +83,21 @@ v0.20.x are the old JavaScript line and have no such assets.
   once its task leaves its hands. The lead is never restarted: it gets a
   message saying how to reconnect its own server. `auto_restart_stale: false`
   in the team file turns this off.
+- The board (`jonggrang board`) and `jonggrang watch` restart themselves on
+  the new binary, in the same pane, with the same arguments, a round or two
+  after the file is replaced (about 2 s with the default `--interval 2`).
+  Between rounds each compares the file it runs with the file at the path it
+  was started from. That path is argv[0], looked up in `PATH` when the board
+  was started as plain `jonggrang`. Symlinks are kept, so a `brew upgrade`
+  that repoints `bin/jonggrang` counts. `$JONGGRANG_BIN` is not used. The
+  board re-execs that path once per new build. A failed exec is retried up to
+  3 times, 30 s apart. After that the header says
+  "jonggrang was updated — press R to restart the board", and `R` restarts
+  the board by hand. With `auto_restart_stale: false` the board only shows
+  that notice. A board started before 0.30 cannot restart itself: restart
+  it once by hand. Each start logs a `board.self_watch` event with the
+  watched path and both file stamps (`jonggrang events`); a restart logs
+  `board.reexec`.
 - A running candi session upgrades in place on the next `jonggrang up` or
   attach, and keeps its panes.
 

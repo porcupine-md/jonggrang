@@ -303,3 +303,70 @@ fn self_restart_follows_the_team_file() {
     std::fs::write(d.path().join("jonggrang.yaml"), team).unwrap();
     assert!(!self_enabled(d.path()));
 }
+
+#[test]
+fn board_retries_a_failed_exec_a_few_times_spaced() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = self_watch(&d);
+    reinstall(&w, "v2-build");
+    assert_eq!(w.check(true), SelfStep::Reexec);
+    let e = std::io::Error::other("busy");
+    for _ in 0..EXEC_RETRIES {
+        w.exec_failed(&e);
+        // Not before the spacing.
+        assert_eq!(w.check(true), SelfStep::Notice);
+        w.failed_ago(EXEC_RETRY_AFTER);
+        assert_eq!(w.check(true), SelfStep::Reexec);
+    }
+    w.exec_failed(&e);
+    w.failed_ago(EXEC_RETRY_AFTER);
+    // Out of retries for this build: the notice (R still works).
+    assert_eq!(w.check(true), SelfStep::Notice);
+    assert_eq!(w.force(), SelfStep::Reexec);
+    // Off: never retried.
+    let d2 = tempfile::tempdir().unwrap();
+    let mut off = self_watch(&d2);
+    reinstall(&off, "v2");
+    off.exec_failed(&e);
+    off.failed_ago(EXEC_RETRY_AFTER);
+    assert_eq!(off.check(false), SelfStep::Notice);
+}
+
+#[test]
+fn argv0_resolves_against_cwd_or_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    // `a/jonggrang` is not executable: skipped, as a shell would.
+    std::fs::write(a.join("jonggrang"), "x").unwrap();
+    let exe = b.join("jonggrang");
+    std::fs::write(&exe, "x").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([&a, &b]).unwrap();
+    let r = |s: &str| resolve_argv0(Path::new(s), Some(d.path()), Some(&path));
+    assert_eq!(r("jonggrang"), Some(exe.clone()));
+    assert_eq!(r("b/jonggrang"), Some(d.path().join("b/jonggrang")));
+    assert_eq!(r("/x/jonggrang"), Some(PathBuf::from("/x/jonggrang")));
+    assert_eq!(r("nope"), None);
+    assert_eq!(r(""), None);
+}
+
+#[test]
+fn a_symlinked_install_counts_when_its_target_changes() {
+    // Homebrew: bin/jonggrang -> Cellar/<version>/bin/jonggrang.
+    let d = tempfile::tempdir().unwrap();
+    let (v1, v2) = (d.path().join("v1"), d.path().join("v2"));
+    std::fs::write(&v1, "v1").unwrap();
+    std::fs::write(&v2, "v2-longer").unwrap();
+    let link = d.path().join("jonggrang");
+    std::os::unix::fs::symlink(&v1, &link).unwrap();
+    let mut w = SelfWatch::at(link.clone(), stamp(&v1));
+    assert_eq!(w.check(true), SelfStep::Fine);
+    let tmp = d.path().join("jonggrang.new");
+    std::os::unix::fs::symlink(&v2, &tmp).unwrap();
+    std::fs::rename(&tmp, &link).unwrap();
+    assert_eq!(w.check(true), SelfStep::Reexec);
+    assert_eq!(w.path(), link.as_path());
+}
