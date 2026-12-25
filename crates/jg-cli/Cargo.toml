@@ -31,3 +31,4 @@ jg-view = { path = "../jg-view" }
 
 [dev-dependencies]
 tempfile.workspace = true
+rusqlite.workspace = true

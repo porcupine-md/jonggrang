@@ -8,7 +8,7 @@
 //! no longer leases. A request whose holder's lease ended some other way
 //! (task done, blocked, …) is closed the next time requests are listed.
 //! Sending the link messages is the caller's job (the MCP tools).
-use crate::{glob, now, tx_canon, tx_current, tx_emit, tx_leases, Ctx, SqliteLedger};
+use crate::{glob, now, tx_canon, tx_current, tx_emit, tx_get_task, tx_leases, Ctx, SqliteLedger};
 use jg_proto::*;
 use rusqlite::{params, Connection, Row, Transaction};
 use serde::Serialize;
@@ -139,6 +139,15 @@ fn tx_answer(tx: &Transaction, id: i64, status: &str, answer: &str) -> Result<()
 /// were a path, which holds for the usual `dir/**` and `dir/*.rs` shapes.
 fn covers(outer: &str, inner: &str) -> bool {
     outer == inner || glob::matches(outer, inner)
+}
+
+/// The status of task `id`, or None when the ledger has no such task.
+fn tx_task_status(tx: &Transaction, id: &str) -> Result<Option<TaskStatus>> {
+    match tx_get_task(tx, id) {
+        Ok(t) => Ok(Some(t.status)),
+        Err(Error::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Close open requests whose task no longer leases their path (it finished,
@@ -342,6 +351,107 @@ impl SqliteLedger {
                 globs: targets,
                 answered,
             })
+        })
+    }
+
+    /// Free leases of any task, for the lead or a human (`jonggrang lease
+    /// release`). Selects every lease whose glob `glob` covers and/or that
+    /// `task` holds (at least one of the two). The task may be missing from
+    /// the ledger. Refused, freeing nothing, when nothing matches, or when a
+    /// matching lease belongs to a claimed, running or waiting task and
+    /// `force` is off. `dry_run` returns the selection and changes nothing.
+    /// Open requests for the freed paths are closed. `actor` is recorded in
+    /// the `lease.freed` event (None: a human).
+    pub fn free_leases(
+        &self,
+        glob_: Option<&str>,
+        task: Option<&str>,
+        force: bool,
+        dry_run: bool,
+        actor: Option<&str>,
+    ) -> Result<Vec<Lease>> {
+        let g = match glob_.map(|g| glob::normalize(g.trim())) {
+            Some(g) if g.is_empty() => return Err(Error::Other("empty glob".into())),
+            Some(g) => {
+                glob::validate(&g)?;
+                Some(g)
+            }
+            None => None,
+        };
+        let task = task.map(str::trim).filter(|t| !t.is_empty());
+        if g.is_none() && task.is_none() {
+            return Err(Error::Other("give a glob, a task, or both".into()));
+        }
+        self.write(|tx| {
+            let all = tx_leases(tx, "", &[])?;
+            let picked: Vec<Lease> = all
+                .iter()
+                .filter(|l| task.is_none_or(|t| l.task_id == t))
+                .filter(|l| g.as_deref().is_none_or(|g| covers(g, &l.glob)))
+                .cloned()
+                .collect();
+            if picked.is_empty() {
+                let what = match (&g, task) {
+                    (Some(g), Some(t)) => format!("task {t} holds no lease matching `{g}`"),
+                    (Some(g), None) => match all.iter().find(|l| covers(&l.glob, g)) {
+                        Some(l) => format!(
+                            "`{g}` is part of lease `{}` (task {}); free whole lease globs: \
+                             give `{}`",
+                            l.glob, l.task_id, l.glob
+                        ),
+                        None => format!("no lease matches `{g}`"),
+                    },
+                    (None, Some(t)) => format!("task {t} holds no leases"),
+                    (None, None) => unreachable!("checked above"),
+                };
+                return Err(Error::Refused(what));
+            }
+            let mut tasks: Vec<&str> = picked.iter().map(|l| l.task_id.as_str()).collect();
+            tasks.dedup();
+            let mut active = Vec::new();
+            for t in &tasks {
+                if let Some(s) = tx_task_status(tx, t)? {
+                    if matches!(
+                        s,
+                        TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting
+                    ) {
+                        active.push(format!("{t} ({})", s.as_str()));
+                    }
+                }
+            }
+            if !active.is_empty() && !force {
+                return Err(Error::Refused(format!(
+                    "{} still running: its agent may be editing those files. Restart or \
+                     cancel the task instead, or pass --force",
+                    active.join(", ")
+                )));
+            }
+            if dry_run {
+                return Ok(picked);
+            }
+            for l in &picked {
+                tx.execute(
+                    "DELETE FROM leases WHERE task_id = ?1 AND glob = ?2",
+                    params![l.task_id, l.glob],
+                )
+                .ctx("free lease")?;
+            }
+            for t in &tasks {
+                let globs: Vec<&str> = picked
+                    .iter()
+                    .filter(|l| l.task_id == *t)
+                    .map(|l| l.glob.as_str())
+                    .collect();
+                tx_emit(
+                    tx,
+                    "lease.freed",
+                    Some(t),
+                    actor,
+                    &json!({ "globs": globs, "forced": force && !active.is_empty() }),
+                )?;
+            }
+            tx_close_stale(tx)?;
+            Ok(picked)
         })
     }
 

@@ -438,7 +438,7 @@ pub fn stuck_fix(task: &str, status: Option<TaskStatus>, holder: &str) -> String
             format!("jonggrang agent restart {holder}  (or: {cancel})")
         }
         Some(TaskStatus::Done | TaskStatus::Approval | TaskStatus::Cancelled) | None => {
-            "no command frees this lease yet. Tell the lead, and attach `jonggrang doctor --report` to a bug report".into()
+            crate::lease::release_command(task)
         }
     }
 }

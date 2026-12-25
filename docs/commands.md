@@ -5,7 +5,7 @@
 | `jonggrang onboard` | guided setup, re-runnable (alias `setup`): checks, harnesses, team, candi integrations and preferences, then a diff before writing; `--check` reports the machine only ([Onboarding](onboarding.md)) |
 | `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags (`set`); `apply [--dry-run] [--now]`: make the running team match the team file (restart changed agents, add and stop the rest) |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
-| `jonggrang lease list` | who holds which glob |
+| `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only ([below](#free-a-stuck-lease)) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now |
 | `jonggrang up` / `attach` | set the project up and start the team, or attach to it when it already runs (a stopped team session is restored; first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
 | `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
@@ -75,10 +75,34 @@ What frees a stuck lease:
 | review, blocked | `jonggrang task retry <task>` |
 | queued | `jonggrang task cancel <task> --reason "stuck lease"` |
 | claimed, running, waiting, holder gone | `jonggrang agent restart <holder>`, or cancel the task as above |
-| done, approval, cancelled, or the task is gone | no command frees it yet. Tell the lead and attach `jonggrang doctor --report`. |
+| done, approval, cancelled, or the task is gone | `jonggrang lease release --task <task>` |
 
 `--report` prints a fenced plain-text block. It holds no environment values
 and no tokens. Your home directory shows as `~`.
+
+### Free a stuck lease
+
+`jonggrang lease release` frees leases that no agent will give up. Only the
+lead or a human may run it. MCP `lease_release` only gives up the caller's
+own globs.
+
+```bash
+jonggrang lease release --task t7             # every lease of task t7
+jonggrang lease release 'docs/**'             # every lease glob that docs/** covers
+jonggrang lease release 'src/**' --task t7    # only t7's leases under src/**
+jonggrang lease release --task t7 --dry-run   # show what would be freed
+jonggrang lease release --task t7 --force     # t7 is still running
+```
+
+| Rule | What happens |
+|---|---|
+| The task is done, approval, cancelled, review, blocked, queued, or missing from the ledger | freed |
+| The task is claimed, running or waiting | refused. With `--force`: freed, and its agent gets a link message |
+| The glob is inside a lease glob, such as `src/a.rs` for `src/**` | refused. The error names the whole glob to give |
+| Nothing matches | refused, nothing freed |
+
+Each freed task gets a `lease.freed` event. Open lease requests for the
+freed paths are closed.
 
 ## Session report
 

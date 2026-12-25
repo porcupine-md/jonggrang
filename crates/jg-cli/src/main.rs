@@ -23,6 +23,7 @@ mod globalsetup;
 mod harnesscmd;
 mod hook;
 mod identity;
+mod lease;
 mod link;
 mod memory;
 mod onboard;
@@ -372,6 +373,10 @@ pub enum TaskCmd {
 pub enum LeaseCmd {
     /// Who holds which glob.
     List,
+    /// Free leases no agent will give up, such as those of a done,
+    /// cancelled or missing task (lead or human only). Refuses a claimed,
+    /// running or waiting task's lease without --force.
+    Release(lease::ReleaseArgs),
 }
 
 #[derive(Subcommand)]
@@ -598,6 +603,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             task::run(&project::open(&root)?, c, json)
         }
         Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
+        Cmd::Lease(LeaseCmd::Release(a)) => lease::release(&project::open(&root)?, &a, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
         Cmd::Security(c) => security::run(&root, c, json),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),

@@ -72,6 +72,11 @@ own task touched a file under it) or replies why not; `lease_requests` lists
 the open ones. The lead sees `⇄ lease request #7: …` in its board update and
 steps in only if they cannot agree.
 
+A lease can outlive its task, for example when the task is done or gone
+from the ledger. `jonggrang doctor` reports it as a stuck lease. The lead or a
+human frees it with `jonggrang lease release --task <task>`. A running task's
+lease needs `--force`. See [Free a stuck lease](commands.md#free-a-stuck-lease).
+
 ## Split and handoff
 
 A task that turns out too big can be split
@@ -234,6 +239,7 @@ An agent cannot act as another agent, or as the lead, from Bash.
   | Group | Commands |
   |---|---|
   | tasks | `task add`, `task cancel`, `task retry`, `task import` |
+  | leases | `lease release` |
   | agents | `agent add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `rename` |
   | team | `team apply` |
 

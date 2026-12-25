@@ -75,9 +75,9 @@ fn doctor_finds_stuck_leases_and_says_what_frees_them() {
     assert!(c
         .iter()
         .any(|c| c.detail.contains("a.rs, b.rs held by done")));
-    assert!(fix("a.rs").starts_with("no command frees this lease yet"));
+    assert_eq!(fix("a.rs"), "jonggrang lease release --task done");
     assert!(fix("lib/**").starts_with("jonggrang agent restart worker-2"));
-    assert!(fix("x/**").starts_with("no command frees this lease yet"));
+    assert!(fix("x/**").starts_with("jonggrang lease release --task "));
 
     // Nothing stuck: one ok line.
     let c = lease_checks(&tasks, &leases[..1], &agents);
@@ -177,7 +177,7 @@ fn doctor_text_marks_levels_and_counts() {
 
 #[test]
 fn doctor_stuck_lease_fix_per_status() {
-    let none = "no command frees this lease yet. Tell the lead, and attach `jonggrang doctor --report` to a bug report";
+    let free = "jonggrang lease release --task t1";
     let cancel = "jonggrang task cancel t1 --reason \"stuck lease\"";
     let want = |s: Option<TaskStatus>| -> String {
         match s {
@@ -187,7 +187,7 @@ fn doctor_stuck_lease_fix_per_status() {
                 format!("jonggrang agent restart worker-1  (or: {cancel})")
             }
             Some(TaskStatus::Done | TaskStatus::Approval | TaskStatus::Cancelled) | None => {
-                none.into()
+                free.into()
             }
         }
     };
