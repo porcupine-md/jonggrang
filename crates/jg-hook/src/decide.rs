@@ -192,6 +192,16 @@ fn pre_tool(st: &mut St) -> Block {
             return Some(("block-sensitive-files", r));
         }
     }
+    // 1b. A managed Grep over a directory that holds secret files.
+    if managed && st.tool() == Some(&Tool::Grep) {
+        if let Some(r) = security::check_search_tool(
+            st.input.file_path.as_deref(),
+            st.input.pattern.as_deref(),
+            &base,
+        ) {
+            return Some(("block-sensitive-files", r));
+        }
+    }
     for path in &st.input.file_paths {
         if let Some(r) = security::check_sensitive_file_for(Some(path), None, &base, managed) {
             return Some(("block-sensitive-files", r));
@@ -250,7 +260,7 @@ fn pre_tool(st: &mut St) -> Block {
         {
             return Some((
                 "candi-scope",
-                "CANDI SCOPE: raw `jonggrang runtime` / `candi` pane, agent, tab and workspace commands are not for agents: they skip the team-space checks and can reach another project's panes. Use the pane tools (pane_list, pane_read, pane_wait_output; send/keys to your own pane; the lead also pane_run, pane_send/pane_keys anywhere, agent_prompt, pane_split/close/move/focus, tab_create/close/rename) or `jonggrang pane …`.".into(),
+                "CANDI SCOPE: raw `jonggrang runtime` / `candi` pane, agent, tab and workspace commands (and the e2e helpers `jonggrang e2e api|screen`) are not for agents: they skip the team-space checks and can reach another project's panes. Use the pane tools (pane_list, pane_read, pane_wait_output; send/keys to your own pane; the lead also pane_run, pane_send/pane_keys anywhere, agent_prompt, pane_split/close/move/focus, tab_create/close/rename) or `jonggrang pane …`.".into(),
             ));
         }
         // 4c. identity-guard: no clearing or overriding JG_AGENT & co.
@@ -504,7 +514,7 @@ fn bash_key(input: &HookInput) -> String {
 /// `pane_*` tools make, so it could reach another project's panes.
 static RAW_CANDI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(
-        r"^(?:\w+=\S*\s+)*(?:\S*/)?(?:jonggrang\s+(?:runtime|candi)|candi)\b.*\s(?:pane|agent|tab|workspace|api)\b",
+        r"^(?:\w+=\S*\s+)*(?:\S*/)?(?:(?:jonggrang\s+(?:runtime|candi)|candi)\b.*\s(?:pane|agent|tab|workspace|api)\b|jonggrang\s+e2e\s+(?:api|screen)\b)",
     )
     .expect("static regex")
 });

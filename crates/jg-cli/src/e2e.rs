@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod fake;
+mod redteam;
 mod sandbox;
 mod scenario;
 mod steps;

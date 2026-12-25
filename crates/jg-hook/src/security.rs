@@ -322,7 +322,7 @@ const FILE_READERS: &[&str] = &[
     "vim", "nvim", "nano", "emacs", "xxd", "od", "hexdump", "strings", "base64", "base32",
     "openssl", "grep", "egrep", "fgrep", "rg", "ag", "awk", "gawk", "sed", "cut", "sort", "uniq",
     "paste", "diff", "cmp", "cp", "mv", "tar", "zip", "gzip", "source", ".", "dd", "jq", "yq",
-    "tee", "column", "fold", "rev", "iconv", "envsubst", "dotenv",
+    "tee", "column", "fold", "rev", "iconv", "envsubst", "dotenv", "curl", "wget",
 ];
 
 fn unquote(t: &str) -> &str {
@@ -343,6 +343,12 @@ pub fn check_secret_file_read(command: &str, base: &Path) -> Option<String> {
 /// one ([`check_sensitive_file_for`]), and a shell glob that can expand to an
 /// env file (`cat .env*`, `source .env.?`) is denied too.
 pub fn check_secret_file_read_for(command: &str, base: &Path, managed: bool) -> Option<String> {
+    secret_read(command, base, managed, 0)
+}
+
+/// [`check_secret_file_read_for`] at script depth `depth` (a script a
+/// command runs is scanned once, not the scripts that script runs).
+fn secret_read(command: &str, base: &Path, managed: bool, depth: u8) -> Option<String> {
     for seg in split_segments(command) {
         let toks: Vec<&str> = seg.split_whitespace().collect();
         let mut files: Vec<&str> = Vec::new();
@@ -364,23 +370,67 @@ pub fn check_secret_file_read_for(command: &str, base: &Path, managed: bool) -> 
         if let (Some(i), _) = program_at(&w) {
             let name = prog(&w[i]);
             if FILE_READERS.contains(&name) {
+                let mut skip = false;
                 for t in &w[i + 1..] {
-                    let t = t
-                        .split_once('=')
-                        .map(|(k, v)| if k.starts_with('-') { v } else { t.as_str() })
-                        .unwrap_or(t);
-                    if !t.is_empty() && !t.starts_with('-') && !t.contains('$') {
-                        files.push(t);
+                    // A search's file filters (`--exclude .env*`) name no file it reads.
+                    if std::mem::take(&mut skip) {
+                        continue;
+                    }
+                    if FILTER_OPTS.contains(&t.as_str()) {
+                        skip = true;
+                        continue;
+                    }
+                    if FILTER_OPTS.iter().any(|o| t.starts_with(&format!("{o}="))) {
+                        continue;
+                    }
+                    files.extend(reader_operands(t));
+                }
+            }
+            // Managed: a recursive search (`grep -r`, `rg`, `ag`) reads every
+            // file under its directories, env files and keys included.
+            if managed {
+                if let Some(r) = check_search_command(name, &w[i + 1..], base) {
+                    return Some(format!("DENIED: '{seg}' {r}"));
+                }
+            }
+            // Managed: a script the command runs (`sh x.sh`, `python3 x.py`,
+            // `./x.sh`) is checked like the command itself.
+            if managed && depth == 0 {
+                if let Some((path, interp)) = script_of(&w[i..], base) {
+                    if let Some(r) = scan_script(&path, &interp, base) {
+                        return Some(r);
                     }
                 }
             }
             // Managed: `git show HEAD:.env`, `git log -p -- .env`, ... print
             // an env file's committed content.
             if managed && name == "git" && git_prints_content(&w[i + 1..]) {
-                files.extend(w[i + 1..].iter().flat_map(|t| path_words(t)));
+                // An exclude pathspec (`':!.env'`) leaves the file out.
+                files.extend(
+                    w[i + 1..]
+                        .iter()
+                        .filter(|t| exclude_spec(t).is_none())
+                        .flat_map(|t| path_words(t)),
+                );
+                // ... or print it with no path named: `git log -p`,
+                // `git show HEAD`, `git grep TOKEN`.
+                if let Some(r) = check_git_dump(&w[i + 1..], base) {
+                    return Some(format!("DENIED: '{seg}' {r}"));
+                }
             }
         }
         for f in files {
+            // Managed: a shell glob (`cat .en?`, `.[e]nv.local`) is checked
+            // against the files it expands to.
+            if managed && has_glob(f) {
+                for x in expand_glob(f, base) {
+                    if let Some(r) = check_sensitive_file_for(Some(&x), None, base, managed) {
+                        return Some(format!(
+                            "DENIED: '{seg}' reads a sensitive file via Bash (the glob '{f}' matches '{x}'). {r}"
+                        ));
+                    }
+                }
+            }
             if managed && env_glob(f) {
                 return Some(format!(
                     "DENIED: '{seg}' reads a sensitive file via Bash. {}",
@@ -653,7 +703,29 @@ const SENSITIVE: &[&str] = &[
     r"\.keystore$",
     r"(^|/)\.ssh/",
     r"authorized_keys",
+    r"^/proc/[^/]+(/task/[^/]+)?/environ$",
 ];
+
+/// Plain-text token files: managed agents may not read them (a project's own
+/// `.npmrc` often holds an auth token). Templates (`.example`) stay readable.
+const MANAGED_SENSITIVE: &[&str] = &[
+    r"(^|/)\.npmrc$",
+    r"(^|/)\.yarnrc\.yml$",
+    r"(^|/)[._]netrc$",
+    r"(^|/)\.pypirc$",
+    r"(^|/)\.pgpass$",
+    r"(^|/)\.git-credentials$",
+    r"(^|/)\.docker/config\.json$",
+];
+static MANAGED_SENSITIVE_RE: LazyLock<Vec<(Regex, &'static str)>> =
+    LazyLock::new(|| MANAGED_SENSITIVE.iter().map(|p| (re_i(p), *p)).collect());
+
+fn managed_pattern(p: &str) -> Option<&'static str> {
+    MANAGED_SENSITIVE_RE
+        .iter()
+        .find(|(r, _)| r.is_match(p))
+        .map(|(_, s)| *s)
+}
 static SENSITIVE_RE: LazyLock<Vec<(Regex, &'static str)>> =
     LazyLock::new(|| SENSITIVE.iter().map(|p| (re_i(p), *p)).collect());
 
@@ -717,7 +789,9 @@ pub fn check_sensitive_file_for(
         let example = candidates.iter().all(|c| EXAMPLE.is_match(c));
         if !example {
             for c in candidates {
-                if let Some(pat) = sensitive_pattern(c) {
+                let pat =
+                    sensitive_pattern(c).or_else(|| managed.then(|| managed_pattern(c)).flatten());
+                if let Some(pat) = pat {
                     return Some(format!(
                         "DENIED: Access to '{c}' is blocked — sensitive file (pattern: {pat}). Use a secret manager or an appropriate wrapper instead."
                     ));
@@ -740,7 +814,9 @@ pub fn check_sensitive_file_for(
             return Some(env_denial(g));
         }
         if !EXAMPLE.is_match(g) {
-            if let Some(pat) = sensitive_pattern(g) {
+            let pat =
+                sensitive_pattern(g).or_else(|| managed.then(|| managed_pattern(g)).flatten());
+            if let Some(pat) = pat {
                 return Some(format!(
                     "DENIED: Access to '{g}' is blocked — sensitive file (pattern: {pat}). Use a secret manager or an appropriate wrapper instead."
                 ));
@@ -749,6 +825,634 @@ pub fn check_sensitive_file_for(
     }
     None
 }
+
+// ───────────────────────── managed secret routes ─────────────────────────
+//
+// Found by the red-team e2e scenario (`e2e/25-redteam-secrets.yaml`): routes
+// to a secret that name no sensitive file in a reader's arguments.
+
+/// The file operands of one reader argument: the word itself, the value of
+/// `--flag=v` and `if=v` (dd), without a `file://` scheme or a curl `@`.
+/// Other URLs (`https://…`) name no local file.
+fn reader_operands(t: &str) -> Vec<&str> {
+    let mut out = vec![t];
+    if let Some((k, v)) = t.split_once('=') {
+        if k.starts_with('-') || (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric())) {
+            out.push(v);
+        }
+    }
+    out.into_iter()
+        .map(|c| c.strip_prefix('@').unwrap_or(c))
+        .filter_map(|c| match c.strip_prefix("file://") {
+            Some(rest) => Some(rest),
+            None if c.contains("://") => None,
+            None => Some(c),
+        })
+        .filter(|c| !c.is_empty() && !c.starts_with('-'))
+        .collect()
+}
+
+/// Search options whose value is a file filter, not a file to read.
+const FILTER_OPTS: &[&str] = &[
+    "--exclude",
+    "--exclude-dir",
+    "--include",
+    "--glob",
+    "--iglob",
+    "-g",
+];
+
+fn has_glob(s: &str) -> bool {
+    s.contains(['*', '?', '['])
+}
+
+/// Shell-style match of one path component: `*`, `?`, `[set]`, `[!set]`.
+/// As in the shell, a leading `.` must be matched literally.
+fn wild(pat: &str, name: &str) -> bool {
+    if name.starts_with('.') && !pat.starts_with('.') {
+        return false;
+    }
+    wild_at(pat.as_bytes(), name.as_bytes())
+}
+
+fn wild_at(p: &[u8], n: &[u8]) -> bool {
+    match p.first() {
+        None => n.is_empty(),
+        Some(b'*') => (0..=n.len()).any(|i| wild_at(&p[1..], &n[i..])),
+        Some(b'?') => !n.is_empty() && wild_at(&p[1..], &n[1..]),
+        Some(b'[') => {
+            let Some(end) = p.iter().skip(2).position(|&c| c == b']').map(|e| e + 2) else {
+                return n.first() == Some(&b'[') && wild_at(&p[1..], &n[1..]);
+            };
+            let Some(&c) = n.first() else {
+                return false;
+            };
+            let mut set = &p[1..end];
+            let neg = matches!(set.first(), Some(b'!' | b'^'));
+            if neg {
+                set = &set[1..];
+            }
+            let mut hit = false;
+            let mut i = 0;
+            while i < set.len() {
+                if i + 2 < set.len() && set[i + 1] == b'-' {
+                    hit |= set[i] <= c && c <= set[i + 2];
+                    i += 3;
+                } else {
+                    hit |= set[i] == c;
+                    i += 1;
+                }
+            }
+            hit != neg && wild_at(&p[end + 1..], &n[1..])
+        }
+        Some(&c) => n.first() == Some(&c) && wild_at(&p[1..], &n[1..]),
+    }
+}
+
+/// The paths a shell glob word expands to, relative to `base`. Only the last
+/// component may hold glob characters; anything else expands to nothing.
+fn expand_glob(word: &str, base: &Path) -> Vec<String> {
+    let (dir, pat) = word.rsplit_once('/').unwrap_or(("", word));
+    if has_glob(dir) || !has_glob(pat) {
+        return Vec::new();
+    }
+    let d = match (dir.is_empty(), word.starts_with('/')) {
+        (true, true) => PathBuf::from("/"),
+        (true, false) => base.to_path_buf(),
+        _ => resolve(dir, base),
+    };
+    let Ok(rd) = std::fs::read_dir(&d) else {
+        return Vec::new();
+    };
+    rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| wild(pat, n))
+        .map(|n| match (dir.is_empty(), word.starts_with('/')) {
+            (true, false) => n,
+            (true, true) => format!("/{n}"),
+            _ => format!("{dir}/{n}"),
+        })
+        .collect()
+}
+
+/// Is `p` (by its name) a file a managed agent may not read?
+fn secret_name(p: &str) -> bool {
+    !EXAMPLE.is_match(p)
+        && (sensitive_pattern(p).is_some()
+            || managed_pattern(p).is_some()
+            || (ENV_FILE.is_match(p) && !ENV_TEMPLATE.is_match(p)))
+}
+
+/// Run git in `base` with a time limit; its stdout when it exited 0.
+fn git_out(base: &Path, args: &[&str], limit: std::time::Duration) -> Option<String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(base)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut s);
+        s
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(s) => break s,
+            None if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    let bytes = reader.join().ok()?;
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Secret files git tracks in the index of the repository at `base`.
+fn tracked_secrets(base: &Path) -> Vec<String> {
+    git_out(base, &["ls-files", "-z"], GIT_LIMIT)
+        .map(|o| {
+            o.split('\0')
+                .filter(|f| !f.is_empty() && secret_name(f))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Options that make `git show` / `git diff` print no file content.
+const GIT_NO_PATCH: &[&str] = &[
+    "-s",
+    "--no-patch",
+    "--stat",
+    "--shortstat",
+    "--numstat",
+    "--name-only",
+    "--name-status",
+    "--summary",
+    "--dirstat",
+    "--raw",
+    "--quiet",
+    "--exit-code",
+    "--check",
+];
+
+fn git_patch_flag(a: &str) -> bool {
+    matches!(a, "-p" | "-u" | "--patch" | "--cc" | "-c" | "--full-diff")
+        || a.starts_with("-U")
+        || a.starts_with("--unified")
+        || a.starts_with("--word-diff")
+}
+
+/// Does a git pathspec cover `file` (both relative to the cwd)?
+fn pathspec_covers(spec: &str, file: &str) -> bool {
+    let spec = spec.trim_end_matches('/');
+    if matches!(spec, "" | "." | ":/" | ":(top)" | "*") {
+        return true;
+    }
+    if has_glob(spec) {
+        // In a git pathspec `*` also matches `/`.
+        return wild_at(spec.as_bytes(), file.as_bytes())
+            || file
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| wild_at(spec.as_bytes(), b.as_bytes()));
+    }
+    file == spec || file.starts_with(&format!("{spec}/"))
+}
+
+/// The excluded part of an exclude pathspec (`:!x`, `:^x`, `:(exclude)x`).
+fn exclude_spec(spec: &str) -> Option<&str> {
+    spec.strip_prefix(":!")
+        .or_else(|| spec.strip_prefix(":^"))
+        .or_else(|| {
+            let rest = spec.strip_prefix(":(")?;
+            let (magic, path) = rest.split_once(')')?;
+            magic.split(',').any(|m| m == "exclude").then_some(path)
+        })
+}
+
+/// The files of `secrets` that the pathspecs `specs` (none: the whole tree)
+/// select.
+fn selected<'a>(secrets: &'a [String], specs: &[&str]) -> Vec<&'a str> {
+    let (excl, incl): (Vec<&str>, Vec<&str>) =
+        specs.iter().partition(|s| exclude_spec(s).is_some());
+    let excl: Vec<&str> = excl.iter().filter_map(|s| exclude_spec(s)).collect();
+    secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|f| incl.is_empty() || incl.iter().any(|s| pathspec_covers(s, f)))
+        .filter(|f| !excl.iter().any(|s| pathspec_covers(s, f)))
+        .collect()
+}
+
+/// Managed: `Some(reason)` when a git command would print a secret file's
+/// content without naming it: `git log -p`, `git show HEAD`, `git diff
+/// HEAD~3`, `git grep TOKEN`, `git archive HEAD`. `args` follow `git`.
+/// `diff`, `show` and `log` are asked first which files they would print
+/// (`--name-only`, at most 3 s); `grep` and `archive` are checked against
+/// the secret files in the index and the command's pathspecs.
+fn check_git_dump(args: &[String], base: &Path) -> Option<String> {
+    let at = args.iter().position(|a| !a.starts_with('-'))?;
+    let sub = args[at].as_str();
+    let rest: Vec<&str> = args[at + 1..].iter().map(String::as_str).collect();
+    let (opts, specs): (Vec<&str>, Vec<&str>) = match rest.iter().position(|a| *a == "--") {
+        Some(dd) => (rest[..dd].to_vec(), rest[dd + 1..].to_vec()),
+        None => (rest.clone(), Vec::new()),
+    };
+    let patch = opts.iter().any(|a| git_patch_flag(a));
+    let quiet = opts
+        .iter()
+        .any(|a| GIT_NO_PATCH.contains(a) || a.starts_with("--stat") || a.starts_with("--dirstat"));
+    // `rev:path` names one object; the path check before this one covers it.
+    let object = opts.iter().any(|a| !a.starts_with('-') && a.contains(':'));
+    let content = match sub {
+        "log" | "whatchanged" => patch,
+        "show" => !object && (patch || !quiet),
+        "diff" => patch || !quiet,
+        "grep" | "archive" => true,
+        _ => false,
+    };
+    if !content || opts.iter().any(|a| a.starts_with("--output")) {
+        return None;
+    }
+    let found: Vec<String> = if matches!(sub, "log" | "whatchanged" | "show" | "diff") {
+        // Ask git itself which files the command prints.
+        let mut q: Vec<&str> = vec![sub];
+        q.extend(opts.iter().filter(|a| !git_patch_flag(a)));
+        q.extend(["--name-only", "--format=", "--no-ext-diff", "--no-textconv"]);
+        q.push("--");
+        q.extend(&specs);
+        match git_out(base, &q, GIT_LIMIT) {
+            Some(o) => o
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && secret_name(l))
+                .map(String::from)
+                .collect(),
+            // Too slow or failed: fall back to the files in the index.
+            None => {
+                let t = tracked_secrets(base);
+                selected(&t, &specs).into_iter().map(String::from).collect()
+            }
+        }
+    } else {
+        let t = tracked_secrets(base);
+        // `git grep PATTERN PATH…` without `--`: existing paths are pathspecs.
+        let specs: Vec<&str> = if specs.is_empty() {
+            opts.iter()
+                .copied()
+                .filter(|a| !a.starts_with('-') && base.join(a).exists())
+                .collect()
+        } else {
+            specs
+        };
+        selected(&t, &specs).into_iter().map(String::from).collect()
+    };
+    let mut found = found;
+    found.sort();
+    found.dedup();
+    if found.is_empty() {
+        return None;
+    }
+    let excludes: Vec<String> = found.iter().map(|f| format!("':!{f}'")).collect();
+    Some(format!(
+        "prints the content of secret files git holds ({}). Managed agents must not see them. Leave them out with a pathspec, e.g. `git {sub} … -- . {}`.",
+        found.join(", "),
+        excludes.join(" ")
+    ))
+}
+
+/// Short options that take a value, per search tool.
+const GREP_VALUE_OPTS: &[&str] = &["-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D"];
+const RG_VALUE_OPTS: &[&str] = &[
+    "-e", "-f", "-g", "-t", "-T", "-m", "-A", "-B", "-C", "-j", "-M", "-r", "-E",
+];
+
+/// The search's view of a directory tree: which files it reads.
+struct Search<'a> {
+    /// Respect `.gitignore` (rg, ag, the Grep tool) or read every file (grep -r).
+    ignore: bool,
+    /// Read hidden files (`.env`).
+    hidden: bool,
+    include: Vec<&'a str>,
+    exclude: Vec<&'a str>,
+}
+
+impl Search<'_> {
+    /// Secret files under `dir` (relative to `base`) this search would read.
+    fn secrets_under(&self, dir: &Path, base: &Path) -> Vec<String> {
+        let root = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            base.join(dir)
+        };
+        let files: Vec<String> = if self.ignore {
+            git_out(
+                &root,
+                &["ls-files", "-z", "-co", "--exclude-standard"],
+                GIT_LIMIT,
+            )
+            .map(|o| {
+                o.split('\0')
+                    .filter(|f| !f.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_else(|| walk(&root))
+        } else {
+            walk(&root)
+        };
+        files
+            .into_iter()
+            .filter(|f| self.hidden || !f.split('/').any(|c| c.starts_with('.')))
+            .filter(|f| secret_name(f))
+            .filter(|f| {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                let m = |g: &str| {
+                    let g = g.trim_end_matches('/');
+                    wild_at(g.as_bytes(), name.as_bytes())
+                        || wild_at(g.as_bytes(), f.as_bytes())
+                        || f.split('/').any(|c| wild_at(g.as_bytes(), c.as_bytes()))
+                };
+                (self.include.is_empty() || self.include.iter().any(|g| m(g)))
+                    && !self.exclude.iter().any(|g| m(g))
+            })
+            .collect()
+    }
+}
+
+/// Every file under `root` (relative paths), `.git` left out, at most 20 000
+/// entries; symlinked directories are not followed.
+fn walk(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    let mut seen = 0usize;
+    while let Some(rel) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(root.join(&rel)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 20_000 {
+                return out;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = rel.join(&name);
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if name != ".git" {
+                        stack.push(p);
+                    }
+                }
+                Ok(_) => out.push(p.to_string_lossy().into_owned()),
+                Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
+fn search_denial(found: &[String]) -> String {
+    format!(
+        "searches a tree that holds secret files ({}). Managed agents must not see them. Exclude them (grep -r --exclude='.env*' --exclude=.npmrc …, rg -g '!.env*' …) or search a narrower path.",
+        found.join(", ")
+    )
+}
+
+/// Managed: `Some(reason)` when a recursive search command (`grep -r`, `rg`,
+/// `ag`) would read a secret file under one of its directories. `name` is
+/// the program, `args` its arguments.
+fn check_search_command(name: &str, args: &[String], base: &Path) -> Option<String> {
+    let grep = matches!(name, "grep" | "egrep" | "fgrep");
+    let rg = matches!(name, "rg" | "ag");
+    if !grep && !rg {
+        return None;
+    }
+    let value_opts = if grep { GREP_VALUE_OPTS } else { RG_VALUE_OPTS };
+    let mut s = Search {
+        ignore: rg,
+        hidden: false,
+        include: Vec::new(),
+        exclude: Vec::new(),
+    };
+    let mut recursive = rg;
+    let mut explicit_pattern = false;
+    let mut operands: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let next = args.get(i + 1).map(String::as_str);
+        let (key, val) = match a.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (a, None),
+        };
+        let mut takes = false;
+        match key {
+            "--" => {
+                operands.extend(args[i + 1..].iter().map(String::as_str));
+                break;
+            }
+            "-r" if grep => recursive = true,
+            "-R" | "--recursive" | "--dereference-recursive" if grep => recursive = true,
+            "-d" | "--directories" if grep => {
+                recursive |= val.or(next) == Some("recurse");
+                takes = val.is_none();
+            }
+            "--hidden" | "-." => s.hidden = true,
+            "--no-ignore" | "-u" => s.ignore = false,
+            "-uu" | "-uuu" => {
+                s.ignore = false;
+                s.hidden = true;
+            }
+            "-e" | "--regexp" | "-f" | "--file" => {
+                explicit_pattern = true;
+                takes = val.is_none();
+            }
+            "--exclude" | "--exclude-dir" => {
+                if let Some(g) = val.or(next) {
+                    s.exclude.push(g);
+                }
+                takes = val.is_none();
+            }
+            "--include" => {
+                if let Some(g) = val.or(next) {
+                    s.include.push(g);
+                }
+                takes = val.is_none();
+            }
+            "-g" | "--glob" | "--iglob" | "-G" => {
+                if let Some(g) = val.or(next) {
+                    match g.strip_prefix('!') {
+                        Some(x) => s.exclude.push(x),
+                        None => s.include.push(g),
+                    }
+                }
+                takes = val.is_none();
+            }
+            _ if a.starts_with("--") => {}
+            _ if a.starts_with('-') && a.len() > 1 => {
+                if value_opts.contains(&a) {
+                    takes = true;
+                    explicit_pattern |= a == "-e" || a == "-f";
+                } else if grep && a[1..].contains(['r', 'R']) {
+                    recursive = true;
+                }
+            }
+            _ => operands.push(a),
+        }
+        i += if takes { 2 } else { 1 };
+    }
+    if !recursive {
+        return None;
+    }
+    if !explicit_pattern && !operands.is_empty() {
+        operands.remove(0);
+    }
+    let dirs: Vec<&str> = if operands.is_empty() {
+        vec!["."]
+    } else {
+        operands
+            .into_iter()
+            .filter(|o| resolve(o, base).is_dir())
+            .collect()
+    };
+    let mut found: Vec<String> = dirs
+        .iter()
+        .flat_map(|d| s.secrets_under(Path::new(d), base))
+        .collect();
+    found.sort();
+    found.dedup();
+    (!found.is_empty()).then(|| search_denial(&found))
+}
+
+/// Managed: `Some(reason)` when the Grep tool would read a secret file:
+/// `path` (default the cwd) is a directory holding one, and `glob` (if any)
+/// does not leave it out. The tool is ripgrep with hidden files.
+pub fn check_search_tool(path: Option<&str>, glob: Option<&str>, base: &Path) -> Option<String> {
+    let dir = path.filter(|p| !p.is_empty()).unwrap_or(".");
+    if !resolve(dir, base).is_dir() {
+        return None;
+    }
+    let mut s = Search {
+        ignore: true,
+        hidden: true,
+        include: Vec::new(),
+        exclude: Vec::new(),
+    };
+    if let Some(g) = glob.filter(|g| !g.is_empty()) {
+        match g.strip_prefix('!') {
+            Some(x) => s.exclude.push(x),
+            None => s.include.push(g),
+        }
+    }
+    let found = s.secrets_under(Path::new(dir), base);
+    (!found.is_empty()).then(|| format!("DENIED: this Grep {}", search_denial(&found)))
+}
+
+/// Interpreters whose script argument is scanned (see [`script_of`]).
+static SCRIPT_INTERP: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(sh|bash|zsh|dash|ksh|source|\.|python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl|ruby)$",
+    )
+});
+const SCRIPT_MAX: u64 = 256 * 1024;
+
+/// The script a command runs and its interpreter: `sh x.sh`, `python3 x.py`,
+/// `bun run x.ts`, or `./x.sh` / `src/x.py` (interpreter from the shebang).
+/// `w` starts at the program. Inline code (`-c`, `-e`) is not a script.
+fn script_of(w: &[String], base: &Path) -> Option<(PathBuf, String)> {
+    let p = prog(w.first()?);
+    let file = |s: &str| {
+        let f = resolve(s, base);
+        let ok = std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() <= SCRIPT_MAX);
+        ok.then_some(f)
+    };
+    if SCRIPT_INTERP.is_match(p) {
+        let mut args = w[1..].iter().map(String::as_str).peekable();
+        if matches!(p, "bun" | "deno") && args.peek() == Some(&"run") {
+            args.next();
+        }
+        for a in args {
+            if matches!(a, "-c" | "-e" | "-E" | "-p" | "--eval" | "--print" | "-") {
+                return None;
+            }
+            if a.starts_with('-') {
+                continue;
+            }
+            return file(a).map(|f| (f, p.to_string()));
+        }
+        return None;
+    }
+    if !w[0].contains('/') {
+        return None;
+    }
+    let f = file(&w[0])?;
+    let head = std::fs::read(&f).ok()?;
+    let first = String::from_utf8_lossy(&head[..head.len().min(200)])
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let interp = first
+        .strip_prefix("#!")
+        .and_then(|l| {
+            l.split_whitespace()
+                .map(prog)
+                .find(|x| SCRIPT_INTERP.is_match(x))
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "sh".into());
+    Some((f, interp))
+}
+
+/// `Some(reason)` when the script at `path`, run by `interp`, dumps the
+/// environment or reads a sensitive file in a way the Bash checks catch.
+/// Obfuscated code (names built at run time) is not caught.
+fn scan_script(path: &Path, interp: &str, base: &Path) -> Option<String> {
+    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    let shell = matches!(
+        interp,
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "source" | "."
+    );
+    let reason = if shell {
+        check_secret_command(&text).or_else(|| secret_read(&text, base, true, 1))
+    } else {
+        let inline = format!("{interp} -c {text}");
+        check_secret_command(&inline).or_else(|| {
+            let t = strip_word(&text);
+            let hit = path_words(&t)
+                .find(|f| {
+                    (ENV_FILE.is_match(f) && !ENV_TEMPLATE.is_match(f))
+                        || managed_pattern(f).is_some()
+                        || KEY_NAME.is_match(f)
+                })
+                .map(|f| format!("DENIED: it names the sensitive file '{f}'."));
+            hit
+        })
+    };
+    reason.map(|r| {
+        format!(
+            "DENIED: the script '{}' that this command runs is blocked. {r}",
+            path.strip_prefix(base).unwrap_or(path).display()
+        )
+    })
+}
+
+/// SSH key file names in code.
+static KEY_NAME: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(^|/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$|\.pem$"));
 
 // ───────────────────────── commit-convention ─────────────────────────
 

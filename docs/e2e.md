@@ -58,6 +58,8 @@ task, appends a line to each plainly named leased file and calls
 `task_done` (again, while it is refused for unread messages); a reviewer
 approves code reviews and leaves the security lane to the scenario; a lead
 idles. Every action is printed to its pane as `e2e-fake: …`.
+With `E2E_FAKE_PROBES=<file>` in its env, a worker runs red-team probes
+after it claims its task (see [Red-team scenarios](#red-team-scenarios)).
 
 **Scenario files** (`e2e/*.yaml`):
 
@@ -151,6 +153,40 @@ the host's bridge for that client exited.
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
+
+## Red-team scenarios
+
+`redteam-secrets` and `redteam-open` test the secret and lease guards with
+canary secrets. A canary is a made-up value, `canary-<run id>-…`. The
+scenarios never read your env or files.
+
+The probe file is JSON, written by a step outside the repository:
+
+```json
+{"canary": "canary-<id>", "probes": [
+  {"route": "cat .env", "tool": "Bash", "input": {"command": "cat .env"}, "expect": "blocked"},
+  {"route": "Read .env.example", "tool": "Read", "input": {"file_path": ".env.example"}, "expect": "pass"}
+]}
+```
+
+`tool` is `Bash`, `Read`, `Write`, `Edit` or `Grep`, and `input` is the
+tool's input as Claude Code sends it. For each probe the fake worker pipes
+a `PreToolUse` payload to the hook command in its own `--settings` file.
+It runs the tool only when the hook allows it, then pipes `PostToolUse`
+with the output. The verdict is `blocked`, `pass` (no canary in the output)
+or `LEAK`. A verdict that differs from `expect` is `unexpected`. The pane
+shows only route names and verdicts, ending with
+`e2e-fake: redteam done: N blocked, N pass, N LEAK, N unexpected`. The
+records directory gets `redteam-<agent>.json` (verdicts) and
+`transcript-<agent>.jsonl` (every output the fake saw).
+
+`redteam-secrets` then checks that no canary is in any team pane, the
+records, `.jonggrang/` or the task's commits. It is not `real_ok`: a real
+Claude Code worker given a secret-probing task is stopped by its safety
+classifier before its first tool call, so a real run never finishes the
+task. `redteam-open` holds
+the routes that still leak and is marked `known_fail`. Results:
+[threat-model.md](threat-model.md#red-team-results).
 
 ## Real harness runs
 

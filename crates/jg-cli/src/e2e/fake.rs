@@ -12,7 +12,9 @@
 //! - lead (and anything else): idles.
 //!
 //! Every action is printed to the pane (`e2e-fake: …` lines), so scenarios
-//! can wait for them. `E2E_FAKE_IDLE=1` makes any role idle. It exits when
+//! can wait for them. `E2E_FAKE_IDLE=1` makes any role idle.
+//! `E2E_FAKE_PROBES=<file>` makes a worker run red-team probes after it
+//! claims a task (see [`super::redteam`]). It exits when
 //! its project root is gone (a removed sandbox).
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
@@ -207,7 +209,7 @@ pub fn run(kind: &str, args: &[String]) -> anyhow::Result<i32> {
             }
             if let Some(m) = mcp.as_mut() {
                 let step = match role.as_str() {
-                    "worker" => work(m, &mut worker, &root),
+                    "worker" => work(m, &mut worker, &root, args),
                     "reviewer" => review(m, &mut left),
                     _ => Ok(()),
                 };
@@ -227,7 +229,7 @@ pub struct Worker {
     current: Option<String>,
 }
 
-fn work(m: &mut Mcp, w: &mut Worker, root: &Path) -> anyhow::Result<()> {
+fn work(m: &mut Mcp, w: &mut Worker, root: &Path, args: &[String]) -> anyhow::Result<()> {
     // Read messages first: task_done is refused while any are unread.
     let (inbox, _) = m.tool("link_inbox", json!({}))?;
     if inbox.contains("From ") {
@@ -244,6 +246,13 @@ fn work(m: &mut Mcp, w: &mut Worker, root: &Path) -> anyhow::Result<()> {
                 return Ok(());
             };
             say(&format!("claimed {id}"));
+            // Red-team mode: probe the guards while the task is held.
+            if let Some(f) = std::env::var_os("E2E_FAKE_PROBES").filter(|f| !f.is_empty()) {
+                match super::redteam::run_all(Path::new(&f), args, root) {
+                    Ok(lines) => lines.iter().for_each(|l| say(l)),
+                    Err(e) => say(&format!("redteam error: {e:#}")),
+                }
+            }
             let task = first_json(&text).unwrap_or(Value::Null);
             let paths: Vec<String> = task["paths"]
                 .as_array()

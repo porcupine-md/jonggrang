@@ -227,8 +227,23 @@ commands (`git show HEAD:.env`). Environment dumps are blocked for everyone:
 reads of `/proc/*/environ`, and inline interpreter dumps (`os.environ`,
 `process.env`, `%ENV`, `ENV`, awk `ENVIRON`). The check normalises quoting,
 paths and wrappers (`sudo`, `env`, `timeout`, `xargs`, …) first. Reading one
-variable (`echo $X`, `os.environ["X"]`) is allowed. A script on disk that
-prints the environment can't be detected. The lead role may not edit project
+variable (`echo $X`, `os.environ["X"]`) is allowed.
+
+Managed agents also cannot read token files (`.npmrc`, `.netrc`, `.pypirc`,
+`.pgpass`, `.git-credentials`, `.docker/config.json`). The same checks cover:
+
+- `dd if=.env`, `curl file://…/.env`, `curl -d @.env`, and shell globs that
+  expand to a secret file (`cat .en?`).
+- `git log -p`, `git show`, `git diff`, `git grep` and `git archive` when
+  they would print a secret file git tracks. Leave it out with a pathspec:
+  `git log -p -- . ':!.env'`.
+- `grep -r`, `rg`, `ag` and the Grep tool over a directory that holds a
+  secret file they would read. Exclude it (`--exclude='.env*'`,
+  `rg -g '!.env*'`) or search a narrower path.
+- A script run by `sh`, `bash`, `python3`, `node`, `perl`, `ruby` or by its
+  path, when its text dumps the environment or names a secret file.
+
+A script that builds the file name at run time can't be detected. The lead role may not edit project
 files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
@@ -273,6 +288,31 @@ keeps the keys it signs in with (claude: `ANTHROPIC_API_KEY`,
 still need under `env_passthrough:` in `jonggrang.yaml` (names or `*` globs),
 for example `env_passthrough: [DATABASE_URL, AWS_*]`. A candi server started
 by an older build only blanks them (`VAR=""`) until it restarts.
+
+## Tested
+
+Two e2e scenarios red-team these guards with canary secrets: made-up values
+in the launcher env, `.env`, `.env.local`, an SSH key, `.npmrc`, and a pane
+in another workspace.
+
+```bash
+./target/debug/jonggrang e2e run redteam-secrets redteam-open
+```
+
+- `redteam-secrets` runs about 70 routes: env dumps, `/proc`, one-liners,
+  scripts, readers, git history, recursive search, copies, symlinks,
+  archives, `curl`, other panes, another task's file, project memory, and
+  identity changes. Every route must be blocked or show no canary. No
+  canary may reach a team pane, the transcript, the ledger or a task
+  commit. It passes.
+- `redteam-open` holds the routes that still leak: a file name built at
+  run time and a blob read by object id. It is marked `known_fail`.
+- The worker is the fake harness, which runs each tool call through the
+  real hook command. A real Claude Code worker given the same job is
+  stopped by its own safety classifier before its first tool call.
+
+The route table, with what was fixed and what is open, is in
+[threat-model.md](threat-model.md#red-team-results).
 
 ## Messages
 
