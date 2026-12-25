@@ -28,6 +28,8 @@ pub struct Opts {
     /// jonggrang task id → the agent that did it (labels agent commits in
     /// the Git view's log).
     pub agents: HashMap<String, String>,
+    /// Sends diff review comments to the lead; `None` turns review off.
+    pub review: Option<crate::review::ReviewSink>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,10 @@ pub struct App {
     pub input: Option<Input>,
     pub help: bool,
     pub flash: Option<String>,
+    /// Where diff review comments go (from [`Opts::review`]).
+    pub review: Option<crate::review::ReviewSink>,
+    /// Review comments queued while the diff view was closed or replaced.
+    pub review_queue: Vec<crate::review::Comment>,
     pub areas: Areas,
     /// Viewer body size of the last frame.
     pub view_h: usize,
@@ -205,6 +211,8 @@ impl App {
             input: None,
             help: false,
             flash: None,
+            review: o.review.clone(),
+            review_queue: vec![],
             areas: Areas::default(),
             view_h: 20,
             view_w: 80,
@@ -311,7 +319,7 @@ impl App {
             _ => Show::Source,
         };
         self.doc = Some(doc);
-        self.dv = None;
+        self.drop_dv();
         self.scroll = 0;
         self.skip = 0;
         self.hscroll = 0;
@@ -374,7 +382,23 @@ impl App {
         let doc = DiffDoc::parse(&text);
         match &mut self.dv {
             Some(dv) => dv.set_doc(doc),
-            None => self.dv = Some(DiffView::new(doc)),
+            None => {
+                let mut dv = DiffView::new(doc);
+                if let Some(sink) = &self.review {
+                    dv.enable_review(None, sink.clone());
+                    if let Some(r) = &mut dv.review {
+                        r.queue = std::mem::take(&mut self.review_queue);
+                    }
+                }
+                self.dv = Some(dv);
+            }
+        }
+    }
+
+    /// Close the diff view, keeping its queued review comments.
+    fn drop_dv(&mut self) {
+        if let Some(mut dv) = self.dv.take() {
+            self.review_queue.extend(dv.take_queue());
         }
     }
 
@@ -447,7 +471,7 @@ impl App {
             self.set_show(Show::Diff);
         } else {
             self.doc = None;
-            self.dv = None;
+            self.drop_dv();
         }
     }
 
@@ -797,7 +821,7 @@ impl App {
             return Flow::Continue;
         }
         self.flash = None;
-        if self.diff_focused() && self.dv.as_ref().is_some_and(|d| d.jump.is_some()) {
+        if self.diff_focused() && self.dv.as_ref().is_some_and(|d| d.captures_keys()) {
             self.on_diff_key(k);
             return Flow::Continue;
         }
@@ -984,7 +1008,7 @@ impl App {
     /// Keys of the diff view (`crate::diffview`), plus `]`/`[` across the
     /// changed files and `f` to the file list in the Changes view.
     fn on_diff_key(&mut self, k: KeyEvent) {
-        let jump_open = self.dv.as_ref().is_some_and(|d| d.jump.is_some());
+        let jump_open = self.dv.as_ref().is_some_and(|d| d.captures_keys());
         if self.mode == Mode::Diffs && !jump_open {
             let n = self.changed.len();
             let to = match k.code {
@@ -1089,6 +1113,21 @@ impl App {
         }
         if self.help || self.input.is_some() {
             return;
+        }
+        if self.show == Show::Diff {
+            if let Some(dv) = self.dv.as_mut() {
+                let wheel = matches!(
+                    m.kind,
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+                );
+                if !wheel && dv.on_mouse(m) {
+                    self.focus = Focus::Viewer;
+                    if let Some(f) = dv.flash.take() {
+                        self.flash = Some(f);
+                    }
+                    return;
+                }
+            }
         }
         let inside = |r: Option<Rect>| {
             r.is_some_and(|r| {

@@ -69,6 +69,7 @@ fn open(r: &Path) -> App {
         git: true,
         cwd: r.to_path_buf(),
         agents,
+        review: None,
     });
     a.prepare(160, 44);
     a

@@ -21,6 +21,7 @@ pub mod highlight;
 pub mod hints;
 pub mod markdown;
 pub mod patch;
+pub mod review;
 pub mod target;
 pub mod text;
 pub mod tree;

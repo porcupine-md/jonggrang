@@ -81,6 +81,65 @@ Differences between the surfaces:
   terminal. Piped (`jonggrang diff t1 | less`) or with `--json` it prints
   the plain diff as before. `q` or `Esc` closes the viewer.
 
+## Review a diff
+
+You can select lines in a diff and send them to the team's lead as a
+revision request. This works in the Changes tab and `d` of the file viewer,
+in a task's diff on the board (`d`) and in `jonggrang diff <task>`. The Git
+view's preview does not have it.
+
+Select lines:
+
+- Drag with the mouse over the lines. A drag inside one line selects that
+  text only. A click on a line number selects that line.
+- Or press `v` to start a selection at the top line, then `j` / `k` to
+  extend it. In the split view, `h` takes only the old side and `l` only the
+  new side; press it again for both sides. `Esc` cancels.
+
+A selection stays inside one file. It can span hunks. The selected lines
+are highlighted and the status line counts them.
+
+Act on the selection:
+
+- `c`, or right-click and pick **Send to lead…**, opens a comment box. Type
+  the comment; `⏎` starts a new line. `Ctrl+S` sends it now. `Ctrl+A` adds
+  it to the review and sends nothing yet. `Esc` closes the box.
+- `y`, or **Copy** in the right-click menu, copies the selected lines (or
+  the selected text) to the clipboard with OSC 52.
+
+Comments added with `Ctrl+A` wait in a queue, like a GitHub review. The
+status line shows how many. `S` (or **Send N comments to lead** in the
+right-click menu) sends them all in one message. `Ctrl+S` in the comment box
+sends the queue together with the new comment. In the Changes tab the queue
+is kept when you switch files. If sending fails, the comments stay queued.
+
+After sending, the status line says `sent to lead`. The message goes to the
+lead's inbox on the link bus, the same way as `jonggrang link send lead`.
+It is sent from you (`human`), or from the agent in `$JG_AGENT` when the
+viewer runs as an agent. It looks like this:
+
+````text
+[diff review] t3 src/count.rs:2-3
+Review of task t3: 1 comment. Fix exactly what is quoted.
+
+## 1. src/count.rs:2-3 (old 2, new 2-3)
+```diff
+-fn count(items: &[u32]) -> usize {
++fn count(items: &[u64]) -> usize {
++    // counted
+```
+Keep u32 here.
+````
+
+The first line names the task (when the diff belongs to one), the file and
+the lines (new line numbers, or `old N` when only removed lines are
+quoted). A text selection inside a line adds a `Selected text:` line. The
+lead's playbook says to make a follow-up task, or retry the task, that
+fixes exactly what is quoted.
+
+`jonggrang link send lead …` reaches the team's lead even when the lead has
+another name.
+
 ## Git
 
 ![In the jonggrang workspace, a click on the git tab shows the status and the diff; a stages all changes, c opens the commit box, the message is typed and committed with Ctrl+S, and P pushes to origin](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)

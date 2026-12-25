@@ -193,9 +193,9 @@ pub struct DiffFile {
     /// Lines shown under the header instead of (or after) hunks.
     pub notes: Vec<String>,
     /// Per hunk, per line: the text without its sign, tabs expanded.
-    text: Vec<Vec<String>>,
+    pub(crate) text: Vec<Vec<String>>,
     /// Per hunk, per line: (old number, new number).
-    nums: Vec<Vec<(Option<usize>, Option<usize>)>>,
+    pub(crate) nums: Vec<Vec<(Option<usize>, Option<usize>)>>,
     /// Per hunk, per line: syntax-colored text, when highlighted.
     hl: Vec<Vec<Option<Spans>>>,
     /// Highlighting was tried (it runs when the file first shows).
@@ -220,6 +220,11 @@ pub struct DiffDoc {
 
 fn kind(raw: &str) -> char {
     raw.chars().next().unwrap_or(' ')
+}
+
+/// The sign of line `l` of hunk `h` of file `f`: `+`, `-`, ` ` or `\\`.
+pub(crate) fn kind_of(doc: &DiffDoc, f: usize, h: usize, l: usize) -> char {
+    kind(&doc.files[f].fd.hunks[h].lines[l])
 }
 
 fn is_header(l: &str) -> bool {
@@ -1052,6 +1057,11 @@ pub struct DiffView {
     pub jump: Option<usize>,
     /// A one-line message for the surface's status line.
     pub flash: Option<String>,
+    /// Select, comment and send to the lead ([`crate::review`]); on when
+    /// the surface can send.
+    pub review: Option<crate::review::Review>,
+    /// Where the body was last drawn (mouse hit tests).
+    pub body: std::cell::Cell<Rect>,
 }
 
 impl DiffView {
@@ -1069,6 +1079,8 @@ impl DiffView {
             h: 20,
             jump: None,
             flash: None,
+            review: None,
+            body: std::cell::Cell::new(Rect::default()),
         }
     }
 
@@ -1090,9 +1102,28 @@ impl DiffView {
     /// Re-lay the rows, keeping the top row (or its file/hunk) at the top.
     fn relayout(&mut self) {
         let anchor = self.rows.get(self.scroll).copied();
+        let sel = self.review.as_ref().and_then(|r| r.sel).map(|s| {
+            (
+                self.rows.get(s.anchor).copied(),
+                self.rows.get(s.cursor).copied(),
+            )
+        });
         self.rows = layout(&self.doc, &self.collapsed, self.split_on);
         if let Some(a) = anchor {
             self.scroll = self.find(a).unwrap_or(self.scroll);
+        }
+        if let (Some((a, c)), Some(r)) = (sel, self.review.as_ref().and_then(|r| r.sel)) {
+            let a = a.and_then(|a| self.find(a));
+            let c = c.and_then(|c| self.find(c));
+            let rv = self.review.as_mut().expect("review");
+            rv.sel = match (a, c) {
+                (Some(a), Some(c)) => Some(crate::review::Selection {
+                    anchor: a,
+                    cursor: c,
+                    ..r
+                }),
+                _ => None,
+            };
         }
         self.clamp();
     }
@@ -1272,6 +1303,9 @@ impl DiffView {
             }
             return Outcome::Handled;
         }
+        if let Some(o) = self.review_key(k) {
+            return o;
+        }
         let page = self.h.saturating_sub(1).max(1) as isize;
         match k.code {
             KeyCode::Char('j') | KeyCode::Down => self.scroll_by(1),
@@ -1308,7 +1342,16 @@ impl DiffView {
         if self.jump.is_some() {
             return JUMP_HINTS.to_vec();
         }
+        if let Some(v) = self.review_hints() {
+            return v.to_vec();
+        }
         let mut v = HINTS.to_vec();
+        if let Some(r) = &self.review {
+            v.extend_from_slice(crate::review::REVIEW_HINTS);
+            if !r.queue.is_empty() {
+                v.extend_from_slice(crate::review::QUEUE_HINTS);
+            }
+        }
         v.extend_from_slice(extra);
         v
     }
@@ -1344,6 +1387,7 @@ impl DiffView {
         if self.hscroll > 0 {
             parts.push(format!("col {}", self.hscroll + 1));
         }
+        parts.extend(self.review_status());
         parts.join(" · ")
     }
 
@@ -1361,22 +1405,25 @@ impl DiffView {
                 out.push(file_bar(&self.doc.files[f], w, false));
             }
         }
-        for r in self.rows.iter().skip(self.scroll) {
+        for (i, r) in self.rows.iter().enumerate().skip(self.scroll) {
             if out.len() >= h {
                 break;
             }
             let folded = matches!(r, Row::File(f) if self.collapsed.contains(f));
-            out.push(render_row(&self.doc, *r, w, self.hscroll, folded));
+            let line = render_row(&self.doc, *r, w, self.hscroll, folded);
+            out.push(self.paint_selection(i, line));
         }
         out
     }
 
     /// Draw the body into `r`, and the jump list over it when open.
     pub fn draw(&self, f: &mut Frame, r: Rect) {
+        self.body.set(r);
         f.render_widget(Paragraph::new(self.view_rows()), r);
         if let Some(sel) = self.jump {
             self.draw_jump(f, r, sel);
         }
+        self.draw_review(f, r);
     }
 
     fn draw_jump(&self, f: &mut Frame, area: Rect, sel: usize) {
@@ -1513,12 +1560,25 @@ pub fn page_title(label: &str, text: &str, doc: &DiffDoc, w: usize) -> Line<'sta
 
 /// Run a full-screen viewer for `text` until `q`/Esc (`jonggrang diff`).
 pub fn run(label: &str, title: &str, text: &str) -> anyhow::Result<()> {
-    use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
+    run_review(label, title, text, None)
+}
+
+/// [`run`], with review on when `review` gives the task and the sink.
+pub fn run_review(
+    label: &str,
+    title: &str,
+    text: &str,
+    review: Option<(Option<String>, crate::review::ReviewSink)>,
+) -> anyhow::Result<()> {
+    use ratatui::crossterm::event::{self, Event, KeyEventKind};
     use std::io::IsTerminal;
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         anyhow::bail!("the diff viewer needs a terminal");
     }
     let mut dv = DiffView::parse(text);
+    if let Some((task, sink)) = review {
+        dv.enable_review(task, sink);
+    }
     let mut term = ratatui::init();
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
@@ -1540,17 +1600,15 @@ pub fn run(label: &str, title: &str, text: &str) -> anyhow::Result<()> {
                     if ctrl && k.code == KeyCode::Char('c') {
                         return Ok(());
                     }
-                    if dv.jump.is_none() && matches!(k.code, KeyCode::Char('q') | KeyCode::Esc) {
+                    if !dv.captures_keys() && matches!(k.code, KeyCode::Char('q') | KeyCode::Esc) {
                         return Ok(());
                     }
                     dv.flash = None;
                     dv.on_key(k);
                 }
-                Event::Mouse(m) => match m.kind {
-                    MouseEventKind::ScrollDown => dv.scroll_by(3),
-                    MouseEventKind::ScrollUp => dv.scroll_by(-3),
-                    _ => {}
-                },
+                Event::Mouse(m) => {
+                    dv.on_mouse(m);
+                }
                 _ => {}
             }
         }

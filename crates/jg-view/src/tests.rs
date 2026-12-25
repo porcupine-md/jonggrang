@@ -123,6 +123,7 @@ fn app(root: &Path, target: Option<&str>, diffs: bool) -> App {
         git: false,
         cwd: root.to_path_buf(),
         agents: Default::default(),
+        review: None,
     })
 }
 

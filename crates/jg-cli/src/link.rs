@@ -109,11 +109,79 @@ pub fn deliver_pending(h: &Candi, p: &Project, agent: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// The team's lead (its name), if one is registered.
+pub fn lead_name(p: &Project) -> Option<String> {
+    p.ledger
+        .list_agents()
+        .ok()?
+        .into_iter()
+        .find(|a| a.role == Role::Lead)
+        .map(|a| a.name)
+}
+
+/// `lead` means the team's lead when no agent is called `lead`.
+fn resolve_lead(p: &Project, to: &str) -> String {
+    if to == "lead" && matches!(p.ledger.get_agent(to), Err(Error::NotFound(_))) {
+        if let Some(n) = lead_name(p) {
+            return n;
+        }
+    }
+    to.to_string()
+}
+
+/// Send `body` to the team's lead from this identity ($JG_AGENT, else the
+/// human), the same way `link send` does: stored in the inbox, then
+/// delivered now when the lead is idle. Returns the toast to show.
+pub fn send_to_lead(p: &Project, body: &str) -> anyhow::Result<String> {
+    let from = agent_opt(None).unwrap_or_else(|| "human".into());
+    let to_id = post_to_lead(p, &from, body)?;
+    let delivered =
+        candi_at(&p.root).is_some_and(|h| deliver_pending(&h, p, &to_id).unwrap_or(false));
+    Ok(if delivered {
+        "sent to lead".into()
+    } else {
+        "sent to lead (queued until the lead is idle)".into()
+    })
+}
+
+/// Store `body` from `from` in the lead's inbox (a `link.sent` event marks
+/// it a diff review). Returns the lead's id.
+fn post_to_lead(p: &Project, from: &str, body: &str) -> anyhow::Result<String> {
+    let to = lead_name(p).unwrap_or_else(|| "lead".into());
+    let from_id = canon_agent(&p.ledger, from);
+    let to_id = canon_agent(&p.ledger, &to);
+    if from_id == to_id {
+        anyhow::bail!("you are the lead");
+    }
+    if body.trim().is_empty() {
+        anyhow::bail!("message is empty");
+    }
+    let msg = p.inbox.send(from, &to, body)?;
+    let _ = p.ledger.emit(
+        "link.sent",
+        None,
+        Some(&from_id),
+        json!({"to": to_id, "message_id": msg.id, "kind": "diff_review"}),
+    );
+    Ok(to_id)
+}
+
+/// A diff review sink for the viewers: opens the project at `root` on each
+/// send and posts to the lead ([`send_to_lead`]).
+pub fn review_sink(root: &std::path::Path) -> jg_view::review::ReviewSink {
+    let root = root.to_path_buf();
+    jg_view::review::ReviewSink::new(move |body| {
+        let p = crate::project::open(&root).map_err(|e| format!("{e:#}"))?;
+        send_to_lead(&p, body).map_err(|e| format!("{e:#}"))
+    })
+}
+
 pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
     match cmd {
         LinkCmd::Send { to, message, who } => {
             let from = agent_opt(who.agent).unwrap_or_else(|| "human".into());
             let body = message.join(" ");
+            let to = resolve_lead(p, &to);
             let from_id = canon_agent(&p.ledger, &from);
             let broadcast = to == BROADCAST;
             let to_id = canon_agent(&p.ledger, &to);
@@ -353,4 +421,55 @@ pub fn mcp(root: &std::path::Path, agent: Option<String>) -> anyhow::Result<i32>
         Some(&probe),
     )?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, name: &str, role: Role) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            aliases: vec![],
+            role,
+            kind: "claude".into(),
+            pane_id: None,
+            status: "idle".into(),
+            context_used: None,
+            last_seen: 0,
+        }
+    }
+
+    #[test]
+    fn a_diff_review_lands_in_the_leads_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        p.ledger
+            .register_agent(agent("a1", "boss", Role::Lead))
+            .unwrap();
+        p.ledger
+            .register_agent(agent("a2", "worker-1", Role::Worker))
+            .unwrap();
+        assert_eq!(lead_name(&p).as_deref(), Some("boss"));
+        assert_eq!(resolve_lead(&p, "lead"), "boss");
+        assert_eq!(resolve_lead(&p, "worker-1"), "worker-1");
+        let body = "[diff review] t1 a.rs:3\nfix it\n";
+        assert_eq!(post_to_lead(&p, "human", body).unwrap(), "a1");
+        let got = p.inbox.unread("a1").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from, "human");
+        assert_eq!(got[0].body, body);
+        // The lead cannot review to itself; empty bodies are refused.
+        assert!(post_to_lead(&p, "boss", body).is_err());
+        assert!(post_to_lead(&p, "human", " ").is_err());
+    }
+
+    #[test]
+    fn without_a_lead_the_review_waits_for_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        assert_eq!(post_to_lead(&p, "human", "x").unwrap(), "lead");
+        assert_eq!(p.inbox.unread("lead").unwrap().len(), 1);
+    }
 }

@@ -1754,7 +1754,7 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         return memory_key(p, ui, k);
     }
     if let View::Diff { view, .. } = &mut ui.view {
-        let jump = view.jump.is_some();
+        let jump = view.captures_keys();
         match k.code {
             KeyCode::Char('q') if !jump => return Flow::Quit,
             KeyCode::Esc | KeyCode::Backspace if !jump => ui.view = View::Board,
@@ -1817,9 +1817,11 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
                             text.push_str(&format!("commit {c}\n\n"));
                         }
                         text.push_str(&d.text);
+                        let mut view = Box::new(DiffView::parse(&text));
+                        view.enable_review(Some(t.id.clone()), crate::link::review_sink(&p.root));
                         ui.view = View::Diff {
                             task: t.id.clone(),
-                            view: Box::new(DiffView::parse(&text)),
+                            view,
                         }
                     }
                     Err(e) => ui.flash(format!("diff {}: {e}", t.id)),
@@ -2670,6 +2672,13 @@ fn event_loop(
                         ui.agent_sel = i;
                         open_agent_menu(data, ui);
                         dirty = true;
+                    }
+                }
+                TermEvent::Mouse(m)
+                    if matches!(ui.view, View::Diff { .. }) && ui.prompt.is_none() =>
+                {
+                    if let View::Diff { view, .. } = &mut ui.view {
+                        dirty = view.on_mouse(m);
                     }
                 }
                 TermEvent::Mouse(m) => {

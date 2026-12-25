@@ -754,7 +754,8 @@ pub fn diff(p: &Project, id: &str, json: bool) -> anyhow::Result<i32> {
             text.push_str(&format!("commit {c}\n\n"));
         }
         text.push_str(d);
-        jg_view::diffview::run("DIFF", &title, &text)?;
+        let sink = crate::link::review_sink(&p.root);
+        jg_view::diffview::run_review("DIFF", &title, &text, Some((Some(id.to_string()), sink)))?;
         return Ok(0);
     }
     let color = color_on() && std::io::stdout().is_terminal();

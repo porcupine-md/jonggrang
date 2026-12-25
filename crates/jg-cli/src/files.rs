@@ -355,6 +355,7 @@ fn open_viewer(
         git: view == View::Git,
         cwd,
         agents: task_agents(root),
+        review: crate::project::is_initialised(root).then(|| crate::link::review_sink(root)),
     })?;
     Ok(0)
 }

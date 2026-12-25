@@ -79,6 +79,31 @@ const CHANGES_DIFF_HINTS: &[Hint] = &[
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
+/// [`DIFF_HINTS`] with review on (`v` selects lines for the lead).
+const DIFF_REVIEW_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("v", "select lines", "select"),
+    ("d", "source", "source"),
+    ("Tab", "tree", "tree"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
+/// [`CHANGES_DIFF_HINTS`] with review on.
+const CHANGES_DIFF_REVIEW_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("]/[", "next/prev file", "file"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("f", "file list", "files"),
+    ("v", "select lines", "select"),
+    ("D", "files", "files"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
 const SEARCH_HINTS: &[Hint] = &[("⏎", "search", "search"), ("Esc", "cancel", "cancel")];
 const FINDER_HINTS: &[Hint] = &[
     ("type", "to filter", "filter"),
@@ -105,10 +130,14 @@ fn hint_set(app: &App) -> &'static [Hint] {
             if dv.jump.is_some() {
                 return crate::diffview::JUMP_HINTS;
             }
-            return if app.mode == Mode::Diffs {
-                CHANGES_DIFF_HINTS
-            } else {
-                DIFF_HINTS
+            if let Some(h) = dv.review_hints() {
+                return h;
+            }
+            return match (app.mode == Mode::Diffs, dv.review.is_some()) {
+                (true, true) => CHANGES_DIFF_REVIEW_HINTS,
+                (true, false) => CHANGES_DIFF_HINTS,
+                (false, true) => DIFF_REVIEW_HINTS,
+                (false, false) => DIFF_HINTS,
             };
         }
     }

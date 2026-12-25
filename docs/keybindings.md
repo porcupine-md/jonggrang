@@ -104,7 +104,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | mouse wheel | same as `j` / `k`. In a diff, links or memory it scrolls. |
 | right-click | agent menu for the agent row under the pointer |
 | Enter | jump to that worker's pane |
-| `d` | diff of the selected task (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `Esc` back |
+| `d` | diff of the selected task (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `v` select lines and `c` comment for the lead, `Esc` back |
 | `f` | open the task's file in the viewer |
 | `D` | uncommitted changes |
 | `r` | retry a review or blocked task (`task retry`) |
@@ -140,3 +140,26 @@ the differences between them: [Files and git](files-and-git.md#diffs).
 | `s` | split (side-by-side) or unified view; split needs 100 columns |
 | `f` | file list (`⏎` jumps, `Esc` closes) |
 | `←` / `→` | scroll long lines sideways |
+| `v` | select lines (not in the Git view); see [Review a diff](files-and-git.md#review-a-diff) |
+| `S` | send the queued review comments to the lead |
+| mouse drag | select lines, or text inside one line |
+| right click | menu: Send to lead…, Copy, Send N comments to lead |
+
+With a selection:
+
+| Key | Action |
+|---|---|
+| `j` / `k` | extend the selection |
+| `h` / `l` | split view: old side only / new side only (again: both) |
+| `c` | comment box for the lead |
+| `y` | copy the selected lines (OSC 52) |
+| `Esc` / `v` | cancel the selection |
+
+In the comment box:
+
+| Key | Action |
+|---|---|
+| `Ctrl+S` | send to the lead now (with any queued comments) |
+| `Ctrl+A` | add to the review queue; send later with `S` |
+| `⏎` | new line |
+| `Esc` | close the box |
