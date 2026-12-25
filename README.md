@@ -105,7 +105,7 @@ All pages live in [docs/](docs/README.md).
 | [Files and git](docs/files-and-git.md) | the file viewer and the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
-| [Useful commands](docs/commands.md) | every command, `--root`, session reports |
+| [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |
 | [Updating](docs/update.md) | `jonggrang update` |
 
 Developing jonggrang: [Architecture](docs/architecture.md),

@@ -18,7 +18,7 @@
 | `jonggrang link …` | `send`, `inbox`, `list` |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
 | `jonggrang events` | event log |
-| `jonggrang report` | session report: tasks, times, gate failures, commits (`--json`, `--html FILE`) |
+| `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost (`--json`, `--html FILE`) |
 | `jonggrang doctor` | candi, CLIs, hooks (project files or passed at launch), database |
 | `jonggrang skill` | the playbook agents read first (`skill --list`) |
 | `jonggrang e2e …` | `run [SCENARIO…] [--real claude\|pi] [--keep]`, `list`: end-to-end scenarios in throwaway sandboxes; `review tN [--plan] [--here]`: the e2e review lane |
@@ -48,3 +48,29 @@ jonggrang report --all                  # the whole event log
 jonggrang --json report                 # machine-readable
 jonggrang report --html report.html     # also write one self-contained page (light and dark, no scripts)
 ```
+
+## Tokens and cost
+
+`jonggrang report` also shows tokens and cost per agent and per task.
+The board shows the same per agent in its `usage` column:
+`1.2M $3.10`, or `1.2M` when there is no cost, or `—` when there is no data.
+
+The hook reads each agent's own session file on every tool call. It adds
+what is new to the task the agent holds at that moment. Use while holding
+no task is listed as `(no task)`.
+
+| Harness | What jonggrang reads |
+|---|---|
+| Claude Code | tokens from the transcript. A cost only when the transcript has `cost-state` lines, which recent Claude Code versions do not write. |
+| Pi | tokens and cost from the session file. The jonggrang Pi extension sends its path. |
+| other harnesses | nothing: `—` |
+
+- Tokens are input, output, cache read and cache write, summed.
+- Cost is in US dollars, as the harness reports it. jonggrang does not
+  price tokens itself.
+- Usage covers the whole ledger. `--since` and `--all` do not change it.
+- `--json`: a `usage` object with `agents`, `tasks`, `no_task` and `total`.
+  `jonggrang --json status` has a `usage` field on each agent.
+- A Pi agent started on an older jonggrang runs an extension that does not
+  send the session file. It shows `—` until it restarts. Each start writes
+  the current extension.

@@ -63,6 +63,7 @@ impl Data {
                 hidden: Default::default(),
                 models: HashMap::new(),
                 lanes: HashMap::new(),
+                usage: HashMap::new(),
             },
             live: HashMap::new(),
             messages: Vec::new(),
@@ -785,6 +786,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         .clamp(4, if focused { 24 } else { 12 });
     let show_kind = w >= 48;
     let show_seen = w >= 62;
+    let show_usage = w >= 76;
     let cells = if w >= 80 { 10 } else { 6 };
     for (i, a) in d.snap.agents.iter().enumerate() {
         let hidden = d.snap.hidden.contains(&a.id);
@@ -852,6 +854,15 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 ));
             }
             None => spans.push(Span::styled(padr("—", cells + 5), dim())),
+        }
+        if show_usage {
+            spans.push(Span::styled(
+                format!(
+                    "  {}",
+                    padr(&board::usage_cell(d.snap.usage.get(&a.id)), 12)
+                ),
+                dim(),
+            ));
         }
         if show_seen {
             spans.push(Span::styled(
@@ -3057,6 +3068,27 @@ mod tests {
                 lanes: Default::default(),
                 waits: vec![],
                 hidden: HashSet::new(),
+                usage: HashMap::from([
+                    (
+                        "worker-1".to_string(),
+                        Usage {
+                            input: 1_200,
+                            output: 48_000,
+                            cache_read: 1_100_000,
+                            cache_write: 90_000,
+                            cost_usd: None,
+                        },
+                    ),
+                    (
+                        "worker-2".to_string(),
+                        Usage {
+                            input: 310_000,
+                            output: 22_000,
+                            cost_usd: Some(0.84),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
             },
             live: HashMap::from([("lead".to_string(), "idle".to_string())]),
             messages: vec![

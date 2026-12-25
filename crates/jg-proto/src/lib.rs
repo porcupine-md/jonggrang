@@ -483,6 +483,52 @@ impl AgentNames {
 /// - `name` is the unique, editable display name (see [`valid_agent_name`]);
 ///   former names stay in `aliases`.
 ///
+/// Tokens an agent's harness used, and their cost when the harness reports
+/// it. Summed per agent and task in the ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// US dollars; `None` when the harness gave no cost.
+    pub cost_usd: Option<f64>,
+}
+
+impl Usage {
+    /// All tokens: input, output and both cache kinds.
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tokens() == 0 && self.cost_usd.unwrap_or(0.0) == 0.0
+    }
+
+    /// `self + o`; the cost is known when either side knows it.
+    pub fn add(&self, o: &Usage) -> Usage {
+        Usage {
+            input: self.input + o.input,
+            output: self.output + o.output,
+            cache_read: self.cache_read + o.cache_read,
+            cache_write: self.cache_write + o.cache_write,
+            cost_usd: match (self.cost_usd, o.cost_usd) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+            },
+        }
+    }
+}
+
+/// Usage summed for one agent (by id) and the task it held then (`None`:
+/// no task).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub agent: String,
+    pub task_id: Option<TaskId>,
+    pub usage: Usage,
+}
+
 /// Everything that takes an agent accepts id, name or alias
 /// ([`Ledger::resolve_agent`]); everything that shows one shows `name`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -865,6 +911,29 @@ pub trait Ledger {
     fn list_agents(&self) -> Result<Vec<AgentInfo>>;
     /// Update status and/or context use; also bumps last_seen.
     fn heartbeat(&self, name: &str, status: Option<&str>, context_used: Option<f32>) -> Result<()>;
+
+    // usage (tokens and cost). The defaults are for fakes: nothing recorded.
+    /// Where the usage reader stopped in `source` (a transcript or session
+    /// file) for `agent`: an opaque cursor, `None` before the first read.
+    fn usage_cursor(&self, _agent: &str, _source: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Add `delta` to `agent`'s total for `task` and move the cursor for
+    /// `source`, in one transaction.
+    fn record_usage(
+        &self,
+        _agent: &str,
+        _task: Option<&str>,
+        _source: &str,
+        _cursor: &str,
+        _delta: &Usage,
+    ) -> Result<()> {
+        Ok(())
+    }
+    /// Every agent/task total.
+    fn usage_totals(&self) -> Result<Vec<UsageRow>> {
+        Ok(vec![])
+    }
 
     // events
     fn emit(

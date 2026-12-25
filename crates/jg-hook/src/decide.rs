@@ -801,6 +801,31 @@ fn heartbeat(st: &mut St, agent: &str, status: &str) {
     if let Err(e) = st.ledger.heartbeat(agent, Some(status), used) {
         st.note("report-state", e);
     }
+    if let Err(e) = record_usage(st, agent) {
+        st.note("usage", e);
+    }
+}
+
+/// Add the tokens and cost appended to the harness's session file since the
+/// last call to `agent`'s current task (see `crate::usage`).
+fn record_usage(st: &St, agent: &str) -> Result<()> {
+    let Some(src) = crate::usage::source(&st.input.raw).map(str::to_string) else {
+        return Ok(());
+    };
+    let id = st
+        .ledger
+        .resolve_agent(agent)?
+        .unwrap_or_else(|| agent.to_string());
+    let cur = crate::usage::Cursor::parse(st.ledger.usage_cursor(&id, &src)?.as_deref());
+    let Some((delta, next)) = crate::usage::read_new(Path::new(&src), &cur) else {
+        return Ok(());
+    };
+    if next == cur {
+        return Ok(());
+    }
+    let task = st.ledger.current_task(&id)?.map(|t| t.id);
+    st.ledger
+        .record_usage(&id, task.as_deref(), &src, &next.to_json(), &delta)
 }
 
 fn post_tool(st: &mut St) -> Block {

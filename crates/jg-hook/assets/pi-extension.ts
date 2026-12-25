@@ -11,7 +11,8 @@
 //   agent_before_settle  -> hook stop           (block = append reason + continue)
 //
 // Payload on stdin: {event, tool, input, output, prompt, cwd, context_used,
-// stop_hook_active}. Reply on stdout: {"decision":"allow","context":...} or
+// session_file, stop_hook_active}. session_file is Pi's session JSONL: the
+// hook reads token use and cost from it. Reply on stdout: {"decision":"allow","context":...} or
 // {"decision":"block","reason":...}.
 //
 // It also registers task_* and link_* tools that shell out to the CLI.
@@ -67,6 +68,14 @@ function contextUsed(ctx: any): number | undefined {
   return undefined;
 }
 
+function sessionFile(ctx: any): string | undefined {
+  try {
+    const f = ctx?.sessionManager?.getSessionFile?.();
+    return typeof f === "string" && f ? f : undefined;
+  } catch {}
+  return undefined;
+}
+
 function textOf(content: any): string {
   if (!Array.isArray(content)) return typeof content === "string" ? content : "";
   return content
@@ -84,7 +93,12 @@ export default function (pi: ExtensionAPI) {
   let stopContinued = false;
 
   async function hook(event: string, ctx: any, payload: Record<string, unknown>): Promise<Decision> {
-    const body = JSON.stringify({ cwd: ctx?.cwd ?? process.cwd(), context_used: contextUsed(ctx), ...payload });
+    const body = JSON.stringify({
+      cwd: ctx?.cwd ?? process.cwd(),
+      context_used: contextUsed(ctx),
+      session_file: sessionFile(ctx),
+      ...payload,
+    });
     const r = await runBin(["hook", event, "--agent", "pi"], body, HOOK_TIMEOUT_MS);
     if (r.stderr.trim() && ctx?.hasUI) {
       try { ctx.ui.notify(`jonggrang: ${r.stderr.trim()}`, "warning"); } catch {}

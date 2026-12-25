@@ -9,10 +9,15 @@
 //! `agent.started` events) by default, `--since <seq|RFC3339|2h>` or `--all`.
 //! Output: a text table, `--json`, or `--html <file>` (one self-contained
 //! page, no scripts, light and dark).
+//!
+//! Usage (tokens and cost per agent and task) comes from the ledger's usage
+//! totals, which the hook records from each harness's session file. It
+//! covers the whole ledger, not the window.
 use crate::project::Project;
 use crate::style::{bold, dim, pad, red, trunc};
 use anyhow::{bail, Context};
-use jg_proto::{Event, Ledger, Task};
+use jg_hook::usage::{fmt_cost, fmt_tokens};
+use jg_proto::{AgentInfo, Event, Ledger, Task, Usage, UsageRow};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -37,10 +42,12 @@ pub struct ReportArgs {
 pub fn run(p: &Project, args: &ReportArgs, json: bool) -> anyhow::Result<()> {
     let events = p.ledger.events_since(0).context("read events")?;
     let tasks = p.ledger.list_tasks(None).context("list tasks")?;
-    let names = name_map(&p.ledger.list_agents().unwrap_or_default());
+    let agents = p.ledger.list_agents().unwrap_or_default();
+    let names = name_map(&agents);
     let now = crate::style::now();
     let window = pick_window(args, &events, now)?;
-    let r = build(&events, &tasks, &names, window, now);
+    let mut r = build(&events, &tasks, &names, window, now);
+    r.usage = usage_summary(&p.ledger.usage_totals().unwrap_or_default(), &agents);
     if let Some(path) = &args.html {
         std::fs::write(path, html(&r, &p.name()))
             .with_context(|| format!("write {}", path.display()))?;
@@ -315,6 +322,71 @@ pub struct Report {
     pub events: usize,
     pub tasks: Vec<TaskReport>,
     pub agents: Vec<AgentReport>,
+    /// Tokens and cost, whole ledger (filled in by `run`).
+    pub usage: UsageSummary,
+}
+
+/// Usage per agent and per task.
+#[derive(Debug, Clone, Default)]
+pub struct UsageSummary {
+    /// Every known agent by name; `None`: its harness reported nothing.
+    pub agents: Vec<(String, Option<Usage>)>,
+    /// Per task id, most tokens first.
+    pub tasks: Vec<(String, Usage)>,
+    /// Used while holding no task.
+    pub no_task: Option<Usage>,
+    pub total: Usage,
+}
+
+/// Sum the ledger's usage rows per agent (all `agents`, in ledger order)
+/// and per task.
+pub fn usage_summary(rows: &[UsageRow], agents: &[AgentInfo]) -> UsageSummary {
+    let mut per_agent: HashMap<&str, Usage> = HashMap::new();
+    let mut per_task: BTreeMap<&str, Usage> = BTreeMap::new();
+    let mut no_task: Option<Usage> = None;
+    let mut total = Usage::default();
+    for r in rows {
+        let a = per_agent.entry(r.agent.as_str()).or_default();
+        *a = a.add(&r.usage);
+        match &r.task_id {
+            Some(t) => {
+                let e = per_task.entry(t.as_str()).or_default();
+                *e = e.add(&r.usage);
+            }
+            None => no_task = Some(no_task.unwrap_or_default().add(&r.usage)),
+        }
+        total = total.add(&r.usage);
+    }
+    let mut out_agents: Vec<(String, Option<Usage>)> = agents
+        .iter()
+        .map(|a| (a.name.clone(), per_agent.remove(a.id.as_str())))
+        .collect();
+    // Rows of agents the ledger no longer lists (forgotten): by id.
+    let mut rest: Vec<_> = per_agent.into_iter().collect();
+    rest.sort_by(|a, b| a.0.cmp(b.0));
+    out_agents.extend(rest.into_iter().map(|(id, u)| (id.to_string(), Some(u))));
+    let mut tasks: Vec<(String, Usage)> = per_task
+        .into_iter()
+        .map(|(t, u)| (t.to_string(), u))
+        .collect();
+    tasks.sort_by(|a, b| b.1.tokens().cmp(&a.1.tokens()).then(a.0.cmp(&b.0)));
+    UsageSummary {
+        agents: out_agents,
+        tasks,
+        no_task,
+        total,
+    }
+}
+
+fn usage_json(u: &Usage) -> Value {
+    json!({
+        "tokens": u.tokens(),
+        "input": u.input,
+        "output": u.output,
+        "cache_read": u.cache_read,
+        "cache_write": u.cache_write,
+        "cost_usd": u.cost_usd,
+    })
 }
 
 /// Agent id, current name and former names → current name.
@@ -543,6 +615,7 @@ pub fn build(
         events: evs.len(),
         tasks: out,
         agents,
+        usage: UsageSummary::default(),
     }
 }
 
@@ -636,6 +709,20 @@ pub fn to_json(r: &Report) -> Value {
             "rejections": t.rejections,
             "commits": t.commits,
             "span_secs": r.from_at.map(|f| r.to_at - f),
+        },
+        "usage": {
+            "agents": r.usage.agents.iter().map(|(n, u)| {
+                let mut v = u.as_ref().map(usage_json).unwrap_or_else(|| json!({"tokens": null, "cost_usd": null}));
+                v["name"] = json!(n);
+                v
+            }).collect::<Vec<_>>(),
+            "tasks": r.usage.tasks.iter().map(|(t, u)| {
+                let mut v = usage_json(u);
+                v["id"] = json!(t);
+                v
+            }).collect::<Vec<_>>(),
+            "no_task": r.usage.no_task.as_ref().map(usage_json),
+            "total": usage_json(&r.usage.total),
         },
     })
 }
@@ -804,6 +891,7 @@ pub fn text(r: &Report) -> String {
             );
         }
     }
+    usage_text(&mut o, &r.usage);
     let t = totals(r);
     let _ = writeln!(
         o,
@@ -824,6 +912,83 @@ pub fn text(r: &Report) -> String {
         t.rejections
     );
     o
+}
+
+/// Usage cells: tokens, input, output, cache read, cache write, cost.
+/// `None` (no data) shows `—` in each.
+fn usage_cells(u: Option<&Usage>) -> [String; 6] {
+    match u {
+        Some(u) => [
+            fmt_tokens(u.tokens()),
+            fmt_tokens(u.input),
+            fmt_tokens(u.output),
+            fmt_tokens(u.cache_read),
+            fmt_tokens(u.cache_write),
+            fmt_cost(u.cost_usd),
+        ],
+        None => std::array::from_fn(|_| "—".to_string()),
+    }
+}
+
+/// The usage tables of the text report.
+fn usage_text(o: &mut String, us: &UsageSummary) {
+    use std::fmt::Write;
+    if us.agents.is_empty() && us.tasks.is_empty() {
+        return;
+    }
+    let mut rows: Vec<(String, Option<&Usage>)> = vec![];
+    let section = |o: &mut String, head: &str, rows: &[(String, Option<&Usage>)]| {
+        let w = rows
+            .iter()
+            .map(|(n, _)| n.chars().count())
+            .max()
+            .unwrap_or(5)
+            .max(head.len());
+        let _ = writeln!(
+            o,
+            "\n{}",
+            bold(&format!(
+                "{} {} {} {} {} {} COST",
+                pad(head, w),
+                pad("TOKENS", 7),
+                pad("INPUT", 7),
+                pad("OUTPUT", 7),
+                pad("CACHE-R", 7),
+                pad("CACHE-W", 7),
+            ))
+        );
+        for (n, u) in rows {
+            let c = usage_cells(*u);
+            let _ = writeln!(
+                o,
+                "{} {} {} {} {} {} {}",
+                pad(n, w),
+                pad(&c[0], 7),
+                pad(&c[1], 7),
+                pad(&c[2], 7),
+                pad(&c[3], 7),
+                pad(&c[4], 7),
+                c[5]
+            );
+        }
+    };
+    rows.extend(us.agents.iter().map(|(n, u)| (n.clone(), u.as_ref())));
+    section(o, "USAGE BY AGENT", &rows);
+    let mut rows: Vec<(String, Option<&Usage>)> =
+        us.tasks.iter().map(|(t, u)| (t.clone(), Some(u))).collect();
+    if let Some(u) = &us.no_task {
+        rows.push(("(no task)".into(), Some(u)));
+    }
+    if !rows.is_empty() {
+        section(o, "USAGE BY TASK", &rows);
+    }
+    let _ = writeln!(
+        o,
+        "{} {} tokens, cost {} (whole ledger; — means the harness reports no cost)",
+        bold("Usage total:"),
+        fmt_tokens(us.total.tokens()),
+        fmt_cost(us.total.cost_usd)
+    );
 }
 
 /// HTML-escape text and attribute values.
@@ -1037,8 +1202,55 @@ pub fn html(r: &Report, project: &str) -> String {
         }
         let _ = write!(o, "</tbody></table>");
     }
+    usage_html(&mut o, &r.usage);
     let _ = writeln!(o, "</main></body></html>");
     o
+}
+
+/// The usage tables of the HTML report.
+fn usage_html(o: &mut String, us: &UsageSummary) {
+    use std::fmt::Write;
+    if us.agents.is_empty() && us.tasks.is_empty() {
+        return;
+    }
+    let table = |o: &mut String, title: &str, first: &str, rows: &[(String, Option<&Usage>)]| {
+        let _ = write!(
+            o,
+            "<h2>{}</h2><table><thead><tr><th>{}</th><th>Tokens</th><th>Input</th>\
+             <th>Output</th><th>Cache read</th><th>Cache write</th><th>Cost</th></tr></thead><tbody>",
+            esc(title),
+            esc(first)
+        );
+        for (n, u) in rows {
+            let c = usage_cells(*u);
+            let _ = write!(o, "<tr><td>{}</td>", esc(n));
+            for x in &c {
+                let _ = write!(o, "<td class=\"n\">{}</td>", esc(x));
+            }
+            let _ = write!(o, "</tr>");
+        }
+        let _ = write!(o, "</tbody></table>");
+    };
+    let rows: Vec<(String, Option<&Usage>)> = us
+        .agents
+        .iter()
+        .map(|(n, u)| (n.clone(), u.as_ref()))
+        .collect();
+    table(o, "Usage by agent", "Agent", &rows);
+    let mut rows: Vec<(String, Option<&Usage>)> =
+        us.tasks.iter().map(|(t, u)| (t.clone(), Some(u))).collect();
+    if let Some(u) = &us.no_task {
+        rows.push(("(no task)".into(), Some(u)));
+    }
+    if !rows.is_empty() {
+        table(o, "Usage by task", "Task", &rows);
+    }
+    let _ = write!(
+        o,
+        "<p class=\"mut\">Usage total: {} tokens, cost {}. Whole ledger. — means the harness reports no cost.</p>",
+        esc(&fmt_tokens(us.total.tokens())),
+        esc(&fmt_cost(us.total.cost_usd))
+    );
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ mod normalize;
 mod render;
 pub mod review_guard;
 pub mod security;
+pub mod usage;
 
 pub use bashwatch::TOUCH_SLACK_MS;
 pub use decide::{

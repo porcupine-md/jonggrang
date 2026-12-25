@@ -9,10 +9,10 @@
  ○ t6  README usage section                                     —                │goal                                                     │
  ✔ t1  Todo store                                               worker-1         │  Implement POST /todos with validation with tests.      │
 ── AGENTS ───────────────────────────────────────────────────────────────── 4 ── │                                                         │
- ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  15s                             │paths   src/t3/**  test/t3/**                            │
- ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  15s                             │leases  none held                                        │
- ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  15s                             │touched src/t2/list.rs  test/t2/list.rs                  │
- ● checker  pi     idle    —    ▰▱▱▱▱▱▱▱▱▱  12%  15s                             │gate    cargo test t3                                    │
+ ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  —             15s               │paths   src/t3/**  test/t3/**                            │
+ ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  1.2M          15s               │leases  none held                                        │
+ ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  332k $0.84    15s               │touched src/t2/list.rs  test/t2/list.rs                  │
+ ● checker  pi     idle    —    ▰▱▱▱▱▱▱▱▱▱  12%  —             15s               │gate    cargo test t3                                    │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │                                                         │
   4m lead → worker-1  Use the shared Todo type from t1.                          │history                                                  │
   3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │   5m task.claimed worker-2                              │

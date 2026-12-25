@@ -48,6 +48,33 @@ pub struct Snapshot {
     pub models: HashMap<String, jg_core::AgentModel>,
     /// Review lanes of each task awaiting approval (reviewers are ids).
     pub lanes: HashMap<String, Vec<LaneState>>,
+    /// Tokens and cost by agent id, all tasks summed (absent: no data).
+    pub usage: HashMap<String, Usage>,
+}
+
+/// The board's usage cell: `1.2M $3.10`, `1.2M` without a cost, `—` when
+/// the agent's harness reported nothing.
+pub fn usage_cell(u: Option<&Usage>) -> String {
+    match u {
+        None => "—".into(),
+        Some(u) => {
+            let t = jg_hook::usage::fmt_tokens(u.tokens());
+            match u.cost_usd {
+                Some(_) => format!("{t} {}", jg_hook::usage::fmt_cost(u.cost_usd)),
+                None => t,
+            }
+        }
+    }
+}
+
+/// Usage rows summed per agent id.
+pub fn usage_by_agent(rows: &[UsageRow]) -> HashMap<String, Usage> {
+    let mut m: HashMap<String, Usage> = HashMap::new();
+    for r in rows {
+        let e = m.entry(r.agent.clone()).or_default();
+        *e = e.add(&r.usage);
+    }
+    m
 }
 
 impl Snapshot {
@@ -84,12 +111,7 @@ impl Snapshot {
         ls.iter()
             .map(|l| match (&l.reviewer, l.approved) {
                 (_, true) => format!("{} ✔", l.lane),
-                (Some(r), false) => format!(
-                    "{} ({}, {})",
-                    l.lane,
-                    name(r),
-                    ago(l.since)
-                ),
+                (Some(r), false) => format!("{} ({}, {})", l.lane, name(r), ago(l.since)),
                 (None, false) => format!("{} …", l.lane),
             })
             .collect::<Vec<_>>()
@@ -190,7 +212,9 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     for t in tasks.iter().filter(|t| t.status == TaskStatus::Approval) {
         lanes.insert(t.id.clone(), l.review_lanes(&t.id).unwrap_or_default());
     }
+    let usage = usage_by_agent(&l.usage_totals().unwrap_or_default());
     Ok(Snapshot {
+        usage,
         lanes,
         tasks,
         ready,
@@ -310,6 +334,7 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
                 v["effort"] = json!(m.effort);
                 v["profile"] = json!(m.profile);
             }
+            v["usage"] = json!(s.usage.get(&a.id));
             v
         }).collect::<Vec<_>>(),
         "leases": s.leases,
@@ -508,13 +533,14 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         o.push_str(&format!(
             "   {}\n",
             dim(&format!(
-                "{}  {:<6}  {:<8}  {:<8}  {:<5}  {:<16}  seen",
+                "{}  {:<6}  {:<8}  {:<8}  {:<5}  {:<16}  {:<12}  seen",
                 pad("name", name_w),
                 "kind",
                 "role",
                 "status",
                 "task",
-                "context"
+                "context",
+                "usage"
             ))
         ));
         for a in &s.agents {
@@ -538,13 +564,14 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 .unwrap_or_else(|| dim("—"));
             let mark = if hidden { "\u{25cc} " } else { "  " };
             o.push_str(&format!(
-                " {mark}{}  {}  {}  {}  {}  {}  {}\n",
+                " {mark}{}  {}  {}  {}  {}  {}  {}  {}\n",
                 pad(&name, name_w),
                 pad(&kind, 6),
                 pad(&dim(a.role.as_str()), 8),
                 pad(&agent_status(&st), 8),
                 pad(&task, 5),
                 pad(&meter(a.context_used, 10), 16),
+                pad(&dim(&usage_cell(s.usage.get(&a.id))), 12),
                 dim(&ago(a.last_seen))
             ));
         }

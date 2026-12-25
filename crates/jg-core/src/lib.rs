@@ -18,6 +18,7 @@ pub mod cancel;
 pub mod handoff;
 pub mod leasereq;
 pub mod review;
+pub mod usage;
 
 pub use agents::{valid_profile_name, AgentModel};
 pub(crate) use agents::tx_agent_model;
@@ -695,6 +696,7 @@ impl SqliteLedger {
                 .and_then(|_| handoff::migrate(&conn))
                 .and_then(|_| leasereq::migrate(&conn))
                 .and_then(|_| cancel::migrate(&conn))
+                .and_then(|_| usage::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {
@@ -2053,6 +2055,25 @@ impl Ledger for SqliteLedger {
             }
             Ok(())
         })
+    }
+
+    fn usage_cursor(&self, agent: &str, source: &str) -> Result<Option<String>> {
+        self.usage_cursor_impl(agent, source)
+    }
+
+    fn record_usage(
+        &self,
+        agent: &str,
+        task: Option<&str>,
+        source: &str,
+        cursor: &str,
+        delta: &Usage,
+    ) -> Result<()> {
+        self.record_usage_impl(agent, task, source, cursor, delta)
+    }
+
+    fn usage_totals(&self) -> Result<Vec<UsageRow>> {
+        self.usage_totals_impl()
     }
 
     fn emit(
