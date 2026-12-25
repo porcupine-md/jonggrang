@@ -66,6 +66,11 @@ pub struct SessionEntryInfo {
     pub panes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<SessionProjectInfo>,
+    /// Names of the jonggrang teams in a running session: its workspaces
+    /// labelled `jonggrang:<name>`, in workspace order. The same rule as
+    /// `jonggrang attach`'s session picker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
 }
 
 /// Outcome of a session job: the session list after the action.

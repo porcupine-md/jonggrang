@@ -241,6 +241,7 @@ fn surface_with_popup() -> PaneSurfaceFrame {
     surface
 }
 
+mod agent_sidebar_teams;
 mod agents_worktrees_notifications;
 mod auto_compact;
 mod chrome_context;

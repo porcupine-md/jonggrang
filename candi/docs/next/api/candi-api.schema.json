@@ -10833,6 +10833,13 @@
             "running": {
               "type": "boolean"
             },
+            "teams": {
+              "description": "Names of the jonggrang teams in a running session: its workspaces\nlabelled `jonggrang:<name>`, in workspace order. The same rule as\n`jonggrang attach`'s session picker.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "workspaces": {
               "description": "Counts of a running session; absent when it did not answer in time.",
               "format": "uint32",

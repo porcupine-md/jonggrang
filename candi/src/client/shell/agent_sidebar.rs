@@ -15,6 +15,77 @@ pub(super) struct AgentRow {
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    /// The agent's space (workspace id), for the group headers.
+    pub(super) workspace_id: String,
+}
+
+/// A line of the agents panel: an agent, or the header of a space's group.
+pub(super) enum PanelItem {
+    /// The team or space name above its agents. Only drawn when the panel
+    /// lists agents of more than one space (two teams in the shared
+    /// `default` session, say); one space has no headers.
+    Header(String),
+    Agent(AgentRow),
+}
+
+impl PanelItem {
+    fn lines(&self) -> usize {
+        match self {
+            PanelItem::Header(_) => 1,
+            PanelItem::Agent(row) => row.rows.len(),
+        }
+    }
+}
+
+/// The header name of a space: a jonggrang team's space is labelled
+/// `jonggrang:<project>` and shows as `<project>`; other spaces show their
+/// label.
+pub(super) fn space_header(label: &str) -> &str {
+    label
+        .strip_prefix("jonggrang:")
+        .filter(|name| !name.is_empty())
+        .unwrap_or(label)
+}
+
+/// `rows` with a [`PanelItem::Header`] before each space's group, when they
+/// span more than one space; else the rows alone. `rows` must already be
+/// grouped by space ([`ordered_agent_pane_ids`] does that).
+pub(super) fn panel_items(snapshot: &ClientShellSnapshot, rows: Vec<AgentRow>) -> Vec<PanelItem> {
+    let spaces: std::collections::HashSet<&str> =
+        rows.iter().map(|row| row.workspace_id.as_str()).collect();
+    if spaces.len() < 2 {
+        return rows.into_iter().map(PanelItem::Agent).collect();
+    }
+    let mut items = Vec::with_capacity(rows.len() + spaces.len());
+    let mut current: Option<String> = None;
+    for row in rows {
+        if current.as_deref() != Some(row.workspace_id.as_str()) {
+            let label = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == row.workspace_id)
+                .map(|workspace| space_header(&workspace.label).to_owned())
+                .unwrap_or_default();
+            items.push(PanelItem::Header(label));
+            current = Some(row.workspace_id.clone());
+        }
+        items.push(PanelItem::Agent(row));
+    }
+    items
+}
+
+/// Keep the order of `agents` within each space, but put each space's agents
+/// together, spaces in the order their first agent appears (so the space
+/// with the most urgent agent comes first).
+fn group_by_space(agents: &mut [&crate::protocol::ClientShellAgent]) {
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (index, agent) in agents.iter().enumerate() {
+        first.entry(agent.workspace_id.as_str()).or_insert(index);
+    }
+    if first.len() < 2 {
+        return;
+    }
+    agents.sort_by_key(|agent| first[agent.workspace_id.as_str()]);
 }
 
 pub(super) fn ordered_agent_pane_ids(
@@ -52,6 +123,7 @@ pub(super) fn ordered_agent_pane_ids(
             });
         }
     }
+    group_by_space(&mut agents);
     agents
         .into_iter()
         .map(|agent| agent.pane_id.clone())
@@ -107,7 +179,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let rows = panel_items(snapshot, agent_rows(snapshot, config, None));
     render_agent_list(
         buffer,
         area,
@@ -119,10 +191,13 @@ pub(super) fn render_agent_panel(
         config,
         agent_scroll,
         hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+        PanelItem::lines,
+        |buffer, rect, item, hits| match item {
+            PanelItem::Header(name) => render_space_header(buffer, rect, name, config),
+            PanelItem::Agent(row) => {
+                hits.agents.push((rect, row.pane_id.clone()));
+                render_agent_row(buffer, rect, row, config);
+            }
         },
     );
 }
@@ -355,7 +430,39 @@ pub(super) fn agent_row(
         status: agent.agent_status,
         focused: agent.focused,
         rows,
+        workspace_id: agent.workspace_id.clone(),
     })
+}
+
+/// `─ docs-site ─────`: a space's name over its agents, dim like the
+/// panel's top rule.
+pub(super) fn render_space_header(
+    buffer: &mut Buffer,
+    rect: Rect,
+    name: &str,
+    config: &ClientShellConfig,
+) {
+    let rule = Style::default().fg(config.palette.surface_dim);
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        rect.width,
+        &"─".repeat(rect.width as usize),
+        rule,
+    );
+    let text = format!(" {name} ");
+    let width = (display_width(&text) as u16).min(rect.width.saturating_sub(1));
+    put_text(
+        buffer,
+        rect.x.saturating_add(1),
+        rect.y,
+        width,
+        &text,
+        Style::default()
+            .fg(config.palette.overlay0)
+            .add_modifier(Modifier::BOLD),
+    );
 }
 
 pub(super) fn render_agent_row(

@@ -106,9 +106,14 @@ fn count_cell(count: Option<u32>) -> String {
     count.map(|count| count.to_string()).unwrap_or_default()
 }
 
-/// `5 ag 130/130` over the session's jonggrang projects, `—` for none, and
+/// Widest list of team names in the team column; longer lists end in "…".
+const TEAMS_CAP: usize = 32;
+
+/// `docs-site, demo-app 4 ag 0/0`: the session's team names (its
+/// `jonggrang:<name>` workspaces, comma separated, cut to [`TEAMS_CAP`]),
+/// then agents and tasks summed over its jonggrang projects. `—` for none,
 /// blank for a stopped session.
-fn team_cell(entry: &SessionEntryInfo) -> String {
+pub(crate) fn team_cell(entry: &SessionEntryInfo) -> String {
     if !entry.running {
         return String::new();
     }
@@ -122,11 +127,18 @@ fn team_cell(entry: &SessionEntryInfo) -> String {
         .iter()
         .filter_map(|project| project.tasks_done.zip(project.tasks_total))
         .reduce(|(a, b), (c, d)| (a + c, b + d));
-    match (agents, tasks) {
+    let counts = match (agents, tasks) {
         (Some(agents), Some((done, total))) => format!("{agents} ag {done}/{total}"),
         (Some(agents), None) => format!("{agents} ag"),
         (None, Some((done, total))) => format!("{done}/{total}"),
-        (None, None) => "—".to_owned(),
+        (None, None) => String::new(),
+    };
+    let names = truncate_end(&entry.teams.join(", "), TEAMS_CAP);
+    match (names.is_empty(), counts.is_empty()) {
+        (true, true) => "—".to_owned(),
+        (true, false) => counts,
+        (false, true) => names,
+        (false, false) => format!("{names} {counts}"),
     }
 }
 

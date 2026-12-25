@@ -217,10 +217,25 @@ fn list(current_socket: &Path) -> Vec<SessionEntryInfo> {
                 workspaces: snapshot.as_ref().map(|s| count(s.workspaces.len())),
                 panes: snapshot.as_ref().map(|s| count(s.panes.len())),
                 projects,
+                teams: snapshot
+                    .as_ref()
+                    .map(|s| team_names(s.workspaces.iter().map(|w| w.label.as_str())))
+                    .unwrap_or_default(),
                 default: info.default,
                 name: info.name,
             }
         })
+        .collect()
+}
+
+/// Team names from workspace labels: `jonggrang:<name>` gives `<name>`,
+/// other labels are not teams. `jonggrang attach`'s picker reads the same
+/// labels (`gather_sessions` in jg-cli), so both lists name the same teams.
+pub(crate) fn team_names<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<String> {
+    labels
+        .filter_map(|label| label.strip_prefix("jonggrang:"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -393,6 +408,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_names_come_from_jonggrang_workspace_labels() {
+        let labels = [
+            "jonggrang:docs-site",
+            "scratch",
+            "jonggrang:demo-app",
+            "jonggrang:",
+        ];
+        assert_eq!(
+            team_names(labels.into_iter()),
+            vec!["docs-site".to_owned(), "demo-app".to_owned()]
+        );
+    }
 
     #[test]
     fn team_summary_counts_live_agents_and_open_tasks() {

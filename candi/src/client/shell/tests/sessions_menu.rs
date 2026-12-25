@@ -22,6 +22,7 @@ fn entry(name: &str, running: bool, current: bool) -> SessionEntryInfo {
         workspaces: running.then_some(2),
         panes: running.then_some(5),
         projects: Vec::new(),
+        teams: Vec::new(),
     }
 }
 
@@ -252,6 +253,62 @@ fn rendered(state: &ClientShellState, width: u16, height: u16) -> (Drawn, Vec<St
 struct Drawn {
     area: Rect,
     menu_rows: Vec<(Rect, usize)>,
+}
+
+fn project(root: &str, agents: u32, done: u32, total: u32) -> SessionProjectInfo {
+    SessionProjectInfo {
+        root: root.into(),
+        agents_live: Some(agents),
+        tasks_done: Some(done),
+        tasks_total: Some(total),
+    }
+}
+
+/// Two teams in the shared `default` session: the team column names both,
+/// like `jonggrang attach`'s picker, then the summed counts.
+#[test]
+fn team_column_names_every_team_in_a_shared_session() {
+    let mut shared = entry("default", true, false);
+    shared.teams = vec!["docs-site".into(), "demo-app".into()];
+    shared.projects = vec![
+        project("/w/docs-site", 2, 0, 0),
+        project("/w/demo-app", 2, 0, 0),
+    ];
+    assert_eq!(
+        crate::client::shell::sessions::team_cell(&shared),
+        "docs-site, demo-app 4 ag 0/0"
+    );
+    use crate::client::shell::sessions::{session_row_label, SessionColumns, SessionsView};
+    let columns = SessionColumns::of(&SessionsView {
+        rows: vec![shared.clone()],
+        ..SessionsView::default()
+    });
+    let row = session_row_label(&shared, columns);
+    assert!(
+        row.trim_end().ends_with("docs-site, demo-app 4 ag 0/0"),
+        "{row:?}"
+    );
+
+    // Teams but no project status yet: the names alone.
+    let mut names_only = shared.clone();
+    names_only.projects.clear();
+    assert_eq!(
+        crate::client::shell::sessions::team_cell(&names_only),
+        "docs-site, demo-app"
+    );
+
+    // Many teams: the names end in "…" and the counts stay readable.
+    let mut many = shared.clone();
+    many.teams = (1..=8).map(|i| format!("project-{i}")).collect();
+    let cell = crate::client::shell::sessions::team_cell(&many);
+    assert!(cell.starts_with("project-1, project-2"), "{cell:?}");
+    assert!(cell.contains('…'), "{cell:?}");
+    assert!(cell.ends_with(" 4 ag 0/0"), "{cell:?}");
+
+    // A stopped session: blank.
+    let mut stopped = shared;
+    stopped.running = false;
+    assert_eq!(crate::client::shell::sessions::team_cell(&stopped), "");
 }
 
 #[test]

@@ -29,6 +29,16 @@ The wizard's Session step offers three kinds of row:
 `n` goes to the Summary, `w` applies and starts the team. `jonggrang attach`
 then shows the new space next to the other teams in `default`.
 
+## The agents sidebar with several teams
+
+When the agents sidebar lists agents from more than one space, it groups
+them by space. Each group has a header line with the team name (the space
+label without `jonggrang:`), for example `─ docs-site ─`. So two teams that
+both have a `lead` and a `worker-1` are easy to tell apart. The space with
+the most urgent agent (a blocked one first) comes first. Keys that move
+between agents follow the same order. With one space there are no headers,
+and the sidebar looks as before.
+
 ## Inside candi: Sessions…
 
 ![In candi, ctrl+b S opens the Sessions dialog over demo-app's space: default marked here with 2 spaces, scratch below; Down and Enter jump to the session scratch, whose lead and board fill the screen](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/sessions-jump.gif)
@@ -45,7 +55,10 @@ Open the list in one of three ways:
 - **sessions…** in the sidebar's launcher menu
 
 Each row shows `●` running or `○` stopped, the session name, its spaces and
-panes, and its team: live agents and done/total tasks. `◂ here` marks the
+panes, and its teams: the team names, then live agents and done/total tasks
+over all of them, e.g. `docs-site, demo-app 4 ag 0/0`. A long list of names
+ends in `…`. The names come from the spaces labelled `jonggrang:<name>`,
+the same as in the `jonggrang attach` picker. `◂ here` marks the
 session you are in. Running sessions come first. Stopped ones fold into one
 `○ N stopped…` row. The line under the table shows the highlighted
 session's project path and team.
