@@ -451,3 +451,54 @@ jobs:
             cat assets/SHA256SUMS
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Bump Formula/jonggrang.rb in the tap porcupine-md/homebrew-tap.
+  # Needs secret HOMEBREW_TAP_TOKEN: a fine-grained PAT with contents:write on
+  # that repo. Without it the job warns with the manual command and succeeds.
+  # Re-running it for a version already in the tap changes nothing.
+  # See docs/release.md#homebrew.
+  homebrew:
+    name: Homebrew tap
+    needs: [version, publish]
+    if: startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Render and push the formula
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          manual="scripts/homebrew/render-formula.sh $VERSION SHA256SUMS > Formula/jonggrang.rb (in a clone of porcupine-md/homebrew-tap; SHA256SUMS from release $TAG), then commit 'jonggrang $VERSION' and push to master"
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set: the tap was not updated. Bump it by hand: $manual"
+            exit 0
+          fi
+
+          work="$(mktemp -d "$RUNNER_TEMP/tap.XXXXXX")"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$work"
+          bash scripts/homebrew/render-formula.sh "$VERSION" "$work/SHA256SUMS" > "$work/jonggrang.rb"
+
+          git clone --quiet --depth 1 --branch master \
+            "https://x-access-token:${TAP_TOKEN}@github.com/porcupine-md/homebrew-tap.git" "$work/tap"
+          mkdir -p "$work/tap/Formula"
+          cp "$work/jonggrang.rb" "$work/tap/Formula/jonggrang.rb"
+          cd "$work/tap"
+          if git diff --quiet -- Formula/jonggrang.rb && git ls-files --error-unmatch Formula/jonggrang.rb > /dev/null 2>&1; then
+            echo "Formula/jonggrang.rb is already at $VERSION: nothing to push"
+            exit 0
+          fi
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add Formula/jonggrang.rb
+          git commit --quiet -m "jonggrang $VERSION"
+          git push --quiet origin HEAD:master
+          echo "pushed Formula/jonggrang.rb $VERSION to porcupine-md/homebrew-tap"

@@ -1,0 +1,98 @@
+name: Homebrew check
+
+# Installs jonggrang from the tap porcupine-md/homebrew-tap on Linux and Intel
+# macOS and checks the version. Runs after every Release run on a v* tag, or
+# by hand. See docs/release.md#homebrew.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Expected version, X.Y.Z (default: the latest GitHub release)"
+        type: string
+        required: false
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: brew install (${{ matrix.os }})
+    # After a Release run: only a successful run on a tag (a dry run on a
+    # branch publishes nothing).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Expected version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            want="$INPUT_VERSION"
+          elif [ -n "${RUN_TAG:-}" ]; then
+            want="$RUN_TAG"
+          else
+            want="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          want="${want#v}"
+          echo "expected version: $want"
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+
+      # Homebrew is preinstalled on GitHub's Linux runners but not on PATH.
+      - name: Put brew on PATH (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          echo "/home/linuxbrew/.linuxbrew/sbin" >> "$GITHUB_PATH"
+
+      - name: Tap and install
+        run: |
+          set -euo pipefail
+          brew --version
+          brew tap porcupine-md/tap
+          brew install porcupine-md/tap/jonggrang
+
+      - name: Check the version
+        env:
+          WANT: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          got="$(jonggrang --version)"
+          echo "$got"
+          case "$got" in
+            "jonggrang $WANT"|"jonggrang $WANT "*) ;;
+            *)
+              echo "::error::brew installed '$got', expected jonggrang $WANT (is HOMEBREW_TAP_TOKEN set? see docs/release.md#homebrew)"
+              exit 1
+              ;;
+          esac
+
+      - name: brew test
+        run: brew test porcupine-md/tap/jonggrang
+
+      # Non-fatal: a new brew release can add style rules before the
+      # formula template catches up. Fix what it reports in
+      # scripts/homebrew/render-formula.sh.
+      - name: brew audit
+        run: |
+          if ! brew audit --strict --formula porcupine-md/tap/jonggrang; then
+            echo "::warning::brew audit --strict reported problems; fix them in scripts/homebrew/render-formula.sh"
+          fi

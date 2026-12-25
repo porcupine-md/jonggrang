@@ -17,6 +17,26 @@ The installer:
 candi, the terminal workspace, is built into that binary. There is no
 separate candi install.
 
+## Homebrew
+
+macOS and Linux, x86_64 and arm64. The formula lives in the tap
+[porcupine-md/homebrew-tap](https://github.com/porcupine-md/homebrew-tap).
+It installs the same release binary as the installer.
+
+| Task | Command |
+|---|---|
+| install | `brew install porcupine-md/tap/jonggrang` |
+| upgrade | `brew upgrade jonggrang` |
+| uninstall | `brew uninstall jonggrang` |
+| remove the tap | `brew untap porcupine-md/tap` |
+
+Upgrade a Homebrew install with `brew upgrade jonggrang`. Run on a Homebrew
+install, `jonggrang update` downloads nothing. It tells you to run
+`brew upgrade jonggrang`. See [Updating](update.md).
+
+Install with one method only. If both are present, the one first on `PATH`
+runs. Remove the other copy, for example `rm ~/.local/bin/jonggrang`.
+
 ## Installer options
 
 Set these in the environment of `sh`:
@@ -86,7 +106,8 @@ A team also needs the CLI of each harness it uses on `PATH`: `claude`, `pi`,
 ## Update
 
 `jonggrang update` replaces the binary with the latest release. See
-[Updating](update.md).
+[Updating](update.md). On a Homebrew install, run `brew upgrade jonggrang`
+instead.
 
 ## Coming from the npm version (0.20 and older)
 

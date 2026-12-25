@@ -3,8 +3,8 @@
 Releases are built by `.github/workflows/release.yml` in
 `porcupine-md/jonggrang`. The build produces one binary, `jonggrang`
 (crate `jg-cli`, with candi linked in as a library), for four targets. The
-installer and `jonggrang` self-update download those assets from GitHub
-Releases.
+installer, `jonggrang` self-update and the Homebrew formula download those
+assets from GitHub Releases.
 
 ## Cut a release
 
@@ -37,6 +37,8 @@ Releases.
      on macOS (when the signing secrets are set) and packs the tarball.
    - **Checksums and release** writes `SHA256SUMS` and creates the GitHub
      Release for the tag with all five assets, marked as latest.
+   - **Homebrew tap** pushes the new `Formula/jonggrang.rb` to the tap.
+     See [Homebrew](#homebrew).
 
 The first release of the Rust binary is `v0.30.0`. Versions continue the npm
 numbering. The old `v0.19.x` and `v0.20.x` releases belong to the JavaScript
@@ -44,8 +46,8 @@ line and have none of the assets below.
 
 ## Asset contract
 
-The installer and self-update depend on these names. Do not change them
-without changing both.
+The installer, self-update and `scripts/homebrew/render-formula.sh` depend
+on these names. Do not change them without changing all three.
 
 | Target | Runner | Asset |
 |---|---|---|
@@ -230,6 +232,74 @@ When the secrets are set, the workflow takes these steps:
 A bare Mach-O binary cannot be stapled. Gatekeeper looks up the notarization
 ticket online the first time the binary runs.
 
+## Homebrew
+
+The formula is `Formula/jonggrang.rb` in
+[porcupine-md/homebrew-tap](https://github.com/porcupine-md/homebrew-tap).
+Users install it with `brew install porcupine-md/tap/jonggrang`. The formula
+downloads the four release tarballs and checks them against the release's
+`SHA256SUMS`. Do not edit the formula in the tap: the next release
+overwrites it.
+
+| File | What it does |
+|---|---|
+| `scripts/homebrew/render-formula.sh VERSION SHA256SUMS` | prints the formula for one release |
+| `scripts/homebrew/test-render.sh` | checks the render against `scripts/homebrew/fixture-SHA256SUMS` |
+| `.github/workflows/release.yml`, job `homebrew` | pushes the formula to the tap after the release is published |
+| `.github/workflows/homebrew-check.yml` | installs from the tap and runs `jonggrang --version`, `brew test` and `brew audit --strict` |
+
+### The `homebrew` job
+
+The job runs after **Checksums and release** on a tag push. A dry run skips
+it. It downloads the release's `SHA256SUMS`, renders the formula, and pushes
+it to the tap's `master` branch with the commit message `jonggrang X.Y.Z`.
+If the tap already has that formula, it pushes nothing, so a re-run is safe.
+
+It needs the repository secret `HOMEBREW_TAP_TOKEN`. Create a fine-grained
+personal access token with these settings:
+
+- Repository access: only `porcupine-md/homebrew-tap`.
+- Permissions: Contents, read and write.
+
+Without the secret the job prints a warning with the manual command and
+succeeds. The release itself is not affected.
+
+### Bump the tap by hand
+
+```sh
+v=0.31.4
+tap="$(mktemp -d)"
+git clone https://github.com/porcupine-md/homebrew-tap "$tap"
+curl -fsSL -o "$tap/SHA256SUMS" \
+  "https://github.com/porcupine-md/jonggrang/releases/download/v$v/SHA256SUMS"
+scripts/homebrew/render-formula.sh "$v" "$tap/SHA256SUMS" > "$tap/Formula/jonggrang.rb"
+rm "$tap/SHA256SUMS"
+git -C "$tap" add Formula/jonggrang.rb
+git -C "$tap" commit -m "jonggrang $v"
+git -C "$tap" push origin HEAD:master
+```
+
+Run it from this repository's root.
+
+### Homebrew check
+
+`homebrew-check.yml` runs after each successful `Release` run on a tag. It
+also runs by hand: Actions, Homebrew check, Run workflow. Its `version`
+input is optional and defaults to the latest release. On `ubuntu-latest`
+and `macos-15-intel` it runs:
+
+```sh
+brew tap porcupine-md/tap
+brew install porcupine-md/tap/jonggrang
+jonggrang --version
+brew test porcupine-md/tap/jonggrang
+brew audit --strict --formula porcupine-md/tap/jonggrang
+```
+
+A version mismatch fails the check. It usually means the `homebrew` job
+did not push, for example because `HOMEBREW_TAP_TOKEN` is not set. An audit
+finding only warns. Fix it in `scripts/homebrew/render-formula.sh`.
+
 ## Untested
 
 The workflows have not run on GitHub yet. The first tag push or dry run will
@@ -245,5 +315,8 @@ be their first test. Watch these:
   cancelled, so arm64 is cross-compiled on `macos-15-intel` (see the
   portability notes). `MACOSX_DEPLOYMENT_TARGET=11.0` keeps the binary
   running on older macOS whatever the runner version.
+- The `homebrew` job and `homebrew-check.yml` have not run on GitHub yet.
+  Formula 0.31.4 was pushed to the tap by hand. `brew audit --strict` has
+  not run against it.
 - The pinned action SHAs: the checkout, rust-toolchain, setup-zig and
   rust-cache pins are copied from `candi/.github/workflows/ci.yml`.

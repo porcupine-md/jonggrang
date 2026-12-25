@@ -20,6 +20,12 @@ Install on Linux or macOS, no sudo:
 curl -fsSL https://raw.githubusercontent.com/porcupine-md/jonggrang/main/install.sh | sh
 ```
 
+Or install with Homebrew on macOS or Linux:
+
+```bash
+brew install porcupine-md/tap/jonggrang
+```
+
 Then set up the machine, start a team in your project and open the workspace:
 
 ```bash
