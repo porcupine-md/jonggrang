@@ -101,8 +101,10 @@ session's server when none is listening. The session is, in this order:
    instead.
 
 Then `up` opens the tabs and agents of the team file (see [Teams](teams.md)). With no team file the lead (claude) starts
-alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs; the lead
-plans, then adds workers sized to the work. `--lead SPEC|none` and
+alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs.
+The lead waits for your goal: type it in the lead's pane. It plans tasks from
+that goal, or works from tasks already queued, then adds workers sized to the
+work. It never invents work of its own. `--lead SPEC|none` and
 `--workers SPEC,SPEC,…` (worker-1, worker-2, …) replace the file's agents;
 a SPEC is `KIND[:MODEL][@EFFORT]`, e.g. `--lead claude:opus@max --workers
 pi:openai/gpt-5.5@high,codex`.
@@ -214,9 +216,10 @@ same picker over that machine's sessions (see [Remote teams](remote.md)).
 
 ## Watching the team
 
-![The board in candi: three queued tasks; the lead adds two workers, they claim store and fmt, run their gates, commit, then ui is claimed and the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guide/task-flow.gif)
+![The team tab in candi with the lead and the board. Three tasks are queued. The lead adds two workers. They claim store and fmt, run their gates and commit. One of them claims ui, the lead stops the idle workers, and the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guide/task-flow.gif)
 
-A real claude team: each task goes queued, claimed (the board lists its leased paths), gate, commit, done.
+A real claude team. Each task goes queued, claimed (the board lists its
+leased paths), gate, commit, done. The board lists tasks newest first.
 
 Each agent is told its role and the work loop:
 
@@ -252,11 +255,25 @@ default (`--interval`). Each round:
 You can send any text on screen to the lead: an agent's output, the
 reviewer's findings, the board, a shell. The lead learns where it came from.
 
+![A shell pane under the lead runs code that fails with KeyError. The traceback is selected with the mouse, right-click opens the menu, Send to lead… opens a comment box, the comment is typed and sent. The lead pane shows the quote from team pane w1:p7 with the comment, and the lead queues a fix task and adds a worker](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guide/quote-to-lead.gif)
+
 1. Select the text with the mouse. candi copies it when you let go.
 2. Right-click the same pane and pick **Send to lead…**, or press
    `ctrl+b y`. The key sends the text you copied last, from any pane.
 3. Type a question or an instruction in the comment box, or leave it empty.
    Enter sends; Esc cancels.
+
+**Agent panes take the mouse.** Claude Code and pi turn on mouse
+reporting, so a drag in their pane goes to the agent, not to candi. The
+menu then has no **Send to lead…**. Use copy mode there:
+
+| Key | What |
+|---|---|
+| `ctrl+b [` | copy mode in the focused pane |
+| arrows or `h` `j` `k` `l` | move to the start of the text |
+| `v` (or `V` for whole lines) | start the selection, then move to its end |
+| `y` or Enter | copy it and leave copy mode |
+| `ctrl+b y` | send what you copied to the lead |
 
 The toast says `sent to lead`. The lead gets one message:
 
@@ -276,8 +293,9 @@ from a diff ([Review a diff](files-and-git.md#review-a-diff)) arrive in the
 same shape.
 
 From a script, the same command: `jonggrang link quote --pane <id>
-[--lines A-B] [--comment TEXT]`, with the text on stdin or in `--text`. A
-human may quote any pane. An agent may quote only its own pane.
+[--lines A-B] [--comment TEXT]`, with the text on stdin or in `--text`.
+`--to NAME` sends it to another agent instead of the lead. A human may quote
+any pane. An agent may quote only its own pane.
 
 ## Regenerating the README demo
 
