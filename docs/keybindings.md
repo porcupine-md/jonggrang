@@ -125,6 +125,14 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
 
+## File viewer
+
+`jonggrang files` (the `files`, `changes` and `git` tabs). The header shows
+the views with their keys: `1` Files, `2` Uncommitted, `3` Git, `4`
+Changes. Press the key or click the tab. The bottom row shows the main keys
+of the current screen, ending with `? help`; `?` lists them all. Details:
+[Files and git](files-and-git.md#files).
+
 ## Changes view
 
 The `changes` tab (`jonggrang files --changes`, header tab `4` in the file
@@ -136,7 +144,7 @@ right. Details: [Files and git](files-and-git.md#changes).
 | `j` / `k`, `g` / `G` | select a task commit (or Uncommitted); its diff shows |
 | `⏎` / `l`, click | open it and move to the diff |
 | `Tab` | switch between the list and the diff |
-| `1` / `2` / `3` / `4` | header tabs: Files, Uncommitted, Git, Changes |
+| `1` / `2` / `3` / `4`, click | header tabs: Files, Uncommitted, Git, Changes |
 
 In the diff the keys below apply.
 

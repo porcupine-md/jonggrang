@@ -51,6 +51,33 @@ pub fn hints(items: &[Hint], w: u16) -> Vec<Line<'static>> {
     lines
 }
 
+/// The viewer's one-line hint bar for `w` columns. Tables list hints by
+/// priority with the ways out (`? help`, `Esc back`, `q quit`) last: when
+/// even short labels do not fit, the hints just before those are dropped
+/// first, so the bar stays one line and always shows help and the exit.
+pub fn hint_bar(items: &[Hint], w: u16) -> Line<'static> {
+    let tail = items
+        .iter()
+        .rposition(|h| !(h.0 == "?" || h.0 == "q" || h.0.starts_with("Esc")))
+        .map_or(0, |i| i + 1);
+    let mut keep: Vec<Hint> = items.to_vec();
+    let mut drop_at = tail;
+    loop {
+        for (short, sep) in [(false, " · "), (true, " · "), (true, "  ")] {
+            let l = hint_line(&keep, short, sep);
+            if l.width() <= w as usize || keep.len() <= 1 {
+                return l;
+            }
+        }
+        if drop_at == 0 {
+            keep.remove(0);
+        } else {
+            drop_at -= 1;
+            keep.remove(drop_at);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +94,32 @@ mod tests {
         let ls = hints(H, 12);
         assert!(ls.len() > 1);
         assert!(ls.iter().all(|l| l.width() <= 12 || l.spans.len() <= 4));
+    }
+
+    #[test]
+    fn the_viewer_bar_is_one_line_and_keeps_help() {
+        let h: &[Hint] = &[
+            ("j/k", "scroll", "scroll"),
+            ("w", "soft wrap", "wrap"),
+            ("d", "diff", "diff"),
+            ("?", "help", "help"),
+            ("q", "quit", "quit"),
+        ];
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        assert_eq!(
+            text(hint_bar(h, 80)),
+            " j/k scroll · w soft wrap · d diff · ? help · q quit"
+        );
+        let t = text(hint_bar(h, 30));
+        assert!(
+            t.chars().count() <= 30 && t.contains("? help") && t.starts_with(" j/k"),
+            "{t}"
+        );
+        assert!(!t.contains("d diff"), "the hint before ? goes first: {t}");
     }
 }

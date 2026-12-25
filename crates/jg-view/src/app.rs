@@ -1141,6 +1141,18 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) {
+        // A click on a header tab switches to it, in every view.
+        if let MouseEventKind::Down(ratatui::crossterm::event::MouseButton::Left) = m.kind {
+            if let Some(to) = crate::draw::header_hit(self, m.column, m.row) {
+                let busy = self.input.is_some()
+                    || self.help
+                    || (self.mode == Mode::Git && self.git.modal.is_some());
+                if !busy {
+                    self.set_mode(to);
+                }
+                return;
+            }
+        }
         if self.mode == Mode::Git {
             return self.on_git_mouse(m);
         }

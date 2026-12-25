@@ -19,6 +19,6 @@
                          │
                          │
                          │
+                         │
  1-12/12 lines
- j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  w wrap  d diff  Tab tree  ? help
- q quit
+ j/k scroll · PgUp/PgDn page · g/G top/end · / search · n/N next · w wrap · d diff · ? help · q quit

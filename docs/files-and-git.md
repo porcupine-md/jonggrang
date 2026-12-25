@@ -29,8 +29,19 @@ The viewer only reads. It never changes a file.
 | `.` | show hidden files |
 | `/`, `n` / `N` | search in the file, next / previous match |
 | `m` | markdown: preview or source |
-| `1` / `2` / `3` / `4` | header tabs: Files, Uncommitted, Git, Changes |
+| `1` / `2` / `3` / `4`, click | header tabs: Files, Uncommitted, Git, Changes |
 | `?` / `q` | help / quit |
+
+The header shows each tab with its key (` 1 Files  2 Uncommitted  3 Git  4
+Changes `); the active one is highlighted. Click a tab to switch to it.
+
+The bottom row is a one-line key hint bar for the current screen: the tree,
+a file, a diff, the Changes list and each Git panel. It lists the most
+useful keys first and always ends with `? help`. On a narrow terminal it
+drops the less useful keys instead of wrapping. `?` opens the full key list,
+grouped by screen, in two columns when the terminal is wide enough.
+The bar and the help are built from the same key tables the viewer uses, so
+they always match the keys that work.
 
 Code gets syntax highlighting. Markdown opens as a preview.
 

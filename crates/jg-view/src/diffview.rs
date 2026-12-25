@@ -17,6 +17,7 @@
 //! surfaces embed.
 use crate::highlight::{syntax_for, Highlighter};
 use crate::hints::{accent, dim, Hint};
+use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, UP};
 use crate::patch::{parse_at, raw_lines, FileDiff};
 use crate::text::{clip, overlay, sanitize, skip_cols, str_width, truncate, width, Spans};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1014,18 +1015,24 @@ pub fn render_row(
 // ───────────────────────────── the view ─────────────────────────────
 
 /// Keys every diff surface shares (surfaces add their own: quit, back …).
-pub const HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("]/[", "next/prev file", "file"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("f", "file list", "files"),
+pub const KEYS: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "scroll",
+        "scroll",
+    ),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(&[K::Ch('n'), K::Ch('N')], "n/N", "next/prev hunk", "hunk"),
+    b(&[ENTER], "⏎", "fold file", "fold"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[K::Ch('f')], "f", "file list", "files"),
 ];
-pub const JUMP_HINTS: &[Hint] = &[
-    ("j/k", "select", "sel"),
-    ("⏎", "jump", "jump"),
-    ("Esc/f", "close", "close"),
+/// The file jump list (`f`).
+pub const JUMP_KEYS: &[Bind] = &[
+    b(&[K::Ch('j'), K::Ch('k'), DOWN, UP], "j/k", "select", "sel"),
+    b(&[ENTER], "⏎", "jump", "jump"),
+    b(&[ESC, K::Ch('f')], "Esc/f", "close", "close"),
 ];
 
 /// Did [`DiffView::on_key`] use the key?
@@ -1340,16 +1347,16 @@ impl DiffView {
     /// the surface's own `extra`.
     pub fn hints(&self, extra: &[Hint]) -> Vec<Hint> {
         if self.jump.is_some() {
-            return JUMP_HINTS.to_vec();
+            return bar(JUMP_KEYS, false);
         }
         if let Some(v) = self.review_hints() {
-            return v.to_vec();
+            return v;
         }
-        let mut v = HINTS.to_vec();
+        let mut v = bar(KEYS, false);
         if let Some(r) = &self.review {
-            v.extend_from_slice(crate::review::REVIEW_HINTS);
+            v.extend(bar(crate::review::REVIEW_KEYS, true));
             if !r.queue.is_empty() {
-                v.extend_from_slice(crate::review::QUEUE_HINTS);
+                v.extend(bar(crate::review::QUEUE_KEYS, true));
             }
         }
         v.extend_from_slice(extra);
@@ -1485,21 +1492,22 @@ impl DiffView {
 }
 
 /// The rows of a full-screen diff page: title, body, status, hints.
-fn page_areas(dv: &DiffView, area: Rect, extra: &[Hint]) -> [Rect; 4] {
+fn page_areas(area: Rect) -> [Rect; 4] {
     use ratatui::layout::{Constraint, Layout};
-    let n = crate::hints::hints(&dv.hints(extra), area.width).len() as u16;
     Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
-        Constraint::Length(n),
+        Constraint::Length(1),
     ])
     .areas(area)
 }
 
-/// Size `dv` for a page in `area` (call before [`draw_page`]).
-pub fn prepare_page(dv: &mut DiffView, area: Rect, extra: &[Hint]) {
-    let [_, body, _, _] = page_areas(dv, area, extra);
+/// Size `dv` for a page in `area` (call before [`draw_page`]). The hint
+/// bar is always one row, so `_extra` (the page's own hints) no longer
+/// changes the size; it stays for callers that pass the same hints to both.
+pub fn prepare_page(dv: &mut DiffView, area: Rect, _extra: &[Hint]) {
+    let [_, body, _, _] = page_areas(area);
     dv.prepare(body.width as usize, body.height as usize);
 }
 
@@ -1507,7 +1515,7 @@ pub fn prepare_page(dv: &mut DiffView, area: Rect, extra: &[Hint]) {
 /// the hint bar. `title` is drawn as given; `extra` hints follow the
 /// shared ones. [`prepare_page`] sizes the view first.
 pub fn draw_page(f: &mut Frame, area: Rect, dv: &DiffView, title: Line<'static>, extra: &[Hint]) {
-    let [head, body, status, foot] = page_areas(dv, area, extra);
+    let [head, body, status, foot] = page_areas(area);
     f.render_widget(Paragraph::new(title), head);
     dv.draw(f, body);
     let mut st: Spans = vec![Span::styled(format!(" {}", dv.status()), dim())];
@@ -1525,7 +1533,7 @@ pub fn draw_page(f: &mut Frame, area: Rect, dv: &DiffView, title: Line<'static>,
         status,
     );
     f.render_widget(
-        Paragraph::new(crate::hints::hints(&dv.hints(extra), area.width)),
+        Paragraph::new(crate::hints::hint_bar(&dv.hints(extra), area.width)),
         foot,
     );
 }

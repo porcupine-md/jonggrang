@@ -21,4 +21,4 @@
                                                         │
                                                         │
  file 1/1 · 1 hunk · unified
- j/k select · ⏎ open diff · Tab diff · 1-4 views · ? help · q quit
+ j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit

@@ -41,4 +41,4 @@
                                         │
                                         │
  1-31/31 rows
- j/k scroll · PgUp/PgDn page · g/G top/end · / search · n/N next/prev · m source/preview · d diff · Tab tree · ? help · q quit
+ j/k scroll · PgUp/PgDn page · g/G top/end · / search · n/N next/prev match · m markdown preview / source · d diff vs HEAD · Tab tree · ? help · q quit

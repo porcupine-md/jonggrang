@@ -21,6 +21,7 @@ pub mod gitdraw;
 pub mod gitview;
 pub mod highlight;
 pub mod hints;
+pub mod keys;
 pub mod markdown;
 pub mod patch;
 pub mod review;
@@ -32,6 +33,8 @@ pub mod tree;
 mod changestests;
 #[cfg(test)]
 mod gittests;
+#[cfg(test)]
+mod keystests;
 #[cfg(test)]
 mod tests;
 

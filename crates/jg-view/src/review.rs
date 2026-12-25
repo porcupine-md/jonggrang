@@ -7,6 +7,7 @@
 //! link bus), so this crate never touches the ledger.
 use crate::diffview::{kind_of, DiffDoc, DiffView, Outcome, Row};
 use crate::hints::{accent, dim, Hint};
+use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, UP};
 use crate::text::{clip, cw, str_width, Spans};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -162,26 +163,36 @@ impl Review {
     }
 }
 
-pub const SEL_HINTS: &[Hint] = &[
-    ("j/k", "extend", "extend"),
-    ("h/l", "old/new side", "side"),
-    ("c", "comment", "comment"),
-    ("y", "copy", "copy"),
-    ("Esc", "cancel", "cancel"),
+/// Keys while lines are selected.
+pub const SEL_KEYS: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "extend",
+        "extend",
+    ),
+    b(&[K::Ch('h'), K::Ch('l')], "h/l", "old/new side", "side"),
+    b(&[K::Ch('c')], "c", "comment", "comment"),
+    b(&[K::Ch('y')], "y", "copy", "copy"),
+    b(&[ESC], "Esc", "cancel", "cancel"),
 ];
-pub const EDIT_HINTS: &[Hint] = &[
-    ("Ctrl+S", "send to lead", "send"),
-    ("Ctrl+A", "add to review", "queue"),
-    ("⏎", "new line", "newline"),
-    ("Esc", "cancel", "cancel"),
+/// Keys of the comment box.
+pub const EDIT_KEYS: &[Bind] = &[
+    b(&[K::Ctrl('s')], "Ctrl+S", "send to lead", "send"),
+    b(&[K::Ctrl('a')], "Ctrl+A", "add to review", "queue"),
+    b(&[ENTER], "⏎", "new line", "newline"),
+    b(&[ESC], "Esc", "cancel", "cancel"),
 ];
-pub const MENU_HINTS: &[Hint] = &[
-    ("j/k", "select", "sel"),
-    ("⏎", "choose", "choose"),
-    ("Esc", "close", "close"),
+/// Keys of the right-click menu.
+pub const MENU_KEYS: &[Bind] = &[
+    b(&[K::Ch('j'), K::Ch('k'), DOWN, UP], "j/k", "select", "sel"),
+    b(&[ENTER], "⏎", "choose", "choose"),
+    b(&[ESC], "Esc", "close", "close"),
 ];
-pub const REVIEW_HINTS: &[Hint] = &[("v", "select lines", "select")];
-pub const QUEUE_HINTS: &[Hint] = &[("S", "send review", "send")];
+/// The review key of a diff with review on.
+pub const REVIEW_KEYS: &[Bind] = &[b(&[K::Ch('v')], "v", "select lines", "select")];
+/// Shown while comments are queued.
+pub const QUEUE_KEYS: &[Bind] = &[b(&[K::Ch('S')], "S", "send review", "send")];
 
 // ───────────────────────────── geometry ─────────────────────────────
 
@@ -895,18 +906,18 @@ impl DiffView {
     }
 
     /// Hints while review owns the keys, if it does.
-    pub fn review_hints(&self) -> Option<&'static [Hint]> {
+    pub fn review_hints(&self) -> Option<Vec<Hint>> {
         let r = self.review.as_ref()?;
-        if r.editor.is_some() {
-            return Some(EDIT_HINTS);
-        }
-        if r.menu.is_some() {
-            return Some(MENU_HINTS);
-        }
-        if r.sel.is_some() {
-            return Some(SEL_HINTS);
-        }
-        None
+        let t = if r.editor.is_some() {
+            EDIT_KEYS
+        } else if r.menu.is_some() {
+            MENU_KEYS
+        } else if r.sel.is_some() {
+            SEL_KEYS
+        } else {
+            return None;
+        };
+        Some(bar(t, true))
     }
 
     /// `3 lines selected · 2 comments queued` for the status line.
@@ -1191,7 +1202,7 @@ mod tests {
         );
         assert_eq!(lines_label(&c), "1-2");
         assert!(dv.status().contains("3 lines selected"), "{}", dv.status());
-        assert_eq!(dv.hints(&[]), SEL_HINTS.to_vec());
+        assert_eq!(dv.hints(&[]), bar(SEL_KEYS, true));
         key(&mut dv, KeyCode::Esc);
         assert!(!dv.captures_keys());
     }
@@ -1338,14 +1349,14 @@ mod tests {
         assert!(dv.flash.as_deref().unwrap().contains("select lines first"));
         key(&mut dv, KeyCode::Char('v'));
         key(&mut dv, KeyCode::Char('c'));
-        assert_eq!(dv.hints(&[]), EDIT_HINTS.to_vec());
+        assert_eq!(dv.hints(&[]), bar(EDIT_KEYS, true));
         ctrl(&mut dv, 'a');
         assert_eq!(dv.flash.as_deref(), Some("write a comment first"));
         typ(&mut dv, "first q");
         ctrl(&mut dv, 'a');
         assert!(!dv.captures_keys());
         assert!(dv.status().contains("1 comment queued (S: send 1 to lead)"));
-        assert!(dv.hints(&[]).contains(&QUEUE_HINTS[0]));
+        assert!(dv.hints(&[]).contains(&bar(QUEUE_KEYS, true)[0]));
         // A second comment, sent with Ctrl+S: both go in one message.
         key(&mut dv, KeyCode::Char('v'));
         key(&mut dv, KeyCode::Char('j'));
@@ -1390,7 +1401,7 @@ mod tests {
         mouse(&mut dv, MouseEventKind::Down(MouseButton::Right), 20, 4);
         let items: Vec<MenuItem> = dv.menu_items().iter().map(|i| i.0).collect();
         assert_eq!(items, [MenuItem::Comment, MenuItem::Copy, MenuItem::Cancel]);
-        assert_eq!(dv.hints(&[]), MENU_HINTS.to_vec());
+        assert_eq!(dv.hints(&[]), bar(MENU_KEYS, true));
         key(&mut dv, KeyCode::Char('j'));
         key(&mut dv, KeyCode::Enter);
         let r = dv.review.as_ref().unwrap();

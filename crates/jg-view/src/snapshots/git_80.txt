@@ -14,11 +14,11 @@
 ── 3 Branches ────────────────────────────────────────────────────────────── 3 ─
  * main  Merge branch 'feat'
    feat  t2: Todo formatter
+   origin/main  t1: Todo store
 ── 4 Stash ───────────────────────────────────────────────────────────────── 1 ─
  0 On main: readme tweak
 ── 5 Log ─────────────────────────────────────────────────────────────────── 4 ─
  ● 9f01243  HEAD→main  Merge branch 'feat'  Ada
  │╲
  1-5/5 lines
- Space stage  ⏎ hunks  a all  d discard  c commit  t tree  i ignore  s stash
- Tab panel  ? help  q quit
+ Space stage · ⏎ hunks · a all · d discard · c commit · t tree · ? help · q quit

@@ -19,6 +19,6 @@
 
 
 
+
  todo/main.py
- j/k move  ⏎/l open  h close  / find  Tab view  . hidden  D changes  ? help
- q quit
+ j/k move · ⏎/l open · h close · / find · Tab view · . hidden · ? help · q quit

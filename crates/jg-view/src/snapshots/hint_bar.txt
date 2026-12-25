@@ -1,0 +1,20 @@
+── 80 · tree
+ j/k move · ⏎/l open · h close · / find · Tab view · . hidden · ? help · q quit
+── 80 · uncommitted
+ j/k select · Tab viewer · / find file · D files · r refresh · ? help · q quit
+── 80 · uncommitted diff
+ j/k scroll · ]/[ file · n/N hunk · ⏎ fold · s split · f files · ? help · q quit
+── 80 · changes
+ j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit
+── 80 · git
+ Space stage · ⏎ hunks · a all · d discard · c commit · t tree · ? help · q quit
+── 160 · tree
+ j/k move · ⏎/l open · h close · / find file · Tab viewer · . hidden · D uncommitted · ? help · q quit
+── 160 · uncommitted
+ j/k select · Tab viewer · / find file · D files · r refresh · ? help · q quit
+── 160 · uncommitted diff
+ j/k scroll · ]/[ next/prev file · n/N next/prev hunk · ⏎ fold file · s split/unified · f file list · D files · ? help · q quit
+── 160 · changes
+ j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit
+── 160 · git
+ Space stage/unstage · ⏎ hunks · a all · d discard · c commit · t tree/flat · i ignore · s stash · Tab panel · ? help · q quit

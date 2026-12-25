@@ -5,6 +5,7 @@ use crate::draw::{centered, diff_style, heading, sel_style};
 use crate::gitdata::{Commit, LogRow, RefKind, Section};
 use crate::gitview::{Editor, Modal, Panel, PreviewKind, Row, LEFT, SPINNER};
 use crate::hints::{accent, dim, Hint};
+use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, PGDN, PGUP, SPACE, TAB, UP};
 use crate::text::{clip, truncate, Spans};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -13,131 +14,205 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::HashMap;
 
-const H_STATUS: &[Hint] = &[
-    ("Tab/h/l", "panel", "panel"),
-    ("⏎", "preview", "preview"),
-    ("c", "commit", "commit"),
-    ("P", "push", "push"),
-    ("p", "pull", "pull"),
-    ("f", "fetch", "fetch"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_STATUS: &[Bind] = &[
+    b(&[TAB, K::Ch('h'), K::Ch('l')], "Tab/h/l", "panel", "panel"),
+    b(&[ENTER], "⏎", "preview", "preview"),
+    b(&[K::Ch('c')], "c", "commit", "commit"),
+    b(&[K::Ch('P')], "P", "push", "push"),
+    b(&[K::Ch('p')], "p", "pull", "pull"),
+    b(&[K::Ch('f')], "f", "fetch", "fetch"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_FILES: &[Hint] = &[
-    ("Space", "stage/unstage", "stage"),
-    ("⏎", "hunks", "hunks"),
-    ("a", "all", "all"),
-    ("d", "discard", "discard"),
-    ("c", "commit", "commit"),
-    ("t", "tree/flat", "tree"),
-    ("i", "ignore", "ignore"),
-    ("s", "stash", "stash"),
-    ("Tab", "panel", "panel"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_FILES: &[Bind] = &[
+    b(&[SPACE], "Space", "stage/unstage", "stage"),
+    b(&[ENTER], "⏎", "hunks", "hunks"),
+    b(&[K::Ch('a')], "a", "all", "all"),
+    b(&[K::Ch('d')], "d", "discard", "discard"),
+    b(&[K::Ch('c')], "c", "commit", "commit"),
+    b(&[K::Ch('t')], "t", "tree/flat", "tree"),
+    b(&[K::Ch('i')], "i", "ignore", "ignore"),
+    b(&[K::Ch('s')], "s", "stash", "stash"),
+    b(&[TAB], "Tab", "panel", "panel"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_CONFLICT: &[Hint] = &[
-    ("o", "ours", "ours"),
-    ("t", "theirs", "theirs"),
-    ("b", "both (edit)", "both"),
-    ("Space", "mark resolved", "resolved"),
-    ("⏎", "diff", "diff"),
-    ("Tab", "panel", "panel"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_CONFLICT: &[Bind] = &[
+    b(&[K::Ch('o')], "o", "ours", "ours"),
+    b(&[K::Ch('t')], "t", "theirs", "theirs"),
+    b(&[K::Ch('b')], "b", "both (edit)", "both"),
+    b(&[SPACE], "Space", "mark resolved", "resolved"),
+    b(&[ENTER], "⏎", "diff", "diff"),
+    b(&[TAB], "Tab", "panel", "panel"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_BRANCHES: &[Hint] = &[
-    ("Space/⏎", "checkout", "checkout"),
-    ("n", "new", "new"),
-    ("D", "delete", "delete"),
-    ("M", "merge", "merge"),
-    ("R", "rename", "rename"),
-    ("P/p/f", "push/pull/fetch", "push/pull"),
-    ("Tab", "panel", "panel"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_BRANCHES: &[Bind] = &[
+    b(&[SPACE, ENTER], "Space/⏎", "checkout", "checkout"),
+    b(&[K::Ch('n')], "n", "new", "new"),
+    b(&[K::Ch('D')], "D", "delete", "delete"),
+    b(&[K::Ch('M')], "M", "merge", "merge"),
+    b(&[K::Ch('R')], "R", "rename", "rename"),
+    b(
+        &[K::Ch('P'), K::Ch('p'), K::Ch('f')],
+        "P/p/f",
+        "push/pull/fetch",
+        "push/pull",
+    ),
+    b(&[TAB], "Tab", "panel", "panel"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_STASH: &[Hint] = &[
-    ("⏎", "apply", "apply"),
-    ("g", "pop", "pop"),
-    ("D", "drop", "drop"),
-    ("s", "stash", "stash"),
-    ("Tab", "panel", "panel"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_STASH: &[Bind] = &[
+    b(&[ENTER], "⏎", "apply", "apply"),
+    b(&[K::Ch('g')], "g", "pop", "pop"),
+    b(&[K::Ch('D')], "D", "drop", "drop"),
+    b(&[K::Ch('s')], "s", "stash", "stash"),
+    b(&[TAB], "Tab", "panel", "panel"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_LOG: &[Hint] = &[
-    ("j/k", "commit", "commit"),
-    ("⏎", "diff", "diff"),
-    ("c", "commit", "commit"),
-    ("A", "amend", "amend"),
-    ("P", "push", "push"),
-    ("Tab", "panel", "panel"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_LOG: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "commit",
+        "commit",
+    ),
+    b(&[ENTER], "⏎", "diff", "diff"),
+    b(&[K::Ch('c')], "c", "commit", "commit"),
+    b(&[K::Ch('A')], "A", "amend", "amend"),
+    b(&[K::Ch('P')], "P", "push", "push"),
+    b(&[TAB], "Tab", "panel", "panel"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
-const H_HUNK_STAGE: &[Hint] = &[
-    ("j/k n/N", "hunk", "hunk"),
-    ("Space", "stage hunk", "stage"),
-    ("⏎", "lines", "lines"),
-    ("d", "discard hunk", "discard"),
-    ("]/[", "next/prev file", "file"),
-    ("s", "split/unified", "split"),
-    ("Esc/h", "files", "back"),
-    ("c", "commit", "commit"),
-    ("?", "help", "help"),
+const H_HUNK_STAGE: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), K::Ch('n'), K::Ch('N')],
+        "j/k n/N",
+        "hunk",
+        "hunk",
+    ),
+    b(&[SPACE], "Space", "stage hunk", "stage"),
+    b(&[ENTER], "⏎", "lines", "lines"),
+    b(&[K::Ch('d')], "d", "discard hunk", "discard"),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[ESC, K::Ch('h')], "Esc/h", "files", "back"),
+    b(&[K::Ch('c')], "c", "commit", "commit"),
+    b(&[K::Ch('?')], "?", "help", "help"),
 ];
-const H_HUNK_UNSTAGE: &[Hint] = &[
-    ("j/k n/N", "hunk", "hunk"),
-    ("Space", "unstage hunk", "unstage"),
-    ("⏎", "lines", "lines"),
-    ("]/[", "next/prev file", "file"),
-    ("s", "split/unified", "split"),
-    ("Esc/h", "files", "back"),
-    ("c", "commit", "commit"),
-    ("?", "help", "help"),
+const H_HUNK_UNSTAGE: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), K::Ch('n'), K::Ch('N')],
+        "j/k n/N",
+        "hunk",
+        "hunk",
+    ),
+    b(&[SPACE], "Space", "unstage hunk", "unstage"),
+    b(&[ENTER], "⏎", "lines", "lines"),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[ESC, K::Ch('h')], "Esc/h", "files", "back"),
+    b(&[K::Ch('c')], "c", "commit", "commit"),
+    b(&[K::Ch('?')], "?", "help", "help"),
 ];
-const H_LINES: &[Hint] = &[
-    ("j/k", "line", "line"),
-    ("Space", "stage/unstage line(s)", "apply"),
-    ("v", "range", "range"),
-    ("d", "discard", "discard"),
-    ("⏎/Esc", "hunks", "hunks"),
-    ("?", "help", "help"),
+const H_LINES: &[Bind] = &[
+    b(&[K::Ch('j'), K::Ch('k'), DOWN, UP], "j/k", "line", "line"),
+    b(&[SPACE], "Space", "stage/unstage line(s)", "apply"),
+    b(&[K::Ch('v')], "v", "range", "range"),
+    b(&[K::Ch('d')], "d", "discard", "discard"),
+    b(&[ENTER, ESC], "⏎/Esc", "hunks", "hunks"),
+    b(&[K::Ch('?')], "?", "help", "help"),
 ];
-const H_TEXT: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("PgUp/PgDn", "page", "page"),
-    ("g/G", "top/end", "top/end"),
-    ("Esc/h", "back", "back"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+const H_TEXT: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "scroll",
+        "scroll",
+    ),
+    b(&[PGUP, PGDN], "PgUp/PgDn", "page", "page"),
+    b(&[K::Ch('g'), K::Ch('G')], "g/G", "top/end", "top/end"),
+    b(&[ESC, K::Ch('h')], "Esc/h", "back", "back"),
+    b(&[K::Ch('?')], "?", "help", "help"),
+    b(&[K::Ch('q')], "q", "quit", "quit"),
 ];
 /// A multi-file patch in the preview: the shared diff keys.
-const H_PATCH: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("]/[", "next/prev file", "file"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("f", "file list", "files"),
-    ("Esc/h", "back", "back"),
-    ("?", "help", "help"),
+const H_PATCH: &[Bind] = &[
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "scroll",
+        "scroll",
+    ),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(&[K::Ch('n'), K::Ch('N')], "n/N", "next/prev hunk", "hunk"),
+    b(&[ENTER], "⏎", "fold file", "fold"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[K::Ch('f')], "f", "file list", "files"),
+    b(&[ESC, K::Ch('h')], "Esc/h", "back", "back"),
+    b(&[K::Ch('?')], "?", "help", "help"),
 ];
-const H_CONFIRM: &[Hint] = &[("y/⏎", "yes", "yes"), ("n/Esc", "cancel", "cancel")];
-const H_PROMPT: &[Hint] = &[("⏎", "ok", "ok"), ("Esc", "cancel", "cancel")];
-const H_CHOICE: &[Hint] = &[("key", "choose", "choose"), ("Esc", "cancel", "cancel")];
-const H_COMMIT: &[Hint] = &[
-    ("Ctrl+S", "commit", "commit"),
-    ("⏎ on empty line", "commit", "commit"),
-    ("Ctrl+J", "new line", "newline"),
-    ("↑/↓", "history (empty)", "history"),
-    ("Esc", "cancel", "cancel"),
+const H_CONFIRM: &[Bind] = &[
+    b(&[K::Ch('y'), ENTER], "y/⏎", "yes", "yes"),
+    b(&[K::Ch('n'), ESC], "n/Esc", "cancel", "cancel"),
 ];
-const H_MESSAGE: &[Hint] = &[("Esc/⏎", "close", "close"), ("j/k", "scroll", "scroll")];
-const H_HELP: &[Hint] = &[("any key", "closes help", "close")];
+const H_PROMPT: &[Bind] = &[
+    b(&[ENTER], "⏎", "ok", "ok"),
+    b(&[ESC], "Esc", "cancel", "cancel"),
+];
+const H_CHOICE: &[Bind] = &[
+    b(&[], "key", "choose", "choose"),
+    b(&[ESC], "Esc", "cancel", "cancel"),
+];
+const H_COMMIT: &[Bind] = &[
+    b(&[K::Ctrl('s')], "Ctrl+S", "commit", "commit"),
+    b(&[ENTER], "⏎ on empty line", "commit", "commit"),
+    b(&[K::Ctrl('j')], "Ctrl+J", "new line", "newline"),
+    b(&[UP, DOWN], "↑/↓", "history (empty)", "history"),
+    b(&[ESC], "Esc", "cancel", "cancel"),
+];
+const H_MESSAGE: &[Bind] = &[
+    b(&[ESC, ENTER], "Esc/⏎", "close", "close"),
+    b(
+        &[K::Ch('j'), K::Ch('k'), DOWN, UP],
+        "j/k",
+        "scroll",
+        "scroll",
+    ),
+];
+const H_HELP: &[Bind] = &[b(&[], "any key", "closes help", "close")];
 
-pub fn hint_set(app: &App) -> &'static [Hint] {
+/// Every Git view table, for tests.
+#[cfg(test)]
+pub const TABLES: &[(&str, &[Bind])] = &[
+    ("git status", H_STATUS),
+    ("git files", H_FILES),
+    ("git conflict", H_CONFLICT),
+    ("git branches", H_BRANCHES),
+    ("git stash", H_STASH),
+    ("git log", H_LOG),
+    ("git hunk_stage", H_HUNK_STAGE),
+    ("git hunk_unstage", H_HUNK_UNSTAGE),
+    ("git lines", H_LINES),
+    ("git text", H_TEXT),
+    ("git patch", H_PATCH),
+    ("git confirm", H_CONFIRM),
+    ("git prompt", H_PROMPT),
+    ("git choice", H_CHOICE),
+    ("git commit", H_COMMIT),
+    ("git message", H_MESSAGE),
+    ("git help", H_HELP),
+];
+
+pub fn hint_set(app: &App) -> Vec<Hint> {
+    bar(git_keys(app), false)
+}
+
+/// The binding table of the Git view's current screen.
+pub fn git_keys(app: &App) -> &'static [Bind] {
     let g = &app.git;
     if g.help {
         return H_HELP;
@@ -165,7 +240,7 @@ pub fn hint_set(app: &App) -> &'static [Hint] {
         Panel::Stash => H_STASH,
         Panel::Log => H_LOG,
         Panel::Preview => match &g.preview.kind {
-            PreviewKind::Patch(d) if d.jump.is_some() => crate::diffview::JUMP_HINTS,
+            PreviewKind::Patch(d) if d.jump.is_some() => crate::diffview::JUMP_KEYS,
             PreviewKind::Patch(_) => H_PATCH,
             PreviewKind::Diff(h) if h.lines.is_some() => H_LINES,
             PreviewKind::Diff(h) if h.whole.is_none() && !h.fd.hunks.is_empty() => {

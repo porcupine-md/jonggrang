@@ -35,6 +35,6 @@
   Autolink https://example.org stays once.
 
 
+
  1-33/33 rows
- j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  m md  d diff
- Tab tree  ? help  q quit
+ j/k scroll  PgUp/PgDn page  g/G top/end  / search  n/N next  ? help  q quit

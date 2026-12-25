@@ -2,7 +2,7 @@
 use crate::app::{App, Areas, Focus, Input, Mode, Show, NARROW, VIEWS};
 use crate::doc::{human_size, Kind};
 use crate::git::{Gutter, Mark};
-use crate::hints::{accent, dim, hints, Hint};
+use crate::hints::{accent, dim, hint_bar, Hint};
 use crate::text::{clip, overlay, skip_cols, split_rows, str_width, truncate, Spans};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -10,121 +10,126 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-const TREE_HINTS: &[Hint] = &[
-    ("j/k", "move", "move"),
-    ("⏎/l", "open", "open"),
-    ("h", "close", "close"),
-    ("/", "find file", "find"),
-    ("Tab", "viewer", "view"),
-    (".", "hidden", "hidden"),
-    ("D", "changes", "changes"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+use crate::keys::{b, bar, h, r, Bind, DOWN, ENTER, K, LEFT, PGDN, PGUP, RIGHT, TAB, UP};
+
+const JK: &[K] = &[K::Ch('j'), K::Ch('k'), DOWN, UP];
+const NN: &[K] = &[K::Ch('n'), K::Ch('N')];
+const QUIT: Bind = b(&[K::Ch('q')], "q", "quit", "quit");
+const HELP: Bind = b(&[K::Ch('?')], "?", "help", "help");
+
+/// Keys every non-Git screen of the viewer takes (help lists them).
+pub(crate) const GLOBAL_KEYS: &[Bind] = &[
+    h(&[TAB], "Tab", "switch list and viewer"),
+    h(&[K::Ctrl('p')], "Ctrl-P", "find a file by name"),
+    h(
+        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4')],
+        "1 2 3 4",
+        "views (see the header)",
+    ),
+    h(&[K::Ch('D')], "D", "toggle files / uncommitted"),
+    h(&[K::Ch('.')], ".", "hidden and ignored files"),
+    h(&[K::Ch('r')], "r", "refresh"),
+    h(&[K::Ch('?')], "?", "this help"),
+    h(&[K::Ch('q')], "q", "quit"),
 ];
-const DIFFS_LIST_HINTS: &[Hint] = &[
-    ("j/k", "select", "sel"),
-    ("Tab", "viewer", "view"),
-    ("/", "find file", "find"),
-    ("D", "files", "files"),
-    ("r", "refresh", "refresh"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const TREE_KEYS: &[Bind] = &[
+    b(JK, "j/k", "move", "move"),
+    b(&[ENTER, K::Ch('l')], "⏎/l", "open", "open"),
+    b(&[K::Ch('h'), LEFT], "h", "close", "close"),
+    b(&[K::Ch('/')], "/", "find file", "find"),
+    b(&[TAB], "Tab", "viewer", "view"),
+    b(&[K::Ch('.')], ".", "hidden", "hidden"),
+    b(&[K::Ch('D')], "D", "uncommitted", "uncommitted"),
+    HELP,
+    QUIT,
 ];
-const VIEW_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("PgUp/PgDn", "page", "page"),
-    ("g/G", "top/end", "top/end"),
-    ("/", "search", "search"),
-    ("n/N", "next/prev", "next"),
-    ("w", "wrap", "wrap"),
-    ("d", "diff", "diff"),
-    ("Tab", "tree", "tree"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const DIFFS_LIST_KEYS: &[Bind] = &[
+    b(JK, "j/k", "select", "sel"),
+    b(&[TAB], "Tab", "viewer", "view"),
+    b(&[K::Ch('/')], "/", "find file", "find"),
+    b(&[K::Ch('D')], "D", "files", "files"),
+    b(&[K::Ch('r')], "r", "refresh", "refresh"),
+    HELP,
+    QUIT,
 ];
-const MD_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("PgUp/PgDn", "page", "page"),
-    ("g/G", "top/end", "top/end"),
-    ("/", "search", "search"),
-    ("n/N", "next/prev", "next"),
-    ("m", "source/preview", "md"),
-    ("d", "diff", "diff"),
-    ("Tab", "tree", "tree"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const VIEW_KEYS: &[Bind] = &[
+    b(JK, "j/k", "scroll", "scroll"),
+    b(&[PGUP, PGDN], "PgUp/PgDn", "page", "page"),
+    b(&[K::Ch('g'), K::Ch('G')], "g/G", "top/end", "top/end"),
+    b(&[K::Ch('/')], "/", "search", "search"),
+    b(NN, "n/N", "next/prev match", "next"),
+    b(&[K::Ch('w')], "w", "wrap", "wrap"),
+    h(&[LEFT, RIGHT], "←/→", "scroll sideways (no wrap)"),
+    b(&[K::Ch('d')], "d", "diff vs HEAD", "diff"),
+    b(&[TAB], "Tab", "tree", "tree"),
+    HELP,
+    QUIT,
 ];
-/// The diff view in the Files view (`d`): the shared diff keys, then ours.
-const DIFF_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("←/→", "sideways", "side"),
-    ("d", "source", "source"),
-    ("Tab", "tree", "tree"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const MD_KEYS: &[Bind] = &[
+    b(JK, "j/k", "scroll", "scroll"),
+    b(&[PGUP, PGDN], "PgUp/PgDn", "page", "page"),
+    b(&[K::Ch('g'), K::Ch('G')], "g/G", "top/end", "top/end"),
+    b(&[K::Ch('/')], "/", "search", "search"),
+    b(NN, "n/N", "next/prev match", "next"),
+    b(&[K::Ch('m')], "m", "markdown preview / source", "md"),
+    b(&[K::Ch('d')], "d", "diff vs HEAD", "diff"),
+    b(&[TAB], "Tab", "tree", "tree"),
+    HELP,
+    QUIT,
 ];
-/// The diff view in the Changes view: `]`/`[` and `f` work on the
+/// The diff view in the Files view (`d`).
+pub(crate) const DIFF_KEYS: &[Bind] = &[
+    b(JK, "j/k", "scroll", "scroll"),
+    b(NN, "n/N", "next/prev hunk", "hunk"),
+    b(&[ENTER], "⏎", "fold file", "fold"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    r(&[K::Ch('v')], "v", "select lines", "select"),
+    b(&[LEFT, RIGHT], "←/→", "sideways", "side"),
+    b(&[K::Ch('d')], "d", "source", "source"),
+    b(&[TAB], "Tab", "tree", "tree"),
+    HELP,
+    QUIT,
+];
+/// The diff view in the Uncommitted view: `]`/`[` and `f` work on the
 /// changed-file list.
-const CHANGES_DIFF_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("]/[", "next/prev file", "file"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("f", "file list", "files"),
-    ("D", "files", "files"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
-];
-/// [`DIFF_HINTS`] with review on (`v` selects lines for the lead).
-const DIFF_REVIEW_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("v", "select lines", "select"),
-    ("d", "source", "source"),
-    ("Tab", "tree", "tree"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
-];
-/// [`CHANGES_DIFF_HINTS`] with review on.
-const CHANGES_DIFF_REVIEW_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("]/[", "next/prev file", "file"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("f", "file list", "files"),
-    ("v", "select lines", "select"),
-    ("D", "files", "files"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const UNCOMMITTED_DIFF_KEYS: &[Bind] = &[
+    b(JK, "j/k", "scroll", "scroll"),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(NN, "n/N", "next/prev hunk", "hunk"),
+    b(&[ENTER], "⏎", "fold file", "fold"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[K::Ch('f')], "f", "file list", "files"),
+    r(&[K::Ch('v')], "v", "select lines", "select"),
+    b(&[K::Ch('D')], "D", "files", "files"),
+    HELP,
+    QUIT,
 ];
 /// The Changes view's commit list.
-const COMMITS_LIST_HINTS: &[Hint] = &[
-    ("j/k", "select", "select"),
-    ("⏎", "open diff", "open"),
-    ("Tab", "diff", "diff"),
-    ("1-4", "views", "views"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const COMMITS_LIST_KEYS: &[Bind] = &[
+    b(JK, "j/k", "select", "select"),
+    b(&[ENTER, K::Ch('l')], "⏎/l", "open diff", "open"),
+    b(&[TAB], "Tab", "diff", "diff"),
+    b(
+        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4')],
+        "1-4",
+        "views",
+        "views",
+    ),
+    HELP,
+    QUIT,
 ];
 /// A commit's diff in the Changes view.
-const COMMIT_DIFF_HINTS: &[Hint] = &[
-    ("j/k", "scroll", "scroll"),
-    ("]/[", "next/prev file", "file"),
-    ("n/N", "next/prev hunk", "hunk"),
-    ("⏎", "fold file", "fold"),
-    ("s", "split/unified", "split"),
-    ("f", "file list", "files"),
-    ("v", "select lines", "select"),
-    ("Tab", "list", "list"),
-    ("?", "help", "help"),
-    ("q", "quit", "quit"),
+pub(crate) const COMMIT_DIFF_KEYS: &[Bind] = &[
+    b(JK, "j/k", "scroll", "scroll"),
+    b(&[K::Ch(']'), K::Ch('[')], "]/[", "next/prev file", "file"),
+    b(NN, "n/N", "next/prev hunk", "hunk"),
+    b(&[ENTER], "⏎", "fold file", "fold"),
+    b(&[K::Ch('s')], "s", "split/unified", "split"),
+    b(&[K::Ch('f')], "f", "file list", "files"),
+    r(&[K::Ch('v')], "v", "select lines", "select"),
+    b(&[TAB], "Tab", "list", "list"),
+    HELP,
+    QUIT,
 ];
 const SEARCH_HINTS: &[Hint] = &[("⏎", "search", "search"), ("Esc", "cancel", "cancel")];
 const FINDER_HINTS: &[Hint] = &[
@@ -135,54 +140,60 @@ const FINDER_HINTS: &[Hint] = &[
 ];
 const HELP_HINTS: &[Hint] = &[("any key", "closes help", "close")];
 
-fn hint_set(app: &App) -> &'static [Hint] {
-    if app.mode == Mode::Git {
-        return crate::gitdraw::hint_set(app);
-    }
-    if app.help {
-        return HELP_HINTS;
-    }
-    match &app.input {
-        Some(Input::Search(_)) => return SEARCH_HINTS,
-        Some(Input::Finder(_)) => return FINDER_HINTS,
-        None => {}
-    }
-    if app.focus == Focus::Viewer && app.show == Show::Diff {
-        if let Some(dv) = &app.dv {
-            if dv.jump.is_some() {
-                return crate::diffview::JUMP_HINTS;
-            }
-            if let Some(h) = dv.review_hints() {
-                return h;
-            }
-            if app.mode == Mode::Changes {
-                return COMMIT_DIFF_HINTS;
-            }
-            return match (app.mode == Mode::Diffs, dv.review.is_some()) {
-                (true, true) => CHANGES_DIFF_REVIEW_HINTS,
-                (true, false) => CHANGES_DIFF_HINTS,
-                (false, true) => DIFF_REVIEW_HINTS,
-                (false, false) => DIFF_HINTS,
-            };
-        }
+/// The binding table of the screen `app` shows, when it is a plain screen
+/// (not Git, help, an input, the jump list or a review mode).
+pub(crate) fn screen_keys(app: &App) -> &'static [Bind] {
+    if app.focus == Focus::Viewer && app.show == Show::Diff && app.dv.is_some() {
+        return match app.mode {
+            Mode::Changes => COMMIT_DIFF_KEYS,
+            Mode::Diffs => UNCOMMITTED_DIFF_KEYS,
+            _ => DIFF_KEYS,
+        };
     }
     match (app.focus, app.mode) {
-        (Focus::Tree, Mode::Changes) => COMMITS_LIST_HINTS,
-        (Focus::Tree, Mode::Diffs) => DIFFS_LIST_HINTS,
-        (Focus::Tree, _) => TREE_HINTS,
+        (Focus::Tree, Mode::Changes) => COMMITS_LIST_KEYS,
+        (Focus::Tree, Mode::Diffs) => DIFFS_LIST_KEYS,
+        (Focus::Tree, _) => TREE_KEYS,
         (Focus::Viewer, _)
             if app.doc.as_ref().is_some_and(|d| d.kind == Kind::Markdown)
                 && app.mode == Mode::Files =>
         {
-            MD_HINTS
+            MD_KEYS
         }
-        (Focus::Viewer, _) => VIEW_HINTS,
+        (Focus::Viewer, _) => VIEW_KEYS,
     }
+}
+
+/// The hint bar of the screen `app` shows, from its binding table.
+pub(crate) fn hint_set(app: &App) -> Vec<Hint> {
+    if app.mode == Mode::Git {
+        return crate::gitdraw::hint_set(app);
+    }
+    if app.help {
+        return HELP_HINTS.to_vec();
+    }
+    match &app.input {
+        Some(Input::Search(_)) => return SEARCH_HINTS.to_vec(),
+        Some(Input::Finder(_)) => return FINDER_HINTS.to_vec(),
+        None => {}
+    }
+    let review = app.dv.as_ref().is_some_and(|d| d.review.is_some());
+    if app.focus == Focus::Viewer && app.show == Show::Diff {
+        if let Some(dv) = &app.dv {
+            if dv.jump.is_some() {
+                return bar(crate::diffview::JUMP_KEYS, false);
+            }
+            if let Some(h) = dv.review_hints() {
+                return h;
+            }
+        }
+    }
+    bar(screen_keys(app), review)
 }
 
 /// Header, panes, status line and hint bar for `area`.
 pub fn layout(app: &App, area: Rect) -> Areas {
-    let hint_rows = hints(hint_set(app), area.width).len() as u16;
+    let hint_rows = 1;
     let [header, body, status, hint] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -301,7 +312,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
     }
     draw_status(f, a.status, app);
-    f.render_widget(Paragraph::new(hints(hint_set(app), area.width)), a.hints);
+    f.render_widget(
+        Paragraph::new(hint_bar(&hint_set(app), area.width)),
+        a.hints,
+    );
     if app.mode == Mode::Git {
         crate::gitdraw::draw_modal(f, area, app);
         if app.git.help {
@@ -335,6 +349,10 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
             spans.push(Span::styled(format!("{label} "), dim()));
         }
     }
+    debug_assert_eq!(
+        crate::text::width(&spans),
+        header_tabs(r).last().map_or(0, |t| (t.2 - r.x) as usize)
+    );
     spans.push(Span::raw(" "));
     spans.push(Span::styled(name, Style::new().bold()));
     if let Some(b) = &app.branch {
@@ -358,6 +376,34 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
         spans.extend(right);
     }
     f.render_widget(Paragraph::new(Line::from(clip(spans, r.width as usize))), r);
+}
+
+/// The header tabs drawn in `r`: `(mode, first column, end column)`. Each
+/// is ` K Label ` (the key, then the label), as [`draw_header`] draws it;
+/// clicks are hit-tested against the same columns.
+pub fn header_tabs(r: Rect) -> Vec<(Mode, u16, u16)> {
+    let mut x = r.x;
+    VIEWS
+        .iter()
+        .map(|(m, k, label)| {
+            let w = (str_width(&format!(" {k} {label} "))) as u16;
+            let t = (*m, x, x + w);
+            x += w;
+            t
+        })
+        .collect()
+}
+
+/// The header tab at column `x` of row `y`, if any.
+pub fn header_hit(app: &App, x: u16, y: u16) -> Option<Mode> {
+    let r = app.areas.header;
+    if y != r.y || r.width == 0 {
+        return None;
+    }
+    header_tabs(r)
+        .into_iter()
+        .find(|t| x >= t.1 && x < t.2 && t.2 <= r.x + r.width)
+        .map(|t| t.0)
 }
 
 pub(crate) fn sel_style(focused: bool) -> Style {
@@ -876,38 +922,94 @@ fn draw_finder(f: &mut Frame, area: Rect, fd: &crate::app::Finder) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let keys: &[(&str, &str)] = &[
-        ("Tab", "switch tree / viewer"),
-        ("Ctrl-P  /", "find a file by name (tree)"),
-        ("j k ↓ ↑", "move / scroll"),
-        ("⏎ l  h", "open, expand / collapse"),
-        ("PgUp PgDn", "page (also space / b)"),
-        ("g G", "top / end"),
-        ("/  n N", "search in file, next / prev"),
-        ("w", "soft wrap"),
-        ("← →", "scroll sideways (no wrap)"),
-        ("m", "markdown preview / source"),
-        ("d", "diff of the file vs HEAD"),
-        ("] [  n N", "diff: next/prev file, hunk"),
-        ("⏎  s  f", "diff: fold, split view, files"),
+/// The sections of the viewer's help, from the binding tables.
+pub(crate) fn help_sections() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    use crate::diffview::KEYS;
+    use crate::review::{QUEUE_KEYS, REVIEW_KEYS};
+    crate::keys::help(&[
+        ("Everywhere", &[GLOBAL_KEYS]),
         (
-            "1 2 3 4  D",
-            "files / uncommitted / git / changes (D toggles 1-2)",
+            "Tree and lists",
+            &[TREE_KEYS, DIFFS_LIST_KEYS, COMMITS_LIST_KEYS],
         ),
-        (".", "show hidden and ignored files"),
-        ("r", "refresh"),
-        ("q  Esc", "quit"),
-    ];
-    let mut lines: Vec<Line> = keys
+        ("File", &[VIEW_KEYS, MD_KEYS]),
+        (
+            "Diff",
+            &[
+                KEYS,
+                DIFF_KEYS,
+                UNCOMMITTED_DIFF_KEYS,
+                COMMIT_DIFF_KEYS,
+                REVIEW_KEYS,
+                QUEUE_KEYS,
+            ],
+        ),
+    ])
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let sections = help_sections();
+    let label_w = sections
         .iter()
-        .map(|(k, v)| {
-            Line::from(vec![
-                Span::styled(format!(" {k:<11}"), accent().bold()),
-                Span::raw(*v),
-            ])
+        .flat_map(|s| s.1.iter().map(|x| str_width(x.0)))
+        .max()
+        .unwrap_or(0);
+    // One column's width: ` label  text `, sized to the widest entry.
+    let col_w = sections
+        .iter()
+        .flat_map(|s| s.1.iter().map(|x| label_w + str_width(x.1) + 3))
+        .max()
+        .unwrap_or(0);
+    // One block of lines per section, then one or two columns of blocks.
+    let blocks: Vec<Vec<Line>> = sections
+        .into_iter()
+        .map(|(title, keys)| {
+            let mut v = vec![Line::styled(format!(" {title}"), Style::new().bold())];
+            v.extend(keys.iter().map(|(k, d)| {
+                Line::from(vec![
+                    Span::styled(format!(" {k:<label_w$} "), accent().bold()),
+                    Span::raw(*d),
+                ])
+            }));
+            v
         })
         .collect();
+    let total: usize = blocks.iter().map(|b| b.len() + 1).sum();
+    let two = area.width as usize >= col_w * 2 + 2;
+    let mut cols: Vec<Vec<Line>> = vec![vec![]];
+    for b in blocks {
+        let n = cols[cols.len() - 1].len();
+        if two && cols.len() == 1 && n > 0 && n + b.len() / 2 >= total / 2 {
+            cols.push(vec![]);
+        }
+        let last = cols.last_mut().unwrap();
+        if !last.is_empty() {
+            last.push(Line::raw(""));
+        }
+        last.extend(b);
+    }
+    let rows = cols.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lines: Vec<Line> = (0..rows)
+        .map(|i| {
+            let mut spans: Vec<Span> = vec![];
+            for (c, col) in cols.iter().enumerate() {
+                let l = col.get(i).cloned().unwrap_or_default();
+                let w = l.width();
+                spans.extend(l.spans);
+                if c + 1 < cols.len() {
+                    spans.push(Span::raw(" ".repeat(col_w.saturating_sub(w))));
+                }
+            }
+            Line::from(spans)
+        })
+        .collect();
+    // Too tall for the terminal: cut the keys, keep the footer (3 rows) and
+    // the borders.
+    let room = (area.height as usize).saturating_sub(2 + 3);
+    if lines.len() > room {
+        lines.truncate(room.saturating_sub(1));
+        lines.push(Line::styled(" … more keys in a taller terminal", dim()));
+    }
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
         Span::styled(" M", mark_style(Mark::Modified).bold()),
@@ -923,9 +1025,10 @@ fn draw_help(f: &mut Frame, area: Rect) {
         " files & changes are read-only · any key closes",
         dim(),
     ));
+    let w = (if two { col_w * 2 } else { col_w }).max(48) as u16 + 2;
     let r = centered(
         area,
-        50.min(area.width.saturating_sub(2)),
+        w.min(area.width.saturating_sub(2)),
         lines.len() as u16 + 2,
     );
     f.render_widget(Clear, r);
