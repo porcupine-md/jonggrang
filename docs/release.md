@@ -363,6 +363,43 @@ The formula has no `version` line. Each `url` holds the version literally,
 and Homebrew reads it from there. `brew audit --strict` flags a `version`
 line that repeats it.
 
+## Website
+
+The site [jonggrang.dev](https://jonggrang.dev/) lives in its own repository,
+[porcupine-md/jonggrang.dev](https://github.com/porcupine-md/jonggrang.dev).
+Cloudflare Workers Builds deploys every push to its `main` branch. The commit
+gets a check run named `Workers Builds: jonggrang`. When it passes, the site
+serves the new files.
+
+| File | What |
+|---|---|
+| `index.html` | the front page |
+| `docs/*.html` | these docs pages, generated |
+| `docs/docs.css` | the docs pages' style |
+| `tools/build-docs.py` | builds `docs/*.html` from this repository's `docs/` |
+| `wrangler.jsonc` | the deploy config: Workers Builds runs `npx wrangler deploy`, which serves the folder as static files |
+| `.assetsignore` | files that are not served: `.git`, `tools`, the config |
+
+If a push gets no check run, the Git connection in Cloudflare is the first
+thing to check. Workers Builds needs `wrangler.jsonc` to deploy.
+
+The front page shows no version number. It links to the latest release.
+
+After a release that changes the docs, rebuild the docs pages and push:
+
+```bash
+git clone https://github.com/porcupine-md/jonggrang.dev && cd jonggrang.dev
+pip install markdown-it-py
+python3 tools/build-docs.py /path/to/jonggrang
+git add docs && git commit -m "Docs: jonggrang vX.Y.Z" && git push origin main
+gh api repos/porcupine-md/jonggrang.dev/commits/$(git rev-parse HEAD)/check-runs \
+  --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'
+```
+
+A new docs page must also be added to the sidebar list in
+`tools/build-docs.py`. The script refuses to run while a page is missing
+from it.
+
 ## Untested
 
 These ran green for v0.31.5: the release workflow, the cross-compiled
