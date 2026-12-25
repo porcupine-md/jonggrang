@@ -1068,7 +1068,9 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("candi-{name}-{}-{nanos}", std::process::id()))
+        // /tmp, not $TMPDIR: these paths are bound as Unix sockets, which
+        // must fit in sun_path (104 bytes on macOS, whose $TMPDIR is long).
+        PathBuf::from("/tmp").join(format!("candi-{name}-{}-{nanos}", std::process::id()))
     }
 
     fn read_line(stream: &mut LocalStream) -> String {

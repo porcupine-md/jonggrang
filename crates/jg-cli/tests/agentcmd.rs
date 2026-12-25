@@ -7,6 +7,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_jonggrang");
 
 fn fixture(f: &str) -> Value {
@@ -258,7 +260,8 @@ impl Proj {
 
 /// An initialised project with a running team: lead (p1) and worker-1 (p2).
 fn team() -> Proj {
-    let dir = tempfile::tempdir().unwrap();
+    // Short: the fake candi binds `<dir>/candi.sock`.
+    let dir = common::short_tempdir();
     let git = |args: &[&str]| {
         assert!(Command::new("git")
             .arg("-C")

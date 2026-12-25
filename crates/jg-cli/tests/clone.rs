@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_jonggrang");
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -53,7 +55,8 @@ struct World {
 /// `repo` (main pushed to the bare `remote.git`), then a newer commit pushed
 /// to the remote from another checkout: the local main is one behind.
 fn world() -> (World, String) {
-    let t = tempfile::tempdir().unwrap();
+    // Short: FakeSession binds a socket under `home`.
+    let t = common::short_tempdir();
     let base = t.path().canonicalize().unwrap();
     let home = base.join("home");
     std::fs::create_dir_all(&home).unwrap();

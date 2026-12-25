@@ -596,7 +596,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("candi-{name}-{}-{nanos}", std::process::id()))
+        // /tmp, not $TMPDIR: bound as a Unix socket, which must fit in
+        // sun_path (104 bytes on macOS, whose $TMPDIR is long).
+        std::path::PathBuf::from("/tmp")
+            .join(format!("candi-{name}-{}-{nanos}", std::process::id()))
     }
 
     #[cfg(unix)]

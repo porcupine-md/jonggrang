@@ -437,12 +437,45 @@ fn team_detail(root: &Path) -> Option<(String, String)> {
     ))
 }
 
+/// Longest Unix socket path the OS accepts: `sun_path` holds 104 bytes on
+/// macOS and the BSDs, 108 on Linux, NUL included.
+const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+/// Where candi's server for `session` binds its socket:
+/// `<config>/sessions/<session>/candi.sock` (`default`: `<config>/candi.sock`).
+fn session_socket(session: &str) -> Option<std::path::PathBuf> {
+    let sessions = jg_runtime::sessions_dir()?;
+    Some(if session == "default" {
+        sessions.parent()?.join("candi.sock")
+    } else {
+        sessions.join(session).join("candi.sock")
+    })
+}
+
+/// A socket path that cannot be bound fails here with the path, not as a
+/// silent server exit (the detached server's stderr is discarded).
+fn check_socket_len(sock: &Path) -> anyhow::Result<()> {
+    let len = sock.as_os_str().len();
+    if len > MAX_SOCKET_PATH {
+        bail!(
+            "candi socket path is too long for a Unix socket ({len} bytes, the limit is \
+             {MAX_SOCKET_PATH}): {}\nUse a shorter HOME or XDG_CONFIG_HOME, or a shorter \
+             session name (--session).",
+            sock.display()
+        );
+    }
+    Ok(())
+}
+
 /// Connect to `session`, starting its server first when none is listening:
 /// `jonggrang runtime --session <s> server`, detached, then wait for the
 /// socket. Returns the handle and whether it started the server.
 pub fn ensure_server(session: &str, cwd: &Path) -> anyhow::Result<(Candi, bool)> {
     if let Ok(h) = Candi::for_session(session) {
         return Ok((h, false));
+    }
+    if let Some(sock) = session_socket(session) {
+        check_socket_len(&sock)?;
     }
     let exe = std::env::current_exe().context("locate the jonggrang binary")?;
     let mut cmd = std::process::Command::new(&exe);
@@ -652,6 +685,15 @@ mod tests {
             panic!("default computed")
         });
         assert_eq!(n, "jonggrang");
+    }
+
+    #[test]
+    fn an_overlong_socket_path_is_named_in_the_error() {
+        assert!(check_socket_len(Path::new("/h/.config/candi/sessions/s/candi.sock")).is_ok());
+        let long = format!("/{}/candi.sock", "a".repeat(120));
+        let e = check_socket_len(Path::new(&long)).unwrap_err().to_string();
+        assert!(e.contains("too long for a Unix socket"), "{e}");
+        assert!(e.contains(&long), "{e}");
     }
 
     #[test]

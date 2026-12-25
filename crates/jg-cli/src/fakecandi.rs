@@ -13,15 +13,31 @@ pub type Reply = Result<Value, (&'static str, String)>;
 pub struct FakeCandi {
     pub socket: PathBuf,
     pub requests: Arc<Mutex<Vec<Value>>>,
+    /// The short dir holding `socket` when `<dir>/candi.sock` is too long.
+    _short: Option<tempfile::TempDir>,
 }
 
+/// Longest socket path we bind: macOS `sun_path` is 104 bytes (with NUL).
+const MAX_SOCKET: usize = 100;
+
 impl FakeCandi {
-    /// Serve at `<dir>/candi.sock` forever (the thread dies with the test).
+    /// Serve at `<dir>/candi.sock` forever (the thread dies with the test),
+    /// or in a short dir under /tmp when that path would not fit in
+    /// `sun_path` (a long `$TMPDIR`, as on macOS): use `socket`.
     pub fn start(
         dir: &Path,
         handler: impl Fn(&str, &Value) -> Reply + Send + 'static,
     ) -> FakeCandi {
-        let socket = dir.join("candi.sock");
+        let mut socket = dir.join("candi.sock");
+        let mut short = None;
+        if socket.as_os_str().len() > MAX_SOCKET {
+            let t = tempfile::Builder::new()
+                .prefix("jgfc")
+                .tempdir_in("/tmp")
+                .unwrap();
+            socket = t.path().join("candi.sock");
+            short = Some(t);
+        }
         let listener = UnixListener::bind(&socket).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
@@ -48,7 +64,11 @@ impl FakeCandi {
                 let _ = out.write_all(format!("{reply}\n").as_bytes());
             }
         });
-        FakeCandi { socket, requests }
+        FakeCandi {
+            socket,
+            requests,
+            _short: short,
+        }
     }
 
     /// Requests with this method, in order.
