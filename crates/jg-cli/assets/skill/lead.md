@@ -17,6 +17,10 @@ files**. Each task needs:
   never run at the same time. Shared files (`__init__.py`, `mod.rs`, route
   tables, `package.json`) belong to exactly one task. Tell the others in their
   goal.
+- Do not lease a broad shared test folder such as `crates/x/tests/**` or
+  `tests/**`. Every task with that glob waits for whichever one holds it, so
+  they run one at a time. Lease the exact test files instead, e.g.
+  `crates/x/tests/update.rs`.
 - `deps`: ids that must be `done` first (a task is ready only when all its
   deps are done).
 - `accept`: the gate, a shell command run from the root that proves this task

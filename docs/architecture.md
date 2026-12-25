@@ -547,7 +547,12 @@ carries its own memory and later tasks start from it.
   messages to idle agents; nudge idle
   workers toward a ready task once per task revision (`agent.nudged` events,
   written only after candi accepted the prompt, so a refused nudge is retried
-  next round and several boards do not repeat it); keep pane titles current.
+  next round and several boards do not repeat it). A nudge is offered only
+  for a task `task_next` would hand out right then: dep-ready, no lease
+  overlap with another task, ready tasks and leases re-read for each agent.
+  A nudge holds its task for the nudged agent for 120 seconds, or until that
+  agent is gone or has another task, so a second idle agent is not sent to
+  the same task. Keep pane titles current.
   "Idle" means candi status `idle` or `done`; prompts go by pane id.
   `link list` shows the same live statuses as the board (`gone` for a closed
   pane). `watch` exits when all tasks are done;

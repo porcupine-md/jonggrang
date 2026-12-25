@@ -206,6 +206,26 @@ fn send_kickoff(p: &Project, h: &Candi, a: &AgentInfo, wait: Duration, force: bo
 /// What a nudge says.
 pub const NUDGE_TEXT: &str = "There is a ready task for you: call task_next.";
 
+/// How long a nudge holds its task for the nudged agent. Without the hold,
+/// the next round offered the same still-queued task to a second idle
+/// agent, and one of the two found nothing in `task_next`.
+pub const NUDGE_HOLD_SECS: i64 = 120;
+
+/// Is `task` held for another agent by a recent nudge? `offer` is the
+/// task's newest nudge (agent, unix time). The hold ends after
+/// [`NUDGE_HOLD_SECS`], or early once that agent is no longer free to claim
+/// it (`free` false: it is gone or took another task).
+pub fn held_for_other(
+    offer: Option<&(String, i64)>,
+    agent: &str,
+    now: i64,
+    free: impl Fn(&str) -> bool,
+) -> bool {
+    offer.is_some_and(|(other, at)| {
+        other != agent && now - at < NUDGE_HOLD_SECS && free(other)
+    })
+}
+
 /// Result of one round.
 pub struct Round {
     /// candi's status per agent name (only agents candi knows).
@@ -220,6 +240,9 @@ pub struct Engine {
     /// from `agent.nudged` events, so several boards/watches (or a restarted
     /// one) nudge once. A retried task has a new revision and is offered again.
     nudged: HashSet<(String, String, i64)>,
+    /// task → (agent, unix time) of its newest nudge, from the same events.
+    /// A nudge holds the task for that agent for [`NUDGE_HOLD_SECS`].
+    offers: HashMap<String, (String, i64)>,
     /// Last event seq read into `nudged`.
     seen_seq: i64,
     /// Last title set per pane.
@@ -504,12 +527,17 @@ impl Engine {
             if e.kind == "agent.nudged" {
                 if let (Some(a), Some(t)) = (e.agent, e.task_id) {
                     let rev = e.data["rev"].as_i64().unwrap_or(0);
+                    self.offers.insert(t.clone(), (a.clone(), e.at));
                     self.nudged.insert((a, t, rev));
                 }
             }
         }
-        let ready = p.ledger.ready_tasks()?;
-        let leases = p.ledger.leases()?;
+        // An agent is free to claim a held task while it is not gone and has
+        // no task of its own.
+        let free = |id: &str| {
+            agents.iter().any(|a| a.id == id && a.status != "gone")
+                && p.ledger.current_task(id).ok().flatten().is_none()
+        };
         let mut offered: HashSet<String> = HashSet::new();
         // "starting": `up` has not sent the kickoff yet.
         for a in agents
@@ -522,10 +550,16 @@ impl Engine {
             if p.ledger.current_task(&a.id)?.is_some() {
                 continue;
             }
+            // Read per agent, not per round: an agent may claim a task (or
+            // a lease may change) while this round prompts the others, and
+            // the nudge must match what task_next would give right now.
+            let ready = p.ledger.ready_tasks()?;
+            let leases = p.ledger.leases()?;
+            let at = now();
             let rest: Vec<Task> = ready
-                .iter()
+                .into_iter()
                 .filter(|t| !offered.contains(&t.id))
-                .cloned()
+                .filter(|t| !held_for_other(self.offers.get(&t.id), &a.id, at, free))
                 .collect();
             let profile = p.ledger.agent_model(&a.id)?.profile;
             let Some(t) = candidate(a, profile.as_deref(), &rest, &leases) else {
@@ -545,6 +579,7 @@ impl Engine {
             match h.prompt(pane, NUDGE_TEXT) {
                 Ok(()) => {
                     self.nudged.insert(key);
+                    self.offers.insert(t.id.clone(), (a.id.clone(), now()));
                     live.insert(a.id.clone(), "working".into());
                     let _ = p.ledger.emit(
                         "agent.nudged",
@@ -2105,5 +2140,135 @@ mod tests {
             None
         );
         assert!(reclaim_reason(&w, Some(&stale), PaneLive::Gone, None, now).is_some());
+    }
+
+    #[test]
+    fn nudge_hold_decision() {
+        let now = 10_000;
+        let offer = ("worker-1".to_string(), now - 10);
+        let free = |_: &str| true;
+        let busy = |_: &str| false;
+        // Held for worker-1: worker-2 is not offered it.
+        assert!(held_for_other(Some(&offer), "worker-2", now, free));
+        // Never held against the nudged agent itself, nor without a nudge.
+        assert!(!held_for_other(Some(&offer), "worker-1", now, free));
+        assert!(!held_for_other(None, "worker-2", now, free));
+        // worker-1 took another task or is gone: the hold ends early.
+        assert!(!held_for_other(Some(&offer), "worker-2", now, busy));
+        // The hold ends after NUDGE_HOLD_SECS.
+        let old = ("worker-1".to_string(), now - NUDGE_HOLD_SECS);
+        assert!(!held_for_other(Some(&old), "worker-2", now, free));
+    }
+
+    fn live_named(p: &Project, id: &str, pane: &str) {
+        let mut a = agent(now());
+        a.id = id.into();
+        a.name = id.into();
+        a.pane_id = Some(pane.into());
+        a.status = "idle".into();
+        p.ledger.register_agent(a).unwrap();
+    }
+
+    fn worker_task(p: &Project, id: &str, path: &str) {
+        p.ledger
+            .add_task(NewTask {
+                id: Some(id.into()),
+                title: "x".into(),
+                goal: String::new(),
+                role: Role::Worker,
+                paths: vec![path.into()],
+                deps: vec![],
+                agent: None,
+                profile: None,
+                graph: None,
+                accept: None,
+                preview: None,
+                reviews: None,
+            })
+            .unwrap();
+    }
+
+    /// The reported bug: one ready task, two idle workers. Round one nudged
+    /// worker-1; round two (or another board) nudged worker-2 toward the
+    /// same still-queued task, and one of them found nothing in task_next.
+    #[test]
+    fn one_ready_task_is_nudged_to_one_idle_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        worker_task(&p, "t1", "src/**");
+        live_named(&p, "worker-1", "w1:p1");
+        live_named(&p, "worker-2", "w1:p2");
+        // agent.get answers for the pane it is asked about, from `status`.
+        let status: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(
+            [("w1:p1", "idle"), ("w1:p2", "idle")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+        ));
+        let st = status.clone();
+        let c = FakeCandi::start(dir.path(), move |method, params| match method {
+            "agent.get" => {
+                let pane = params["target"].as_str().unwrap_or("w1:p1");
+                let s = st.lock().unwrap().get(pane).cloned().unwrap_or_default();
+                Ok(agent_info(pane, &s, None, false))
+            }
+            "agent.prompt" => Ok(json!({"type": "agent_prompted"})),
+            _ => Ok(json!({"type": "ok"})),
+        });
+        c.record_for(dir.path());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        // The nudged agent reads the prompt: its pane works for a while
+        // before it calls task_next. The task is still queued meanwhile.
+        let who = sent[0]["params"]["target"].as_str().unwrap().to_string();
+        status.lock().unwrap().insert(who.clone(), "working".into());
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 1, "t1 offered to a second worker: {sent:?}");
+        let nudged = p
+            .ledger
+            .events_since(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "agent.nudged")
+            .count();
+        assert_eq!(nudged, 1);
+        // The nudged worker claims it; a new task goes to the other one.
+        let (first, second) = if who == "w1:p1" {
+            ("worker-1", "w1:p2")
+        } else {
+            ("worker-2", "w1:p1")
+        };
+        assert_eq!(p.ledger.next_task(first).unwrap().unwrap().id, "t1");
+        worker_task(&p, "t2", "docs/**");
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1]["params"]["target"], second);
+    }
+
+    /// A dep-ready task whose paths overlap another task's lease is not
+    /// claimable, so no worker is nudged toward it.
+    #[test]
+    fn a_lease_blocked_task_is_not_nudged() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        worker_task(&p, "t1", "crates/jg-cli/tests/**");
+        let mut holder = agent(now());
+        holder.id = "worker-9".into();
+        holder.name = "worker-9".into();
+        holder.pane_id = None;
+        p.ledger.register_agent(holder).unwrap();
+        assert_eq!(p.ledger.next_task("worker-9").unwrap().unwrap().id, "t1");
+        worker_task(&p, "t2", "crates/jg-cli/tests/cli.rs");
+        live_named(&p, "worker-1", "w1:p1");
+        let status = Arc::new(Mutex::new(agent_info("w1:p1", "idle", None, false)));
+        let c = candi_with(dir.path(), status, Arc::new(Mutex::new(vec![])));
+        c.record_for(dir.path());
+        Engine::new(false).tick(&p).unwrap();
+        assert!(c.calls("agent.prompt").is_empty());
+        assert!(p.ledger.next_task("worker-1").unwrap().is_none());
     }
 }
