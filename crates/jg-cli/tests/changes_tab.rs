@@ -67,9 +67,10 @@ fn the_default_team_has_a_changes_tab_between_files_and_git() {
     let dir = project();
     let t = tabs(dir.path(), &[]);
     let names: Vec<&str> = t.iter().map(|x| x.0.as_str()).collect();
-    assert_eq!(names, ["team", "files", "changes", "git"]);
+    assert_eq!(names, ["team", "files", "changes", "git", "issues"]);
     assert_eq!(t[2].1, "changes");
-    // --no-files drops both file viewer tabs.
+    assert_eq!(t[4].1, "issues");
+    // --no-files drops the file viewer tabs (files, changes, issues).
     let t = tabs(dir.path(), &["--no-files"]);
     let names: Vec<&str> = t.iter().map(|x| x.0.as_str()).collect();
     assert_eq!(names, ["team", "git"]);

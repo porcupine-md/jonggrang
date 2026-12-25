@@ -28,6 +28,10 @@ pub struct FilesArgs {
     /// With the Changes view: select this task's newest commit.
     #[arg(long, value_name = "TASK", conflicts_with = "diffs")]
     pub task: Option<String>,
+    /// Open on the Issues view: the repository's open issues (the
+    /// `issues` tab; data from `jonggrang issues`).
+    #[arg(long, conflicts_with_all = ["diffs", "changes", "task"])]
+    pub issues: bool,
     /// Run the viewer in this terminal even inside the jonggrang session.
     #[arg(long)]
     pub here: bool,
@@ -41,6 +45,8 @@ pub const DIFFS_TAB: &str = "diffs";
 pub const GIT_TAB: &str = "git";
 /// Label of the Changes view's tab (`files --changes`).
 pub const CHANGES_TAB: &str = "changes";
+/// Label of the Issues view's tab (`files --issues`).
+pub const ISSUES_TAB: &str = "issues";
 
 /// `jonggrang git`: the viewer on its Git view.
 #[derive(Args, Clone, Default)]
@@ -58,6 +64,8 @@ pub enum View {
     Git,
     /// Recent task commits and the uncommitted diff.
     Changes,
+    /// The repository's open issues.
+    Issues,
 }
 
 impl View {
@@ -104,7 +112,10 @@ pub fn view_command(exe: &Path, root: &Path, target: Option<&str>, view: View) -
     if view == View::Changes {
         words.push("--changes".into());
     }
-    if matches!(view, View::Git | View::Changes) {
+    if view == View::Issues {
+        words.push("--issues".into());
+    }
+    if matches!(view, View::Git | View::Changes | View::Issues) {
         return words.join(" ");
     }
     if let Some(t) = target {
@@ -136,6 +147,7 @@ pub fn view_label(path: Option<&str>, view: View) -> String {
         View::Diffs => return DIFFS_TAB.into(),
         View::Git => return GIT_TAB.into(),
         View::Changes => return CHANGES_TAB.into(),
+        View::Issues => return ISSUES_TAB.into(),
         View::Files => {}
     }
     match path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -228,7 +240,7 @@ pub fn open_view_tab(
     cwd: &Path,
     focus: bool,
 ) -> anyhow::Result<Opened> {
-    let path = if matches!(view, View::Git | View::Changes) {
+    let path = if matches!(view, View::Git | View::Changes | View::Issues) {
         None
     } else {
         path
@@ -295,7 +307,9 @@ pub fn open_from_board(root: &Path, path: Option<&str>, diffs: bool) -> String {
 /// Needs no initialised project: `root` only decides the tree root and the
 /// session lookup.
 pub fn run(root: &Path, a: FilesArgs, json: bool) -> anyhow::Result<i32> {
-    let view = if a.changes || a.task.is_some() {
+    let view = if a.issues {
+        View::Issues
+    } else if a.changes || a.task.is_some() {
         View::Changes
     } else {
         View::from_diffs(a.diffs)
@@ -412,6 +426,8 @@ fn open_viewer(
         changes: view == View::Changes,
         task,
         select_file: (view == View::Changes).then(|| changes_select_file(root)),
+        issues: view == View::Issues,
+        jonggrang: Some(self_exe()),
         cwd,
         agents: task_agents(root),
         review: crate::project::is_initialised(root).then(|| crate::link::review_sink(root)),

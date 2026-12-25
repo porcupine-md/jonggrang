@@ -339,7 +339,7 @@ pub(crate) fn sort_tabs(r: &Running, team: &Team) -> anyhow::Result<()> {
             Some(i)
                 if matches!(
                     team.tabs[i].kind,
-                    TabKind::Files | TabKind::Changes | TabKind::Git
+                    TabKind::Files | TabKind::Changes | TabKind::Git | TabKind::Issues
                 ) =>
             {
                 10_000 + i

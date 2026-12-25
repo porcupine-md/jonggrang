@@ -127,6 +127,8 @@ pub(crate) fn app(root: &Path, target: Option<&str>, diffs: bool) -> App {
         changes: false,
         task: None,
         select_file: None,
+        issues: false,
+        jonggrang: None,
     })
 }
 
@@ -189,7 +191,7 @@ fn tree_and_code_view() {
         "▾ todo",
         "▎",
         "Python",
-        " 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main",
+        " 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main",
     ] {
         assert!(out.contains(want), "missing {want:?}:\n{out}");
     }

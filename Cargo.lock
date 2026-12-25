@@ -1225,6 +1225,8 @@ dependencies = [
  "ignore",
  "pulldown-cmark",
  "ratatui",
+ "serde",
+ "serde_json",
  "syntect",
  "tempfile",
  "unicode-width",

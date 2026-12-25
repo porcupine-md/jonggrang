@@ -4,7 +4,9 @@
 //! highlighting and change markers, a markdown preview, and a diffs mode
 //! (changed files with unified diffs against HEAD), all read-only, and a
 //! lazygit-style Git view (stage files, hunks and lines; commit; branches;
-//! stash; push/pull/fetch), the one part that writes.
+//! stash; push/pull/fetch), the one part that writes, and an Issues view
+//! (the repository's open issues; pickup and pull requests run through
+//! `jonggrang issues`).
 //!
 //! State lives in [`app::App`]; [`draw::draw`] renders it purely, so views
 //! are snapshot-tested with ratatui's `TestBackend`.
@@ -21,6 +23,8 @@ pub mod gitdraw;
 pub mod gitview;
 pub mod highlight;
 pub mod hints;
+pub mod issues;
+pub mod issuesview;
 pub mod keys;
 pub mod markdown;
 pub mod patch;
@@ -33,6 +37,8 @@ pub mod tree;
 mod changestests;
 #[cfg(test)]
 mod gittests;
+#[cfg(test)]
+mod issuestests;
 #[cfg(test)]
 mod keystests;
 #[cfg(test)]
@@ -83,6 +89,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Res
         }
         app.poll();
         app.poll_changes_request();
+        app.poll_issues();
         if last.elapsed() >= REFRESH {
             app.tick();
             last = Instant::now();

@@ -67,6 +67,8 @@ fn changes_app(root: &Path, select_file: Option<PathBuf>) -> App {
         changes: true,
         task: None,
         select_file,
+        issues: false,
+        jonggrang: None,
     });
     // 2026-12-01T12:00:00Z
     a.changes.clock = Some(1_796_126_400);

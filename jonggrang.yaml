@@ -30,6 +30,8 @@ tabs:
     kind: changes
   - name: git
     kind: git
+  - name: issues
+    kind: issues
 agents:
   - name: lead
     role: lead

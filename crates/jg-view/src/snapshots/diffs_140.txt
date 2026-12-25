@@ -1,4 +1,4 @@
- 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                            3 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main                                                                  3 changed
 ── uncommitted ──────────────── 3 ─│── old.txt ────────────────────────────────────────────────────────────────────────── diff vs HEAD · D ─
  D old.txt                         │  ▾ old.txt  DELETED                                                                        +0 −1 ■■■■■
  M main.py  todo/                  │  @@ -1 +0,0 @@

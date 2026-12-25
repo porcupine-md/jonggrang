@@ -258,6 +258,9 @@ pub struct Answers {
     pub files: bool,
     pub changes: bool,
     pub git: bool,
+    /// An `issues` tab (open issues). No flag of its own: `--no-files`
+    /// drops it with the other viewer tabs.
+    pub issues: bool,
     pub reuse_gone: bool,
     pub placement: crate::placement::Placement,
 }
@@ -276,6 +279,7 @@ impl Default for Answers {
             files: true,
             changes: true,
             git: true,
+            issues: true,
             reuse_gone: true,
             placement: crate::placement::Placement::Tab,
         }
@@ -391,6 +395,7 @@ impl Answers {
             files: t.tabs.iter().any(|x| x.kind == TabKind::Files),
             changes: t.tabs.iter().any(|x| x.kind == TabKind::Changes),
             git: t.tabs.iter().any(|x| x.kind == TabKind::Git),
+            issues: t.tabs.iter().any(|x| x.kind == TabKind::Issues),
             reuse_gone: t.reuse_gone,
             placement: t.placement,
         }
@@ -459,9 +464,10 @@ impl Answers {
             self.board_tab = own;
         }
         if a.no_files {
-            // Both tabs run the file viewer: --no-files drops both.
+            // These tabs all run the file viewer: --no-files drops them.
             self.files = false;
             self.changes = false;
+            self.issues = false;
         }
         if a.files {
             self.files = true;
@@ -531,7 +537,9 @@ impl Answers {
                 let at = t
                     .tabs
                     .iter()
-                    .position(|x| matches!(x.kind, TabKind::Changes | TabKind::Git))
+                    .position(|x| {
+                        matches!(x.kind, TabKind::Changes | TabKind::Git | TabKind::Issues)
+                    })
                     .unwrap_or(t.tabs.len());
                 t.tabs.insert(at, extra_tab(&name, TabKind::Files));
             } else {
@@ -544,7 +552,7 @@ impl Answers {
                 let at = t
                     .tabs
                     .iter()
-                    .position(|x| x.kind == TabKind::Git)
+                    .position(|x| matches!(x.kind, TabKind::Git | TabKind::Issues))
                     .unwrap_or(t.tabs.len());
                 t.tabs.insert(at, extra_tab(&name, TabKind::Changes));
             } else {
@@ -554,9 +562,22 @@ impl Answers {
         if self.git != before.git {
             if self.git {
                 let name = free_name("git", |n| t.tabs.iter().any(|x| x.name == n));
-                t.tabs.push(extra_tab(&name, TabKind::Git));
+                let at = t
+                    .tabs
+                    .iter()
+                    .position(|x| x.kind == TabKind::Issues)
+                    .unwrap_or(t.tabs.len());
+                t.tabs.insert(at, extra_tab(&name, TabKind::Git));
             } else {
                 t.tabs.retain(|x| x.kind != TabKind::Git);
+            }
+        }
+        if self.issues != before.issues {
+            if self.issues {
+                let name = free_name("issues", |n| t.tabs.iter().any(|x| x.name == n));
+                t.tabs.push(extra_tab(&name, TabKind::Issues));
+            } else {
+                t.tabs.retain(|x| x.kind != TabKind::Issues);
             }
         }
 
@@ -1211,6 +1232,7 @@ pub fn interview(
         files,
         changes,
         git,
+        issues: d.issues,
         reuse_gone,
         placement,
     })
@@ -1776,7 +1798,7 @@ env_passthrough: [DATABASE_URL]
         a.git = false;
         let t = a.apply_to(&base);
         let names: Vec<&str> = t.tabs.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["team", "board", "files", "changes"]);
+        assert_eq!(names, ["team", "board", "files", "changes", "issues"]);
         assert_eq!(t.tabs[0].board, Board::None);
         let back = Answers::from_team(&t);
         assert_eq!(back, a);
@@ -1786,7 +1808,7 @@ env_passthrough: [DATABASE_URL]
         b.git = true;
         let t2 = b.apply_to(&t);
         let names: Vec<&str> = t2.tabs.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["team", "files", "changes", "git"]);
+        assert_eq!(names, ["team", "files", "changes", "git", "issues"]);
         assert_eq!(t2.tabs[0].board, Board::Bottom);
         assert!(board_choice("none").is_err());
     }

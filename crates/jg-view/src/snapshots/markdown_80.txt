@@ -1,4 +1,4 @@
- 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                3 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main      3 changed
 ── README.md ────────────────────────────────────────────── 30 lines · preview ─
   Todo app
   ━━━━━━━━

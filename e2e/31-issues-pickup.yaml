@@ -1,0 +1,94 @@
+# The issues tab and `jonggrang issues pickup` with a fake gh (docs/issues.md).
+#
+# The fake gh lives in the sandbox's bin, so the viewer in the `issues` tab
+# finds it too. It answers `issue list` and `issue view 12` from files and
+# logs every call. Then:
+# - the `issues` tab shows issue #12;
+# - `issues pickup 12` makes branch team issue-12-…, a workspace of the same
+#   session, comments on the issue and assigns it, and sends the issue to
+#   that team's lead (a link.sent event of kind `issue` in its ledger);
+# - `issues list` marks #12 picked up, and a second pickup is refused.
+name: issues-pickup
+description: the issues tab lists open issues; pickup makes a branch team whose lead gets the issue; a second pickup is refused
+timeout: 150
+covers:
+  - "crates/jg-cli/src/issues.rs"
+  - "crates/jg-cli/src/issues/**"
+  - "crates/jg-view/src/issues*.rs"
+  - "e2e/31-issues-pickup.yaml"
+env:
+  FAKE: "${E2E_SANDBOX}/fake"
+  BR: "issue-12-keep-the-password-on-a"
+steps:
+  - name: a fake gh, a remote to push to, issue 12
+    run: |
+      set -e
+      mkdir -p "$FAKE"
+      printf '#!/bin/sh\nd="%s"\n' "$FAKE" > "$E2E_SANDBOX/bin/gh"
+      cat >> "$E2E_SANDBOX/bin/gh" <<'EOF'
+      out=""
+      for a in "$@"; do out="$out$a | "; done
+      printf '%s\n' "$out" | tr '\n' ' ' >> "$d/gh.log"; printf '\n' >> "$d/gh.log"
+      case "$1 $2" in
+        "--version "*) echo "gh version 2.60.0 (fake)" ;;
+        "auth status") echo ok ;;
+        "issue list") cat "$d/list.json" ;;
+        "issue view") cat "$d/issue-$3.json" ;;
+        "issue comment"|"issue edit") ;;
+        "api "*) echo '{"permission":"write"}' ;;
+        *) echo "fake gh: $*" >&2; exit 2 ;;
+      esac
+      EOF
+      chmod +x "$E2E_SANDBOX/bin/gh"
+      cat > "$FAKE/list.json" <<'EOF'
+      [{"number": 12, "title": "Keep the password on a failed login",
+        "url": "https://github.com/acme/todo/issues/12", "labels": [{"name": "bug"}],
+        "assignees": [], "author": {"login": "maint"},
+        "createdAt": "2026-12-24T10:00:00Z", "comments": []}]
+      EOF
+      cat > "$FAKE/issue-12.json" <<'EOF'
+      {"number": 12, "title": "Keep the password on a failed login",
+       "body": "The field is empty after a wrong password.", "state": "OPEN",
+       "url": "https://github.com/acme/todo/issues/12", "author": {"login": "maint"},
+       "createdAt": "2026-12-24T10:00:00Z", "labels": [], "assignees": [], "comments": []}
+      EOF
+      git init -q --bare "$E2E_SANDBOX/remote.git"
+      git remote add origin "$E2E_SANDBOX/remote.git"
+      git push -q -u origin HEAD:main 2>&1
+      git branch -q -u origin/main
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-git
+  - run: git add -A && git commit -qm "e2e team file" && git push -q 2>&1
+  - run: jonggrang up --settle-secs 1
+    timeout: 60
+  - layout:
+      has_tabs: [team, files, changes, issues]
+  - name: the issues tab lists issue 12
+    pane: {tab: issues}
+    expect: '#12 Keep the password'
+    timeout: 30
+  - name: pick it up
+    run: jonggrang issues pickup 12 --settle-secs 1
+    timeout: 90
+    expect: 'picked up #12 on branch ${BR}'
+  - name: the branch team is a workspace of the same session
+    wait: jonggrang e2e api workspace.list
+    expect: '"label": "${BR}"'
+  - name: it commented and assigned the issue from the user's login
+    run: cat "$FAKE/gh.log"
+    expect: 'issue \| comment \| https://github.com/acme/todo/issues/12 \| --body \| Picked up by jonggrang on branch ${BR}\.'
+  - run: cat "$FAKE/gh.log"
+    expect: 'issue \| edit \| 12 \| --add-assignee \| @me'
+  - name: the branch team's lead got the issue as its goal
+    wait: jonggrang --root "$E2E_ROOT.clones/${BR}" --json events
+    expect: '"kind":"link.sent".*"kind":"issue"'
+  - name: its lead runs (fake harness) in the worktree
+    wait: grep -l "repo.clones/${BR}" "$E2E_RECORDS"/agent-*.json
+  - name: listed as picked up
+    run: jonggrang --json issues list
+    expect: '"picked": "branch ${BR}"'
+  - name: a second pickup is refused
+    run: jonggrang issues pickup 12
+    exit: nonzero
+    expect: 'already picked up'
+  - run: jonggrang branch close "${BR}" --no-push --yes
+    timeout: 60

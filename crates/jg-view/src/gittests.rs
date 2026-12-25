@@ -73,6 +73,8 @@ fn open(r: &Path) -> App {
         changes: false,
         task: None,
         select_file: None,
+        issues: false,
+        jonggrang: None,
     });
     a.prepare(160, 44);
     a

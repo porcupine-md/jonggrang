@@ -123,10 +123,11 @@ All pages live in [docs/](docs/README.md).
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down` |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
-| [Files and git](docs/files-and-git.md) | the file viewer, the `changes` tab, the diff viewer and diff review, the git UI |
+| [Files and git](docs/files-and-git.md) | the file viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |
 | [Security](docs/security.md) | what agents cannot do, what was tested, what is not protected |
 | [CI reactions](docs/ci.md) | a failed CI run on a pushed commit becomes a fix task |
+| [Issues](docs/issues.md) | the `issues` tab: open issues, pick one up for a branch team, open the pull request |
 | [GitHub issues](docs/github.md) | import issues as tasks, comment on the issue when its task is done |
 | [Forges](docs/forges.md) | GitHub through gh or GitLab through glab, picked from the git remote |
 | [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |

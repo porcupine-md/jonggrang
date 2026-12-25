@@ -15,11 +15,13 @@ tabs:                  # one per candi tab, in order
 # - name: board
 #   kind: board        # ...or in a full-size tab of its own (then no `board:` above)
   - name: files
-    kind: files        # agents (default) | board | files | changes | git
+    kind: files        # agents (default) | board | files | changes | git | issues
   - name: changes
     kind: changes      # recent task commits and the uncommitted diff
   - name: git
     kind: git
+  - name: issues
+    kind: issues       # the repository's open issues: pickup, pull requests
 agents:                # the agents `up` starts, one pane each
   - name: lead
     role: lead         # lead | worker | reviewer; at most one lead
@@ -56,12 +58,14 @@ watchdog:              # optional: on by default with these values
 | `files` | the file viewer at the project root (`jonggrang files`) |
 | `changes` | recent task commits and the uncommitted diff (`jonggrang files --changes`) |
 | `git` | the git view (`jonggrang git`) |
+| `issues` | the repository's open issues, pickup and pull requests (`jonggrang files --issues`, see [Issues](issues.md)) |
 
-The default team has the tabs `team`, `files`, `changes` and `git`, in that
-order. A project with its own `jonggrang.yaml` keeps its tabs: add a
-`changes` tab there to get one. `up --no-files` drops both the `files` and
-the `changes` tab (both run the file viewer). `--no-files` on `onboard` and
-`team set` does the same unless `--changes` is also given.
+The default team has the tabs `team`, `files`, `changes`, `git` and
+`issues`, in that order. A project with its own `jonggrang.yaml` keeps its
+tabs: add a `changes` or `issues` tab there to get one. `up --no-files`
+drops the `files`, `changes` and `issues` tabs (they all run the file
+viewer). `--no-files` on `onboard` and `team set` does the same, except that
+`--changes` keeps the `changes` tab.
 
 One tab holds the board in total: either `board: right|bottom` on one agents
 tab, or exactly one `kind: board` tab (the board TUI full-size, nothing else),
@@ -93,7 +97,7 @@ with `placement: tab` only collapses the sidebar.
 - turns compact mode off;
 - drops running layout overrides, so each tab gets its preset from the file;
 - shows every hidden agent;
-- reopens the board and the `files`/`changes`/`git` tabs if they were closed;
+- reopens the board and the `files`/`changes`/`git`/`issues` tabs if they were closed;
 - moves every agent to the tab its placement gives it;
 - lays out and orders the tabs.
 

@@ -37,10 +37,11 @@
 | `jonggrang board` | the interactive board. It runs the orchestrator loop |
 | `jonggrang watch` | the same loop as plain text. Exits when every task is done |
 | `jonggrang status` | the board once: tasks, agents, leases, recent events |
-| `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits. See [Files and git](files-and-git.md) |
+| `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits, `--issues` on the open issues. See [Files and git](files-and-git.md) |
 | `jonggrang git` | the git UI: stage, commit, branches, stash, push and pull |
 | `jonggrang events` | the event log as NDJSON |
 | `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost. `--json`, `--html FILE` |
+| `jonggrang issues …` | the repository's open issues (gh or glab): `list`, `show N`, `pickup N` (a branch team whose lead plans the issue), `pr N` (push and open the pull request; never merges). See [Issues](issues.md) |
 | `jonggrang ci …` | CI reactions: `status` shows the watched commits, their runs and fix tasks. `watch [--sha SHA]` watches a pushed commit now. See [CI reactions](ci.md) |
 | `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space. `--report` for a bug report. See [below](#doctor) |
 | `jonggrang notify` | `test`: send a sample notification through every channel. `show`: the settings in effect and the OS channel. See [Notifications](notifications.md) |

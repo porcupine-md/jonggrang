@@ -63,6 +63,8 @@ pub enum TabKind {
     Changes,
     /// The board TUI, full-size: this tab is the board, so `board:` stays none.
     Board,
+    /// The Issues view: the repository's open issues, pickup, pull requests.
+    Issues,
 }
 
 fn default_layout() -> Preset {
@@ -399,12 +401,13 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   pane the agents tab their entry names, shared, laid out by its layout
 #   An agent's own `placement:` overrides it; `jonggrang agent place` (the
 #   lead's agent_place) moves running agents. Tab order: the main tab,
-#   workers by number, reviewers, files, changes, git, hidden.
+#   workers by number, reviewers, files, changes, git, issues, hidden.
 # tabs: one per candi tab, in order.
 #   name:   unique; lowercase letters, digits and '-'
 #   kind:   agents (default) | files (file viewer) | changes (task commits
-#           and the uncommitted diff) | git (git view) | board
-#           (the board TUI, full-size, one such tab at most)
+#           and the uncommitted diff) | git (git view) | issues (open
+#           issues: pickup, pull requests) | board (the board TUI,
+#           full-size, one such tab at most)
 #   layout: rows | columns | grid | main-top | main-left (agents tabs)
 #   board:  right | bottom | none. Exactly one tab holds the board: an
 #           agents tab with `board: right|bottom`, or one `kind: board` tab,
@@ -530,6 +533,8 @@ tabs:
     kind: changes
   - name: git
     kind: git
+  - name: issues
+    kind: issues
 agents:
   - name: lead
     role: lead
@@ -1153,10 +1158,11 @@ impl Team {
         Ok(self)
     }
 
-    /// Drop the file viewer tabs, `files` and `changes` (`up --no-files`).
+    /// Drop the file viewer tabs, `files`, `changes` and `issues`
+    /// (`up --no-files`).
     pub fn without_files(mut self) -> Team {
         self.tabs
-            .retain(|t| !matches!(t.kind, TabKind::Files | TabKind::Changes));
+            .retain(|t| !matches!(t.kind, TabKind::Files | TabKind::Changes | TabKind::Issues));
         self
     }
 
@@ -1571,12 +1577,16 @@ mod tests {
                 ("files", TabKind::Files),
                 ("changes", TabKind::Changes),
                 ("git", TabKind::Git),
+                ("issues", TabKind::Issues),
             ]
         );
-        // --no-files drops both file viewer tabs; --no-git only git.
+        // --no-files drops the file viewer tabs; --no-git only git.
         let names = |t: &Team| t.tabs.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&t.clone().without_files()), ["team", "git"]);
-        assert_eq!(names(&t.without_git()), ["team", "files", "changes"]);
+        assert_eq!(
+            names(&t.without_git()),
+            ["team", "files", "changes", "issues"]
+        );
     }
 
     #[test]

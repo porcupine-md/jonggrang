@@ -123,7 +123,8 @@ about: `up` opens it directly. `--default`, `--no-interactive`,
 `--dry-run` and `--no-start` never ask either.
 
 Then `up` opens the tabs and agents of the team file (see [Teams](teams.md)). With no team file the lead (claude) starts
-alone with `jonggrang board` beside it, plus `files`, `changes` and `git` tabs.
+alone with `jonggrang board` beside it, plus `files`, `changes`, `git` and
+`issues` tabs.
 The lead waits for your goal: type it in the lead's pane. It plans tasks from
 that goal, or works from tasks already queued, then adds workers sized to the
 work. It never invents work of its own. `--lead SPEC|none` and
@@ -151,8 +152,8 @@ another session while the team runs asks on a terminal: attach to the
 running team, or start a second team in `NAME`. Off a terminal that is an
 error, with a hint to attach or to stop the running session first.
 
-`--no-kickoff` does not send the opening prompts. `--no-files` skips the files
-and changes tabs. `--ask` leaves Claude permission prompts on; the default is full
+`--no-kickoff` does not send the opening prompts. `--no-files` skips the files,
+changes and issues tabs. `--ask` leaves Claude permission prompts on; the default is full
 automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
 the team it would start.
 

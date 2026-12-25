@@ -724,6 +724,11 @@ candi itself stores no jonggrang state.
 - **`jonggrang up`** opens a second tab `files` with the viewer at the project
   root, unfocused, so the agents tab stays in front (`--no-files` skips it; a
   failure is a warning).
+- **Issues** (`Mode::Issues`, `crates/jg-view/src/issues*.rs`): the viewer
+  never calls gh or glab. It runs `jonggrang --json issues list|show|pickup|pr`
+  in a background thread and reads the reply types of `jg_view::issues`,
+  which jg-cli (`crates/jg-cli/src/issues*`) builds from the forge CLI. See
+  [Issues](issues.md).
 - **Board**: `f` opens the selected task's first touched file that still
   exists, else the literal prefix of its first lease glob (`src/todos/**` →
   `src/todos`), else the `files` tab; `D` opens `diffs`. Both only work inside

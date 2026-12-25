@@ -219,6 +219,10 @@ fn viewer_tabs(team: &Team) -> Vec<(TabKind, String)> {
                 TabKind::Changes,
                 crate::files::view_label(None, crate::files::View::Changes),
             )),
+            TabKind::Issues => Some((
+                TabKind::Issues,
+                crate::files::view_label(None, crate::files::View::Issues),
+            )),
             _ => None,
         })
         .collect()
@@ -463,6 +467,7 @@ fn reset(p: &Project, r: &Running, plan: &Plan) -> anyhow::Result<Vec<String>> {
         let view = match kind {
             TabKind::Git => crate::files::View::Git,
             TabKind::Changes => crate::files::View::Changes,
+            TabKind::Issues => crate::files::View::Issues,
             _ => crate::files::View::Files,
         };
         let exe = crate::files::self_exe();

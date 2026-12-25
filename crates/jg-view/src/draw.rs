@@ -22,8 +22,8 @@ pub(crate) const GLOBAL_KEYS: &[Bind] = &[
     h(&[TAB], "Tab", "switch list and viewer"),
     h(&[K::Ctrl('p')], "Ctrl-P", "find a file by name"),
     h(
-        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4')],
-        "1 2 3 4",
+        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4'), K::Ch('5')],
+        "1 2 3 4 5",
         "views (see the header)",
     ),
     h(&[K::Ch('D')], "D", "toggle files / uncommitted"),
@@ -110,8 +110,8 @@ pub(crate) const COMMITS_LIST_KEYS: &[Bind] = &[
     b(&[ENTER, K::Ch('l')], "⏎/l", "open diff", "open"),
     b(&[TAB], "Tab", "diff", "diff"),
     b(
-        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4')],
-        "1-4",
+        &[K::Ch('1'), K::Ch('2'), K::Ch('3'), K::Ch('4'), K::Ch('5')],
+        "1-5",
         "views",
         "views",
     ),
@@ -143,6 +143,9 @@ const HELP_HINTS: &[Hint] = &[("any key", "closes help", "close")];
 /// The binding table of the screen `app` shows, when it is a plain screen
 /// (not Git, help, an input, the jump list or a review mode).
 pub(crate) fn screen_keys(app: &App) -> &'static [Bind] {
+    if app.mode == Mode::Issues {
+        return crate::issuesview::screen_keys(app);
+    }
     if app.focus == Focus::Viewer && app.show == Show::Diff && app.dv.is_some() {
         return match app.mode {
             Mode::Changes => COMMIT_DIFF_KEYS,
@@ -171,6 +174,9 @@ pub(crate) fn hint_set(app: &App) -> Vec<Hint> {
     }
     if app.help {
         return HELP_HINTS.to_vec();
+    }
+    if app.mode == Mode::Issues {
+        return crate::issuesview::hint_set(app);
     }
     match &app.input {
         Some(Input::Search(_)) => return SEARCH_HINTS.to_vec(),
@@ -226,7 +232,7 @@ pub fn layout(app: &App, area: Rect) -> Areas {
         }
     } else {
         // The commit list needs room for titles.
-        let lw = if app.mode == Mode::Changes {
+        let lw = if matches!(app.mode, Mode::Changes | Mode::Issues) {
             (area.width * 2 / 5).clamp(30, 60)
         } else {
             (area.width / 4).clamp(24, 40)
@@ -292,6 +298,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             Mode::Diffs => draw_changed(f, l, app),
             Mode::Git => crate::gitdraw::draw_left(f, app),
             Mode::Changes => crate::changesview::draw_list(f, l, app),
+            Mode::Issues => crate::issuesview::draw_list(f, l, app),
         }
         if let Some(v) = a.viewer {
             // Separator column between the panes.
@@ -307,6 +314,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(v) = a.viewer {
         if app.mode == Mode::Git {
             crate::gitdraw::draw_preview(f, v, app);
+        } else if app.mode == Mode::Issues {
+            crate::issuesview::draw_detail(f, v, app);
         } else {
             draw_viewer(f, v, app);
         }
@@ -796,6 +805,8 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
     let mut left: Spans = vec![Span::raw(" ")];
     if app.mode == Mode::Git {
         left = crate::gitdraw::status_spans(app);
+    } else if app.mode == Mode::Issues {
+        left = crate::issuesview::status_spans(app);
     } else if app.areas.viewer.is_none() {
         // Narrow, tree only: where the selection is.
         let what = match app.mode {
@@ -942,6 +953,14 @@ pub(crate) fn help_sections() -> Vec<(&'static str, Vec<(&'static str, &'static 
                 COMMIT_DIFF_KEYS,
                 REVIEW_KEYS,
                 QUEUE_KEYS,
+            ],
+        ),
+        (
+            "Issues",
+            &[
+                crate::issuesview::ISSUES_LIST_KEYS,
+                crate::issuesview::ISSUE_KEYS,
+                crate::issuesview::ISSUES_INPUT_KEYS,
             ],
         ),
     ])

@@ -1,0 +1,24 @@
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main      3 changed
+── open issues ───────────────────────────────────────────────────────────── 3 ─
+  #42 Login form loses the password on a failed submit [bug, ui]  @dewi  2d  2c
+ ▶#17 Dark mode [feature]                                                3h  0c
+  #5 Crash when the list is empty [bug]                                  5w  0c
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 3 open · 1 picked up · github
+ j/k select  ⏎/l read  p pickup  o PR  / search  r refresh  ? help  q quit

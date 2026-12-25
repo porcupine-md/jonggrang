@@ -1,4 +1,4 @@
- 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                    5 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main                          5 changed
 ── demo ─────────────────│── Cargo.toml ────────────────────────────────────── 11 lines · TOML · U ─
  ▸ src                   │   1 ▎ [package]
  ▸ todo                • │   2 ▎ name = "demo"

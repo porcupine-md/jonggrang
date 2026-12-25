@@ -9,6 +9,8 @@ description = "Read-only terminal file viewer: tree, code, markdown preview, git
 anyhow.workspace = true
 ratatui = "0.30"
 ignore = "0.4"
+serde.workspace = true
+serde_json.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 # Syntaxes come from build.rs (syntect's bundled set + syntaxes/), so the
 # runtime needs no bundled syntax dump, only the loader.

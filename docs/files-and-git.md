@@ -1,7 +1,8 @@
 # Files and git
 
 Two views for the project: a read-only file viewer and a git view. Inside
-the jonggrang session each opens in its own tab (`files`, `changes`, `git`).
+the jonggrang session each opens in its own tab (`files`, `changes`, `git`,
+`issues`).
 Outside it, or with `--here`, it runs in the current terminal.
 
 ## Files
@@ -17,6 +18,7 @@ jonggrang files src/lib.rs:40   # open a file, scrolled to line 40
 jonggrang files --diffs         # open on the uncommitted changes
 jonggrang files --changes       # open on recent task commits (the changes tab)
 jonggrang files --task t3       # the same, with t3's commit selected
+jonggrang files --issues        # open on the open issues (the issues tab)
 jonggrang files --here          # this terminal, even inside the session
 ```
 
@@ -36,11 +38,11 @@ The viewer only reads. It never changes a file.
 | `D` | switch between Files and Uncommitted |
 | `.` | show hidden and ignored files |
 | `r` | refresh |
-| `1` / `2` / `3` / `4`, click | header tabs: Files, Uncommitted, Git, Changes |
+| `1` / `2` / `3` / `4` / `5`, click | header tabs: Files, Uncommitted, Git, Changes, Issues |
 | `?` / `q` | help / quit |
 
 The header shows each tab with its key (` 1 Files  2 Uncommitted  3 Git  4
-Changes `); the active one is highlighted. Click a tab to switch to it.
+Changes  5 Issues `); the active one is highlighted. Click a tab to switch to it.
 
 The bottom row is a one-line key hint bar for the current screen: the tree,
 a file, a diff, the Changes list and each Git panel. It lists the most
@@ -80,7 +82,7 @@ entry.
 | `j` / `k`, `g` / `G` | select an entry (its diff shows) |
 | `⏎` / `l`, click | open the entry and move to its diff |
 | `Tab` | switch between the list and the diff |
-| `1`-`4` | header tabs |
+| `1`-`5` | header tabs |
 
 On the board, `d` on a task opens the `changes` tab (it is created if the
 team has none) with that task's newest commit selected. A task with no
@@ -94,6 +96,15 @@ time. When the tree is clean it says so and points to the changes tab.
 The default team has a `changes` tab between `files` and `git`. A project
 with its own `jonggrang.yaml` adds one with `kind: changes` (see
 [Teams](teams.md)).
+
+## Issues
+
+The `issues` tab (header tab `5`, `jonggrang files --issues`) lists the
+repository's open issues on the left and the selected issue, rendered as
+markdown with its comments, on the right. `p` picks an issue up: a branch
+team starts on it and its lead plans it. `o` opens the pull request once
+that team's tasks are done. The default team has the tab after `git`; a
+project adds it with `kind: issues`. Details: [Issues](issues.md).
 
 ## Diffs
 

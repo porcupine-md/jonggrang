@@ -6,7 +6,7 @@
 │                                                                              │
 │ --- /work/demo/jonggrang.yaml                                                │
 │ +++ /work/demo/jonggrang.yaml                                                │
-│ @@ -0,0 +1,152 @@                                                            │
+│ @@ -0,0 +1,155 @@                                                            │
 │ +# jonggrang team: what `jonggrang up` starts. Commit this file.             │
 │ +# A personal default for every project can live in                          │
 │ +# ~/.config/jonggrang/jonggrang.yaml ($XDG_CONFIG_HOME), same format; with  │

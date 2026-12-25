@@ -1,5 +1,5 @@
 # `jonggrang layout reset`: break the running workspace (close the files,
-# changes and git tabs, move worker-1's pane into the team tab, open a user shell
+# changes, git and issues tabs, move worker-1's pane into the team tab, open a user shell
 # there), then the dry run lists the plan and changes nothing, and the
 # reset reopens the tabs, puts worker-1 back in its own tab and gathers the
 # user's shell into `extra`. No agent is stopped.
@@ -25,11 +25,11 @@ steps:
   - run: jonggrang up --settle-secs 1
     timeout: 60
   - layout:
-      tabs: [team, worker-1, files, changes, git]
+      tabs: [team, worker-1, files, changes, git, issues]
       agents: {lead: team, worker-1: worker-1}
-  - name: close the files, changes and git tabs
+  - name: close the files, changes, git and issues tabs
     run: >-
-      for t in files changes git; do id=$(jonggrang e2e api tab.list | python3 "$E2E_SANDBOX/tabid" $t) &&
+      for t in files changes git issues; do id=$(jonggrang e2e api tab.list | python3 "$E2E_SANDBOX/tabid" $t) &&
       jonggrang e2e api tab.close '{"tab_id":"'"$id"'"}' >/dev/null || exit 1; done
   - name: move worker-1's pane into the team tab
     run: >-
@@ -58,7 +58,7 @@ steps:
     timeout: 60
   - name: files, changes and git are back, worker-1 is home, the user's shell sits in extra
     layout:
-      has_tabs: [team, worker-1, files, changes, git, extra]
+      has_tabs: [team, worker-1, files, changes, git, issues, extra]
       agents: {lead: team, worker-1: worker-1}
       panes: {extra: 1}
   - name: nobody was stopped

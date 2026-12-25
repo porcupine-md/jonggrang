@@ -146,7 +146,7 @@ Details: [Point the lead at any text](guide.md#point-the-lead-at-any-text).
 
 ## File viewer
 
-`jonggrang files` (the `files`, `changes` and `git` tabs). The header shows
+`jonggrang files` (the `files`, `changes`, `git` and `issues` tabs). The header shows
 the views with their keys. Press the key or click the tab.
 
 | Key | View |
@@ -155,6 +155,7 @@ the views with their keys. Press the key or click the tab.
 | `2` | Uncommitted: changed files and their diffs against HEAD |
 | `3` | Git: stage, commit, branches, stash, push and pull |
 | `4` | Changes: recent task commits and the uncommitted diff |
+| `5` | Issues: the repository's open issues |
 
 The bottom row is the hint bar. It shows the main keys of the current
 screen and ends with `? help`. `?` lists them all. Details:
@@ -171,9 +172,25 @@ right. Details: [Files and git](files-and-git.md#changes).
 | `j` / `k`, `g` / `G` | select a task commit (or Uncommitted); its diff shows |
 | `⏎` / `l`, click | open it and move to the diff |
 | `Tab` | switch between the list and the diff |
-| `1` / `2` / `3` / `4`, click | header tabs: Files, Uncommitted, Git, Changes |
+| `1` / `2` / `3` / `4` / `5`, click | header tabs: Files, Uncommitted, Git, Changes, Issues |
 
 In the diff the keys below apply.
+
+## Issues view
+
+The `issues` tab (`jonggrang files --issues`, header tab `5` in the file
+viewer): open issues on the left, the selected one with its comments on the
+right. Details: [Issues](issues.md).
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `g` / `G`, `PgUp` / `PgDn` | move in the list; in the issue, scroll |
+| `⏎` / `l`, `Tab` | read the issue; `h` or `Tab` back to the list |
+| `p` | pick the issue up: a branch team whose lead plans it (`y` confirms) |
+| `o` | open the pull request of a picked-up issue whose tasks are done (`y` confirms) |
+| `/` | filter the list; `⏎` keeps the filter, `Esc` clears it |
+| `r` | refresh now (the list also refreshes every 60 seconds) |
+| `1`-`5`, click | header tabs |
 
 ## Diff viewer
 

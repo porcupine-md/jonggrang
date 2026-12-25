@@ -37,6 +37,11 @@ pub struct Opts {
     /// A file the board writes a task id into to show it in the Changes
     /// view (read and removed by the viewer).
     pub select_file: Option<PathBuf>,
+    /// Open on the Issues view.
+    pub issues: bool,
+    /// The jonggrang binary the Issues view asks for issue data
+    /// (`jonggrang issues list|show|pickup|pr --json`); `None`: no data.
+    pub jonggrang: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +63,8 @@ pub enum Mode {
     /// Recent task commits and the uncommitted diff
     /// (`crate::changesview`).
     Changes,
+    /// The repository's open issues (`crate::issuesview`).
+    Issues,
 }
 
 /// Header tabs: (mode, key, label), in order.
@@ -66,6 +73,7 @@ pub const VIEWS: &[(Mode, char, &str)] = &[
     (Mode::Diffs, '2', "Uncommitted"),
     (Mode::Git, '3', "Git"),
     (Mode::Changes, '4', "Changes"),
+    (Mode::Issues, '5', "Issues"),
 ];
 
 /// How the viewer shows the open file.
@@ -169,6 +177,8 @@ pub struct App {
     follow: bool,
     /// The Git view's state.
     pub git: GitView,
+    /// The Issues view's state.
+    pub issues: crate::issues::Issues,
 }
 
 pub enum Flow {
@@ -237,6 +247,12 @@ impl App {
             files: None,
             follow: false,
             git: GitView::new(o.agents.clone()),
+            issues: crate::issues::Issues::with_source(o.jonggrang.clone().map(|exe| {
+                crate::issues::Source {
+                    exe,
+                    root: o.root.clone(),
+                }
+            })),
         };
         app.refresh_status();
         match target {
@@ -271,6 +287,8 @@ impl App {
             app.enter_diffs();
         } else if o.changes || o.task.is_some() {
             app.enter_changes();
+        } else if o.issues {
+            app.enter_issues();
         }
         if let Some(t) = &o.task {
             app.show_task(t);
@@ -314,6 +332,9 @@ impl App {
     pub fn tick(&mut self) {
         if self.mode == Mode::Git {
             self.git_tick();
+        }
+        if self.mode == Mode::Issues {
+            self.issues_tick();
         }
         let before = self.status.clone();
         self.refresh_status();
@@ -482,6 +503,7 @@ impl App {
             Mode::Diffs => self.enter_diffs(),
             Mode::Git => self.enter_git(),
             Mode::Changes => self.enter_changes(),
+            Mode::Issues => self.enter_issues(),
         }
     }
 
@@ -686,6 +708,10 @@ impl App {
         if let Some(l) = self.areas.left {
             self.left_h = l.height.saturating_sub(1) as usize;
         }
+        if self.mode == Mode::Issues {
+            self.issues_prepare();
+            return;
+        }
         if self.mode == Mode::Git {
             self.git.areas.panels = self
                 .areas
@@ -845,6 +871,9 @@ impl App {
         if self.help {
             self.help = false;
             return Flow::Continue;
+        }
+        if self.mode == Mode::Issues {
+            return self.on_issues_key(k);
         }
         if let Some(inp) = self.input.take() {
             self.on_input(inp, k);
@@ -1155,6 +1184,9 @@ impl App {
         }
         if self.mode == Mode::Git {
             return self.on_git_mouse(m);
+        }
+        if self.mode == Mode::Issues {
+            return self.on_issues_mouse(m);
         }
         if self.help || self.input.is_some() {
             return;

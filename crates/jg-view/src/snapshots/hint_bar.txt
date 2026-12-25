@@ -5,7 +5,9 @@
 ── 80 · uncommitted diff
  j/k scroll · ]/[ file · n/N hunk · ⏎ fold · s split · f files · ? help · q quit
 ── 80 · changes
- j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit
+ j/k select · ⏎/l open diff · Tab diff · 1-5 views · ? help · q quit
+── 80 · issues
+ j/k select  ⏎/l read  p pickup  o PR  / search  r refresh  ? help  q quit
 ── 80 · git
  Space stage · ⏎ hunks · a all · d discard · c commit · t tree · ? help · q quit
 ── 160 · tree
@@ -15,6 +17,8 @@
 ── 160 · uncommitted diff
  j/k scroll · ]/[ next/prev file · n/N next/prev hunk · ⏎ fold file · s split/unified · f file list · D files · ? help · q quit
 ── 160 · changes
- j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit
+ j/k select · ⏎/l open diff · Tab diff · 1-5 views · ? help · q quit
+── 160 · issues
+ j/k select · ⏎/l read the issue · p pick up · o open pull request · / search · r refresh · ? help · q quit
 ── 160 · git
  Space stage/unstage · ⏎ hunks · a all · d discard · c commit · t tree/flat · i ignore · s stash · Tab panel · ? help · q quit

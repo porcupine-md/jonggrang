@@ -20,7 +20,16 @@ fn click(a: &mut crate::app::App, column: u16, row: u16) {
 fn header_tabs_show_their_keys_and_hit_test_by_column() {
     let tabs = header_tabs(Rect::new(0, 0, 120, 1));
     let modes: Vec<Mode> = tabs.iter().map(|t| t.0).collect();
-    assert_eq!(modes, [Mode::Files, Mode::Diffs, Mode::Git, Mode::Changes]);
+    assert_eq!(
+        modes,
+        [
+            Mode::Files,
+            Mode::Diffs,
+            Mode::Git,
+            Mode::Changes,
+            Mode::Issues
+        ]
+    );
     // Tabs touch: each starts where the previous one ends.
     for w in tabs.windows(2) {
         assert_eq!(w[0].2, w[1].1);
@@ -30,7 +39,7 @@ fn header_tabs_show_their_keys_and_hit_test_by_column() {
     let screen = render(&mut a, 120, 20);
     let header = screen.lines().next().unwrap();
     assert!(
-        header.starts_with(" 1 Files  2 Uncommitted  3 Git  4 Changes "),
+        header.starts_with(" 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues "),
         "{header}"
     );
     for (m, x0, x1) in header_tabs(a.areas.header) {
@@ -78,6 +87,9 @@ fn tables() -> Vec<(&'static str, &'static [Bind])> {
         ("uncommitted diff", draw::UNCOMMITTED_DIFF_KEYS),
         ("commits", draw::COMMITS_LIST_KEYS),
         ("commit diff", draw::COMMIT_DIFF_KEYS),
+        ("issues", crate::issuesview::ISSUES_LIST_KEYS),
+        ("issue", crate::issuesview::ISSUE_KEYS),
+        ("issues input", crate::issuesview::ISSUES_INPUT_KEYS),
         ("diffview", KEYS),
         ("jump", JUMP_KEYS),
         ("select", SEL_KEYS),
@@ -121,7 +133,7 @@ fn the_hint_bar_is_generated_from_the_screen_table() {
     let (_t, root) = fixture();
     let mut a = app(&root, None, false);
     render(&mut a, 120, 20);
-    for mode in [Mode::Files, Mode::Diffs, Mode::Changes] {
+    for mode in [Mode::Files, Mode::Diffs, Mode::Changes, Mode::Issues] {
         a.set_mode(mode);
         for focus in [Focus::Tree, Focus::Viewer] {
             a.focus = focus;
@@ -143,11 +155,16 @@ fn the_hint_bar_is_generated_from_the_screen_table() {
 fn help_lists_the_bindings() {
     let secs = draw::help_sections();
     let titles: Vec<&str> = secs.iter().map(|s| s.0).collect();
-    assert_eq!(titles, ["Everywhere", "Tree and lists", "File", "Diff"]);
+    assert_eq!(
+        titles,
+        ["Everywhere", "Tree and lists", "File", "Diff", "Issues"]
+    );
     let labels: Vec<&str> = secs.iter().flat_map(|s| s.1.iter().map(|x| x.0)).collect();
     for l in [
-        "1 2 3 4",
+        "1 2 3 4 5",
         "Ctrl-P",
+        "p",
+        "o",
         "PgUp/PgDn",
         "]/[",
         "n/N",
@@ -158,7 +175,7 @@ fn help_lists_the_bindings() {
     ] {
         assert!(labels.contains(&l), "help misses {l}: {labels:?}");
     }
-    assert!(!labels.contains(&"1-4"), "1-4 is covered by 1 2 3 4");
+    assert!(!labels.contains(&"1-5"), "1-5 is covered by 1 2 3 4 5");
     let (_t, root) = fixture();
     let mut a = app(&root, None, false);
     a.help = true;
@@ -184,6 +201,7 @@ fn hint_bar_snapshots_at_80_and_160_columns() {
             ("uncommitted", Mode::Diffs, Focus::Tree),
             ("uncommitted diff", Mode::Diffs, Focus::Viewer),
             ("changes", Mode::Changes, Focus::Tree),
+            ("issues", Mode::Issues, Focus::Tree),
             ("git", Mode::Git, Focus::Tree),
         ] {
             a.set_mode(mode);

@@ -26,6 +26,7 @@ mod globalsetup;
 mod harnesscmd;
 mod hook;
 mod identity;
+mod issues; // the `issues` tab and `jonggrang issues`: docs/issues.md
 mod lease;
 mod link;
 mod memory;
@@ -240,6 +241,12 @@ enum Cmd {
     /// See docs/ci.md.
     #[command(subcommand)]
     Ci(ci::CiCmd),
+    /// The repository's open issues (gh or glab): `issues list`, `show N`,
+    /// `pickup N` (a branch team whose lead plans the issue), `pr N` (push
+    /// and open a pull request when its tasks are done; never merges). The
+    /// viewer's `issues` tab runs on it. See docs/issues.md.
+    #[command(subcommand)]
+    Issues(issues::IssuesCmd),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -628,6 +635,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
         Cmd::Ci(c) => ci::run(&root, c, json),
+        Cmd::Issues(c) => issues::run(&root, c, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
         Cmd::Task(c) => {
             // Creating work is how a project starts: set it up first, as `up` does.

@@ -1,4 +1,4 @@
- 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                            3 changed
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main                                                                  3 changed
 ── demo ───────────────────────────│── src/lib.rs ──────────────────────────────────────────────────────────────────────── 12 lines · Rust ─
  ▾ src                             │   1   /// Adds two numbers.
      lib.rs                        │   2   pub fn add(a: i32, b: i32) -> i32 {

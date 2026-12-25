@@ -1,0 +1,24 @@
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main                                              3 changed
+── open issues ───────────────────────────── 3 ─│── #42 Login form loses the password on a failed submit ────── github ─
+  #42 Login form loses the passw… @dewi  2d  2c │  @budi opened 2d ago · open
+ ▶#17 Dark mode [feature]                3h  0c │  labels bug, ui
+  #5 Crash when the list is empty [bug]  5w  0c │  assigned @dewi
+                                                │  https://github.com/acme/todo/issues/42
+                                                │
+                                                │  Steps:
+                                                │
+                                                │  1. Type a wrong password
+                                                │  2. Press Sign in
+                                                │
+                                                │  The password field is empty again. Keep it.
+                                                │
+                                                │ ── comments ────────────────────────────────────────────────────── 2 ─
+                                                │
+                                                │  @dewi · 1d ago
+                                                │  I can reproduce it in form.py.
+                                                │
+                                                │  @budi · 1h ago
+                                                │  Thanks!
+                                                │
+ 3 open · 1 picked up · github
+ j/k select · ⏎/l read the issue · p pick up · o open pull request · / search · r refresh · ? help · q quit

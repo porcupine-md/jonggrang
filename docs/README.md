@@ -16,9 +16,10 @@ These pages hold the details.
 | [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
 | [Remote teams](remote.md) | attach to a team on another machine over SSH, saved machines |
-| [Files and git](files-and-git.md) | the read-only viewer, the `changes` tab, the diff viewer and diff review, the git UI, the embedded candi CLI |
+| [Files and git](files-and-git.md) | the read-only viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI, the embedded candi CLI |
 | [How agents are guarded](guards.md) | hooks, leases, gates, waits, review lanes, secrets, the link bus |
 | [Security](security.md) | what agents cannot reach (secrets, other tasks' files, other agents' rights), the red-team results, the limits |
+| [Issues](issues.md) | the `issues` tab and `jonggrang issues`: list open issues, pickup (a branch team whose lead plans the issue), open the pull request |
 | [GitHub issues](github.md) | `task import --github`: issues as tasks, a comment on the issue when the task is done, `close_issues` |
 | [Forges](forges.md) | GitHub (gh) or GitLab (glab): detection from the remote, `forge:`, `task import --gitlab` and `--issues`, GitLab query syntax |
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |

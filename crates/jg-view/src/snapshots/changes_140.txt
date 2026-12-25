@@ -1,4 +1,4 @@
- 1 Files  2 Uncommitted  3 Git  4 Changes  demo · main                                                                                clean
+ 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues  demo · main                                                                      clean
 ── task commits ──────────────────────────────────── 2 ─│── t9 · Wrapping add ──────────────────────────────────────────── ####### · +1 −1 ─
  t9 Wrapping add  worker-1                    +1 −1  1h │  commit ########################################
  fix-main Print ok before exit  worker-2      +2 −1  2h │  Task:   t9  ·  agent worker-1
@@ -21,4 +21,4 @@
                                                         │
                                                         │
  file 1/1 · 1 hunk · unified
- j/k select · ⏎/l open diff · Tab diff · 1-4 views · ? help · q quit
+ j/k select · ⏎/l open diff · Tab diff · 1-5 views · ? help · q quit

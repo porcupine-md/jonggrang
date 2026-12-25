@@ -45,9 +45,9 @@ pub struct UpArgs {
     /// Do not send the kickoff prompts.
     #[arg(long)]
     pub no_kickoff: bool,
-    /// Do not open the `files` and `changes` tabs (the file viewer at the
-    /// project root, and its task-commit view). With `--no-start`: written
-    /// to jonggrang.yaml instead.
+    /// Do not open the `files`, `changes` and `issues` tabs (the file
+    /// viewer at the project root, its task-commit view and the open
+    /// issues). With `--no-start`: written to jonggrang.yaml instead.
     #[arg(long)]
     pub no_files: bool,
     /// Do not open the `git` tab. With `--no-start`: written to
@@ -978,7 +978,7 @@ pub fn build_agent_tabs(
     let mut board = None;
     for tab in &spec.tabs {
         match tab.kind {
-            TabKind::Files | TabKind::Git | TabKind::Changes => continue,
+            TabKind::Files | TabKind::Git | TabKind::Changes | TabKind::Issues => continue,
             TabKind::Board => {
                 // One pane, no splits: the board TUI fills the tab.
                 let root = open_tab_root(h, &mut ws, label, &tab.name, board_spec)?;
@@ -1412,6 +1412,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             crate::team::TabKind::Files => crate::files::View::Files,
             crate::team::TabKind::Git => crate::files::View::Git,
             crate::team::TabKind::Changes => crate::files::View::Changes,
+            crate::team::TabKind::Issues => crate::files::View::Issues,
             crate::team::TabKind::Agents | crate::team::TabKind::Board => continue,
         };
         let pane = files_tab(&h, &ws, p, json, view);
