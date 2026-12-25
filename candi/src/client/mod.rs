@@ -46,7 +46,6 @@ mod transport;
 
 #[cfg(test)]
 use clipboard_forwarding::decode_clipboard_payload;
-use clipboard_forwarding::forward_clipboard;
 #[cfg(test)]
 use config_reload::reload_local_client_config;
 use config_reload::{apply_reload, init_logging};
@@ -58,6 +57,7 @@ use state::ClientState;
 use state::RetiredDirectGraphicsMatch;
 use transport::*;
 
+pub(crate) use clipboard_forwarding::clipboard_preview;
 #[cfg(test)]
 pub(crate) use shell::{ClientShellConfig, ClientShellState};
 pub use startup::{run_client, run_terminal_attach};
@@ -2039,17 +2039,42 @@ async fn run_client_loop(
                         }
                     }
                     ServerMessage::Clipboard { data } => {
-                        if forward_clipboard(&data) {
-                            let (width, height) = state.reported_size;
-                            let frame = state.shell.as_mut().and_then(|shell| {
-                                shell
-                                    .show_copy_feedback(std::time::Instant::now())
-                                    .then(|| shell.compose(width, height))
-                                    .flatten()
-                            });
-                            if let Some(frame) = frame {
-                                state.present_frame(frame);
+                        // A pane set the clipboard with OSC 52: apply the
+                        // clipboard policy (allow | ask | off) before it
+                        // reaches the local clipboard.
+                        let policy = clipboard_forwarding::current_policy(!endpoint_id.is_local());
+                        let can_ask = state
+                            .shell
+                            .as_ref()
+                            .is_some_and(|shell| shell.can_prompt_clipboard());
+                        let (width, height) = state.reported_size;
+                        let frame = match clipboard_forwarding::decide(policy, can_ask, &data) {
+                            clipboard_forwarding::ClipboardDecision::Write(bytes) => {
+                                if crate::selection::write_osc52_bytes(&bytes) {
+                                    state.shell.as_mut().and_then(|shell| {
+                                        shell
+                                            .show_copy_feedback(std::time::Instant::now())
+                                            .then(|| shell.compose(width, height))
+                                            .flatten()
+                                    })
+                                } else {
+                                    None
+                                }
                             }
+                            clipboard_forwarding::ClipboardDecision::Ask(bytes) => {
+                                let source = clipboard_forwarding::clipboard_source(&endpoint_id);
+                                state.shell.as_mut().and_then(|shell| {
+                                    shell.open_clipboard_prompt(bytes, source);
+                                    shell.compose(width, height)
+                                })
+                            }
+                            clipboard_forwarding::ClipboardDecision::Drop => {
+                                debug!(policy = policy.as_str(), "dropped OSC 52 clipboard write");
+                                None
+                            }
+                        };
+                        if let Some(frame) = frame {
+                            state.present_frame(frame);
                         }
                         let _ = io::stdout().flush();
                     }

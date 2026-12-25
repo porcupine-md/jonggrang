@@ -252,6 +252,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             close_clone: None,
             session_action: None,
             jonggrang_confirm: None,
+            clipboard_write: None,
         }),
         ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),

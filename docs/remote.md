@@ -81,7 +81,8 @@ The remote side runs the same `jonggrang` binary, as `jonggrang runtime …`.
 - Nothing named `candi` or `herdr` is needed or installed.
 - The host must have the same OS and CPU architecture as this machine.
   Otherwise set `CANDI_REMOTE_BINARY` to a matching `jonggrang` build.
-- SSH uses your own keys, `~/.ssh/config` and ssh-agent.
+- SSH uses your own keys, `~/.ssh/config` and ssh-agent to log in. The
+  agent is not forwarded to the host. See [Security](#security).
 
 ### Dropping files and pasting images
 
@@ -160,3 +161,44 @@ To try both:
 
 The `remote-drop` and `remote-image-paste` [e2e scenarios](e2e.md) cover
 both.
+
+### Security
+
+The host runs programs you did not write, agents included. Two things stop
+them from reaching back into this machine.
+
+**No agent or X11 forwarding.** attach's SSH config includes your
+`~/.ssh/config`. A `ForwardAgent yes` there would let any program on the host
+sign with your SSH keys. So every ssh and scp that attach runs gets
+`-o ForwardAgent=no -o ForwardX11=no`. Command-line options win over every
+config file. To forward the agent anyway:
+
+| Scope | How |
+|---|---|
+| one attach | `jonggrang attach --remote me@buildbox --forward-agent` |
+| always | `forward_agent = true` under `[remote]` in candi's config |
+
+X11 is never forwarded.
+
+**Clipboard writes from panes.** A program in a pane can set your clipboard
+with an OSC 52 escape. If you then paste a command it planted, the command
+runs on this machine. The clipboard policy decides what happens:
+
+| Policy | What happens |
+|---|---|
+| `allow` | the clipboard is set |
+| `ask` | a prompt shows where the text came from and a preview. `y` copies it, `n` or Esc drops it |
+| `off` | the write is dropped |
+
+The default is `ask` for remote sessions and `allow` for local ones. Remote
+means `attach --remote` and saved SSH machines. In the prompt, Enter does
+nothing, so a key typed for the pane cannot approve it. When another dialog
+is open, an `ask` write is dropped.
+
+| Scope | How |
+|---|---|
+| one attach | `jonggrang attach --clipboard allow` (or `ask`, `off`), local or with `--remote` |
+| always | `remote = "ask"` and `local = "allow"` under `[clipboard]` in candi's config |
+
+Copying with the mouse or copy mode is your own action and is never asked
+about.

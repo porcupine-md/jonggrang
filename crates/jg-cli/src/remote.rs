@@ -21,7 +21,11 @@ pub struct MachineArgs {
     /// add <ssh-target> [--label L] [--remote-session S] | list [--json] |
     /// rm <profile-id> | status [<label-or-id>] | reconnect | rename |
     /// enable | disable
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMMAND")]
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "COMMAND"
+    )]
     pub args: Vec<String>,
 }
 
@@ -38,6 +42,31 @@ pub fn remote_session(root: &Path, session: Option<&str>) -> String {
     match session.filter(|s| !s.is_empty()) {
         Some(s) => s.to_string(),
         None => session_slug(&crate::project::project_name(root)),
+    }
+}
+
+/// candi reads these in the attach's client (see candi's
+/// `FORWARD_AGENT_ENV_VAR` and `CLIPBOARD_POLICY_ENV_VAR`).
+const FORWARD_AGENT_VAR: &str = "CANDI_REMOTE_FORWARD_AGENT";
+const CLIPBOARD_POLICY_VAR: &str = "CANDI_CLIPBOARD_POLICY";
+
+/// The variables for `attach --forward-agent` / `--clipboard P`.
+pub fn attach_vars(forward_agent: bool, clipboard: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut vars = Vec::new();
+    if forward_agent {
+        vars.push((FORWARD_AGENT_VAR, "1".to_string()));
+    }
+    if let Some(policy) = clipboard {
+        vars.push((CLIPBOARD_POLICY_VAR, policy.to_string()));
+    }
+    vars
+}
+
+/// Hand the attach flags to the embedded candi through its process
+/// variables. Called once, before candi starts any thread.
+pub fn set_attach_vars(forward_agent: bool, clipboard: Option<&str>) {
+    for (key, value) in attach_vars(forward_agent, clipboard) {
+        std::env::set_var(key, value);
     }
 }
 
@@ -146,9 +175,24 @@ mod tests {
     }
 
     #[test]
+    fn attach_flags_become_candi_vars() {
+        assert!(attach_vars(false, None).is_empty());
+        assert_eq!(
+            attach_vars(true, Some("off")),
+            [
+                ("CANDI_REMOTE_FORWARD_AGENT", "1".to_string()),
+                ("CANDI_CLIPBOARD_POLICY", "off".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn remote_attach_argv() {
         let a = attach_args("jonggrang".into(), "me@box", "my-proj").unwrap();
-        assert_eq!(strs(&a), ["jonggrang", "--remote", "me@box", "--session", "my-proj"]);
+        assert_eq!(
+            strs(&a),
+            ["jonggrang", "--remote", "me@box", "--session", "my-proj"]
+        );
         assert!(attach_args("jonggrang".into(), "-oProxyCommand=x", "s").is_err());
         assert!(attach_args("jonggrang".into(), "", "s").is_err());
     }
@@ -187,7 +231,10 @@ mod tests {
             |p| {
                 assert_eq!(p.host.as_deref(), Some("me@box"));
                 assert!(!p.counts);
-                assert_eq!(p.rows[p.cursor].name, "my-proj", "project session preselected");
+                assert_eq!(
+                    p.rows[p.cursor].name, "my-proj",
+                    "project session preselected"
+                );
                 assert_eq!(p.rows.len(), 3);
                 Ok(Some("other".into()))
             },
@@ -248,9 +295,18 @@ mod tests {
             v(&["add", "me@box", "--label", "box"], false),
             ["jonggrang", "machine", "add", "me@box", "--label", "box"]
         );
-        assert_eq!(v(&["rm", "abc"], false), ["jonggrang", "machine", "remove", "abc"]);
-        assert_eq!(v(&["list"], true), ["jonggrang", "machine", "list", "--json"]);
-        assert_eq!(v(&["list", "--json"], true), ["jonggrang", "machine", "list", "--json"]);
+        assert_eq!(
+            v(&["rm", "abc"], false),
+            ["jonggrang", "machine", "remove", "abc"]
+        );
+        assert_eq!(
+            v(&["list"], true),
+            ["jonggrang", "machine", "list", "--json"]
+        );
+        assert_eq!(
+            v(&["list", "--json"], true),
+            ["jonggrang", "machine", "list", "--json"]
+        );
         assert_eq!(v(&["add", "h"], true), ["jonggrang", "machine", "add", "h"]);
         assert_eq!(v(&[], false), ["jonggrang", "machine"]);
     }

@@ -328,6 +328,7 @@ pub struct Config {
     pub advanced: AdvancedConfig,
     pub experimental: ExperimentalConfig,
     pub remote: RemoteConfig,
+    pub clipboard: ClipboardConfig,
 }
 
 #[derive(Debug)]
@@ -1138,12 +1139,66 @@ pub struct RemoteConfig {
     /// Add keepalive fallbacks and private connection reuse for `candi --remote`.
     /// Set false to run plain ssh unchanged. Default: true.
     pub manage_ssh_config: bool,
+    /// Forward the local ssh-agent to the remote host for `candi --remote`.
+    /// Default: false, which passes `-o ForwardAgent=no` even when the user's
+    /// ssh config forwards the agent for that host.
+    pub forward_agent: bool,
 }
 
 impl Default for RemoteConfig {
     fn default() -> Self {
         Self {
             manage_ssh_config: true,
+            forward_agent: false,
+        }
+    }
+}
+
+/// What the client does when a pane sets the clipboard with OSC 52.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardPolicy {
+    /// Write the clipboard.
+    Allow,
+    /// Show a prompt with a preview; write only after `y`.
+    Ask,
+    /// Drop the write.
+    Off,
+}
+
+impl ClipboardPolicy {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "allow" => Some(Self::Allow),
+            "ask" => Some(Self::Ask),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default)]
+pub struct ClipboardConfig {
+    /// OSC 52 policy for local sessions. Default: "allow".
+    pub local: ClipboardPolicy,
+    /// OSC 52 policy for remote sessions (`--remote`, SSH machines). Default: "ask".
+    pub remote: ClipboardPolicy,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            local: ClipboardPolicy::Allow,
+            remote: ClipboardPolicy::Ask,
         }
     }
 }

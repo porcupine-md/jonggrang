@@ -1240,6 +1240,8 @@ fn render_confirm_close_overlay(
         .jonggrang_confirm
         .as_ref()
         .map_or(" ↵ confirm ", |run| run.button);
+    let clipboard = c.clipboard_write.is_some();
+    let label = if clipboard { " y copy " } else { label };
     let now = c
         .jonggrang_confirm
         .as_ref()
@@ -1274,7 +1276,11 @@ fn render_confirm_close_overlay(
     button(
         b,
         *cancel,
-        " esc cancel ",
+        if clipboard {
+            " n cancel "
+        } else {
+            " esc cancel "
+        },
         Style::default()
             .fg(p.text)
             .bg(p.surface0)

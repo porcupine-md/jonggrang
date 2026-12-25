@@ -19,24 +19,23 @@ mod engine;
 mod fakecandi;
 mod files;
 mod globalsetup;
-mod wizard;
 mod harnesscmd;
 mod hook;
+mod identity;
 mod link;
 mod memory;
 mod onboard;
 mod orchestrate;
 mod pane;
+mod placement;
 mod project;
 mod relayout;
-mod restale;
 mod remote;
 mod rename;
 mod report;
+mod restale;
 mod reviewflow;
 mod runtime;
-mod identity;
-mod placement;
 mod security;
 mod setup;
 mod skill;
@@ -45,6 +44,7 @@ mod task;
 mod team;
 mod tui;
 mod update;
+mod wizard;
 
 #[derive(Parser)]
 #[command(
@@ -247,6 +247,15 @@ enum Cmd {
         /// (`jonggrang runtime`), installed to ~/.local/bin when missing.
         #[arg(long, value_name = "SSH_TARGET")]
         remote: Option<String>,
+        /// With --remote: forward your ssh-agent to the host. Off by
+        /// default, so programs on the host cannot use your SSH keys.
+        #[arg(long, requires = "remote")]
+        forward_agent: bool,
+        /// What happens when a program in a pane sets your clipboard
+        /// (OSC 52): allow, ask (a y/n prompt) or off. Default: ask with
+        /// --remote, allow without.
+        #[arg(long, value_name = "POLICY", value_parser = ["allow", "ask", "off"])]
+        clipboard: Option<String>,
     },
     /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
     /// (also status, reconnect, rename, enable, disable).
@@ -501,10 +510,7 @@ fn main() {
 /// The commands that start or shape a team from the global config: before
 /// it exists, they hint at `onboard` ([`first_run_hint`]).
 fn wants_global_config(c: &Cmd) -> bool {
-    matches!(
-        c,
-        Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_)
-    )
+    matches!(c, Cmd::Up(_) | Cmd::Attach { .. } | Cmd::Clone(_))
 }
 
 const FIRST_RUN: &str =
@@ -638,11 +644,21 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Attach {
             session,
             remote: Some(target),
-        } => remote::attach(&root, &target, session.as_deref()),
+            forward_agent,
+            clipboard,
+        } => {
+            remote::set_attach_vars(forward_agent, clipboard.as_deref());
+            remote::attach(&root, &target, session.as_deref())
+        }
         Cmd::Attach {
             session,
             remote: None,
-        } => runtime::attach(&root, session),
+            clipboard,
+            ..
+        } => {
+            remote::set_attach_vars(false, clipboard.as_deref());
+            runtime::attach(&root, session)
+        }
         Cmd::Machine(a) => remote::machine(a, json),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),

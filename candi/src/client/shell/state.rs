@@ -668,6 +668,15 @@ pub(super) struct ClientConfirmCloseOverlay {
     /// Confirming runs a jonggrang command (the space menu's team actions);
     /// `detail` then holds one line per change.
     pub(super) jonggrang_confirm: Option<Box<super::jonggrang::JonggrangConfirm>>,
+    /// A pane's OSC 52 clipboard write waiting for `y` (clipboard policy
+    /// `ask`). Confirming writes these bytes to the local clipboard.
+    pub(super) clipboard_write: Option<Box<ClipboardWrite>>,
+}
+
+/// The bytes a pane asked to copy (OSC 52), held until the user answers.
+#[derive(Debug)]
+pub(super) struct ClipboardWrite {
+    pub(super) bytes: Vec<u8>,
 }
 
 #[derive(Debug)]

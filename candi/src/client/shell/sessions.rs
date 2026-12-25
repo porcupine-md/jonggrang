@@ -418,6 +418,7 @@ pub(crate) fn confirm_overlay(action: SessionConfirm) -> ClientConfirmCloseOverl
         close_clone: None,
         session_action: Some(Box::new(action)),
         jonggrang_confirm: None,
+        clipboard_write: None,
     }
 }
 

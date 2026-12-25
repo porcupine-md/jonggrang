@@ -638,6 +638,24 @@ impl ClientShellState {
             return;
         }
 
+        if self.clipboard_prompt_open() {
+            // Only `y` (or a click) copies: an Enter typed for the pane
+            // underneath must not approve a pane's clipboard write.
+            match crate::input::keybind_help_text_char(key) {
+                Some('y') => self.accept_close_confirmation(outcome),
+                Some('n') => {
+                    self.overlay = None;
+                    outcome.repaint = true;
+                }
+                _ if key.code == KeyCode::Esc => {
+                    self.overlay = None;
+                    outcome.repaint = true;
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if matches!(self.overlay, Some(ClientShellOverlay::ConfirmClose(_))) {
             if key.code == KeyCode::Esc
                 && matches!(
@@ -882,6 +900,47 @@ impl ClientShellState {
         );
     }
 
+    /// A pane's OSC 52 write is waiting for `y` or `n`.
+    pub(super) fn clipboard_prompt_open(&self) -> bool {
+        matches!(
+            &self.overlay,
+            Some(ClientShellOverlay::ConfirmClose(
+                ClientConfirmCloseOverlay {
+                    clipboard_write: Some(_),
+                    ..
+                }
+            ))
+        )
+    }
+
+    /// Whether a clipboard prompt can be shown now: no other dialog is open.
+    /// A newer write replaces a prompt that is still waiting.
+    pub(crate) fn can_prompt_clipboard(&self) -> bool {
+        self.overlay.is_none() || self.clipboard_prompt_open()
+    }
+
+    /// Clipboard policy `ask`: show the text a pane wants to copy and where
+    /// it came from; `y` copies it, `n` or Esc drops it.
+    pub(crate) fn open_clipboard_prompt(&mut self, bytes: Vec<u8>, source: String) {
+        let preview = crate::client::clipboard_preview(&bytes);
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: "Copy to your clipboard?".to_owned(),
+                detail: format!(
+                    "From {source}:\n  {preview}\nA pasted command runs on this machine. Copy only text you expect."
+                ),
+                stop_agent: None,
+                close_clone: None,
+                session_action: None,
+                jonggrang_confirm: None,
+                clipboard_write: Some(Box::new(ClipboardWrite { bytes })),
+            },
+        ));
+    }
+
     /// The open confirmation is a jonggrang team action with an "apply now".
     pub(super) fn confirm_offers_now(&self) -> bool {
         matches!(
@@ -912,6 +971,12 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        if let Some(write) = confirm.clipboard_write {
+            outcome
+                .actions
+                .push(ClientShellAction::ClipboardWrite(write.bytes));
+            return;
+        }
         if let Some(action) = confirm.session_action {
             self.accept_session_confirm(*action, outcome);
             return;
@@ -1071,6 +1136,7 @@ impl ClientShellState {
                 close_clone: None,
                 session_action: None,
                 jonggrang_confirm: None,
+                clipboard_write: None,
             },
         ));
         true

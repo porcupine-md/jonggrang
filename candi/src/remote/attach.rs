@@ -1134,6 +1134,7 @@ impl RemoteSsh {
             .arg("ControlMaster=no")
             .arg("-o")
             .arg("ControlPersist=no");
+        apply_forwarding_options(&mut command);
         apply_noninteractive_ssh_options(&mut command);
         command
     }
@@ -1572,9 +1573,58 @@ fn apply_noninteractive_ssh_options(command: &mut Command) {
         .arg("ServerAliveCountMax=4");
 }
 
+/// Set to `1` by `--forward-agent` (`jonggrang attach --remote … --forward-agent`):
+/// forward the local ssh-agent for this attach even when `remote.forward_agent`
+/// is false.
+pub(crate) const FORWARD_AGENT_ENV_VAR: &str = "CANDI_REMOTE_FORWARD_AGENT";
+
+/// `-o` options that keep the remote side away from local credentials.
+///
+/// The managed config Includes `~/.ssh/config`, and a `ForwardAgent yes` there
+/// would let any program on the host, agents included, sign with the laptop's
+/// keys. Command-line `-o` wins over every config file, so these always apply.
+/// X11 forwarding is never wanted by the bridge. The agent is forwarded only
+/// when the user opts in.
+pub(crate) fn ssh_forwarding_args(forward_agent: bool) -> [&'static str; 4] {
+    [
+        "-o",
+        if forward_agent {
+            "ForwardAgent=yes"
+        } else {
+            "ForwardAgent=no"
+        },
+        "-o",
+        "ForwardX11=no",
+    ]
+}
+
+/// The user's choice for this process: `CANDI_REMOTE_FORWARD_AGENT=1`, else
+/// `remote.forward_agent` in the config. Read once.
+fn forward_agent_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        forward_agent_choice(std::env::var(FORWARD_AGENT_ENV_VAR).ok().as_deref(), || {
+            crate::config::Config::load().config.remote.forward_agent
+        })
+    })
+}
+
+fn forward_agent_choice(env: Option<&str>, config: impl FnOnce() -> bool) -> bool {
+    match env.map(str::trim) {
+        Some("1" | "true" | "yes") => true,
+        Some("0" | "false" | "no") => false,
+        _ => config(),
+    }
+}
+
+fn apply_forwarding_options(command: &mut Command) {
+    command.args(ssh_forwarding_args(forward_agent_enabled()));
+}
+
 fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshOptions>) {
     // Compress the first connection too: multiplexed bridges inherit the master's transport.
     command.arg("-C");
+    apply_forwarding_options(command);
     let Some(options) = options else {
         return;
     };
@@ -1596,6 +1646,7 @@ fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshO
 
 fn apply_managed_scp_options(command: &mut Command, options: Option<&ManagedSshOptions>) {
     command.arg("-C");
+    apply_forwarding_options(command);
     let Some(options) = options else {
         return;
     };
@@ -4825,6 +4876,48 @@ mod tests {
     }
 
     #[test]
+    fn ssh_forwarding_args_turn_agent_and_x11_off_unless_opted_in() {
+        assert_eq!(
+            ssh_forwarding_args(false),
+            ["-o", "ForwardAgent=no", "-o", "ForwardX11=no"]
+        );
+        assert_eq!(
+            ssh_forwarding_args(true),
+            ["-o", "ForwardAgent=yes", "-o", "ForwardX11=no"]
+        );
+    }
+
+    #[test]
+    fn forward_agent_choice_prefers_the_flag_over_the_config() {
+        assert!(!forward_agent_choice(None, || false));
+        assert!(forward_agent_choice(None, || true));
+        assert!(forward_agent_choice(Some("1"), || false));
+        assert!(!forward_agent_choice(Some("0"), || true));
+        // An unknown value falls back to the config.
+        assert!(!forward_agent_choice(Some("maybe"), || false));
+    }
+
+    #[test]
+    fn every_bridge_ssh_command_disables_agent_forwarding_by_default() {
+        let _env = env_guard();
+        for managed in [false, true] {
+            let ssh = RemoteSsh::new("example".into(), managed, "main".into());
+            for command in [ssh.command(), ssh.scp_command()] {
+                let args = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                let at = args
+                    .windows(2)
+                    .position(|w| w[0] == "-o" && w[1].starts_with("ForwardAgent="))
+                    .expect("ForwardAgent option present");
+                assert_eq!(args[at + 1], "ForwardAgent=no", "{args:?}");
+                assert!(args.iter().any(|a| a == "ForwardX11=no"), "{args:?}");
+            }
+        }
+    }
+
+    #[test]
     fn ssh_config_quote_wraps_path_with_spaces() {
         assert_eq!(
             ssh_config_quote("/home/a b/.ssh/config"),
@@ -4857,6 +4950,10 @@ mod tests {
             args,
             vec![
                 "-C".to_string(),
+                "-o".to_string(),
+                "ForwardAgent=no".to_string(),
+                "-o".to_string(),
+                "ForwardX11=no".to_string(),
                 "-F".to_string(),
                 config_path.to_string_lossy().into_owned(),
                 "-S".to_string(),
@@ -4879,6 +4976,10 @@ mod tests {
             scp_args,
             vec![
                 "-C".to_string(),
+                "-o".to_string(),
+                "ForwardAgent=no".to_string(),
+                "-o".to_string(),
+                "ForwardX11=no".to_string(),
                 "-F".to_string(),
                 config_path.to_string_lossy().into_owned(),
                 "-o".to_string(),
@@ -4928,6 +5029,10 @@ mod tests {
             args,
             vec![
                 "-C".to_string(),
+                "-o".to_string(),
+                "ForwardAgent=no".to_string(),
+                "-o".to_string(),
+                "ForwardX11=no".to_string(),
                 "-F".to_string(),
                 config_path.to_string_lossy().into_owned(),
                 "-T".to_string(),
@@ -4943,6 +5048,10 @@ mod tests {
             scp_args,
             vec![
                 "-C".to_string(),
+                "-o".to_string(),
+                "ForwardAgent=no".to_string(),
+                "-o".to_string(),
+                "ForwardX11=no".to_string(),
                 "-F".to_string(),
                 config_path.to_string_lossy().into_owned(),
             ]
@@ -5151,8 +5260,16 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
 
-        assert_eq!(args, vec!["-C", "-T", "example"]);
-        assert_eq!(ssh.scp_command().get_args().collect::<Vec<_>>(), vec!["-C"]);
+        let forwarding = ["-o", "ForwardAgent=no", "-o", "ForwardX11=no"];
+        let mut expected = vec!["-C"];
+        expected.extend(forwarding);
+        let scp_expected = expected.clone();
+        expected.extend(["-T", "example"]);
+        assert_eq!(args, expected);
+        assert_eq!(
+            ssh.scp_command().get_args().collect::<Vec<_>>(),
+            scp_expected
+        );
     }
 
     #[test]

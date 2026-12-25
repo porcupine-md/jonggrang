@@ -803,6 +803,7 @@ impl ClientShellState {
                             close_clone: None,
                             session_action: None,
                             jonggrang_confirm: None,
+                            clipboard_write: None,
                         },
                     ));
                 }

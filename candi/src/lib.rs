@@ -430,6 +430,18 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # Set false to run plain ssh against your ssh config unchanged — this does not
 # force keepalive or multiplexing off, it only stops candi from adding its own.
 # manage_ssh_config = true
+# Forward your local ssh-agent to the host. Off by default: candi passes
+# -o ForwardAgent=no and -o ForwardX11=no even when ~/.ssh/config forwards
+# them, so programs on the host cannot use your keys. `--forward-agent` turns
+# it on for one attach.
+# forward_agent = false
+
+[clipboard]
+# What happens when a program in a pane sets your clipboard with OSC 52.
+# "allow" writes it, "ask" shows a y/n prompt with a preview, "off" drops it.
+# `--clipboard allow|ask|off` overrides both for one attach.
+# local = "allow"
+# remote = "ask"
 
 [experimental]
 # Allow launching candi from inside a candi-managed pane.
