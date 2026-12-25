@@ -524,11 +524,16 @@ fn close_branch_confirm_wraps_its_detail() {
         panic!("confirm dialog");
     };
     let detail = confirm.detail.clone();
-    assert!(detail.ends_with("branch feat/login-page stays."), "{detail}");
+    assert!(
+        detail.ends_with("branch feat/login-page stays."),
+        "{detail}"
+    );
     for (cols, rows) in [(144, 38), (80, 24)] {
         let drawn = confirm_rows(&state, cols, rows);
         assert!(
-            drawn.iter().any(|row| row == "Close branch feat/login-page?"),
+            drawn
+                .iter()
+                .any(|row| row == "Close branch feat/login-page?"),
             "{cols}x{rows}: {drawn:#?}"
         );
         // The detail rows come right after the title; joined, they are the
