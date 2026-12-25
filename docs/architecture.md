@@ -67,14 +67,14 @@ There is no separate `candi` binary. `jg-cli` links candi as a library
 - `jonggrang attach [--session S]` attaches this terminal: `--session`, else
   the session `.jonggrang/runtime.json` records for the project, else the
   session `up` falls back to (`runtime::up_default`).
-- `jonggrang up` uses `--session` (or `--new-session [NAME]`), else
+- `jonggrang up` uses `--session` (joined, or created when missing), else
   `$CANDI_SESSION`, else the session recorded in `runtime.json` while its
   server answers or its state is saved (`runtime::session_exists`), else
   the shared session `default` (`runtime::SHARED_SESSION`, candi's own
   default socket `<candi config>/candi.sock`), where each team is a
   workspace `jonggrang:<project>`. With `[session] per_project = true` in
-  candi's config.toml (`runtime::per_project`), or for `--new-session`
-  without a name, it is one session per project
+  candi's config.toml (`runtime::per_project`), or for the wizard's New
+  session row, it is one session per project
   (`runtime::default_session`: the slug of the directory name, or
   `<slug>-<hash6>` when a claim file
   `<candi config>/sessions/<name>/jonggrang-root` names another root).

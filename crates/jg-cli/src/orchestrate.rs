@@ -26,25 +26,12 @@ pub struct UpArgs {
     /// jonggrang.yaml (default team: no workers; the lead adds them).
     #[arg(long, value_delimiter = ',', value_name = "SPECS")]
     pub workers: Option<Vec<String>>,
-    /// candi session name (default: $CANDI_SESSION, else the session this
-    /// project's team ran in (running, or stopped with its state saved),
-    /// else the shared `default` session, where every team is a space of
-    /// its own). Its server is started when none is running.
-    #[arg(long)]
+    /// candi session to run the team in: joined when it exists (a stopped
+    /// one is started), created when it does not. Default: $CANDI_SESSION,
+    /// else the session this project's team ran in, else the shared
+    /// `default` session, where every team is a space of its own.
+    #[arg(short = 's', long)]
     pub session: Option<String>,
-    /// A session of this project's own instead of the shared `default`
-    /// one: NAME, or without it the per-project name (the directory name,
-    /// plus a short hash when another project already uses it). Global
-    /// config: `[session] per_project = true` in candi's config.toml makes
-    /// this the default.
-    #[arg(
-        long,
-        value_name = "NAME",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with = "session"
-    )]
-    pub new_session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
     /// shell commands) and the "trust this folder" dialog is left to you.
     /// Default is full automation: no permission prompts, trust accepted;

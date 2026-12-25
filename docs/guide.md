@@ -90,9 +90,8 @@ jonggrang attach
 `up` opens the team as a space in a candi session, and starts that
 session's server when none is listening. The session is, in this order:
 
-1. `--session NAME`, or `--new-session [NAME]` (a session of the project's
-   own; without NAME it is named after the project's directory, with a
-   short hash suffix when another project already owns that name);
+1. `-s/--session NAME`: joined when it exists (a stopped one is
+   started), created when it does not;
 2. `$CANDI_SESSION`;
 3. the session recorded in `.jonggrang/runtime.json`, while it runs or is
    stopped with its state saved (a project keeps the session it has);
@@ -160,7 +159,7 @@ wizard before it writes or starts anything:
 
    `s` skips to the default session. With `[session] per_project = true`
    the New session row is preselected instead, and `s` keeps it. This step
-   is hidden when `--session`, `--new-session`, `$CANDI_SESSION` or a
+   is hidden when `--session`, `$CANDI_SESSION` or a
    branch sets the session.
 3. **Summary**: shows what would be written (`.jonggrang/`, the `.gitignore`
    diff, harness wiring, the `jonggrang.yaml` diff for Customize) and where

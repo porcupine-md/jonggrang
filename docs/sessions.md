@@ -7,7 +7,7 @@ session at a time.
 | Fact | Detail |
 |---|---|
 | One shared session by default | every team runs in the session `default`, one space per project (`jonggrang:<project>`). Switching projects is switching spaces |
-| A separate one | `up --new-session` (or the wizard's New session row) gives the project a session of its own, named after its directory, with a short hash when another project already uses that name. `--new-session NAME` picks the name. `[session] per_project = true` in candi's `config.toml` makes that the default for every project |
+| A separate one | `up -s/--session NAME` runs the team in session NAME: joined when it exists (a stopped one is started), created when it does not. The wizard's New session row does the same, pre-filled with the directory name (a short hash is added when another project already uses it). `[session] per_project = true` in candi's `config.toml` makes that per-project session the default for every project |
 | Recorded | `up` writes the session and the team's space to `.jonggrang/runtime.json`. A project that recorded its own session keeps it |
 | Kept when stopped | a stopped session keeps its saved state. Starting it again restores its spaces |
 | Branch teams | a [branch](branches.md) team is a second space in the parent's session, not a session of its own |
@@ -66,13 +66,16 @@ With one session, `attach` joins it directly.
 
 ```bash
 jonggrang attach --session docs-site   # no picker
-jonggrang up --session docs-site       # start or join the team in that session
+jonggrang up --session docs-site       # join that session, or create it
+jonggrang up -s docs-site              # the same
 ```
+
+`-s` is short for `--session` in `up`, `attach` and `branch`.
 
 | Command | Session it uses |
 |---|---|
 | `attach` | `--session`, else the session `up` recorded for this project, else `default` (or the per-project session with `per_project = true`) |
-| `up` | `--session` or `--new-session`, else `$CANDI_SESSION`, else the session recorded for this project (running, or stopped with its state saved), else `default` (or the per-project session with `per_project = true`) |
+| `up` | `--session`, else `$CANDI_SESSION`, else the session recorded for this project (running, or stopped with its state saved), else `default` (or the per-project session with `per_project = true`) |
 
 `attach` without a terminal behaves like `--session`: no picker. When the
 session it joins holds this project's space, that space is focused first.

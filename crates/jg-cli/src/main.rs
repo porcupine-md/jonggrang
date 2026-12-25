@@ -254,7 +254,7 @@ enum Cmd {
     Attach {
         /// candi session name (with --remote: default this project's
         /// directory name, the session `up` picks there).
-        #[arg(long)]
+        #[arg(short = 's', long)]
         session: Option<String>,
         /// SSH target (user@host or an ssh config host) whose team to
         /// attach to. The remote runs this same jonggrang binary
@@ -757,6 +757,29 @@ mod first_run_tests {
             &["mcp"],
         ] {
             assert!(!wants_global_config(&cmd(no)), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn short_s_is_session() {
+        let cmd = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("jonggrang").chain(args.iter().copied()))
+                .unwrap()
+                .cmd
+        };
+        let session = |c: Cmd| match c {
+            Cmd::Up(a) => a.session,
+            Cmd::Clone(a) => a.up.session,
+            Cmd::Attach { session, .. } => session,
+            _ => unreachable!(),
+        };
+        for c in ["up", "attach", "branch"] {
+            assert_eq!(
+                session(cmd(&[c, "-s", "work"])),
+                session(cmd(&[c, "--session", "work"])),
+                "{c}"
+            );
+            assert_eq!(session(cmd(&[c, "-s", "work"])).as_deref(), Some("work"));
         }
     }
 }

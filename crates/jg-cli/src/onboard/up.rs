@@ -10,7 +10,7 @@
 //!    team in one session, one space per project), a new candi session (a
 //!    name field pre-filled with the per-project name) or any other existing
 //!    session (running ones first), where the team opens as a workspace.
-//!    Hidden when `--session`, `--new-session`, `$CANDI_SESSION` or a branch
+//!    Hidden when `--session`, `$CANDI_SESSION` or a branch
 //!    decides it.
 //! 3. **Summary**: what would be written (`.jonggrang/`, `.gitignore`,
 //!    harness wiring, `jonggrang.yaml` for Customize) and where the team
@@ -1185,21 +1185,6 @@ pub fn team_flags(a: &UpArgs, with_agents: bool) -> WizardArgs {
     w
 }
 
-/// The session `--new-session` names: `name`, or when it is empty the
-/// per-project one (claimed when `claim`). An invalid name is an error.
-fn new_session_name(root: &Path, name: &str, claim: bool) -> anyhow::Result<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(crate::runtime::default_session(root, claim));
-    }
-    if !jg_runtime::valid_session_name(name) {
-        anyhow::bail!(
-            "--new-session {name:?}: a session name is letters, digits, `.`, `_` and `-` (at most 64)"
-        );
-    }
-    Ok(name.to_string())
-}
-
 /// `--lead none`: a team without a lead.
 fn lead_is_none(a: &UpArgs) -> bool {
     a.lead
@@ -1247,9 +1232,12 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let tty = std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal();
-    // `--new-session [NAME]`: a session of this project's own.
-    if let Some(n) = a.new_session.take() {
-        a.session = Some(new_session_name(root, &n, !a.dry_run)?);
+    if let Some(s) = a.session.as_deref() {
+        if !jg_runtime::valid_session_name(s) {
+            anyhow::bail!(
+                "--session {s:?}: a session name is letters, digits, `.`, `_` and `-` (at most 64)"
+            );
+        }
     }
     // This project's team already runs (or is stopped) in its recorded
     // session: join it, never start a second team or show the wizard.

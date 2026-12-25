@@ -203,8 +203,8 @@ per_project = true
 
 With it, `up` uses a session named after the project's directory when
 nothing else names one, and the wizard preselects New session. Projects
-that already recorded a session keep it. `up --new-session` does the same
-for one run. See [Sessions](sessions.md).
+that already recorded a session keep it. `up --session NAME` picks a
+session for one run. See [Sessions](sessions.md).
 
 It also sets the team file's `auto_restart_stale`. It can save an SSH
 machine (`jonggrang machine add <target>`).

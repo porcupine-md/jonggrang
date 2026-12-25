@@ -63,5 +63,21 @@ steps:
     run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang --json status
     expect: '"status": "gone"'
     not_expect: '"status": "(idle|working|starting)"'
+  - name: -s with a session that does not exist yet creates it
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang up -s fresh-one --no-files --no-git --settle-secs 1
+    timeout: 60
+  - name: project two recorded the new session
+    run: cat "$E2E_SANDBOX/two/.jonggrang/runtime.json"
+    expect: '"session": "fresh-one"'
+  - name: the new session has project two's space
+    wait: jonggrang e2e api --session fresh-one workspace.list
+    expect: '"label": "jonggrang:two"'
+  - name: --session with the same name again joins it
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang up --session fresh-one --no-files --no-git
+    expect: 'team already running in session fresh-one'
+  - name: an invalid session name is refused
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && ! jonggrang up --session 'bad name' --no-files --no-git 2>&1
+    expect: 'a session name is letters'
 teardown:
+  - run: unset CANDI_SESSION; jonggrang runtime --session fresh-one server stop
   - run: unset CANDI_SESSION; jonggrang runtime server stop

@@ -108,7 +108,7 @@ pub fn up_session(
 pub const SHARED_SESSION: &str = "default";
 
 /// [`project_session`] in candi's real sessions directory: the per-project
-/// name (`up --new-session`, `[session] per_project = true`).
+/// name (the wizard's New session row, `[session] per_project = true`).
 pub fn default_session(root: &Path, claim: bool) -> String {
     project_session(root, jg_runtime::sessions_dir().as_deref(), claim)
 }
