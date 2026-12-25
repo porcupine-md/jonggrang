@@ -6,10 +6,10 @@ Outside it, or with `--here`, it runs in the current terminal.
 
 ## Files
 
-![In the jonggrang workspace, a click on the files tab opens the viewer; clicks expand todo/ and open store.py with syntax highlighting; a search for "save" highlights its matches; the 2 key shows the uncommitted changes with the diff](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
+![In the jonggrang workspace, a click on the files tab opens the viewer under the header tabs 1 Files 2 Uncommitted 3 Git 4 Changes. Clicks expand todo/ and open store.py with syntax highlighting. A search for "save" highlights its matches. The 2 key opens the Uncommitted tab: README.md in the GitHub-style diff, with two line-number columns and the changed words marked](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/files.gif)
 
-The `files` tab in the workspace: a file opened from the tree with mouse
-clicks, a search, then the uncommitted changes (`2`).
+The `files` tab in the workspace. A click opens a file from the tree. `/`
+searches it. `2` shows the uncommitted changes.
 
 ```bash
 jonggrang files                 # tree + viewer at the project root
@@ -24,11 +24,18 @@ The viewer only reads. It never changes a file.
 
 | Key | Does |
 |---|---|
-| `j` / `k`, `⏎` / `l`, `h` | move in the tree, open, close |
+| `j` / `k`, `⏎` / `l`, `h` | tree: move, open, close |
 | `Tab` | switch between the tree and the viewer |
-| `.` | show hidden files |
-| `/`, `n` / `N` | search in the file, next / previous match |
+| `/` | tree: find a file. Viewer: search in the file |
+| `n` / `N` | next / previous match |
+| `Ctrl-P` | find a file by name |
+| `w` | soft wrap long lines |
+| `←` / `→` | scroll sideways when wrap is off |
 | `m` | markdown: preview or source |
+| `d` | the open file's diff against `HEAD` |
+| `D` | switch between Files and Uncommitted |
+| `.` | show hidden and ignored files |
+| `r` | refresh |
 | `1` / `2` / `3` / `4`, click | header tabs: Files, Uncommitted, Git, Changes |
 | `?` / `q` | help / quit |
 
@@ -47,13 +54,18 @@ Code gets syntax highlighting. Markdown opens as a preview.
 
 ## Changes
 
+![The changes tab lists Uncommitted on top and the task commits t3, t2 and t1 with their agent and +added −removed counts. Moving down the list shows each diff on the right. Enter on t1 opens its diff: the commit header, then todo/store.py with old and new line numbers. s switches to the split view, old code on the left and new code on the right, and s again goes back to unified](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/changes.gif)
+
+The `changes` tab: pick a task commit, read its diff, `s` for the split
+view.
+
 The `changes` tab shows what the agents changed. Every task whose gate
 passes is committed at once, so the uncommitted diff is usually empty. This
 view lists the recent task commits instead.
 
 - On the left: the task commits reachable from `HEAD`, newest first. Each
-  row shows the task id, the title, the agent, `+added −removed` and the age
-  (`5m`, `3h`, `2d`). A task commit is one with a `Jonggrang-Task:` trailer
+  row shows the task id, the title, the agent (when there is room),
+  `+added −removed` and the age (`5m`, `3h`, `2d`). A task commit is one with a `Jonggrang-Task:` trailer
   (or a `tN: title` subject). Other commits are left out.
 - While the tree has uncommitted changes, **Uncommitted** is pinned on top.
   It shows the whole working tree against `HEAD`, new files included.
@@ -104,9 +116,14 @@ It looks like GitHub's diff view:
 - Added lines are green, removed lines red. Inside a changed line the
   changed words are a darker shade.
 - The code keeps its syntax highlighting.
-- The view is unified. `s` switches to a split (side-by-side) view. The
-  split view needs at least 100 columns. In a narrower pane the view stays
-  unified and the status line says so.
+- The view is unified. `s` switches to a split view: old code on the left,
+  new code on the right. The diff area needs at least 100 columns. In a
+  narrower one the view stays unified and the status line says so.
+
+In the Changes tab the commit list takes up to 60 columns, so the split
+view needs a pane about 160 columns wide. In the Uncommitted tab the list
+takes up to 40. In candi, `«` at the bottom of the sidebar collapses it
+and gives the pane more room.
 
 When you scroll inside a file, its header bar stays at the top.
 
@@ -136,6 +153,11 @@ Differences between the surfaces:
 
 ## Review a diff
 
+![In the changes tab, t1's diff is open. A mouse drag over the line numbers selects lines 17 to 20 of todo/store.py. c opens the comment box, the comment "Flush and fsync the temp file before os.replace" is typed, and Ctrl+S sends it. The status line says sent to lead. The team tab then shows the lead receiving the quoted lines with the comment, adding a task for the fix and starting a worker, who adds f.flush() and os.fsync() and commits](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/diff-review.gif)
+
+Drag over lines, `c`, write the comment, `Ctrl+S`. The lead gets the quote
+and turns it into a task.
+
 You can select lines in a diff and send them to the team's lead as a
 revision request. This works in the Uncommitted and Changes tabs and `d` of
 the file viewer,
@@ -155,7 +177,10 @@ are highlighted and the status line counts them.
 
 Act on the selection:
 
-- `c`, or right-click and pick **Send to lead…**, opens a comment box. Type
+- `c`, or right-click and pick **Send to lead…**, opens a comment box.
+  Inside candi a right-click opens candi's pane menu first. Pick **Send
+  right-clicks to pane** there once (see [Keybindings](keybindings.md)).
+  `c` works without it. Type
   the comment; `⏎` starts a new line. `Ctrl+S` sends it now. `Ctrl+A` adds
   it to the review and sends nothing yet. `Esc` closes the box.
 - `y`, or **Copy** in the right-click menu, copies the selected lines (or
@@ -197,9 +222,9 @@ another name.
 
 ## Git
 
-![In the jonggrang workspace, a click on the git tab shows the status and the diff; a stages all changes, c opens the commit box, the message is typed and committed with Ctrl+S, and P pushes to origin](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)
+![In the jonggrang workspace, a click on the git tab shows the Status, Files, Branches, Stash and Log panels, with the README.md diff on the right. a stages it, c opens the commit box, the message is typed and Ctrl+S commits. P pushes to origin, and the status line says pushed](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)
 
-The `git` tab in the workspace: `a` stages everything, `c` commits, `P`
+The `git` tab in the workspace. `a` stages everything. `c` commits. `P`
 pushes.
 
 ```bash
