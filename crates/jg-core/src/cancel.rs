@@ -47,6 +47,8 @@ pub struct CancelResult {
     pub blocked: Vec<TaskId>,
     /// Lease rows released.
     pub released: usize,
+    /// Ids of the task's uncommitted memory nodes, removed with it.
+    pub dropped_memory: Vec<String>,
 }
 
 /// Statuses a task may be cancelled from.
@@ -82,8 +84,70 @@ impl SqliteLedger {
     /// Cancel task `id` for `reason`, done by `by` (an agent id or name, or a
     /// label like "human"). Refused for done, approval and cancelled tasks
     /// and for an empty reason. One transaction.
+    /// Its uncommitted memory nodes are removed afterwards
+    /// ([`SqliteLedger::prune_cancelled_memory`]).
     pub fn cancel_task(&self, id: &str, by: &str, reason: &str) -> Result<CancelResult> {
-        self.write(|tx| tx_cancel(tx, id, by, reason))
+        let mut r = self.write(|tx| tx_cancel(tx, id, by, reason))?;
+        r.dropped_memory = self.prune_cancelled_memory(Some(id))?;
+        Ok(r)
+    }
+
+    /// Remove the memory nodes that a cancelled task wrote and git does not
+    /// track yet: `task` only, or every cancelled task. A cancelled task
+    /// never commits, so those files would linger as orphans, often
+    /// duplicating the learnings of the task that replaced it. Committed
+    /// nodes, and nodes of tasks that are not cancelled, are never touched.
+    /// Returns the removed ids.
+    pub fn prune_cancelled_memory(&self, task: Option<&str>) -> Result<Vec<String>> {
+        let graph = self.memory_graph()?;
+        let mut cancelled: std::collections::HashMap<String, bool> = Default::default();
+        let mut picked: Vec<(String, String)> = Vec::new();
+        for n in graph.nodes.values() {
+            let Some(t) = n.by.task.as_deref() else {
+                continue;
+            };
+            if task.is_some_and(|want| want != t) {
+                continue;
+            }
+            let is_cancelled = match cancelled.get(t) {
+                Some(c) => *c,
+                None => {
+                    let c = self
+                        .read(|tx| tx_get_task(tx, t))
+                        .is_ok_and(|x| x.status == TaskStatus::Cancelled);
+                    cancelled.insert(t.to_string(), c);
+                    c
+                }
+            };
+            if is_cancelled {
+                let rel = format!("{}/{}.md", crate::memory::NODES_DIR, n.id);
+                picked.push((n.id.clone(), rel));
+            }
+        }
+        let rels: Vec<String> = picked.iter().map(|(_, r)| r.clone()).collect();
+        let tracked = crate::gate::tracked_paths(&self.root, &rels);
+        let mut removed = Vec::new();
+        for (id, rel) in picked {
+            if tracked.contains(&rel) {
+                continue;
+            }
+            match std::fs::remove_file(self.root.join(&rel)) {
+                Ok(()) => removed.push(id),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::Other(format!("remove {rel}: {e}"))),
+            }
+        }
+        removed.sort();
+        if !removed.is_empty() {
+            self.emit(
+                "memory.pruned",
+                task,
+                None,
+                json!({ "ids": removed, "reason": "task cancelled" }),
+            )?;
+            self.mem_sync()?;
+        }
+        Ok(removed)
     }
 
     /// Who cancelled `id`, why and when; `None` when it was not cancelled.
@@ -191,6 +255,7 @@ fn tx_cancel(tx: &Transaction, id: &str, by: &str, reason: &str) -> Result<Cance
         assignee,
         blocked,
         released,
+        dropped_memory: Vec::new(),
     })
 }
 

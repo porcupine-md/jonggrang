@@ -49,7 +49,14 @@ file that is neither ignored nor build output; these are listed in a
 `Jonggrang-Agent` trailers — or, while the team has a live reviewer, the task
 waits in `approval` until a reviewer approves it (see Review). Fail: the task
 goes to `review` and its leases are released. Done is also refused while link
-messages are unread. Context use is shown on the board but never blocks
+messages are unread.
+
+Two kinds of touched path stay out of the commit:
+
+| Path | Why |
+|---|---|
+| leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
+| back at HEAD | there is nothing to commit. | Context use is shown on the board but never blocks
 anything: each agent's harness compacts on its own. Humans retry with
 `jonggrang task retry tN`.
 

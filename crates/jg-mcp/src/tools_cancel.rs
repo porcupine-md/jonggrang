@@ -60,5 +60,11 @@ fn task_cancel(srv: &Server, args: &Map<String, Value>) -> ToolOut {
             r.blocked.join(", ")
         ));
     }
+    if !r.dropped_memory.is_empty() {
+        out.push_str(&format!(
+            " Removed its uncommitted memory node(s): {}.",
+            r.dropped_memory.join(", ")
+        ));
+    }
     Ok(out)
 }

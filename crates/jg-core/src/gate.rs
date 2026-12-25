@@ -73,6 +73,7 @@ pub fn run_gate(root: &Path, cmd: &str, timeout: Duration) -> Result<GateResult>
     Ok(GateResult {
         passed,
         output: tail(&buf),
+        left_out: Vec::new(),
     })
 }
 
@@ -274,6 +275,25 @@ pub fn commit_diff(root: &Path, sha: &str) -> Option<String> {
 pub fn head_blob(root: &Path, path: &str) -> Option<Vec<u8>> {
     let o = git(root, &["show", &format!("HEAD:./{path}")]).ok()?;
     o.status.success().then_some(o.stdout)
+}
+
+/// Which of `paths` git tracks (in the index). One `git ls-files` call.
+pub fn tracked_paths(root: &Path, paths: &[String]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    if paths.is_empty() {
+        return out;
+    }
+    // Literal: a touched path is a file name, never a pathspec pattern.
+    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    if let Ok(o) = git(root, &args) {
+        if o.status.success() {
+            for p in o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+                out.insert(String::from_utf8_lossy(p).into_owned());
+            }
+        }
+    }
+    out
 }
 
 /// Every path with a change git can see, root-relative: tracked paths that

@@ -725,6 +725,10 @@ pub struct GateResult {
     pub passed: bool,
     /// Last ~4 KiB of combined output.
     pub output: String,
+    /// Touched paths left out of the task commit because another task
+    /// leases them now, each as `path (leased by task tN)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// The board, leases, changesets, agents and events. Implemented by

@@ -688,8 +688,17 @@ impl Server<'_> {
         let has_gate = t.accept.is_some();
         if gate.passed {
             let what = if has_gate { "gate passed" } else { "no gate" };
+            let left = if gate.left_out.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n⚠ Not committed, another task leases them now: {}. Their changes stay \
+                     in the working tree for that task.",
+                    gate.left_out.join(", ")
+                )
+            };
             Ok(format!(
-                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}",
+                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}{left}",
                 t.id,
                 t.status.as_str()
             ))

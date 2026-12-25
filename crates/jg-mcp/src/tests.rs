@@ -186,6 +186,7 @@ impl Ledger for FakeLedger {
             GateResult {
                 passed,
                 output: out,
+                left_out: Vec::new(),
             },
         ))
     }

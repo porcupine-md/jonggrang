@@ -1508,11 +1508,12 @@ impl Ledger for SqliteLedger {
         })?;
 
         // Phase 2: gate.
-        let gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
+        let mut gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
             Some(cmd) => gate::run_gate(&self.root, cmd, gate::GATE_TIMEOUT)?,
             None => GateResult {
                 passed: true,
                 output: String::new(),
+                left_out: Vec::new(),
             },
         };
 
@@ -1530,15 +1531,45 @@ impl Ledger for SqliteLedger {
                 .into_iter()
                 .map(|l| l.glob)
                 .collect();
+            let changed = gate::changed_paths(&self.root);
             let mut extra: Vec<String> = Vec::new();
             if !globs.is_empty() {
-                for p in gate::changed_paths(&self.root) {
-                    if !paths.contains(&p) && globs.iter().any(|g| glob::matches(g, &p)) {
-                        extra.push(p);
+                for p in &changed {
+                    if !paths.contains(p) && globs.iter().any(|g| glob::matches(g, p)) {
+                        extra.push(p.clone());
                     }
                 }
             }
             paths.extend(extra.iter().cloned());
+            // The touched list outlives a review round: a retried task still
+            // lists files it touched before, which another task may lease and
+            // edit now. Never commit those: they belong to their holder's
+            // change. Touched files that are back at HEAD have nothing to
+            // commit either.
+            let foreign = self.read(|tx| tx_leases(tx, "WHERE task_id != ?1", &[&id]))?;
+            let unchanged: Vec<String> = paths
+                .iter()
+                .filter(|p| !changed.contains(p))
+                .cloned()
+                .collect();
+            let at_head = gate::tracked_paths(&self.root, &unchanged);
+            let mut left_out = Vec::new();
+            paths.retain(|p| {
+                if let Some(l) = foreign.iter().find(|l| glob::matches(&l.glob, p)) {
+                    left_out.push(format!("{p} (leased by task {})", l.task_id));
+                    return false;
+                }
+                !at_head.contains(p)
+            });
+            if !left_out.is_empty() {
+                let _ = self.emit(
+                    "task.commit_left_out",
+                    Some(id),
+                    Some(agent),
+                    json!({ "paths": left_out }),
+                );
+            }
+            gate.left_out = left_out;
             if !paths.is_empty() {
                 // The trailer names the agent by its current name.
                 let mut shown = task.clone();

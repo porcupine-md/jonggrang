@@ -1658,3 +1658,65 @@ fn unhiding_drops_the_compact_mark() {
     assert!(!l.take_compact_hidden("a3").unwrap());
     assert!(l.compact_hidden().unwrap().is_empty());
 }
+
+/// A touched path that another task leases now (a retried task's touched
+/// list still names it) is left out of the commit and reported in
+/// `left_out` and a `task.commit_left_out` event. A touched file back at
+/// HEAD is not committed either.
+#[test]
+fn finish_leaves_out_paths_another_task_leases_now() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    // t touched other/x.rs earlier; t2 leases other/** and edits it now.
+    l.record_base(&id, "other/x.rs", None).unwrap();
+    agent(&l, "w2", Role::Worker, "claude");
+    let t2 = l.add_task(nt("t2", &["other/**"])).unwrap();
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, t2.id);
+    std::fs::write(root.join("other/x.rs"), "t2's work\n").unwrap();
+    // Its own change, and a touched file restored to HEAD.
+    l.record_base(&id, "lib/b.rs", None).unwrap();
+    std::fs::write(root.join("lib/b.rs"), "mine\n").unwrap();
+    l.record_base(&id, "lib/c.rs", None).unwrap();
+
+    let (t, g) = l.finish(&id, "w1").unwrap();
+    assert!(g.passed);
+    assert_eq!(t.status, TaskStatus::Done);
+    assert_eq!(
+        g.left_out,
+        vec![format!("other/x.rs (leased by task {})", t2.id)]
+    );
+    let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.trim(), "lib/b.rs");
+    assert_eq!(git(root, &["show", "HEAD:other/x.rs"]), "x\n");
+    assert_eq!(
+        git(root, &["status", "--porcelain"]).trim(),
+        "M other/x.rs",
+        "t2's edit stays in the working tree"
+    );
+    let left: Vec<_> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "task.commit_left_out")
+        .collect();
+    assert_eq!(left.len(), 1);
+}
+
+/// When every touched path is foreign or back at HEAD, no commit is made.
+#[test]
+fn finish_makes_no_commit_when_only_foreign_or_unchanged_paths_remain() {
+    let (d, l, id) = deletion_repo();
+    let root = d.path();
+    let head = git(root, &["rev-parse", "HEAD"]);
+    l.record_base(&id, "other/x.rs", None).unwrap();
+    l.record_base(&id, "lib/a.rs", None).unwrap();
+    agent(&l, "w2", Role::Worker, "claude");
+    l.add_task(nt("t2", &["other/**"])).unwrap();
+    l.next_task("w2").unwrap();
+    std::fs::write(root.join("other/x.rs"), "t2's work\n").unwrap();
+    let (t, g) = l.finish(&id, "w1").unwrap();
+    assert!(g.passed);
+    assert_eq!(t.note, None, "no commit");
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(g.left_out.len(), 1);
+}

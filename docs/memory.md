@@ -17,3 +17,10 @@ Agents normally pass learnings when they finish a task (`task done
 --learnings JSON` or `@file`, at most five). Those nodes are committed in the
 same commit as the code. Claiming a task surfaces the memory that overlaps
 its paths.
+
+A cancelled task never commits. `task cancel` removes the nodes it wrote that
+git does not track yet, and lists their ids. Committed nodes stay.
+
+`jonggrang memory doctor --prune` removes such nodes of tasks cancelled
+earlier, then runs the usual checks. Any agent may run it. It never touches
+committed nodes or nodes of tasks that are not cancelled.

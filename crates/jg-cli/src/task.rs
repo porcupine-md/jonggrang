@@ -382,6 +382,7 @@ fn cancel(
             "released": r.released,
             "assignee": told,
             "blocked": r.blocked,
+            "dropped_memory": r.dropped_memory,
         }));
         return Ok(0);
     }
@@ -400,6 +401,15 @@ fn cancel(
     }
     for b in &r.blocked {
         println!("  {} {} blocked: {}", red("■"), bold(b), jg_core::cancel::dep_note(id));
+    }
+    if !r.dropped_memory.is_empty() {
+        println!(
+            "  {}",
+            dim(&format!(
+                "removed its uncommitted memory node(s): {}",
+                r.dropped_memory.join(", ")
+            ))
+        );
     }
     Ok(0)
 }
@@ -500,6 +510,9 @@ fn done(
             bold(&t.id),
             dim("(leases released)")
         );
+        for p in &gate.left_out {
+            println!("  {} not committed: {p}", yellow("⚠"));
+        }
     } else {
         println!(
             "{} {} gate failed: task is now {}\n{}",

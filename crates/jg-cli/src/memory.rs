@@ -33,7 +33,12 @@ pub enum MemoryCmd {
         limit: usize,
     },
     /// Check the node files: parse errors, forks, dangling links, git-ignored.
-    Doctor,
+    Doctor {
+        /// First remove the uncommitted nodes of cancelled tasks. They never
+        /// get committed and only duplicate; committed nodes stay.
+        #[arg(long)]
+        prune: bool,
+    },
     /// Add a node. With --agent / $JG_AGENT it belongs to the agent's current
     /// task and is committed with it; without, it is yours to commit.
     Add {
@@ -254,7 +259,7 @@ pub fn run(p: &Project, cmd: MemoryCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        MemoryCmd::Doctor => doctor(p, json),
+        MemoryCmd::Doctor { prune } => doctor(p, prune, json),
         MemoryCmd::Add {
             kind,
             title,
@@ -311,7 +316,26 @@ pub fn run(p: &Project, cmd: MemoryCmd, json: bool) -> anyhow::Result<i32> {
     }
 }
 
-fn doctor(p: &Project, json: bool) -> anyhow::Result<i32> {
+fn doctor(p: &Project, prune: bool, json: bool) -> anyhow::Result<i32> {
+    // Anyone may prune: it only removes files of cancelled tasks that git
+    // does not track, which no live task will ever commit.
+    let pruned = if prune {
+        p.ledger.prune_cancelled_memory(None)?
+    } else {
+        Vec::new()
+    };
+    if !json && prune {
+        if pruned.is_empty() {
+            println!("{}", dim("no uncommitted nodes of cancelled tasks"));
+        } else {
+            println!(
+                "{} removed {} uncommitted node(s) of cancelled tasks: {}",
+                green("✔"),
+                pruned.len(),
+                pruned.join(", ")
+            );
+        }
+    }
     // Make sure the index matches the files, then check the files themselves.
     p.ledger.mem_sync()?;
     let d = memory::doctor(&p.root);
@@ -320,6 +344,9 @@ fn doctor(p: &Project, json: bool) -> anyhow::Result<i32> {
         let mut v = serde_json::to_value(&d)?;
         v["ok"] = json!(d.ok());
         v["fts"] = json!(fts);
+        if prune {
+            v["pruned"] = json!(pruned);
+        }
         print_json(&v);
         return Ok(if d.ok() { 0 } else { 1 });
     }
