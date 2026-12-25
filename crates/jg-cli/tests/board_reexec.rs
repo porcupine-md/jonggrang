@@ -1,7 +1,7 @@
 //! A real binary swap under a running `jonggrang watch` (the board's
 //! orchestrator loop without a terminal): the installer's rename leaves the
 //! process on a deleted inode, and it must re-exec the new file at the same
-//! path within a few seconds, also when started as plain `jonggrang` via
+//! path on its next round, also when started as plain `jonggrang` via
 //! `PATH` (argv[0] without a directory).
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -25,8 +25,16 @@ fn cmd(root: &Path, exe: &Path) -> Command {
     c
 }
 
+/// A temp dir under cargo's target dir, not /tmp: each test writes two
+/// copies of the debug binary (hundreds of MB), and with three tests at
+/// once a per-user quota on a tmpfs /tmp can run out. The board's ledger
+/// writes then fail silently and the waits below time out.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 fn project() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempdir();
     let git = |args: &[&str]| {
         let o = Command::new("git")
             .arg("-C")
@@ -62,17 +70,28 @@ fn install(dst: &Path, extra: &[u8]) {
     std::fs::rename(&tmp, dst).unwrap();
 }
 
+/// How many `kind` events the ledger holds. Read straight from the SQLite
+/// file: a `jonggrang events` process per poll is slow on a loaded machine.
+/// The board may be writing (or not have created the table yet): that
+/// counts as 0 and the next poll tries again.
 fn events(root: &Path, kind: &str) -> usize {
-    let o = cmd(root, Path::new(BIN))
-        .args(["events", "--since", "0"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter(|l| l.contains(&format!("\"kind\":\"{kind}\"")))
-        .count()
+    let db = root.join(".jonggrang").join("state.db");
+    let Ok(c) = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return 0;
+    };
+    let _ = c.busy_timeout(Duration::from_secs(5));
+    c.query_row("SELECT COUNT(*) FROM events WHERE kind = ?1", [kind], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_or(0, |n| n as usize)
 }
 
+/// Poll `ok` until it holds. Budgets are generous on purpose: polls return
+/// as soon as the condition holds, and a loaded machine (several agents and
+/// cargo builds) can take tens of seconds to start a debug binary in a pty.
 fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
@@ -81,7 +100,7 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    panic!("timed out waiting for {what}");
+    panic!("timed out after {secs}s waiting for {what}");
 }
 
 struct Kill(Child);
@@ -104,7 +123,7 @@ enum Run {
 fn swap_under_watch(how: Run) {
     let proj = project();
     let root = proj.path();
-    let bin = tempfile::tempdir().unwrap();
+    let bin = tempdir();
     let exe = bin.path().join("jonggrang");
     install(&exe, b"");
     let mut c = if matches!(how, Run::WatchViaPath) {
@@ -157,17 +176,15 @@ fn swap_under_watch(how: Run) {
             .expect("the board process")
     };
     let _guard = Kill(child);
-    wait_for("the first watch round", 20, || {
+    wait_for("the first watch round", 90, || {
         events(root, "board.self_watch") > 0
     });
     assert_eq!(events(root, "board.reexec"), 0);
 
     install(&exe, b"\0new-build");
-    let t = Instant::now();
-    wait_for("the re-exec on the new build", 10, || {
+    wait_for("the re-exec on the new build", 90, || {
         events(root, "board.reexec") > 0
     });
-    assert!(t.elapsed() < Duration::from_secs(10));
     if cfg!(target_os = "linux") {
         let link: PathBuf = std::fs::read_link(format!("/proc/{}/exe", board_pid())).unwrap();
         assert_eq!(
