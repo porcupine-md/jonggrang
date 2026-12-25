@@ -82,10 +82,10 @@ impl Data {
 pub enum View {
     Board,
     Help,
+    /// A task's diff in the shared diff viewer (`d`).
     Diff {
         task: String,
-        lines: Vec<String>,
-        scroll: usize,
+        view: Box<DiffView>,
     },
     Links {
         scroll: usize,
@@ -262,6 +262,7 @@ fn progress(done: usize, total: usize, cells: usize) -> Vec<Span<'static>> {
 
 // ───────────────────────────── hint bar ─────────────────────────────
 
+use jg_view::diffview::DiffView;
 use jg_view::hints::{hints, Hint};
 
 const BOARD_HINTS: &[Hint] = &[
@@ -289,6 +290,8 @@ const MEMORY_HINTS: &[Hint] = &[
     ("m/Esc", "board", "board"),
     ("q", "quit", "quit"),
 ];
+/// The board's own keys in the diff view, after the shared diff keys.
+const DIFF_EXTRA_HINTS: &[Hint] = &[("Esc", "back", "back"), ("q", "quit", "quit")];
 const PAGER_HINTS: &[Hint] = &[
     ("j/k", "scroll", "scroll"),
     ("space/b", "page", "page"),
@@ -302,11 +305,7 @@ const PAGER_HINTS: &[Hint] = &[
 pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
     let area = f.area();
     match &ui.view {
-        View::Diff {
-            task,
-            lines,
-            scroll,
-        } => draw_diff(f, area, d, task, lines, *scroll),
+        View::Diff { task, view } => draw_diff(f, area, d, task, view),
         View::Links { scroll } => draw_links(f, area, d, *scroll),
         View::Memory { nodes, sel } => draw_memory(f, area, d, nodes, *sel),
         View::MemNode { nodes, sel, scroll } => {
@@ -1458,60 +1457,23 @@ fn pager(f: &mut Frame, area: Rect, title: Line<'static>, body: Vec<Line<'static
     f.render_widget(Paragraph::new(hint), foot);
 }
 
-fn diff_style(l: &str) -> Style {
-    if l.starts_with("+++") || l.starts_with("---") {
-        Style::new().bold()
-    } else if l.starts_with('+') {
-        Style::new().fg(Color::Green)
-    } else if l.starts_with('-') {
-        Style::new().fg(Color::Red)
-    } else if l.starts_with("@@") {
-        accent()
-    } else {
-        Style::new()
-    }
-}
-
-fn draw_diff(f: &mut Frame, area: Rect, d: &Data, task: &str, lines: &[String], scroll: usize) {
-    let adds = lines
-        .iter()
-        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
-        .count();
-    let dels = lines
-        .iter()
-        .filter(|l| l.starts_with('-') && !l.starts_with("---"))
-        .count();
+fn draw_diff(f: &mut Frame, area: Rect, d: &Data, task: &str, dv: &DiffView) {
     let title = d
         .snap
         .tasks
         .iter()
         .find(|t| t.id == task)
-        .map(|t| t.title.clone())
-        .unwrap_or_default();
-    let head = Line::from(vec![
-        Span::styled(
-            " DIFF ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        ),
-        Span::raw(" "),
-        Span::styled(task.to_string(), Style::new().bold()),
-        Span::styled(" · ", dim()),
-        Span::raw(trunc(
-            &title,
-            (area.width as usize).saturating_sub(task.len() + 24),
-        )),
-        Span::styled(format!("  +{adds}"), Style::new().fg(Color::Green)),
-        Span::styled(format!(" −{dels}"), Style::new().fg(Color::Red)),
-    ]);
-    let body: Vec<Line<'static>> = if lines.is_empty() {
-        vec![Line::styled(format!(" {task}: no changes"), dim())]
-    } else {
-        lines
-            .iter()
-            .map(|l| Line::styled(l.clone(), diff_style(l)))
-            .collect()
-    };
-    pager(f, area, head, body, scroll);
+        .map(|t| format!("{task} · {}", t.title))
+        .unwrap_or_else(|| task.to_string());
+    let head = jg_view::diffview::page_title("DIFF", &title, &dv.doc, area.width as usize);
+    jg_view::diffview::draw_page(f, area, dv, head, DIFF_EXTRA_HINTS);
+}
+
+/// Size the views that lay themselves out (the diff view) for the frame.
+pub fn prepare(ui: &mut Ui, area: Rect) {
+    if let View::Diff { view, .. } = &mut ui.view {
+        jg_view::diffview::prepare_page(view, area, DIFF_EXTRA_HINTS);
+    }
 }
 
 fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
@@ -1750,9 +1712,7 @@ fn move_sel(d: &Data, ui: &mut Ui, to: impl FnOnce(usize, usize) -> usize) {
 
 fn scroll_of(view: &mut View) -> Option<&mut usize> {
     match view {
-        View::Diff { scroll, .. } | View::Links { scroll } | View::MemNode { scroll, .. } => {
-            Some(scroll)
-        }
+        View::Links { scroll } | View::MemNode { scroll, .. } => Some(scroll),
         _ => None,
     }
 }
@@ -1792,6 +1752,18 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
     }
     if matches!(ui.view, View::Memory { .. }) {
         return memory_key(p, ui, k);
+    }
+    if let View::Diff { view, .. } = &mut ui.view {
+        let jump = view.jump.is_some();
+        match k.code {
+            KeyCode::Char('q') if !jump => return Flow::Quit,
+            KeyCode::Esc | KeyCode::Backspace if !jump => ui.view = View::Board,
+            _ => {
+                view.flash = None;
+                view.on_key(k);
+            }
+        }
+        return Flow::Continue;
     }
     let page = ui.page.max(1);
     if let View::MemNode { nodes, sel, .. } = &mut ui.view {
@@ -1840,15 +1812,14 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             if let Some(t) = sel {
                 match jg_core::task_diff(&p.ledger, &t.id) {
                     Ok(d) => {
-                        let mut lines: Vec<String> = Vec::new();
+                        let mut text = String::new();
                         if let Some(c) = &d.commit {
-                            lines.push(format!("commit {c}"));
+                            text.push_str(&format!("commit {c}\n\n"));
                         }
-                        lines.extend(d.text.lines().map(str::to_string));
+                        text.push_str(&d.text);
                         ui.view = View::Diff {
                             task: t.id.clone(),
-                            lines,
-                            scroll: 0,
+                            view: Box::new(DiffView::parse(&text)),
                         }
                     }
                     Err(e) => ui.flash(format!("diff {}: {e}", t.id)),
@@ -2676,7 +2647,9 @@ fn event_loop(
             }
             ui.alert = alert(&st, ui.read_error.as_deref(), interval);
         }
-        ui.page = (term.size()?.height as usize).saturating_sub(3);
+        let size = term.size()?;
+        ui.page = (size.height as usize).saturating_sub(3);
+        prepare(ui, Rect::new(0, 0, size.width, size.height));
         term.draw(|f| draw(f, data, ui))?;
         let mut flow = Flow::Continue;
         let mut dirty = false;
@@ -3614,26 +3587,20 @@ mod tests {
         };
         let out = render(&d, &ui, 60, 30);
         assert!(out.contains("jump to the worker's pane"), "{out}");
-        let ui = Ui {
+        let mut ui = Ui {
             view: View::Diff {
                 task: "t2".into(),
-                lines: vec![
-                    "--- a/x".into(),
-                    "+++ b/x".into(),
-                    "@@ -1 +1 @@".into(),
-                    "-old".into(),
-                    "+new".into(),
-                ],
-                scroll: 0,
+                view: Box::new(DiffView::parse(
+                    "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+                )),
             },
             ..Ui::default()
         };
+        prepare(&mut ui, Rect::new(0, 0, 60, 12));
         let out = render(&d, &ui, 60, 12);
-        assert!(
-            out.contains("DIFF  t2 · GET /todos endpoint  +1 −1"),
-            "{out}"
-        );
-        assert!(out.contains("+new") && out.contains("Esc back"), "{out}");
+        assert!(out.contains("DIFF  t2 · GET /todos endpoint"), "{out}");
+        assert!(out.contains("+1 −1"), "{out}");
+        assert!(out.contains("+ new") && out.contains("Esc back"), "{out}");
     }
 
     #[test]
@@ -3753,14 +3720,17 @@ mod tests {
         assert!(wheel(&p, &d, &mut ui, MouseEventKind::ScrollDown).is_none());
         assert_eq!(ui.view, View::Help);
         // The diff view scrolls.
+        let text: String = std::iter::once("--- a/x\n+++ b/x\n@@ -1,50 +1,50 @@\n".to_string())
+            .chain((0..50).map(|i| format!(" line {i}\n")))
+            .collect();
         ui.view = View::Diff {
             task: "t2".into(),
-            lines: (0..50).map(|i| format!("line {i}")).collect(),
-            scroll: 0,
+            view: Box::new(DiffView::parse(&text)),
         };
+        prepare(&mut ui, Rect::new(0, 0, 60, 20));
         wheel(&p, &d, &mut ui, MouseEventKind::ScrollDown);
         assert!(
-            matches!(ui.view, View::Diff { scroll: 1, .. }),
+            matches!(&ui.view, View::Diff { view, .. } if view.scroll == 1),
             "{:?}",
             ui.view
         );

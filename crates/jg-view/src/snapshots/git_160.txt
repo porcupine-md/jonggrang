@@ -1,13 +1,13 @@
  1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
 ── 1 Status ───────────────────────────────────────────── demo ─│── todo/fmt.py ──────────────────────────────────────────────────────────── staged · hunk 1/1 ─
- main (no upstream)                                             │  diff --git a/todo/fmt.py b/todo/fmt.py
- 1 staged · 1 changed · 1 untracked                             │  index f4e0dce..30f48cc 100644
-── 2 Files ────────────────────────────────────────── tree · 3 ─│  --- a/todo/fmt.py
- Staged 1                                                       │  +++ b/todo/fmt.py
-   ▾ todo/                                                      │▌ @@ -1,2 +1,2 @@
-     M fmt.py                                                   │▌  def fmt(x):
- Changes 1                                                      │▌ -    return x
-   ▾ todo/                                                      │▌ +    return str(x)
+ main (no upstream)                                             │   ▾ todo/fmt.py                                                                   +1 −1 ■■■■■
+ 1 staged · 1 changed · 1 untracked                             │▌  @@ -1,2 +1,2 @@
+── 2 Files ────────────────────────────────────────── tree · 3 ─│▌    1   1    def fmt(x):
+ Staged 1                                                       │▌    2      -     return x
+   ▾ todo/                                                      │▌        2  +     return str(x)
+     M fmt.py                                                   │
+ Changes 1                                                      │
+   ▾ todo/                                                      │
      M store.py                                                 │
  Untracked 1                                                    │
    ? notes.md                                                   │
@@ -40,5 +40,5 @@
  ● │ e8a4070  tag v0.1   origin/main   ⚙ t1 claude-1  Todo stor…│
  │╱                                                             │
  ● 83927e2 chore: init  Ada                                     │
- 1-8/8 lines
+ 1-5/5 lines
  Space stage/unstage · ⏎ hunks · a all · d discard · c commit · t tree/flat · i ignore · s stash · Tab panel · ? help · q quit

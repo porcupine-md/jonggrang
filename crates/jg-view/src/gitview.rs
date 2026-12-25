@@ -7,6 +7,7 @@
 //! confirm dialog; network ones (and commits, whose hooks may be slow) on a
 //! background thread with a spinner.
 use crate::app::{App, Flow, Mode};
+use crate::diffview::{DiffDoc, DiffView, Outcome, Row as DiffRow, SPLIT_MIN};
 use crate::gitdata::{
     git_step, network_hint, read, read_or_empty, run_steps, Branch, Entry, LogRow, RepoDirs,
     Section, Stash, Status, Step,
@@ -148,9 +149,67 @@ pub struct HunkView {
     /// Set when only the whole file can be staged (new, deleted, renamed,
     /// binary, untracked).
     pub whole: Option<&'static str>,
+    /// `fd` for the shared diff renderer, and its rows.
+    pub doc: DiffDoc,
+    pub rows: Vec<DiffRow>,
+    /// `rows` are split (side-by-side) rows.
+    pub split_on: bool,
 }
 
 impl HunkView {
+    pub fn new(
+        section: Section,
+        path: String,
+        fd: FileDiff,
+        whole: Option<&'static str>,
+        split_on: bool,
+    ) -> HunkView {
+        let doc = DiffDoc::single(fd.clone(), &path);
+        let rows = crate::diffview::layout(&doc, &BTreeSet::new(), split_on);
+        HunkView {
+            section,
+            path,
+            fd,
+            sel: 0,
+            lines: None,
+            whole,
+            doc,
+            rows,
+            split_on,
+        }
+    }
+
+    /// Lay the rows out unified or split.
+    pub fn relayout(&mut self, split_on: bool) {
+        if split_on != self.split_on {
+            self.split_on = split_on;
+            self.rows = crate::diffview::layout(&self.doc, &BTreeSet::new(), split_on);
+        }
+    }
+
+    /// Row range `[a, b)` to keep in view: the selected hunk, or the line
+    /// cursor's row in line mode (the file header too for the first hunk).
+    pub fn focus_rows(&self) -> Option<(usize, usize)> {
+        self.fd.hunks.get(self.sel)?;
+        let in_h = |r: &DiffRow| r.hunk() == Some((0, self.sel));
+        let (a, b) = match &self.lines {
+            Some(ls) => {
+                let i = self
+                    .rows
+                    .iter()
+                    .position(|r| in_h(r) && r.shows(ls.cursor))?;
+                (i, i + 1)
+            }
+            None => {
+                let a = self.rows.iter().position(in_h)?;
+                let b = self.rows.iter().rposition(in_h)?;
+                (a, b + 1)
+            }
+        };
+        let a = if a == 1 && self.lines.is_none() { 0 } else { a };
+        Some((a, b))
+    }
+
     /// Picked lines of the selected hunk in line mode (range or cursor).
     pub fn picked(&self) -> Option<BTreeSet<usize>> {
         let ls = self.lines.as_ref()?;
@@ -173,9 +232,12 @@ pub enum PreviewKind {
     /// Plain text with diff colors (`git show`, `git status`, stash diffs).
     Text(Vec<String>),
     /// A file's diff with hunks.
-    Diff(HunkView),
+    Diff(Box<HunkView>),
     /// A commit graph (branch log).
     Log(Vec<LogRow>),
+    /// A multi-file patch (`git show`, `git stash show -p`, a folder's
+    /// diff) in the shared diff view, which scrolls on its own.
+    Patch(Box<DiffView>),
 }
 
 #[derive(Debug, Clone)]
@@ -204,8 +266,9 @@ impl Preview {
     pub fn len(&self) -> usize {
         match &self.kind {
             PreviewKind::Text(t) => t.len(),
-            PreviewKind::Diff(h) => h.fd.raw.len(),
+            PreviewKind::Diff(h) => h.rows.len(),
             PreviewKind::Log(r) => r.len(),
+            PreviewKind::Patch(d) => d.rows.len(),
         }
     }
 
@@ -389,6 +452,10 @@ pub struct GitView {
     pub scrolls: HashMap<Panel, usize>,
     pub preview: Preview,
     pub prev_h: usize,
+    /// Width of the preview body (diff rows).
+    pub prev_w: usize,
+    /// The split diff view is asked for (`s` in the preview).
+    pub split: bool,
     pub modal: Option<Modal>,
     pub job: Option<Job>,
     pub help: bool,
@@ -403,6 +470,11 @@ const LOG_LIMIT: usize = 300;
 pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 impl GitView {
+    /// The preview shows an item of the Files panel.
+    pub fn preview_from_files(&self) -> bool {
+        self.last_left == Panel::Files
+    }
+
     pub fn new(agents: HashMap<String, String>) -> GitView {
         GitView {
             dirs: None,
@@ -422,6 +494,8 @@ impl GitView {
             scrolls: HashMap::new(),
             preview: Preview::default(),
             prev_h: 20,
+            prev_w: 80,
+            split: false,
             modal: None,
             job: None,
             help: false,
@@ -773,13 +847,25 @@ impl App {
                 }
             }
         }
-        let old = std::mem::take(&mut self.git.preview);
+        if let PreviewKind::Text(t) = &p.kind {
+            if t.iter().any(|l| l.starts_with("diff --git ")) {
+                let mut dv = DiffView::parse(&t.join("\n"));
+                dv.split = self.git.split;
+                p.kind = PreviewKind::Patch(Box::new(dv));
+            }
+        }
+        let mut old = std::mem::take(&mut self.git.preview);
         if old.key == p.key && !p.key.is_empty() {
             p.scroll = old.scroll;
             if let (PreviewKind::Diff(new), PreviewKind::Diff(o)) = (&mut p.kind, &old.kind) {
                 new.sel = o.sel.min(new.fd.hunks.len().saturating_sub(1));
                 new.lines = o.lines.clone();
                 fix_lines(new);
+            }
+            if let (PreviewKind::Patch(new), PreviewKind::Patch(o)) = (&mut p.kind, &mut old.kind) {
+                let doc = std::mem::take(&mut new.doc);
+                o.set_doc(doc);
+                std::mem::swap(new, o);
             }
         }
         self.git.preview = p;
@@ -805,14 +891,13 @@ impl App {
                 let text = std::fs::read_to_string(&abs).unwrap_or_default();
                 let mut fd = FileDiff::parse(&crate::git::added_diff(&e.path, &text));
                 fd.new_file = true;
-                PreviewKind::Diff(HunkView {
+                PreviewKind::Diff(Box::new(HunkView::new(
                     section,
-                    path: e.path.clone(),
+                    e.path.clone(),
                     fd,
-                    sel: 0,
-                    lines: None,
-                    whole: Some("untracked file"),
-                })
+                    Some("untracked file"),
+                    self.split_fits(),
+                )))
             }
             Section::Conflicts => {
                 let out =
@@ -845,15 +930,34 @@ impl App {
                 if whole == Some("no hunks") && !fd.raw.is_empty() {
                     whole = Some("mode change");
                 }
-                PreviewKind::Diff(HunkView {
+                PreviewKind::Diff(Box::new(HunkView::new(
                     section,
-                    path: e.path.clone(),
+                    e.path.clone(),
                     fd,
-                    sel: 0,
-                    lines: None,
                     whole,
-                })
+                    self.split_fits(),
+                )))
             }
+        }
+    }
+
+    /// The split view is asked for and the preview is wide enough.
+    pub fn split_fits(&self) -> bool {
+        self.git.split && self.git.prev_w >= SPLIT_MIN
+    }
+
+    /// Size the preview's diff for the last frame (split or unified).
+    pub fn fit_preview(&mut self) {
+        let on = self.split_fits();
+        let (w, h) = (self.git.prev_w, self.git.prev_h);
+        match &mut self.git.preview.kind {
+            PreviewKind::Diff(hv) => hv.relayout(on),
+            PreviewKind::Patch(dv) => {
+                // The patch view has no selection markers: two more columns.
+                dv.split = self.git.split;
+                dv.prepare(w + 2, h);
+            }
+            _ => {}
         }
     }
 
@@ -863,11 +967,7 @@ impl App {
         let n = self.git.preview.len();
         let p = &mut self.git.preview;
         if let PreviewKind::Diff(hv) = &p.kind {
-            if let Some(hk) = hv.fd.hunks.get(hv.sel) {
-                let (a, b) = match &hv.lines {
-                    Some(ls) => (hk.at + 1 + ls.cursor, hk.at + 2 + ls.cursor),
-                    None => (hk.at, hk.at + 1 + hk.lines.len()),
-                };
+            if let Some((a, b)) = hv.focus_rows() {
                 if a < p.scroll {
                     p.scroll = a;
                 } else if b > p.scroll + h {
@@ -876,6 +976,33 @@ impl App {
             }
         }
         p.scroll = p.scroll.min(n.saturating_sub(h));
+    }
+
+    /// `]`/`[` in the preview: the next/previous file of the Files panel.
+    fn preview_next_file(&mut self, d: isize) {
+        let files: Vec<usize> = (0..self.git.rows.len())
+            .filter(|&i| matches!(self.git.rows[i], Row::File { .. }))
+            .collect();
+        let cur = self.git.fsel;
+        let to = if d > 0 {
+            files.iter().copied().find(|&i| i > cur)
+        } else {
+            files.iter().rev().copied().find(|&i| i < cur)
+        };
+        match to {
+            Some(i) => {
+                self.git.fsel = i;
+                self.git_preview();
+                self.git.panel = Panel::Preview;
+            }
+            None => {
+                self.flash = Some(if d > 0 {
+                    "last file".into()
+                } else {
+                    "first file".into()
+                })
+            }
+        }
     }
 
     // ───────────────────────── operations ─────────────────────────
@@ -2064,6 +2191,53 @@ impl App {
         let is_diff = matches!(&self.git.preview.kind, PreviewKind::Diff(hv) if hv.whole.is_none() && !hv.fd.hunks.is_empty());
         let in_lines =
             matches!(&self.git.preview.kind, PreviewKind::Diff(hv) if hv.lines.is_some());
+        if let PreviewKind::Patch(dv) = &mut self.git.preview.kind {
+            if dv.jump.is_none()
+                && matches!(k.code, KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left)
+            {
+                self.focus_panel(self.git.last_left);
+                return true;
+            }
+            let used = dv.on_key(k) == Outcome::Handled;
+            if let Some(m) = dv.flash.take() {
+                self.flash = Some(m);
+            }
+            if k.code == KeyCode::Char('s') {
+                self.git.split = dv.split;
+            }
+            return used;
+        }
+        let file_diff = matches!(self.git.preview.kind, PreviewKind::Diff(_));
+        if file_diff && self.git.preview_from_files() {
+            match k.code {
+                KeyCode::Char(']') => {
+                    self.preview_next_file(1);
+                    return true;
+                }
+                KeyCode::Char('[') => {
+                    self.preview_next_file(-1);
+                    return true;
+                }
+                KeyCode::Char('f') => {
+                    self.focus_panel(Panel::Files);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if file_diff && k.code == KeyCode::Char('s') {
+            self.git.split = !self.git.split;
+            self.flash = Some(if self.git.split && self.git.prev_w < SPLIT_MIN {
+                format!("split view needs {SPLIT_MIN} columns: showing unified")
+            } else if self.git.split {
+                "split view".into()
+            } else {
+                "unified view".into()
+            });
+            self.fit_preview();
+            self.clamp_preview();
+            return true;
+        }
         let scroll = |app: &mut App, d: isize| {
             let n = app.git.preview.len();
             let max = n.saturating_sub(app.git.prev_h.max(1));
@@ -2077,6 +2251,8 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down if is_diff => self.move_hunk(1),
             KeyCode::Char('k') | KeyCode::Up if is_diff => self.move_hunk(-1),
+            KeyCode::Char('n') if is_diff && !in_lines => self.move_hunk(1),
+            KeyCode::Char('N') if is_diff && !in_lines => self.move_hunk(-1),
             KeyCode::Char('j') | KeyCode::Down => scroll(self, 1),
             KeyCode::Char('k') | KeyCode::Up => scroll(self, -1),
             KeyCode::Char('d') if ctrl => scroll(self, h / 2),
@@ -2381,7 +2557,11 @@ impl App {
                 } else {
                     -3
                 };
-                if preview.is_some() {
+                if let (true, PreviewKind::Patch(dv)) =
+                    (preview.is_some(), &mut self.git.preview.kind)
+                {
+                    dv.scroll_by(d);
+                } else if preview.is_some() {
                     let max = self
                         .git
                         .preview
@@ -2423,6 +2603,7 @@ impl App {
 
     /// Scroll offsets that keep each panel's selection visible (prepare).
     pub fn git_fit(&mut self) {
+        self.fit_preview();
         let sels = [
             (Panel::Files, self.git.fsel, self.git.rows.len()),
             (Panel::Branches, self.git.bsel, self.git.branches.len()),

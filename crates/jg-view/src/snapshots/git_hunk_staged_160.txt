@@ -1,16 +1,16 @@
  1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
 ── 1 Status ───────────────────────────────────────────── demo ─│── todo/store.py ──────────────────────────────────────────────────────── unstaged · hunk 1/1 ─
- main (no upstream)                                             │  diff --git a/todo/store.py b/todo/store.py
- 2 staged · 1 changed · 1 untracked                             │  index dc80865..2bba218 100644
-── 2 Files ────────────────────────────────────────── tree · 4 ─│  --- a/todo/store.py
- Staged 2                                                       │  +++ b/todo/store.py
-   ▾ todo/                                                      │▌ @@ -1,5 +1,5 @@
-     M fmt.py                                                   │▌  1
-     M store.py                                                 │▌ -2
- Changes 1                                                      │▌ +two
-   ▾ todo/                                                      │▌  3
-     M store.py                                                 │▌  4
- Untracked 1                                                    │▌  5
+ main (no upstream)                                             │   ▾ todo/store.py                                                                 +1 −1 ■■■■■
+ 2 staged · 1 changed · 1 untracked                             │▌  @@ -1,5 +1,5 @@
+── 2 Files ────────────────────────────────────────── tree · 4 ─│▌    1   1    1
+ Staged 2                                                       │▌    2      - 2
+   ▾ todo/                                                      │▌        2  + two
+     M fmt.py                                                   │▌    3   3    3
+     M store.py                                                 │▌    4   4    4
+ Changes 1                                                      │▌    5   5    5
+   ▾ todo/                                                      │
+     M store.py                                                 │
+ Untracked 1                                                    │
    ? notes.md                                                   │
                                                                 │
                                                                 │
@@ -40,5 +40,5 @@
  ● │ e8a4070  tag v0.1   origin/main   ⚙ t1 claude-1  Todo stor…│
  │╱                                                             │
  ● 83927e2 chore: init  Ada                                     │
- 1-11/11 lines                                                                                                                 staged hunk 2/2 of todo/store.py
- j/k hunk · Space stage hunk · ⏎ lines · d discard hunk · Esc/h files · c commit · ? help
+ 1-8/8 lines                                                                                                                   staged hunk 2/2 of todo/store.py
+ j/k n/N hunk · Space stage hunk · ⏎ lines · d discard hunk · ]/[ next/prev file · s split/unified · Esc/h files · c commit · ? help

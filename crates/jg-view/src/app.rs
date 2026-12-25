@@ -1,6 +1,7 @@
 //! Viewer state and input handling. Drawing lives in [`crate::draw`]; it
 //! reads an [`App`] that [`App::prepare`] has brought up to date for the
 //! frame size, so rendering itself is pure and testable.
+use crate::diffview::{DiffDoc, DiffView, Outcome};
 use crate::doc::{Doc, Kind};
 use crate::git::{added_diff, folder_marks, parse_hunks, Gutter, Mark, Repo};
 use crate::gitview::GitView;
@@ -119,8 +120,8 @@ pub struct App {
     pub doc: Option<Doc>,
     pub hl: Option<Highlighter>,
     pub gutter: BTreeMap<usize, Gutter>,
-    /// Unified diff of the open file (vs HEAD), computed when shown.
-    pub diff: Option<Vec<String>>,
+    /// Diff of the open file (vs HEAD), computed when shown.
+    pub dv: Option<DiffView>,
     /// Rendered markdown for a content width.
     pub md: Option<(usize, Vec<Line<'static>>)>,
     pub wrap: bool,
@@ -192,7 +193,7 @@ impl App {
             doc: None,
             hl: None,
             gutter: BTreeMap::new(),
-            diff: None,
+            dv: None,
             md: None,
             wrap: false,
             scroll: 0,
@@ -310,6 +311,7 @@ impl App {
             _ => Show::Source,
         };
         self.doc = Some(doc);
+        self.dv = None;
         self.scroll = 0;
         self.skip = 0;
         self.hscroll = 0;
@@ -333,7 +335,6 @@ impl App {
 
     fn load_derived(&mut self) {
         self.md = None;
-        self.diff = None;
         self.hl = None;
         self.gutter.clear();
         let Some(d) = &self.doc else {
@@ -370,7 +371,11 @@ impl App {
             (None, Some(_)) => String::new(),
             (_, None) => "not a git repository\n".into(),
         };
-        self.diff = Some(text.lines().map(crate::text::sanitize).collect());
+        let doc = DiffDoc::parse(&text);
+        match &mut self.dv {
+            Some(dv) => dv.set_doc(doc),
+            None => self.dv = Some(DiffView::new(doc)),
+        }
     }
 
     fn default_show(&self) -> Show {
@@ -389,7 +394,7 @@ impl App {
         self.skip = 0;
         self.hscroll = 0;
         self.search = None;
-        if s == Show::Diff && self.diff.is_none() {
+        if s == Show::Diff && self.dv.is_none() {
             self.load_diff();
         }
     }
@@ -442,7 +447,7 @@ impl App {
             self.set_show(Show::Diff);
         } else {
             self.doc = None;
-            self.diff = None;
+            self.dv = None;
         }
     }
 
@@ -460,7 +465,8 @@ impl App {
     /// Logical lines in the current view.
     pub fn line_count(&self) -> usize {
         match (self.show, &self.doc) {
-            (Show::Diff, _) => self.diff.as_ref().map_or(0, Vec::len),
+            // The diff view scrolls and searches on its own.
+            (Show::Diff, _) => 0,
             (Show::Rendered, Some(_)) => self.md.as_ref().map_or(0, |m| m.1.len()),
             (Show::Source, Some(d)) if d.is_text() => d.lines.len(),
             _ => 0,
@@ -470,11 +476,7 @@ impl App {
     /// Plain text of logical line `i` (search).
     pub fn line_text(&self, i: usize) -> String {
         match (self.show, &self.doc) {
-            (Show::Diff, _) => self
-                .diff
-                .as_ref()
-                .and_then(|d| d.get(i).cloned())
-                .unwrap_or_default(),
+            (Show::Diff, _) => String::new(),
             (Show::Rendered, _) => self
                 .md
                 .as_ref()
@@ -638,6 +640,8 @@ impl App {
                 .unwrap_or_default();
             if let Some(v) = self.areas.viewer {
                 self.git.prev_h = v.height.saturating_sub(1) as usize;
+                // Two columns of hunk/line markers left of the diff.
+                self.git.prev_w = v.width.saturating_sub(2) as usize;
             }
             self.git_fit();
             return;
@@ -652,6 +656,11 @@ impl App {
                         self.run_search(&s.query, false);
                     }
                 }
+            }
+        }
+        if self.show == Show::Diff {
+            if let Some(dv) = &mut self.dv {
+                dv.prepare(self.view_w, self.view_h);
             }
         }
         if let Some(l) = self.jump.take() {
@@ -788,6 +797,10 @@ impl App {
             return Flow::Continue;
         }
         self.flash = None;
+        if self.diff_focused() && self.dv.as_ref().is_some_and(|d| d.jump.is_some()) {
+            self.on_diff_key(k);
+            return Flow::Continue;
+        }
         if ctrl && k.code == KeyCode::Char('p') {
             self.open_finder();
             return Flow::Continue;
@@ -963,7 +976,61 @@ impl App {
         self.tree.follow(self.left_h);
     }
 
+    /// The diff view has the keyboard.
+    fn diff_focused(&self) -> bool {
+        self.focus == Focus::Viewer && self.show == Show::Diff && self.dv.is_some()
+    }
+
+    /// Keys of the diff view (`crate::diffview`), plus `]`/`[` across the
+    /// changed files and `f` to the file list in the Changes view.
+    fn on_diff_key(&mut self, k: KeyEvent) {
+        let jump_open = self.dv.as_ref().is_some_and(|d| d.jump.is_some());
+        if self.mode == Mode::Diffs && !jump_open {
+            let n = self.changed.len();
+            let to = match k.code {
+                KeyCode::Char(']') if self.csel + 1 < n => Some(self.csel + 1),
+                KeyCode::Char('[') if self.csel > 0 => Some(self.csel - 1),
+                KeyCode::Char(']') => {
+                    self.flash = Some("last changed file".into());
+                    return;
+                }
+                KeyCode::Char('[') => {
+                    self.flash = Some("first changed file".into());
+                    return;
+                }
+                KeyCode::Char('f') => {
+                    self.focus = Focus::Tree;
+                    return;
+                }
+                _ => None,
+            };
+            if let Some(i) = to {
+                self.csel = i;
+                self.open_changed();
+                let h = self.left_h.max(1);
+                if self.csel < self.cscroll {
+                    self.cscroll = self.csel;
+                } else if self.csel >= self.cscroll + h {
+                    self.cscroll = self.csel + 1 - h;
+                }
+                return;
+            }
+        }
+        let Some(dv) = &mut self.dv else {
+            return;
+        };
+        if dv.on_key(k) == Outcome::Ignored && k.code == KeyCode::Char('/') {
+            self.flash = Some("/ searches files, not diffs".into());
+        }
+        if let Some(m) = dv.flash.take() {
+            self.flash = Some(m);
+        }
+    }
+
     fn on_viewer_key(&mut self, k: KeyEvent) {
+        if self.diff_focused() && !(k.code == KeyCode::Char('d') && self.mode == Mode::Files) {
+            return self.on_diff_key(k);
+        }
         let page = self.view_h.max(1) as isize;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
@@ -1040,7 +1107,11 @@ impl App {
                 } else {
                     -3
                 };
-                if inside(viewer) {
+                if let (true, true, Some(dv)) =
+                    (inside(viewer), self.show == Show::Diff, self.dv.as_mut())
+                {
+                    dv.scroll_by(d);
+                } else if inside(viewer) {
                     self.scroll_by(d);
                 } else if inside(left) {
                     if self.mode == Mode::Diffs {

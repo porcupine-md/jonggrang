@@ -1,24 +1,24 @@
  1 Files  2 Changes  3 Git  demo · main                                                                                                               3 changed
 ── 1 Status ───────────────────────────────────────────── demo ─│── todo/store.py ──────────────────────────────────────────────────────── unstaged · hunk 2/2 ─
- main (no upstream)                                             │  diff --git a/todo/store.py b/todo/store.py
- 1 staged · 1 changed · 1 untracked                             │  index 0ff3bbb..2bba218 100644
-── 2 Files ────────────────────────────────────────── tree · 3 ─│  --- a/todo/store.py
- Staged 1                                                       │  +++ b/todo/store.py
-   ▾ todo/                                                      │  @@ -1,5 +1,5 @@
-     M fmt.py                                                   │   1
- Changes 1                                                      │  -2
-   ▾ todo/                                                      │  +two
-     M store.py                                                 │   3
- Untracked 1                                                    │   4
-   ? notes.md                                                   │   5
-                                                                │▌ @@ -16,5 +16,6 @@
-                                                                │▌  16
-                                                                │▌  17
-                                                                │▌  18
-                                                                │▌ -19
-                                                                │▌ +nineteen
-                                                                │▌ +extra
-                                                                │▌  20
+ main (no upstream)                                             │   ▾ todo/store.py                                                                 +3 −2 ■■■■■
+ 1 staged · 1 changed · 1 untracked                             │   @@ -1,5 +1,5 @@
+── 2 Files ────────────────────────────────────────── tree · 3 ─│     1   1    1
+ Staged 1                                                       │     2      - 2
+   ▾ todo/                                                      │         2  + two
+     M fmt.py                                                   │     3   3    3
+ Changes 1                                                      │     4   4    4
+   ▾ todo/                                                      │     5   5    5
+     M store.py                                                 │▌  @@ -16,5 +16,6 @@
+ Untracked 1                                                    │▌   16  16    16
+   ? notes.md                                                   │▌   17  17    17
+                                                                │▌   18  18    18
+                                                                │▌   19      - 19
+                                                                │▌       19  + nineteen
+                                                                │▌       20  + extra
+                                                                │▌   20  21    20
+                                                                │
+                                                                │
+                                                                │
                                                                 │
                                                                 │
                                                                 │
@@ -40,5 +40,5 @@
  ● │ e8a4070  tag v0.1   origin/main   ⚙ t1 claude-1  Todo stor…│
  │╱                                                             │
  ● 83927e2 chore: init  Ada                                     │
- 1-19/19 lines
- j/k hunk · Space stage hunk · ⏎ lines · d discard hunk · Esc/h files · c commit · ? help
+ 1-16/16 lines
+ j/k n/N hunk · Space stage hunk · ⏎ lines · d discard hunk · ]/[ next/prev file · s split/unified · Esc/h files · c commit · ? help

@@ -57,7 +57,7 @@ pub fn raw_lines(text: &str) -> Vec<String> {
 }
 
 /// `@@ -a[,b] +c[,d] @@ section` → (a, b, c, d, section).
-fn parse_at(l: &str) -> Option<(usize, usize, usize, usize, String)> {
+pub(crate) fn parse_at(l: &str) -> Option<(usize, usize, usize, usize, String)> {
     let rest = l.strip_prefix("@@ -")?;
     let end = rest.find(" @@")?;
     let (ranges, section) = (&rest[..end], &rest[end + 3..]);

@@ -54,6 +54,31 @@ const MD_HINTS: &[Hint] = &[
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
+/// The diff view in the Files view (`d`): the shared diff keys, then ours.
+const DIFF_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("←/→", "sideways", "side"),
+    ("d", "source", "source"),
+    ("Tab", "tree", "tree"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
+/// The diff view in the Changes view: `]`/`[` and `f` work on the
+/// changed-file list.
+const CHANGES_DIFF_HINTS: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("]/[", "next/prev file", "file"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("f", "file list", "files"),
+    ("D", "files", "files"),
+    ("?", "help", "help"),
+    ("q", "quit", "quit"),
+];
 const SEARCH_HINTS: &[Hint] = &[("⏎", "search", "search"), ("Esc", "cancel", "cancel")];
 const FINDER_HINTS: &[Hint] = &[
     ("type", "to filter", "filter"),
@@ -74,6 +99,18 @@ fn hint_set(app: &App) -> &'static [Hint] {
         Some(Input::Search(_)) => return SEARCH_HINTS,
         Some(Input::Finder(_)) => return FINDER_HINTS,
         None => {}
+    }
+    if app.focus == Focus::Viewer && app.show == Show::Diff {
+        if let Some(dv) = &app.dv {
+            if dv.jump.is_some() {
+                return crate::diffview::JUMP_HINTS;
+            }
+            return if app.mode == Mode::Diffs {
+                CHANGES_DIFF_HINTS
+            } else {
+                DIFF_HINTS
+            };
+        }
     }
     match (app.focus, app.mode) {
         (Focus::Tree, Mode::Diffs) => DIFFS_LIST_HINTS,
@@ -593,6 +630,10 @@ fn draw_viewer(f: &mut Frame, r: Rect, app: &App) {
         Paragraph::new(heading(&title, &right, r.width, focused)),
         Rect::new(r.x, r.y, r.width, 1),
     );
+    if let (Show::Diff, Some(dv)) = (app.show, &app.dv) {
+        dv.draw(f, body);
+        return;
+    }
     let rows = viewer_rows(app, body.width as usize, body.height as usize);
     f.render_widget(Paragraph::new(rows), body);
 }
@@ -620,6 +661,8 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         if let Some(w) = what {
             left.push(Span::styled(w, dim()));
         }
+    } else if let (Show::Diff, Some(dv)) = (app.show, &app.dv) {
+        left.push(Span::styled(dv.status(), dim()));
     } else if app.doc.is_some() || app.show == Show::Diff {
         let n = app.line_count();
         if n > 0 {
@@ -747,6 +790,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("← →", "scroll sideways (no wrap)"),
         ("m", "markdown preview / source"),
         ("d", "diff of the file vs HEAD"),
+        ("] [  n N", "diff: next/prev file, hunk"),
+        ("⏎  s  f", "diff: fold, split view, files"),
         ("1 2 3  D", "files / changes / git view (D toggles 1-2)"),
         (".", "show hidden and ignored files"),
         ("r", "refresh"),

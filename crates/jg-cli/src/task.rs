@@ -741,6 +741,22 @@ pub fn diff(p: &Project, id: &str, json: bool) -> anyhow::Result<i32> {
         println!("{}", dim(&format!("{id}: no changes")));
         return Ok(0);
     }
+    // On a terminal: the full-screen diff viewer (the same one the board
+    // and `jonggrang files` use). Piped, or with --json: plain text.
+    if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+        let title = p
+            .ledger
+            .get_task(id)
+            .map(|t| format!("{id} · {}", t.title))
+            .unwrap_or_else(|_| id.to_string());
+        let mut text = String::new();
+        if let Some(c) = &td.commit {
+            text.push_str(&format!("commit {c}\n\n"));
+        }
+        text.push_str(d);
+        jg_view::diffview::run("DIFF", &title, &text)?;
+        return Ok(0);
+    }
     let color = color_on() && std::io::stdout().is_terminal();
     for line in d.lines() {
         if !color {

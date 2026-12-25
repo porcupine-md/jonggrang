@@ -117,23 +117,27 @@ impl Highlighter {
     pub fn ensure(&mut self, src: &[String], upto: usize) {
         let upto = upto.min(src.len());
         while self.done.len() < upto {
-            let l = &src[self.done.len()];
-            let spans = if l.len() > MAX_LINE {
-                vec![Span::raw(l.clone())]
-            } else {
-                let with_nl = format!("{l}\n");
-                match self.hl.highlight_line(&with_nl, syntaxes()) {
-                    Ok(regions) => regions
-                        .into_iter()
-                        .filter_map(|(st, t)| {
-                            let t = t.trim_end_matches('\n');
-                            (!t.is_empty()).then(|| Span::styled(t.to_string(), to_style(st)))
-                        })
-                        .collect(),
-                    Err(_) => vec![Span::raw(l.clone())],
-                }
-            };
+            let spans = self.line(&src[self.done.len()]);
             self.done.push(spans);
+        }
+    }
+
+    /// Color the next line of the document (the parse state carries on to
+    /// the line after); `done` is left alone.
+    pub fn line(&mut self, l: &str) -> Spans {
+        if l.len() > MAX_LINE {
+            return vec![Span::raw(l.to_string())];
+        }
+        let with_nl = format!("{l}\n");
+        match self.hl.highlight_line(&with_nl, syntaxes()) {
+            Ok(regions) => regions
+                .into_iter()
+                .filter_map(|(st, t)| {
+                    let t = t.trim_end_matches('\n');
+                    (!t.is_empty()).then(|| Span::styled(t.to_string(), to_style(st)))
+                })
+                .collect(),
+            Err(_) => vec![Span::raw(l.to_string())],
         }
     }
 }

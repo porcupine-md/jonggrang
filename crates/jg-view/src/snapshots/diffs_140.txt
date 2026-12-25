@@ -1,12 +1,8 @@
  1 Files  2 Changes  3 Git  demo · main                                                                                           3 changed
 ── changes ──────────────────── 3 ─│── old.txt ────────────────────────────────────────────────────────────────────────── diff vs HEAD · D ─
- D old.txt                         │ diff --git a/old.txt b/old.txt
- M main.py  todo/                  │ deleted file mode 100644
- U store.py  todo/                 │ index b023018..0000000
-                                   │ --- a/old.txt
-                                   │ +++ /dev/null
-                                   │ @@ -1 +0,0 @@
-                                   │ -bye
+ D old.txt                         │  ▾ old.txt  DELETED                                                                        +0 −1 ■■■■■
+ M main.py  todo/                  │  @@ -1 +0,0 @@
+ U store.py  todo/                 │    1      - bye
                                    │
                                    │
                                    │
@@ -26,5 +22,9 @@
                                    │
                                    │
                                    │
- 1-7/7 lines
+                                   │
+                                   │
+                                   │
+                                   │
+ file 1/1 · 1 hunk · unified
  j/k select · Tab viewer · / find file · D files · r refresh · ? help · q quit

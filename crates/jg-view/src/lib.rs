@@ -9,6 +9,7 @@
 //! State lives in [`app::App`]; [`draw::draw`] renders it purely, so views
 //! are snapshot-tested with ratatui's `TestBackend`.
 pub mod app;
+pub mod diffview;
 pub mod doc;
 pub mod draw;
 pub mod fuzzy;

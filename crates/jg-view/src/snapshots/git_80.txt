@@ -19,6 +19,6 @@
 ── 5 Log ─────────────────────────────────────────────────────────────────── 4 ─
  ● 9f01243  HEAD→main  Merge branch 'feat'  Ada
  │╲
- 1-8/8 lines
+ 1-5/5 lines
  Space stage  ⏎ hunks  a all  d discard  c commit  t tree  i ignore  s stash
  Tab panel  ? help  q quit

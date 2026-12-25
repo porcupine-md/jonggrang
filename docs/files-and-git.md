@@ -32,6 +32,55 @@ The viewer only reads. It never changes a file.
 
 Code gets syntax highlighting. Markdown opens as a preview.
 
+## Diffs
+
+Every diff in jonggrang uses the same viewer:
+
+- the Changes tab of the file viewer (`jonggrang files --diffs`, `2`, or
+  `D` on the board), and `d` on an open file;
+- the preview of the Git view;
+- a task's diff: `d` on the board, or `jonggrang diff <task>`.
+
+It looks like GitHub's diff view:
+
+- Each file starts with a header bar: the path, `+added −removed`, and a
+  badge for new, deleted, renamed or binary files.
+- Each hunk starts with a dim band: `@@ -a,b +c,d @@` and the enclosing
+  function, when git knows it.
+- Two line-number columns: the old line and the new line.
+- Added lines are green, removed lines red. Inside a changed line the
+  changed words are a darker shade.
+- The code keeps its syntax highlighting.
+- The view is unified. `s` switches to a split (side-by-side) view. The
+  split view needs at least 100 columns. In a narrower pane the view stays
+  unified and the status line says so.
+
+When you scroll inside a file, its header bar stays at the top.
+
+| Key | Does |
+|---|---|
+| `j` / `k`, `PgDn` / `PgUp`, `g` / `G` | scroll, page, top / end |
+| `]` / `[` | next / previous file |
+| `n` / `N` | next / previous hunk |
+| `⏎` | fold or unfold the file at the top |
+| `s` | split / unified view |
+| `f` | file list: pick a file, `⏎` jumps to it |
+| `←` / `→` | scroll long lines sideways |
+
+Differences between the surfaces:
+
+- In the Changes tab one file shows at a time. `]` / `[` select the next or
+  previous changed file, and `f` moves to the list on the left.
+- In the Git view the file preview keeps its staging keys: `j` / `k` and
+  `n` / `N` select a hunk, `⏎` enters line mode, `Space` stages. `]` / `[`
+  move to the next or previous file of the Files panel, `f` goes to that
+  panel, and `Esc` / `h` / `←` go back. A commit, stash or folder preview
+  (several files) has all the keys above.
+- On the board, `Esc` goes back to the task list and `q` quits.
+- `jonggrang diff <task>` opens the viewer only when stdin and stdout are a
+  terminal. Piped (`jonggrang diff t1 | less`) or with `--json` it prints
+  the plain diff as before. `q` or `Esc` closes the viewer.
+
 ## Git
 
 ![In the jonggrang workspace, a click on the git tab shows the status and the diff; a stages all changes, c opens the commit box, the message is typed and committed with Ctrl+S, and P pushes to origin](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/files-and-git/git.gif)

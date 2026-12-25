@@ -77,18 +77,22 @@ const H_LOG: &[Hint] = &[
     ("q", "quit", "quit"),
 ];
 const H_HUNK_STAGE: &[Hint] = &[
-    ("j/k", "hunk", "hunk"),
+    ("j/k n/N", "hunk", "hunk"),
     ("Space", "stage hunk", "stage"),
     ("⏎", "lines", "lines"),
     ("d", "discard hunk", "discard"),
+    ("]/[", "next/prev file", "file"),
+    ("s", "split/unified", "split"),
     ("Esc/h", "files", "back"),
     ("c", "commit", "commit"),
     ("?", "help", "help"),
 ];
 const H_HUNK_UNSTAGE: &[Hint] = &[
-    ("j/k", "hunk", "hunk"),
+    ("j/k n/N", "hunk", "hunk"),
     ("Space", "unstage hunk", "unstage"),
     ("⏎", "lines", "lines"),
+    ("]/[", "next/prev file", "file"),
+    ("s", "split/unified", "split"),
     ("Esc/h", "files", "back"),
     ("c", "commit", "commit"),
     ("?", "help", "help"),
@@ -108,6 +112,17 @@ const H_TEXT: &[Hint] = &[
     ("Esc/h", "back", "back"),
     ("?", "help", "help"),
     ("q", "quit", "quit"),
+];
+/// A multi-file patch in the preview: the shared diff keys.
+const H_PATCH: &[Hint] = &[
+    ("j/k", "scroll", "scroll"),
+    ("]/[", "next/prev file", "file"),
+    ("n/N", "next/prev hunk", "hunk"),
+    ("⏎", "fold file", "fold"),
+    ("s", "split/unified", "split"),
+    ("f", "file list", "files"),
+    ("Esc/h", "back", "back"),
+    ("?", "help", "help"),
 ];
 const H_CONFIRM: &[Hint] = &[("y/⏎", "yes", "yes"), ("n/Esc", "cancel", "cancel")];
 const H_PROMPT: &[Hint] = &[("⏎", "ok", "ok"), ("Esc", "cancel", "cancel")];
@@ -150,6 +165,8 @@ pub fn hint_set(app: &App) -> &'static [Hint] {
         Panel::Stash => H_STASH,
         Panel::Log => H_LOG,
         Panel::Preview => match &g.preview.kind {
+            PreviewKind::Patch(d) if d.jump.is_some() => crate::diffview::JUMP_HINTS,
+            PreviewKind::Patch(_) => H_PATCH,
             PreviewKind::Diff(h) if h.lines.is_some() => H_LINES,
             PreviewKind::Diff(h) if h.whole.is_none() && !h.fd.hunks.is_empty() => {
                 if h.section == Section::Staged {
@@ -634,20 +651,19 @@ pub fn preview_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
                 out.push(Line::styled("  no commits", dim()));
             }
         }
+        PreviewKind::Patch(dv) => return dv.view_rows(),
         PreviewKind::Diff(hv) => {
             if hv.fd.raw.is_empty() {
                 out.push(Line::raw(""));
                 out.push(Line::styled("  no changes", dim()));
             }
             let picked = hv.picked().unwrap_or_default();
-            let sel = hv.fd.hunks.get(hv.sel);
-            for (i, raw) in hv.fd.raw.iter().enumerate().skip(p.scroll).take(h) {
-                let text = crate::text::sanitize(raw.trim_end_matches('\r'));
-                let in_sel = hv.whole.is_none()
-                    && sel.is_some_and(|hk| i >= hk.at && i <= hk.at + hk.lines.len());
-                let li = sel.and_then(|hk| i.checked_sub(hk.at + 1));
-                let cursor = in_sel && hv.lines.as_ref().is_some_and(|ls| Some(ls.cursor) == li);
-                let is_picked = in_sel && li.is_some_and(|x| picked.contains(&x));
+            let ls = hv.lines.as_ref();
+            let w2 = w.saturating_sub(2);
+            for row in hv.rows.iter().skip(p.scroll).take(h) {
+                let in_sel = hv.whole.is_none() && row.hunk().is_some_and(|(_, hh)| hh == hv.sel);
+                let cursor = in_sel && ls.is_some_and(|ls| row.shows(ls.cursor));
+                let is_picked = in_sel && picked.iter().any(|x| row.shows(*x));
                 let mut v: Spans = vec![
                     Span::styled(if in_sel { "▌" } else { " " }, accent()),
                     Span::styled(
@@ -661,18 +677,13 @@ pub fn preview_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
                         accent().bold(),
                     ),
                 ];
-                let mut st = diff_style(&text);
-                if in_sel && text.starts_with("@@") {
-                    st = st.bold();
-                }
-                v.extend(clip(vec![Span::styled(text, st)], w.saturating_sub(2)));
-                let mut l = Line::from(v);
+                let line = crate::diffview::render_row(&hv.doc, *row, w2, 0, false);
+                let mut body = Line::from(line.spans);
                 if cursor {
-                    l = l.patch_style(Style::new().bg(Color::Rgb(60, 60, 80)));
-                } else if is_picked && hv.lines.is_some() {
-                    l = l.patch_style(Style::new().bg(Color::Rgb(40, 40, 60)));
+                    body = body.patch_style(Style::new().add_modifier(Modifier::REVERSED));
                 }
-                out.push(l);
+                v.extend(body.spans);
+                out.push(Line::from(v));
             }
             if let Some(why) = hv.whole {
                 if out.len() < h {
@@ -692,7 +703,13 @@ pub fn draw_preview(f: &mut Frame, r: Rect, app: &App) {
     let p = &app.git.preview;
     let focused = app.git.panel == Panel::Preview;
     let mut right = p.right.clone();
+    if let PreviewKind::Patch(dv) = &p.kind {
+        right = format!("{right} · {}", dv.status());
+    }
     if let PreviewKind::Diff(hv) = &p.kind {
+        if hv.split_on {
+            right.push_str(" · split");
+        }
         if !hv.fd.hunks.is_empty() && hv.whole.is_none() {
             right = format!("{right} · hunk {}/{}", hv.sel + 1, hv.fd.hunks.len());
         }
@@ -710,6 +727,10 @@ pub fn draw_preview(f: &mut Frame, r: Rect, app: &App) {
         Rect::new(r.x, r.y, r.width, 1),
     );
     let body = Rect::new(r.x, r.y + 1, r.width, r.height.saturating_sub(1));
+    if let PreviewKind::Patch(dv) = &p.kind {
+        dv.draw(f, body);
+        return;
+    }
     f.render_widget(
         Paragraph::new(preview_rows(app, body.width as usize, body.height as usize)),
         body,
@@ -958,7 +979,8 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
         (
             "diff",
             &[
-                ("j k", "next / previous hunk (line in line mode)"),
+                ("j k  n N", "next / previous hunk (line in line mode)"),
+                ("] [  s", "next / previous file, split view"),
                 ("Space", "stage / unstage hunk or lines"),
                 ("⏎  v", "line mode, range"),
                 ("d", "discard hunk / lines (confirm)"),

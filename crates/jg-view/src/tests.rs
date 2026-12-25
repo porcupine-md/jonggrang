@@ -417,9 +417,9 @@ fn diffs_mode() {
     }
     key(&mut a, KeyCode::Char('j'));
     let out = render(&mut a, 140, 30);
-    assert!(out.contains("+    print(\"ok\")"), "{out}");
+    assert!(out.contains("+     print(\"ok\")"), "{out}");
     key(&mut a, KeyCode::Char('j'));
-    assert!(render(&mut a, 140, 30).contains("+DB = []"));
+    assert!(render(&mut a, 140, 30).contains("+ DB = []"));
     // D leaves diffs mode, back to the file.
     key(&mut a, KeyCode::Char('D'));
     assert_eq!(a.show, Show::Source);

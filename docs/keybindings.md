@@ -104,7 +104,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | mouse wheel | same as `j` / `k`. In a diff, links or memory it scrolls. |
 | right-click | agent menu for the agent row under the pointer |
 | Enter | jump to that worker's pane |
-| `d` | diff of the selected task (`jonggrang diff t1`) |
+| `d` | diff of the selected task (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `Esc` back |
 | `f` | open the task's file in the viewer |
 | `D` | uncommitted changes |
 | `r` | retry a review or blocked task (`task retry`) |
@@ -124,3 +124,19 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+## Diff viewer
+
+The same keys in every diff: the Changes tab of `jonggrang files`, the Git
+view's preview, the board's `d` and `jonggrang diff <task>`. Details and
+the differences between them: [Files and git](files-and-git.md#diffs).
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `PgDn` / `PgUp`, `g` / `G` | scroll, page, top / end |
+| `]` / `[` | next / previous file |
+| `n` / `N` | next / previous hunk |
+| `⏎` | fold or unfold the file at the top (Git view: line mode) |
+| `s` | split (side-by-side) or unified view; split needs 100 columns |
+| `f` | file list (`⏎` jumps, `Esc` closes) |
+| `←` / `→` | scroll long lines sideways |

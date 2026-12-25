@@ -1,16 +1,13 @@
  1 Files  2 Changes  3 Git  demo · main                               3 changed
 ── todo/store.py ───────────────────────────────── unstaged · hunk 1/1 · lines ─
-  diff --git a/todo/store.py b/todo/store.py
-  index dc80865..2bba218 100644
-  --- a/todo/store.py
-  +++ b/todo/store.py
-▌ @@ -1,5 +1,5 @@
-▌  1
-▌▶-2
-▌ +two
-▌  3
-▌  4
-▌  5
+   ▾ todo/store.py                                                  +1 −1 ■■■■■
+▌  @@ -1,5 +1,5 @@
+▌    1   1    1
+▌▶   2      - 2
+▌        2  + two
+▌    3   3    3
+▌    4   4    4
+▌    5   5    5
 
 
 
@@ -20,5 +17,8 @@
 
 
 
- 1-11/11 lines
+
+
+
+ 1-8/8 lines
  j/k line · Space apply · v range · d discard · ⏎/Esc hunks · ? help

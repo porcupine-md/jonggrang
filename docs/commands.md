@@ -6,7 +6,7 @@
 | `jonggrang team …` | `show [--global]`, or change the team config without questions with the wizard's flags (`set`); `apply [--dry-run] [--now]`: make the running team match the team file (restart changed agents, add and stop the rest) |
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel` |
 | `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only ([below](#free-a-stuck-lease)) |
-| `jonggrang diff tN` | that task's changes, from its base to the file now |
+| `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs); piped or with `--json` it prints plain text |
 | `jonggrang up` / `attach` | set the project up and start the team, or attach to it when it already runs (a stopped team session is restored; first run on a terminal: a team/session wizard; `--setup`, `--default`, `--no-interactive`; `--no-start`: only set up `.jonggrang/`, `.gitignore` and the team flags in jonggrang.yaml) / join the session (with more than one session on a terminal, a session picker first (`--session` skips it; `--remote` lists the host's sessions); `attach --remote <ssh-target>`: on another machine) |
 | `jonggrang branch …` | `[name]`, `list`, `close`: a second team on its own branch worktree (old name: `clone`) |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, … |

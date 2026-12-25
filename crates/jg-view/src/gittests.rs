@@ -879,11 +879,11 @@ fn snapshot_hunk_selected_and_staged() {
     assert!(out.contains("hunk 2/2"), "{out}");
     assert!(
         out.lines()
-            .any(|l| l.contains("▌") && l.contains("+nineteen")),
+            .any(|l| l.contains("▌") && l.contains("+ nineteen")),
         "{out}"
     );
     assert!(
-        !out.lines().any(|l| l.contains("▌") && l.contains("+two")),
+        !out.lines().any(|l| l.contains("▌") && l.contains("+ two")),
         "{out}"
     );
     key(&mut a, KeyCode::Char(' '));
@@ -894,7 +894,11 @@ fn snapshot_hunk_selected_and_staged() {
     key(&mut a, KeyCode::Enter);
     let out = render(&mut a, 80, 24);
     snapshot("git_lines_80", &out);
-    assert!(out.contains("▶-2") || out.contains("▶+two"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains('▶') && (l.contains("- 2") || l.contains("+ two"))),
+        "{out}"
+    );
 }
 
 #[test]

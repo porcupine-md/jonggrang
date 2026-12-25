@@ -20,5 +20,5 @@
 ── 5 Log ─────────────────────────────────────────────────────────────────── 4 ─
  ● 9f01243  HEAD→main  Merge branch 'feat'  Ada
  │╲
- 1-8/8 lines
+ 1-5/5 lines
  Ctrl+S commit  ⏎ on empty line commit  Ctrl+J newline  ↑/↓ history  Esc cancel
