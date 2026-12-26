@@ -131,6 +131,7 @@ All pages live in [docs/](docs/README.md).
 | [Repository bot](docs/bot.md) | a bot on its own forge account: assign it an issue or mention it on a pull request |
 | [GitHub issues](docs/github.md) | import issues as tasks, comment on the issue when its task is done |
 | [Forges](docs/forges.md) | GitHub through gh or GitLab through glab, picked from the git remote |
+| [Themes](docs/themes.md) | one colour theme for candi and jonggrang's screens, picked in candi's config |
 | [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |

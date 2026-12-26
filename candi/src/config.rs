@@ -34,7 +34,11 @@ pub use self::{
     },
     sound::SoundConfig,
     tab_bar::TabBarRightEntryConfig,
-    theme::{parse_color, CustomThemeColors, ModeThemeColors, ThemeConfig, THEME_NAMES},
+    theme::{
+        builtin_theme_tokens, canonical_theme, configured_theme_tokens, parse_color,
+        theme_tokens_from_file, CustomThemeColors, ModeThemeColors, ThemeColor, ThemeConfig,
+        ThemeTokens, THEME_NAMES,
+    },
     window_title::{WindowTitlePart, WindowTitleTemplate, WindowTitleToken},
 };
 

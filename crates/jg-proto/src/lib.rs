@@ -3,6 +3,8 @@
 //! Types and traits only. No I/O. Every other crate codes against this file,
 //! so a change here is a change to the contract: coordinate before editing.
 
+pub mod palette;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

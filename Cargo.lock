@@ -1202,8 +1202,11 @@ dependencies = [
 name = "jg-proto"
 version = "0.36.0"
 dependencies = [
+ "candi",
+ "jg-proto",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

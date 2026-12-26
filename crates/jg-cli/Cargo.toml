@@ -9,7 +9,7 @@ name = "jonggrang"
 path = "src/main.rs"
 
 [dependencies]
-jg-proto.workspace = true
+jg-proto = { workspace = true, features = ["candi"] }
 jg-core.workspace = true
 jg-link.workspace = true
 jg-hook.workspace = true

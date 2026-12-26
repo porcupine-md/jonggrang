@@ -8,3 +8,14 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+candi = { workspace = true, optional = true }
+
+[features]
+# Build palettes from candi's themes and config (the jonggrang binary). Off,
+# the palette is the ANSI `terminal` one and nothing links candi.
+candi = ["dep:candi"]
+
+[dev-dependencies]
+tempfile.workspace = true
+# Run the palette tests against candi's real themes.
+jg-proto = { path = ".", features = ["candi"] }

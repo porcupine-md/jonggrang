@@ -150,6 +150,180 @@ pub struct ModeThemeColors {
     pub peach: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Public theme export: candi's own palettes, for embedders (jonggrang's board
+// and viewer) that must follow the candi theme. The colours come from
+// `app::state::Palette`, so there is one source of truth.
+// ---------------------------------------------------------------------------
+
+/// A renderer-neutral colour: the terminal default, an indexed colour
+/// (0-15 are the 16 ANSI colours), or 24-bit RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeColor {
+    Reset,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl From<ratatui::style::Color> for ThemeColor {
+    fn from(color: ratatui::style::Color) -> Self {
+        use ratatui::style::Color;
+        match color {
+            Color::Reset => Self::Reset,
+            Color::Black => Self::Indexed(0),
+            Color::Red => Self::Indexed(1),
+            Color::Green => Self::Indexed(2),
+            Color::Yellow => Self::Indexed(3),
+            Color::Blue => Self::Indexed(4),
+            Color::Magenta => Self::Indexed(5),
+            Color::Cyan => Self::Indexed(6),
+            Color::Gray => Self::Indexed(7),
+            Color::DarkGray => Self::Indexed(8),
+            Color::LightRed => Self::Indexed(9),
+            Color::LightGreen => Self::Indexed(10),
+            Color::LightYellow => Self::Indexed(11),
+            Color::LightBlue => Self::Indexed(12),
+            Color::LightMagenta => Self::Indexed(13),
+            Color::LightCyan => Self::Indexed(14),
+            Color::White => Self::Indexed(15),
+            Color::Indexed(n) => Self::Indexed(n),
+            Color::Rgb(r, g, b) => Self::Rgb(r, g, b),
+        }
+    }
+}
+
+/// The colour tokens of one resolved candi theme (the fields of candi's UI
+/// palette, same names).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeTokens {
+    /// Canonical theme name (e.g. `catppuccin`); an unknown configured name
+    /// resolves to the theme candi falls back to.
+    pub name: String,
+    pub accent: ThemeColor,
+    pub panel_bg: ThemeColor,
+    pub sidebar_bg: ThemeColor,
+    pub active_row_bg: ThemeColor,
+    pub selection_bg: ThemeColor,
+    pub surface0: ThemeColor,
+    pub surface1: ThemeColor,
+    pub surface_dim: ThemeColor,
+    pub overlay0: ThemeColor,
+    pub overlay1: ThemeColor,
+    pub text: ThemeColor,
+    pub subtext0: ThemeColor,
+    pub mauve: ThemeColor,
+    pub green: ThemeColor,
+    pub yellow: ThemeColor,
+    pub red: ThemeColor,
+    pub blue: ThemeColor,
+    pub teal: ThemeColor,
+    pub peach: ThemeColor,
+}
+
+impl ThemeTokens {
+    fn from_palette(name: String, p: &crate::app::state::Palette) -> Self {
+        Self {
+            name,
+            accent: p.accent.into(),
+            panel_bg: p.panel_bg.into(),
+            sidebar_bg: p.sidebar_bg.into(),
+            active_row_bg: p.active_row_bg.into(),
+            selection_bg: p.selection_bg.into(),
+            surface0: p.surface0.into(),
+            surface1: p.surface1.into(),
+            surface_dim: p.surface_dim.into(),
+            overlay0: p.overlay0.into(),
+            overlay1: p.overlay1.into(),
+            text: p.text.into(),
+            subtext0: p.subtext0.into(),
+            mauve: p.mauve.into(),
+            green: p.green.into(),
+            yellow: p.yellow.into(),
+            red: p.red.into(),
+            blue: p.blue.into(),
+            teal: p.teal.into(),
+            peach: p.peach.into(),
+        }
+    }
+}
+
+/// Canonical name of a built-in theme or one of its aliases
+/// (`catppuccin-mocha` → `catppuccin`); `None` when unknown.
+pub fn canonical_theme(name: &str) -> Option<&'static str> {
+    canonical_theme_name(name)
+}
+
+/// The tokens of a built-in theme, without any `[theme.custom]` overrides.
+pub fn builtin_theme_tokens(name: &str) -> Option<ThemeTokens> {
+    let canonical = canonical_theme_name(name)?;
+    let palette = crate::app::state::Palette::from_name(canonical)?;
+    Some(ThemeTokens::from_palette(canonical.to_string(), &palette))
+}
+
+/// The theme candi's UI would use, read from its config.toml the way candi
+/// does: `[theme] name` (default catppuccin), or with `auto_switch` the
+/// `dark_name`/`light_name` for the given appearance (`light`; candi assumes
+/// dark when the host appearance is unknown), then `[theme.custom]` and the
+/// appearance's `[theme.custom.dark|light]` overrides. See
+/// [`theme_tokens_from_file`] for what a missing or broken file gives.
+pub fn configured_theme_tokens(light: bool) -> ThemeTokens {
+    theme_tokens_from_file(&crate::config::config_path(), light)
+}
+
+/// [`configured_theme_tokens`] for the config file at `path`. Never fails: a
+/// missing, empty or unreadable file, no `[theme]` section, an unknown theme
+/// name or a broken file all give candi's defaults (catppuccin). A file whose
+/// other sections are broken still has its `[theme]` honoured.
+pub fn theme_tokens_from_file(path: &std::path::Path, light: bool) -> ThemeTokens {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    theme_tokens_for_config(&config_from_str_lenient(&content), light)
+}
+
+fn config_from_str_lenient(content: &str) -> crate::config::Config {
+    if let Ok(config) = toml::from_str::<crate::config::Config>(content) {
+        return config;
+    }
+    let theme = content
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| table.get("theme").cloned())
+        .and_then(|theme| theme.try_into::<ThemeConfig>().ok())
+        .unwrap_or_default();
+    crate::config::Config {
+        theme,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn theme_tokens_for_config(config: &crate::config::Config, light: bool) -> ThemeTokens {
+    let runtime = crate::app::client_theme_runtime_from_config(config);
+    let (name, fallback, mode) = match (runtime.auto_switch, light) {
+        (false, _) => (runtime.manual_name.clone(), "catppuccin", None),
+        (true, false) => (
+            runtime.dark_name.clone(),
+            "catppuccin",
+            runtime.custom.as_ref().and_then(|c| c.dark.as_ref()),
+        ),
+        (true, true) => (
+            runtime.light_name.clone(),
+            "catppuccin-latte",
+            runtime.custom.as_ref().and_then(|c| c.light.as_ref()),
+        ),
+    };
+    let resolved = if canonical_theme_name(&name).is_some() {
+        name
+    } else {
+        fallback.to_string()
+    };
+    let host = crate::terminal_theme::TerminalTheme::default();
+    let mut palette = crate::app::client_palette_for_theme(&runtime, &resolved, &host);
+    if let Some(mode) = mode {
+        palette = palette.with_mode_overrides(mode);
+    }
+    let canonical = canonical_theme_name(&resolved).unwrap_or("catppuccin");
+    ThemeTokens::from_palette(canonical.to_string(), &palette)
+}
+
 /// Parse a color string into a ratatui Color.
 /// Supports: hex (#rrggbb, #rgb), named colors, rgb(r,g,b), and reset aliases.
 pub fn parse_color(s: &str) -> ratatui::style::Color {
@@ -339,6 +513,85 @@ active_row_bg = "#131415"
         assert_eq!(dark.panel_bg.as_deref(), Some("#0a0b0c"));
         assert_eq!(dark.sidebar_bg.as_deref(), Some("#0d0e0f"));
         assert_eq!(dark.active_row_bg.as_deref(), Some("#131415"));
+    }
+
+    #[test]
+    fn every_builtin_theme_exports_tokens() {
+        for name in THEME_NAMES {
+            let tokens = builtin_theme_tokens(name).expect(name);
+            assert_eq!(tokens.name, *name);
+        }
+        assert_eq!(
+            builtin_theme_tokens("catppuccin-mocha").unwrap().name,
+            "catppuccin"
+        );
+        assert!(builtin_theme_tokens("nope").is_none());
+        assert_eq!(
+            builtin_theme_tokens("terminal").unwrap().green,
+            ThemeColor::Indexed(2)
+        );
+    }
+
+    #[test]
+    fn configured_tokens_follow_name_auto_switch_and_custom() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(theme_tokens_for_config(&config, false).name, "catppuccin");
+
+        let config: Config = toml::from_str(
+            r##"
+[theme]
+name = "nord"
+[theme.custom]
+red = "#010203"
+"##,
+        )
+        .unwrap();
+        let tokens = theme_tokens_for_config(&config, true);
+        assert_eq!(tokens.name, "nord");
+        assert_eq!(tokens.red, ThemeColor::Rgb(1, 2, 3));
+
+        let config: Config = toml::from_str(
+            r##"
+[theme]
+auto_switch = true
+dark_name = "dracula"
+light_name = "one-light"
+[theme.custom.light]
+text = "#000000"
+"##,
+        )
+        .unwrap();
+        assert_eq!(theme_tokens_for_config(&config, false).name, "dracula");
+        let light = theme_tokens_for_config(&config, true);
+        assert_eq!(light.name, "one-light");
+        assert_eq!(light.text, ThemeColor::Rgb(0, 0, 0));
+
+        let config: Config = toml::from_str("[theme]\nname = \"bogus\"\n").unwrap();
+        assert_eq!(theme_tokens_for_config(&config, false).name, "catppuccin");
+    }
+
+    #[test]
+    fn config_files_without_a_usable_theme_give_catppuccin() {
+        let dir = std::env::temp_dir().join(format!("candi-theme-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_file(&path);
+        let name = |light| theme_tokens_from_file(&path, light).name;
+        assert_eq!(name(false), "catppuccin", "missing file");
+        for content in [
+            "",
+            "[keys]\nprefix = \"ctrl+b\"\n",
+            "[theme]\nname = \"no-such-theme\"\n",
+            "[theme\nname = ",
+            "[theme]\nname = 5\n",
+        ] {
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(name(false), "catppuccin", "content: {content:?}");
+            assert_eq!(name(true), "catppuccin", "content: {content:?}");
+        }
+        std::fs::write(&path, "[theme]\nname = \"nord\"\n[keys]\nprefix = 7\n").unwrap();
+        assert_eq!(name(false), "nord", "a broken other section keeps [theme]");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

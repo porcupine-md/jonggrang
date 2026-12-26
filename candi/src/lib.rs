@@ -604,6 +604,15 @@ pub fn remote_session_list_json(target: &str) -> io::Result<String> {
     remote::SavedSshSetup::connect(target)?.session_list_json()
 }
 
+/// candi's UI themes, for embedders that draw their own screens in the same
+/// colours (jonggrang's board and viewer).
+pub mod theme {
+    pub use crate::config::{
+        builtin_theme_tokens, canonical_theme, configured_theme_tokens, theme_tokens_from_file,
+        ThemeColor, ThemeTokens, THEME_NAMES,
+    };
+}
+
 static HOST_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The release version of the program candi is embedded in (jonggrang's

@@ -23,6 +23,7 @@ These pages hold the details.
 | [Repository bot](bot.md) | `jonggrang bot`: a bot on its own forge account; the `bot:` config, the account and token setup, `bot login`, `bot run`, `bot status`, who may command it |
 | [GitHub issues](github.md) | `task import --github`: issues as tasks, a comment on the issue when the task is done, `close_issues` |
 | [Forges](forges.md) | GitHub (gh) or GitLab (glab): detection from the remote, `forge:`, `task import --gitlab` and `--issues`, GitLab query syntax |
+| [Themes](themes.md) | the candi theme (`[theme]` in candi's config.toml), the shared palette for jonggrang's screens, `JONGGRANG_THEME` |
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |
