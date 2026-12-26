@@ -908,12 +908,34 @@ fn post_tool(st: &mut St) -> Block {
                 return Some(b);
             }
         }
+        large_read_hint(st, &agent);
         if let Some(b) = pull_batch(st, &agent, "inbox-inject") {
             st.contexts.push(b);
         }
         heartbeat(st, &agent, "working");
     }
     None
+}
+
+/// large-read-hint: a whole read of a large file gets a context hint (never a
+/// block), at most once per file per task. See crate::largeread.
+fn large_read_hint(st: &mut St, agent: &str) {
+    if !matches!(st.tool(), Some(Tool::Read) | Some(Tool::Bash)) || failed_call(st.input).is_some()
+    {
+        return;
+    }
+    let task = match st.ledger.current_task(agent) {
+        Ok(t) => t.map(|t| t.id),
+        Err(e) => {
+            st.note("large-read-hint", e);
+            return;
+        }
+    };
+    let base = st.base();
+    let root = st.id.root.clone();
+    if let Some(h) = crate::largeread::hint(st.input, &base, &root, agent, task.as_deref()) {
+        st.contexts.push(h);
+    }
 }
 
 /// A post_tool payload for a failed call: (tool name, a short signature of

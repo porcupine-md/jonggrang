@@ -411,6 +411,25 @@ files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
 
+## Large reads
+
+An agent can read a whole file over 800 lines in two ways: Claude `Read` or
+pi `read` without `offset`/`limit` (or another range argument), or a plain
+`cat FILE` in Bash whose output is not piped or redirected. The hook allows
+the read. Afterwards (post_tool) it adds a `LARGE READ:` hint to the agent's
+context. The hint suggests searching for the symbol it needs (Grep,
+`grep -n`) and then reading only that part (offset and limit, or
+`sed -n 'A,Bp' FILE`). A large read is never blocked.
+
+Each agent gets the hint at most once per file per task. Its state is kept
+in `.jonggrang/largeread/<agent>.json` and starts over when the agent's task
+changes. Only managed agents get the hint. Set the line limit with a
+top-level `large_read_lines: N` in `jonggrang.yaml`; `0` turns the hint off:
+
+```yaml
+large_read_lines: 1500
+```
+
 ## Who runs a command
 
 An agent cannot act as another agent, or as the lead, from Bash.

@@ -345,6 +345,11 @@ pub struct Team {
     /// The `bot:` block (see `crate::bot`, docs/bot.md). Absent: no bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<crate::bot::Config>,
+    /// `large_read_lines: N`: a whole-file read of more lines gets a hint
+    /// to search or read a part (default 800, 0 = off). Read by the hook
+    /// (`jg_hook` large-read-hint, docs/guards.md); left out while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_read_lines: Option<usize>,
 }
 
 fn yes() -> bool {
@@ -1482,6 +1487,13 @@ mod tests {
             .collect();
         let t = Team::parse(&format!("{EXAMPLE}{}\n", block.join("\n"))).unwrap();
         assert_eq!(t.profiles.len(), 2);
+    }
+
+    #[test]
+    fn large_read_lines_parses() {
+        let t = Team::parse(&format!("{EXAMPLE}large_read_lines: 1200\n")).unwrap();
+        assert_eq!(t.large_read_lines, Some(1200));
+        assert_eq!(Team::default_team().large_read_lines, None);
     }
 
     /// The commented `automations:` example in EXAMPLE, uncommented, is a

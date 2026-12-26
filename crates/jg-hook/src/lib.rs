@@ -4,7 +4,8 @@
 //! - pre_tool: block-sensitive-files, block-secret-commands, commit-convention
 //!   (all sessions); no-worktree, candi-scope, agent-first, lease-guard,
 //!   change-capture, bash-guard memory writes (managed sessions, i.e. `JG_AGENT` set).
-//! - post_tool: sanitize-output (all); inbox-inject + heartbeat (managed).
+//! - post_tool: sanitize-output (all); large-read-hint, inbox-inject +
+//!   heartbeat (managed).
 //! - prompt_submit: inbox-inject + heartbeat (managed).
 //! - stop: stop-gate (unread messages, unfinished task, stray `.md`) + heartbeat.
 //! - session_start: register agent, heartbeat, orientation context.
@@ -19,6 +20,7 @@ mod decide;
 pub mod harness;
 mod identity;
 mod install;
+pub mod largeread;
 mod normalize;
 mod render;
 pub mod review_guard;
