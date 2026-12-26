@@ -940,6 +940,39 @@ fn task_add_lead_only() {
 }
 
 #[test]
+fn task_add_warns_when_a_task_looks_too_big() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("Cargo.toml"), "").unwrap();
+    let l = jg_core::SqliteLedger::open(d.path()).unwrap();
+    let i = FakeInbox::default();
+    let lead = ident(Some("lead"), Some(Role::Lead));
+    let paths: Vec<String> = (0..9).map(|n| format!("src/f{n}.rs")).collect();
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "big", "title": "x", "paths": paths}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    assert!(t.starts_with("added task big"), "{t}");
+    assert!(
+        t.contains("task big may be too big") && t.contains("9 lease globs"),
+        "{t}"
+    );
+    assert!(t.contains("task_split"), "{t}");
+    assert!(l.get_task("big").is_ok());
+    let (t, err) = call(
+        "task_add",
+        json!({"id": "small", "title": "x", "paths": ["src/a.rs"]}),
+        &lead,
+        &l,
+        &i,
+    );
+    assert!(!err && !t.contains("too big"), "{t}");
+}
+
+#[test]
 fn task_add_takes_a_profile() {
     let d = tempfile::tempdir().unwrap();
     let l = jg_core::SqliteLedger::open(d.path()).unwrap();
