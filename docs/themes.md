@@ -2,12 +2,10 @@
 
 candi, the terminal workspace inside jonggrang, draws its sidebar, tabs and
 borders in a theme you pick in its config. jonggrang builds one shared colour
-palette from that same theme, for its own screens (the board and the file
-viewer).
-
-> **Status:** the file viewer (`jonggrang files`) draws with the palette.
-> The board does not use it yet: it still draws in fixed ANSI colours. This
-> page will say so when it does.
+palette from that same theme for its own screens: the board (`jonggrang
+board`, and the text board of `jonggrang status`) and the file viewer
+(`jonggrang files`). Switch the candi theme and they follow it the next time
+they start.
 
 ## Pick a theme
 
@@ -81,7 +79,35 @@ same in candi and in jonggrang. Two adjustments keep every theme readable:
 The `terminal` theme maps the roles to the 16 ANSI colours, so screens keep
 the terminal's own background and look as they did before themes: green for
 ok, cyan for info and accent, yellow for warn, red for error, magenta for
-review, dark gray for muted text and borders.
+review and agent names (`accent2`), dark gray for muted text and borders,
+and the 256-colour gray 236 behind the board's selected row.
+
+## The board
+
+`jonggrang board` and the text board of `jonggrang status` (with `--watch`
+too) draw every colour from the palette:
+
+| What | Role |
+|---|---|
+| screen background, body text | `base`, `text` (the TUI; the text board keeps the terminal's background) |
+| section headings, the `JONGGRANG` badge | `accent` (headings bold, rules in `border` or `muted`) |
+| progress bar | `accent`, `ok` once every task is finished |
+| done | `ok` |
+| running, claimed, working agents | `info` |
+| waiting, waits lease, context use from 60% | `warn` |
+| blocked, review (failed gate), deadlock, stuck agents | `error` |
+| approval and its review lanes | `review` |
+| ready | `accent` |
+| agent names, lease holders | `accent2` |
+| ids, ages, roles and other dim text, queued, cancelled | `muted` (plain faint text on `terminal`) |
+| selected row | `selection` |
+| popups (help, prompts) | `mantle` background, rounded `border_focus` border |
+| harness names | their own hue in the theme's shade (`info`, `review`, `accent2`, `ok`, `warn`) |
+
+Status glyphs (`✔ ◐ ● ◔ ◇ ✖ ○ ⊘`) take their status colour. The same role
+colours apply to task statuses in `jonggrang task list`, agent statuses and
+context meters in `jonggrang link list`, and the agent table `jonggrang up` prints.
+Output to a pipe, `--json` and `NO_COLOR` stay uncoloured, as before.
 
 ## The file viewer
 
@@ -134,6 +160,11 @@ The palette lives in `jg_proto::palette`:
   first, for a preview.
 - `palette::builtin(name)`, `palette::theme_names()`,
   `palette::from_config_file(path, light)`.
+
+The board asks `tui::theme` (ratatui, in jg-cli) and `style` (ANSI escape
+codes for the text board and other commands: `ok`, `info`, `warn`,
+`error`, `review`, `accent`, `accent2`, `muted`, `sgr`) for roles; the
+plain hue helpers (`red`, `green` …) stay for output that is not themed.
 
 The viewer maps the palette to ratatui colours once, in
 `jg_view::theme` (`theme::t()`). Its own unit tests always use the

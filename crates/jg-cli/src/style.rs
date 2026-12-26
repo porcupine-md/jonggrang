@@ -1,5 +1,6 @@
 //! Terminal styling: ANSI colors when stdout is a tty (and NO_COLOR is unset),
 //! padding that ignores escape codes, relative times, terminal width.
+use jg_proto::palette::{self, Colour};
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -51,9 +52,70 @@ pub fn magenta(s: &str) -> String {
 pub fn cyan(s: &str) -> String {
     paint("36", s)
 }
-/// Black on cyan: the header badge.
+/// The header badge: bold, the theme's base (black on `terminal`) on its
+/// accent (cyan on `terminal`).
 pub fn badge(s: &str) -> String {
-    paint("1;30;46", s)
+    let p = palette::active();
+    let on = match p.base {
+        Colour::Rgb(..) => sgr(p.base, false),
+        _ => "30".into(),
+    };
+    paint(&format!("1;{on};{}", sgr(p.accent, true)), s)
+}
+
+// ── palette roles (the candi theme, see docs/themes.md). On the `terminal`
+// theme these are the plain ANSI colours above.
+
+/// SGR parameters for a palette colour, as foreground or background.
+pub fn sgr(c: Colour, bg: bool) -> String {
+    let base = if bg { 40 } else { 30 };
+    match c {
+        Colour::Reset => format!("{}", base + 9),
+        Colour::Indexed(n) if n < 8 => format!("{}", base + u16::from(n)),
+        Colour::Indexed(n) if n < 16 => format!("{}", base + 60 + u16::from(n) - 8),
+        Colour::Indexed(n) => format!("{};5;{n}", base + 8),
+        Colour::Rgb(r, g, b) => format!("{};2;{r};{g};{b}", base + 8),
+    }
+}
+
+fn role(c: Colour, s: &str) -> String {
+    paint(&sgr(c, false), s)
+}
+
+/// Done, passed (green).
+pub fn ok(s: &str) -> String {
+    role(palette::active().ok, s)
+}
+/// Running, working (cyan on `terminal`).
+pub fn info(s: &str) -> String {
+    role(palette::active().info, s)
+}
+/// Waiting (amber).
+pub fn warn(s: &str) -> String {
+    role(palette::active().warn, s)
+}
+/// Blocked, failed, needs attention (red).
+pub fn error(s: &str) -> String {
+    role(palette::active().error, s)
+}
+/// Approval, review lanes (mauve).
+pub fn review(s: &str) -> String {
+    role(palette::active().review, s)
+}
+/// Headers, ready, keys (cyan on `terminal`).
+pub fn accent(s: &str) -> String {
+    role(palette::active().accent, s)
+}
+/// Agent names (magenta on `terminal`).
+pub fn accent2(s: &str) -> String {
+    role(palette::active().accent2, s)
+}
+/// Dim text: the theme's muted colour, plain faint on `terminal`.
+pub fn muted(s: &str) -> String {
+    match palette::active().muted {
+        c @ Colour::Rgb(..) => role(c, s),
+        _ => dim(s),
+    }
 }
 
 /// Visible width (escape codes skipped; one column per char).
@@ -147,35 +209,36 @@ pub fn term_width() -> usize {
         .unwrap_or(100)
 }
 
-/// Context-use meter: `▰▰▰▱▱▱▱▱ 37%`, green / yellow / red.
+/// Context-use meter: `▰▰▰▱▱▱▱▱ 37%`, ok / warn / error.
 pub fn meter(frac: Option<f32>, cells: usize) -> String {
     let Some(f) = frac else {
-        return dim("—");
+        return muted("—");
     };
     let f = f.clamp(0.0, 1.0);
     let full = ((f * cells as f32).round() as usize).min(cells);
     let bar = format!("{}{}", "▰".repeat(full), "▱".repeat(cells - full));
     let pct = format!("{:>3.0}%", f * 100.0);
     let paint = if f > jg_proto::CONTEXT_WARN {
-        red
+        error
     } else if f >= 0.6 {
-        yellow
+        warn
     } else {
-        green
+        ok
     };
     format!("{} {}", paint(&bar), paint(&pct))
 }
 
-/// Color a task status word.
+/// Color a task status word by role: done ok, running info, waiting warn,
+/// approval review, trouble error, queued and cancelled muted.
 pub fn status_color(status: jg_proto::TaskStatus, s: &str) -> String {
     use jg_proto::TaskStatus::*;
     match status {
-        Done => green(s),
-        Running | Claimed => yellow(s),
-        Waiting => blue(s),
-        Approval => magenta(s),
-        Review | Blocked => red(s),
-        Queued | Cancelled => dim(s),
+        Done => ok(s),
+        Running | Claimed => info(s),
+        Waiting => warn(s),
+        Approval => review(s),
+        Review | Blocked => error(s),
+        Queued | Cancelled => muted(s),
     }
 }
 
@@ -194,13 +257,41 @@ pub fn status_icon(status: jg_proto::TaskStatus) -> &'static str {
     }
 }
 
-/// Color an agent status word.
+/// Color an agent status word: working info, idle ok, blocked error, done
+/// accent (as the board TUI does).
 pub fn agent_status(s: &str) -> String {
     match s {
-        "working" => yellow(s),
-        "idle" => green(s),
-        "blocked" => red(s),
-        "done" => cyan(s),
-        _ => dim(s),
+        "working" => info(s),
+        "idle" => ok(s),
+        "blocked" => error(s),
+        "done" => accent(s),
+        _ => muted(s),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sgr_maps_palette_colours() {
+        assert_eq!(sgr(Colour::Indexed(2), false), "32");
+        assert_eq!(sgr(Colour::Indexed(6), true), "46");
+        assert_eq!(sgr(Colour::Indexed(8), false), "90");
+        assert_eq!(sgr(Colour::Indexed(15), true), "107");
+        assert_eq!(sgr(Colour::Indexed(236), true), "48;5;236");
+        assert_eq!(sgr(Colour::Rgb(1, 2, 3), false), "38;2;1;2;3");
+        assert_eq!(sgr(Colour::Reset, false), "39");
+        assert_eq!(sgr(Colour::Reset, true), "49");
+    }
+
+    #[test]
+    fn terminal_roles_are_the_old_ansi_colours() {
+        let p = palette::Palette::terminal();
+        assert_eq!(sgr(p.ok, false), "32");
+        assert_eq!(sgr(p.error, false), "31");
+        assert_eq!(sgr(p.warn, false), "33");
+        assert_eq!(sgr(p.review, false), "35");
+        assert_eq!(sgr(p.accent, true), "46");
     }
 }

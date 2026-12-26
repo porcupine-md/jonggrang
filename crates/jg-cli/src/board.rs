@@ -11,11 +11,12 @@ use std::time::Duration;
 /// Board order: active work first, then trouble, then the queue, then done.
 fn paint_kind(kind: &str) -> String {
     match jg_hook::harness::get(kind).map(|s| s.color) {
-        Some(jg_hook::harness::Color::Blue) => blue(kind),
-        Some(jg_hook::harness::Color::Magenta) => magenta(kind),
-        Some(jg_hook::harness::Color::Cyan) => cyan(kind),
-        Some(jg_hook::harness::Color::Green) => green(kind),
-        Some(jg_hook::harness::Color::Yellow) => yellow(kind),
+        // The harness hues as theme roles, as the board TUI draws them.
+        Some(jg_hook::harness::Color::Blue) => info(kind),
+        Some(jg_hook::harness::Color::Magenta) => review(kind),
+        Some(jg_hook::harness::Color::Cyan) => accent2(kind),
+        Some(jg_hook::harness::Color::Green) => ok(kind),
+        Some(jg_hook::harness::Color::Yellow) => warn(kind),
         None => kind.to_string(),
     }
 }
@@ -325,7 +326,7 @@ pub fn status(p: &Project, watch: bool, json: bool) -> anyhow::Result<i32> {
         let _ = write!(
             o,
             "\x1b[H\x1b[2J{frame}{}",
-            dim("  watching · Ctrl-C to quit\n")
+            muted("  watching · Ctrl-C to quit\n")
         );
         let _ = o.flush();
         std::thread::sleep(Duration::from_secs(1));
@@ -420,22 +421,22 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     let trouble = n(TaskStatus::Review) + n(TaskStatus::Blocked);
     let mut parts = vec![format!("{} tasks", bold(&s.tasks.len().to_string()))];
     if n(TaskStatus::Done) > 0 {
-        parts.push(green(&format!("✔ {} done", n(TaskStatus::Done))));
+        parts.push(ok(&format!("✔ {} done", n(TaskStatus::Done))));
     }
     if active > 0 {
-        parts.push(yellow(&format!("● {active} active")));
+        parts.push(info(&format!("● {active} active")));
     }
     if n(TaskStatus::Waiting) > 0 {
-        parts.push(blue(&format!("◔ {} waiting", n(TaskStatus::Waiting))));
+        parts.push(warn(&format!("◔ {} waiting", n(TaskStatus::Waiting))));
     }
     if trouble > 0 {
-        parts.push(red(&format!("◆ {trouble} need attention")));
+        parts.push(error(&format!("◆ {trouble} need attention")));
     }
     if n(TaskStatus::Queued) > 0 {
-        parts.push(dim(&format!("○ {} queued", n(TaskStatus::Queued))));
+        parts.push(muted(&format!("○ {} queued", n(TaskStatus::Queued))));
     }
     if n(TaskStatus::Cancelled) > 0 {
-        parts.push(dim(&format!("⊘ {} cancelled", n(TaskStatus::Cancelled))));
+        parts.push(muted(&format!("⊘ {} cancelled", n(TaskStatus::Cancelled))));
     }
     let progress = progress_line(&s.tasks);
     o.push('\n');
@@ -443,21 +444,21 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
         " {} {}  {}\n",
         badge(" JONGGRANG "),
         bold(&p.name()),
-        dim(&p.root.display().to_string())
+        muted(&p.root.display().to_string())
     ));
-    o.push_str(&format!(" {}  {}\n", progress, parts.join(&dim("  ·  "))));
+    o.push_str(&format!(" {}  {}\n", progress, parts.join(&muted("  ·  "))));
     if let Some((c, woke)) = s.deadlock(now()) {
         let woke = woke.map(|t| format!(" · woke {t}")).unwrap_or_default();
         o.push_str(&format!(
             " {}\n",
-            red(&bold(&format!("⚠ deadlock {c}{woke}")))
+            error(&bold(&format!("⚠ deadlock {c}{woke}")))
         ));
     }
     if let Some((path, head)) = &s.summary {
         o.push_str(&format!(
             " {}  {}\n",
-            green(&bold(&format!("✔ {head}"))),
-            dim(&format!("summary: {path}"))
+            ok(&bold(&format!("✔ {head}"))),
+            muted(&format!("summary: {path}"))
         ));
     }
 
@@ -466,7 +467,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     if s.tasks.is_empty() {
         o.push_str(&format!(
             "   {}\n",
-            dim("no tasks yet: jonggrang task import <plan.yaml>")
+            muted("no tasks yet: jonggrang task import <plan.yaml>")
         ));
     }
     let status_of: HashMap<&str, TaskStatus> =
@@ -509,15 +510,15 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             .get(&t.id)
             .filter(|_| t.status == TaskStatus::Queued);
         let state = if t.status == TaskStatus::Queued && s.ready.contains(&t.id) {
-            cyan("ready")
+            accent("ready")
         } else if let Some(h) = held_by {
-            yellow(&format!("waits lease: {h}"))
+            warn(&format!("waits lease: {h}"))
         } else {
             status_color(t.status, t.status.as_str())
         };
         let who = match &t.assignee {
-            Some(a) => magenta(a),
-            None => dim("—"),
+            Some(a) => accent2(a),
+            None => muted("—"),
         };
         let deps = if t.deps.is_empty() {
             String::new()
@@ -526,12 +527,12 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 .deps
                 .iter()
                 .map(|d| match status_of.get(d.as_str()) {
-                    Some(TaskStatus::Done) => green(d),
-                    Some(st) if st.is_active() => yellow(d),
-                    _ => dim(d),
+                    Some(TaskStatus::Done) => ok(d),
+                    Some(st) if st.is_active() => info(d),
+                    _ => muted(d),
                 })
                 .collect();
-            format!("{} {}", dim("⤷"), ds.join(" "))
+            format!("{} {}", muted("⤷"), ds.join(" "))
         };
         let fixed = 3 + id_w + 2 + title_w + 2 + 8 + 2 + 10 + 2 + deps_w + 2;
         let globs_w = w.saturating_sub(fixed).max(10);
@@ -539,7 +540,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             t.note
                 .as_deref()
                 .filter(|n| !n.is_empty() && !n.contains('\n') && n.len() <= 12)
-                .map(|c| dim(&format!("commit {c}")))
+                .map(|c| muted(&format!("commit {c}")))
                 .unwrap_or_default()
         } else {
             fit_list(&t.paths, globs_w)
@@ -563,7 +564,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             o.push_str(&format!(
                 "  {}  {}\n",
                 " ".repeat(id_w + 2),
-                blue(&trunc(
+                warn(&trunc(
                     &format!(
                         "⏳ waiting on {}{reason} · {}",
                         Snapshot::wait_target(wt),
@@ -579,7 +580,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 o.push_str(&format!(
                     "  {}  {}\n",
                     " ".repeat(id_w + 2),
-                    magenta(&trunc(&format!("◇ {lanes}"), w.saturating_sub(id_w + 6)))
+                    review(&trunc(&format!("◇ {lanes}"), w.saturating_sub(id_w + 6)))
                 ));
             }
         }
@@ -590,7 +591,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     o.push_str(&format!(
                         "  {}  {}\n",
                         " ".repeat(id_w + 2),
-                        red(&trunc(
+                        error(&trunc(
                             &format!("↳ {}", line.trim()),
                             w.saturating_sub(id_w + 6)
                         ))
@@ -603,7 +604,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
     // ── agents
     section(&mut o, "AGENTS", w);
     if s.agents.is_empty() {
-        o.push_str(&format!("   {}\n", dim("no agents: jonggrang up")));
+        o.push_str(&format!("   {}\n", muted("no agents: jonggrang up")));
     } else {
         let current: HashMap<&str, &str> = s
             .tasks
@@ -620,7 +621,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
             .max(4);
         o.push_str(&format!(
             "   {}\n",
-            dim(&format!(
+            muted(&format!(
                 "{}  {:<6}  {:<8}  {:<8}  {:<5}  {:<16}  {:<12}  seen",
                 pad("name", name_w),
                 "kind",
@@ -641,31 +642,31 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     .unwrap_or_else(|| a.status.clone())
             };
             let shown = s.shown_name(a);
-            let name = if hidden { dim(&shown) } else { bold(&shown) };
+            let name = if hidden { muted(&shown) } else { bold(&shown) };
             let kind = match s.models.get(&a.id).map(|m| m.label()) {
-                Some(l) if !l.is_empty() => format!("{} {}", paint_kind(&a.kind), dim(&l)),
+                Some(l) if !l.is_empty() => format!("{} {}", paint_kind(&a.kind), muted(&l)),
                 _ => paint_kind(&a.kind),
             };
             let task = current
                 .get(a.name.as_str())
                 .map(|t| bold(t))
-                .unwrap_or_else(|| dim("—"));
+                .unwrap_or_else(|| muted("—"));
             let mark = if hidden { "\u{25cc} " } else { "  " };
             let stuck = s
                 .stuck
                 .get(&a.id)
-                .map(|r| format!("  {}", red(&format!("stuck: {r}"))))
+                .map(|r| format!("  {}", error(&format!("stuck: {r}"))))
                 .unwrap_or_default();
             o.push_str(&format!(
                 " {mark}{}  {}  {}  {}  {}  {}  {}  {}{stuck}\n",
                 pad(&name, name_w),
                 pad(&kind, 6),
-                pad(&dim(a.role.as_str()), 8),
+                pad(&muted(a.role.as_str()), 8),
                 pad(&agent_status(&st), 8),
                 pad(&task, 5),
                 pad(&meter(a.context_used, 10), 16),
-                pad(&dim(&usage_cell(s.usage.get(&a.id))), 12),
-                dim(&ago(a.last_seen))
+                pad(&muted(&usage_cell(s.usage.get(&a.id))), 12),
+                muted(&ago(a.last_seen))
             ));
         }
     }
@@ -701,7 +702,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                     format!(
                         "{}  {}",
                         bold(&id_cell(task, id_w)),
-                        magenta(&pad(holder, hw))
+                        accent2(&pad(holder, hw))
                     )
                 } else {
                     " ".repeat(id_w + 2 + hw)
@@ -736,19 +737,19 @@ fn fit_list(items: &[String], w: usize) -> String {
         if width(&out) + sep.len() + it.chars().count() + suffix.len() > w {
             let rest = items.len() - i;
             if out.is_empty() {
-                return dim(&trunc(it, w));
+                return muted(&trunc(it, w));
             }
-            return format!("{}{}", dim(&out), dim(&format!(" +{rest}")));
+            return format!("{}{}", muted(&out), muted(&format!(" +{rest}")));
         }
         out.push_str(sep);
         out.push_str(it);
     }
-    dim(&out)
+    muted(&out)
 }
 
 fn section(o: &mut String, title: &str, w: usize) {
     let rule = "─".repeat(w.saturating_sub(title.len() + 5).min(100));
-    o.push_str(&format!("\n {} {}\n", bold(title), dim(&rule)));
+    o.push_str(&format!("\n {} {}\n", accent(&bold(title)), muted(&rule)));
 }
 
 /// The header's bar plus its one label, e.g. "████░░ 3/5 (1 cancelled)".
@@ -757,7 +758,7 @@ fn progress_line(tasks: &[Task]) -> String {
     format!(
         "{} {}",
         progress_bar(finished, tasks.len().max(1), 20),
-        dim(&label)
+        muted(&label)
     )
 }
 
@@ -766,24 +767,28 @@ fn progress_bar(done: usize, total: usize, cells: usize) -> String {
     let full = (done * cells + total / 2) / total;
     format!(
         "{}{}",
-        green(&"█".repeat(full)),
-        dim(&"░".repeat(cells - full.min(cells)))
+        if full >= cells {
+            ok(&"█".repeat(full))
+        } else {
+            accent(&"█".repeat(full))
+        },
+        muted(&"░".repeat(cells - full.min(cells)))
     )
 }
 
 fn event_line(e: &Event, w: usize) -> String {
     let kind = if e.kind.ends_with(".done") || e.kind.ends_with(".delivered") {
-        green(&e.kind)
+        ok(&e.kind)
     } else if e.kind.contains("deadlock") {
-        red(&e.kind)
+        error(&e.kind)
     } else if e.kind.contains("waiting") || e.kind.contains("resumed") || e.kind.contains("woken") {
-        blue(&e.kind)
+        warn(&e.kind)
     } else if e.kind.contains("blocked") || e.kind.contains("review") || e.kind.contains("fail") {
-        red(&e.kind)
+        error(&e.kind)
     } else if e.kind.starts_with("link.") {
-        cyan(&e.kind)
+        accent(&e.kind)
     } else if e.kind.contains("claimed") || e.kind.contains("running") {
-        yellow(&e.kind)
+        info(&e.kind)
     } else {
         e.kind.clone()
     };
@@ -796,12 +801,12 @@ fn event_line(e: &Event, w: usize) -> String {
         .join(" ");
     let head = format!(
         "{}  {}  {}",
-        dim(&format!("{:>4}", ago(e.at))),
+        muted(&format!("{:>4}", ago(e.at))),
         pad(&kind, 16),
-        pad(&magenta(&who), 14)
+        pad(&accent2(&who), 14)
     );
     let room = w.saturating_sub(width(&head) + 2);
-    format!("{head}  {}", dim(&trunc(&detail, room)))
+    format!("{head}  {}", muted(&trunc(&detail, room)))
 }
 
 pub fn event_detail(d: &Value) -> String {

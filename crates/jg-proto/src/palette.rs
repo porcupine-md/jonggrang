@@ -216,8 +216,11 @@ impl Palette {
             subtext: i(GRAY),
             muted: i(DARK_GRAY),
             accent: i(CYAN),
-            accent2: i(YELLOW),
-            selection: i(DARK_GRAY),
+            // Agent names were magenta on the board before themes.
+            accent2: i(MAGENTA),
+            // The board's selected-row background before themes (a dark
+            // gray from the 256-colour cube: ANSI dark gray is too bright).
+            selection: i(236),
             border: i(DARK_GRAY),
             border_focus: i(CYAN),
             ok: i(GREEN),

@@ -9,13 +9,15 @@ use crate::engine::Engine;
 use crate::project::Project;
 use crate::style::{now, trunc};
 use jg_proto::*;
+
+mod theme;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
     KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
@@ -192,33 +194,23 @@ pub fn selected(d: &Data, ui: &Ui) -> Option<usize> {
 // ───────────────────────────── styles ─────────────────────────────
 
 fn dim() -> Style {
-    Style::new().fg(Color::DarkGray)
+    Style::new().fg(theme::muted())
 }
 fn accent() -> Style {
-    Style::new().fg(Color::Cyan)
+    Style::new().fg(theme::accent())
 }
 
 /// Board glyph and color for a task status.
 pub fn task_glyph(s: TaskStatus) -> (&'static str, Color) {
     match s {
-        TaskStatus::Queued => ("○", Color::Gray),
-        TaskStatus::Running => ("◐", Color::Yellow),
-        TaskStatus::Claimed => ("●", Color::Yellow),
-        TaskStatus::Waiting => ("◔", Color::LightBlue),
-        TaskStatus::Approval => ("◇", Color::Magenta),
-        TaskStatus::Done => ("✔", Color::Green),
-        TaskStatus::Cancelled => ("⊘", Color::DarkGray),
-        TaskStatus::Review | TaskStatus::Blocked => ("✖", Color::Red),
-    }
-}
-
-fn agent_color(st: &str) -> Color {
-    match st {
-        "working" => Color::Yellow,
-        "idle" => Color::Green,
-        "blocked" => Color::Red,
-        "done" => Color::Cyan,
-        _ => Color::DarkGray,
+        TaskStatus::Queued => ("○", theme::status(s)),
+        TaskStatus::Running => ("◐", theme::status(s)),
+        TaskStatus::Claimed => ("●", theme::status(s)),
+        TaskStatus::Waiting => ("◔", theme::status(s)),
+        TaskStatus::Approval => ("◇", theme::status(s)),
+        TaskStatus::Done => ("✔", theme::status(s)),
+        TaskStatus::Cancelled => ("⊘", theme::status(s)),
+        TaskStatus::Review | TaskStatus::Blocked => ("✖", theme::status(s)),
     }
 }
 
@@ -248,21 +240,31 @@ fn heading(title: &str, right: &str, w: u16) -> Line<'static> {
         format!(" {right} ──")
     };
     let fill = w.saturating_sub(left.chars().count() + right.chars().count());
+    let rule = Style::new().fg(theme::border());
     Line::from(vec![
-        Span::styled("── ", dim()),
-        Span::styled(title.to_string(), Style::new().bold()),
+        Span::styled("── ", rule),
+        Span::styled(title.to_string(), accent().bold()),
         Span::raw(" "),
-        Span::styled("─".repeat(fill), dim()),
+        Span::styled("─".repeat(fill), rule),
         Span::styled(right, dim()),
     ])
 }
 
+/// Accent while work remains, ok once every task is finished.
 fn progress(done: usize, total: usize, cells: usize) -> Vec<Span<'static>> {
+    let fill = if total > 0 && done >= total {
+        theme::ok()
+    } else {
+        theme::accent()
+    };
     let total = total.max(1);
     let full = (done * cells + total / 2) / total;
     vec![
-        Span::styled("█".repeat(full.min(cells)), Style::new().fg(Color::Green)),
-        Span::styled("░".repeat(cells - full.min(cells)), dim()),
+        Span::styled("█".repeat(full.min(cells)), Style::new().fg(fill)),
+        Span::styled(
+            "░".repeat(cells - full.min(cells)),
+            Style::new().fg(theme::border()),
+        ),
     ]
 }
 
@@ -310,6 +312,10 @@ const PAGER_HINTS: &[Hint] = &[
 
 pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
     let area = f.area();
+    if !matches!(ui.view, View::Diff { .. }) {
+        // The theme's background and text under everything the board draws.
+        f.render_widget(Block::new().style(theme::screen()), area);
+    }
     match &ui.view {
         View::Diff { task, view } => draw_diff(f, area, d, task, view),
         View::Links { scroll } => draw_links(f, area, d, *scroll),
@@ -358,7 +364,7 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(text, Style::new().fg(Color::White).bg(Color::Red).bold()),
+                Span::styled(text, theme::on(theme::error()).bold()),
             ])),
             banner,
         );
@@ -370,7 +376,7 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(text, Style::new().fg(Color::Black).bg(Color::Green).bold()),
+                Span::styled(text, theme::on(theme::ok()).bold()),
             ])),
             banner,
         );
@@ -380,7 +386,7 @@ fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
                 Span::raw(" "),
                 Span::styled(
                     format!(" ✔ all done · {} task(s) ", d.snap.tasks.len()),
-                    Style::new().fg(Color::Black).bg(Color::Green).bold(),
+                    theme::on(theme::ok()).bold(),
                 ),
             ])),
             banner,
@@ -407,10 +413,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
     let n = |s: TaskStatus| c.get(&s).copied().unwrap_or(0);
     let mut l1 = vec![
         Span::raw(" "),
-        Span::styled(
-            " JONGGRANG ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        ),
+        Span::styled(" JONGGRANG ", theme::on(theme::accent()).bold()),
         Span::raw(" "),
         Span::styled(d.project.clone(), Style::new().bold()),
     ];
@@ -427,7 +430,11 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
     if !tail.is_empty() {
         let pad = w.saturating_sub(Line::from(l1.clone()).width() + tail.chars().count() + 1);
         l1.push(Span::raw(" ".repeat(pad)));
-        let color = if urgent { Color::Red } else { Color::Yellow };
+        let color = if urgent {
+            theme::error()
+        } else {
+            theme::warn()
+        };
         l1.push(Span::styled(tail, Style::new().fg(color).bold()));
     }
     let total = d.snap.tasks.len();
@@ -466,7 +473,11 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
     }
     if let Some((b, failed)) = crate::ci::header_badge() {
         l2.push(Span::raw("  "));
-        let col = if failed { Color::Red } else { Color::Gray };
+        let col = if failed {
+            theme::error()
+        } else {
+            theme::subtext()
+        };
         l2.push(Span::styled(b, Style::new().fg(col)));
     }
     f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), r);
@@ -599,7 +610,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         let is_sel = Some(i) == sel;
         let (g, col) = task_glyph(t.status);
         let ready = t.status == TaskStatus::Queued && d.snap.ready.contains(&t.id);
-        let gcol = if ready { Color::Cyan } else { col };
+        let gcol = if ready { theme::accent() } else { col };
         let mut spans = vec![
             Span::styled(if is_sel { "▍" } else { " " }, accent()),
             Span::styled(format!("{g} "), Style::new().fg(gcol)),
@@ -624,7 +635,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             let mark = format!("lease:{h} ");
             let mw = Line::raw(mark.as_str()).width();
             if mw + 4 <= tw {
-                spans.push(Span::styled(mark, Style::new().fg(Color::Yellow)));
+                spans.push(Span::styled(mark, Style::new().fg(theme::warn())));
                 tw -= mw;
             }
         }
@@ -641,7 +652,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             let mark = format!("⏳{on} ");
             let mw = Line::raw(mark.as_str()).width();
             if mw + 4 <= tw {
-                spans.push(Span::styled(mark, Style::new().fg(Color::LightBlue)));
+                spans.push(Span::styled(mark, Style::new().fg(theme::warn())));
                 tw -= mw;
             }
         }
@@ -649,7 +660,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         if who_w > 0 {
             spans.push(Span::raw("  "));
             spans.push(match &t.assignee {
-                Some(a) => Span::styled(padr(a, who_w), Style::new().fg(Color::Magenta)),
+                Some(a) => Span::styled(padr(a, who_w), Style::new().fg(theme::accent2())),
                 None => Span::styled(padr("—", who_w), dim()),
             });
         }
@@ -668,9 +679,9 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                 }
                 left -= piece.chars().count();
                 let c = match status_of.get(dep.as_str()) {
-                    Some(TaskStatus::Done) => Color::Green,
-                    Some(s) if s.is_active() => Color::Yellow,
-                    _ => Color::DarkGray,
+                    Some(TaskStatus::Done) => theme::ok(),
+                    Some(s) if s.is_active() => theme::info(),
+                    _ => theme::muted(),
                 };
                 spans.push(Span::styled(piece, Style::new().fg(c)));
             }
@@ -679,7 +690,7 @@ fn draw_tasks(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         if is_sel {
             line = line.style(
                 Style::new()
-                    .bg(Color::Indexed(236))
+                    .bg(theme::selection())
                     .add_modifier(Modifier::BOLD),
             );
         }
@@ -706,11 +717,15 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
         Span::raw(trunc(&goal, w.saturating_sub(5 + t.id.chars().count()))),
     ])];
     let second = match t.status {
-        TaskStatus::Review | TaskStatus::Blocked => last_line(t.note.as_deref())
-            .map(|n| Span::styled(trunc(&format!("   ↳ {n}"), w), Style::new().fg(Color::Red))),
+        TaskStatus::Review | TaskStatus::Blocked => last_line(t.note.as_deref()).map(|n| {
+            Span::styled(
+                trunc(&format!("   ↳ {n}"), w),
+                Style::new().fg(theme::error()),
+            )
+        }),
         TaskStatus::Approval => Some(Span::styled(
             trunc(&format!("   ◇ awaiting review{}", review_by(d, t)), w),
-            Style::new().fg(Color::Magenta),
+            Style::new().fg(theme::review()),
         )),
         TaskStatus::Done => t
             .note
@@ -724,7 +739,7 @@ fn draw_strip(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                     &format!("   ⏳ {}", wait_text(wt, d.now)),
                     w.saturating_sub(1),
                 ),
-                Style::new().fg(Color::LightBlue),
+                Style::new().fg(theme::warn()),
             )
         }),
         _ => {
@@ -796,16 +811,19 @@ fn current_tasks(d: &Data) -> HashMap<&str, &str> {
         .collect()
 }
 
+/// A harness's colour, from the theme: each harness keeps its own hue
+/// (blue, mauve, mint, green, amber), in the theme's shade.
 fn kind_color(kind: &str) -> Color {
-    match jg_hook::harness::get(kind).map(|s| s.color) {
-        Some(jg_hook::harness::Color::Blue) => Color::Blue,
-        Some(jg_hook::harness::Color::Magenta) => Color::Magenta,
-        Some(jg_hook::harness::Color::Cyan) => Color::Cyan,
-        Some(jg_hook::harness::Color::Green) => Color::Green,
-        Some(jg_hook::harness::Color::Yellow) => Color::Yellow,
+    let p = theme::pal();
+    theme::col(match jg_hook::harness::get(kind).map(|s| s.color) {
+        Some(jg_hook::harness::Color::Blue) => p.info,
+        Some(jg_hook::harness::Color::Magenta) => p.review,
+        Some(jg_hook::harness::Color::Cyan) => p.accent2,
+        Some(jg_hook::harness::Color::Green) => p.ok,
+        Some(jg_hook::harness::Color::Yellow) => p.warn,
         // Non-claude used to render magenta.
-        None => Color::Magenta,
-    }
+        None => p.review,
+    })
 }
 
 fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
@@ -844,9 +862,9 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 .unwrap_or_else(|| a.status.clone())
         };
         let col = if hidden {
-            Color::DarkGray
+            theme::muted()
         } else {
-            agent_color(&st)
+            theme::agent(&st)
         };
         let mark = if i == sel {
             " \u{25b8} "
@@ -856,7 +874,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             " \u{25cf} "
         };
         let name_style = if hidden {
-            Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM)
+            Style::new().fg(theme::muted()).add_modifier(Modifier::DIM)
         } else {
             Style::new().bold()
         };
@@ -884,15 +902,12 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             Some(c) => {
                 let c = c.clamp(0.0, 1.0);
                 let full = ((c * cells as f32).round() as usize).min(cells);
-                let cc = if c > CONTEXT_WARN {
-                    Color::Red
-                } else if c >= 0.6 {
-                    Color::Yellow
-                } else {
-                    Color::Green
-                };
+                let cc = theme::context(c);
                 spans.push(Span::styled("▰".repeat(full), Style::new().fg(cc)));
-                spans.push(Span::styled("▱".repeat(cells - full), dim()));
+                spans.push(Span::styled(
+                    "▱".repeat(cells - full),
+                    Style::new().fg(theme::border()),
+                ));
                 spans.push(Span::styled(
                     format!(" {:>3.0}%", c * 100.0),
                     Style::new().fg(cc),
@@ -918,7 +933,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         if let Some(r) = d.snap.stuck.get(&a.id) {
             spans.push(Span::styled(
                 format!("  stuck: {r}"),
-                Style::new().fg(Color::Red),
+                Style::new().fg(theme::error()),
             ));
         }
         lines.push(Line::from(spans));
@@ -953,7 +968,7 @@ fn message_line(m: &Message, now: i64, w: usize) -> Line<'static> {
     let room = w.saturating_sub(head.chars().count() + who.chars().count() + 2);
     Line::from(vec![
         Span::styled(head, dim()),
-        Span::styled(who, Style::new().fg(Color::Magenta)),
+        Span::styled(who, Style::new().fg(theme::accent2())),
         Span::raw("  "),
         Span::styled(
             trunc(&body, room),
@@ -968,9 +983,9 @@ fn message_line(m: &Message, now: i64, w: usize) -> Line<'static> {
 
 fn event_color(kind: &str) -> Color {
     if kind.ends_with(".done") || kind.ends_with(".delivered") {
-        Color::Green
+        theme::ok()
     } else if kind.contains("waiting") || kind.contains("resumed") || kind.contains("woken") {
-        Color::LightBlue
+        theme::warn()
     } else if kind.contains("deadlock")
         || kind.contains("blocked")
         || kind.contains("review")
@@ -978,13 +993,13 @@ fn event_color(kind: &str) -> Color {
         || kind.contains("reclaimed")
         || kind.contains("violation")
     {
-        Color::Red
+        theme::error()
     } else if kind.starts_with("link.") {
-        Color::Cyan
+        theme::accent()
     } else if kind.contains("claimed") || kind.contains("running") {
-        Color::Yellow
+        theme::info()
     } else {
-        Color::Gray
+        theme::subtext()
     }
 }
 
@@ -1011,7 +1026,7 @@ fn draw_recent(f: &mut Frame, r: Rect, d: &Data) {
             Span::styled(head, dim()),
             Span::styled(padr(&e.kind, kind_w), Style::new().fg(event_color(&e.kind))),
             Span::raw(" "),
-            Span::styled(who, Style::new().fg(Color::Magenta)),
+            Span::styled(who, Style::new().fg(theme::accent2())),
             Span::raw("  "),
             Span::styled(trunc(&detail, w.saturating_sub(used)), dim()),
         ]));
@@ -1024,7 +1039,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     let block = Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(dim());
+        .border_style(Style::new().fg(theme::border()));
     let Some(t) = sel.and_then(|i| d.snap.tasks.get(i)) else {
         f.render_widget(
             Paragraph::new(Line::styled(" nothing selected", dim())).block(block.title(" DETAIL ")),
@@ -1034,7 +1049,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     };
     let title = Line::from(vec![
         Span::raw(" "),
-        Span::styled(t.id.clone(), Style::new().bold().fg(Color::Cyan)),
+        Span::styled(t.id.clone(), accent().bold()),
         Span::styled(" · ", dim()),
         Span::styled(
             trunc(&t.title, (r.width as usize).saturating_sub(t.id.len() + 8)),
@@ -1059,12 +1074,12 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     {
         head.push(Span::styled(
             format!(" (waits lease: {h})"),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(theme::warn()),
         ));
     }
     if let Some(a) = &t.assignee {
         head.push(Span::styled("  ", dim()));
-        head.push(Span::styled(a.clone(), Style::new().fg(Color::Magenta)));
+        head.push(Span::styled(a.clone(), Style::new().fg(theme::accent2())));
     }
     head.push(Span::styled(
         format!("  · {} ago", ago(d.now, t.updated_at)),
@@ -1078,7 +1093,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     {
         lines.push(Line::styled(
             format!("⏳ {}", wait_text(wt, d.now)),
-            Style::new().fg(Color::LightBlue),
+            Style::new().fg(theme::warn()),
         ));
     }
     let mut route = t.role.as_str().to_string();
@@ -1098,7 +1113,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             let (g, c) = status_of
                 .get(dep.as_str())
                 .map(|s| task_glyph(*s))
-                .unwrap_or(("?", Color::DarkGray));
+                .unwrap_or(("?", theme::muted()));
             spans.push(Span::styled(format!("{g} {dep}  "), Style::new().fg(c)));
         }
         lines.push(Line::from(spans));
@@ -1124,9 +1139,9 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     }
     for p in &t.paths {
         let c = if held.contains(&p.as_str()) {
-            Color::Green
+            theme::ok()
         } else {
-            Color::Gray
+            theme::subtext()
         };
         paths.push(Span::styled(format!("{p}  "), Style::new().fg(c)));
     }
@@ -1142,7 +1157,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
     } else {
         lease.push(Span::styled(
             format!("{} held", held.len()),
-            Style::new().fg(Color::Green),
+            Style::new().fg(theme::ok()),
         ));
         if !extra.is_empty() {
             lease.push(Span::styled(format!("  +{}", extra.join("  ")), dim()));
@@ -1167,7 +1182,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             if let Some(c) = &t.note {
                 lines.push(Line::from(vec![
                     label("commit"),
-                    Span::styled(c.clone(), Style::new().fg(Color::Green)),
+                    Span::styled(c.clone(), Style::new().fg(theme::ok())),
                 ]));
             }
         }
@@ -1176,7 +1191,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
             if let Some(c) = &t.note {
                 lines.push(Line::from(vec![
                     label("commit"),
-                    Span::styled(c.clone(), Style::new().fg(Color::Magenta)),
+                    Span::styled(c.clone(), Style::new().fg(theme::review())),
                 ]));
             }
             lines.push(Line::from(vec![
@@ -1193,7 +1208,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                         ),
                         None => "unclaimed: idle reviewers are prompted".to_string(),
                     },
-                    Style::new().fg(Color::Magenta),
+                    Style::new().fg(theme::review()),
                 ),
             ]));
         }
@@ -1208,7 +1223,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                     lines.push(Line::styled(
                         format!("  {l}"),
                         if red {
-                            Style::new().fg(Color::Red)
+                            Style::new().fg(theme::error())
                         } else {
                             dim()
                         },
@@ -1235,7 +1250,7 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
                 Span::raw(" "),
                 Span::styled(
                     e.agent.clone().unwrap_or_default(),
-                    Style::new().fg(Color::Magenta),
+                    Style::new().fg(theme::accent2()),
                 ),
             ]));
         }
@@ -1251,8 +1266,8 @@ fn draw_detail(f: &mut Frame, r: Rect, d: &Data, sel: Option<usize>) {
 fn draw_status(f: &mut Frame, r: Rect, d: &Data, ui: &Ui) {
     let line = if let Some(m) = &ui.flash {
         Line::from(vec![
-            Span::styled(" ▸ ", Style::new().fg(Color::Yellow)),
-            Span::styled(m.clone(), Style::new().fg(Color::Yellow)),
+            Span::styled(" ▸ ", Style::new().fg(theme::warn())),
+            Span::raw(m.clone()),
         ])
     } else if let Some((at, s)) = d.log.last() {
         Line::from(vec![
@@ -1338,13 +1353,10 @@ fn draw_help(f: &mut Frame, area: Rect) {
     );
     f.render_widget(Clear, r);
     f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(accent())
-                .title(Line::from(" help ").bold()),
-        ),
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .style(theme::panel())
+            .block(popup_block(" help ")),
         r,
     );
 }
@@ -1425,15 +1437,20 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
     );
     f.render_widget(Clear, r);
     f.render_widget(
-        Paragraph::new(lines).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(accent())
-                .title(Line::from(" agent ").bold()),
-        ),
+        Paragraph::new(lines)
+            .style(theme::panel())
+            .block(popup_block(" agent ")),
         r,
     );
+}
+
+/// A popup's frame: rounded, in the focus border colour, accent title.
+fn popup_block(title: &'static str) -> Block<'static> {
+    Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::border_focus()))
+        .title(Span::styled(title, accent().bold()))
 }
 
 /// Full-screen pager with a title line and the pager hint bar.
@@ -1505,10 +1522,7 @@ pub fn prepare(ui: &mut Ui, area: Rect) {
 
 fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
     let head = Line::from(vec![
-        Span::styled(
-            " LINK ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        ),
+        Span::styled(" LINK ", theme::on(theme::accent()).bold()),
         Span::styled(format!("  last {} message(s)", d.messages.len()), dim()),
     ]);
     let mut body: Vec<Line<'static>> = Vec::new();
@@ -1520,11 +1534,11 @@ fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
             Span::styled(format!(" {:>3} ", ago(d.now, m.at)), dim()),
             Span::styled(
                 format!("{} → {}", m.from, m.to),
-                Style::new().fg(Color::Magenta),
+                Style::new().fg(theme::accent2()),
             ),
             Span::styled(
                 if m.read { "" } else { "  unread" },
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(theme::warn()),
             ),
         ]));
         for l in m.body.lines() {
@@ -1536,12 +1550,12 @@ fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
 
 fn mem_kind_color(kind: &str) -> Color {
     match kind {
-        "decision" => Color::Cyan,
-        "gotcha" => Color::Yellow,
-        "convention" => Color::Blue,
-        "module" => Color::Magenta,
-        "fact" => Color::Green,
-        _ => Color::DarkGray,
+        "decision" => theme::accent(),
+        "gotcha" => theme::warn(),
+        "convention" => theme::info(),
+        "module" => theme::review(),
+        "fact" => theme::ok(),
+        _ => theme::muted(),
     }
 }
 
@@ -1555,10 +1569,7 @@ fn draw_memory(f: &mut Frame, area: Rect, d: &Data, nodes: &[MemNode], sel: usiz
     ])
     .areas(area);
     let title = Line::from(vec![
-        Span::styled(
-            " MEMORY ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        ),
+        Span::styled(" MEMORY ", theme::on(theme::accent()).bold()),
         Span::styled(
             format!("  {} current node(s), newest first", nodes.len()),
             dim(),
@@ -1594,7 +1605,11 @@ fn draw_memory(f: &mut Frame, area: Rect, d: &Data, nodes: &[MemNode], sel: usiz
             Span::styled(at, dim()),
         ]);
         if i == sel {
-            line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+            line = line.style(
+                Style::new()
+                    .bg(theme::selection())
+                    .add_modifier(Modifier::BOLD),
+            );
         }
         body.push(line);
     }
@@ -1610,10 +1625,7 @@ fn draw_memory(f: &mut Frame, area: Rect, d: &Data, nodes: &[MemNode], sel: usiz
 fn draw_mem_node(f: &mut Frame, area: Rect, n: &MemNode, scroll: usize) {
     let c = mem_kind_color(&n.kind);
     let head = Line::from(vec![
-        Span::styled(
-            " MEMORY ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        ),
+        Span::styled(" MEMORY ", theme::on(theme::accent()).bold()),
         Span::styled(
             format!(" {} {} ", crate::memory::kind_glyph(&n.kind), n.kind),
             Style::new().fg(c),
