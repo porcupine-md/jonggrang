@@ -271,6 +271,8 @@ sends the lead a link message from `bot` with the author, the issue or
 pull request and its URL. The lead answers with `link_send` to `bot`,
 starting with the question's tag (`[relay r7]`). At the next poll the bot
 posts the answer as a comment: `@author answer from the lead (<name>): …`.
+Only the lead's messages are posted: a message to `bot` from any other
+agent (a worker, a reviewer) is dropped and noted in the bot's log.
 
 - **Untrusted text**: the comment reaches the lead between marker lines
   with a random nonce, framed as a request from that maintainer that the
