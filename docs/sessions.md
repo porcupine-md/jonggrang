@@ -163,6 +163,8 @@ team's space in its current session and runs `jonggrang up --session
 with the same name, task and leases. An agent that held a task gets a
 `▶ resume` prompt; a busy one loses its live context, as with `team apply
 --now`. The target is created when missing and started when stopped.
+If closing the old space fails, the move stops there and changes nothing:
+the team keeps running where it was, so you can retry.
 `.jonggrang/runtime.json` and the [recent projects](#recent-projects) entry
 then name the target. Only this team's space is closed: other spaces and
 the old session keep running (stop an empty one with `jonggrang runtime

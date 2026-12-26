@@ -274,6 +274,12 @@ pub fn plan(
 /// Do the move: the ledger and runtime.json first, then close the old
 /// space, then `up` in the target.
 pub fn execute(p: &Project, plan: &MovePlan, rt: &dyn Runtime, json: bool) -> anyhow::Result<i32> {
+    // Close the old space first: if that fails the team still runs where
+    // it was, so the ledger, inboxes and runtime.json must stay untouched
+    // (a retry then finds it, and up never starts a second team). Only
+    // after the old agents are dead may their resume prompts be queued:
+    // a live agent would read one through its hook just before dying.
+    rt.close_space(&plan.from, &plan.workspace)?;
     // The agents restart with a fresh context: mark them gone (up
     // re-registers them by name, same ids) and queue the resume prompt
     // for each that keeps a task; the board delivers it after the kickoff.
@@ -304,7 +310,6 @@ pub fn execute(p: &Project, plan: &MovePlan, rt: &dyn Runtime, json: bool) -> an
         json!({ "from": plan.from, "to": plan.to, "workspace": plan.workspace }),
     );
     point_runtime_at(&p.root, &plan.to)?;
-    rt.close_space(&plan.from, &plan.workspace)?;
     rt.up(&p.root, &plan.to, json)
 }
 
@@ -466,6 +471,7 @@ mod tests {
         spaces: Vec<(String, String)>,
         target: Option<Target>,
         up_code: i32,
+        close_fails: bool,
     }
 
     impl Runtime for Fake {
@@ -477,6 +483,9 @@ mod tests {
         }
         fn close_space(&self, s: &str, w: &str) -> anyhow::Result<()> {
             self.calls.borrow_mut().push(format!("close {s} {w}"));
+            if self.close_fails {
+                anyhow::bail!("workspace.close failed");
+            }
             Ok(())
         }
         fn up(&self, _: &Path, to: &str, _: bool) -> anyhow::Result<i32> {
@@ -647,6 +656,49 @@ mod tests {
         assert_eq!(
             crate::runtime::recorded_workspace(dir.path()).as_deref(),
             Some("w1")
+        );
+    }
+
+    #[test]
+    fn a_failed_close_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "default");
+        let rt = Fake {
+            close_fails: true,
+            ..fake("default", Target::Running)
+        };
+        let mut plan = plan(&p, "scratch", &rt).unwrap().unwrap();
+        plan.agents[1].task = Some("t7".into());
+        let before: Vec<_> = p
+            .ledger
+            .list_agents()
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.id, a.status))
+            .collect();
+        assert!(execute(&p, &plan, &rt, true).is_err());
+        assert_eq!(*rt.calls.borrow(), ["close default w1"], "no up");
+        let after: Vec<_> = p
+            .ledger
+            .list_agents()
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.id, a.status))
+            .collect();
+        assert_eq!(before, after, "agent statuses untouched");
+        assert!(p.inbox.unread("a2").unwrap().is_empty(), "no resume queued");
+        let v: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(crate::link::runtime_file(dir.path())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["session"], "default");
+        assert_eq!(v["workspace"], "w1");
+        assert_eq!(v["socket"], "/nowhere");
+        // A retry still finds the team.
+        assert!(
+            super::plan(&p, "scratch", &fake("default", Target::Running))
+                .unwrap()
+                .is_ok()
         );
     }
 
