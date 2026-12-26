@@ -61,8 +61,8 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 5. If messages arrived, call `link_inbox` and act on them.
 6. Call `task_done` with a `commit` object `{context, what, why, tradeoff,
    caveats}` (the repo's commit convention: it becomes the `Context:` …
-   `Caveats:` lines of the task commit) and learnings if any (see Memory).
-   Then call `task_next` again.
+   `Caveats:` lines of the task commit) and learnings if any (see Memory). Gate
+   passed: end your turn; the board prompts you with the next task (fresh session).
 
 You may stop only when you have no claimed or running task: finish it (`task_done`),
 wait (`task_wait`), hand it off (`task_handoff`) or block it (`task_block`).

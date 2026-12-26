@@ -733,7 +733,7 @@ impl Server<'_> {
                 _ => String::new(),
             };
             Ok(format!(
-                "{what}: task {} is now {}. Leases released; call task_next for more work.{mem}{left}{iso}",
+                "{what}: task {} is now {}. Leases released. End your turn now: the board prompts you with the next task (in a fresh session when fresh_after_task is on).{mem}{left}{iso}",
                 t.id,
                 t.status.as_str()
             ))
