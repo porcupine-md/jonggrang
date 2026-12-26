@@ -963,6 +963,23 @@ fn restart_live(p: &Project, r: &Running, x: &RestartPick, json: bool) -> anyhow
     Ok(())
 }
 
+/// Restart idle agent `id` in place with a fresh session, without a
+/// broadcast: no "left" / "is back" message reaches the other agents
+/// (their unread mail would refuse their `task_done`). Re-parks it when it
+/// was hidden. For the board's fresh-after-task round.
+pub(crate) fn restart_quiet(p: &Project, id: &str) -> anyhow::Result<()> {
+    let info = p.ledger.get_agent(id)?;
+    let r = running(p)?;
+    let x = RestartPick {
+        id: info.id.clone(),
+        name: info.name.clone(),
+        working: false,
+        gone: info.status == "gone" || info.pane_id.is_none(),
+        task: p.ledger.current_task(&info.id)?.map(|t| t.id),
+    };
+    restart_live(p, &r, &x, true)
+}
+
 /// Re-spawn a gone agent (stopped, or its pane died) with the same id,
 /// name, harness, role and home tab, and the same kickoff as `agent add`.
 /// A task it still holds stays its own (`task_next` hands it back).

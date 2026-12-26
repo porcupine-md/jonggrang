@@ -268,6 +268,8 @@ pub struct Engine {
     pub notify: crate::notify::State,
     /// State kept across rounds by `watchdog::tick`.
     pub watchdog: crate::watchdog::State,
+    /// State kept across rounds by `watchdog::fresh::tick`.
+    pub fresh: crate::watchdog::fresh::State,
     /// The sidebar team summary this process last published while the
     /// board is hidden (`placement::board::publish_summary`).
     board_summary: Option<String>,
@@ -321,6 +323,11 @@ impl Engine {
                 .collect();
             self.deliver_wakes(p, h, &settled, &mut live);
             self.deliver(p, h, &settled, &mut live);
+            // Before the nudges: a worker whose task was just accepted gets
+            // a fresh session instead of a nudge (fresh_after_task).
+            if let Err(e) = crate::watchdog::fresh::tick(p, &settled, &mut live, self) {
+                self.note_failure("fresh", format!("fresh_after_task: {e:#}"));
+            }
             self.nudge(p, h, &settled, &agents, &mut live)?;
             self.titles(p, h, &settled, &panes);
             // Feature rounds: every registered agent (kickoff-pending ones

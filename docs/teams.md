@@ -262,6 +262,47 @@ candi's space menu has **Restart agents…**: idle only, or all, with the
 number of working agents named. Each shows its plan for confirmation
 ([keybindings](keybindings.md)).
 
+### A fresh session after each task
+
+Workers mostly run out of context when one session takes task after task.
+With `fresh_after_task: true` (the default), the board restarts a worker
+with a fresh session once its task is accepted (`done`, or waiting in
+`approval`) and the worker is idle. This happens before the worker takes
+another task. It works like `agent restart --idle`: the worker keeps its id,
+name, harness, model, effort and home tab, and a hidden worker is parked
+again. The restart is quiet: other agents get no "left" or "is back"
+message. The new session gets the normal kickoff. Project memory and the task
+notes carry what matters. The board log shows `<name> restarted fresh (tN
+accepted)` (event `agent.refreshed`).
+
+The worker kickoff says to end the turn after a `task_done` that passed. The
+board then restarts the worker, or nudges it toward the next ready task.
+
+The board never restarts:
+
+- the lead;
+- a worker that holds a task (it already took the next one in the same
+  session, so it keeps that session);
+- a worker whose context is under `fresh_after_task_min` (default `20`, a
+  percent), so a tiny task does not pay for a restart. When the harness
+  reports no context use, the board restarts it.
+
+A reviewer is restarted only with `fresh_after_reviews: N`, after `N`
+reviews (approved or rejected lanes) and once it holds no review claim.
+The default `0` turns this off.
+
+```yaml
+fresh_after_task: true      # default; false keeps one session per worker
+fresh_after_task_min: 20    # percent of context below which the restart is skipped
+fresh_after_reviews: 0      # restart a reviewer after N reviews; 0 = off
+```
+
+A rejected task goes back to the same agent name, which may now be a fresh
+session. So the board messages that agent when a task is rejected. The
+message names the task, the reviewer and its note, and the commit to start
+from (`jonggrang diff tN`). It also tells the agent to take the task back
+with `task_next`.
+
 ## Hide the board
 
 `ctrl+b A` (candi action `toggle_board`, rebind it under `[keys]` in

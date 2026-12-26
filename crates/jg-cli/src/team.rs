@@ -28,6 +28,9 @@
 //!   idle_secs: 300
 //! reuse_gone: true      # agent add restarts a gone agent first (default)
 //! auto_restart_stale: true   # restart idle agents left on a replaced binary
+//! fresh_after_task: true     # restart a worker fresh after each accepted task
+//! fresh_after_task_min: 20   # ... only when its context is at 20 % or more
+//! fresh_after_reviews: 0     # restart a reviewer after N reviews (0 = off)
 //! session_summary: true      # write a summary when every task is done
 //! env_passthrough: [DATABASE_URL, AWS_*]   # secrets agents may still see
 //! ```
@@ -301,6 +304,22 @@ pub struct Team {
     /// old binary (see `crate::restale`). On by default (then left out).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub auto_restart_stale: bool,
+    /// After a worker's task is accepted (done, or waiting in approval) the
+    /// board restarts it with a fresh session before it takes another task
+    /// (see `crate::watchdog::fresh`). On by default (then left out).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub fresh_after_task: bool,
+    /// Context use (percent) below which `fresh_after_task` skips the
+    /// restart, so a tiny task does not pay for one. Default 20 (left out).
+    #[serde(
+        default = "default_fresh_min",
+        skip_serializing_if = "is_default_fresh_min"
+    )]
+    pub fresh_after_task_min: u8,
+    /// Restart a reviewer with a fresh session after this many reviews
+    /// (approved or rejected lanes). 0, the default, is off (left out).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fresh_after_reviews: u32,
     /// When every task is done the board writes a session summary to
     /// `.jonggrang/reports/`, sends it to the lead and shows it on the board
     /// (see `crate::automate::summary_tick`). On by default (then left out).
@@ -354,6 +373,21 @@ pub struct Team {
 
 fn yes() -> bool {
     true
+}
+
+/// Default `fresh_after_task_min`.
+pub const DEFAULT_FRESH_MIN: u8 = 20;
+
+fn default_fresh_min() -> u8 {
+    DEFAULT_FRESH_MIN
+}
+
+fn is_default_fresh_min(n: &u8) -> bool {
+    *n == DEFAULT_FRESH_MIN
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_yes(b: &bool) -> bool {
@@ -499,6 +533,13 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   board restarts each idle worker/reviewer still on the old binary (same
 #   id, name, harness, tab), a busy one once its task is out of its hands,
 #   and tells the lead; the lead is only told how to reconnect its own.
+#
+# fresh_after_task: true (default): once a worker's task is accepted (done,
+#   or waiting in approval) and the worker is idle, the board restarts it
+#   with a fresh session (same id, name, harness, model, tab) before it takes
+#   another task. Skipped while its context is under fresh_after_task_min
+#   (default 20 %). fresh_after_reviews: N restarts a reviewer after N
+#   reviews (default 0, off). The lead is never restarted.
 #
 # session_summary: true (default): when every task is done the board writes
 #   .jonggrang/reports/<time>.md (tasks, commits, time, tokens, open
@@ -864,6 +905,14 @@ impl Team {
             }
         };
         self.watchdog.validate(src)?;
+        if self.fresh_after_task_min > 100 {
+            let at = src
+                .lines()
+                .position(|l| l.starts_with("fresh_after_task_min:"))
+                .map(|n| format!(" line {}", n + 1))
+                .unwrap_or_default();
+            bail!("{TEAM_FILE}{at}: fresh_after_task_min: must be a percent from 0 to 100");
+        }
         if self.tabs.is_empty() {
             bail!("{TEAM_FILE}: tabs: at least one tab is needed");
         }
@@ -1487,6 +1536,22 @@ mod tests {
             .collect();
         let t = Team::parse(&format!("{EXAMPLE}{}\n", block.join("\n"))).unwrap();
         assert_eq!(t.profiles.len(), 2);
+    }
+
+    #[test]
+    fn fresh_after_task_defaults_and_parses() {
+        let t = Team::default_team();
+        assert!(t.fresh_after_task);
+        assert_eq!(t.fresh_after_task_min, DEFAULT_FRESH_MIN);
+        assert_eq!(t.fresh_after_reviews, 0);
+        let t = Team::parse(&format!(
+            "{EXAMPLE}fresh_after_task: false\nfresh_after_task_min: 35\nfresh_after_reviews: 3\n"
+        ))
+        .unwrap();
+        assert!(!t.fresh_after_task);
+        assert_eq!((t.fresh_after_task_min, t.fresh_after_reviews), (35, 3));
+        let e = Team::parse(&format!("{EXAMPLE}fresh_after_task_min: 120\n")).unwrap_err();
+        assert!(format!("{e:#}").contains("fresh_after_task_min"), "{e:#}");
     }
 
     #[test]

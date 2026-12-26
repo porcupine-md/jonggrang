@@ -13,8 +13,8 @@
 use crate::engine::{live_view, Engine};
 use crate::project::Project;
 use jg_proto::{
-    is_live_reviewer, AgentInfo, Ledger, ReviewClaim, ReviewConfig, Runtime, Task, TaskStatus,
-    DEFAULT_LANE,
+    is_live_reviewer, AgentInfo, Inbox, Ledger, ReviewClaim, ReviewConfig, Runtime, Task,
+    TaskStatus, DEFAULT_LANE,
 };
 use jg_runtime::{is_ready_status, Candi};
 use serde_json::json;
@@ -221,6 +221,89 @@ pub fn plan<'a>(
     out
 }
 
+/// How far back a (re)started board's first round tells assignees about
+/// rejections it has not told yet.
+pub const REJECT_LOOKBACK: i64 = 600;
+
+/// Ledger meta key: the newest `task.rejected` event seq already told.
+const REJECT_TOLD: &str = "reviewflow.rejected_told";
+
+/// What the assignee of a rejected task is told. It may be a fresh session
+/// (fresh_after_task) that never saw the task, so it says everything it
+/// needs: the task, who rejected it and why, the commit to start from and
+/// how to take the task back.
+pub fn rejected_text(
+    task: &str,
+    title: &str,
+    by: &str,
+    lane: &str,
+    reason: &str,
+    commit: Option<&str>,
+) -> String {
+    let lane = if lane == DEFAULT_LANE || lane.is_empty() {
+        String::new()
+    } else {
+        format!(" ({lane} lane)")
+    };
+    let work = match commit.filter(|c| !c.trim().is_empty()) {
+        Some(c) => format!(
+            "Your earlier work on it is commit {c}: see it with `jonggrang diff {task}` or \
+             `git show {c}`."
+        ),
+        None => format!("See your earlier work with `jonggrang diff {task}`."),
+    };
+    format!(
+        "[jonggrang] review: task {task} ({title}) was rejected by {by}{lane}. Reviewer's note: \
+         {reason}\n{work} {task} is queued for you again: call task_next to take it back, fix \
+         what the note asks on top of that commit, run the gate, then task_done."
+    )
+}
+
+/// Send the assignee of a rejected task [`rejected_text`], once across
+/// boards (compare-and-set on [`REJECT_TOLD`]).
+fn tell_rejected(
+    p: &Project,
+    eng: &mut Engine,
+    agents: &[AgentInfo],
+    e: &jg_proto::Event,
+) -> anyhow::Result<()> {
+    let (Some(task), Some(to)) = (&e.task_id, &e.agent) else {
+        return Ok(());
+    };
+    let old = p.ledger.get_meta(REJECT_TOLD)?;
+    if old
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .is_some_and(|o| o >= e.seq)
+        || !p
+            .ledger
+            .cas_meta(REJECT_TOLD, old.as_deref(), &e.seq.to_string())?
+    {
+        return Ok(());
+    }
+    let s = |k: &str| e.data[k].as_str().unwrap_or_default().to_string();
+    let by_id = s("rejected_by");
+    let by = agents
+        .iter()
+        .find(|a| a.id == by_id)
+        .map_or_else(|| by_id.clone(), |a| a.name.clone());
+    let by = if by.is_empty() {
+        "a reviewer".into()
+    } else {
+        by
+    };
+    let title = p.ledger.get_task(task).map(|t| t.title).unwrap_or_default();
+    let commit = e.data["commit"].as_str();
+    let text = rejected_text(task, &title, &by, &s("lane"), &s("reason"), commit);
+    p.inbox.send(crate::engine::JONGGRANG, to, &text)?;
+    let name = agents
+        .iter()
+        .find(|a| a.id == *to || a.name == *to)
+        .map_or(to.as_str(), |a| a.name.as_str());
+    eng.note(format!("told {name} why {task} was rejected"));
+    Ok(())
+}
+
 /// One review-flow round. `agents` is every registered agent.
 pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> anyhow::Result<()> {
     // A broken team file is the autoscale round's to report.
@@ -230,12 +313,17 @@ pub fn tick(p: &Project, h: &Candi, agents: &[AgentInfo], eng: &mut Engine) -> a
     for t in p.ledger.review_settle()? {
         eng.note(format!("{} approved in every lane it still needs", t.id));
     }
-    if !agents.iter().any(is_live_reviewer) {
-        return Ok(());
-    }
+    let first = eng.reviewflow.seen_seq == 0;
+    let now = crate::style::now();
     for e in p.ledger.events_since(eng.reviewflow.seen_seq)? {
         eng.reviewflow.seen_seq = e.seq;
         eng.reviewflow.read_event(&e);
+        if e.kind == "task.rejected" && !(first && now - e.at > REJECT_LOOKBACK) {
+            tell_rejected(p, eng, agents, &e)?;
+        }
+    }
+    if !agents.iter().any(is_live_reviewer) {
+        return Ok(());
     }
     let approval = p.ledger.list_tasks(Some(TaskStatus::Approval))?;
     if approval.is_empty() {
@@ -778,5 +866,72 @@ mod tests {
             s.holding(1000 + REPROMPT_AFTER * 3).contains(&key),
             "prompted again"
         );
+    }
+
+    /// A rejection tells the assignee (maybe a fresh session) everything it
+    /// needs: task, reviewer, note, commit, how to take it back. Once, even
+    /// with a second board.
+    #[test]
+    fn rejection_tells_the_assignee_once_with_the_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        p.ledger
+            .register_agent(agent("a1", Role::Worker, "idle"))
+            .unwrap();
+        p.ledger
+            .register_agent(agent("a2", Role::Reviewer, "idle"))
+            .unwrap();
+        p.ledger
+            .add_task(NewTask {
+                id: Some("t1".into()),
+                title: "add login".into(),
+                goal: String::new(),
+                role: Role::Worker,
+                paths: vec![],
+                deps: vec![],
+                agent: None,
+                profile: None,
+                graph: None,
+                accept: None,
+                preview: None,
+                reviews: None,
+            })
+            .unwrap();
+        p.ledger
+            .emit(
+                "task.rejected",
+                Some("t1"),
+                Some("a1"),
+                json!({"rejected_by": "a2", "lane": "code", "reason": "tests missing", "commit": "abc123"}),
+            )
+            .unwrap();
+        let c = FakeCandi::start(dir.path(), |method, _| match method {
+            "agent.get" => Ok(agent_info("w1:a2", "idle", None, false)),
+            _ => Ok(json!({"type": "agent_prompted"})),
+        });
+        c.record_for(dir.path());
+        let h = crate::link::candi_at(dir.path()).expect("fake candi reachable");
+        let agents = p.ledger.list_agents().unwrap();
+        tick(&p, &h, &agents, &mut Engine::new(false)).unwrap();
+        tick(&p, &h, &agents, &mut Engine::new(false)).unwrap();
+        let got: Vec<String> = p
+            .inbox
+            .unread("a1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body)
+            .collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        for want in [
+            "task t1 (add login)",
+            "rejected by reviewer-a2",
+            "tests missing",
+            "commit abc123",
+            "jonggrang diff t1",
+            "task_next",
+        ] {
+            assert!(got[0].contains(want), "{want}: {}", got[0]);
+        }
+        assert!(!got[0].contains("code lane"), "{}", got[0]);
     }
 }

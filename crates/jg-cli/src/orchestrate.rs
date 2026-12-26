@@ -470,7 +470,10 @@ pub fn kickoff_text_for(m: &Member, max_agents: usize) -> String {
             "You are {}, a {} worker in a jonggrang team. Loop: call task_next; work only inside \
              your leased paths; coordinate with link_send / link_inbox; run the task's gate \
              command yourself until it passes, then call task_done (a failed gate there moves the \
-             task to review and releases its leases); when task_next returns nothing, stop. \
+             task to review and releases its leases). After a task_done that passed, end your \
+             turn: the board prompts you when the next task is ready, often in a fresh session \
+             (project memory and the task notes carry what matters); when task_next returns \
+             nothing, stop. \
              If you need another task's work first (its files are leased), call task_wait \
              {{on: \"tN\"}} (or {{path: ...}}) with a reason and end your turn: you keep your task \
              and are woken with a `▶ resume` prompt when it is done. \
@@ -2859,6 +2862,12 @@ agents:
         assert!(kickoff_text(&p).contains("jg_mem_add"));
         assert!(k.contains("mcp__jonggrang__task_wait") && k.contains("task_wait {on: \"tN\"}"));
         assert!(kickoff_text(&p).contains("jg_task_wait"));
+        // fresh_after_task: the worker stops after task_done, so the board
+        // can restart it before it takes the next task.
+        assert!(
+            k.contains("After a task_done that passed, end your turn"),
+            "{k}"
+        );
     }
 
     #[test]
