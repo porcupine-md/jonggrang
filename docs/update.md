@@ -83,6 +83,15 @@ v0.20.x are the old JavaScript line and have no such assets.
   once its task leaves its hands. The lead is never restarted: it gets a
   message saying how to reconnect its own server. `auto_restart_stale: false`
   in the team file turns this off.
+- A busy agent can still finish its task before that restart. Its
+  `task_done` runs the gate and commits as usual, with a warning on top,
+  when the installed binary is the same release or a newer one: the server
+  runs `<installed binary> --version` and compares that version with its
+  own. It is refused when the installed binary is older (a downgrade), or
+  does not answer with a `jonggrang X.Y.Z` version, because the old
+  server's gate and commit code may then differ. Every tool result of such
+  a server starts with `⚠ jonggrang was reinstalled after this agent
+  started`. `allow_stale: true` on `task_done` runs it anyway.
 - The board (`jonggrang board`) and `jonggrang watch` restart themselves on
   the new binary, in the same pane, with the same arguments, a round or two
   after the file is replaced (about 2 s with the default `--interval 2`).

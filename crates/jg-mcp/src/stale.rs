@@ -54,9 +54,13 @@ fn stamp(p: &Path) -> Option<Stamp> {
     })
 }
 
+/// Asks a binary for its `--version` line (tests inject a fake).
+pub type VersionProbe = Box<dyn Fn(&Path) -> Option<String>>;
+
 /// Watches one exe path for replacement.
 pub struct ExeWatch {
     path: Option<PathBuf>,
+    version_of: VersionProbe,
     initial: Option<Stamp>,
     every: Duration,
     last: Cell<Option<Instant>>,
@@ -80,6 +84,7 @@ impl ExeWatch {
         let initial = path.as_deref().and_then(stamp);
         ExeWatch {
             path,
+            version_of: Box::new(version_line),
             initial,
             every,
             last: Cell::new(None),
@@ -110,8 +115,121 @@ impl ExeWatch {
         self.stale.get()
     }
 
+    /// Use `probe` instead of running the binary for its version.
+    #[cfg(test)]
+    pub fn with_version_probe(mut self, probe: VersionProbe) -> Self {
+        self.version_of = probe;
+        self
+    }
+
+    /// May a stale server still run task_done? Asks the installed binary
+    /// for its version and compares it with the running one ([`judge`]).
+    pub fn installed_verdict(&self) -> Verdict {
+        let line = self.path.as_deref().and_then(|p| (self.version_of)(p));
+        judge(env!("CARGO_PKG_VERSION"), line.as_deref())
+    }
+
     /// True exactly once per stale server: time to tell the lead.
     pub fn first_notice(&self) -> bool {
         self.stale.get() && !self.told.replace(true)
     }
+}
+
+/// Whether a stale server's task_done may run, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The installed binary is this release or a newer one: the gate and
+    /// commit code the old server runs is still current enough.
+    Accept(String),
+    /// Older, or not a jonggrang build this server can compare with.
+    Refuse(String),
+}
+
+/// A `major.minor.patch[-pre]` version, ordered like semver (a pre-release
+/// sorts before its release).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Ver {
+    nums: (u64, u64, u64),
+    release: bool,
+    pre: String,
+}
+
+fn parse_ver(s: &str) -> Option<Ver> {
+    let s = s.trim().trim_start_matches('v');
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, p.to_string()),
+        None => (s, String::new()),
+    };
+    let core = core.split('+').next()?;
+    let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
+    let nums = (it.next()??, it.next()??, it.next()??);
+    if it.next().is_some() {
+        return None;
+    }
+    Some(Ver {
+        nums,
+        release: pre.is_empty(),
+        pre,
+    })
+}
+
+/// Decide for a server running `running` whose installed binary answered
+/// `--version` with `line` (`jonggrang X.Y.Z …`; None = no answer).
+pub fn judge(running: &str, line: Option<&str>) -> Verdict {
+    let Some(line) = line else {
+        return Verdict::Refuse("the installed jonggrang binary did not report a version".into());
+    };
+    let mut words = line.split_whitespace();
+    let installed = match (words.next(), words.next()) {
+        (Some("jonggrang"), Some(v)) => v,
+        _ => {
+            return Verdict::Refuse(format!(
+                "the installed binary is not a jonggrang build this server can compare with (`{}`)",
+                line.trim()
+            ))
+        }
+    };
+    let (Some(old), Some(new)) = (parse_ver(running), parse_ver(installed)) else {
+        return Verdict::Refuse(format!(
+            "cannot compare versions (running {running}, installed {installed})"
+        ));
+    };
+    if new >= old {
+        Verdict::Accept(format!(
+            "the installed binary ({installed}) is the same or a newer release than this server ({running})"
+        ))
+    } else {
+        Verdict::Refuse(format!(
+            "the installed binary ({installed}) is OLDER than this server ({running})"
+        ))
+    }
+}
+
+/// First line of `<exe> --version`, or None when it fails or hangs (5 s).
+pub fn version_line(exe: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(st) if st.success() => break,
+            Some(_) => return None,
+            None if start.elapsed() > Duration::from_secs(5) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    out.lines().next().map(str::to_string)
 }

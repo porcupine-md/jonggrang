@@ -341,14 +341,25 @@ impl Server<'_> {
                 if stale && self.watch.first_notice() {
                     self.tell_lead_stale();
                 }
+                // A stale server's task_done runs when the installed binary is
+                // this release or newer (its gate/commit code is not behind);
+                // an older or unknown one is refused unless allow_stale.
+                let mut accepted = None;
                 let out = if stale
                     && name == "task_done"
                     && args.get("allow_stale").and_then(Value::as_bool) != Some(true)
                 {
-                    Some(Err("task_done refused: this agent's jonggrang server is older \
-                              than the installed binary, and its gate/commit code may be wrong. \
-                              Ask the lead to restart you, or pass allow_stale: true to run it anyway."
-                        .to_string()))
+                    match self.watch.installed_verdict() {
+                        stale::Verdict::Accept(why) => {
+                            accepted = Some(why);
+                            self.call(name, args)
+                        }
+                        stale::Verdict::Refuse(why) => Some(Err(format!(
+                            "task_done refused: {why}, so this agent's gate/commit code may \
+                             differ from the installed one. Ask the lead to restart you, or pass \
+                             allow_stale: true to run it anyway."
+                        ))),
+                    }
                 } else {
                     self.call(name, args)
                 };
@@ -358,6 +369,9 @@ impl Server<'_> {
                             Ok(t) => (t, false),
                             Err(t) => (t, true),
                         };
+                        if let Some(why) = accepted {
+                            text = format!("task_done ran on the old server: {why}.\n{text}");
+                        }
                         if stale {
                             text = format!("{}\n{text}", stale::STALE_WARNING);
                         }
@@ -456,7 +470,9 @@ impl Server<'_> {
         let name = AgentNames::of(self.ledger).name(&me).to_string();
         let body = format!(
             "[jonggrang] agent {name} (id {me}) still runs the jonggrang binary that was \
-             replaced by a reinstall; its task_done is refused until it restarts. \
+             replaced by a reinstall; its task_done still runs (with a warning) when the \
+             installed binary is the same or a newer release, and is refused when it is \
+             older or unknown. \
              The board restarts it on the new binary once it is idle (unless \
              `auto_restart_stale: false`); to do it now: agent_stop then \
              agent_restart {{agent: \"{name}\"}}."
@@ -1312,7 +1328,7 @@ fn core_tool_defs() -> Vec<Value> {
                     "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
                 },
                 "commit": commit_schema(),
-                "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done is refused; ask the lead to restart you instead."},
+                "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done still runs, with a warning, when the installed binary is the same or a newer release; it is refused when that binary is older or reports no jonggrang version (ask the lead to restart you instead)."},
             }),
             &[],
         ),

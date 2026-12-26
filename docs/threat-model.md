@@ -111,7 +111,8 @@ Deployment facts:
   pass `git check-ref-format` unchanged (I23). The lead-written `accept` gate runs under `sh -c` by design
   (I21).
 - W7 A stale MCP server (binary replaced) still commits through task_done. Where: S3. Why: A2.
-  Status: refused unless `allow_stale` (I13).
+  Status: runs with a warning when the installed binary reports the same or a newer jonggrang release,
+  else refused unless `allow_stale` (I13).
 - W8 A tampered or wrong binary reaches users through install, update or Homebrew. Where: S8. Why: A9.
   Status: every download is checked against `SHA256SUMS` and fails closed (I26). macOS binaries are signed
   and notarized (I27). Not enforced: `SHA256SUMS` is not signed and comes from the same release as the
@@ -220,8 +221,10 @@ Deployment facts:
     `lead_only`; `crates/jg-cli/src/identity.rs` `require_lead`, `crates/jg-cli/src/task.rs` `run`,
     `crates/jg-cli/src/main.rs` `lead_only_command`.
   - I13 Once the binary at the server's exe path changes (dev/ino/mtime/len), every result carries the
-    stale warning and task_done is refused unless `allow_stale`. Enforced: `crates/jg-mcp/src/stale.rs`
-    `live_exe`, `Stamp`; `crates/jg-mcp/src/lib.rs` (task_done dispatch).
+    stale warning. task_done then asks the installed binary for `--version`: the same or a newer release
+    runs it with a warning; an older one, or one that reports no jonggrang version, is refused unless
+    `allow_stale`. Enforced: `crates/jg-mcp/src/stale.rs` `live_exe`, `Stamp`, `judge`;
+    `crates/jg-mcp/src/lib.rs` (task_done dispatch).
   - I14 task_done of a task that is not active or not assigned to the caller is refused. Learnings that
     look secret are refused. Enforced: `crates/jg-core/src/lib.rs` (done, "is assigned to"),
     `crates/jg-core/src/memory.rs` `validate_all`, called with `crates/jg-hook/src/security.rs`

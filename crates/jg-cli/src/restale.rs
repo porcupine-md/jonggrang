@@ -278,7 +278,7 @@ pub fn tick_with(
                 JONGGRANG,
                 &a.id,
                 "[jonggrang] jonggrang was upgraded; your own MCP server still runs the old \
-                 binary (its task_done is refused). Reconnect it: in Claude Code run /mcp and \
+                 binary (its task_done is refused if the installed binary is older). Reconnect it: in Claude Code run /mcp and \
                  reconnect jonggrang (other harnesses: restart your session).",
             )?;
             eng.note(format!(

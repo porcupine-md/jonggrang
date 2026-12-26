@@ -1,5 +1,5 @@
 //! Tests for `stale.rs`: a server whose `jonggrang` binary was reinstalled.
-use crate::stale::{live_exe, ExeWatch, STALE_WARNING};
+use crate::stale::{judge, live_exe, ExeWatch, Verdict, STALE_WARNING};
 use crate::tests::*;
 use jg_proto::*;
 use serde_json::{json, Value};
@@ -126,7 +126,8 @@ fn stale_server_warns_refuses_task_done_and_tells_the_lead_once() {
     let input: String = input.iter().map(|m| format!("{m}\n")).collect();
     let mut inp = std::io::Cursor::new(input.into_bytes());
     let mut out = Vec::new();
-    let watch = ExeWatch::at(Some(exe.clone()), Duration::ZERO);
+    let watch =
+        ExeWatch::at(Some(exe.clone()), Duration::ZERO).with_version_probe(installed("0.0.1"));
     reinstall(&exe);
     crate::serve_watched(&mut inp, &mut out, &worker(), &l, &i, None, None, watch).unwrap();
     let out: Vec<Value> = String::from_utf8(out)
@@ -140,7 +141,7 @@ fn stale_server_warns_refuses_task_done_and_tells_the_lead_once() {
     let (t, err) = text(&out[1]);
     assert!(err && t.starts_with(STALE_WARNING), "{t}");
     assert!(
-        t.contains("task_done refused") && t.contains("allow_stale"),
+        t.contains("task_done refused") && t.contains("OLDER") && t.contains("allow_stale"),
         "{t}"
     );
     assert_eq!(
@@ -164,7 +165,8 @@ fn allow_stale_runs_task_done_anyway() {
     let input = format!("{}\n", call_msg("task_done", json!({"allow_stale": true})));
     let mut inp = std::io::Cursor::new(input.into_bytes());
     let mut out = Vec::new();
-    let watch = ExeWatch::at(Some(exe.clone()), Duration::ZERO);
+    let watch =
+        ExeWatch::at(Some(exe.clone()), Duration::ZERO).with_version_probe(installed("0.0.1"));
     reinstall(&exe);
     crate::serve_watched(&mut inp, &mut out, &worker(), &l, &i, None, None, watch).unwrap();
     let v: Value = serde_json::from_slice(out.split(|b| *b == b'\n').next().unwrap()).unwrap();
@@ -174,6 +176,77 @@ fn allow_stale_runs_task_done_anyway() {
         "{t}"
     );
     assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Done);
+}
+
+/// A version probe answering `jonggrang <v>` for any binary.
+fn installed(v: &'static str) -> crate::stale::VersionProbe {
+    Box::new(move |_| Some(format!("jonggrang {v} (candi 0.9.5)")))
+}
+
+/// task_done on a stale server whose installed binary reports `line`.
+fn stale_task_done(line: Option<&'static str>) -> (String, bool, TaskStatus) {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("jonggrang");
+    std::fs::write(&exe, "v1").unwrap();
+    let l = running_for("worker-1");
+    let i = FakeInbox::default();
+    let input = format!("{}\n", call_msg("task_done", json!({})));
+    let mut inp = std::io::Cursor::new(input.into_bytes());
+    let mut out = Vec::new();
+    let watch = ExeWatch::at(Some(exe.clone()), Duration::ZERO)
+        .with_version_probe(Box::new(move |_| line.map(str::to_string)));
+    reinstall(&exe);
+    crate::serve_watched(&mut inp, &mut out, &worker(), &l, &i, None, None, watch).unwrap();
+    let v: Value = serde_json::from_slice(out.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    let (t, err) = text(&v);
+    (t.to_string(), err, l.get_task("t1").unwrap().status)
+}
+
+#[test]
+fn stale_task_done_runs_with_a_warning_on_a_same_or_newer_binary() {
+    let same = format!("jonggrang {} (candi 0.9.5)", env!("CARGO_PKG_VERSION"));
+    let same: &'static str = Box::leak(same.into_boxed_str());
+    for line in [same, "jonggrang 999.0.0 (candi 1.0.0)"] {
+        let (t, err, status) = stale_task_done(Some(line));
+        assert!(!err && t.starts_with(STALE_WARNING), "{line}: {t}");
+        assert!(t.contains("task_done ran on the old server"), "{t}");
+        assert!(t.contains("gate passed"), "{t}");
+        assert_eq!(status, TaskStatus::Done, "{line}");
+    }
+}
+
+#[test]
+fn stale_task_done_is_refused_on_an_older_or_unknown_binary() {
+    for line in [
+        Some("jonggrang 0.0.1 (candi 0.1.0)"),
+        Some("someothertool 9.9.9"),
+        None,
+    ] {
+        let (t, err, status) = stale_task_done(line);
+        assert!(err && t.contains("task_done refused"), "{line:?}: {t}");
+        assert!(t.contains("allow_stale"), "{t}");
+        assert_eq!(status, TaskStatus::Running, "{line:?}: no gate, no commit");
+    }
+}
+
+#[test]
+fn judge_compares_releases() {
+    let ok = |r, l| matches!(judge(r, Some(l)), Verdict::Accept(_));
+    assert!(ok("0.37.0", "jonggrang 0.37.0 (candi 0.9.5)"));
+    assert!(ok("0.37.0", "jonggrang 0.37.1"));
+    assert!(ok("0.37.0", "jonggrang 0.38.0"));
+    assert!(ok("0.37.0", "jonggrang 1.0.0"));
+    assert!(ok("0.38.0-rc.1", "jonggrang 0.38.0"));
+    assert!(ok("0.37.0", "jonggrang v0.37.0"));
+    assert!(!ok("0.37.0", "jonggrang 0.36.9"));
+    assert!(
+        !ok("0.37.0", "jonggrang 0.37.0-rc.1"),
+        "a pre-release is older"
+    );
+    assert!(!ok("0.37.0", "jonggrang"));
+    assert!(!ok("0.37.0", "jonggrang dev"));
+    assert!(!ok("0.37.0", "herdr 0.40.0"));
+    assert!(matches!(judge("0.37.0", None), Verdict::Refuse(_)));
 }
 
 /// An executable shell script at `dir/name`.
