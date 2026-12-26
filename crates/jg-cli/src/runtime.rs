@@ -194,10 +194,14 @@ pub fn route(args: &[OsString]) -> Route {
     }
 }
 
+/// `jonggrang X.Y.Z (<commit>[-dirty], candi …)`; the commit part only for a
+/// build from a git checkout. A stale MCP server parses this line of the
+/// installed binary (jg_mcp stale.rs `Build::parse`).
 pub fn version_line() -> String {
     format!(
-        "jonggrang {} (candi {})",
+        "jonggrang {} ({}candi {})",
         env!("CARGO_PKG_VERSION"),
+        jg_mcp::build_commit_label(),
         candi::version()
     )
 }
@@ -976,7 +980,12 @@ mod tests {
     #[test]
     fn version_names_both() {
         let l = version_line();
-        assert!(l.starts_with("jonggrang ") && l.contains("(candi "), "{l}");
+        assert!(l.starts_with("jonggrang ") && l.contains("candi "), "{l}");
+        // A stale MCP server can read it back.
+        assert!(
+            jg_mcp::build_commit_label().is_empty() || l.contains(", candi "),
+            "{l}"
+        );
     }
 
     #[test]

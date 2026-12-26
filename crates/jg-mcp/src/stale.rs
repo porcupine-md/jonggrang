@@ -123,10 +123,13 @@ impl ExeWatch {
     }
 
     /// May a stale server still run task_done? Asks the installed binary
-    /// for its version and compares it with the running one ([`judge`]).
-    pub fn installed_verdict(&self) -> Verdict {
+    /// for its version and commit and compares them with this build's
+    /// ([`judge`]); commit ancestry is checked with git in `repo`.
+    pub fn installed_verdict(&self, repo: &Path) -> Verdict {
         let line = self.path.as_deref().and_then(|p| (self.version_of)(p));
-        judge(env!("CARGO_PKG_VERSION"), line.as_deref())
+        judge(&Build::running(), line.as_deref(), &|a, b| {
+            is_ancestor(repo, a, b)
+        })
     }
 
     /// True exactly once per stale server: time to tell the lead.
@@ -173,35 +176,172 @@ fn parse_ver(s: &str) -> Option<Ver> {
     })
 }
 
+/// The `<commit>[-dirty], ` part of `jonggrang --version` for this build
+/// (empty outside a git checkout).
+pub fn build_commit_label() -> String {
+    Build::running().commit_label()
+}
+
+/// What a jonggrang binary says it is: release version, and the git commit
+/// it was built from (None for a build outside a git checkout: a release
+/// tarball or Homebrew) with its dirty flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub version: String,
+    pub commit: Option<String>,
+    pub dirty: bool,
+}
+
+impl Build {
+    /// This binary (see build.rs).
+    pub fn running() -> Build {
+        let commit = env!("JG_BUILD_COMMIT");
+        Build {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            commit: (!commit.is_empty()).then(|| commit.to_string()),
+            dirty: env!("JG_BUILD_DIRTY") == "1",
+        }
+    }
+
+    /// `jonggrang X.Y.Z (<commit>[-dirty], candi …)` or, without a commit,
+    /// `jonggrang X.Y.Z (candi …)`.
+    pub fn parse(line: &str) -> Option<Build> {
+        let rest = line.trim().strip_prefix("jonggrang ")?;
+        let (version, rest) = match rest.split_once(' ') {
+            Some((v, r)) => (v, r),
+            None => (rest, ""),
+        };
+        parse_ver(version)?;
+        let inner = rest
+            .trim()
+            .strip_prefix('(')
+            .and_then(|r| r.split(')').next())
+            .unwrap_or("");
+        let first = inner.split(',').next().unwrap_or("").trim();
+        let (commit, dirty) = match first.strip_suffix("-dirty") {
+            Some(c) => (c, true),
+            None => (first, false),
+        };
+        let is_hash = commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit());
+        Some(Build {
+            version: version.trim_start_matches('v').to_string(),
+            commit: is_hash.then(|| commit.to_string()),
+            dirty: is_hash && dirty,
+        })
+    }
+
+    /// The `(…)` part of `--version`: `<commit>[-dirty], ` when known.
+    pub fn commit_label(&self) -> String {
+        match &self.commit {
+            Some(c) => format!("{c}{}, ", if self.dirty { "-dirty" } else { "" }),
+            None => String::new(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match &self.commit {
+            Some(c) => format!(
+                "{} at {}{}",
+                self.version,
+                &c[..c.len().min(12)],
+                if self.dirty { "-dirty" } else { "" }
+            ),
+            None => format!("{} (release build, no commit)", self.version),
+        }
+    }
+}
+
+/// Is commit `a` an ancestor of (or equal to) commit `b`, by git in `repo`?
+/// None when git cannot tell (a commit or tag that repo does not have).
+pub fn is_ancestor(repo: &Path, a: &str, b: &str) -> Option<bool> {
+    let st = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["merge-base", "--is-ancestor", a, b])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    match st.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
 /// Decide for a server running `running` whose installed binary answered
-/// `--version` with `line` (`jonggrang X.Y.Z …`; None = no answer).
-pub fn judge(running: &str, line: Option<&str>) -> Verdict {
+/// `--version` with `line` (None = no answer). `ancestor(a, b)`: is `a` an
+/// ancestor of or equal to `b` (None: unknown to git).
+///
+/// - Newer release: accept. Older release: refuse.
+/// - Same release, both built from git: accept when the installed commit is
+///   the running one or a descendant of it; refuse when it is older or on
+///   another line of history, or git does not know it (another project).
+/// - Same release, one side without a commit (a release build, which is the
+///   tag `v<version>`): compare against that tag instead. Both without:
+///   the same release, accept.
+///
+/// Uncommitted changes (`-dirty`) are not comparable; they are named in the
+/// reason but do not decide.
+pub fn judge(
+    running: &Build,
+    line: Option<&str>,
+    ancestor: &dyn Fn(&str, &str) -> Option<bool>,
+) -> Verdict {
     let Some(line) = line else {
         return Verdict::Refuse("the installed jonggrang binary did not report a version".into());
     };
-    let mut words = line.split_whitespace();
-    let installed = match (words.next(), words.next()) {
-        (Some("jonggrang"), Some(v)) => v,
-        _ => {
-            return Verdict::Refuse(format!(
-                "the installed binary is not a jonggrang build this server can compare with (`{}`)",
-                line.trim()
-            ))
-        }
-    };
-    let (Some(old), Some(new)) = (parse_ver(running), parse_ver(installed)) else {
+    let Some(installed) = Build::parse(line) else {
         return Verdict::Refuse(format!(
-            "cannot compare versions (running {running}, installed {installed})"
+            "the installed binary is not a jonggrang build this server can compare with (`{}`)",
+            line.trim()
         ));
     };
-    if new >= old {
-        Verdict::Accept(format!(
-            "the installed binary ({installed}) is the same or a newer release than this server ({running})"
-        ))
-    } else {
-        Verdict::Refuse(format!(
-            "the installed binary ({installed}) is OLDER than this server ({running})"
-        ))
+    let (Some(old), Some(new)) = (parse_ver(&running.version), parse_ver(&installed.version))
+    else {
+        return Verdict::Refuse(format!(
+            "cannot compare versions (running {}, installed {})",
+            running.version, installed.version
+        ));
+    };
+    let (r, i) = (running.describe(), installed.describe());
+    if new > old {
+        return Verdict::Accept(format!(
+            "the installed binary ({i}) is a newer release than this server ({r})"
+        ));
+    }
+    if new < old {
+        return Verdict::Refuse(format!(
+            "the installed binary ({i}) is an OLDER release than this server ({r})"
+        ));
+    }
+    let tag = format!("v{}", running.version);
+    let (a, b) = match (&running.commit, &installed.commit) {
+        (None, None) => {
+            return Verdict::Accept(format!(
+                "the installed binary ({i}) is the same release as this server ({r})"
+            ))
+        }
+        (Some(rc), Some(ic)) if rc == ic => {
+            return Verdict::Accept(format!(
+                "the installed binary ({i}) is built from the same commit as this server ({r})"
+            ))
+        }
+        (Some(rc), Some(ic)) => (rc.as_str(), ic.as_str()),
+        (None, Some(ic)) => (tag.as_str(), ic.as_str()),
+        (Some(rc), None) => (rc.as_str(), tag.as_str()),
+    };
+    match ancestor(a, b) {
+        Some(true) => Verdict::Accept(format!(
+            "the installed binary ({i}) is built from a later commit of this server's history ({r})"
+        )),
+        Some(false) => Verdict::Refuse(format!(
+            "the installed binary ({i}) is the same release but an OLDER or different build than this server ({r})"
+        )),
+        None => Verdict::Refuse(format!(
+            "git in this project does not know the commits of the installed binary ({i}) and this server ({r}), \
+             so it may be a different project build"
+        )),
     }
 }
 

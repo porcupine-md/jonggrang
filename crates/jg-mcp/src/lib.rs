@@ -20,6 +20,7 @@ pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 // Feature tool modules: each has `defs()` (appended to `tool_defs`) and
 // `call()` (tried after the core tools), so features do not share this file.
 mod stale;
+pub use stale::build_commit_label;
 mod tools_agent;
 mod tools_cancel;
 mod tools_handoff;
@@ -349,7 +350,7 @@ impl Server<'_> {
                     && name == "task_done"
                     && args.get("allow_stale").and_then(Value::as_bool) != Some(true)
                 {
-                    match self.watch.installed_verdict() {
+                    match self.watch.installed_verdict(self.ledger.root()) {
                         stale::Verdict::Accept(why) => {
                             accepted = Some(why);
                             self.call(name, args)
@@ -471,8 +472,8 @@ impl Server<'_> {
         let body = format!(
             "[jonggrang] agent {name} (id {me}) still runs the jonggrang binary that was \
              replaced by a reinstall; its task_done still runs (with a warning) when the \
-             installed binary is the same or a newer release, and is refused when it is \
-             older or unknown. \
+             installed binary is a newer release or the same release at the same or a later \
+             commit, and is refused when it is older, from another branch or unknown. \
              The board restarts it on the new binary once it is idle (unless \
              `auto_restart_stale: false`); to do it now: agent_stop then \
              agent_restart {{agent: \"{name}\"}}."
@@ -1331,7 +1332,7 @@ fn core_tool_defs() -> Vec<Value> {
                     "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
                 },
                 "commit": commit_schema(),
-                "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done still runs, with a warning, when the installed binary is the same or a newer release; it is refused when that binary is older or reports no jonggrang version (ask the lead to restart you instead)."},
+                "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done still runs, with a warning, when the installed binary is a newer release, or the same release built from the same or a later commit; it is refused when that binary is older, from another branch, or reports no jonggrang version (ask the lead to restart you instead)."},
             }),
             &[],
         ),

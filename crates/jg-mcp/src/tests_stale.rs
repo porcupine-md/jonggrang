@@ -1,5 +1,5 @@
 //! Tests for `stale.rs`: a server whose `jonggrang` binary was reinstalled.
-use crate::stale::{judge, live_exe, ExeWatch, Verdict, STALE_WARNING};
+use crate::stale::{is_ancestor, judge, live_exe, Build, ExeWatch, Verdict, STALE_WARNING};
 use crate::tests::*;
 use jg_proto::*;
 use serde_json::{json, Value};
@@ -204,7 +204,12 @@ fn stale_task_done(line: Option<&'static str>) -> (String, bool, TaskStatus) {
 
 #[test]
 fn stale_task_done_runs_with_a_warning_on_a_same_or_newer_binary() {
-    let same = format!("jonggrang {} (candi 0.9.5)", env!("CARGO_PKG_VERSION"));
+    // This very build (same version and commit, or both without a commit).
+    let same = format!(
+        "jonggrang {} ({}candi 0.9.5)",
+        env!("CARGO_PKG_VERSION"),
+        crate::build_commit_label()
+    );
     let same: &'static str = Box::leak(same.into_boxed_str());
     for line in [same, "jonggrang 999.0.0 (candi 1.0.0)"] {
         let (t, err, status) = stale_task_done(Some(line));
@@ -229,24 +234,182 @@ fn stale_task_done_is_refused_on_an_older_or_unknown_binary() {
     }
 }
 
+fn release(v: &str) -> Build {
+    Build {
+        version: v.into(),
+        commit: None,
+        dirty: false,
+    }
+}
+
+fn at(v: &str, commit: &str, dirty: bool) -> Build {
+    Build {
+        version: v.into(),
+        commit: Some(commit.into()),
+        dirty,
+    }
+}
+
+/// `judge` with a fake history: `a` is an ancestor of `b` when listed.
+fn verdict(running: &Build, line: Option<&str>, history: &[(&str, &str)]) -> Verdict {
+    judge(running, line, &|a, b| {
+        if a == b || history.contains(&(a, b)) {
+            Some(true)
+        } else if a.starts_with("eeee") || b.starts_with("eeee") {
+            None
+        } else {
+            Some(false)
+        }
+    })
+}
+
+fn accepts(running: &Build, line: &str, history: &[(&str, &str)]) -> bool {
+    matches!(verdict(running, Some(line), history), Verdict::Accept(_))
+}
+
 #[test]
 fn judge_compares_releases() {
-    let ok = |r, l| matches!(judge(r, Some(l)), Verdict::Accept(_));
-    assert!(ok("0.37.0", "jonggrang 0.37.0 (candi 0.9.5)"));
-    assert!(ok("0.37.0", "jonggrang 0.37.1"));
-    assert!(ok("0.37.0", "jonggrang 0.38.0"));
-    assert!(ok("0.37.0", "jonggrang 1.0.0"));
-    assert!(ok("0.38.0-rc.1", "jonggrang 0.38.0"));
-    assert!(ok("0.37.0", "jonggrang v0.37.0"));
-    assert!(!ok("0.37.0", "jonggrang 0.36.9"));
+    let r = release("0.37.0");
+    assert!(accepts(&r, "jonggrang 0.37.0 (candi 0.9.5)", &[]));
+    assert!(accepts(&r, "jonggrang 0.37.1", &[]));
+    assert!(accepts(&r, "jonggrang 0.38.0", &[]));
+    assert!(accepts(&r, "jonggrang 1.0.0 (aaaaaaa1, candi 1.0.0)", &[]));
+    assert!(accepts(&release("0.38.0-rc.1"), "jonggrang 0.38.0", &[]));
+    assert!(accepts(&r, "jonggrang v0.37.0", &[]));
+    assert!(!accepts(&r, "jonggrang 0.36.9", &[]));
     assert!(
-        !ok("0.37.0", "jonggrang 0.37.0-rc.1"),
+        !accepts(&r, "jonggrang 0.37.0-rc.1", &[]),
         "a pre-release is older"
     );
-    assert!(!ok("0.37.0", "jonggrang"));
-    assert!(!ok("0.37.0", "jonggrang dev"));
-    assert!(!ok("0.37.0", "herdr 0.40.0"));
-    assert!(matches!(judge("0.37.0", None), Verdict::Refuse(_)));
+    let newer = at("0.37.0", "bbbbbbb2", true);
+    assert!(
+        !accepts(&newer, "jonggrang 0.36.0 (ccccccc3, candi 0.9.5)", &[]),
+        "an older release is refused whatever its commit"
+    );
+    assert!(!accepts(&r, "jonggrang", &[]));
+    assert!(!accepts(&r, "jonggrang dev", &[]));
+    assert!(!accepts(&r, "herdr 0.40.0", &[]));
+    assert!(matches!(verdict(&r, None, &[]), Verdict::Refuse(_)));
+}
+
+#[test]
+fn judge_same_version_compares_commits() {
+    let run = at("0.37.0", "aaaaaaa1", false);
+    // Same commit (clean or dirty): accept.
+    assert!(accepts(
+        &run,
+        "jonggrang 0.37.0 (aaaaaaa1, candi 0.9.5)",
+        &[]
+    ));
+    assert!(accepts(
+        &run,
+        "jonggrang 0.37.0 (aaaaaaa1-dirty, candi 0.9.5)",
+        &[]
+    ));
+    // A descendant commit: accept.
+    let line = "jonggrang 0.37.0 (bbbbbbb2-dirty, candi 0.9.5)";
+    assert!(accepts(&run, line, &[("aaaaaaa1", "bbbbbbb2")]));
+    // An older commit (the running one descends from it): refuse.
+    assert!(!accepts(&run, line, &[("bbbbbbb2", "aaaaaaa1")]));
+    // Another branch (no ancestry either way): refuse.
+    assert!(!accepts(&run, line, &[]));
+    // A commit git does not know (another project's build): refuse.
+    let v = verdict(&run, Some("jonggrang 0.37.0 (eeeeeee9, candi 0.9.5)"), &[]);
+    assert!(
+        matches!(&v, Verdict::Refuse(w) if w.contains("different project build")),
+        "{v:?}"
+    );
+}
+
+#[test]
+fn judge_same_version_without_a_commit_uses_the_release_tag() {
+    // Both release builds: the same release.
+    assert!(accepts(
+        &release("0.37.0"),
+        "jonggrang 0.37.0 (candi 0.9.5)",
+        &[]
+    ));
+    // Running a from-source build after the release, installed the release
+    // itself: older code, refuse; a build at the tag: accept.
+    let run = at("0.37.0", "aaaaaaa1", false);
+    let rel = "jonggrang 0.37.0 (candi 0.9.5)";
+    assert!(!accepts(&run, rel, &[("v0.37.0", "aaaaaaa1")]));
+    assert!(accepts(&run, rel, &[("aaaaaaa1", "v0.37.0")]));
+    // Running the release, installed a build after its tag: accept; a
+    // build from before the tag or elsewhere: refuse.
+    let line = "jonggrang 0.37.0 (bbbbbbb2, candi 0.9.5)";
+    assert!(accepts(
+        &release("0.37.0"),
+        line,
+        &[("v0.37.0", "bbbbbbb2")]
+    ));
+    assert!(!accepts(&release("0.37.0"), line, &[]));
+}
+
+#[test]
+fn build_parses_version_lines() {
+    let b = Build::parse("jonggrang 0.37.0 (0123456789abcdef-dirty, candi 0.9.5)").unwrap();
+    assert_eq!(b, at("0.37.0", "0123456789abcdef", true));
+    assert_eq!(b.commit_label(), "0123456789abcdef-dirty, ");
+    let b = Build::parse("jonggrang 0.37.0 (candi 0.9.5)").unwrap();
+    assert_eq!(b, release("0.37.0"));
+    assert_eq!(b.commit_label(), "");
+    assert_eq!(Build::parse("jonggrang 0.37.0").unwrap(), release("0.37.0"));
+    assert_eq!(Build::parse("jonggrang dev"), None);
+    assert_eq!(Build::parse("herdr 0.37.0"), None);
+    // This build's own line round-trips.
+    let own = format!(
+        "jonggrang {} ({}candi 0.9.5)",
+        env!("CARGO_PKG_VERSION"),
+        crate::build_commit_label()
+    );
+    assert_eq!(Build::parse(&own).unwrap(), Build::running());
+}
+
+#[test]
+fn is_ancestor_asks_git() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(r)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {o:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    let a = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "b"]);
+    let b = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "side", &a]);
+    git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+    let c = git(&["rev-parse", "HEAD"]);
+    assert_eq!(is_ancestor(r, &a, &b), Some(true));
+    assert_eq!(is_ancestor(r, &a, &a), Some(true));
+    assert_eq!(is_ancestor(r, &b, &a), Some(false));
+    assert_eq!(is_ancestor(r, &b, &c), Some(false), "another branch");
+    assert_eq!(
+        is_ancestor(r, &a[..12], &c),
+        Some(true),
+        "short hashes work"
+    );
+    assert_eq!(
+        is_ancestor(r, "0123456789abcdef", &a),
+        None,
+        "unknown commit"
+    );
 }
 
 /// An executable shell script at `dir/name`.

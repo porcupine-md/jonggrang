@@ -83,15 +83,34 @@ v0.20.x are the old JavaScript line and have no such assets.
   once its task leaves its hands. The lead is never restarted: it gets a
   message saying how to reconnect its own server. `auto_restart_stale: false`
   in the team file turns this off.
-- A busy agent can still finish its task before that restart. Its
-  `task_done` runs the gate and commits as usual, with a warning on top,
-  when the installed binary is the same release or a newer one: the server
-  runs `<installed binary> --version` and compares that version with its
-  own. It is refused when the installed binary is older (a downgrade), or
-  does not answer with a `jonggrang X.Y.Z` version, because the old
-  server's gate and commit code may then differ. Every tool result of such
-  a server starts with `⚠ jonggrang was reinstalled after this agent
-  started`. `allow_stale: true` on `task_done` runs it anyway.
+- A busy agent can still finish its task before that restart, when the
+  installed binary is the same build or a newer one. Its `task_done` then
+  runs the gate and commits as usual, with a warning on top. The server
+  runs `<installed binary> --version` and compares that binary's version
+  and commit with its own:
+
+  | Installed binary | `task_done` |
+  |---|---|
+  | a newer release | runs |
+  | an older release | refused |
+  | same release, same commit | runs |
+  | same release, a later commit of the same history (`git merge-base --is-ancestor <running> <installed>` in the project) | runs |
+  | same release, an older commit or one on another branch | refused |
+  | same release, a commit this project's git does not know (another project's build) | refused |
+  | same release, one side a release build without a commit | compared against the tag `v<version>` the same way |
+  | same release, both release builds | runs |
+  | no `jonggrang X.Y.Z` version line | refused |
+
+  Uncommitted changes (`-dirty`) cannot be compared: the warning names
+  them, but they do not decide. Every tool result of a stale server starts
+  with `⚠ jonggrang was reinstalled after this agent started`.
+  `allow_stale: true` on `task_done` runs it anyway.
+- `jonggrang --version` names the commit a build from a git checkout was
+  made from, with `-dirty` when tracked files differed from it:
+  `jonggrang 0.37.0 (7ae67865…-dirty, candi 0.9.5)`. A release tarball or
+  Homebrew build has no commit: `jonggrang 0.37.0 (candi 0.9.5)`. The dirty
+  flag is taken when HEAD or the git index last changed, not on every file
+  edit.
 - The board (`jonggrang board`) and `jonggrang watch` restart themselves on
   the new binary, in the same pane, with the same arguments, a round or two
   after the file is replaced (about 2 s with the default `--interval 2`).
