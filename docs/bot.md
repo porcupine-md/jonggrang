@@ -5,7 +5,9 @@ own (for this repository: `jonggrang-dev` on GitHub and on GitLab). You talk
 to it on the forge:
 
 - **assign an issue to the bot**, or comment `@jonggrang-dev pickup`: it
-  picks the issue up for a branch team. `@jonggrang-dev stop` stops that work.
+  picks the issue up for a branch team and opens a pull request when the
+  team is done. `@jonggrang-dev stop` (or unassigning the bot) stops that
+  work. See [Pickup](#pickup).
 - **`@jonggrang-dev review [code|security|e2e …]`** on a pull/merge request:
   it reviews the change in those lanes (default: the `lanes` you allow).
 - **anything else after `@jonggrang-dev`** is a question or instruction: it
@@ -15,10 +17,8 @@ Only people with write access can command it. The bot ignores its own
 comments, and answers anyone else once per issue or pull request: "only
 maintainers (write access) can command me."
 
-> The behaviours themselves (pickup, review, relay) arrive in follow-up
-> releases. Until then the bot answers each command with "`<command>` is not
-> built yet". The account, the login, the poll loop, the trust check and
-> the command parser described here are in place.
+> Pickup is built. Review and relay arrive in follow-up releases; until
+> then the bot answers those commands with "`<command>` is not built yet".
 
 It talks to the forge through `gh` (GitHub) or `glab` (GitLab), never with
 your own login: see [Credentials](#credentials). The forge is picked as in
@@ -128,3 +128,49 @@ at the next start, as long as they are newer than the last poll. For a bot
 that is always there, run it on a server that has the repository checked
 out, jonggrang installed and the bot logged in there (`jonggrang bot
 login` on that machine), under systemd or a cron job with `--once`.
+
+## Pickup
+
+An issue gets picked up when it is assigned to the bot, or when a
+maintainer comments `@jonggrang-dev pickup` on it (not on a pull request).
+The bot then:
+
+1. **Replies on the issue**: picked up, the branch (`issue-N-<title>`, the
+   name the [issues tab](issues.md) gives it), and what happens next.
+2. **Starts a branch team** for it (`jonggrang branch`, see
+   [Teams](teams.md)) and gives its lead the issue to plan right away. The
+   goal is the issues tab's, so the trust rule for `accept:` and `paths:`
+   lines in the issue body is the same: they count only when the issue's
+   author has write access, or with `github: {trust_issue_lines: true}`
+   (see [Issues](issues.md)). The lead is told that the bot, not the team, pushes
+   and opens the pull request.
+3. **Queues it** when `max_teams` branch teams already run: it replies
+   "queued", says how many issues are ahead, and starts it, in order, when
+   a team finishes.
+
+Each poll the bot watches its running teams:
+
+- **Every task done** (cancelled ones aside): it pushes the branch with
+  the bot's own credentials (over HTTPS through the bot's gh or glab login,
+  never your SSH key), opens a pull/merge request against the default
+  branch with the issues tab's body and `Closes #N`, and comments its link
+  on the issue.
+- **Stuck**: a task is blocked, or a task's gate failed and stayed failed
+  for 30 minutes, or every task was cancelled. The bot comments the reason
+  on the issue and stops the team (`jonggrang down`). The branch stays.
+- **Stopped**: `@jonggrang-dev stop` from a maintainer on the issue,
+  unassigning the bot (when the pickup came from the assignment), or
+  closing the issue stops the team, and the bot says so on the issue. A
+  team that disappears (its worktree removed) is dropped with a comment.
+
+An issue already picked up, queued, closed or picked up from the issues
+tab gets a reply saying so instead of a second team.
+
+The record, issue → branch → worktree → pull request with a status
+(`queued`, `running`, `pr`, `stopped`, `failed`) and the reason, lives in
+`.jonggrang/bot.json`. `jonggrang bot status` lists it, one line per issue:
+
+```text
+pickup #42 Fix the login timeout: running on issue-42-fix-the-login-timeout
+pickup #40 Add dark mode: pull request https://github.com/o/r/pull/43
+```
