@@ -47,6 +47,7 @@ mod restale;
 mod reviewflow;
 mod runtime;
 mod security;
+mod session; // `jonggrang session move`: docs/sessions.md
 mod setup;
 mod skill;
 mod style;
@@ -166,6 +167,12 @@ enum Cmd {
     /// left empty is stopped. Asks first when a task is in progress or an
     /// agent works (`--yes` skips; off a terminal `--yes` is needed then).
     Down(orchestrate::DownArgs),
+    /// This project's team and candi sessions: `session move <target>
+    /// [--yes] [--dry-run]` moves the team to another session (its space
+    /// closes here and `up` starts it there; tasks and leases are kept, busy
+    /// agents get a `▶ resume` prompt). See docs/sessions.md
+    #[command(subcommand)]
+    Session(session::SessionCmd),
     /// An isolated team on its own branch, in a worktree beside the
     /// repository: `branch feat/login` keeps the branch name verbatim, folder
     /// `<repo>.clones/feat-login`, own ledger and candi workspace.
@@ -600,6 +607,7 @@ fn lead_only_command(c: &Cmd) -> Option<&'static str> {
         Cmd::Agent(AgentCmd::Rename { .. }) => "agent rename",
         Cmd::Team(wizard::TeamCmd::Apply(_)) => "team apply",
         Cmd::Down(_) => "down",
+        Cmd::Session(_) => "session move",
         _ => return None,
     })
 }
@@ -697,6 +705,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             Ok(code)
         }
         Cmd::Down(a) => orchestrate::down(&project::open(&root)?, a, json),
+        Cmd::Session(c) => session::run(&root, c, json),
         // A clone is its own project: `up` there needs no JG_ROOT check.
         Cmd::Clone(a) => clone::run(&root, a, json),
         Cmd::Files(a) => files::run(&root, a, json),

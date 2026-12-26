@@ -1405,7 +1405,7 @@ fn render_project_picker(
             i.x,
             i.bottom() - 1,
             i.width,
-            "↵ switch to that session  esc cancel",
+            "↵ switch to that session  m move it here  esc cancel",
             dim,
         );
         return Some(OverlayRender {

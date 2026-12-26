@@ -28,6 +28,9 @@ pub(in crate::client::shell) enum PickerAction {
     /// A recent project whose team runs in another candi session, confirmed:
     /// switch this client to that session.
     SwitchSession { session: String, path: PathBuf },
+    /// The same project, `m` "move it here": move its team from its session
+    /// into this one (`jonggrang session move`, after the plan).
+    MoveHere { path: PathBuf },
     /// Today's new workspace: a shell, after the name prompt when
     /// `prompt_new_workspace_name` is on.
     EmptyShell,
@@ -285,6 +288,9 @@ impl ProjectPickerOverlay {
                     session: session.clone(),
                     path: path.clone(),
                 }),
+                KeyCode::Char('m') => {
+                    KeyResult::Done(PickerAction::MoveHere { path: path.clone() })
+                }
                 _ => KeyResult::Ignored,
             },
         }
@@ -854,6 +860,11 @@ impl ClientShellState {
             }
             PickerAction::SwitchSession { session, path } => {
                 self.switch_to_project_session(session, path, outcome);
+            }
+            PickerAction::MoveHere { path } => {
+                let here = crate::client::session_switch::current_session_name();
+                let root = path.to_string_lossy().into_owned();
+                self.preview_move_session(root, &here, outcome);
             }
             PickerAction::EmptyShell => self.new_empty_workspace(outcome),
         }

@@ -543,6 +543,27 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
+    /// Refresh the session list (`session.list`) for "Move to session…".
+    pub(super) fn request_session_list(&mut self, outcome: &mut ClientShellInput) {
+        self.request_sessions(SessionIntent::List, outcome);
+    }
+
+    /// The open "Move to session…" list: stop loading; with `rows`, show them.
+    fn update_move_list(&mut self, rows: Option<&[SessionEntryInfo]>) {
+        if let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() {
+            if let ClientContextMenuTarget::MoveToSession {
+                sessions, loading, ..
+            } = &mut menu.target
+            {
+                *loading = false;
+                if let Some(rows) = rows {
+                    *sessions = super::jonggrang::move_targets(rows);
+                    menu.highlighted = 0;
+                }
+            }
+        }
+    }
+
     /// Reopen the list after a confirmation, refreshing it.
     fn reopen_sessions(&mut self, outcome: &mut ClientShellInput) {
         self.open_sessions_overlay(outcome);
@@ -889,6 +910,7 @@ impl ClientShellState {
 
     /// Show a failed request in the list and as a notice. Returns whether to repaint.
     fn session_failed(&mut self, intent: &SessionIntent, message: &str) -> bool {
+        self.update_move_list(None);
         if let Some(view) = self.open_sessions_view_mut() {
             view.loading = false;
             view.error = Some(message.to_owned());
@@ -918,6 +940,9 @@ impl ClientShellState {
                 .is_some_and(|last| last.show_stopped),
         };
         self.sessions_last = Some(view.clone());
+        if outcome.error.is_none() {
+            self.update_move_list(Some(&view.rows));
+        }
         if let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() {
             if let ClientContextMenuTarget::Sessions { view: open } = &mut menu.target {
                 let first_load = open.rows.is_empty();

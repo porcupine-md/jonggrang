@@ -10,6 +10,7 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::Sessions { .. }
                 | ClientContextMenuTarget::SessionActions { .. }
                 | ClientContextMenuTarget::RestartAgents { .. }
+                | ClientContextMenuTarget::MoveToSession { .. }
         )
     }
 
@@ -44,6 +45,10 @@ impl ClientContextMenuOverlay {
             items.push(ClientContextMenuItem {
                 label: "Restart agents…".into(),
                 action: ClientContextMenuAction::RestartAgents,
+            });
+            items.push(ClientContextMenuItem {
+                label: "Move to session…".into(),
+                action: ClientContextMenuAction::MoveToSession,
             });
         }
         if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
@@ -207,8 +212,46 @@ impl ClientContextMenuOverlay {
                 },
                 item("Cancel", Action::Cancel),
             ],
+            ClientContextMenuTarget::MoveToSession {
+                sessions, loading, ..
+            } => move_to_session_items(sessions, *loading),
         }
     }
+}
+
+/// "Move to session…": a row per other session (`●` running, `○`
+/// stopped), "New session…", "Cancel".
+pub(super) fn move_to_session_items(
+    sessions: &[crate::api::schema::SessionEntryInfo],
+    loading: bool,
+) -> Vec<ClientContextMenuItem> {
+    let mut items: Vec<ClientContextMenuItem> = sessions
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ClientContextMenuItem {
+            label: if entry.running {
+                format!("● {}", entry.name).into()
+            } else {
+                format!("○ {} (stopped)", entry.name).into()
+            },
+            action: ClientContextMenuAction::MoveToSessionRow(index),
+        })
+        .collect();
+    if loading && sessions.is_empty() {
+        items.push(ClientContextMenuItem {
+            label: "loading sessions…".into(),
+            action: ClientContextMenuAction::SessionsInfo,
+        });
+    }
+    items.push(ClientContextMenuItem {
+        label: "New session…".into(),
+        action: ClientContextMenuAction::MoveToNewSession,
+    });
+    items.push(ClientContextMenuItem {
+        label: "Cancel".into(),
+        action: ClientContextMenuAction::Cancel,
+    });
+    items
 }
 
 /// The "All agents" choice: how many working agents lose their context.
@@ -412,6 +455,37 @@ impl ClientShellState {
             self.ask_restart_agents(root.clone(), outcome);
             return;
         }
+        if let (
+            ClientContextMenuAction::MoveToSession,
+            ClientContextMenuTarget::Workspace {
+                jonggrang: Some(root),
+                ..
+            },
+        ) = (action, &menu.target)
+        {
+            self.open_move_to_session(root.clone(), outcome);
+            return;
+        }
+        if let ClientContextMenuTarget::MoveToSession { root, sessions, .. } = &menu.target {
+            match action {
+                ClientContextMenuAction::MoveToSessionRow(index) => {
+                    if let Some(entry) = sessions.get(index) {
+                        let name = entry.name.clone();
+                        self.preview_move_session(root.clone(), &name, outcome);
+                    }
+                }
+                ClientContextMenuAction::MoveToNewSession => {
+                    self.prompt_move_to_new_session(root.clone());
+                }
+                ClientContextMenuAction::SessionsInfo => {
+                    // The loading line: keep the list open.
+                    self.overlay = Some(ClientShellOverlay::ContextMenu(menu));
+                }
+                _ => {}
+            }
+            outcome.repaint = true;
+            return;
+        }
         if let ClientContextMenuTarget::RestartAgents { root, .. } = &menu.target {
             // The lead is never restarted from the menu (no --include-lead).
             let all = match action {
@@ -429,7 +503,8 @@ impl ClientShellState {
         let origin = (menu.x, menu.y);
         match menu.target {
             // Handled above.
-            ClientContextMenuTarget::RestartAgents { .. } => {}
+            ClientContextMenuTarget::RestartAgents { .. }
+            | ClientContextMenuTarget::MoveToSession { .. } => {}
             target @ (ClientContextMenuTarget::Sessions { .. }
             | ClientContextMenuTarget::SessionActions { .. }) => {
                 self.activate_sessions_action(target, origin, action, outcome);

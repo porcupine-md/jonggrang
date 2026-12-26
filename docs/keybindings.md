@@ -81,6 +81,13 @@ working and lose their current context**, or **Cancel**. The chosen mode's
 plan (who restarts, who is kept) is then confirmed like a reset: `↵`
 restarts, `esc` cancels. The lead is never restarted from the menu.
 
+**Move to session…** (same menu) moves the team to another candi session:
+a centered list of the other sessions (`●` running, `○` stopped) and **New
+session…** (type a name). The plan of `jonggrang session move <name>
+--dry-run` is confirmed like a reset; `↵` moves the team and switches this
+client to that session, `esc` cancels. See [Move a team to another
+session](sessions.md#move-a-team-to-another-session).
+
 - **Hidden agents ▸** lists every parked agent of the project, on any pane
   (the board's too). Picking one brings it back to its home tab and re-applies
   that tab's layout. If the home tab is gone, it is recreated, or the agent

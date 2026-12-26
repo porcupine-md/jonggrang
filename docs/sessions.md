@@ -149,6 +149,34 @@ nothing else is left in it. `down` keeps the session name in
 `.jonggrang/runtime.json`, so the next `up` starts the team in the same
 session. Off a terminal, a busy team needs `--yes`.
 
+## Move a team to another session
+
+```bash
+jonggrang session move scratch            # shows the plan, asks
+jonggrang session move scratch --yes      # no question (needed off a terminal)
+jonggrang session move scratch --dry-run  # the plan only (--json: {changes, lines, …})
+```
+
+Live terminals cannot migrate between candi servers, so a move closes the
+team's space in its current session and runs `jonggrang up --session
+<target> --no-interactive` there. The ledger stays: every agent comes back
+with the same name, task and leases. An agent that held a task gets a
+`▶ resume` prompt; a busy one loses its live context, as with `team apply
+--now`. The target is created when missing and started when stopped.
+`.jonggrang/runtime.json` and the [recent projects](#recent-projects) entry
+then name the target. Only this team's space is closed: other spaces and
+the old session keep running (stop an empty one with `jonggrang runtime
+session stop <name>`). Run from a pane inside the team's space, the move
+carries on in the background (its output in `.jonggrang/move.log`), since
+that pane closes with the space.
+
+In candi: **Move to session…** in a team space's right-click menu lists the
+other sessions (`●` running, `○` stopped) and **New session…** (a name
+prompt). Picking one shows the plan in the centered confirmation; `↵` moves
+the team and switches this client to the target session. The Open project
+picker's "already running in session X" confirmation offers `m` **move it
+here**: the same move, from X into this session.
+
 ## When the team already runs
 
 `up` never starts a second team. When this project's team runs, `up`
@@ -252,7 +280,9 @@ depends on where the team already runs:
   already running in session X. Open it?". `↵` runs `jonggrang up --session
   X` on the server, which only focuses the team's space there, then switches
   this client to session X (the same switch as **Sessions…** → Jump). `esc`
-  goes back to the list. A second team is never started.
+  goes back to the list. `m` moves the team here instead (see [Move a team
+  to another session](#move-a-team-to-another-session)). A second team is
+  never started.
 - **Stopped** (and every folder from **Browse folder…** or **New
   project…**): a new space for the project opens right away, focused, with a
   loading screen: "Initializing <name>… (jonggrang up)", a spinner and the

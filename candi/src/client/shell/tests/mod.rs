@@ -261,6 +261,7 @@ mod input_domain;
 mod jonggrang_apply_team;
 mod jonggrang_board;
 mod jonggrang_layout_reset;
+mod jonggrang_move_session;
 mod jonggrang_restart_agents;
 mod keybindings_settings;
 mod link_hover;

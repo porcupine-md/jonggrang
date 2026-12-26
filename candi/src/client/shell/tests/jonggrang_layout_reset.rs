@@ -101,6 +101,7 @@ fn preview(state: &mut ClientShellState, stdout: &str) {
         &poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),
@@ -121,11 +122,12 @@ fn space_menu_offers_reset_layout_only_for_a_jonggrang_team() {
     let all = labels(&mut state(true));
     let at = all.iter().position(|l| l == "Reset layout…").expect("item");
     assert_eq!(
-        all.get(at + 1..at + 4),
+        all.get(at + 1..at + 5),
         Some(
             &[
                 "Apply team config…".to_owned(),
                 "Restart agents…".to_owned(),
+                "Move to session…".to_owned(),
                 "Sessions…".to_owned()
             ][..]
         )

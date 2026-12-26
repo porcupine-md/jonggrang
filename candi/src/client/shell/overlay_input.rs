@@ -821,6 +821,10 @@ impl ClientShellState {
                 self.create_clone(root, trimmed, outcome);
                 None
             }
+            ClientRenameTarget::MoveToNewSession { root } => {
+                self.preview_move_session(root, trimmed, outcome);
+                None
+            }
             ClientRenameTarget::SendToLead {
                 root,
                 pane_id,
@@ -1010,8 +1014,7 @@ impl ClientShellState {
             return;
         }
         if let Some(run) = confirm.jonggrang_confirm {
-            let title = run.job_title();
-            self.run_jonggrang_job(run.root, run.args, title, outcome);
+            self.run_jonggrang_confirm(*run, outcome);
             return;
         }
         if let Some(stop) = confirm.stop_agent {

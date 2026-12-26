@@ -438,6 +438,10 @@ pub(crate) enum JonggrangPurpose {
     /// The picker's "already running in session X. Open it?": `up --session
     /// X` focuses the team's space there; then switch to `session`.
     ProjectSwitch { session: String },
+    /// "Move to session…" / the picker's "move it here", confirmed:
+    /// `session move SESSION --yes`; then this client goes to `session`
+    /// (or focuses the moved space when it is already there).
+    MoveSession { session: String, title: String },
 }
 
 /// A jonggrang command a confirmation runs (space menu team actions).
@@ -454,6 +458,9 @@ pub(crate) struct JonggrangConfirm {
     /// A second way to confirm (`n`): "Apply team config…" applies now,
     /// interrupting busy agents. Kept only when the plan defers some.
     pub(crate) now: Option<Vec<String>>,
+    /// The session the confirmed command moves the team to: this client
+    /// switches there when it succeeds ("Move to session…").
+    pub(crate) switch_to: Option<String>,
 }
 
 /// The confirmation's line under the plan when "apply now" is offered.
@@ -469,6 +476,7 @@ impl JonggrangConfirm {
             title: "Reset layout?".into(),
             button: " ↵ reset ",
             now: None,
+            switch_to: None,
         }
     }
 
@@ -481,6 +489,7 @@ impl JonggrangConfirm {
             title: "Apply team config?".into(),
             button: " ↵ apply ",
             now: Some(vec!["team".into(), "apply".into(), "--now".into()]),
+            switch_to: None,
         }
     }
 
@@ -498,13 +507,32 @@ impl JonggrangConfirm {
             },
             button: " ↵ restart ",
             now: None,
+            switch_to: None,
         }
     }
 
-    /// The preview run first: `--json <args> --dry-run`.
+    /// "Move to session…": `jonggrang session move SESSION --yes` (candi
+    /// asked already), then this client switches to SESSION.
+    pub(crate) fn move_session(root: String, session: String) -> Self {
+        Self {
+            root,
+            args: vec![
+                "session".into(),
+                "move".into(),
+                session.clone(),
+                "--yes".into(),
+            ],
+            title: format!("Move the team to session {session}?"),
+            button: " ↵ move ",
+            now: None,
+            switch_to: Some(session),
+        }
+    }
+
+    /// The preview run first: `--json <args> --dry-run` (without `--yes`).
     pub(crate) fn preview_args(&self) -> Vec<String> {
         let mut v = vec!["--json".to_owned()];
-        v.extend(self.args.iter().cloned());
+        v.extend(self.args.iter().filter(|arg| *arg != "--yes").cloned());
         v.push("--dry-run".into());
         v
     }
@@ -525,6 +553,16 @@ pub(super) fn parse_preview(stdout: &str) -> Option<(bool, Vec<String>)> {
         .filter_map(|l| l.as_str().map(str::to_owned))
         .collect();
     Some((v.get("changes")?.as_bool()?, lines))
+}
+
+/// The sessions a team can move to: every session but the one the client
+/// is in, running ones first, then by name.
+pub(super) fn move_targets(
+    rows: &[crate::api::schema::SessionEntryInfo],
+) -> Vec<crate::api::schema::SessionEntryInfo> {
+    let mut v: Vec<_> = rows.iter().filter(|row| !row.current).cloned().collect();
+    v.sort_by(|a, b| b.running.cmp(&a.running).then_with(|| a.name.cmp(&b.name)));
+    v
 }
 
 /// How many changes a `--dry-run --json` plan defers (its `later` list).
@@ -980,9 +1018,9 @@ impl ClientShellState {
             return;
         }
         let report = match &purpose {
-            JonggrangPurpose::Report { title } | JonggrangPurpose::NewClone { title } => {
-                Some(title.clone())
-            }
+            JonggrangPurpose::Report { title }
+            | JonggrangPurpose::NewClone { title }
+            | JonggrangPurpose::MoveSession { title, .. } => Some(title.clone()),
             _ => None,
         };
         let sent = self.push_endpoint_method_with_kind(
@@ -1200,6 +1238,9 @@ impl ClientShellState {
                 .unwrap_or_else(|| "jonggrang up did not run".to_owned());
             return self.project_up_finished(*id, Err(error));
         }
+        if let JonggrangPurpose::MoveSession { session, title } = purpose {
+            return self.move_session_finished(session, title, result, stdout.as_deref());
+        }
         if let JonggrangPurpose::ProjectSwitch { session } = purpose {
             // Switch whether or not `up` could focus the space there.
             self.pending_session_switch = Some(session.clone());
@@ -1226,7 +1267,8 @@ impl ClientShellState {
                 | JonggrangPurpose::RestartChoice { .. }
                 | JonggrangPurpose::Projects
                 | JonggrangPurpose::ProjectUp { .. }
-                | JonggrangPurpose::ProjectSwitch { .. },
+                | JonggrangPurpose::ProjectSwitch { .. }
+                | JonggrangPurpose::MoveSession { .. },
                 _,
             )
             | (
@@ -1525,6 +1567,137 @@ impl ClientShellState {
         let args = close_clone_args(&target);
         let title = format!("Close branch {}", target.name);
         self.run_jonggrang_job(target.root, args, title, outcome);
+    }
+
+    /// Run a confirmed team action. A move switches this client to the
+    /// target session when it succeeds.
+    pub(super) fn run_jonggrang_confirm(
+        &mut self,
+        run: JonggrangConfirm,
+        outcome: &mut ClientShellInput,
+    ) {
+        let title = run.job_title();
+        match run.switch_to {
+            Some(session) => self.start_jonggrang(
+                run.root,
+                run.args,
+                JonggrangPurpose::MoveSession { session, title },
+                outcome,
+            ),
+            None => self.run_jonggrang_job(run.root, run.args, title, outcome),
+        }
+    }
+
+    /// Space menu "Move to session…": the session list (the last one known
+    /// right away, refreshed), then the plan of the picked one.
+    pub(super) fn open_move_to_session(&mut self, root: String, outcome: &mut ClientShellInput) {
+        let sessions = move_targets(
+            self.sessions_last
+                .as_ref()
+                .map(|view| view.rows.as_slice())
+                .unwrap_or_default(),
+        );
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::MoveToSession {
+                root,
+                sessions,
+                loading: true,
+            },
+            x: 0,
+            y: 0,
+            highlighted: 0,
+        }));
+        self.request_session_list(outcome);
+        outcome.repaint = true;
+    }
+
+    /// "New session…" in the move list: ask for its name.
+    pub(super) fn prompt_move_to_new_session(&mut self, root: String) {
+        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title: "New session name",
+            input: TextEditor::new("", false),
+            target: ClientRenameTarget::MoveToNewSession { root },
+        }));
+    }
+
+    /// Ask for the plan of moving the team in `root` to `session`; its
+    /// confirmation moves it and switches this client there.
+    pub(super) fn preview_move_session(
+        &mut self,
+        root: String,
+        session: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        if !crate::api::schema::jonggrang_exec_allowed(&[
+            "session".to_owned(),
+            "move".to_owned(),
+            session.to_owned(),
+            "--yes".to_owned(),
+        ]) {
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                "Move to session",
+                "A session name is letters, digits, `.`, `_` and `-`.",
+                8,
+            );
+            outcome.repaint = true;
+            return;
+        }
+        let confirm = JonggrangConfirm::move_session(root, session.to_owned());
+        self.preview_jonggrang(confirm, outcome);
+    }
+
+    /// The move ended. Success: switch to the target session, or focus the
+    /// moved space when this client is in it already. Returns whether to
+    /// repaint and the actions to run.
+    fn move_session_finished(
+        &mut self,
+        session: &str,
+        title: &str,
+        result: Result<String, String>,
+        stdout: Option<&str>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        if let Err(body) = result {
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &format!("{title} failed"),
+                &body,
+                12,
+            );
+            return (true, Vec::new());
+        }
+        let here = crate::client::session_switch::current_session_name();
+        if here == session {
+            let mut outcome = ClientShellInput::default();
+            if let Some(workspace_id) =
+                stdout.and_then(super::overlay_input::project_picker::up::up_workspace)
+            {
+                self.push_endpoint_method(
+                    crate::api::schema::Method::WorkspaceFocus(
+                        crate::api::schema::WorkspaceTarget { workspace_id },
+                    ),
+                    &mut outcome,
+                );
+            }
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Info,
+                title,
+                &format!("The team now runs in this session ({session})."),
+                6,
+            );
+            return (true, outcome.actions);
+        }
+        if self.active_endpoint_id.is_local() {
+            self.pending_session_switch = Some(session.to_owned());
+        } else {
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Info,
+                title,
+                &format!("The team now runs in session {session}: Sessions… jumps there."),
+                8,
+            );
+        }
+        (true, Vec::new())
     }
 
     /// A space-menu team action: ask for its plan first (`--dry-run`).

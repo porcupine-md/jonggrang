@@ -322,6 +322,11 @@ pub(super) enum ClientRenameTarget {
     NewClone {
         root: String,
     },
+    /// "Move to session…" → "New session…": the name of the session to
+    /// move the team in `root` to (`jonggrang session move <name>`).
+    MoveToNewSession {
+        root: String,
+    },
     /// The comment box of "Send to lead…": `jonggrang link quote` with
     /// `text`, selected in `pane_id`, run in the project root.
     SendToLead {
@@ -591,6 +596,12 @@ pub(super) enum ClientContextMenuAction {
     RestartIdleAgents,
     /// The "Restart agents…" choice: working ones too (they lose their context).
     RestartAllAgents,
+    /// Space menu "Move to session…": list the sessions to move the team to.
+    MoveToSession,
+    /// Index into `ClientContextMenuTarget::MoveToSession::sessions`.
+    MoveToSessionRow(usize),
+    /// "New session…" in the move list: ask for a name.
+    MoveToNewSession,
     /// Close a choice popup and do nothing.
     Cancel,
 }
@@ -649,6 +660,14 @@ pub(super) enum ClientContextMenuTarget {
     /// "Restart agents…" choice for the team in `root`; `working` agents
     /// would lose their current context with "All agents".
     RestartAgents { root: String, working: usize },
+    /// "Move to session…" for the team in `root`: the other sessions
+    /// (running first, then stopped) and "New session…". `loading` until
+    /// the session list answers.
+    MoveToSession {
+        root: String,
+        sessions: Vec<crate::api::schema::SessionEntryInfo>,
+        loading: bool,
+    },
 }
 
 #[derive(Debug)]

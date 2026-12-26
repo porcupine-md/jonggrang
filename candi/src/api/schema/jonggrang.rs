@@ -106,6 +106,9 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 ///   SESSION --no-interactive` (start, or focus, the team of the picked
 ///   project in the client's candi session; SESSION is `default` or a valid
 ///   session name). The server's `--root` is the project directory.
+/// - space menu "Move to session…" (and the picker's "move it here"):
+///   `--json session move SESSION --dry-run` (the plan), then `session move
+///   SESSION --yes`
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -139,6 +142,8 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["--json", "harness", "list"] => true,
         ["--json", "projects"] => true,
         ["up", "--session", session, "--no-interactive"] => session_name(session),
+        ["--json", "session", "move", session, "--dry-run"]
+        | ["session", "move", session, "--yes"] => session_name(session),
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
         ["link", "quote", "--pane", pane, text] => operand(pane) && quote_value(text, "--text="),
@@ -340,6 +345,28 @@ mod tests {
             &["--json", "team", "set", "--placement", "role"],
         ] {
             assert!(allowed(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn allowlist_takes_session_move_with_a_valid_name_only() {
+        assert!(allowed(&[
+            "--json",
+            "session",
+            "move",
+            "scratch",
+            "--dry-run"
+        ]));
+        assert!(allowed(&["session", "move", "default", "--yes"]));
+        for args in [
+            &["session", "move", "scratch"][..],
+            &["session", "move", "--yes", "scratch"],
+            &["session", "move", "a/b", "--yes"],
+            &["session", "move", "..", "--yes"],
+            &["--json", "session", "move", "-x", "--dry-run"],
+            &["session", "move", "x", "--yes", "--dry-run"],
+        ] {
+            assert!(!allowed(args), "{args:?}");
         }
     }
 
