@@ -23,12 +23,37 @@ fn fake(name: &str) -> Fake {
     let bin = fake.join(name);
     std::fs::copy(format!("{FIX}/{name}.sh"), &bin).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    settle(&bin);
+    // The warm-up run above logged `--version`; start each test clean.
+    let _ = std::fs::remove_file(fake.join("calls.log"));
     Fake {
         _dir: dir,
         root,
         fake,
         bin,
     }
+}
+
+/// Wait until a freshly written fake binary can be executed. Another test
+/// thread may fork while this one still had the file open for writing; that
+/// child holds the write fd until it execs, and exec fails with ETXTBSY
+/// ("Text file busy") in that window. Once one exec succeeds the window is
+/// over: our own fd is closed, so no later fork can inherit it.
+fn settle(bin: &Path) {
+    for _ in 0..100 {
+        match std::process::Command::new(bin)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => return,
+        }
+    }
+    panic!("{} stayed busy", bin.display())
 }
 
 impl Fake {
@@ -182,6 +207,7 @@ fn the_cli_env_reaches_the_child_only() {
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    settle(&bin);
     let cli = Cli {
         bin,
         env: vec![("GH_CONFIG_DIR".into(), "/bot/github".into())],

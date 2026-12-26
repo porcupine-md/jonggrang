@@ -7,6 +7,61 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-26
+
+### Added
+
+- `jonggrang bot`: a repository bot that runs as its own forge account
+  (GitHub or GitLab). `bot run` polls every `interval` seconds,
+  `bot run --once` polls once (tests, cron), `bot status` shows the
+  login, forge, last poll, cursor and work, and `bot login` logs the bot
+  account in. A `bot:` block in `jonggrang.yaml` turns it on and sets
+  `login`, `interval`, `lanes`, `max_teams` and which behaviours run;
+  `jonggrang doctor` reports it. Events are handled once, across
+  restarts (`.jonggrang/bot.json`). See [docs/bot.md](docs/bot.md).
+- Pickup: an issue assigned to the bot, or `@bot pickup` on it, gets a
+  reply and a branch team whose lead plans the issue right away. At most
+  `max_teams` teams run; more are queued. When the team's tasks are done
+  the bot pushes the branch and opens a pull request (`Closes #N`) and
+  links it on the issue. `@bot stop`, unassigning the bot or closing the
+  issue stops the team; a stuck team is stopped with the reason.
+- Review: `@bot review [code|security|e2e]` on a pull/merge request
+  checks the head out into an isolated directory, runs the lanes that
+  `bot.lanes` allows and posts one review with a verdict per lane. e2e
+  runs only for same-repo requests or authors with write access.
+- Relay: a maintainer's question or instruction to the bot goes to the
+  issue team's lead (or the main lead) as untrusted input, and the
+  lead's answer is posted back, redacted and trimmed. Only the lead's
+  messages are posted.
+- Cleanup: when the pull request is merged or closed, the bot stops the
+  issue's team, removes its worktree and deletes the merged branch.
+  A branch with commits that were not pushed is kept and listed on the
+  issue; a worktree with uncommitted changes is kept with one comment.
+- The e2e scenario `e2e/32-bot.yaml` runs the bot against a fake `gh`.
+
+### Security
+
+- The bot's credentials live in their own gh/glab config dir,
+  `~/.config/jonggrang/bot/<forge>/`, never in jonggrang, the user's own
+  login or an agent's environment. The hook denies agents reading that
+  dir, through Read/Grep/Glob and through Bash, globs and variables
+  included.
+- Only maintainers (write access) can command the bot. Anyone else gets
+  one polite refusal per thread; the bot ignores its own comments. Text
+  from a pull request (its files, `AGENTS.md`, `jonggrang.yaml`) never
+  changes what the review runs.
+
+### Docs
+
+- New [docs/bot.md](docs/bot.md): setting up the bot account on GitHub
+  and GitLab, credentials, running it, and each behaviour.
+
+### Upgrade notes
+
+- The bot is off unless `jonggrang.yaml` has a `bot:` block. To use it,
+  set up the bot account and run `jonggrang bot login`
+  ([docs/bot.md](docs/bot.md)).
+
 ## [0.35.1] - 2026-12-26
 
 ### Added
@@ -600,6 +655,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.36.0]: https://github.com/porcupine-md/jonggrang/compare/v0.35.1...v0.36.0
 [0.35.1]: https://github.com/porcupine-md/jonggrang/compare/v0.35.0...v0.35.1
 [0.35.0]: https://github.com/porcupine-md/jonggrang/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/porcupine-md/jonggrang/compare/v0.33.0...v0.34.0
