@@ -1038,3 +1038,126 @@ fn the_send_to_lead_key_uses_the_last_copy() {
     let sent = state.handle_input_bytes(b"\r");
     assert_eq!(run_jonggrang(&sent)[0].1.len(), 5);
 }
+
+/// The project snapshot plus a board pane on `tab_id` (`tab_hidden`: hidden).
+fn board_snapshot(project: &Project, tab_id: &str) -> ClientShellSnapshot {
+    let mut snap = project_snapshot(&project.sub());
+    if tab_id == "tab_hidden" {
+        snap.tabs.push(ClientShellTab {
+            tab_id: "tab_hidden".into(),
+            workspace_id: "ws_1".into(),
+            number: 2,
+            label: "hidden".into(),
+            custom_label: true,
+            zoomed: false,
+            focused: false,
+            agent_status: AgentStatus::Idle,
+        });
+    }
+    let mut board = pane("pane_3", tab_id, &project.root());
+    board.label = Some("board".into());
+    snap.panes.push(board);
+    snap
+}
+
+fn board(verb: &str) -> Vec<String> {
+    vec!["board".to_owned(), verb.into()]
+}
+
+fn space_menu_labels(state: &mut ClientShellState) -> Vec<String> {
+    state.open_workspace_context_menu("ws_1".into(), 1, 1);
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => menu
+            .items()
+            .iter()
+            .map(|item| item.label.to_string())
+            .collect(),
+        _ => panic!("space context menu"),
+    }
+}
+
+#[test]
+fn toggle_board_key_runs_board_toggle_or_makes_a_board() {
+    let project = Project::new("toggle");
+    for tab in ["tab_1", "tab_hidden"] {
+        let mut state = state_with(board_snapshot(&project, tab));
+        let outcome = prefix_key(&mut state, b"A");
+        assert_eq!(
+            run_jonggrang(&outcome),
+            vec![(project.root(), board("toggle"))],
+            "board on {tab}"
+        );
+    }
+    // No board pane yet: like show_board, split one off.
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let outcome = prefix_key(&mut state, b"A");
+    assert!(run_jonggrang(&outcome).is_empty());
+    assert!(
+        endpoint_methods(&outcome)
+            .iter()
+            .any(|method| matches!(method, Method::PaneSplit(_))),
+        "{:?}",
+        outcome.actions
+    );
+    // Outside a project: a notice, nothing runs.
+    let mut state = state_with(project_snapshot("/"));
+    let outcome = prefix_key(&mut state, b"A");
+    assert!(run_jonggrang(&outcome).is_empty());
+    assert!(state.visible_endpoint_notice.is_some());
+}
+
+#[test]
+fn show_board_key_brings_a_hidden_board_back() {
+    let project = Project::new("unhide");
+    let mut state = state_with(board_snapshot(&project, "tab_hidden"));
+    let outcome = press_show_board(&mut state);
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(project.root(), board("show"))]
+    );
+    assert!(!endpoint_methods(&outcome)
+        .iter()
+        .any(|method| matches!(method, Method::PaneFocus(_))));
+}
+
+#[test]
+fn pane_and_space_menus_hide_or_show_the_board() {
+    let project = Project::new("board-menu");
+    let mut state = state_with(board_snapshot(&project, "tab_1"));
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(labels.iter().any(|l| l == "Show board"), "{labels:?}");
+    let outcome = activate(&mut state, "pane_1", "Hide board");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(project.root(), board("hide"))]
+    );
+    let labels = space_menu_labels(&mut state);
+    assert!(labels.iter().any(|l| l == "Hide board"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Show board"), "{labels:?}");
+
+    let mut state = state_with(board_snapshot(&project, "tab_hidden"));
+    let labels = menu_labels(&mut state, "pane_1");
+    assert!(!labels.iter().any(|l| l == "Hide board"), "{labels:?}");
+    let outcome = activate(&mut state, "pane_1", "Show board");
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(project.root(), board("show"))]
+    );
+    let labels = space_menu_labels(&mut state);
+    let index = labels
+        .iter()
+        .position(|l| l == "Show board")
+        .expect("space Show board");
+    assert!(!labels.iter().any(|l| l == "Hide board"), "{labels:?}");
+    let mut outcome = ClientShellInput::default();
+    state.activate_context_menu_item(index, &mut outcome);
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(project.root(), board("show"))]
+    );
+
+    // No board in the space: neither item in the space menu.
+    let mut state = state_with(project_snapshot(&project.sub()));
+    let labels = space_menu_labels(&mut state);
+    assert!(!labels.iter().any(|l| l.ends_with(" board")), "{labels:?}");
+}

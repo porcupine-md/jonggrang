@@ -395,6 +395,10 @@ pub struct KeysConfig {
     /// Show the jonggrang board: focus the pane labeled `board`, or split one off
     /// the focused pane. Default: "prefix+a".
     pub show_board: BindingConfig,
+    /// Hide the jonggrang board pane of the focused pane's project (it keeps
+    /// running), or show it again where it was (`jonggrang board toggle`).
+    /// Default: "prefix+shift+a".
+    pub toggle_board: BindingConfig,
     /// Hide the focused jonggrang agent pane (`jonggrang agent hide`). Default: "prefix+i".
     pub hide_agent: BindingConfig,
     /// Pick a hidden jonggrang agent to show again. Default: "prefix+shift+i".
@@ -548,6 +552,8 @@ pub(crate) struct KeysConfigOverlay {
     next_blocked_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_board: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_board: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hide_agent: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -707,6 +713,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(next_agent);
         apply_field!(next_blocked_agent);
         apply_field!(show_board);
+        apply_field!(toggle_board);
         apply_field!(hide_agent);
         apply_field!(show_hidden_agent);
         apply_field!(send_to_lead);
@@ -819,6 +826,7 @@ impl KeysConfig {
         copy_effective_action_field!(next_agent, keybinds.next_agent);
         copy_effective_action_field!(next_blocked_agent, keybinds.next_blocked_agent);
         copy_effective_action_field!(show_board, keybinds.show_board);
+        copy_effective_action_field!(toggle_board, keybinds.toggle_board);
         copy_effective_action_field!(hide_agent, keybinds.hide_agent);
         copy_effective_action_field!(show_hidden_agent, keybinds.show_hidden_agent);
         copy_effective_action_field!(send_to_lead, keybinds.send_to_lead);
@@ -1284,6 +1292,7 @@ impl Default for KeysConfig {
             next_agent: BindingConfig::empty(),
             next_blocked_agent: BindingConfig::one("prefix+shift+b"),
             show_board: BindingConfig::one("prefix+a"),
+            toggle_board: BindingConfig::one("prefix+shift+a"),
             hide_agent: BindingConfig::one("prefix+i"),
             show_hidden_agent: BindingConfig::one("prefix+shift+i"),
             send_to_lead: BindingConfig::one("prefix+y"),

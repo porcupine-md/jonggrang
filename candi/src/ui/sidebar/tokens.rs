@@ -144,7 +144,7 @@ pub(crate) fn space_rows(
     config: &SpacesSidebarConfig,
     context: SpaceTokenContext<'_>,
 ) -> Vec<Vec<ResolvedToken>> {
-    config
+    let mut rows = config
         .rows
         .iter()
         .filter_map(|row| {
@@ -184,8 +184,24 @@ pub(crate) fn space_rows(
                 .collect::<Vec<_>>();
             (!resolved.is_empty()).then_some(resolved)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // jonggrang's team summary (published while its board is hidden) gets a
+    // row of its own unless the configured rows already place it.
+    let placed = config.rows.iter().flatten().any(|configured| {
+        matches!(configured.parts().0, SpaceSidebarToken::Custom(name) if name == JONGGRANG_TEAM_TOKEN)
+    });
+    if let Some(summary) = context.tokens.get(JONGGRANG_TEAM_TOKEN).filter(|_| !placed) {
+        rows.push(vec![ResolvedToken::new(
+            ResolvedTokenKind::Custom(summary.clone()),
+            SidebarTokenStyle::default(),
+        )]);
+    }
+    rows
 }
+
+/// Space metadata token jonggrang publishes its one-line team summary under
+/// while the board is hidden (`5/6 done · 1 approval · 1 blocked`).
+pub(crate) const JONGGRANG_TEAM_TOKEN: &str = "jonggrang_team";
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
     if matches!(previous.kind, ResolvedTokenKind::StateIcon)

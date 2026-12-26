@@ -66,6 +66,10 @@ impl ClientShellState {
                     self.show_board(None, outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::ToggleBoard {
+                    self.toggle_board(None, outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::HideAgent {
                     self.hide_focused_agent(outcome);
                     return;

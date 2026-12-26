@@ -157,6 +157,7 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # next_agent = ""         # optional, unset by default
 # next_blocked_agent = "prefix+shift+b"  # next blocked agent, cycling (`B`)
 # show_board = "prefix+a" # jonggrang board: focus it, or split one off the focused pane
+# toggle_board = "prefix+shift+a" # hide the jonggrang board (it keeps running) / show it again
 # hide_agent = "prefix+i" # hide the focused jonggrang agent pane (it keeps running)
 # show_hidden_agent = "prefix+shift+i" # pick a hidden jonggrang agent to show
 # send_to_lead = "prefix+y" # send the last copied selection to the jonggrang lead

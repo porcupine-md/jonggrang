@@ -268,6 +268,9 @@ pub struct Engine {
     pub notify: crate::notify::State,
     /// State kept across rounds by `watchdog::tick`.
     pub watchdog: crate::watchdog::State,
+    /// The sidebar team summary this process last published while the
+    /// board is hidden (`placement::board::publish_summary`).
+    board_summary: Option<String>,
 }
 
 impl Engine {
@@ -326,6 +329,10 @@ impl Engine {
             crate::autoscale::tick(p, h, &agents, self)?;
             crate::automate::tick(p, h, &agents, self)?;
             crate::restale::tick(p, &agents, &live, self)?;
+            if let Err(e) = crate::placement::board::publish_summary(p, h, &mut self.board_summary)
+            {
+                self.note_failure("board-summary", format!("sidebar team summary: {e}"));
+            }
         }
         // CI reactions: polls gh in a background thread, at most every 30s.
         for n in crate::ci::tick(p, &mut self.ci) {

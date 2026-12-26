@@ -349,6 +349,7 @@ pub(crate) fn keybind_help_groups(
     );
     help.action(AGENTS, &k.next_blocked_agent, "next blocked agent");
     help.action(AGENTS, &k.show_board, "show jonggrang board");
+    help.action(AGENTS, &k.toggle_board, "hide / show jonggrang board");
     help.action(AGENTS, &k.hide_agent, "hide jonggrang agent pane");
     help.action(AGENTS, &k.send_to_lead, "send copied text to the lead");
     help.action(

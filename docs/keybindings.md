@@ -5,7 +5,8 @@ lists every key; rebind them under `[keys]` in the candi config.
 
 | Key | Action |
 |---|---|
-| `a` | show the board: focus it, or split one off the focused pane |
+| `a` | show the board: focus it, or split one off the focused pane (a hidden board comes back) |
+| `A` (`shift+a`) | hide the board / show it again (`toggle_board`; it keeps running, see [Hide the board](teams.md#hide-the-board)) |
 | `m` (also `shift+F10` / Menu, no prefix) | pane menu: everything right-click offers, from the keyboard |
 | `i` | hide the focused agent pane (it keeps running; `agent hide`) |
 | `I` | pick a hidden agent to show again (`agent show`) |
@@ -51,13 +52,15 @@ next_tab = "prefix+n"
 The pane menu (right-click or `ctrl+b m`) has the jonggrang items inside a
 project: Send to lead… (first, when you selected or copied text in that
 pane; in an agent pane a plain drag copies through the agent, `shift`+drag
-selects in candi, see [Point the lead at any text](guide.md#point-the-lead-at-any-text)), Show board, Rename agent…, Stop agent, Hide agent pane, Hidden
+selects in candi, see [Point the lead at any text](guide.md#point-the-lead-at-any-text)), Show board, Hide board
+(while the board is shown; while it is hidden, Show board puts it back), Rename agent…, Stop agent, Hide agent pane, Hidden
 agents ▸, Add worker (claude / pi). Right-clicking an agent in the sidebar's
 agent list opens that agent's pane menu, so you can reach these items without
 finding the pane first.
 
 The space menu (right-click a space in the sidebar) of a space running a
-jonggrang team also has **Reset layout…**. It asks the server for the plan
+jonggrang team has **Hide board** or **Show board** (`jonggrang board hide`
+/ `board show`, like `ctrl+b A`), and **Reset layout…**. It asks the server for the plan
 of `jonggrang layout reset --dry-run` and shows it, one line per change, in a
 centered confirmation: `↵` resets, `esc` cancels. When nothing would
 change, a notice says so. See [teams](teams.md) for what a reset does.

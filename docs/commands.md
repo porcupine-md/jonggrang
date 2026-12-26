@@ -35,6 +35,7 @@
 | Command | What |
 |---|---|
 | `jonggrang board` | the interactive board. It runs the orchestrator loop |
+| `jonggrang board hide\|show\|toggle\|status` | take the board pane out of the layout (it keeps running) and put it back. See [Hide the board](teams.md#hide-the-board) |
 | `jonggrang watch` | the same loop as plain text. Exits when every task is done |
 | `jonggrang status` | the board once: tasks, agents, leases, recent events |
 | `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits, `--issues` on the open issues. See [Files and git](files-and-git.md) |

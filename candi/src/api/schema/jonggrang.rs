@@ -87,6 +87,8 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 ///   `agent rename OLD NEW`, `agent add --role worker --harness claude|pi`
 /// - `agent add --role worker|reviewer --spec SPEC|--profile NAME`
 /// - `compact on|off|status` (auto compact mode on a small terminal)
+/// - `board hide|show|toggle` (`toggle_board` key, "Hide board" / "Show
+///   board" in the pane and space menus)
 /// - space menu "Reset layout…": `--json layout reset --dry-run` (the
 ///   plan the confirmation shows), then `layout reset`
 /// - space menu "Apply team config…": `--json team apply --dry-run` (the
@@ -123,6 +125,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["agent", "add", "--role", "worker" | "reviewer", "--spec", spec] => agent_spec(spec),
         ["agent", "add", "--role", "worker" | "reviewer", "--profile", name] => profile_name(name),
         ["compact", "on" | "off" | "status"] => true,
+        ["board", "hide" | "show" | "toggle"] => true,
         ["--json", "layout", "reset", "--dry-run"] | ["layout", "reset"] => true,
         ["--json", "team", "apply", "--dry-run"]
         | ["team", "apply"]
@@ -265,6 +268,9 @@ mod tests {
             &["compact", "on"],
             &["compact", "off"],
             &["compact", "status"],
+            &["board", "hide"],
+            &["board", "show"],
+            &["board", "toggle"],
             &["--json", "layout", "reset", "--dry-run"],
             &["layout", "reset"],
             &["--json", "agent", "restart", "--idle", "--dry-run"],
@@ -415,6 +421,10 @@ mod tests {
             &["agent", "add", "--role", "worker", "--harness", "sh"],
             &["agent", "hide", "--all"],
             &["agent", "hide", "a", "b"],
+            &["board"],
+            &["board", "status", "--json"],
+            &["board", "--interval", "1"],
+            &["board", "hide", "now"],
             &["agent", "rename", "a", "--json"],
             &["--json", "agent", "list", "--all"],
         ] {

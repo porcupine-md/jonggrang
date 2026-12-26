@@ -377,6 +377,7 @@ pub struct Keybinds {
     pub next_agent: ActionKeybinds,
     pub next_blocked_agent: ActionKeybinds,
     pub show_board: ActionKeybinds,
+    pub toggle_board: ActionKeybinds,
     pub hide_agent: ActionKeybinds,
     pub show_hidden_agent: ActionKeybinds,
     pub send_to_lead: ActionKeybinds,
@@ -567,6 +568,7 @@ impl Config {
             next_agent: empty_action!(),
             next_blocked_agent: empty_action!(),
             show_board: empty_action!(),
+            toggle_board: empty_action!(),
             hide_agent: empty_action!(),
             show_hidden_agent: empty_action!(),
             send_to_lead: empty_action!(),
@@ -707,6 +709,7 @@ impl Config {
             apply_action!(keybinds.next_agent, next_agent, source);
             apply_action!(keybinds.next_blocked_agent, next_blocked_agent, source);
             apply_action!(keybinds.show_board, show_board, source);
+            apply_action!(keybinds.toggle_board, toggle_board, source);
             apply_action!(keybinds.hide_agent, hide_agent, source);
             apply_action!(keybinds.show_hidden_agent, show_hidden_agent, source);
             apply_action!(keybinds.send_to_lead, send_to_lead, source);
@@ -2451,6 +2454,54 @@ switch_tab = "prefix+?"
         ] {
             assert!(!other.matches_prefix(&a), "{name} also matches prefix+a");
         }
+    }
+
+    #[test]
+    fn default_keybind_toggle_board_is_prefix_shift_a_and_conflict_free() {
+        let config = Config::default();
+        let diagnostics = config.collect_diagnostics();
+        assert!(
+            !diagnostics.iter().any(|diag| diag.contains("toggle_board")),
+            "{diagnostics:?}"
+        );
+        let kb = config.keybinds();
+        assert_eq!(
+            binding_triggers(&kb.toggle_board),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('a'),
+                KeyModifiers::SHIFT
+            ))]
+        );
+        let shift_a = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::empty());
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty());
+        assert!(kb.toggle_board.matches_prefix(&shift_a));
+        assert!(!kb.toggle_board.matches_prefix(&a));
+        assert!(!kb.show_board.matches_prefix(&shift_a));
+        for (name, other) in [
+            ("toggle_sidebar", &kb.toggle_sidebar),
+            ("next_blocked_agent", &kb.next_blocked_agent),
+            ("hide_agent", &kb.hide_agent),
+            ("show_hidden_agent", &kb.show_hidden_agent),
+            ("sessions", &kb.sessions),
+            ("new_tab", &kb.new_tab),
+            ("help", &kb.help),
+        ] {
+            assert!(!other.matches_prefix(&shift_a), "{name} also matches A");
+        }
+    }
+
+    #[test]
+    fn toggle_board_can_be_rebound() {
+        let config: Config = toml::from_str(
+            r#"
+[keys]
+toggle_board = "prefix+shift+o"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let o = KeyEvent::new(KeyCode::Char('O'), KeyModifiers::empty());
+        assert!(kb.toggle_board.matches_prefix(&o));
     }
 
     #[test]

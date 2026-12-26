@@ -1549,7 +1549,7 @@ pub(crate) fn team_tab_by_name(team: &Team, name: &str) -> Option<TabSpec> {
 
 /// Move `pane` into the `hidden` tab, creating it (unfocused) on demand.
 /// An existing `hidden` tab in another workspace is reused.
-fn park_hidden(r: &Running, pane: &str) -> anyhow::Result<()> {
+pub(crate) fn park_hidden(r: &Running, pane: &str) -> anyhow::Result<()> {
     if let Some(tab) = open_tab(r, HIDDEN_TAB)? {
         let panes = panes_in(r, &tab.workspace_id)?;
         if panes.get(pane) == Some(&tab.tab_id) {

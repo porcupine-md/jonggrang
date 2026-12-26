@@ -1,6 +1,7 @@
 //! Placement against a stateful fake candi: tabs in order (`tab.move` as
 //! candi does it), panes per tab, a tab closed when its last pane leaves.
 use super::*;
+use crate::agentcmd::HIDDEN_TAB as HIDDEN_TAB_LABEL;
 use crate::fakecandi as fc;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -129,6 +130,24 @@ fn world(dir: &std::path::Path, tabs: &[&str], panes: &[(&str, &str)]) -> World 
                 tabs.push((id.clone(), params["label"].as_str().unwrap_or("").into()));
                 panes.push((pane.clone(), id.clone()));
                 fc::tab_create(&id, &pane)
+            }
+            // The pane's tab as `first | pane` (right, 0.64) when it shares
+            // the tab, as a board split off with show_board.
+            "layout.export" => {
+                let pane = params["pane_id"].as_str().unwrap_or("");
+                let tid = panes.iter().find(|p| p.0 == pane).map(|p| p.1.clone());
+                let other = panes
+                    .iter()
+                    .find(|p| Some(&p.1) == tid.as_ref() && p.0 != pane)
+                    .map(|p| p.0.clone());
+                match other {
+                    Some(o) => json!({"type": "layout_export", "layout": {"root": {
+                        "type": "split", "direction": "right", "ratio": 0.64,
+                        "first": {"type": "pane", "pane_id": o},
+                        "second": {"type": "pane", "pane_id": pane}}}}),
+                    None => json!({"type": "layout_export", "layout": {"root":
+                        {"type": "pane", "pane_id": pane}}}),
+                }
             }
             "tab.rename" => {
                 let id = params["tab_id"].as_str().unwrap_or("");
@@ -843,4 +862,67 @@ fn layout_reset_turns_compact_off_shows_hidden_and_reopens_the_board() {
         Some("team"),
         "pulled into its tab"
     );
+}
+
+/// `board hide` parks the board pane in the `hidden` tab (it keeps
+/// running) and runs its team tab with `board: none`; `board show` puts it
+/// back and restores the tab's layout. Twice is a no-op either way.
+#[test]
+fn board_hide_and_show_in_a_team_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let w = world(d.path(), &["team"], &[("pl", "team"), ("pb", "team")]);
+    let p = project(d.path(), &w, "tab");
+    let live = |p: &Project| p.ledger.get_meta("layout.live.team").unwrap();
+    let st = board::hide(&p, true).unwrap().unwrap();
+    assert_eq!(w.tab_of("pb").as_deref(), Some(HIDDEN_TAB_LABEL));
+    assert_eq!(st.tab, "team");
+    assert_eq!(st.place.as_deref(), Some("right"));
+    assert_eq!(live(&p).as_deref(), Some("main-top none"));
+    assert!(board::hidden(&p).is_some());
+    assert!(board::hide(&p, true).unwrap().is_none(), "already hidden");
+    assert!(
+        w.c.calls("pane.close").is_empty(),
+        "the board keeps running"
+    );
+
+    assert_eq!(board::show(&p, true).unwrap().as_deref(), Some("team"));
+    assert_eq!(w.tab_of("pb").as_deref(), Some("team"));
+    assert_eq!(live(&p), None, "the tab's layout is back");
+    assert!(board::hidden(&p).is_none());
+    assert!(board::show(&p, true).unwrap().is_none(), "already shown");
+}
+
+/// In a tab that does not place the board (split off by hand), it goes
+/// back beside its old neighbour with the same direction and ratio; a tab
+/// closed meanwhile is reopened.
+#[test]
+fn board_goes_back_beside_its_neighbour_or_into_a_reopened_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let w = world(
+        d.path(),
+        &["team", "misc"],
+        &[("pl", "team"), ("p9", "misc"), ("pb", "misc")],
+    );
+    let p = project(d.path(), &w, "tab");
+    let st = board::hide(&p, true).unwrap().unwrap();
+    assert_eq!(st.place, None);
+    let slot = st.slot.unwrap();
+    assert_eq!(
+        (slot.beside.as_str(), slot.direction.as_str()),
+        ("p9", "right")
+    );
+    assert_eq!(board::run(&p, "toggle", true).unwrap(), 0);
+    assert_eq!(w.tab_of("pb").as_deref(), Some("misc"));
+    let mv = w.c.calls("pane.move");
+    let back = &mv.last().unwrap()["params"]["destination"];
+    assert_eq!(back["target_pane_id"], "p9");
+    assert_eq!(back["split"], "right");
+    assert!((back["ratio"].as_f64().unwrap() - 0.64).abs() < 1e-6);
+
+    // Hidden while its tab closes: `show` reopens the tab.
+    board::hide(&p, true).unwrap().unwrap();
+    w.panes.lock().unwrap().retain(|x| x.0 != "p9");
+    w.tabs.lock().unwrap().retain(|t| t.1 != "misc");
+    board::show(&p, true).unwrap();
+    assert_eq!(w.tab_of("pb").as_deref(), Some("misc"));
 }

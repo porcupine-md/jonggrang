@@ -545,6 +545,10 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     ShowBoard,
+    /// `jonggrang board hide`: the board leaves the layout, keeps running.
+    HideBoard,
+    /// `jonggrang board show`: the hidden board goes back where it was.
+    UnhideBoard,
     RenameAgent,
     StopAgent,
     AddWorkerClaude,
@@ -605,6 +609,8 @@ pub(super) enum ClientContextMenuTarget {
         clone: Option<super::jonggrang::CloneTarget>,
         /// The jonggrang project whose team runs in the space.
         jonggrang: Option<String>,
+        /// Its board: hidden (`Some(true)`), shown, or none in the space.
+        board_hidden: Option<bool>,
     },
     Tab {
         tab_id: String,

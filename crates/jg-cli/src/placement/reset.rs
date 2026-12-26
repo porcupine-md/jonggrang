@@ -1,7 +1,8 @@
 //! `jonggrang layout reset [--dry-run]`: put the running team's workspace
 //! back to what `jonggrang.yaml` and `up` build.
 //!
-//! In order: compact mode off ([`crate::compact::turn_off`]), each tab's
+//! In order: compact mode off ([`crate::compact::turn_off`]), a hidden board
+//! shown ([`super::board::show`]), each tab's
 //! running layout override dropped (its preset from the file again), every
 //! hidden agent shown, the user's own panes that sit in a team tab gathered
 //! into one [`EXTRA_TAB`], the board and the viewer tabs (files, git) the
@@ -438,6 +439,12 @@ fn reset(p: &Project, r: &Running, plan: &Plan) -> anyhow::Result<Vec<String>> {
             }
             Ok(None) => {}
             Err(e) => note("compact off", e),
+        }
+    }
+    // A hidden board comes back first (it restores its tab's layout).
+    if super::board::hidden(p).is_some() {
+        if let Err(e) = super::board::show(p, true) {
+            note("show board", e);
         }
     }
     let team = super::live_team(p)?;

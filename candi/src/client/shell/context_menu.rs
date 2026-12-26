@@ -16,10 +16,23 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         let mut items = self.target_items();
         if let ClientContextMenuTarget::Workspace {
-            jonggrang: Some(_), ..
+            jonggrang: Some(_),
+            board_hidden,
+            ..
         } = &self.target
         {
             // The space runs a jonggrang team: its team actions.
+            match board_hidden {
+                Some(false) => items.push(ClientContextMenuItem {
+                    label: "Hide board".into(),
+                    action: ClientContextMenuAction::HideBoard,
+                }),
+                Some(true) => items.push(ClientContextMenuItem {
+                    label: "Show board".into(),
+                    action: ClientContextMenuAction::UnhideBoard,
+                }),
+                None => {}
+            }
             items.push(ClientContextMenuItem {
                 label: "Reset layout…".into(),
                 action: ClientContextMenuAction::ResetLayout,
@@ -133,7 +146,14 @@ impl ClientContextMenuOverlay {
                     item("Close pane", Action::ClosePane),
                 ]);
                 if let Some(jonggrang) = jonggrang {
-                    items.push(item("Show board", Action::ShowBoard));
+                    match jonggrang.board_hidden {
+                        Some(true) => items.push(item("Show board", Action::UnhideBoard)),
+                        Some(false) => {
+                            items.push(item("Show board", Action::ShowBoard));
+                            items.push(item("Hide board", Action::HideBoard));
+                        }
+                        None => items.push(item("Show board", Action::ShowBoard)),
+                    }
                     if jonggrang.agent.is_some() {
                         items.push(item("Rename agent…", Action::RenameAgent));
                         items.push(item("Stop agent", Action::StopAgent));
@@ -227,6 +247,9 @@ impl ClientShellState {
         });
         let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
         let jonggrang = super::jonggrang::workspace_project(snapshot, &workspace_id, roots);
+        let board_hidden = jonggrang
+            .as_ref()
+            .and_then(|_| super::jonggrang::board_hidden(snapshot, &workspace_id));
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -242,6 +265,7 @@ impl ClientShellState {
                     worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 ),
                 jonggrang,
+                board_hidden,
             },
             x,
             y,
@@ -361,6 +385,23 @@ impl ClientShellState {
             return;
         }
         if let (
+            ClientContextMenuAction::HideBoard | ClientContextMenuAction::UnhideBoard,
+            ClientContextMenuTarget::Workspace {
+                jonggrang: Some(root),
+                ..
+            },
+        ) = (action, &menu.target)
+        {
+            let verb = if action == ClientContextMenuAction::HideBoard {
+                "hide"
+            } else {
+                "show"
+            };
+            self.run_jonggrang(root.clone(), super::jonggrang::board_args(verb), outcome);
+            outcome.repaint = true;
+            return;
+        }
+        if let (
             ClientContextMenuAction::RestartAgents,
             ClientContextMenuTarget::Workspace {
                 jonggrang: Some(root),
@@ -422,6 +463,8 @@ impl ClientShellState {
                     matches!(
                         action,
                         ClientContextMenuAction::ShowBoard
+                            | ClientContextMenuAction::HideBoard
+                            | ClientContextMenuAction::UnhideBoard
                             | ClientContextMenuAction::RenameAgent
                             | ClientContextMenuAction::StopAgent
                             | ClientContextMenuAction::AddWorkerClaude
@@ -789,6 +832,16 @@ impl ClientShellState {
         match action {
             ClientContextMenuAction::SendToLead => self.quote_pane(pane_id, outcome),
             ClientContextMenuAction::ShowBoard => self.show_board(Some(pane_id), outcome),
+            ClientContextMenuAction::HideBoard => self.run_jonggrang(
+                jonggrang.root,
+                super::jonggrang::board_args("hide"),
+                outcome,
+            ),
+            ClientContextMenuAction::UnhideBoard => self.run_jonggrang(
+                jonggrang.root,
+                super::jonggrang::board_args("show"),
+                outcome,
+            ),
             ClientContextMenuAction::RenameAgent => {
                 if let Some(name) = jonggrang.agent {
                     self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {

@@ -61,6 +61,9 @@ pub(super) struct JonggrangPane {
     pub(super) hidden: bool,
     /// Hidden agents of the same project, in panel order.
     pub(super) hidden_agents: Vec<String>,
+    /// The board of the pane's space: `Some(true)` hidden (`jonggrang
+    /// board hide`), `Some(false)` shown, `None` no board pane there.
+    pub(super) board_hidden: Option<bool>,
 }
 
 fn in_hidden_tab(snapshot: &ClientShellSnapshot, tab_id: &str) -> bool {
@@ -272,7 +275,20 @@ pub(super) fn pane_context(
         root,
         agent,
         hidden_agents,
+        board_hidden: board_hidden(snapshot, &pane.workspace_id),
     })
+}
+
+/// Is the board of space `workspace_id` hidden, i.e. parked in the `hidden`
+/// tab by `jonggrang board hide`? `None`: the space has no board pane.
+pub(super) fn board_hidden(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Option<bool> {
+    let mut boards = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.workspace_id == workspace_id && is_board_pane(pane))
+        .peekable();
+    boards.peek()?;
+    Some(boards.all(|pane| in_hidden_tab(snapshot, &pane.tab_id)))
 }
 
 fn is_board_pane(pane: &crate::protocol::ClientShellPane) -> bool {
@@ -288,6 +304,8 @@ fn is_board_pane(pane: &crate::protocol::ClientShellPane) -> bool {
 pub(super) enum BoardResolution {
     /// A board pane exists: focus it (its tab follows).
     Focus { pane_id: String },
+    /// The board is hidden: put it back (`jonggrang board show`).
+    Unhide { root: String },
     /// No board: split `target_pane_id` to the right and start one.
     Create {
         workspace_id: String,
@@ -317,6 +335,7 @@ pub(super) fn resolve_board(
         .filter(|candidate| is_board_pane(candidate))
         .min_by_key(|candidate| candidate.workspace_id != pane.workspace_id);
     match board {
+        Some(board) if in_hidden_tab(snapshot, &board.tab_id) => BoardResolution::Unhide { root },
         Some(board) => BoardResolution::Focus {
             pane_id: board.pane_id.clone(),
         },
@@ -729,6 +748,9 @@ impl ClientShellState {
                 crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget { pane_id }),
                 outcome,
             ),
+            BoardResolution::Unhide { root } => {
+                self.run_jonggrang(root, board_args("show"), outcome);
+            }
             BoardResolution::Create {
                 workspace_id,
                 target_pane_id,
@@ -839,6 +861,28 @@ impl ClientShellState {
             "jonggrang",
             body,
         );
+    }
+
+    /// `toggle_board` (`prefix+shift+a`): hide the space's board, or show it
+    /// again (`jonggrang board toggle`). No board yet: "show board" makes one.
+    pub(super) fn toggle_board(&mut self, pane_id: Option<String>, outcome: &mut ClientShellInput) {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let Some(pane_id) = pane_id.or_else(|| snapshot.focused_pane_id.clone()) else {
+            return;
+        };
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        match pane_context(snapshot, &pane_id, &self.jonggrang_ledgers, roots) {
+            Some(JonggrangPane {
+                root,
+                board_hidden: Some(_),
+                ..
+            }) => self.run_jonggrang(root, board_args("toggle"), outcome),
+            Some(_) => self.show_board(Some(pane_id), outcome),
+            None => self.jonggrang_notice(NOT_PROJECT),
+        }
+        outcome.repaint = true;
     }
 
     /// Hide the focused agent pane (`jonggrang agent hide <agent>`).
@@ -1624,6 +1668,11 @@ impl ClientShellState {
         let title = format!("jonggrang {}", args.join(" "));
         self.start_jonggrang(root, args, JonggrangPurpose::Quiet { title }, outcome);
     }
+}
+
+/// `jonggrang board <action>` (hide, show, toggle).
+pub(super) fn board_args(action: &str) -> Vec<String> {
+    vec!["board".to_owned(), action.to_owned()]
 }
 
 /// `link quote` for text selected in `pane_id`, as the server allowlist

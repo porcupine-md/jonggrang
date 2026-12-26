@@ -219,7 +219,12 @@ enum Cmd {
     },
     /// Interactive board (TUI): tasks, agents, links, diffs; runs the
     /// orchestrator loop like `watch` but stays open when all is done.
+    ///
+    /// `board hide|show|toggle|status` takes the board pane out of the
+    /// layout (it keeps running) and puts it back at the same place.
     Board {
+        /// hide | show | toggle | status; omit to run the board.
+        action: Option<String>,
         /// Seconds between orchestrator rounds.
         #[arg(long, default_value_t = 2)]
         interval: u64,
@@ -678,7 +683,11 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Clone(a) => clone::run(&root, a, json),
         Cmd::Files(a) => files::run(&root, a, json),
         Cmd::Git(a) => files::run_git(&root, a, json),
-        Cmd::Board { interval } => tui::run(&project::open(&root)?, interval),
+        Cmd::Board {
+            action: Some(action),
+            ..
+        } => placement::board::run(&project::open(&root)?, &action, json),
+        Cmd::Board { interval, .. } => tui::run(&project::open(&root)?, interval),
         Cmd::Watch { interval } => orchestrate::watch(&project::open(&root)?, interval, json),
         Cmd::Agent(AgentCmd::Register {
             name,
