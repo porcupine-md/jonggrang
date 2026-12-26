@@ -429,6 +429,9 @@ pub(crate) enum JonggrangPurpose {
     /// Space menu "Restart agents…": `--json agent restart --all --dry-run`
     /// counts the working agents, then the idle / all choice opens.
     RestartChoice { root: String },
+    /// The "Open project" picker's Recent rows: `--json projects`; any
+    /// failure means no Recent, never a notice.
+    Projects,
 }
 
 /// A jonggrang command a confirmation runs (space menu team actions).
@@ -959,9 +962,11 @@ impl ClientShellState {
                 root,
                 args,
             });
-        if matches!(purpose, JonggrangPurpose::Ledger { .. })
-            && (!self.endpoint_is_online(&self.active_endpoint_id)
-                || !self.supports_endpoint_method(&method))
+        if matches!(
+            purpose,
+            JonggrangPurpose::Ledger { .. } | JonggrangPurpose::Projects
+        ) && (!self.endpoint_is_online(&self.active_endpoint_id)
+            || !self.supports_endpoint_method(&method))
         {
             // A background refresh never raises an "unavailable" notice.
             return;
@@ -1113,6 +1118,17 @@ impl ClientShellState {
                             let result = outcome_summary(&outcome).map(|_| outcome.stdout.clone());
                             return (self.complete_team_job(&entry.purpose, result), Vec::new());
                         }
+                        if entry.purpose == JonggrangPurpose::Projects {
+                            let rows = outcome
+                                .success
+                                .then(|| {
+                                    super::overlay_input::project_picker::parse_projects(
+                                        &outcome.stdout,
+                                    )
+                                })
+                                .flatten();
+                            return (self.store_recent_projects(rows), Vec::new());
+                        }
                         if let JonggrangPurpose::Ledger { root } = &entry.purpose {
                             let rows = if outcome.success {
                                 parse_ledger_hidden(&outcome.stdout)
@@ -1155,6 +1171,13 @@ impl ClientShellState {
         if let JonggrangPurpose::RestartChoice { root } = purpose {
             return (self.restart_choice_ready(root, result, stdout), Vec::new());
         }
+        if *purpose == JonggrangPurpose::Projects {
+            let rows = result
+                .ok()
+                .and(stdout)
+                .and_then(|stdout| super::overlay_input::project_picker::parse_projects(&stdout));
+            return (self.store_recent_projects(rows), Vec::new());
+        }
         if let JonggrangPurpose::CompactOff { endpoint_id, root } = purpose {
             self.compact_off_finished(endpoint_id, root, result.is_ok());
         }
@@ -1166,7 +1189,8 @@ impl ClientShellState {
             (
                 JonggrangPurpose::Ledger { .. }
                 | JonggrangPurpose::Preview { .. }
-                | JonggrangPurpose::RestartChoice { .. },
+                | JonggrangPurpose::RestartChoice { .. }
+                | JonggrangPurpose::Projects,
                 _,
             )
             | (

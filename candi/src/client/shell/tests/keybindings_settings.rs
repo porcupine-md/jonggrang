@@ -66,6 +66,7 @@ fn plus_commands_survive_snapshots_and_reload_for_both_keybinding_sources() {
 fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
     let mut config = Config::default();
     config.ui.prompt_new_workspace_name = false;
+    config.ui.new_workspace_picker = false;
     config.ui.prompt_new_tab_name = true;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));

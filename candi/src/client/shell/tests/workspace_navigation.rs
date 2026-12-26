@@ -257,6 +257,7 @@ fn foreign_preview_blocks_keyboard_actions_but_keeps_active_action_context() {
     assert_selected(&state, &remote, "ws_2");
     assert_eq!(state.workspace_action_id().as_deref(), Some("ws_1"));
     state.config.prompt_new_workspace_name = false;
+    state.config.new_workspace_picker = false;
     let mut create = ClientShellInput::default();
     state.record_binding(
         crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewWorkspace),

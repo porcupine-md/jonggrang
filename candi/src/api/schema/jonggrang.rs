@@ -133,6 +133,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         ["--json", "agent", "restart", "--idle" | "--all", "--dry-run"]
         | ["agent", "restart", "--idle" | "--all"] => true,
         ["--json", "harness", "list"] => true,
+        ["--json", "projects"] => true,
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
         ["link", "quote", "--pane", pane, text] => operand(pane) && quote_value(text, "--text="),
@@ -281,6 +282,7 @@ mod tests {
             &["team", "apply"],
             &["team", "apply", "--now"],
             &["--json", "harness", "list"],
+            &["--json", "projects"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
             &[
@@ -366,6 +368,8 @@ mod tests {
         for args in [
             &["harness", "list"][..],
             &["--json", "harness", "list", "--all"],
+            &["projects"],
+            &["--json", "projects", "--root=/"],
             &["--json", "team", "show", "--root"],
             &["team", "set", "--lead", "claude"],
             &["--json", "team", "set", "--lead"],

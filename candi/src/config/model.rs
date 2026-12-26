@@ -1053,6 +1053,9 @@ pub struct UiConfig {
     pub prompt_new_tab_name: bool,
     /// Ask for a workspace name before interactive creation. Default: false.
     pub prompt_new_workspace_name: bool,
+    /// A new workspace opens the "Open project" picker (recent jonggrang
+    /// projects, browse, new project, empty shell). Default: true.
+    pub new_workspace_picker: bool,
     /// Draw borders around split panes. auto draws them only for split panes,
     /// always also frames a lone pane (only while pane_outer_borders is
     /// enabled, since every edge of a lone pane is an outer edge), off
@@ -1376,6 +1379,7 @@ impl Default for UiConfig {
             confirm_close: true,
             prompt_new_tab_name: true,
             prompt_new_workspace_name: false,
+            new_workspace_picker: true,
             pane_borders: PaneBordersConfig::Auto,
             pane_outer_borders: true,
             pane_scrollbars: true,
@@ -1773,6 +1777,15 @@ prompt_new_tab_name = false
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert!(!config.ui.prompt_new_tab_name);
+    }
+
+    #[test]
+    fn new_workspace_picker_defaults_on_and_parses() {
+        assert!(Config::default().ui.new_workspace_picker);
+        let config: Config = toml::from_str("[ui]\nprompt_new_tab_name = false\n").unwrap();
+        assert!(config.ui.new_workspace_picker);
+        let config: Config = toml::from_str("[ui]\nnew_workspace_picker = false\n").unwrap();
+        assert!(!config.ui.new_workspace_picker);
     }
 
     #[test]

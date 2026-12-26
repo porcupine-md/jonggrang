@@ -74,6 +74,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
+        ClientShellOverlay::ProjectPicker(v) => render_project_picker(b, v, p),
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
 }
@@ -1353,4 +1354,174 @@ fn wrap_words(line: &str, width: usize) -> Vec<String> {
         .enumerate()
         .map(|(k, l)| if k == 0 { l } else { format!("   {l}") })
         .collect()
+}
+
+/// The "Open project" picker (`project_picker.rs`): a filter, Recent, the
+/// fixed rows; or its Browse / New project view.
+fn render_project_picker(
+    b: &mut Buffer,
+    v: &crate::client::shell::overlay_input::project_picker::ProjectPickerOverlay,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    use crate::client::shell::overlay_input::project_picker::{
+        NewField, PickerRow, PickerView, RecentState,
+    };
+    let title_style = Style::default()
+        .fg(p.text)
+        .bg(p.panel_bg)
+        .add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(p.text).bg(p.panel_bg);
+    let dim = Style::default().fg(p.overlay0).bg(p.panel_bg);
+    let input_style = Style::default().fg(p.text).bg(p.surface0);
+    let picked = Style::default()
+        .fg(p.accent_foreground())
+        .bg(p.accent)
+        .add_modifier(Modifier::BOLD);
+    let error_style = Style::default().fg(p.red).bg(p.panel_bg);
+    let home = v.home.clone();
+    let short = |path: &str| super::super::sessions::shorten_home(path, &home);
+
+    // Lines of the body under the title and input: (text, status, style).
+    let mut lines: Vec<(String, String, Style)> = Vec::new();
+    let (title, hint, input) = match &v.view {
+        PickerView::List => {
+            let rows = v.rows();
+            let mut fixed_started = false;
+            match &v.recent {
+                RecentState::Loading => lines.push(("Recent: loading…".into(), String::new(), dim)),
+                RecentState::Loaded(all) if !all.is_empty() => {
+                    lines.push(("Recent".into(), String::new(), dim))
+                }
+                _ => {}
+            }
+            for (index, row) in rows.iter().enumerate() {
+                let style = if index == v.selected { picked } else { text };
+                match row {
+                    PickerRow::Recent(at) => {
+                        let Some(project) = v.recent_row(*at) else {
+                            continue;
+                        };
+                        lines.push((
+                            format!("  {}", short(&project.path)),
+                            project.status().unwrap_or_default(),
+                            style,
+                        ));
+                    }
+                    PickerRow::Fixed(fixed) => {
+                        if !fixed_started && !lines.is_empty() {
+                            lines.push((String::new(), String::new(), dim));
+                        }
+                        fixed_started = true;
+                        lines.push((format!("  {}", fixed.label()), String::new(), style));
+                    }
+                }
+            }
+            (
+                "Open project",
+                "↑↓ move  ↵ open  esc cancel",
+                Some(("filter", &v.filter)),
+            )
+        }
+        PickerView::Browse {
+            input,
+            matches,
+            selected,
+        } => {
+            for (index, path) in matches.iter().enumerate() {
+                let style = if Some(index) == *selected {
+                    picked
+                } else {
+                    text
+                };
+                lines.push((format!("  {}", short(path)), String::new(), style));
+            }
+            if matches.is_empty() {
+                lines.push(("  no matching folders".into(), String::new(), dim));
+            }
+            (
+                "Browse folder",
+                "tab complete  ↑↓ choose  ↵ open  esc back",
+                Some(("path", input)),
+            )
+        }
+        PickerView::New { .. } => ("New project", "tab next field  ↵ create  esc back", None),
+    };
+
+    let body_cap: u16 = 14;
+    let body_rows = (lines.len() as u16).min(body_cap);
+    let fields = if input.is_some() { 1 } else { 2 };
+    let error_rows = u16::from(v.error.is_some());
+    let height = 2 + 1 + 1 + fields * 2 + body_rows + error_rows + 2;
+    let q = popup(b.area, 72, height)?;
+    let i = panel(b, q, p.accent, p.panel_bg)?;
+    put_text(b, i.x, i.y, i.width, title, title_style);
+    let mut y = i.y + 2;
+    let mut cursor = None;
+    let mut field = |b: &mut Buffer, y: u16, label: &str, editor: &TextEditor, focused: bool| {
+        let label_w = 8u16.min(i.width);
+        put_text(b, i.x, y, label_w, label, dim);
+        let area = Rect::new(i.x + label_w, y, i.width.saturating_sub(label_w), 1);
+        b.set_style(area, input_style);
+        let c = text_editor::render(
+            b,
+            Rect::new(area.x + 1, y, area.width.saturating_sub(1), 1),
+            editor,
+            input_style,
+        );
+        if focused {
+            cursor = c;
+        }
+    };
+    match (&v.view, input) {
+        (_, Some((label, editor))) => {
+            field(b, y, label, editor, true);
+            y += 2;
+        }
+        (
+            PickerView::New {
+                name,
+                parent,
+                focus,
+            },
+            None,
+        ) => {
+            field(b, y, "name", name, *focus == NewField::Name);
+            field(b, y + 1, "in", parent, *focus == NewField::Parent);
+            y += 3;
+        }
+        _ => {}
+    }
+    if let Some(error) = &v.error {
+        put_text(b, i.x, y, i.width, error, error_style);
+        y += 1;
+    }
+    // Keep the selected line in view.
+    let selected_line = lines
+        .iter()
+        .position(|(_, _, style)| *style == picked)
+        .unwrap_or(0);
+    let skip = selected_line.saturating_sub(usize::from(body_rows).saturating_sub(1));
+    for (line, status, style) in lines.iter().skip(skip).take(usize::from(body_rows)) {
+        let row = Rect::new(i.x, y, i.width, 1);
+        b.set_style(row, *style);
+        let status_w = display_width(status).min(i.width / 2);
+        let room = i.width.saturating_sub(status_w + u16::from(status_w > 0));
+        let shown = super::super::sessions::truncate_middle(line, usize::from(room));
+        put_text(b, i.x, y, room, &shown, *style);
+        if status_w > 0 {
+            let status_style = if *style == picked {
+                *style
+            } else {
+                Style::default().fg(p.green).bg(p.panel_bg)
+            };
+            put_text(b, i.right() - status_w, y, status_w, status, status_style);
+        }
+        y += 1;
+    }
+    put_text(b, i.x, i.bottom() - 1, i.width, hint, dim);
+    Some(OverlayRender {
+        area: q,
+        cursor,
+        ..OverlayRender::default()
+    })
 }

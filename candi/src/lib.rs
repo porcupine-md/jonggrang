@@ -302,6 +302,11 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # Ask for a workspace name before interactive creation.
 # prompt_new_workspace_name = false
 
+# A new workspace opens the "Open project" picker: recent jonggrang projects,
+# Browse folder…, New project… and Empty shell (the old behaviour).
+# false: a new workspace is an empty shell right away.
+# new_workspace_picker = true
+
 # Draw borders around split panes.
 # "auto" draws them only for split panes, "always" also frames a lone pane
 # (only while pane_outer_borders is enabled), "off" disables them.

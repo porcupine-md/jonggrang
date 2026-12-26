@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "project_picker.rs"]
+pub(in crate::client::shell) mod project_picker;
+
 impl ClientShellState {
     pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
         if self.snapshot.is_none() {
@@ -286,6 +289,10 @@ impl ClientShellState {
                 rename.input.insert(text);
                 true
             }
+            Some(ClientShellOverlay::ProjectPicker(picker)) => {
+                picker.insert_text(text);
+                true
+            }
             Some(ClientShellOverlay::Help(help)) if help.search_focused => {
                 if help.query.insert(text) {
                     help.scroll = 0;
@@ -310,6 +317,10 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        if matches!(self.overlay, Some(ClientShellOverlay::ProjectPicker(_))) {
+            self.route_project_picker_key(key, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
                 key.code,

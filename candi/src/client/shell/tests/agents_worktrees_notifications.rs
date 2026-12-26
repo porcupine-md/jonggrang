@@ -1121,6 +1121,7 @@ fn desktop_workspace_navigation_reveals_overflowing_selection() {
 fn named_workspace_overlay_targets_projected_source_workspace() {
     let mut config = Config::default();
     config.ui.prompt_new_workspace_name = true;
+    config.ui.new_workspace_picker = false;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(snapshot()));
     let mut open = ClientShellInput::default();

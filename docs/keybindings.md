@@ -17,6 +17,7 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `h` `j` `k` `l` | focus a pane (`H` `J` `K` `L` swap) |
 | `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab (also `alt+→` / `alt+←`, no prefix) |
 | `w` / `g` | workspaces / find an agent, pane or workspace |
+| `N` (`shift+n`) | new workspace: opens the **Open project** picker ([New workspace: Open project](#new-workspace-open-project)) |
 | `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([Sessions](sessions.md)) |
 | `r` / `[` | resize mode / copy mode ([Scrolling and copy mode](#scrolling-and-copy-mode)) |
 | `P` | rename the pane |
@@ -133,6 +134,34 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+## New workspace: Open project
+
+`ctrl+b N`, the sidebar's **+** and the phone layout's **+ new workspace** all
+open a centered **Open project** picker:
+
+- Type to filter the **Recent** projects (`jonggrang projects`, newest
+  first; a project whose team runs says `running` or `running in session X`).
+  `↑` `↓` move, `↵` opens, `esc` cancels and creates nothing.
+- **Browse folder…**: type a path (it starts at your home folder; `~` works).
+  `tab` completes folder names, `↑` `↓` pick among the matching folders, `↵`
+  opens the folder, `esc` goes back.
+- **New project…**: a name and the folder to create it in (default: the
+  folder of your most recent project, else home); `tab` switches fields, `↵`
+  creates the folder and runs `git init` in it.
+- **Empty shell**: the plain new workspace, as before (it still asks for a
+  name when `prompt_new_workspace_name = true`).
+
+For now opening a project gives a workspace with a shell in that folder; it
+does not start the team. Without jonggrang (plain candi, or an older
+jonggrang) the picker shows no Recent, only the other three rows. To get the
+old behaviour back, set this in the candi config (`[ui]`, next to
+`prompt_new_workspace_name`):
+
+```toml
+[ui]
+new_workspace_picker = false   # a new workspace is an empty shell right away
+```
 
 ## Rebind board and viewer keys
 

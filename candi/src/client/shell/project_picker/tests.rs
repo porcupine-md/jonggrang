@@ -1,0 +1,541 @@
+use super::*;
+use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
+use crate::input::TerminalKey;
+use crossterm::event::KeyModifiers;
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("candi-picker-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(path: &str, running: bool, session: Option<&str>) -> RecentProject {
+    RecentProject {
+        path: path.into(),
+        name: Path::new(path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        running,
+        session: session.map(str::to_owned),
+    }
+}
+
+fn key(code: KeyCode) -> TerminalKey {
+    TerminalKey::new(code, KeyModifiers::empty())
+}
+
+fn typed(text: &str) -> Vec<TerminalKey> {
+    text.chars().map(|ch| key(KeyCode::Char(ch))).collect()
+}
+
+#[test]
+fn filter_matches_every_word_in_name_or_path_ignoring_case() {
+    let projects = [
+        project("/home/u/code/jonggrang", true, None),
+        project("/home/u/code/todo-demo", false, None),
+        project("/srv/Shop", false, None),
+    ];
+    assert_eq!(filter_recent(&projects, ""), [0, 1, 2]);
+    assert_eq!(filter_recent(&projects, "code"), [0, 1]);
+    assert_eq!(filter_recent(&projects, "CODE todo"), [1]);
+    assert_eq!(filter_recent(&projects, "shop"), [2]);
+    assert!(filter_recent(&projects, "nothing").is_empty());
+}
+
+#[test]
+fn list_rows_are_filtered_recent_then_the_fixed_rows() {
+    let mut picker = ProjectPickerOverlay::new(
+        PathBuf::from("/home/u"),
+        RecentState::Loaded(vec![
+            project("/a/one", false, None),
+            project("/a/two", false, None),
+        ]),
+    );
+    let fixed = FixedRow::ALL.map(PickerRow::Fixed);
+    assert_eq!(picker.rows().len(), 5);
+    for k in typed("two") {
+        picker.handle_key(&k);
+    }
+    assert_eq!(picker.rows()[0], PickerRow::Recent(1));
+    assert_eq!(picker.rows()[1..], fixed);
+    assert_eq!(
+        picker.handle_key(&key(KeyCode::Enter)),
+        KeyResult::Done(PickerAction::OpenProject {
+            path: PathBuf::from("/a/two")
+        })
+    );
+}
+
+#[test]
+fn parse_projects_reads_the_jonggrang_shape() {
+    let stdout = r#"{"projects":[
+        {"path":"/r/a","name":"a","last_used":1,"last_session":"default","status":"running","running":true,"session":"default","workspace":"w1"},
+        {"path":"/r/b","name":"b","last_used":0,"last_session":null,"status":"stopped","running":false,"session":null,"workspace":null},
+        {"name":"no path"}
+    ]}"#;
+    let rows = parse_projects(stdout).expect("rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].status().as_deref(),
+        Some("running in session default")
+    );
+    assert_eq!(rows[1].status(), None);
+    assert_eq!(
+        project("/x", true, None).status().as_deref(),
+        Some("running")
+    );
+    assert_eq!(parse_projects(r#"{"projects":[]}"#), Some(vec![]));
+    assert_eq!(parse_projects("error: unrecognized subcommand"), None);
+    assert_eq!(parse_projects("[]"), None);
+}
+
+#[test]
+fn browse_completes_directories_only() {
+    let tmp = TempDir::new("browse");
+    for dir in ["alpha", "alpine", "beta", ".hidden"] {
+        std::fs::create_dir(tmp.0.join(dir)).unwrap();
+    }
+    std::fs::write(tmp.0.join("alpaca.txt"), "x").unwrap();
+    let base = format!("{}/", tmp.0.display());
+    let home = Path::new("/nonexistent-home");
+
+    let all = dir_matches(&base, home);
+    assert_eq!(
+        all,
+        [
+            format!("{base}alpha/"),
+            format!("{base}alpine/"),
+            format!("{base}beta/")
+        ]
+    );
+    let al = dir_matches(&format!("{base}al"), home);
+    assert_eq!(al.len(), 2, "files never match: {al:?}");
+    assert_eq!(
+        complete_dir(&format!("{base}al"), &al),
+        format!("{base}alp")
+    );
+    let b = dir_matches(&format!("{base}b"), home);
+    assert_eq!(
+        complete_dir(&format!("{base}b"), &b),
+        format!("{base}beta/")
+    );
+    assert_eq!(
+        dir_matches(&format!("{base}."), home),
+        [format!("{base}.hidden/")]
+    );
+    assert_eq!(complete_dir("/zz", &[]), "/zz");
+    assert!(dir_matches("relative/", home).is_empty());
+
+    // `~` is the home directory and stays written as `~`.
+    let tilde = dir_matches("~/al", &tmp.0);
+    assert_eq!(tilde, ["~/alpha/", "~/alpine/"]);
+
+    assert_eq!(
+        resolve_dir(&format!("{base}beta/"), home),
+        Ok(tmp.0.join("beta"))
+    );
+    assert_eq!(resolve_dir("~/beta", &tmp.0), Ok(tmp.0.join("beta")));
+    assert!(resolve_dir(&format!("{base}alpaca.txt"), home).is_err());
+    assert!(resolve_dir("  ", home).is_err());
+}
+
+#[test]
+fn browse_view_keys_complete_choose_and_open() {
+    let tmp = TempDir::new("browse-keys");
+    for dir in ["one", "two"] {
+        std::fs::create_dir(tmp.0.join(dir)).unwrap();
+    }
+    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
+    // No Recent: Browse folder… is the first row.
+    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
+    let PickerView::Browse { input, matches, .. } = &picker.view else {
+        panic!("browse view");
+    };
+    assert_eq!(input.as_str(), format!("{}/", tmp.0.display()));
+    assert_eq!(matches.len(), 2);
+    for k in typed("t") {
+        picker.handle_key(&k);
+    }
+    picker.handle_key(&key(KeyCode::Tab));
+    let PickerView::Browse { input, .. } = &picker.view else {
+        panic!("browse view");
+    };
+    assert_eq!(input.as_str(), format!("{}/two/", tmp.0.display()));
+    assert_eq!(
+        picker.handle_key(&key(KeyCode::Enter)),
+        KeyResult::Done(PickerAction::OpenProject {
+            path: tmp.0.join("two")
+        })
+    );
+
+    // ↑↓ picks among the matches; esc goes back to the list.
+    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
+    picker.handle_key(&key(KeyCode::Enter));
+    picker.handle_key(&key(KeyCode::Down));
+    assert_eq!(
+        picker.handle_key(&key(KeyCode::Enter)),
+        KeyResult::Done(PickerAction::OpenProject {
+            path: tmp.0.join("one")
+        })
+    );
+    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
+    picker.handle_key(&key(KeyCode::Enter));
+    for k in typed("nope") {
+        picker.handle_key(&k);
+    }
+    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
+    assert!(picker.error.is_some());
+    picker.handle_key(&key(KeyCode::Esc));
+    assert!(matches!(picker.view, PickerView::List));
+    assert_eq!(picker.handle_key(&key(KeyCode::Esc)), KeyResult::Cancel);
+}
+
+#[test]
+fn new_project_names_are_validated_before_anything_is_created() {
+    let tmp = TempDir::new("new");
+    std::fs::create_dir(tmp.0.join("taken")).unwrap();
+    let parent = tmp.0.display().to_string();
+    let home = tmp.0.as_path();
+    assert_eq!(
+        new_project_path("shop", &parent, home),
+        Ok(tmp.0.join("shop"))
+    );
+    assert_eq!(
+        new_project_path(" shop ", "~", home),
+        Ok(tmp.0.join("shop"))
+    );
+    for bad in ["", "  ", ".", "..", "a/b", "-x", "taken"] {
+        assert!(new_project_path(bad, &parent, home).is_err(), "{bad:?}");
+    }
+    assert!(new_project_path("shop", "relative", home).is_err());
+    assert!(new_project_path("shop", "/nonexistent-parent-dir", home).is_err());
+    assert!(new_project_path("shop", "", home).is_err());
+    assert!(!tmp.0.join("shop").exists(), "validation creates nothing");
+
+    let path = tmp.0.join("shop");
+    create_project(&path).unwrap();
+    assert!(path.is_dir());
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        assert!(path.join(".git").exists(), "git init ran");
+    }
+    assert!(
+        create_project(&path).is_err(),
+        "an existing folder is refused"
+    );
+}
+
+#[test]
+fn new_project_defaults_to_the_parent_of_the_most_recent_project() {
+    let tmp = TempDir::new("parent");
+    std::fs::create_dir(tmp.0.join("p")).unwrap();
+    let home = Path::new("/home/u");
+    let recent = [project(&tmp.0.join("p").display().to_string(), false, None)];
+    assert_eq!(default_parent(&recent, home), tmp.0);
+    assert_eq!(default_parent(&[], home), home);
+    let gone = [project("/nonexistent-x/y", false, None)];
+    assert_eq!(default_parent(&gone, home), home);
+
+    // Through the keys: type a name, ↵ creates it under the default parent.
+    let mut picker = ProjectPickerOverlay::new(
+        PathBuf::from("/home/u"),
+        RecentState::Loaded(recent.to_vec()),
+    );
+    picker.selected = 2; // Recent, Browse folder…, New project…
+    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
+    let PickerView::New { parent, .. } = &picker.view else {
+        panic!("new view");
+    };
+    assert_eq!(parent.as_str(), tmp.0.display().to_string());
+    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
+    assert!(picker.error.is_some(), "an empty name is refused");
+    for k in typed("fresh") {
+        picker.handle_key(&k);
+    }
+    assert_eq!(
+        picker.handle_key(&key(KeyCode::Enter)),
+        KeyResult::Done(PickerAction::NewProject {
+            path: tmp.0.join("fresh")
+        })
+    );
+    assert!(tmp.0.join("fresh").is_dir());
+}
+
+// ── The picker inside the shell ──────────────────────────────────────────
+
+fn shell(picker: bool, prompt_name: bool) -> ClientShellState {
+    let mut config = crate::config::Config::default();
+    config.ui.new_workspace_picker = picker;
+    config.ui.prompt_new_workspace_name = prompt_name;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(crate::client::shell::tests::snapshot()));
+    state
+}
+
+fn new_workspace(state: &mut ClientShellState) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewWorkspace),
+        &mut outcome,
+    );
+    outcome
+}
+
+fn methods(outcome: &ClientShellInput) -> Vec<(String, &Method)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => {
+                Some((request.id.clone(), &request.method))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn press(state: &mut ClientShellState, code: KeyCode) -> ClientShellInput {
+    let mut outcome = ClientShellInput::default();
+    state.route_overlay_key(&key(code), &mut outcome);
+    outcome
+}
+
+fn picker(state: &ClientShellState) -> &ProjectPickerOverlay {
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ProjectPicker(picker)) => picker,
+        _ => panic!("the picker is open"),
+    }
+}
+
+/// Answer the Recent query: the exec start, then the poll with `outcome`.
+fn answer_projects(
+    state: &mut ClientShellState,
+    request_id: &str,
+    outcome: Option<JonggrangExecOutcome>,
+) {
+    let Some(outcome) = outcome else {
+        state.handle_endpoint_result(
+            "boot-1",
+            request_id,
+            Err(ClientShellEndpointError {
+                code: Some("jonggrang_unavailable".into()),
+                message: "jonggrang is not installed".into(),
+            }),
+        );
+        return;
+    };
+    state.handle_endpoint_result(
+        "boot-1",
+        request_id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-9".into() }),
+    );
+    let mut poll = ClientShellInput::default();
+    state.tick_jonggrang(
+        std::time::Instant::now() + std::time::Duration::from_secs(1),
+        &mut poll,
+    );
+    let (poll_id, _) = methods(&poll)
+        .into_iter()
+        .find(|(_, m)| matches!(m, Method::JonggrangExecResult(_)))
+        .expect("poll");
+    state.handle_endpoint_result(
+        "boot-1",
+        &poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-9".into(),
+            outcome: Some(outcome),
+        }),
+    );
+}
+
+#[test]
+fn new_workspace_opens_the_picker_and_asks_for_recent_projects() {
+    let mut state = shell(true, false);
+    let outcome = new_workspace(&mut state);
+    let sent = methods(&outcome);
+    let [(id, Method::JonggrangExec(params))] = sent.as_slice() else {
+        panic!("only the Recent query is sent: {sent:?}");
+    };
+    assert_eq!(params.args, projects_args());
+    assert_eq!(params.root, "/");
+    assert_eq!(picker(&state).recent, RecentState::Loading);
+    let id = id.clone();
+    answer_projects(
+        &mut state,
+        &id,
+        Some(JonggrangExecOutcome {
+            success: true,
+            exit_code: Some(0),
+            stdout: r#"{"projects":[{"path":"/tmp","name":"tmp","running":true,"session":"s1"}]}"#
+                .into(),
+            stderr: String::new(),
+        }),
+    );
+    assert_eq!(
+        picker(&state).recent,
+        RecentState::Loaded(vec![project("/tmp", true, Some("s1"))])
+    );
+    let outcome = press(&mut state, KeyCode::Enter);
+    assert!(state.overlay.is_none());
+    let sent = methods(&outcome);
+    let [(_, Method::WorkspaceCreate(params))] = sent.as_slice() else {
+        panic!("the stub creates the workspace: {sent:?}");
+    };
+    assert_eq!(params.cwd.as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn esc_cancels_and_creates_nothing() {
+    let mut state = shell(true, false);
+    new_workspace(&mut state);
+    let outcome = press(&mut state, KeyCode::Esc);
+    assert!(state.overlay.is_none());
+    assert!(methods(&outcome).is_empty());
+}
+
+#[test]
+fn without_jonggrang_the_picker_still_offers_browse_new_and_empty_shell() {
+    let mut state = shell(true, false);
+    let outcome = new_workspace(&mut state);
+    let (id, _) = methods(&outcome).remove(0);
+    answer_projects(&mut state, &id, None);
+    assert_eq!(picker(&state).recent, RecentState::Unavailable);
+    assert!(
+        state.visible_endpoint_notice.is_none(),
+        "no jonggrang is not an error"
+    );
+    assert_eq!(
+        picker(&state).rows(),
+        FixedRow::ALL.map(PickerRow::Fixed).to_vec()
+    );
+
+    // A failing command (an old jonggrang without `projects`) is the same.
+    let mut state = shell(true, false);
+    let outcome = new_workspace(&mut state);
+    let (id, _) = methods(&outcome).remove(0);
+    answer_projects(
+        &mut state,
+        &id,
+        Some(JonggrangExecOutcome {
+            success: false,
+            exit_code: Some(2),
+            stdout: String::new(),
+            stderr: "error: unrecognized subcommand 'projects'".into(),
+        }),
+    );
+    assert_eq!(picker(&state).recent, RecentState::Unavailable);
+    assert!(state.visible_endpoint_notice.is_none());
+
+    // Empty shell: today's new workspace.
+    press(&mut state, KeyCode::Up);
+    let outcome = press(&mut state, KeyCode::Enter);
+    assert!(state.overlay.is_none());
+    let sent = methods(&outcome);
+    let [(_, Method::WorkspaceCreate(params))] = sent.as_slice() else {
+        panic!("empty shell creates the workspace: {sent:?}");
+    };
+    assert_eq!(params.cwd, None);
+    assert_eq!(params.source_workspace_id.as_deref(), Some("ws_1"));
+}
+
+#[test]
+fn empty_shell_keeps_the_name_prompt() {
+    let mut state = shell(true, true);
+    let outcome = new_workspace(&mut state);
+    let (id, _) = methods(&outcome).remove(0);
+    answer_projects(&mut state, &id, None);
+    press(&mut state, KeyCode::Up);
+    let outcome = press(&mut state, KeyCode::Enter);
+    assert!(methods(&outcome).is_empty());
+    assert!(matches!(state.overlay, Some(ClientShellOverlay::Rename(_))));
+}
+
+#[test]
+fn picker_off_is_the_old_new_workspace() {
+    let mut state = shell(false, false);
+    let outcome = new_workspace(&mut state);
+    assert!(state.overlay.is_none());
+    let sent = methods(&outcome);
+    let [(_, Method::WorkspaceCreate(params))] = sent.as_slice() else {
+        panic!("a workspace at once: {sent:?}");
+    };
+    assert_eq!(params.cwd, None);
+
+    let mut state = shell(false, true);
+    let outcome = new_workspace(&mut state);
+    assert!(methods(&outcome).is_empty());
+    assert!(matches!(state.overlay, Some(ClientShellOverlay::Rename(_))));
+}
+
+#[test]
+fn the_picker_draws_its_rows() {
+    let mut state = shell(true, false);
+    let outcome = new_workspace(&mut state);
+    let (id, _) = methods(&outcome).remove(0);
+    answer_projects(
+        &mut state,
+        &id,
+        Some(JonggrangExecOutcome {
+            success: true,
+            exit_code: Some(0),
+            stdout:
+                r#"{"projects":[{"path":"/srv/shop","name":"shop","running":true,"session":"s1"}]}"#
+                    .into(),
+            stderr: String::new(),
+        }),
+    );
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+    let overlay = state.overlay.as_ref().unwrap();
+    let snapshot = crate::client::shell::tests::snapshot();
+    let drawn = crate::client::shell::render::render_client_overlay(
+        &mut buffer,
+        overlay,
+        &snapshot,
+        &state.endpoints,
+        &state.active_endpoint_id,
+        &state.config.keybinds,
+        false,
+        &state.config.palette,
+    )
+    .expect("drawn");
+    let text: String = (drawn.area.y..drawn.area.bottom())
+        .map(|y| {
+            (drawn.area.x..drawn.area.right())
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect::<String>()
+                + "\n"
+        })
+        .collect();
+    for needle in [
+        "Open project",
+        "Recent",
+        "/srv/shop",
+        "running in session s1",
+        "Browse folder…",
+        "New project…",
+        "Empty shell",
+    ] {
+        assert!(text.contains(needle), "{needle:?} in\n{text}");
+    }
+    assert!(drawn.cursor.is_some(), "the filter has the cursor");
+}

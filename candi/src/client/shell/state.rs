@@ -45,6 +45,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) keybinding_source: ClientShellKeybindingSource,
     pub(super) prompt_new_tab_name: bool,
     pub(super) prompt_new_workspace_name: bool,
+    pub(super) new_workspace_picker: bool,
     pub(super) confirm_close: bool,
     pub(super) mouse_capture: bool,
     pub(super) mouse_scroll_lines: usize,
@@ -286,6 +287,7 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    ProjectPicker,
 }
 
 #[derive(Debug)]
@@ -709,6 +711,7 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    ProjectPicker(Box<super::overlay_input::project_picker::ProjectPickerOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -725,6 +728,7 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::ProjectPicker(_) => ClientShellOverlayKind::ProjectPicker,
         }
     }
 }
