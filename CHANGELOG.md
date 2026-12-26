@@ -7,6 +7,39 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-26
+
+### Added
+
+- Issues tab in candi. The default team gains an `issues` tab after `git`
+  (header tab `5` in the viewer, or `jonggrang files --issues`). It lists
+  every open issue of the repository through `gh` or `glab`, with labels,
+  assignee, age and comment count, and shows the selected issue with its
+  comments. `/` filters, `r` refreshes; the list refreshes every 60
+  seconds in the background. A project `jonggrang.yaml` adds it with
+  `kind: issues`; `up --no-files` leaves it out.
+- Pickup: `p` in the tab, or `jonggrang issues pickup N`, makes a branch
+  team `issue-N-<short-title>`, comments on the issue and assigns it to
+  you, and sends the issue to that team's lead, who plans it right away.
+  The issue-import trust rule applies. A second pickup is refused.
+  `--no-team` makes the worktree only.
+- Open PR: `o` in the tab, or `jonggrang issues pr N` (`--dry-run`),
+  pushes the branch of a picked-up issue whose tasks are all done, opens
+  a pull request (GitLab: a merge request) with `Closes #N`, the tasks,
+  their commits and gates, and comments the link on the issue. It never
+  merges.
+- `jonggrang issues list` and `jonggrang issues show N`, with `--json`.
+  See [docs/issues.md](docs/issues.md).
+
+### Fixed
+
+- The Bash guard no longer denies running `scripts/install.sh` as a
+  secret export. The script scan now flags `export NAME=value` only when
+  the value has a literal part and the name is a secret name or the
+  literal looks like a secret. Values made only of `$X`, `${…}` or
+  `$(…)` are never flagged. Every assignment of an `export` line is
+  checked, not only the first.
+
 ## [0.35.0] - 2026-12-26
 
 ### Added
@@ -567,6 +600,9 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.35.1]: https://github.com/porcupine-md/jonggrang/compare/v0.35.0...v0.35.1
+[0.35.0]: https://github.com/porcupine-md/jonggrang/compare/v0.34.0...v0.35.0
+[0.34.0]: https://github.com/porcupine-md/jonggrang/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/porcupine-md/jonggrang/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/porcupine-md/jonggrang/compare/v0.31.5...v0.32.0
 [0.31.5]: https://github.com/porcupine-md/jonggrang/compare/v0.31.4...v0.31.5
