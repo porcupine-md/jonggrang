@@ -1,0 +1,18 @@
+    Checking jg-proto v0.37.0 (/w/crates/jg-proto)
+    Checking jg-core v0.37.0 (/w/crates/jg-core)
+error: this `if` has identical blocks
+  --> crates/jg-core/src/gate/summary.rs:120:9
+   |
+120 |         if a { 1 } else { 1 }
+   |         ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#if_same_then_else
+   = note: `-D clippy::if-same-then-else` implied by `-D warnings`
+
+error[E0308]: mismatched types
+  --> crates/jg-core/src/lib.rs:10:5
+   |
+10 |     "x"
+   |     ^^^ expected `u32`, found `&str`
+
+error: could not compile `jg-core` (lib) due to 2 previous errors

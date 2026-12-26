@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub mod isolate;
 mod merge;
 mod rerun;
+pub mod summary;
 pub use isolate::{GateConfig, IsolatedTree};
 pub use merge::{commit_merge, merge_in_progress};
 pub use rerun::{decided_by, isolated_line, rerun_line, EVENT as ISOLATED_EVENT};
@@ -34,6 +35,65 @@ pub fn run_gate_env(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Result<GateResult> {
+    let r = run_raw(root, cmd, timeout, env)?;
+    Ok(GateResult {
+        passed: r.passed(),
+        output: tail(&r.output),
+        ..Default::default()
+    })
+}
+
+/// Run `task`'s gate in `dir` (the shared tree or an isolated copy). A pass
+/// keeps the last 4 KiB as [`run_gate`] does. A failure saves the full
+/// output to `<root>/.jonggrang/gates/<task>-<n>.log` and returns a short
+/// summary ([`summary::summarize`]) as the output. `run` names the run in
+/// the log header (`shared`, `isolated`).
+pub fn run_task_gate(
+    root: &Path,
+    dir: &Path,
+    task: &str,
+    run: &str,
+    cmd: &str,
+    timeout: Duration,
+    env: &[(String, String)],
+) -> Result<GateResult> {
+    let r = run_raw(dir, cmd, timeout, env)?;
+    let passed = r.passed();
+    let output = if passed {
+        tail(&r.output)
+    } else {
+        let header = format!(
+            "# jonggrang gate of task {task} ({run} run in {})\n# $ {}\n# {}\n",
+            dir.display(),
+            cmd.lines().collect::<Vec<_>>().join(" ; "),
+            r.exit
+        );
+        let log = summary::save_log(root, task, &header, &r.output);
+        summary::summarize(cmd, r.exit, &r.output, log.as_deref())
+    };
+    Ok(GateResult {
+        passed,
+        output,
+        ..Default::default()
+    })
+}
+
+/// Most output kept in memory for the log; beyond it the start is dropped.
+pub const FULL_BYTES: usize = 64 << 20;
+
+struct RawRun {
+    exit: summary::Exit,
+    /// Combined output, at most [`FULL_BYTES`] (plus the timeout note).
+    output: Vec<u8>,
+}
+
+impl RawRun {
+    fn passed(&self) -> bool {
+        self.exit == summary::Exit::Code(0)
+    }
+}
+
+fn run_raw(root: &Path, cmd: &str, timeout: Duration, env: &[(String, String)]) -> Result<RawRun> {
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(format!("exec 2>&1\n{cmd}"))
@@ -48,17 +108,25 @@ pub fn run_gate_env(
     let mut out = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut keep: Vec<u8> = Vec::new();
+        let mut dropped = 0usize;
         let mut chunk = [0u8; 8192];
         loop {
             match out.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     keep.extend_from_slice(&chunk[..n]);
-                    if keep.len() > 2 * TAIL_BYTES {
-                        keep.drain(..keep.len() - TAIL_BYTES);
+                    if keep.len() > FULL_BYTES + FULL_BYTES / 4 {
+                        let cut = keep.len() - FULL_BYTES;
+                        dropped += cut;
+                        keep.drain(..cut);
                     }
                 }
             }
+        }
+        if dropped > 0 {
+            let mut v = format!("[first {dropped} bytes of output dropped]\n").into_bytes();
+            v.extend_from_slice(&keep);
+            keep = v;
         }
         keep
     });
@@ -81,18 +149,19 @@ pub fn run_gate_env(
             Err(e) => return Err(Error::Other(format!("gate: wait: {e}"))),
         }
     };
-    let mut buf = reader.join().unwrap_or_default();
-    if timed_out {
-        buf.extend_from_slice(
+    let mut output = reader.join().unwrap_or_default();
+    let exit = if timed_out {
+        output.extend_from_slice(
             format!("\n[gate timed out after {}s]\n", timeout.as_secs()).as_bytes(),
         );
-    }
-    let passed = !timed_out && status.map(|s| s.success()).unwrap_or(false);
-    Ok(GateResult {
-        passed,
-        output: tail(&buf),
-        ..Default::default()
-    })
+        summary::Exit::TimedOut(timeout.as_secs())
+    } else {
+        match status.and_then(|s| s.code()) {
+            Some(c) => summary::Exit::Code(c),
+            None => summary::Exit::Signal,
+        }
+    };
+    Ok(RawRun { exit, output })
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Output> {

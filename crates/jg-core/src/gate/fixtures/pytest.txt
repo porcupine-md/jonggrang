@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+collected 3 items
+
+tests/test_store.py .F.                                                  [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_delete __________________________________
+
+    def test_delete():
+>       assert store.delete(1) is True
+E       AssertionError: assert False is True
+
+tests/test_store.py:14: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_store.py::test_delete - AssertionError: assert False is True
+========================= 1 failed, 2 passed in 0.03s ==========================

@@ -527,7 +527,7 @@ fn done(
             red("✗"),
             bold(&t.id),
             red(t.status.as_str()),
-            tail(&gate.output, 40)
+            tail(&gate.output, 170)
         );
     }
     Ok(if gate.passed { 0 } else { 1 })

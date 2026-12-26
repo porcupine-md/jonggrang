@@ -1,0 +1,4 @@
+checking links in 40 files
+docs/a.md ok
+docs/b.md: broken link to missing.md
+ERROR: 1 broken link

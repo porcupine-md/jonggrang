@@ -1539,7 +1539,15 @@ impl Ledger for SqliteLedger {
         // A shared-tree failure runs again in an isolated tree (gate/isolate.rs).
         let mut gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
             Some(cmd) => {
-                let shared = gate::run_gate(&self.root, cmd, gate::GATE_TIMEOUT)?;
+                let shared = gate::run_task_gate(
+                    &self.root,
+                    &self.root,
+                    id,
+                    "shared",
+                    cmd,
+                    gate::GATE_TIMEOUT,
+                    &[],
+                )?;
                 self.gate_rerun_isolated(id, agent, cmd, shared, gate::GATE_TIMEOUT)?
             }
             None => GateResult {

@@ -1,0 +1,8 @@
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+=== RUN   TestDelete
+    store_test.go:20: got false, want true
+--- FAIL: TestDelete (0.00s)
+FAIL
+FAIL	example.com/todo/store	0.004s
+FAIL

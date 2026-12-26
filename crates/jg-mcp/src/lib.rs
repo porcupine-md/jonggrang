@@ -733,10 +733,10 @@ impl Server<'_> {
                 None => String::new(),
             };
             Err(format!(
-                "gate failed: task {} is now {} and its leases were released.{mem}{iso}\nGate output (tail):\n{}",
+                "gate failed: task {} is now {} and its leases were released.{mem}{iso}\nGate output (summary; the full output is in the log it names):\n{}",
                 t.id,
                 t.status.as_str(),
-                tail(&gate.output, 40, 2000)
+                tail(&gate.output, GATE_SUMMARY_LINES, GATE_SUMMARY_CHARS)
             ))
         }
     }
@@ -1179,6 +1179,12 @@ pub(crate) fn task_hint(t: &Task) -> String {
 }
 
 /// Last `max_lines` lines, at most `max_chars` chars.
+/// Cap of a failed gate's output in the `task_done` reply. The ledger
+/// already sends a summary of about 150 lines (jg_core::gate::summary);
+/// this only bounds an output that is not one.
+const GATE_SUMMARY_LINES: usize = 170;
+const GATE_SUMMARY_CHARS: usize = 16_000;
+
 pub(crate) fn tail(s: &str, max_lines: usize, max_chars: usize) -> String {
     let s = s.trim_end();
     let lines: Vec<&str> = s.lines().collect();

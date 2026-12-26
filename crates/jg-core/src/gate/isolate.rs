@@ -13,7 +13,7 @@
 //! Only the worktree this module made is removed; other worktrees are never
 //! touched (no `git worktree prune`).
 
-use super::{cargo_locks, git, git_ok, run_gate_env};
+use super::{cargo_locks, git, git_ok, run_task_gate};
 use jg_proto::{Error, GateResult, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -309,7 +309,7 @@ pub fn run_isolated(
     tree.apply(&paths)?;
     tree.copy_globs(&cfg.isolate_copy)?;
     let env = cfg.env_for(root);
-    let r = run_gate_env(tree.path(), cmd, timeout, &env);
+    let r = run_task_gate(root, tree.path(), label, "isolated", cmd, timeout, &env);
     drop(tree);
     r
 }

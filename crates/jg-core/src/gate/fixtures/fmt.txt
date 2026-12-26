@@ -1,0 +1,7 @@
+Diff in /w/crates/jg-core/src/gate.rs:12:
+ use std::io::Read;
+-use std::path::{Path};
++use std::path::Path;
+Diff in /w/crates/jg-mcp/src/lib.rs at line 40:
+-fn x( ) {}
++fn x() {}

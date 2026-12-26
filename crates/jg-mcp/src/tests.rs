@@ -173,7 +173,7 @@ impl Ledger for FakeLedger {
         let out = if passed {
             "ok".to_string()
         } else {
-            (1..=100).map(|i| format!("line {i}\n")).collect()
+            (1..=300).map(|i| format!("line {i}\n")).collect()
         };
         let status = if passed {
             TaskStatus::Done
@@ -818,15 +818,18 @@ fn task_done_passes() {
 }
 
 #[test]
-fn task_done_gate_fails_shows_tail() {
+fn task_done_gate_fails_shows_summary_capped() {
     let l = running_for("worker-1");
     l.gate_passes.set(false);
     let i = FakeInbox::default();
     let (t, err) = call("task_done", json!({"id":"t1"}), &worker(), &l, &i);
     assert!(err);
     assert!(t.contains("gate failed") && t.contains("review"), "{t}");
-    assert!(t.contains("line 100"));
-    assert!(!t.contains("line 10\n"), "tail should drop early lines");
+    assert!(t.contains("summary") && t.contains("line 300"), "{t}");
+    assert!(
+        !t.contains("line 100\n"),
+        "an output longer than the summary cap keeps only its end"
+    );
 }
 
 #[test]

@@ -1,0 +1,17 @@
+ PASS  src/util.test.js
+ FAIL  src/store.test.js
+  store
+    ✓ adds (3 ms)
+    ✕ deletes (2 ms)
+
+  ● store › deletes
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false
+
+      12 |   it('deletes', () => {
+    > 13 |     expect(store.delete(1)).toBe(true);
+
+Tests:       1 failed, 1 passed, 2 total
