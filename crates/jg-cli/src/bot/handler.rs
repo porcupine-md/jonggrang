@@ -59,11 +59,7 @@ pub trait Handler {
 /// Every behaviour, in dispatch order.
 pub fn registry() -> Vec<Box<dyn Handler>> {
     vec![
-        // bot-pickup: bot/pickup.rs
-        Box::new(Stub {
-            name: "pickup",
-            takes: |c| matches!(c, Command::Pickup | Command::Stop),
-        }),
+        Box::new(super::pickup::Pickup::real()),
         // bot-review: bot/review.rs
         Box::new(Stub {
             name: "review",
