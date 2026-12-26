@@ -814,6 +814,27 @@ pub trait Ledger {
         let _ = commit;
         self.finish(id, agent)
     }
+    /// Files changed since `task_id` was claimed that lie outside its leases
+    /// and outside every other task's: `task_done` would leave them out of
+    /// the commit, so it refuses while there are any. The default (fakes)
+    /// finds none.
+    fn stray_paths(&self, task_id: &str) -> Result<Vec<String>> {
+        let _ = task_id;
+        Ok(Vec::new())
+    }
+    /// [`Ledger::finish_with`] that refuses while [`Ledger::stray_paths`]
+    /// finds files, unless `allow_stray` gives a reason (recorded in the
+    /// event log). The default (fakes) ignores `allow_stray`.
+    fn finish_opts(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+        allow_stray: Option<&str>,
+    ) -> Result<(Task, GateResult)> {
+        let _ = allow_stray;
+        self.finish_with(id, agent, commit)
+    }
     /// review/blocked -> queued, clears assignee.
     fn retry(&self, id: &str) -> Result<Task>;
 

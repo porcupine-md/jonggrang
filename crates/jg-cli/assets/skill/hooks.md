@@ -54,6 +54,14 @@ with your current task, its leases, gate and memory, plus any unread messages.
   then call `task_done` again.
 - `gate failed: task tN is now review and its leases were released.` The gate
   output tail follows. The task is no longer yours: report it to the lead.
+- `task_done refused: task tN: N file(s) changed since it was claimed lie
+  outside every lease …`: files changed after your claim (through Bash, a
+  code generator such as a schema/snapshot update, `sed`) that no lease
+  covers would be left out of the commit while the gate passes on the shared
+  tree. `lease_extend` each one that belongs to your task, revert the ones
+  that do not, then call `task_done` again. Only when someone else (another
+  agent, the human) changed them: `task_done {allow_stray: "<reason>"}`
+  (CLI `--allow-stray <reason>`); the reason goes to the event log.
 - `task tN: gate passed but the commit failed; … Run task done again.` The
   task keeps its leases. Run `task_done` again.
 - `task_add refused: only the lead may add tasks`: `link_send` the lead a

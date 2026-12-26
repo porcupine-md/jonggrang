@@ -19,6 +19,7 @@ pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
 pub mod review;
+pub mod stray;
 pub mod task;
 pub mod tasksize;
 pub mod usage;
@@ -1372,6 +1373,8 @@ impl Ledger for SqliteLedger {
     fn next_task(&self, agent: &str) -> Result<Option<Task>> {
         // Parked files back at HEAD no longer hold anything.
         self.prune_parked()?;
+        // What is changed before the claim is not the task's (stray.rs).
+        let dirty = stray::snapshot(&self.root);
         self.write(|tx| {
             let info = tx_get_agent(tx, agent)?;
             let agent = info.id.as_str();
@@ -1422,6 +1425,7 @@ impl Ledger for SqliteLedger {
                 )?;
             }
             handoff::tx_rebind_leases(tx, &t.id, &t.paths, agent)?;
+            stray::tx_store(tx, &t.id, &dirty)?;
             tx_emit(
                 tx,
                 "task.claimed",
@@ -1513,6 +1517,20 @@ impl Ledger for SqliteLedger {
         agent: &str,
         commit: &CommitFields,
     ) -> Result<(Task, GateResult)> {
+        self.finish_opts(id, agent, commit, None)
+    }
+
+    fn stray_paths(&self, task_id: &str) -> Result<Vec<String>> {
+        self.stray(task_id)
+    }
+
+    fn finish_opts(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+        allow_stray: Option<&str>,
+    ) -> Result<(Task, GateResult)> {
         let agent_id = self.read(|tx| tx_canon(tx, agent))?;
         let agent = agent_id.as_str();
         // Phase 1: validate (short transaction; the gate runs outside it).
@@ -1536,6 +1554,8 @@ impl Ledger for SqliteLedger {
             }
             Ok(t)
         })?;
+        // Files changed outside every lease would be left out of the commit.
+        self.check_stray(id, agent, allow_stray)?;
 
         // Phase 2: gate.
         // A shared-tree failure runs again in an isolated tree (gate/isolate.rs).
@@ -1680,6 +1700,8 @@ impl Ledger for SqliteLedger {
             }
             tx_release(tx, id)?;
             if gate.passed {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [stray::snapshot_key(id)])
+                    .ctx("snapshot")?;
                 // `approval` instead of `done` while the team has a reviewer.
                 let st = review::passed_status(tx, id)?;
                 tx_set(tx, id, st, Some(agent), note.as_deref())?;

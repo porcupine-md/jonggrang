@@ -263,10 +263,16 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
         TaskCmd::Done {
             id,
             learnings,
+            allow_stray,
             commit,
             who,
         } => {
-            let code = done(p, id, learnings, commit.into(), who.agent, json)?;
+            let opts = DoneOpts {
+                learnings,
+                allow_stray,
+                commit: commit.into(),
+            };
+            let code = done(p, id, opts, who.agent, json)?;
             crate::github::sync_quiet(p);
             Ok(code)
         }
@@ -425,14 +431,25 @@ fn cancel(
 
 /// `task done`: refused while the agent has unread link messages (the batch
 /// is shown and acknowledged); exit 1 when the gate fails.
+struct DoneOpts {
+    learnings: Option<String>,
+    allow_stray: Option<String>,
+    commit: CommitFields,
+}
+
 fn done(
     p: &Project,
     id: Option<String>,
-    learnings: Option<String>,
-    commit: CommitFields,
+    opts: DoneOpts,
     agent: Option<String>,
     json: bool,
 ) -> anyhow::Result<i32> {
+    let DoneOpts {
+        learnings,
+        allow_stray,
+        commit,
+    } = opts;
+    let allow_stray = allow_stray.filter(|r| !r.trim().is_empty());
     let l = &p.ledger;
     let me = agent_required(p, agent)?;
     let learnings = parse_learnings(learnings.as_deref())?;
@@ -477,6 +494,22 @@ fn done(
         }
         return Ok(1);
     }
+    // Before the learnings are written: a refusal must leave nothing behind.
+    if allow_stray.is_none() {
+        let stray = l.stray_paths(&id)?;
+        if !stray.is_empty() {
+            let msg = format!(
+                "task done refused: {}",
+                jg_core::stray::refusal(&id, &stray)
+            );
+            if json {
+                print_json(&json!({"refused": msg, "task": id, "stray": stray}));
+            } else {
+                println!("{} {msg}", red("✗"));
+            }
+            return Ok(1);
+        }
+    }
     // Written (and recorded as touched) before finish, so the task's commit
     // includes them.
     let nodes = if learnings.is_empty() {
@@ -504,7 +537,7 @@ fn done(
             eprintln!("{} {} gate: {}", dim("…"), bold(&id), dim(a));
         }
     }
-    let (t, gate) = l.finish_with(&id, &me, &commit)?;
+    let (t, gate) = l.finish_opts(&id, &me, &commit, allow_stray.as_deref())?;
     if !json {
         if let Some(i) = &gate.isolated {
             println!(

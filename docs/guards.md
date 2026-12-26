@@ -87,6 +87,38 @@ Two kinds of touched path stay out of the commit:
 | leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
 | back at HEAD | there is nothing to commit. |
 
+### Files changed outside the lease
+
+The gate runs on the shared tree, but the commit takes only the task's own
+files. A file changed through a Bash command that never named it, or written
+by a code generator (a schema or snapshot update), is neither touched nor
+leased: the gate passes with it, the commit leaves it out, and HEAD can be
+broken until someone commits it.
+
+So when a task is claimed, jonggrang records every path git shows as
+changed, with a fingerprint of its content. Before the gate runs,
+`task_done` lists the paths changed now that
+
+- were not changed at claim, or whose content changed since,
+- lie outside this task's leases and outside every other task's lease, and
+- the task did not touch.
+
+Paths under `.jonggrang/` (ledger, gate logs, memory), ignored files, build
+output and the `Cargo.lock` that goes with the task's own `Cargo.toml` never
+count. If any path is left, `task_done` refuses, before it writes learnings
+or runs the gate, and names them (`task.stray_refused` event):
+
+- `lease_extend` each file that is part of the task, so it is committed
+  with it, and revert the ones that are not;
+- or, when someone else changed them (another agent's Bash, the human),
+  finish with `allow_stray: "<reason>"` (CLI `jonggrang task done
+  --allow-stray <reason>`). The files stay out of the commit; the paths and
+  the reason are recorded in a `task.stray_allowed` event.
+
+A file another task leases is never in the list: the lease guard already
+blocks this task from changing it, and its changes are its holder's. A task
+claimed before this check existed has no claim record and is not checked.
+
 ### Gate timeout and leftover processes
 
 The gate runs as `sh -c` in a process group of its own, with a 600 s

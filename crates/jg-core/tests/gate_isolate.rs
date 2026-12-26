@@ -157,6 +157,9 @@ fn config_off_changes_nothing() {
         "gate:\n  isolate_on_fail: false\n",
     )
     .unwrap();
+    // Committed: a config changed after the claim would be a stray change.
+    git(root, &["add", "jonggrang.yaml"]);
+    git(root, &["commit", "-qm", "config"]);
     edit(&l, root, "A", "a/x.txt", "ok\n");
     edit(&l, root, "B", "b/y.txt", "broken\n");
     let (t, gate) = l.finish("A", "w1").unwrap();

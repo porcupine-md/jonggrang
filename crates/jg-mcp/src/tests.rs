@@ -21,6 +21,10 @@ pub(crate) struct FakeLedger {
     pub(crate) mem_added: RefCell<Vec<MemCall>>,
     /// Commit fields passed to finish_with (last call).
     pub(crate) commit: RefCell<Option<CommitFields>>,
+    /// What stray_paths reports.
+    pub(crate) stray: RefCell<Vec<String>>,
+    /// allow_stray passed to finish_opts (last call).
+    pub(crate) allow_stray: RefCell<Option<String>>,
 }
 
 pub(crate) fn task(id: &str, status: TaskStatus) -> Task {
@@ -167,6 +171,19 @@ impl Ledger for FakeLedger {
     ) -> Result<(Task, GateResult)> {
         *self.commit.borrow_mut() = Some(commit.clone());
         self.finish(id, agent)
+    }
+    fn stray_paths(&self, _: &str) -> Result<Vec<String>> {
+        Ok(self.stray.borrow().clone())
+    }
+    fn finish_opts(
+        &self,
+        id: &str,
+        agent: &str,
+        commit: &CommitFields,
+        allow_stray: Option<&str>,
+    ) -> Result<(Task, GateResult)> {
+        *self.allow_stray.borrow_mut() = allow_stray.map(str::to_string);
+        self.finish_with(id, agent, commit)
     }
     fn finish(&self, id: &str, _agent: &str) -> Result<(Task, GateResult)> {
         let passed = self.gate_passes.get();
@@ -1470,6 +1487,46 @@ fn task_done_bad_commit_refuses_without_finishing() {
         assert!(t.contains("commit"), "{t}");
         assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
     }
+}
+
+/// Stray files refuse task_done before the learnings are written and
+/// before the gate; allow_stray with a reason passes it to finish_opts.
+#[test]
+fn task_done_refuses_stray_files_unless_allowed() {
+    let i = FakeInbox::default();
+    let l = running_for("worker-1");
+    *l.stray.borrow_mut() = vec!["gen/out.rs".into()];
+    let learnings = json!([{"kind": "fact", "title": "x", "body": "y"}]);
+    let (t, err) = call(
+        "task_done",
+        json!({"learnings": learnings, "allow_stray": " "}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(err, "{t}");
+    assert!(
+        t.contains("task_done refused") && t.contains("gen/out.rs"),
+        "{t}"
+    );
+    assert!(
+        t.contains("lease_extend") && t.contains("allow_stray"),
+        "{t}"
+    );
+    assert!(l.mem_added.borrow().is_empty());
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Running);
+
+    let (t, err) = call(
+        "task_done",
+        json!({"learnings": learnings, "allow_stray": "the human's edit"}),
+        &worker(),
+        &l,
+        &i,
+    );
+    assert!(!err, "{t}");
+    assert_eq!(l.mem_added.borrow().len(), 1);
+    assert_eq!(l.allow_stray.borrow().as_deref(), Some("the human's edit"));
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Done);
 }
 
 #[test]

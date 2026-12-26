@@ -680,6 +680,17 @@ impl Server<'_> {
                 format_batch(&unread)
             ));
         }
+        // Before the learnings are written: a refusal must leave nothing behind.
+        let allow_stray = opt_str(args, "allow_stray")?.filter(|r| !r.trim().is_empty());
+        if allow_stray.is_none() {
+            let stray = self.ledger.stray_paths(&task_id).map_err(fmt_err)?;
+            if !stray.is_empty() {
+                return Err(format!(
+                    "task_done refused: {}",
+                    jg_core::stray::refusal(&task_id, &stray)
+                ));
+            }
+        }
         // Written (and recorded as touched) before finish, so the commit of
         // the task's code includes them.
         let nodes = if learnings.is_empty() {
@@ -706,7 +717,7 @@ impl Server<'_> {
         };
         let (t, gate) = self
             .ledger
-            .finish_with(&task_id, me, &commit)
+            .finish_opts(&task_id, me, &commit, allow_stray.as_deref())
             .map_err(fmt_err)?;
         let has_gate = t.accept.is_some();
         if gate.passed {
@@ -1332,6 +1343,7 @@ fn core_tool_defs() -> Vec<Value> {
                     "description": "What later tasks must know: decisions, gotchas, conventions (not a diary). Written to project memory and committed with this task's code.",
                 },
                 "commit": commit_schema(),
+                "allow_stray": {"type": "string", "description": "Finish even though files changed since the task was claimed lie outside every lease (task_done refuses then: they would be left out of the commit). Give the reason, e.g. \"another agent's generator wrote them\"; it is recorded in the event log. Prefer lease_extend for files this task changed (through Bash or a generator) and reverting the rest."},
                 "allow_stale": {"type": "boolean", "description": "Run the gate and commit even though jonggrang was reinstalled after this agent started (its old binary may commit wrongly). Default false: a stale agent's task_done still runs, with a warning, when the installed binary is a newer release, or the same release built from the same or a later commit; it is refused when that binary is older, from another branch, or reports no jonggrang version (ask the lead to restart you instead)."},
             }),
             &[],

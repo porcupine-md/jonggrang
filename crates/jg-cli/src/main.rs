@@ -385,6 +385,11 @@ pub enum TaskCmd {
         /// about?, links?, supersedes?}, or @FILE. Committed with the task.
         #[arg(long, value_name = "JSON")]
         learnings: Option<String>,
+        /// Finish even though files changed since the claim lie outside
+        /// every lease (refused otherwise: the commit would leave them out).
+        /// The reason is recorded in the event log.
+        #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
+        allow_stray: Option<String>,
         #[command(flatten)]
         commit: task::CommitArgs,
         #[command(flatten)]

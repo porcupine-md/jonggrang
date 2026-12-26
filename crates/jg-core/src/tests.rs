@@ -427,7 +427,7 @@ fn finish_commits_only_touched_paths() {
     std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
     git(root, &["add", "staged.txt"]);
 
-    let (t, g) = l.finish(&a.id, "w1").unwrap();
+    let (t, g) = finish_allowing_stray(&l, &a.id).unwrap();
     assert!(g.passed, "{}", g.output);
     assert_eq!(t.status, TaskStatus::Done);
     let sha = t.note.clone().unwrap();
@@ -759,7 +759,7 @@ fn finish_leaves_deletions_outside_lease() {
     let root = d.path();
     std::fs::remove_file(root.join("other/x.rs")).unwrap();
     git(root, &["rm", "-q", "lib/c.rs"]);
-    l.finish(&id, "w1").unwrap();
+    finish_allowing_stray(&l, &id).unwrap();
     assert!(!in_head(root, "lib/c.rs"));
     assert!(in_head(root, "other/x.rs"));
     assert_eq!(git(root, &["status", "--porcelain"]).trim(), "D other/x.rs");
@@ -772,13 +772,24 @@ fn finish_leaves_staged_deletion_outside_lease() {
     let root = d.path();
     git(root, &["rm", "-q", "other/x.rs"]);
     std::fs::remove_file(root.join("lib/a.rs")).unwrap();
-    l.finish(&id, "w1").unwrap();
+    finish_allowing_stray(&l, &id).unwrap();
     assert!(!in_head(root, "lib/a.rs"));
     assert!(in_head(root, "other/x.rs"));
     assert_eq!(
         git(root, &["status", "--porcelain"]).trim(),
         "D  other/x.rs"
     );
+}
+
+/// Finish with `allow_stray`: these tests leave changes outside every
+/// lease on purpose, to check they stay out of the commit.
+fn finish_allowing_stray(l: &SqliteLedger, id: &str) -> Result<(Task, GateResult)> {
+    l.finish_opts(
+        id,
+        "w1",
+        &CommitFields::default(),
+        Some("unrelated work in the tree"),
+    )
 }
 
 /// Paths listed by the `task.commit_extra` events, in order.
@@ -809,7 +820,7 @@ fn finish_commits_unrecorded_modification_under_lease() {
     std::fs::write(root.join("other/x.rs"), "changed\n").unwrap();
     l.record_base(&id, "lib/b.rs", None).unwrap();
     std::fs::write(root.join("lib/b.rs"), "y\n").unwrap();
-    let (t, g) = l.finish(&id, "w1").unwrap();
+    let (t, g) = finish_allowing_stray(&l, &id).unwrap();
     assert!(g.passed);
     assert_eq!(t.status, TaskStatus::Done);
     assert_eq!(git(root, &["show", "HEAD:lib/a.rs"]), "changed\n");
@@ -844,7 +855,7 @@ fn finish_commits_untracked_file_under_lease() {
     std::fs::create_dir_all(root.join("lib/__pycache__")).unwrap();
     std::fs::write(root.join("lib/__pycache__/m.pyc"), "b").unwrap();
     std::fs::write(root.join("other/new.rs"), "o\n").unwrap();
-    l.finish(&id, "w1").unwrap();
+    finish_allowing_stray(&l, &id).unwrap();
     assert!(in_head(root, "lib/new.rs"));
     assert!(!in_head(root, "lib/scratch.tmp"));
     assert!(!in_head(root, "lib/__pycache__/m.pyc"));
