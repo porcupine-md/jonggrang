@@ -450,7 +450,13 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
         (TaskStatus::Queued, n(TaskStatus::Queued), "queued"),
         (TaskStatus::Cancelled, n(TaskStatus::Cancelled), "cancelled"),
     ];
-    let wide = w >= 90;
+    // Long labels (`✔ 3 done`) only when they all fit on the line.
+    let long: usize = groups
+        .iter()
+        .filter(|g| g.1 > 0)
+        .map(|(_, k, label)| 4 + k.to_string().len() + 1 + label.len())
+        .sum();
+    let wide = w >= 90 && Line::from(l2.clone()).width() + long < w;
     for (st, k, label) in groups {
         if k == 0 {
             continue;
@@ -511,11 +517,17 @@ fn agent_at(area: Rect, d: &Data, sel: Option<usize>, col: u16, row: u16) -> Opt
 fn section_rects(r: Rect, d: &Data, narrow: bool, strip: bool) -> [Rect; 5] {
     let h = r.height;
     let agents_h = (d.snap.agents.len().max(1) as u16 + 1).min(9);
-    let link_h = (d.messages.len().clamp(1, if narrow { 3 } else { 4 }) as u16) + 1;
+    let mut link_h = (d.messages.len().clamp(1, if narrow { 3 } else { 4 }) as u16) + 1;
     let strip_h = if strip { 3 } else { 0 };
-    let recent_min = 3;
-    let fixed = agents_h + link_h + strip_h + recent_min;
+    let mut recent_min = 3;
     let tasks_want = d.snap.tasks.len().max(1) as u16 + 1;
+    // A short pane (a phone in landscape) gives the task list room first:
+    // the link and recent sections shrink to one line each.
+    if h.saturating_sub(agents_h + link_h + strip_h + recent_min) < tasks_want {
+        link_h = link_h.min(2);
+        recent_min = 2;
+    }
+    let fixed = agents_h + link_h + strip_h + recent_min;
     let tasks_h = tasks_want.min(h.saturating_sub(fixed)).max(3.min(h));
     let [tasks, strip, agents, link, recent] = Layout::vertical([
         Constraint::Length(tasks_h),
@@ -833,6 +845,21 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     let show_seen = w >= 62;
     let show_usage = w >= 76;
     let cells = if w >= 80 { 10 } else { 6 };
+    // The current task id: 5 columns, more on a narrow pane that drops the
+    // kind column (a phone), always followed by a gap.
+    let longest = current
+        .values()
+        .map(|t| t.chars().count())
+        .max()
+        .unwrap_or(1);
+    let task_w = if !show_kind {
+        let room = w.saturating_sub(3 + name_w + 1 + 8 + 1 + cells + 5);
+        longest.clamp(5, room.max(5))
+    } else if w >= 90 {
+        longest.clamp(5, 14)
+    } else {
+        5
+    };
     for (i, a) in d.snap.agents.iter().enumerate() {
         let hidden = d.snap.hidden.contains(&a.id);
         let st = if hidden {
@@ -877,9 +904,10 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
         }
         spans.push(Span::styled(padr(&st, 8), Style::new().fg(col)));
         match current.get(a.name.as_str()) {
-            Some(t) => spans.push(Span::styled(padr(t, 5), Style::new().bold())),
-            None => spans.push(Span::styled(padr("—", 5), dim())),
+            Some(t) => spans.push(Span::styled(padr(t, task_w), Style::new().bold())),
+            None => spans.push(Span::styled(padr("—", task_w), dim())),
         }
+        spans.push(Span::raw(" "));
         match a.context_used {
             Some(c) => {
                 let c = c.clamp(0.0, 1.0);
@@ -1278,32 +1306,41 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("d", "diff of the task"),
         ("f", "the task's file in the viewer"),
         ("D", "uncommitted changes (diffs)"),
-        ("r", "retry (review/blocked → queued)"),
-        ("R", "restart the board; on a done task: revert it"),
-        ("I", "import GitHub issues (is:open label:jonggrang)"),
-        ("b", "block the task (tells its worker)"),
+        ("r", "retry a review/blocked task"),
+        ("R", "revert a done task / restart"),
+        ("I", "import GitHub issues"),
+        ("b", "block task (tells its worker)"),
         ("l", "link messages"),
-        ("m", "project memory (⏎ shows a node)"),
+        ("m", "project memory"),
         ("[ / ]", "select agent"),
-        ("a", "add agent (role, harness, name, tab)"),
+        ("a", "add an agent (a form)"),
         ("x", "stop the selected agent"),
         ("n", "rename the selected agent"),
         ("y", "cycle that tab's layout"),
         ("h", "hide or show the selected pane"),
         ("o", "agent menu (right-click a row)"),
-        ("s", "dismiss the session summary banner"),
+        ("s", "dismiss the summary banner"),
         ("?", "this help"),
         ("q  Ctrl-C", "quit"),
     ];
-    let mut lines: Vec<Line> = keys
-        .iter()
-        .map(|(k, v)| {
-            Line::from(vec![
-                Span::styled(format!(" {k:<13}"), accent().bold()),
-                Span::raw(*v),
-            ])
-        })
-        .collect();
+    // Narrow panes (a phone) get the whole pane; descriptions wrap under
+    // themselves, never under the key column.
+    let w = if area.width < 64 {
+        area.width
+    } else {
+        62.min(area.width.saturating_sub(2))
+    };
+    let desc_w = (w as usize).saturating_sub(2 + 14).max(8);
+    let mut lines: Vec<Line> = Vec::new();
+    for (k, v) in keys {
+        for (i, part) in wrap_words(v, desc_w).into_iter().enumerate() {
+            let key = if i == 0 { *k } else { "" };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {key:<13}"), accent().bold()),
+                Span::raw(part),
+            ]));
+        }
+    }
     lines.push(Line::raw(""));
     let legend: Vec<Span> = [
         TaskStatus::Queued,
@@ -1326,9 +1363,16 @@ fn draw_help(f: &mut Frame, area: Rect) {
         Span::styled(format!(" {g} {name}"), Style::new().fg(c))
     })
     .collect();
-    lines.push(Line::from(legend));
-    lines.push(Line::styled(" any key closes", dim()));
-    let w = 62.min(area.width.saturating_sub(2));
+    // The legend, packed into as many lines as the box needs.
+    let inner = (w as usize).saturating_sub(2);
+    let mut row: Vec<Span> = Vec::new();
+    for sp in legend {
+        if !row.is_empty() && Line::from(row.clone()).width() + sp.width() > inner {
+            lines.push(Line::from(std::mem::take(&mut row)));
+        }
+        row.push(sp);
+    }
+    lines.push(Line::from(row));
     let h = (lines.len() as u16 + 2).min(area.height);
     let r = Rect::new(
         area.x + (area.width.saturating_sub(w)) / 2,
@@ -1343,15 +1387,17 @@ fn draw_help(f: &mut Frame, area: Rect) {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(accent())
-                .title(Line::from(" help ").bold()),
+                .title(Line::from(" help ").bold())
+                .title_bottom(Line::styled(" any key closes ", dim())),
         ),
         r,
     );
 }
 
 fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
+    let w = 52.min(area.width.saturating_sub(2));
     let tabs_note = "tab: left/right · field: tab · enter adds · esc cancels";
-    let lines: Vec<Line> = match prompt {
+    let mut lines: Vec<Line> = match prompt {
         Prompt::Add {
             role,
             harness,
@@ -1383,23 +1429,23 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
                     }
                 )),
                 Line::raw(format!(" {} tab      #{tab} (left/right)", mark(3))),
-                Line::styled(format!(" {tabs_note}"), dim()),
+                Line::styled(tabs_note, dim()),
             ]
         }
         Prompt::Rename { who, buf } => vec![
             Line::raw(format!(" rename {who}")),
             Line::raw(format!(" {buf}_")),
-            Line::styled(" enter saves · esc cancels", dim()),
+            Line::styled("enter saves · esc cancels", dim()),
         ],
         Prompt::Stop { who } => vec![
             Line::raw(format!(" stop {who}?")),
-            Line::styled(" y stops · n/esc cancels", dim()),
+            Line::styled("y stops · n/esc cancels", dim()),
         ],
         Prompt::Revert { id, lines } => {
             let mut v = vec![Line::raw(format!(" revert {id}?"))];
             v.extend(lines.iter().map(|l| Line::raw(format!(" {l}"))));
             v.push(Line::styled(
-                " y reverts · R restarts the board · n/esc cancels",
+                "y reverts · R restarts the board · n/esc cancels",
                 dim(),
             ));
             v
@@ -1411,11 +1457,19 @@ fn draw_prompt(f: &mut Frame, area: Rect, prompt: &Prompt) {
                 let mark = if i == *sel { ">" } else { " " };
                 lines.push(Line::raw(format!(" {mark} {item}")));
             }
-            lines.push(Line::styled(" j/k · enter · esc", dim()));
+            lines.push(Line::styled("j/k · enter · esc", dim()));
             lines
         }
     };
-    let w = 52.min(area.width.saturating_sub(2));
+    // The last line is the key note: word-wrapped to the box, so a narrow
+    // pane (a phone) still shows all of it.
+    if let Some(note) = lines.pop() {
+        let text: String = note.spans.iter().map(|s| s.content.as_ref()).collect();
+        let inner = (w as usize).saturating_sub(3).max(8);
+        for l in wrap_words(&text, inner) {
+            lines.push(Line::styled(format!(" {l}"), dim()));
+        }
+    }
     let h = (lines.len() as u16 + 2).min(area.height);
     let r = Rect::new(
         area.x + (area.width.saturating_sub(w)) / 2,
@@ -1823,7 +1877,10 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
     }
     let sel = selected(d, ui).and_then(|i| d.snap.tasks.get(i)).cloned();
     match k.code {
-        KeyCode::Char('q') | KeyCode::Esc => return Flow::Quit,
+        KeyCode::Char('q') => return Flow::Quit,
+        // A stray Esc (phone keyboards, a closed candi menu) must not end
+        // the board: its pane and tab would close with it.
+        KeyCode::Esc => ui.flash = None,
         KeyCode::Char('j') | KeyCode::Down => move_sel(d, ui, |c, _| c + 1),
         KeyCode::Char('k') | KeyCode::Up => move_sel(d, ui, |c, _| c.saturating_sub(1)),
         KeyCode::Char('g') | KeyCode::Home => move_sel(d, ui, |_, _| 0),
@@ -3848,6 +3905,87 @@ mod tests {
             }
         }
         assert_eq!(found, Some(0), "right-click should land on an agent row");
+    }
+
+    /// Phone portrait (46x30, compact mode in a phone terminal): nothing
+    /// overflows, agent rows keep a gap between columns, and the help and
+    /// the agent prompts show every line.
+    #[test]
+    fn board_at_phone_size() {
+        let d = data();
+        let ui = Ui {
+            sel: Some("t4".into()),
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 46, 30);
+        snapshot("board_46", &out);
+        assert!(widest(&out) <= 46, "{out}");
+        for want in [
+            "── TASKS",
+            "✖ t4  Validation errors",
+            "── AGENTS",
+            " ● worker-1 working t2 ",
+            "── LINK",
+            "── RECENT",
+            "q quit",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        let help = render(
+            &d,
+            &Ui {
+                view: View::Help,
+                ..Ui::default()
+            },
+            46,
+            30,
+        );
+        assert!(widest(&help) <= 46, "{help}");
+        for want in ["select task", "q  Ctrl-C    quit", "any key closes"] {
+            assert!(help.contains(want), "help missing {want:?}:\n{help}");
+        }
+        for (w, h) in [(46, 30), (54, 34), (100, 24)] {
+            let add = render(
+                &d,
+                &Ui {
+                    prompt: Some(Prompt::Add {
+                        role: 0,
+                        harness: 0,
+                        name: String::new(),
+                        tab: 0,
+                        field: 0,
+                    }),
+                    ..Ui::default()
+                },
+                w,
+                h,
+            );
+            assert!(widest(&add) <= w as usize, "{add}");
+            assert!(add.contains("cancels"), "{w}x{h}:\n{add}");
+        }
+        // Landscape: the status counts drop their labels rather than run off.
+        let land = render(&d, &ui, 100, 24);
+        assert!(widest(&land) <= 100, "{land}");
+        assert!(land.contains("✔ 1  ◐ 1"), "{land}");
+        // A short landscape pane (sidebar beside it): the task list gets
+        // the room, link and recent shrink to a line each.
+        let land = render(&d, &ui, 96, 24);
+        assert!(land.contains("○ t6"), "{land}");
+        assert!(land.contains("── RECENT"), "{land}");
+    }
+
+    /// Esc on the task list leaves the board running: a stray Esc from a
+    /// phone keyboard must not close its pane. `q` still quits.
+    #[test]
+    fn esc_does_not_quit_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let d = data();
+        let mut ui = Ui::default();
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(handle_key(&p, &d, &mut ui, esc), Flow::Continue));
+        let q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        assert!(matches!(handle_key(&p, &d, &mut ui, q), Flow::Quit));
     }
 
     #[test]

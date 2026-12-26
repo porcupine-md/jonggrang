@@ -18,7 +18,7 @@ fn click(a: &mut crate::app::App, column: u16, row: u16) {
 
 #[test]
 fn header_tabs_show_their_keys_and_hit_test_by_column() {
-    let tabs = header_tabs(Rect::new(0, 0, 120, 1));
+    let tabs = header_tabs(Rect::new(0, 0, 120, 1), Mode::Files);
     let modes: Vec<Mode> = tabs.iter().map(|t| t.0).collect();
     assert_eq!(
         modes,
@@ -42,13 +42,32 @@ fn header_tabs_show_their_keys_and_hit_test_by_column() {
         header.starts_with(" 1 Files  2 Uncommitted  3 Git  4 Changes  5 Issues "),
         "{header}"
     );
-    for (m, x0, x1) in header_tabs(a.areas.header) {
+    for (m, x0, x1) in header_tabs(a.areas.header, a.mode) {
         assert_eq!(header_hit(&a, x0, 0), Some(m));
         assert_eq!(header_hit(&a, x1 - 1, 0), Some(m));
     }
-    let end = header_tabs(a.areas.header).last().unwrap().2;
+    let end = header_tabs(a.areas.header, a.mode).last().unwrap().2;
     assert_eq!(header_hit(&a, end, 0), None, "past the last tab");
     assert_eq!(header_hit(&a, 2, 1), None, "below the header");
+}
+
+/// A phone-width viewer (46 columns): the inactive tabs show only their
+/// key, so the header fits and every tab can still be clicked.
+#[test]
+fn narrow_header_shows_keys_only_for_inactive_tabs() {
+    let (_t, root) = fixture();
+    let mut a = app(&root, None, false);
+    let screen = render(&mut a, 46, 20);
+    let header = screen.lines().next().unwrap();
+    assert!(header.starts_with(" 1 Files  2  3  4  5 "), "{header}");
+    assert!(header.chars().count() <= 46, "{header}");
+    let tabs = header_tabs(a.areas.header, a.mode);
+    assert!(tabs.last().unwrap().2 <= 46);
+    click(&mut a, tabs[3].1 + 1, 0);
+    let screen = render(&mut a, 46, 20);
+    assert_eq!(a.mode, Mode::Changes);
+    let header = screen.lines().next().unwrap();
+    assert!(header.starts_with(" 1  2  3  4 Changes  5 "), "{header}");
 }
 
 #[test]
@@ -56,7 +75,7 @@ fn clicking_a_header_tab_switches_the_view() {
     let (_t, root) = fixture();
     let mut a = app(&root, None, false);
     render(&mut a, 120, 20);
-    let tabs = header_tabs(a.areas.header);
+    let tabs = header_tabs(a.areas.header, a.mode);
     for (m, x0, _) in tabs.iter().rev().chain(tabs.iter()) {
         click(&mut a, x0 + 1, 0);
         render(&mut a, 120, 20);

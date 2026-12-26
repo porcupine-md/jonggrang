@@ -9,10 +9,10 @@
  ○ an-id-that-is-far-t…  README usage section                   —                │  Implement Validation errors as JSON with tests.        │
  ✔ t1                    Todo store                             worker-1         │                                                         │
 ── AGENTS ───────────────────────────────────────────────────────────────── 4 ── │paths   src/t4/**  test/t4/**                            │
- ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  —             15s               │leases  none held                                        │
- ● worker-1 claude working memo…▰▰▰▰▰▱▱▱▱▱  47%  1.2M          15s               │touched src/t2/list.rs  test/t2/list.rs                  │
- ● worker-2 pi     working task…▰▰▰▰▰▰▰▰▰▱  88%  332k $0.84    15s               │gate    cargo test t4                                    │
- ● checker  pi     idle    —    ▰▱▱▱▱▱▱▱▱▱  12%  —             15s               │                                                         │
+ ▸ lead     claude idle    —     ▰▰▱▱▱▱▱▱▱▱  21%  —             15s              │leases  none held                                        │
+ ● worker-1 claude working memo… ▰▰▰▰▰▱▱▱▱▱  47%  1.2M          15s              │touched src/t2/list.rs  test/t2/list.rs                  │
+ ● worker-2 pi     working task… ▰▰▰▰▰▰▰▰▰▱  88%  332k $0.84    15s              │gate    cargo test t4                                    │
+ ● checker  pi     idle    —     ▰▱▱▱▱▱▱▱▱▱  12%  —             15s              │                                                         │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │output                                                   │
   4m lead → worker-1  Use the shared Todo type from t1.                          │  running 3 tests                                        │
   3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │  test todos::rejects_empty ... FAILED                   │

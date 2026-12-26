@@ -125,7 +125,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | `o` | agent menu for the selected agent |
 | `s` | dismiss the session summary banner |
 | `?` | help |
-| `q` | quit |
+| `q` | quit (`Esc` does not quit the board: it only closes an overlay) |
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.

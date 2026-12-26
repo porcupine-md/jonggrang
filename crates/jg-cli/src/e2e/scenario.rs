@@ -370,13 +370,23 @@ pub fn load_dir(dir: &Path) -> anyhow::Result<Vec<Scenario>> {
     files.iter().map(|f| Scenario::load(f)).collect()
 }
 
-/// Pick scenarios by name (or file stem, or a unique prefix).
+/// Pick scenarios by name (or file stem, or a unique prefix). A path such
+/// as `e2e/09-compact.yaml` (tab completion) picks by its file stem.
 pub fn select(all: Vec<Scenario>, wanted: &[String]) -> anyhow::Result<Vec<Scenario>> {
     if wanted.is_empty() {
         return Ok(all);
     }
     let mut out = Vec::new();
     for w in wanted {
+        let path = std::path::Path::new(w);
+        let is_path =
+            w.contains('/') || path.extension().is_some_and(|e| e == "yaml" || e == "yml");
+        let stem = path.file_stem().map(|x| x.to_string_lossy().into_owned());
+        let w = match stem {
+            Some(stem) if is_path => stem,
+            _ => w.clone(),
+        };
+        let w = &w;
         let hits: Vec<&Scenario> = all
             .iter()
             .filter(|s| s.name == *w || s.path.file_stem().is_some_and(|x| x == w.as_str()))
@@ -473,6 +483,19 @@ mod tests {
         ];
         let names = |v: Vec<Scenario>| v.into_iter().map(|s| s.name).collect::<Vec<_>>();
         assert_eq!(names(select(all.clone(), &[]).unwrap()).len(), 2);
+        assert_eq!(
+            names(
+                select(
+                    all.clone(),
+                    &[
+                        "e2e/02-lease-guard.yaml".into(),
+                        "01-worker-flow.yml".into()
+                    ]
+                )
+                .unwrap()
+            ),
+            ["lease-guard", "worker-flow"]
+        );
         assert_eq!(
             names(select(all.clone(), &["lease-guard".into()]).unwrap()),
             ["lease-guard"]

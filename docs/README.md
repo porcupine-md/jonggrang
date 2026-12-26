@@ -16,6 +16,7 @@ These pages hold the details.
 | [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
 | [Remote teams](remote.md) | attach to a team on another machine over SSH, saved machines |
+| [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes |
 | [Files and git](files-and-git.md) | the read-only viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI, the embedded candi CLI |
 | [How agents are guarded](guards.md) | hooks, leases, gates, waits, review lanes, secrets, the link bus |
 | [Security](security.md) | what agents cannot reach (secrets, other tasks' files, other agents' rights), the red-team results, the limits |

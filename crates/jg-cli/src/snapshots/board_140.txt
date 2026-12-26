@@ -9,10 +9,10 @@
  ○ t6  README usage section                                     —                │  Implement GET /todos endpoint with tests.              │
  ✔ t1  Todo store                                               worker-1         │                                                         │
 ── AGENTS ───────────────────────────────────────────────────────────────── 4 ── │paths   src/t2/**  test/t2/**                            │
- ▸ lead     claude idle    —    ▰▰▱▱▱▱▱▱▱▱  21%  —             15s               │leases  2 held                                           │
- ● worker-1 claude working t2   ▰▰▰▰▰▱▱▱▱▱  47%  1.2M          15s               │touched src/t2/list.rs  test/t2/list.rs                  │
- ● worker-2 pi     working t3   ▰▰▰▰▰▰▰▰▰▱  88%  332k $0.84    15s               │gate    cargo test t2                                    │
- ● checker  pi     idle    —    ▰▱▱▱▱▱▱▱▱▱  12%  —             15s               │                                                         │
+ ▸ lead     claude idle    —     ▰▰▱▱▱▱▱▱▱▱  21%  —             15s              │leases  2 held                                           │
+ ● worker-1 claude working t2    ▰▰▰▰▰▱▱▱▱▱  47%  1.2M          15s              │touched src/t2/list.rs  test/t2/list.rs                  │
+ ● worker-2 pi     working t3    ▰▰▰▰▰▰▰▰▰▱  88%  332k $0.84    15s              │gate    cargo test t2                                    │
+ ● checker  pi     idle    —     ▰▱▱▱▱▱▱▱▱▱  12%  —             15s              │                                                         │
 ── LINK ──────────────────────────────────────────────────────────── 1 unread ── │history                                                  │
   4m lead → worker-1  Use the shared Todo type from t1.                          │  10m task.claimed worker-1                              │
   3m worker-2 → worker-1  I need src/t2/types.rs too: can you export Todo?       │                                                         │

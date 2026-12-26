@@ -9,6 +9,7 @@ cargo build -p jg-cli
 ./target/debug/jonggrang e2e list                     # the scenarios in e2e/
 ./target/debug/jonggrang e2e run                      # all of them
 ./target/debug/jonggrang e2e run worker-flow branch   # by name, file stem or prefix
+./target/debug/jonggrang e2e run e2e/09-compact.yaml  # a path picks by its file stem (tab completion)
 ./target/debug/jonggrang e2e run --keep live-handoff  # keep the sandbox dir to look at
 ./target/debug/jonggrang e2e run --real claude worker-flow   # the real harness where `real_ok`
 ./target/debug/jonggrang e2e run --slow 4 worker-flow # busy machine: every timeout x4

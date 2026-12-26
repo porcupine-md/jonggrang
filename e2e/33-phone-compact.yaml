@@ -1,0 +1,88 @@
+# A phone: `jonggrang attach` in a 46x30 terminal with compact mode on.
+# The "phone terminal" is a private tmux server whose socket lives in the
+# sandbox (never your own tmux); `tmux capture-pane` reads exactly what the
+# phone shows, candi's client overlays (the pane menu) included.
+# - at 46 columns candi uses its single-column mobile layout (a two-line
+#   header, `switch` opens the switcher) and never auto-compacts, so
+#   compact is turned on by hand, as docs/phone.md says;
+# - the board fits: no row runs off the right edge (task rows keep their
+#   assignee, agent rows keep a gap between columns, the hint bar wraps
+#   and ends with `q quit`);
+# - the pane menu (ctrl+b m) fits on screen;
+# - a stray Esc on the board (common on phone keyboards) leaves it running;
+# - ctrl+b q detaches and the session keeps running.
+name: phone-compact
+description: attach at 46x30 with compact on; the board and the pane menu fit, Esc keeps the board, detach
+timeout: 150
+covers:
+  - "crates/jg-cli/src/{compact,tui,board}.rs"
+  - "candi/src/client/shell/mobile.rs"
+  - "e2e/33-phone-compact.yaml"
+requires:
+  - {run: "command -v tmux", reason: "needs tmux (the phone terminal)"}
+env:
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/phone.sock -f /dev/null'
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer claude --workers 0 --placement pane --no-files --no-git
+  - run: jonggrang up --no-files --settle-secs 1
+    timeout: 60
+  - run: jonggrang agent add --harness claude
+    as: lead
+  - run: jonggrang task add --id phone-layout --title "Check the board on a phone screen" --paths "docs/x.md" --accept "sleep 600"
+    as: lead
+  - run: jonggrang compact on
+    expect: 'compact on'
+  - layout:
+      has_tabs: [team, board, hidden]
+      agents: {lead: team, worker-1: hidden, reviewer: hidden}
+
+  - name: the phone attaches at 46x30
+    run: >-
+      $T new-session -d -s phone -x 46 -y 30 "env -u CANDI_SESSION jonggrang attach; echo PHONE-DETACHED; sleep 600" \; set -g status off
+  - name: candi's mobile header (single column, no sidebar)
+    wait: $T capture-pane -p -t phone
+    expect: '(?s)tab team · 1/3.*switch'
+    timeout: 30
+
+  - name: to the board tab
+    run: $T send-keys -t phone C-b 2
+  - name: the board fits 46 columns
+    wait: $T capture-pane -p -t phone
+    expect: '(?s)tab board · 2/3.*JONGGRANG.*── TASKS ─+ 1 ──\n▍● phone-layo… +Check the board on… +worker-1\n.*── AGENTS ─+ 3 ──.*◌ reviewer hidden +— +—\n.*◌ worker-1 hidden +phone-layout +—\n.*── RECENT.*\\? help\n q quit'
+    timeout: 30
+  - name: the selected task's strip under the list
+    run: $T capture-pane -p -t phone
+    expect: '› phone-layout Check the board on a phone s…'
+
+  - name: the pane menu (ctrl+b m)
+    run: $T send-keys -t phone C-b m
+  - name: the menu fits on screen
+    wait: $T capture-pane -p -t phone
+    expect: '(?s)┌─+┐.*│Rename pane +│.*│Move to tab ▸ +│.*│Close pane +│.*│Hidden agents ▸ +│.*│Add worker \(pi\) +│.*└─+┘'
+    timeout: 10
+  - name: Esc closes the menu, a second Esc reaches the board
+    run: $T send-keys -t phone Escape && sleep 0.5 && $T send-keys -t phone Escape && sleep 1.5
+  - name: the board is still running (Esc does not quit it)
+    wait: $T capture-pane -p -t phone
+    expect: '(?s)tab board · 2/3.*── TASKS'
+    not_expect: 'Rename pane'
+  - layout:
+      has_tabs: [team, board, hidden]
+
+  - name: the switcher (ctrl+b w) lists the tabs and detach
+    run: $T send-keys -t phone C-b w
+  - wait: $T capture-pane -p -t phone
+    expect: '(?s)tabs.*1 · team.*2 · board.*3 · hidden.*detach'
+    timeout: 10
+  - run: $T send-keys -t phone Escape
+
+  - name: ctrl+b q detaches
+    run: sleep 0.5 && $T send-keys -t phone C-b q
+  - wait: $T capture-pane -p -t phone
+    expect: 'PHONE-DETACHED'
+    timeout: 15
+  - name: the session keeps running
+    run: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*true'
+teardown:
+  - run: $T kill-server ; true
