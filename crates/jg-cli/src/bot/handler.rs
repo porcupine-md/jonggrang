@@ -65,11 +65,7 @@ pub fn registry() -> Vec<Box<dyn Handler>> {
             name: "review",
             takes: |c| matches!(c, Command::Review(_)),
         }),
-        // bot-relay: bot/relay.rs
-        Box::new(Stub {
-            name: "relay",
-            takes: |c| matches!(c, Command::Ask(_)),
-        }),
+        Box::new(super::relay::Relay::new()),
     ]
 }
 
