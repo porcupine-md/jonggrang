@@ -260,6 +260,7 @@ pub const SECRET_PATTERNS: &[&str] = &[
     "*_DSN",
     "AWS_*",
     "GH_*",
+    "GLAB_CONFIG_DIR",
     "DATABASE_URL",
     "*token*",
     "*secret*",
@@ -273,7 +274,7 @@ pub const SECRET_PATTERNS: &[&str] = &[
 /// `name` matches `pattern` (exact, `*` matches any run). Case-sensitive,
 /// as variable names are; candi matches the same way.
 #[cfg(test)]
-fn env_glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn env_glob(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     if parts.len() == 1 {
         return pattern == name;

@@ -1,25 +1,29 @@
 //! GitHub through the gh CLI. Every call runs from the project root, so gh
 //! finds the repository from its git remote.
-use super::{check_cli, run, safe_login, Forge, Issue, Job, Kind, Pr, Run};
+use super::{
+    check_cli, fetch_into, last_url, mentions, run_cli as run, safe_login, str_of, Cli, Event,
+    EventKind, Forge, Issue, Job, Kind, Pr, Run,
+};
 use anyhow::Context;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// gh at a path (`gh` on PATH by default).
 #[derive(Debug, Clone)]
 pub struct GitHub {
-    bin: PathBuf,
+    cli: Cli,
 }
 
 impl GitHub {
-    pub fn at(bin: impl Into<PathBuf>) -> GitHub {
-        GitHub { bin: bin.into() }
+    /// Run as `cli` (its own variables, e.g. the bot's config dir).
+    pub fn with(cli: Cli) -> GitHub {
+        GitHub { cli }
     }
 
     fn gh(&self, root: &Path, args: &[&str]) -> anyhow::Result<String> {
-        run(&self.bin, root, args)
+        run(&self.cli, root, args)
     }
 }
 
@@ -35,7 +39,7 @@ impl Forge for GitHub {
     }
 
     fn check(&self, root: &Path) -> Result<(), String> {
-        check_cli(&self.bin, root, "gh")
+        check_cli(&self.cli, root, "gh")
     }
 
     fn runs(&self, root: &Path, sha: &str) -> anyhow::Result<Vec<Run>> {
@@ -135,6 +139,55 @@ impl Forge for GitHub {
         self.gh(root, &["api", &path])
             .is_ok_and(|out| write_permission(&out))
     }
+
+    fn events(&self, root: &Path, login: &str, since: Option<&str>) -> anyhow::Result<Vec<Event>> {
+        events(self, root, login, since)
+    }
+
+    fn reply(&self, root: &Path, number: u64, _pr: bool, body: &str) -> anyhow::Result<()> {
+        // The issue comments API takes pull requests too.
+        let path = format!("repos/{{owner}}/{{repo}}/issues/{number}/comments");
+        let field = format!("body={body}");
+        self.gh(root, &["api", "-X", "POST", &path, "-f", &field])
+            .map(drop)
+    }
+
+    fn create_pr(
+        &self,
+        root: &Path,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let out = self.gh(
+            root,
+            &[
+                "pr", "create", "--head", head, "--base", base, "--title", title, "--body", body,
+            ],
+        )?;
+        last_url(&out).with_context(|| format!("no URL in gh pr create output: {}", out.trim()))
+    }
+
+    fn review_comment(&self, root: &Path, number: u64, body: &str) -> anyhow::Result<()> {
+        let n = number.to_string();
+        self.gh(root, &["pr", "review", &n, "--comment", "--body", body])
+            .map(drop)
+    }
+
+    fn checkout_pr(&self, root: &Path, number: u64, dir: &Path) -> anyhow::Result<()> {
+        let helper = format!(
+            "!{} auth git-credential",
+            crate::orchestrate::sh_quote(&self.cli.bin.to_string_lossy())
+        );
+        fetch_into(
+            &self.cli,
+            root,
+            dir,
+            &format!("refs/pull/{number}/head"),
+            &helper,
+        )
+    }
 }
 
 /// Does a GitHub collaborator permission reply grant write or more?
@@ -144,4 +197,100 @@ pub fn write_permission(reply: &str) -> bool {
     };
     let ok = |k: &str| matches!(v[k].as_str(), Some("admin" | "maintain" | "write"));
     ok("permission") || ok("role_name")
+}
+
+/// Events for the bot. Assignments come from `issues?assignee=` plus each
+/// issue's events (for who assigned it); mentions from the repository's
+/// issue comments (`issues/comments?since=`, which covers comments on
+/// issues and pull requests alike). Not notifications: fine-grained tokens
+/// cannot read them. Not search: its rate limit is 30 calls a minute and
+/// its index lags. Inline review comments on a diff are not read.
+fn events(
+    gh: &GitHub,
+    root: &Path,
+    login: &str,
+    since: Option<&str>,
+) -> anyhow::Result<Vec<Event>> {
+    if !safe_login(login) {
+        anyhow::bail!("bad bot login {login:?}");
+    }
+    let mut out = Vec::new();
+    let issues: Value = json(&gh.gh(
+        root,
+        &[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/issues?assignee={login}&state=open&per_page=100"),
+        ],
+    )?)?;
+    for i in issues.as_array().into_iter().flatten() {
+        // Assigning updates the issue: older ones were seen before.
+        if since.is_some_and(|s| super::before(&str_of(&i["updated_at"]), s)) {
+            continue;
+        }
+        let n = i["number"].as_u64().unwrap_or(0);
+        let evs: Value = json(&gh.gh(
+            root,
+            &[
+                "api",
+                &format!("repos/{{owner}}/{{repo}}/issues/{n}/events?per_page=100"),
+            ],
+        )?)?;
+        let last = evs.as_array().into_iter().flatten().rev().find(|e| {
+            e["event"] == "assigned"
+                && e["assignee"]["login"]
+                    .as_str()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(login))
+        });
+        let Some(e) = last else { continue };
+        out.push(Event {
+            id: format!("gh-assign:{}", str_of(&e["id"])),
+            kind: EventKind::Assigned,
+            number: n,
+            pr: i.get("pull_request").is_some_and(|p| !p.is_null()),
+            author: str_of(&e["actor"]["login"]),
+            body: String::new(),
+            url: str_of(&i["html_url"]),
+            created: str_of(&e["created_at"]),
+        });
+    }
+    // At most 100 comments a poll: plenty at one poll a minute.
+    let path = match since {
+        Some(s) => format!(
+            "repos/{{owner}}/{{repo}}/issues/comments?since={s}&sort=created&direction=asc&per_page=100"
+        ),
+        None => "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc&per_page=30".into(),
+    };
+    let comments: Value = json(&gh.gh(root, &["api", &path])?)?;
+    let mut list: Vec<&Value> = comments.as_array().into_iter().flatten().collect();
+    if since.is_none() {
+        list.reverse();
+    }
+    for c in list {
+        let body = str_of(&c["body"]);
+        if !mentions(&body, login) {
+            continue;
+        }
+        let url = str_of(&c["html_url"]);
+        let number = str_of(&c["issue_url"])
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        out.push(Event {
+            id: format!("gh-comment:{}", str_of(&c["id"])),
+            kind: EventKind::Mention,
+            number,
+            pr: url.contains("/pull/"),
+            author: str_of(&c["user"]["login"]),
+            body,
+            url,
+            created: str_of(&c["created_at"]),
+        });
+    }
+    out.sort_by(|a, b| a.created.cmp(&b.created));
+    Ok(out)
+}
+
+fn json(out: &str) -> anyhow::Result<Value> {
+    serde_json::from_str(out.trim()).context("parse gh api reply")
 }

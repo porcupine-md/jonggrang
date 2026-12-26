@@ -118,6 +118,10 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
     // missing CLI only matters to CI reactions and issue import.
     let (d, ok) = crate::forge::doctor_line(root);
     checks.push(check("forge", if ok { Level::Ok } else { Level::Info }, d));
+    // The repository bot (docs/bot.md), when a `bot:` block is set.
+    if let Some((d, ok)) = crate::bot::doctor_line(root) {
+        checks.push(check("bot", if ok { Level::Ok } else { Level::Warn }, d));
+    }
     // CI reactions (docs/ci.md): when ci.react is on, say whether the forge
     // CLI (gh or glab) works.
     if let Some((n, ok, d)) = crate::ci::doctor_check(root) {

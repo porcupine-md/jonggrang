@@ -1,0 +1,127 @@
+# The repository bot
+
+`jonggrang bot` runs a bot on your repository under a forge account of its
+own (for this repository: `jonggrang-dev` on GitHub and on GitLab). You talk
+to it on the forge:
+
+- **assign an issue to the bot**, or comment `@jonggrang-dev pickup`: it
+  picks the issue up for a branch team. `@jonggrang-dev stop` stops that work.
+- **`@jonggrang-dev review [code|security|e2e …]`** on a pull/merge request:
+  it reviews the change in those lanes (default: the `lanes` you allow).
+- **anything else after `@jonggrang-dev`** is a question or instruction: it
+  is passed to a lead and the answer is posted back.
+
+Only people with write access can command it. The bot ignores its own
+comments, and answers anyone else once per issue or pull request: "only
+maintainers (write access) can command me."
+
+> The behaviours themselves (pickup, review, relay) arrive in follow-up
+> releases. Until then the bot answers each command with "`<command>` is not
+> built yet". The account, the login, the poll loop, the trust check and
+> the command parser described here are in place.
+
+It talks to the forge through `gh` (GitHub) or `glab` (GitLab), never with
+your own login: see [Credentials](#credentials). The forge is picked as in
+[Forges](forges.md).
+
+## Configure
+
+Add a `bot:` block to `jonggrang.yaml` (see [Teams](teams.md)). Without
+one the bot is off.
+
+```yaml
+bot:
+  login: jonggrang-dev      # the bot account
+  interval: 60              # seconds between polls (10 or more)
+  lanes: [code, security]   # lanes `@bot review` may run: code, security, e2e
+  max_teams: 2              # branch teams the bot runs at once
+  pickup: true              # assigned issues, `@bot pickup` / `@bot stop`
+  review: true              # `@bot review`
+  relay: true               # other mentions go to a lead
+```
+
+Every key but `login` is optional; the values above are the defaults. A
+switch that is off makes the bot answer "`<command>` is turned off for this
+bot". `jonggrang doctor` checks the block and the bot's login:
+`bot: jonggrang-dev on github, logged in`, or what is wrong.
+
+## Set up the bot account
+
+Create a separate account for the bot. Do not use your own: the bot acts
+as whatever account it is logged in as.
+
+### GitHub
+
+1. Create the account (e.g. `jonggrang-dev`) and add it to your
+   organization as a member with **Write** on the repository.
+2. As the bot, create a **fine-grained personal access token**, resource
+   owner: the organization, repository access: only this repository.
+   Permissions:
+   - Issues, Pull requests, Contents: **Read and write**
+   - Actions, Checks, Commit statuses: **Read**
+3. Run `jonggrang bot login` (below) and paste the token there.
+
+### GitLab
+
+1. Create the account and add it to the project as a **Developer**.
+2. As the bot, create a **personal access token** with the `api` scope.
+3. Run `jonggrang bot login` (below) and paste the token there.
+
+## Credentials
+
+```bash
+jonggrang bot login                      # gh auth login / glab auth login
+jonggrang bot login --hostname git.example.com   # GHE or self-managed GitLab
+```
+
+`jonggrang bot login` runs `gh auth login` or `glab auth login` with the
+bot's own config dir, `~/.config/jonggrang/bot/github/` or
+`~/.config/jonggrang/bot/gitlab/` (`$XDG_CONFIG_HOME/jonggrang/bot/…` when
+that is set), made readable by you only. You paste the token straight into
+gh or glab. **Never paste the bot's token anywhere else**: not into
+jonggrang, an agent, a chat or a file in the repository.
+
+How the token stays away from agents:
+
+- The bot sets `GH_CONFIG_DIR` / `GLAB_CONFIG_DIR` only on the gh and glab
+  processes it starts, and removes your own `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GITLAB_TOKEN` and the like from them, so it never acts with your login
+  and you never act with its.
+- Agent panes never get those variables (they are on the scrubbed list,
+  see [Security](security.md)).
+- The hooks deny every agent tool, Bash command and script that names or
+  reaches `~/.config/jonggrang/bot/` (reading, searching or listing it).
+
+## Run it
+
+```bash
+jonggrang bot run            # poll every `interval` seconds, until stopped
+jonggrang bot run --once     # one poll, then exit (cron, tests)
+jonggrang bot status         # login, forge, last poll, cursor, active work
+```
+
+Each poll reads:
+
+- **GitHub**: open issues assigned to the bot (and who assigned them), and
+  the repository's issue comments since the last poll, which cover issues
+  and pull requests. Inline review comments on a diff are not read.
+- **GitLab**: open issues assigned to the bot (who assigned them comes from
+  the issue's system note), and the bot's to-do list for the project, where
+  GitLab puts every mention of it. The bot leaves the to-dos pending.
+
+A comment counts when a line outside quotes (`>`) and code fences mentions
+`@login`, so quoting an old command does not run it again.
+
+`.jonggrang/bot.json` keeps the poll cursor and the ids of the events the
+bot has handled, so a restart handles nothing twice. The first poll starts
+at the current time: older comments are history, not commands. Only one
+`jonggrang bot run` runs per project (`.jonggrang/bot.lock`).
+
+### Laptop or server
+
+The bot only acts while `jonggrang bot run` runs. On a laptop, run it in a
+spare terminal while you work; commands left while it is off are picked up
+at the next start, as long as they are newer than the last poll. For a bot
+that is always there, run it on a server that has the repository checked
+out, jonggrang installed and the bot logged in there (`jonggrang bot
+login` on that machine), under systemd or a cron job with `--once`.

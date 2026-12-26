@@ -8,12 +8,13 @@
 //! pending …). A job has one step, its stage. Write access is access level
 //! 30 (Developer) or more.
 use super::{
-    check_cli, run, safe_login, str_of, Author, Comment, Forge, Issue, Job, Kind, Pr, Run, Step,
+    check_cli, fetch_into, last_url, run_cli as run, safe_login, str_of, Author, Cli, Comment,
+    Event, EventKind, Forge, Issue, Job, Kind, Pr, Run, Step,
 };
 use anyhow::Context;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The `name` of every GitLab run (pipelines have no workflow name).
 pub const PIPELINE: &str = "pipeline";
@@ -23,16 +24,17 @@ pub const DEVELOPER: i64 = 30;
 /// glab at a path (`glab` on PATH by default).
 #[derive(Debug, Clone)]
 pub struct GitLab {
-    bin: PathBuf,
+    cli: Cli,
 }
 
 impl GitLab {
-    pub fn at(bin: impl Into<PathBuf>) -> GitLab {
-        GitLab { bin: bin.into() }
+    /// Run as `cli` (its own variables, e.g. the bot's config dir).
+    pub fn with(cli: Cli) -> GitLab {
+        GitLab { cli }
     }
 
     fn glab(&self, root: &Path, args: &[&str]) -> anyhow::Result<String> {
-        run(&self.bin, root, args)
+        run(&self.cli, root, args)
     }
 
     fn api(&self, root: &Path, path: &str) -> anyhow::Result<Value> {
@@ -147,7 +149,7 @@ pub fn issue_params(query: &str, limit: usize) -> String {
 }
 
 /// Percent-encode a query value.
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b',') {
@@ -223,7 +225,7 @@ impl Forge for GitLab {
     }
 
     fn check(&self, root: &Path) -> Result<(), String> {
-        check_cli(&self.bin, root, "glab")
+        check_cli(&self.cli, root, "glab")
     }
 
     fn runs(&self, root: &Path, sha: &str) -> anyhow::Result<Vec<Run>> {
@@ -360,4 +362,139 @@ impl Forge for GitLab {
             .and_then(|m| m["access_level"].as_i64())
             .is_some_and(|l| l >= DEVELOPER)
     }
+
+    fn events(&self, root: &Path, login: &str, since: Option<&str>) -> anyhow::Result<Vec<Event>> {
+        events(self, root, login, since)
+    }
+
+    fn reply(&self, root: &Path, number: u64, pr: bool, body: &str) -> anyhow::Result<()> {
+        let n = number.to_string();
+        let what = if pr { "mr" } else { "issue" };
+        self.glab(root, &[what, "note", &n, "-m", body]).map(drop)
+    }
+
+    fn create_pr(
+        &self,
+        root: &Path,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String> {
+        let out = self.glab(
+            root,
+            &[
+                "mr",
+                "create",
+                "--source-branch",
+                head,
+                "--target-branch",
+                base,
+                "--title",
+                title,
+                "--description",
+                body,
+                "--yes",
+            ],
+        )?;
+        last_url(&out).with_context(|| format!("no URL in glab mr create output: {}", out.trim()))
+    }
+
+    fn review_comment(&self, root: &Path, number: u64, body: &str) -> anyhow::Result<()> {
+        self.reply(root, number, true, body)
+    }
+
+    fn checkout_pr(&self, root: &Path, number: u64, dir: &Path) -> anyhow::Result<()> {
+        let helper = format!(
+            "!{} auth git-credential",
+            crate::orchestrate::sh_quote(&self.cli.bin.to_string_lossy())
+        );
+        fetch_into(
+            &self.cli,
+            root,
+            dir,
+            &format!("refs/merge-requests/{number}/head"),
+            &helper,
+        )
+    }
+}
+
+/// Events for the bot. Assignments come from `issues?assignee_username=`
+/// plus each issue's system notes (`assigned to @login`, for who assigned
+/// it); mentions from the bot's own to-do list (`todos?project_id=`),
+/// since GitLab has no project-wide notes feed. To-dos stay pending: the
+/// bot never marks them done, and dedupes by id.
+fn events(
+    gl: &GitLab,
+    root: &Path,
+    login: &str,
+    since: Option<&str>,
+) -> anyhow::Result<Vec<Event>> {
+    if !safe_login(login) {
+        anyhow::bail!("bad bot login {login:?}");
+    }
+    let mut out = Vec::new();
+    let mut q = format!(
+        "projects/:id/issues?assignee_username={}&state=opened&per_page=100",
+        enc(login)
+    );
+    if let Some(s) = since {
+        q.push_str(&format!("&updated_after={}", enc(s)));
+    }
+    let issues = gl.api(root, &q)?;
+    for i in issues.as_array().into_iter().flatten() {
+        let iid = i["iid"].as_u64().unwrap_or(0);
+        let notes = gl.api(
+            root,
+            &format!("projects/:id/issues/{iid}/notes?sort=desc&per_page=100"),
+        )?;
+        let note = notes.as_array().into_iter().flatten().find(|n| {
+            let b = str_of(&n["body"]);
+            n["system"].as_bool().unwrap_or(false)
+                && b.to_lowercase().starts_with("assigned to")
+                && super::mentions(&b, login)
+        });
+        let Some(n) = note else { continue };
+        out.push(Event {
+            id: format!("gl-assign:{}", str_of(&n["id"])),
+            kind: EventKind::Assigned,
+            number: iid,
+            pr: false,
+            author: str_of(&n["author"]["username"]),
+            body: String::new(),
+            url: str_of(&i["web_url"]),
+            created: str_of(&n["created_at"]),
+        });
+    }
+    let project = gl.api(root, "projects/:id")?;
+    let pid = project["id"]
+        .as_u64()
+        .context("glab api projects/:id: no project id")?;
+    let todos = gl.api(root, &format!("todos?project_id={pid}&per_page=100"))?;
+    for t in todos.as_array().into_iter().flatten() {
+        let action = t["action_name"].as_str().unwrap_or("");
+        if !matches!(action, "mentioned" | "directly_addressed") {
+            continue;
+        }
+        let created = str_of(&t["created_at"]);
+        if since.is_some_and(|s| super::before(&created, s)) {
+            continue;
+        }
+        let body = str_of(&t["body"]);
+        if !super::mentions(&body, login) {
+            continue;
+        }
+        out.push(Event {
+            id: format!("gl-todo:{}", str_of(&t["id"])),
+            kind: EventKind::Mention,
+            number: t["target"]["iid"].as_u64().unwrap_or(0),
+            pr: t["target_type"] == "MergeRequest",
+            author: str_of(&t["author"]["username"]),
+            body,
+            url: str_of(&t["target_url"]),
+            created,
+        });
+    }
+    out.sort_by(|a, b| a.created.cmp(&b.created));
+    Ok(out)
 }

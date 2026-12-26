@@ -10,6 +10,7 @@ mod agentcmd;
 mod automate;
 mod autoscale;
 mod board;
+mod bot; // `jonggrang bot`: docs/bot.md
 mod ci;
 mod clone;
 mod compact;
@@ -247,6 +248,10 @@ enum Cmd {
     /// viewer's `issues` tab runs on it. See docs/issues.md.
     #[command(subcommand)]
     Issues(issues::IssuesCmd),
+    /// The repository bot, running as its own forge account: `bot run
+    /// [--once]`, `bot status`, `bot login`. See docs/bot.md.
+    #[command(subcommand)]
+    Bot(bot::BotCmd),
     /// Session report: tasks, times, gate failures, commits.
     Report(report::ReportArgs),
     /// Replace this binary with the latest GitHub release (checksum
@@ -635,6 +640,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
         Cmd::Ci(c) => ci::run(&root, c, json),
+        Cmd::Bot(c) => bot::run(&root, c, json),
         Cmd::Issues(c) => issues::run(&root, c, json),
         Cmd::Report(a) => report::run(&project::open(&root)?, &a, json).map(|()| 0),
         Cmd::Task(c) => {

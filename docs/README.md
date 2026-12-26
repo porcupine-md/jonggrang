@@ -20,6 +20,7 @@ These pages hold the details.
 | [How agents are guarded](guards.md) | hooks, leases, gates, waits, review lanes, secrets, the link bus |
 | [Security](security.md) | what agents cannot reach (secrets, other tasks' files, other agents' rights), the red-team results, the limits |
 | [Issues](issues.md) | the `issues` tab and `jonggrang issues`: list open issues, pickup (a branch team whose lead plans the issue), open the pull request |
+| [Repository bot](bot.md) | `jonggrang bot`: a bot on its own forge account; the `bot:` config, the account and token setup, `bot login`, `bot run`, `bot status`, who may command it |
 | [GitHub issues](github.md) | `task import --github`: issues as tasks, a comment on the issue when the task is done, `close_issues` |
 | [Forges](forges.md) | GitHub (gh) or GitLab (glab): detection from the remote, `forge:`, `task import --gitlab` and `--issues`, GitLab query syntax |
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |

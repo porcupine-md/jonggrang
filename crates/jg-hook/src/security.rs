@@ -1510,7 +1510,9 @@ fn scan_script(path: &Path, interp: &str, base: &Path) -> Option<String> {
         interp,
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "source" | "."
     );
-    let reason = if shell {
+    let reason = if let Some(r) = crate::botcreds::check_text(&text) {
+        Some(r)
+    } else if shell {
         check_secret_command(&text).or_else(|| secret_read(&text, base, true, 1))
     } else {
         let inline = format!("{interp} -c {text}");

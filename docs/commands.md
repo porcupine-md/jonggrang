@@ -42,6 +42,7 @@
 | `jonggrang events` | the event log as NDJSON |
 | `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost. `--json`, `--html FILE` |
 | `jonggrang issues …` | the repository's open issues (gh or glab): `list`, `show N`, `pickup N` (a branch team whose lead plans the issue), `pr N` (push and open the pull request; never merges). See [Issues](issues.md) |
+| `jonggrang bot …` | the repository bot on its own forge account: `login` (gh/glab login into the bot's own config dir), `run [--once]` (poll and act), `status`. See [Repository bot](bot.md) |
 | `jonggrang ci …` | CI reactions: `status` shows the watched commits, their runs and fix tasks. `watch [--sha SHA]` watches a pushed commit now. See [CI reactions](ci.md) |
 | `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space. `--report` for a bug report. See [below](#doctor) |
 | `jonggrang notify` | `test`: send a sample notification through every channel. `show`: the settings in effect and the OS channel. See [Notifications](notifications.md) |

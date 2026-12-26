@@ -14,6 +14,7 @@ use jg_proto::*;
 use std::path::Path;
 
 mod bashwatch;
+pub mod botcreds;
 mod decide;
 pub mod harness;
 mod identity;

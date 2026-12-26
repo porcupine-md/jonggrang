@@ -342,6 +342,9 @@ pub struct Team {
     /// The `notify:` block, see `crate::notify`. Left out while empty.
     #[serde(default, skip_serializing_if = "crate::notify::Config::is_default")]
     pub notify: crate::notify::Config,
+    /// The `bot:` block (see `crate::bot`, docs/bot.md). Absent: no bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<crate::bot::Config>,
 }
 
 fn yes() -> bool {

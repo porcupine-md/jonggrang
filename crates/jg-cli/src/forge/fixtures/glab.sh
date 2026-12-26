@@ -19,5 +19,11 @@ case "$1" in
       note|close) exit 0 ;;
     esac
     echo "fake glab: $*" >&2; exit 2 ;;
+  mr)
+    case "$2" in
+      note) exit 0 ;;
+      create) echo "Creating merge request"; echo "https://gitlab.com/g/p/-/merge_requests/9" ;;
+      *) echo "fake glab: $*" >&2; exit 2 ;;
+    esac ;;
   *) echo "fake glab: unknown call: $*" >&2; exit 2 ;;
 esac

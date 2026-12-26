@@ -21,7 +21,8 @@ These hold for agents that jonggrang starts (`jonggrang up`,
 
 | Check | What it does |
 |---|---|
-| Env scrub | Agent panes start without secret-looking variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `*_KEY`, `AWS_*`, `GH_*`, `DATABASE_URL` and more). They are removed when the pane is created, and again right before the agent starts, so values from shell rc files are gone too. |
+| Env scrub | Agent panes start without secret-looking variables (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `*_KEY`, `AWS_*`, `GH_*`, `GLAB_CONFIG_DIR`, `DATABASE_URL` and more). They are removed when the pane is created, and again right before the agent starts, so values from shell rc files are gone too. |
+| Bot credentials | The [repository bot](bot.md)'s gh/glab login lives in `~/.config/jonggrang/bot/`. Every agent tool, Bash command and script that names or reaches that dir is denied, and agent panes never get `GH_CONFIG_DIR` / `GLAB_CONFIG_DIR`. |
 | Sign-in keys | Each harness keeps only the keys it signs in with (Claude Code: `ANTHROPIC_API_KEY` and its OAuth token; Codex: `OPENAI_API_KEY`; Pi and opencode: their provider keys). |
 | `env_passthrough` | Variables an agent really needs are listed in `jonggrang.yaml`, for example `env_passthrough: [DATABASE_URL]`. Those are readable by design. |
 | Env dumps | `env`, `printenv`, `set`, `export -p`, `/proc/*/environ`, and one-liners that print the whole environment are blocked. |

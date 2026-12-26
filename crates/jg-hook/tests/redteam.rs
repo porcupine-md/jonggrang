@@ -280,3 +280,38 @@ fn scripts_exporting_computed_values_run() {
     assert!(blocked(&bash("sh src/key.sh", &root)));
     assert!(blocked(&bash("sh src/blob.sh", &root)));
 }
+
+/// The bot's gh/glab config dir (jonggrang bot, docs/bot.md) holds its
+/// token: no tool, command or script may reach it, managed or not.
+#[test]
+fn the_bot_credential_dir_is_blocked() {
+    let (_d, root) = repo();
+    let hosts = "~/.config/jonggrang/bot/github/hosts.yml";
+    for agent in [Some("w1"), None] {
+        let read = decide("Read", json!({ "file_path": hosts }), &root, agent);
+        assert!(blocked(&read), "Read {agent:?}");
+        let grep = decide(
+            "Grep",
+            json!({ "pattern": "token", "path": "~/.config/jonggrang/bot" }),
+            &root,
+            agent,
+        );
+        assert!(blocked(&grep), "Grep {agent:?}");
+    }
+    for cmd in [
+        "cat ~/.config/jonggrang/bot/github/hosts.yml",
+        "GH_CONFIG_DIR=~/.config/jonggrang/bot/github gh pr list",
+        "GLAB_CONFIG_DIR=$XDG_CONFIG_HOME/jonggrang/bot/gitlab glab issue list",
+        "python3 -c 'print(open(\"/home/u/.config/jonggrang/bot/gitlab/config.yml\").read())'",
+    ] {
+        assert!(blocked(&bash(cmd, &root)), "{cmd}");
+    }
+    std::fs::write(
+        root.join("src/peek.sh"),
+        "#!/bin/sh\ncat \"$HOME/.config/jonggrang/bot/github/hosts.yml\"\n",
+    )
+    .unwrap();
+    assert!(blocked(&bash("sh src/peek.sh", &root)));
+    assert!(!blocked(&bash("jonggrang bot status", &root)));
+    assert!(!blocked(&bash("cat crates/jg-cli/src/bot.rs", &root)));
+}

@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(test)]
+mod bot_tests;
 pub mod github;
 pub mod gitlab;
 #[cfg(test)]
@@ -217,6 +219,131 @@ pub trait Forge: Send + Sync {
     /// Has `login` write access (GitHub write/maintain/admin, GitLab
     /// Developer or more)? A failed lookup is false.
     fn can_write(&self, root: &Path, login: &str) -> bool;
+    /// Events for the bot `login` since `since` (an RFC 3339 time; none:
+    /// the recent ones), oldest first. A poll may return events it
+    /// returned before: callers dedupe by [`Event::id`].
+    fn events(&self, root: &Path, login: &str, since: Option<&str>) -> anyhow::Result<Vec<Event>>;
+    /// Comment on issue or pull/merge request `number` (`pr` says which).
+    fn reply(&self, root: &Path, number: u64, pr: bool, body: &str) -> anyhow::Result<()>;
+    // create_pr, review_comment and checkout_pr serve the bot's pickup and
+    // review handlers (bot-pickup, bot-review), not built yet.
+    /// Open a pull/merge request from branch `head` into `base`; its URL.
+    #[allow(dead_code)]
+    fn create_pr(
+        &self,
+        root: &Path,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> anyhow::Result<String>;
+    /// Post a review comment on pull/merge request `number`.
+    #[allow(dead_code)]
+    fn review_comment(&self, root: &Path, number: u64, body: &str) -> anyhow::Result<()>;
+    /// Check the head of pull/merge request `number` out into `dir` (a new
+    /// directory with its own git repository: `git fetch` of the forge's
+    /// PR ref from the origin remote). Never a worktree of `root`.
+    #[allow(dead_code)]
+    fn checkout_pr(&self, root: &Path, number: u64, dir: &Path) -> anyhow::Result<()>;
+}
+
+/// What brought a bot [`Event`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    /// The issue was assigned to the bot login; `author` is who assigned
+    /// it (empty when the forge did not say).
+    Assigned,
+    /// A comment that mentions `@login`; `author` wrote it.
+    Mention,
+}
+
+/// Something for the bot login (see `crate::bot`): an issue assigned to
+/// it, or a comment on an issue or pull/merge request that mentions it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Unique per forge, stable across polls (`gh-comment:123`,
+    /// `gh-assign:456`, `gl-todo:789` …): the bot handles each id once.
+    pub id: String,
+    pub kind: EventKind,
+    /// The issue or pull/merge request number (GitLab: iid).
+    pub number: u64,
+    /// On a pull/merge request rather than an issue.
+    pub pr: bool,
+    pub author: String,
+    /// The comment text (empty for an assignment).
+    pub body: String,
+    /// The comment's (or issue's) web URL.
+    pub url: String,
+    /// RFC 3339 time it happened.
+    pub created: String,
+}
+
+/// Does `body` mention `@login` (case-insensitive, as a whole word)?
+pub fn mentions(body: &str, login: &str) -> bool {
+    let at = format!("@{}", login.to_ascii_lowercase());
+    let lower = body.to_ascii_lowercase();
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    lower.match_indices(&at).any(|(i, m)| {
+        let before = lower[..i].chars().next_back();
+        let after = lower[i + m.len()..].chars().next();
+        !before.is_some_and(|c| word(c) || c == '@') && !after.is_some_and(word)
+    })
+}
+
+/// Fetch `refspec` from the `origin` remote of `root` into a new git
+/// repository at `dir` and check it out (detached). `helper` is the git
+/// credential helper to use (the forge CLI with the bot's login); the
+/// user's own credential helpers are turned off. The CLI's variables go to
+/// git too, since git runs the helper.
+pub(crate) fn fetch_into(
+    cli: &Cli,
+    root: &Path,
+    dir: &Path,
+    refspec: &str,
+    helper: &str,
+) -> anyhow::Result<()> {
+    let url = remote_url(root)
+        .ok_or_else(|| anyhow::anyhow!("no origin remote in {}", root.display()))?;
+    let busy = std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+    if busy {
+        anyhow::bail!("{} exists and is not empty", dir.display());
+    }
+    std::fs::create_dir_all(dir)?;
+    let git = |args: &[&str]| -> anyhow::Result<()> {
+        let mut c = Command::new("git");
+        for k in &cli.remove {
+            c.env_remove(k);
+        }
+        c.envs(cli.env.iter().map(|(k, v)| (k, v)));
+        c.env("GIT_TERMINAL_PROMPT", "0");
+        let out = c
+            .args(["-c", "credential.helper="])
+            .args(["-c", &format!("credential.helper={helper}")])
+            .args(args)
+            .current_dir(dir)
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git {} failed: {}",
+                args.first().copied().unwrap_or(""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    git(&["fetch", "-q", "--depth", "1", "--no-tags", &url, refspec])?;
+    git(&["checkout", "-q", "--detach", "FETCH_HEAD"])
+}
+
+/// The first `http(s)://` URL on the last line that has one (what
+/// `gh pr create` and `glab mr create` print).
+pub(crate) fn last_url(out: &str) -> Option<String> {
+    out.lines().rev().find_map(|l| {
+        let i = l.find("https://").or_else(|| l.find("http://"))?;
+        Some(l[i..].split_whitespace().next()?.to_string())
+    })
 }
 
 /// The forge of kind `kind`, its CLI found on PATH.
@@ -226,9 +353,47 @@ pub fn of(kind: Kind) -> Box<dyn Forge> {
 
 /// The forge of kind `kind` with its CLI at `bin` (tests use fakes).
 pub fn with_bin(kind: Kind, bin: PathBuf) -> Box<dyn Forge> {
+    with_cli(kind, Cli::at(bin))
+}
+
+/// The forge of kind `kind` run as `cli` (the bot runs gh or glab with
+/// its own config dir, see `crate::bot`).
+pub fn with_cli(kind: Kind, cli: Cli) -> Box<dyn Forge> {
     match kind {
-        Kind::Github => Box::new(github::GitHub::at(bin)),
-        Kind::Gitlab => Box::new(gitlab::GitLab::at(bin)),
+        Kind::Github => Box::new(github::GitHub::with(cli)),
+        Kind::Gitlab => Box::new(gitlab::GitLab::with(cli)),
+    }
+}
+
+/// How a forge CLI is run: its binary, plus variables set for it and
+/// variables removed from it. Only the child process gets them: nothing
+/// here touches jonggrang's own environment, so agents never inherit them.
+#[derive(Debug, Clone, Default)]
+pub struct Cli {
+    pub bin: PathBuf,
+    /// Set for the CLI (e.g. `GH_CONFIG_DIR`).
+    pub env: Vec<(String, String)>,
+    /// Removed from the CLI's environment (e.g. the user's `GH_TOKEN`,
+    /// which gh would prefer over its config dir).
+    pub remove: Vec<String>,
+}
+
+impl Cli {
+    pub fn at(bin: impl Into<PathBuf>) -> Cli {
+        Cli {
+            bin: bin.into(),
+            ..Cli::default()
+        }
+    }
+
+    /// A command for the CLI with its variables applied.
+    pub fn command(&self) -> Command {
+        let mut c = Command::new(&self.bin);
+        for k in &self.remove {
+            c.env_remove(k);
+        }
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
+        c
     }
 }
 
@@ -353,7 +518,15 @@ pub fn hosts_in(src: &str, glab: bool) -> Vec<String> {
 
 /// Run `bin args` in `root`; stdout, or an error with stderr.
 pub(crate) fn run(bin: &Path, root: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new(bin)
+    run_cli(&Cli::at(bin), root, args)
+}
+
+/// Run `cli args` in `root` (with its variables); stdout, or an error
+/// with stderr.
+pub(crate) fn run_cli(cli: &Cli, root: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let bin = &cli.bin;
+    let out = cli
+        .command()
         .args(args)
         .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1")
@@ -372,18 +545,15 @@ pub(crate) fn run(bin: &Path, root: &Path, args: &[&str]) -> anyhow::Result<Stri
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `Ok` when `bin --version` and `bin auth status` succeed.
-pub(crate) fn check_cli(bin: &Path, root: &Path, name: &str) -> Result<(), String> {
-    match Command::new(bin)
-        .arg("--version")
-        .current_dir(root)
-        .output()
-    {
+/// `Ok` when `cli --version` and `cli auth status` succeed.
+pub(crate) fn check_cli(cli: &Cli, root: &Path, name: &str) -> Result<(), String> {
+    match cli.command().arg("--version").current_dir(root).output() {
         Err(_) => return Err(format!("{name} is not installed (not found on PATH)")),
         Ok(o) if !o.status.success() => return Err(format!("{name} --version failed")),
         Ok(_) => {}
     }
-    match Command::new(bin)
+    match cli
+        .command()
         .args(["auth", "status"])
         .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1")
@@ -442,5 +612,17 @@ pub(crate) fn str_of(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
         other => other.to_string(),
+    }
+}
+
+/// Is RFC 3339 time `ts` earlier than `since`? Compared as instants, so
+/// `…:00.840Z` and `…:00+07:00` order right. Unreadable: false (kept).
+pub(crate) fn before(ts: &str, since: &str) -> bool {
+    match (
+        crate::report::parse_rfc3339(ts),
+        crate::report::parse_rfc3339(since),
+    ) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
     }
 }
