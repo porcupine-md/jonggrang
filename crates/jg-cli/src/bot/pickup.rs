@@ -70,6 +70,10 @@ pub struct Entry {
     pub pr: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    /// The commit pushed for the pull/merge request (HEAD read before the
+    /// push). Cleanup keeps a merged branch that has commits after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Unix seconds of the last status change.
@@ -303,6 +307,7 @@ impl Pickup {
             assigned: ev.kind == crate::forge::EventKind::Assigned,
             pr: None,
             pr_url: None,
+            pushed: None,
             reason: None,
             since: now(),
         };
@@ -498,6 +503,9 @@ impl Pickup {
         dir: &Path,
         done: &[Done],
     ) -> anyhow::Result<()> {
+        // Read before the push: a commit landing in between makes the
+        // record older than the push, never newer.
+        let head = head_of(dir);
         self.world
             .push(dir, &e.branch)
             .with_context(|| format!("push {}", e.branch))?;
@@ -508,6 +516,7 @@ impl Pickup {
             .create_pr(ctx.root, &e.branch, &base, &e.title, &body)?;
         e.pr = pr_number(&url);
         e.pr_url = Some(url.clone());
+        e.pushed = head;
         e.status = Status::Pr;
         e.reason = None;
         e.since = now();
@@ -557,6 +566,19 @@ fn review_name(kind: Kind) -> &'static str {
         Kind::Github => "pull request",
         Kind::Gitlab => "merge request",
     }
+}
+
+/// The commit checked out in `dir` (`None` when it is no git worktree).
+fn head_of(dir: &Path) -> Option<String> {
+    let out = Proc::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !sha.is_empty()).then_some(sha)
 }
 
 /// The number at the end of a pull/merge request URL.

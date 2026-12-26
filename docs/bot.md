@@ -189,8 +189,12 @@ Each poll the bot also checks the pull/merge request of every record in
    worktree prune`);
 3. deletes the local branch when the request was merged (forced, since a
    squash or rebase merge leaves it unmerged locally), unless it is still
-   checked out somewhere. When the request was closed unmerged it keeps
-   the branch and says so on the issue;
+   checked out somewhere or has commits after the one the bot pushed for
+   the request. The team keeps running while the request is open (a relayed
+   "please also fix X" can add commits), and those commits are not in the
+   merged request: the bot then keeps the branch and lists them on the
+   issue. When the request was closed unmerged it keeps the branch and says
+   so on the issue;
 4. marks the record `done` with the time and what it did.
 
 A worktree with uncommitted changes (`git status` shows any) is kept: the

@@ -2,8 +2,9 @@
 //! picked-up issue (`State::work["pickup"]`, status `pr`) is merged or
 //! closed, stop its branch team, remove the worktree jonggrang made for it
 //! under `<repo>.clones/` (only a recorded one, see `crate::clone`), delete
-//! the local branch when merged (keep it when closed unmerged, and say so
-//! on the issue) and mark the record `done` with the time.
+//! the local branch when merged and it has no commit after the one pickup
+//! pushed (else keep it and list them on the issue; keep it too when
+//! closed unmerged, and say so) and mark the record `done` with the time.
 //!
 //! A worktree with uncommitted changes is kept: the team is stopped, the
 //! issue gets one comment saying why, and the bot tries again each poll.
@@ -187,8 +188,35 @@ impl Cleanup {
             if let Some(at) = checked_out(repo, &e.branch) {
                 did.push(format!("branch {} kept (checked out in {at})", e.branch));
             } else if branch_exists(repo, &e.branch) {
-                delete_branch(repo, &e.branch)?;
-                did.push(format!("branch {} deleted", e.branch));
+                match unpushed(repo, e.pushed.as_deref(), &e.branch) {
+                    Ok(later) if later.is_empty() => {
+                        delete_branch(repo, &e.branch)?;
+                        did.push(format!("branch {} deleted", e.branch));
+                    }
+                    Ok(later) => {
+                        did.push(format!(
+                            "branch {} kept: {} commit(s) not in the {review}",
+                            e.branch,
+                            later.len()
+                        ));
+                        let shown: Vec<&str> = later.iter().take(20).map(String::as_str).collect();
+                        let more = if later.len() > 20 { "\n…" } else { "" };
+                        ctx.forge.reply(
+                            ctx.root,
+                            e.issue,
+                            false,
+                            &format!(
+                                "The {review} for this issue was merged, but the branch `{}` has \
+                                 {} commit(s) made after I pushed it, which the {review} does \
+                                 not have. I kept the branch so they are not lost:\n\n```\n{}{more}\n```",
+                                e.branch,
+                                later.len(),
+                                shown.join("\n")
+                            ),
+                        )?;
+                    }
+                    Err(why) => did.push(format!("branch {} kept: {why}", e.branch)),
+                }
             }
         } else {
             did.push(format!("branch {} kept", e.branch));
@@ -247,6 +275,31 @@ fn checked_out(repo: &Path, branch: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Commits on local `branch` after `pushed` (`git log pushed..branch`,
+/// one `<short sha> <subject>` line each). An error when the pushed commit
+/// is not known: then the branch must not be deleted.
+fn unpushed(repo: &Path, pushed: Option<&str>, branch: &str) -> Result<Vec<String>, String> {
+    let pushed = pushed.ok_or("the commit I pushed is not recorded")?;
+    let out = Proc::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["log", "--format=%h %s"])
+        .arg(format!("{pushed}..refs/heads/{branch}"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("git log failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot compare it with the pushed commit ({})",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect())
 }
 
 /// Delete local `branch` (forced: a squash or rebase merge on the forge

@@ -118,9 +118,20 @@ fn entry(repo: &Path, n: u64) -> Entry {
         assigned: true,
         pr: Some(n + 100),
         pr_url: Some(format!("https://github.com/o/r/pull/{}", n + 100)),
+        pushed: Some(head(&c.path)),
         reason: None,
         since: 1,
     }
+}
+
+fn head(dir: &Path) -> String {
+    let o = Proc::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
 fn tick(h: &Cleanup, root: &Path, fg: &Fg, st: &mut State) -> anyhow::Result<()> {
@@ -284,4 +295,52 @@ fn status_line_shows_done_records() {
         ]
     );
     assert!(h.status(&st).is_empty());
+}
+
+#[test]
+fn a_merged_branch_with_commits_after_the_push_is_kept() {
+    let (_t, repo) = repo();
+    let h = Cleanup::new(Box::new(std::rc::Rc::new(W::default())), || 9);
+    let fg = Fg::default();
+    let mut st = State::default();
+    let late = entry(&repo, 1);
+    let dir = PathBuf::from(late.dir.clone().unwrap());
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    sh(&dir, &["add", "b.txt"]);
+    sh(&dir, &["commit", "--quiet", "-m", "also fix X"]);
+    let mut unknown = entry(&repo, 2);
+    unknown.pushed = None;
+    let clean = entry(&repo, 3);
+    pickup::save_entries(&mut st, vec![late, unknown, clean]);
+    for n in [101, 102, 103] {
+        fg.states.lock().unwrap().insert(n, PrState::Merged);
+    }
+    tick(&h, &repo, &fg, &mut st).unwrap();
+
+    let e1 = by_issue(&st, 1);
+    assert_eq!(e1.status, Status::Done);
+    assert!(
+        !dir.exists(),
+        "the worktree goes: its commits live on the branch"
+    );
+    assert!(branch_exists(&repo, "issue-1-fix"));
+    let why = e1.reason.unwrap();
+    assert!(
+        why.contains("branch issue-1-fix kept: 1 commit(s) not in the pull request"),
+        "{why}"
+    );
+    let replies = fg.replies.lock().unwrap().clone();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].0, 1);
+    assert!(replies[0].1.contains("also fix X"), "{}", replies[0].1);
+
+    let why = by_issue(&st, 2).reason.unwrap();
+    assert!(branch_exists(&repo, "issue-2-fix"));
+    assert!(why.contains("not recorded"), "{why}");
+
+    assert!(!branch_exists(&repo, "issue-3-fix"));
+
+    // Done records are not looked at again: no second comment.
+    tick(&h, &repo, &fg, &mut st).unwrap();
+    assert_eq!(fg.replies.lock().unwrap().len(), 1);
 }
