@@ -18,18 +18,25 @@
 # - Empty shell opens a plain shell space.
 # - The space menu of a team space has Move to session… (right-click in
 #   the sidebar, sent as an SGR mouse event).
+# - First run without projects.json (what 0.39.0 missed): the picker's
+#   Recent still lists every project (discovered from the sessions), and
+#   Browse folder… lists the server's folders.
+# - A client marked remote (CANDI_REMOTE_PREFERENCES_IDENTITY, as
+#   `jonggrang attach --remote` sets it) still has Browse folder… and New
+#   project…, and New project creates the folder (with git) on the server.
 #
 # Each screen worth a picture is also saved as `capture-pane -e -p` in
 # $E2E_SANDBOX/shots/*.ans (keep the sandbox with --keep and render them
 # with scripts/demo/frames2cast.py --still; see docs/sessions.md).
 name: project-picker
-description: ctrl+b N opens the project picker; open a stopped project (loading, team), another session's (confirmation), New project, Empty shell
-timeout: 480
+description: ctrl+b N opens the project picker; open a stopped project (loading, team), another session's (confirmation), New project, Empty shell; first run without projects.json; a remote client's Browse/New
+timeout: 720
 covers:
   - "candi/src/client/shell/project_picker.rs"
   - "candi/src/client/shell/project_picker/**"
   - "candi/src/client/shell/context_menu.rs"
   - "crates/jg-cli/src/projects.rs"
+  - "crates/jg-cli/src/projects/**"
   - "e2e/34-project-picker.yaml"
 requires:
   - {run: "command -v tmux", reason: "needs tmux (the client's terminal)"}
@@ -168,6 +175,109 @@ steps:
     timeout: 15
   - run: $SHOT >$E2E_SANDBOX/shots/move-to-session.ans
   - run: $T send-keys -t term Escape
+
+  # First run on a version that records projects (the 0.39.0 miss): the
+  # projects exist, but projects.json does not. The picker's own
+  # `projects` query must find them (backfill), and Browse/New work on the
+  # server.
+  - name: first run, no projects.json
+    run: rm -f "$XDG_CONFIG_HOME/jonggrang/projects.json" && test ! -e "$XDG_CONFIG_HOME/jonggrang/projects.json" && echo gone
+    expect: gone
+  - name: the picker's Recent lists the existing projects (discovered)
+    run: $T send-keys -t term Escape && sleep 0.3 && $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*/other\s+running in session jg-e2e-.*Browse folder….*New project….*Empty shell'
+    not_expect: 'No recent projects yet'
+    timeout: 20
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*/demo-app\s.*Browse folder…'
+    timeout: 5
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*/fresh\s.*Browse folder…'
+    timeout: 5
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*/repo\s.*Browse folder…'
+    timeout: 5
+  - run: $SHOT >$E2E_SANDBOX/shots/first-run.ans
+  - name: discovery wrote projects.json back
+    run: cat "$XDG_CONFIG_HOME/jonggrang/projects.json"
+    expect: 'demo-app'
+  - name: Browse folder… (three rows up from the top) lists the server's folders
+    run: >-
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 &&
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Browse folder.*path.*~/.*tab complete  ↑↓ choose  ↵ open  esc back'
+    timeout: 10
+  - name: type the sandbox folder (ctrl+u clears the ~/)
+    run: $T send-keys -t term C-u && sleep 0.3 && $T send-keys -t term -l "$E2E_SANDBOX/"
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Browse folder.*/demo-app/.*/fresh/.*/other/.*/repo/'
+    not_expect: 'no matching folders|looking…'
+    timeout: 15
+  - run: $SHOT >$E2E_SANDBOX/shots/browse.ans
+  - name: a prefix narrows the list
+    run: $T send-keys -t term -l "fr"
+  - wait: $T capture-pane -p -t term
+    expect: '/fresh/'
+    not_expect: '/demo-app/|/other/'
+    timeout: 10
+  - name: esc back, esc closes the picker
+    run: $T send-keys -t term Escape && sleep 0.3 && $T send-keys -t term Escape
+  - wait: $T capture-pane -p -t term
+    expect: 'jonggrang:'
+    not_expect: 'Open project|Browse folder'
+    timeout: 10
+
+  # A client of `jonggrang attach --remote` (candi marks it with
+  # CANDI_REMOTE_PREFERENCES_IDENTITY = [target, session]): its filesystem
+  # is not the server's, yet Browse and New project still show and run on
+  # the server.
+  - name: a remote-marked client attaches
+    run: |
+      set -e
+      rm -f "$XDG_CONFIG_HOME/jonggrang/projects.json"
+      id="[\"e2e-host\",\"$E2E_SESSION\"]"
+      $T new-session -d -s remote -x 144 -y 38 "env -u CANDI_SESSION CANDI_REMOTE_PREFERENCES_IDENTITY='$id' jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600"
+  - wait: $T capture-pane -p -t remote
+    expect: 'jonggrang:'
+    timeout: 30
+  - name: its picker has Recent, Browse folder… and New project…
+    run: $T send-keys -t remote C-b N
+  - wait: $T capture-pane -p -t remote
+    expect: '(?s)Recent\s.*/demo-app\s.*Browse folder….*New project….*Empty shell'
+    timeout: 20
+  - run: $T capture-pane -e -p -t remote >$E2E_SANDBOX/shots/remote-picker.ans
+  - name: Browse lists the server's folders
+    run: >-
+      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 &&
+      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter && sleep 0.5 &&
+      $T send-keys -t remote C-u && sleep 0.3 && $T send-keys -t remote -l "$E2E_SANDBOX/"
+  - wait: $T capture-pane -p -t remote
+    expect: '(?s)Browse folder.*/demo-app/.*/fresh/.*/other/.*/repo/'
+    not_expect: 'no matching folders|looking…'
+    timeout: 15
+  - name: esc twice closes the picker; reopened, New project… (two rows up)
+    run: >-
+      $T send-keys -t remote Escape && sleep 0.3 && $T send-keys -t remote Escape && sleep 0.5 &&
+      $T send-keys -t remote C-b N
+  - wait: $T capture-pane -p -t remote
+    expect: '(?s)Recent\s.*/demo-app\s.*Empty shell'
+    timeout: 20
+  - run: $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter
+  - wait: $T capture-pane -p -t remote
+    expect: '(?s)New project.*tab next field  ↵ create  esc back'
+    timeout: 10
+  - name: name far, the folder is the sandbox (newest project's parent), ↵ creates it on the server
+    run: $T send-keys -t remote -l far && sleep 0.5 && $T send-keys -t remote Enter
+  - name: the server created the folder with git
+    wait: test -d "$E2E_SANDBOX/far/.git" && echo ok
+    expect: ok
+    timeout: 15
+  - name: and started its team in this session
+    wait: jonggrang e2e api workspace.list
+    expect: '"label": "jonggrang:far"'
+    timeout: 60
 teardown:
   - run: $T kill-server ; true
   - run: jonggrang runtime session stop "$E2E_SESSION-b" ; true
