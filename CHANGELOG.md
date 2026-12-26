@@ -7,6 +7,44 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-27
+
+### Added
+
+- `jonggrang projects add <path>` records a project by hand.
+- `jonggrang projects ls <dir>` and `jonggrang projects new <parent>
+  <name>` list and create folders on the server; the picker uses them.
+- `task_done` refuses when files changed since the claim lie outside the
+  task's lease and would be left out of its commit (for example files
+  changed through Bash or a code generator). `lease_extend` them, revert
+  them, or pass `allow_stray` with a reason. See
+  [docs/guards.md](docs/guards.md).
+- e2e/34-project-picker also covers a first run without projects.json
+  and a remote client.
+
+### Changed
+
+- Browse folder… and New project… in the Open project picker run on the
+  server, so they are shown on `jonggrang attach --remote` clients too;
+  `~` means the server's home. They are hidden only when the server's
+  jonggrang cannot answer.
+- When Recent is empty, the picker shows a hint: "No recent projects
+  yet: Browse folder… or New project…".
+
+### Fixed
+
+- The picker's Recent was empty for projects started before 0.39.0.
+  `jonggrang projects` now discovers existing projects (spaces of every
+  candi session, running or stopped, `<repo>.clones/*` branch clones and
+  the current directory's project) without starting any server;
+  `projects forget` keeps a project from coming back.
+
+### Docs
+
+- docs/sessions.md: Recent projects discovery, and where Browse/New
+  create folders. docs/guards.md and the agent skill: the stray-files
+  check in `task_done`.
+
 ## [0.39.0] - 2026-12-26
 
 ### Added
@@ -814,6 +852,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.39.1]: https://github.com/porcupine-md/jonggrang/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/porcupine-md/jonggrang/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/porcupine-md/jonggrang/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/porcupine-md/jonggrang/compare/v0.36.0...v0.37.0
