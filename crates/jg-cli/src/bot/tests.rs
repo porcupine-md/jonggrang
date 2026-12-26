@@ -1,5 +1,5 @@
 //! The poll loop against a fake forge: trust, dedupe, refusal once per
-//! thread, switches, dispatch to the stubs, and the bot's own env.
+//! thread, switches, dispatch, and the bot's own env.
 use super::*;
 use crate::forge::{Event, EventKind, Issue, Job, Pr, Run};
 use std::sync::Mutex;
@@ -99,7 +99,19 @@ fn trust_dedupe_refusal_and_dispatch() {
         ..Fake::default()
     };
     let mut st = State::default();
-    let h = handler::registry();
+    // Stubs for the behaviours that start teams or reviews, so this test
+    // never reaches a real candi session; their own tests cover them.
+    let h: Vec<Box<dyn Handler>> = vec![
+        Box::new(handler::Stub {
+            name: "pickup",
+            takes: |c| matches!(c, Command::Pickup | Command::Stop),
+        }),
+        Box::new(handler::Stub {
+            name: "review",
+            takes: |c| matches!(c, Command::Review(_)),
+        }),
+        Box::new(relay::Relay::new()),
+    ];
     let r = poll_once(root, &fg, &cfg(), &mut st, &h, 1_000_000).unwrap();
     assert_eq!(r.lines.len(), 6, "{:?}", r.lines);
     let replies = fg.replies.lock().unwrap().clone();
@@ -114,7 +126,12 @@ fn trust_dedupe_refusal_and_dispatch() {
     assert_eq!(on(2).len(), 1, "one refusal per thread: {:?}", on(2));
     assert!(on(2)[0].contains(REFUSAL));
     assert!(on(3)[0].contains("turned off"), "{:?}", on(3));
-    assert!(on(3)[1].contains("not built yet"), "{:?}", on(3));
+    // Relay passes the question on; this temp dir has no project to ask.
+    assert!(
+        on(3)[1].contains("could not pass this to the lead"),
+        "{:?}",
+        on(3)
+    );
     assert!(
         on(4)[0].contains("`pickup` is not built yet"),
         "{:?}",
