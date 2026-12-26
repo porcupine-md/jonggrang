@@ -7,6 +7,7 @@ description = "Read-only terminal file viewer: tree, code, markdown preview, git
 
 [dependencies]
 anyhow.workspace = true
+jg-proto.workspace = true
 ratatui = "0.30"
 ignore = "0.4"
 serde.workspace = true

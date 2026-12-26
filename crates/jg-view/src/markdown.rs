@@ -3,14 +3,13 @@
 //! code blocks, tables, links as text + url, rules).
 use crate::highlight::{highlight_block, syntax_for_token};
 use crate::text::{plain, str_width, truncate, width, wrap_words, Spans};
+use crate::theme::t;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-const CODE_BG: Color = Color::Rgb(36, 40, 48);
-
 fn dim() -> Style {
-    Style::new().fg(Color::DarkGray)
+    Style::new().fg(t().muted)
 }
 
 struct Prefix {
@@ -135,11 +134,11 @@ impl R {
             Some(s) => highlight_block(s, &lines),
             None => lines
                 .iter()
-                .map(|l| vec![Span::styled(l.clone(), Style::new().fg(Color::Gray))])
+                .map(|l| vec![Span::styled(l.clone(), Style::new().fg(t().subtext))])
                 .collect(),
         };
         let w = self.content_width();
-        let bg = Style::new().bg(CODE_BG);
+        let bg = Style::new().bg(t().code_bg);
         let label = lang
             .split([',', ' ', '{'])
             .next()
@@ -150,14 +149,14 @@ impl R {
             let pad = w.saturating_sub(str_width(&label) + 1);
             self.emit(vec![
                 Span::styled(" ".repeat(pad), bg),
-                Span::styled(format!("{label} "), bg.fg(Color::DarkGray)),
+                Span::styled(format!("{label} "), bg.fg(t().muted)),
             ]);
         }
         for row in colored {
             let mut spans: Spans = vec![Span::styled(" ", bg)];
             spans.extend(
                 row.into_iter()
-                    .map(|s| Span::styled(s.content, s.style.bg(CODE_BG))),
+                    .map(|s| Span::styled(s.content, s.style.bg(t().code_bg))),
             );
             let mut spans = truncate(spans, w);
             let used = width(&spans);
@@ -230,7 +229,10 @@ impl R {
                 None => self.push_text(&t),
             },
             Event::Code(t) => {
-                let st = self.style().fg(Color::Rgb(230, 190, 120)).bg(CODE_BG);
+                let st = self
+                    .style()
+                    .fg(crate::theme::t().code_fg)
+                    .bg(crate::theme::t().code_bg);
                 self.inline.push(Span::styled(t.to_string(), st));
             }
             Event::SoftBreak => self.push_text(" "),
@@ -253,9 +255,9 @@ impl R {
             }
             Event::TaskListMarker(done) => {
                 let (g, st) = if done {
-                    ("☑ ", Style::new().fg(Color::Green))
+                    ("☑ ", Style::new().fg(t().ok))
                 } else {
-                    ("☐ ", Style::new().fg(Color::Yellow))
+                    ("☐ ", Style::new().fg(t().warn))
                 };
                 match self.prefixes.last_mut() {
                     Some(p) if p.pending && width(&p.first) == 2 => {
@@ -279,7 +281,7 @@ impl R {
                 self.start_block();
                 let st = match level {
                     HeadingLevel::H1 | HeadingLevel::H2 | HeadingLevel::H3 => {
-                        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                        Style::new().fg(t().accent).add_modifier(Modifier::BOLD)
                     }
                     _ => Style::new().add_modifier(Modifier::BOLD),
                 };
@@ -287,14 +289,14 @@ impl R {
             }
             Tag::BlockQuote(_) => {
                 self.start_block();
-                let bar = vec![Span::styled("│ ", Style::new().fg(Color::Magenta))];
+                let bar = vec![Span::styled("│ ", Style::new().fg(t().review))];
                 self.prefixes.push(Prefix {
                     first: bar.clone(),
                     rest: bar,
                     pending: false,
                 });
                 self.styles
-                    .push(Style::new().fg(Color::Gray).add_modifier(Modifier::ITALIC));
+                    .push(Style::new().fg(t().subtext).add_modifier(Modifier::ITALIC));
             }
             Tag::CodeBlock(kind) => {
                 self.start_block();
@@ -327,7 +329,7 @@ impl R {
                 };
                 let w = str_width(&marker);
                 self.prefixes.push(Prefix {
-                    first: vec![Span::styled(marker, Style::new().fg(Color::Cyan))],
+                    first: vec![Span::styled(marker, Style::new().fg(t().accent))],
                     rest: vec![Span::raw(" ".repeat(w))],
                     pending: true,
                 });
@@ -356,11 +358,8 @@ impl R {
                 .push(Style::new().add_modifier(Modifier::CROSSED_OUT)),
             Tag::Link { dest_url, .. } => {
                 self.links.push((dest_url.to_string(), self.inline.len()));
-                self.styles.push(
-                    Style::new()
-                        .fg(Color::Blue)
-                        .add_modifier(Modifier::UNDERLINED),
-                );
+                self.styles
+                    .push(Style::new().fg(t().link).add_modifier(Modifier::UNDERLINED));
             }
             Tag::Image { dest_url, .. } => {
                 self.links.push((dest_url.to_string(), self.inline.len()));
@@ -382,7 +381,7 @@ impl R {
                 match level {
                     HeadingLevel::H1 => self.emit(vec![Span::styled(
                         "━".repeat(w),
-                        Style::new().fg(Color::Cyan),
+                        Style::new().fg(t().accent),
                     )]),
                     HeadingLevel::H2 => self.emit(vec![Span::styled("─".repeat(w), dim())]),
                     _ => {}

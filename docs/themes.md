@@ -5,10 +5,9 @@ borders in a theme you pick in its config. jonggrang builds one shared colour
 palette from that same theme, for its own screens (the board and the file
 viewer).
 
-> **Status:** the shared palette exists, but the board and the viewer do not
-> use it yet. They still draw in fixed ANSI colours, and the viewer still
-> highlights code with `base16-ocean`. Later releases move them onto the
-> palette; this page will say so when they do.
+> **Status:** the file viewer (`jonggrang files`) draws with the palette.
+> The board does not use it yet: it still draws in fixed ANSI colours. This
+> page will say so when it does.
 
 ## Pick a theme
 
@@ -84,6 +83,46 @@ the terminal's own background and look as they did before themes: green for
 ok, cyan for info and accent, yellow for warn, red for error, magenta for
 review, dark gray for muted text and borders.
 
+## The file viewer
+
+`jonggrang files` (the tree, the code and markdown views, Uncommitted,
+Git, Changes, Issues, and the help and finder popups) draws every colour from
+the palette. The diff page the board opens is drawn the same way:
+
+| What | Role |
+|---|---|
+| screen background, body text | `base`, `text` |
+| current header tab | `accent` background |
+| inactive tabs' labels, separators, line numbers | `muted` |
+| hint bar | keys in `accent`, labels in `subtext` |
+| selected row (focused pane) | `selection` background, `text` |
+| selected row (other pane) | `surface0` background |
+| pane separators, popup borders | `border`, `border_focus` |
+| popup background | `mantle` |
+| added / modified / deleted / untracked | `ok` / `warn` / `error` / `accent2` |
+| conflicts, errors | `error` |
+| labels, stash, untouched files | `review` |
+| directories, links, hunk headers | `info` |
+| diff lines | `diff_add_bg`, `diff_remove_bg`; changed words and gutters are stronger tints of `ok` and `error` over `base` |
+| search hits, review highlights | `warn` (current hit), tints of `warn` over `base` |
+| markdown code blocks | `mantle` background, inline code in `warn` |
+
+Syntax highlighting picks one of syntect's bundled themes to fit the
+palette:
+
+| Theme | Syntax theme |
+|---|---|
+| `terminal` | `base16-ocean.dark` (as before themes) |
+| `solarized`, `solarized-light` | `Solarized (dark)`, `Solarized (light)` |
+| other dark themes | `base16-eighties.dark` |
+| other light themes | `InspiredGitHub` |
+
+Only foreground colours are used. A token colour with less than 3:1 contrast
+on the background is moved towards the palette's `text` until it has 3:1.
+
+With the `terminal` theme the viewer keeps the terminal's own background
+and draws exactly the colours it drew before themes.
+
 ## For developers
 
 The palette lives in `jg_proto::palette`:
@@ -95,6 +134,10 @@ The palette lives in `jg_proto::palette`:
   first, for a preview.
 - `palette::builtin(name)`, `palette::theme_names()`,
   `palette::from_config_file(path, light)`.
+
+The viewer maps the palette to ratatui colours once, in
+`jg_view::theme` (`theme::t()`). Its own unit tests always use the
+`terminal` palette, so snapshots do not depend on your candi config.
 
 jg-proto's `candi` feature (on in the `jonggrang` binary) builds palettes from
 `candi::theme`, which exports candi's theme tokens and config resolution.

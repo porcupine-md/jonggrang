@@ -16,10 +16,11 @@
 //! width, and [`DiffView`] is the scrollable, keyboard-driven state the
 //! surfaces embed.
 use crate::highlight::{syntax_for, Highlighter};
-use crate::hints::{accent, dim, Hint};
+use crate::hints::{dim, Hint};
 use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, UP};
 use crate::patch::{parse_at, raw_lines, FileDiff};
 use crate::text::{clip, overlay, sanitize, skip_cols, str_width, truncate, width, Spans};
+use crate::theme::t;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -37,18 +38,6 @@ const HL_FILE_MAX: usize = 5_000;
 const HL_DOC_MAX: usize = 40_000;
 /// Longer lines get no word-level highlight.
 const WORD_LINE_MAX: usize = 400;
-
-const ADD_BG: Color = Color::Rgb(18, 48, 30);
-const ADD_WORD: Color = Color::Rgb(38, 104, 56);
-const ADD_GUTTER: Color = Color::Rgb(26, 66, 40);
-const DEL_BG: Color = Color::Rgb(60, 22, 26);
-const DEL_WORD: Color = Color::Rgb(128, 38, 46);
-const DEL_GUTTER: Color = Color::Rgb(82, 28, 34);
-const HUNK_BG: Color = Color::Rgb(24, 34, 54);
-const HUNK_FG: Color = Color::Rgb(128, 156, 196);
-const BAR_BG: Color = Color::Rgb(44, 46, 56);
-const EMPTY_BG: Color = Color::Rgb(30, 31, 36);
-const NUM_FG: Color = Color::Rgb(112, 120, 132);
 
 // ───────────────────────────── word diff ─────────────────────────────
 
@@ -757,14 +746,14 @@ fn fill(spans: Spans, w: usize, pad: Style) -> Spans {
 
 fn badge_style(b: &str) -> Style {
     let bg = match b {
-        "new" => Color::Green,
-        "deleted" => Color::Red,
-        "renamed" => Color::Yellow,
-        "untouched" => Color::Magenta,
-        _ => Color::Gray,
+        "new" => t().ok,
+        "deleted" => t().error,
+        "renamed" => t().warn,
+        "untouched" => t().review,
+        _ => t().subtext,
     };
     Style::new()
-        .fg(Color::Black)
+        .fg(t().on_accent)
         .bg(bg)
         .add_modifier(Modifier::BOLD)
 }
@@ -772,13 +761,13 @@ fn badge_style(b: &str) -> Style {
 /// A file's header bar: fold glyph, path, badges; `+a −r` and a five-block
 /// stat on the right.
 pub fn file_bar(f: &DiffFile, w: usize, collapsed: bool) -> Line<'static> {
-    let base = Style::new().bg(BAR_BG);
+    let base = Style::new().bg(t().bar_bg);
     let mut left: Spans = vec![
-        Span::styled(if collapsed { " ▸ " } else { " ▾ " }, base.fg(NUM_FG)),
+        Span::styled(if collapsed { " ▸ " } else { " ▾ " }, base.fg(t().num_fg)),
         Span::styled(f.path.clone(), base.add_modifier(Modifier::BOLD)),
     ];
     if let Some(o) = &f.old_path {
-        left.push(Span::styled(format!(" ← {o}"), base.fg(NUM_FG)));
+        left.push(Span::styled(format!(" ← {o}"), base.fg(t().num_fg)));
     }
     for b in &f.badges {
         left.push(Span::styled(" ", base));
@@ -802,15 +791,15 @@ pub fn file_bar(f: &DiffFile, w: usize, collapsed: bool) -> Line<'static> {
     let right: Spans = vec![
         Span::styled(
             format!(" +{}", f.added),
-            base.fg(Color::Green).add_modifier(Modifier::BOLD),
+            base.fg(t().ok).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!(" −{} ", f.removed),
-            base.fg(Color::Red).add_modifier(Modifier::BOLD),
+            base.fg(t().error).add_modifier(Modifier::BOLD),
         ),
-        Span::styled("■".repeat(g), base.fg(Color::Green)),
-        Span::styled("■".repeat(r), base.fg(Color::Red)),
-        Span::styled("■".repeat(5 - g - r), base.fg(Color::DarkGray)),
+        Span::styled("■".repeat(g), base.fg(t().ok)),
+        Span::styled("■".repeat(r), base.fg(t().error)),
+        Span::styled("■".repeat(5 - g - r), base.fg(t().muted)),
         Span::styled(" ", base),
     ];
     let rw = width(&right);
@@ -822,7 +811,7 @@ pub fn file_bar(f: &DiffFile, w: usize, collapsed: bool) -> Line<'static> {
 
 fn hunk_band(f: &DiffFile, hi: usize, w: usize) -> Line<'static> {
     let h = &f.fd.hunks[hi];
-    let st = Style::new().bg(HUNK_BG).fg(HUNK_FG);
+    let st = Style::new().bg(t().hunk_bg).fg(t().hunk_fg);
     let range = |s: usize, l: usize| {
         if l == 1 {
             format!("{s}")
@@ -840,10 +829,7 @@ fn hunk_band(f: &DiffFile, hi: usize, w: usize) -> Line<'static> {
     )];
     let sec = sanitize(h.section.trim());
     if !sec.is_empty() {
-        spans.push(Span::styled(
-            format!(" {sec}"),
-            st.fg(Color::Rgb(176, 196, 226)),
-        ));
+        spans.push(Span::styled(format!(" {sec}"), st.fg(t().path_fg)));
     }
     Line::from(fill(spans, w, st))
 }
@@ -851,8 +837,8 @@ fn hunk_band(f: &DiffFile, hi: usize, w: usize) -> Line<'static> {
 /// Colors of a line kind: (line background, gutter background, sign).
 fn kind_colors(k: char) -> (Option<Color>, Option<Color>, &'static str) {
     match k {
-        '+' => (Some(ADD_BG), Some(ADD_GUTTER), "+"),
-        '-' => (Some(DEL_BG), Some(DEL_GUTTER), "-"),
+        '+' => (Some(t().add_bg), Some(t().add_gutter), "+"),
+        '-' => (Some(t().del_bg), Some(t().del_gutter), "-"),
         _ => (None, None, " "),
     }
 }
@@ -887,8 +873,8 @@ fn code(f: &DiffFile, hi: usize, li: usize, w: usize, hscroll: usize) -> Spans {
         .map(|s| Span::styled(s.content, with_bg(s.style, bg)))
         .collect();
     let word = match k {
-        '+' => Style::new().bg(ADD_WORD),
-        _ => Style::new().bg(DEL_WORD),
+        '+' => Style::new().bg(t().add_word),
+        _ => Style::new().bg(t().del_word),
     };
     let spans = overlay(spans, &f.words[hi][li], word);
     fill(skip_cols(spans, hscroll), w, with_bg(Style::new(), bg))
@@ -914,12 +900,12 @@ fn unified_line(
     let (bg, gbg, sign) = kind_colors(k);
     let (o, n) = f.nums[hi][li];
     let nw = doc.numw;
-    let gst = with_bg(Style::new().fg(NUM_FG), gbg);
+    let gst = with_bg(Style::new().fg(t().num_fg), gbg);
     let sign_st = with_bg(
         Style::new().fg(match k {
-            '+' => Color::Green,
-            '-' => Color::Red,
-            _ => NUM_FG,
+            '+' => t().ok,
+            '-' => t().error,
+            _ => t().num_fg,
         }),
         bg,
     );
@@ -943,15 +929,15 @@ fn side(
     hs: usize,
 ) -> Spans {
     let Some(li) = li else {
-        return vec![Span::styled(" ".repeat(w), Style::new().bg(EMPTY_BG))];
+        return vec![Span::styled(" ".repeat(w), Style::new().bg(t().empty_bg))];
     };
     let f = &doc.files[fi];
     let k = kind(&f.fd.hunks[hi].lines[li]);
     let (bg, gbg, sign) = kind_colors(k);
     let (o, n) = f.nums[hi][li];
-    let gst = with_bg(Style::new().fg(NUM_FG), gbg);
+    let gst = with_bg(Style::new().fg(t().num_fg), gbg);
     let sign_st = with_bg(
-        Style::new().fg(if k == '+' { Color::Green } else { Color::Red }),
+        Style::new().fg(if k == '+' { t().ok } else { t().error }),
         bg,
     );
     let mut spans: Spans = vec![
@@ -975,7 +961,7 @@ pub fn render_row(
         Row::Preamble(i) => {
             let l = &doc.preamble[i];
             let st = if l.starts_with("commit ") {
-                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::new().fg(t().warn).add_modifier(Modifier::BOLD)
             } else if l.starts_with("    ") || l.is_empty() {
                 Style::new()
             } else {
@@ -1439,10 +1425,11 @@ impl DiffView {
         let h = (n as u16 + 2).min(area.height.saturating_sub(2)).max(3);
         let r = crate::draw::centered(area, w, h);
         f.render_widget(Clear, r);
+        f.render_widget(Block::new().style(t().popup()), r);
         let block = Block::new()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(accent())
+            .border_style(Style::new().fg(t().border_focus))
             .title(Span::styled(
                 format!(" files · {n} "),
                 Style::new().add_modifier(Modifier::BOLD),
@@ -1455,17 +1442,17 @@ impl DiffView {
         let mut lines = Vec::new();
         for (i, file) in self.doc.files.iter().enumerate().skip(start).take(ih) {
             let letter = if file.badges.contains(&"new") {
-                ("A", Color::Green)
+                ("A", t().ok)
             } else if file.badges.contains(&"deleted") {
-                ("D", Color::Red)
+                ("D", t().error)
             } else if file.badges.contains(&"renamed") {
-                ("R", Color::Yellow)
+                ("R", t().warn)
             } else {
-                ("M", Color::Yellow)
+                ("M", t().warn)
             };
             let right: Spans = vec![
-                Span::styled(format!(" +{}", file.added), Style::new().fg(Color::Green)),
-                Span::styled(format!(" −{} ", file.removed), Style::new().fg(Color::Red)),
+                Span::styled(format!(" +{}", file.added), Style::new().fg(t().ok)),
+                Span::styled(format!(" −{} ", file.removed), Style::new().fg(t().error)),
             ];
             let left: Spans = vec![
                 Span::styled(
@@ -1483,7 +1470,7 @@ impl DiffView {
             spans.extend(right);
             let mut l = Line::from(clip(spans, iw));
             if i == sel {
-                l = l.patch_style(Style::new().bg(Color::DarkGray));
+                l = l.patch_style(Style::new().bg(t().sel_bg));
             }
             lines.push(l);
         }
@@ -1516,6 +1503,7 @@ pub fn prepare_page(dv: &mut DiffView, area: Rect, _extra: &[Hint]) {
 /// shared ones. [`prepare_page`] sizes the view first.
 pub fn draw_page(f: &mut Frame, area: Rect, dv: &DiffView, title: Line<'static>, extra: &[Hint]) {
     let [head, body, status, foot] = page_areas(area);
+    f.render_widget(Block::new().style(t().screen()), area);
     f.render_widget(Paragraph::new(title), head);
     dv.draw(f, body);
     let mut st: Spans = vec![Span::styled(format!(" {}", dv.status()), dim())];
@@ -1526,7 +1514,7 @@ pub fn draw_page(f: &mut Frame, area: Rect, dv: &DiffView, title: Line<'static>,
         } else {
             st.push(Span::raw("  "));
         }
-        st.push(Span::styled(m.clone(), Style::new().fg(Color::Yellow)));
+        st.push(Span::styled(m.clone(), Style::new().fg(t().warn)));
     }
     f.render_widget(
         Paragraph::new(Line::from(clip(st, area.width as usize))),
@@ -1543,15 +1531,15 @@ pub fn draw_page(f: &mut Frame, area: Rect, dv: &DiffView, title: Line<'static>,
 pub fn page_title(label: &str, text: &str, doc: &DiffDoc, w: usize) -> Line<'static> {
     let right: Spans = vec![
         Span::styled(format!("  {} files", doc.files.len()), dim()),
-        Span::styled(format!("  +{}", doc.added()), Style::new().fg(Color::Green)),
-        Span::styled(format!(" −{} ", doc.removed()), Style::new().fg(Color::Red)),
+        Span::styled(format!("  +{}", doc.added()), Style::new().fg(t().ok)),
+        Span::styled(format!(" −{} ", doc.removed()), Style::new().fg(t().error)),
     ];
     let mut left: Spans = vec![
         Span::styled(
             format!(" {label} "),
             Style::new()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
+                .fg(t().on_accent)
+                .bg(t().accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -1828,14 +1816,14 @@ Binary files a/logo.png and b/logo.png differ
         let i = rows.iter().position(|r| *r == Row::Line(0, 0, 4)).unwrap();
         let l = render_row(&doc, rows[i], 100, 0, false);
         let bgs: Vec<Option<Color>> = l.spans.iter().map(|s| s.style.bg).collect();
-        assert!(bgs.contains(&Some(ADD_BG)), "{l:?}");
-        assert!(bgs.contains(&Some(ADD_WORD)), "{l:?}");
-        assert!(bgs.contains(&Some(ADD_GUTTER)), "{l:?}");
+        assert!(bgs.contains(&Some(t().add_bg)), "{l:?}");
+        assert!(bgs.contains(&Some(t().add_word)), "{l:?}");
+        assert!(bgs.contains(&Some(t().add_gutter)), "{l:?}");
         assert_eq!(crate::text::width(&l.spans), 100);
         let i = rows.iter().position(|r| *r == Row::Line(0, 0, 2)).unwrap();
         let l = render_row(&doc, rows[i], 100, 0, false);
         assert!(
-            l.spans.iter().any(|s| s.style.bg == Some(DEL_WORD)),
+            l.spans.iter().any(|s| s.style.bg == Some(t().del_word)),
             "{l:?}"
         );
     }

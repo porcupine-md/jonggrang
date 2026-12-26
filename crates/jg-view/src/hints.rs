@@ -1,17 +1,18 @@
 //! The house hint bar, shared by `jonggrang board` and the file viewer:
 //! `key label · key label …`, wrapped greedily so no hint is ever cut off.
-use ratatui::style::{Color, Style};
+use crate::theme::t;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 /// `(key, long label, short label)`.
 pub type Hint = (&'static str, &'static str, &'static str);
 
 pub fn dim() -> Style {
-    Style::new().fg(Color::DarkGray)
+    Style::new().fg(t().muted)
 }
 
 pub fn accent() -> Style {
-    Style::new().fg(Color::Cyan)
+    Style::new().fg(t().accent)
 }
 
 fn hint_line(items: &[Hint], short: bool, sep: &'static str) -> Line<'static> {
@@ -22,7 +23,10 @@ fn hint_line(items: &[Hint], short: bool, sep: &'static str) -> Line<'static> {
         }
         spans.push(Span::styled(*k, accent().bold()));
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(if short { *s } else { *long }, dim()));
+        spans.push(Span::styled(
+            if short { *s } else { *long },
+            Style::new().fg(t().hint),
+        ));
     }
     Line::from(spans)
 }

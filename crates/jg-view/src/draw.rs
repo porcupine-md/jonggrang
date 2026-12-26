@@ -4,8 +4,9 @@ use crate::doc::{human_size, Kind};
 use crate::git::{Gutter, Mark};
 use crate::hints::{accent, dim, hint_bar, Hint};
 use crate::text::{clip, overlay, skip_cols, split_rows, str_width, truncate, Spans};
+use crate::theme::t;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
@@ -256,10 +257,10 @@ pub fn layout(app: &App, area: Rect) -> Areas {
 
 pub fn mark_style(m: Mark) -> Style {
     Style::new().fg(match m {
-        Mark::Modified => Color::Yellow,
-        Mark::Added => Color::Green,
-        Mark::Untracked => Color::LightGreen,
-        Mark::Deleted => Color::Red,
+        Mark::Modified => t().warn,
+        Mark::Added => t().ok,
+        Mark::Untracked => t().untracked,
+        Mark::Deleted => t().error,
     })
 }
 
@@ -291,6 +292,7 @@ pub(crate) fn heading(title: &str, right: &str, w: u16, focused: bool) -> Line<'
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     let a = app.areas;
+    f.render_widget(Block::new().style(t().screen()), area);
     draw_header(f, a.header, app);
     if let Some(l) = a.left {
         match app.mode {
@@ -308,7 +310,12 @@ pub fn draw(f: &mut Frame, app: &App) {
                 v.x.saturating_sub(l.x + l.width),
                 l.height,
             );
-            f.render_widget(Block::new().borders(Borders::LEFT).border_style(dim()), sep);
+            f.render_widget(
+                Block::new()
+                    .borders(Borders::LEFT)
+                    .border_style(Style::new().fg(t().border)),
+                sep,
+            );
         }
     }
     if let Some(v) = a.viewer {
@@ -351,7 +358,7 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
         if *m == app.mode {
             spans.push(Span::styled(
                 format!(" {k} {label} "),
-                Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+                Style::new().fg(t().on_accent).bg(t().accent).bold(),
             ));
         } else {
             spans.push(Span::styled(format!(" {k} "), accent().bold()));
@@ -376,7 +383,7 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
         right.push(if n == 0 {
             Span::styled("clean", dim())
         } else {
-            Span::styled(format!("{n} changed"), Style::new().fg(Color::Yellow))
+            Span::styled(format!("{n} changed"), Style::new().fg(t().warn))
         });
     }
     let used = crate::text::width(&spans) + crate::text::width(&right) + 1;
@@ -417,9 +424,9 @@ pub fn header_hit(app: &App, x: u16, y: u16) -> Option<Mode> {
 
 pub(crate) fn sel_style(focused: bool) -> Style {
     if focused {
-        Style::new().bg(Color::Cyan).fg(Color::Black)
+        Style::new().bg(t().sel_focus_bg).fg(t().sel_focus_fg)
     } else {
-        Style::new().bg(Color::DarkGray)
+        Style::new().bg(t().sel_bg)
     }
 }
 
@@ -450,7 +457,7 @@ fn draw_tree(f: &mut Frame, r: Rect, app: &App) {
             _ => "  ",
         };
         let mut name_style = if row.is_dir {
-            Style::new().fg(Color::Blue).bold()
+            Style::new().fg(crate::theme::t().link).bold()
         } else if row.name.starts_with('.') {
             dim()
         } else {
@@ -587,11 +594,11 @@ pub(crate) fn diff_style(l: &str) -> Style {
     {
         Style::new().add_modifier(Modifier::BOLD)
     } else if l.starts_with('+') {
-        Style::new().fg(Color::Green)
+        Style::new().fg(t().ok)
     } else if l.starts_with('-') {
-        Style::new().fg(Color::Red)
+        Style::new().fg(t().error)
     } else if l.starts_with("@@") {
-        Style::new().fg(Color::Cyan)
+        Style::new().fg(t().accent)
     } else if l.starts_with(' ') {
         Style::new()
     } else {
@@ -601,9 +608,9 @@ pub(crate) fn diff_style(l: &str) -> Style {
 
 fn hit_style(current: bool) -> Style {
     if current {
-        Style::new().bg(Color::Yellow).fg(Color::Black).bold()
+        Style::new().bg(t().warn).fg(t().on_accent).bold()
     } else {
-        Style::new().bg(Color::Rgb(90, 80, 30))
+        Style::new().bg(t().hit_other_bg)
     }
 }
 
@@ -686,14 +693,14 @@ pub fn viewer_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
         );
         let gutter: Spans = if gw > 0 {
             let num_style = if app.mark_line == Some(i + 1) {
-                Style::new().fg(Color::Yellow).bold()
+                Style::new().fg(t().warn).bold()
             } else {
                 dim()
             };
             let (g, gs) = match app.gutter.get(&(i + 1)) {
-                Some(Gutter::Added) => ("▎", Style::new().fg(Color::Green)),
-                Some(Gutter::Modified) => ("▎", Style::new().fg(Color::Yellow)),
-                Some(Gutter::Deleted) => ("▁", Style::new().fg(Color::Red)),
+                Some(Gutter::Added) => ("▎", Style::new().fg(t().ok)),
+                Some(Gutter::Modified) => ("▎", Style::new().fg(t().warn)),
+                Some(Gutter::Deleted) => ("▁", Style::new().fg(t().error)),
                 None => (" ", Style::new()),
             };
             vec![
@@ -859,12 +866,9 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         let mw = str_width(msg) + 1;
         if lw + mw < w {
             left.push(Span::raw(" ".repeat(w - lw - mw)));
-            left.push(Span::styled(msg.clone(), Style::new().fg(Color::Yellow)));
+            left.push(Span::styled(msg.clone(), Style::new().fg(t().warn)));
         } else {
-            left = vec![Span::styled(
-                format!(" {msg}"),
-                Style::new().fg(Color::Yellow),
-            )];
+            left = vec![Span::styled(format!(" {msg}"), Style::new().fg(t().warn))];
         }
     }
     f.render_widget(Paragraph::new(Line::from(clip(left, w))), r);
@@ -888,10 +892,11 @@ fn draw_finder(f: &mut Frame, area: Rect, fd: &crate::app::Finder) {
         20.min(area.height.saturating_sub(4)),
     );
     f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(t().popup()), r);
     let block = Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(accent())
+        .border_style(Style::new().fg(t().border_focus))
         .title(Span::styled(" find file ", Style::new().bold()))
         .title_bottom(Line::styled(
             format!(" {} of {} ", fd.hits.len(), fd.files.len()),
@@ -923,7 +928,7 @@ fn draw_finder(f: &mut Frame, area: Rect, fd: &crate::app::Finder) {
         spans.push(Span::raw(" ".repeat(pad)));
         let mut l = Line::from(spans);
         if k == fd.sel {
-            l = l.patch_style(Style::new().bg(Color::DarkGray));
+            l = l.patch_style(Style::new().bg(t().sel_bg));
         }
         lines.push(l);
     }
@@ -1051,12 +1056,13 @@ fn draw_help(f: &mut Frame, area: Rect) {
         lines.len() as u16 + 2,
     );
     f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(t().popup()), r);
     f.render_widget(
         Paragraph::new(lines).block(
             Block::new()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(accent())
+                .border_style(Style::new().fg(t().border_focus))
                 .title(Span::styled(" files · help ", Style::new().bold())),
         ),
         r,

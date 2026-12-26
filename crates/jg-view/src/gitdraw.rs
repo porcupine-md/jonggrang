@@ -7,6 +7,7 @@ use crate::gitview::{Editor, Modal, Panel, PreviewKind, Row, LEFT, SPINNER};
 use crate::hints::{accent, dim, Hint};
 use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, PGDN, PGUP, SPACE, TAB, UP};
 use crate::text::{clip, truncate, Spans};
+use crate::theme::t;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -313,12 +314,12 @@ pub fn panel_rects(app: &App, r: Rect) -> Vec<(Panel, Rect)> {
 
 fn code_style(section: Section, code: char) -> Style {
     let c = match (section, code) {
-        (Section::Conflicts, _) => Color::Red,
-        (Section::Untracked, _) => Color::LightGreen,
-        (_, 'D') => Color::Red,
-        (_, 'A') | (_, 'R') | (_, 'C') => Color::Green,
-        (Section::Staged, _) => Color::Green,
-        _ => Color::Yellow,
+        (Section::Conflicts, _) => t().error,
+        (Section::Untracked, _) => t().untracked,
+        (_, 'D') => t().error,
+        (_, 'A') | (_, 'R') | (_, 'C') => t().ok,
+        (Section::Staged, _) => t().ok,
+        _ => t().warn,
     };
     Style::new().fg(c)
 }
@@ -326,10 +327,10 @@ fn code_style(section: Section, code: char) -> Style {
 fn section_style(s: Section) -> Style {
     Style::new()
         .fg(match s {
-            Section::Conflicts => Color::Red,
-            Section::Staged => Color::Green,
-            Section::Changes => Color::Yellow,
-            Section::Untracked => Color::LightGreen,
+            Section::Conflicts => t().error,
+            Section::Staged => t().ok,
+            Section::Changes => t().warn,
+            Section::Untracked => t().untracked,
         })
         .bold()
 }
@@ -397,7 +398,7 @@ fn panel_lines(app: &App, p: Panel, r: Rect) -> Vec<Line<'static>> {
                         vec![
                             Span::raw(format!(" {}", "  ".repeat(*depth + 1))),
                             Span::styled("▾ ", dim()),
-                            Span::styled(format!("{name}/"), Style::new().fg(Color::Blue).bold()),
+                            Span::styled(format!("{name}/"), Style::new().fg(t().link).bold()),
                         ]
                     }
                     Row::File { section, depth, .. } => {
@@ -441,22 +442,19 @@ fn panel_lines(app: &App, p: Panel, r: Rect) -> Vec<Line<'static>> {
             for (i, b) in g.branches.iter().enumerate().skip(scroll).take(h) {
                 let mut v: Spans = vec![Span::styled(
                     if b.head { " * " } else { "   " },
-                    Style::new().fg(Color::Green).bold(),
+                    Style::new().fg(t().ok).bold(),
                 )];
                 let st = if b.head {
-                    Style::new().fg(Color::Green).bold()
+                    Style::new().fg(t().ok).bold()
                 } else if b.remote {
-                    Style::new().fg(Color::Red)
+                    Style::new().fg(t().error)
                 } else {
                     Style::new()
                 };
                 v.push(Span::styled(b.name.clone(), st));
                 let track = track_short(&b.track);
                 if !track.is_empty() {
-                    v.push(Span::styled(
-                        format!(" {track}"),
-                        Style::new().fg(Color::Yellow),
-                    ));
+                    v.push(Span::styled(format!(" {track}"), Style::new().fg(t().warn)));
                 }
                 if let Some(u) = &b.upstream {
                     v.push(Span::styled(format!(" → {u}"), dim()));
@@ -478,7 +476,7 @@ fn panel_lines(app: &App, p: Panel, r: Rect) -> Vec<Line<'static>> {
             for (i, s) in g.stashes.iter().enumerate().skip(scroll).take(h) {
                 let n = s.name.trim_start_matches("stash@{").trim_end_matches('}');
                 let v: Spans = vec![
-                    Span::styled(format!(" {n} "), Style::new().fg(Color::Magenta)),
+                    Span::styled(format!(" {n} "), Style::new().fg(t().review)),
                     Span::raw(s.subject.clone()),
                 ];
                 out.push(row_line(v, w, i == g.ssel, focused));
@@ -526,18 +524,12 @@ fn status_lines(app: &App, _w: usize) -> Vec<Line<'static>> {
     let h = &g.status.head;
     let mut l1: Spans = vec![Span::raw(" ")];
     match (&h.branch, &h.oid) {
-        (Some(b), _) => l1.push(Span::styled(
-            b.clone(),
-            Style::new().fg(Color::Green).bold(),
-        )),
+        (Some(b), _) => l1.push(Span::styled(b.clone(), Style::new().fg(t().ok).bold())),
         (None, Some(o)) => {
-            l1.push(Span::styled(
-                "detached ",
-                Style::new().fg(Color::Red).bold(),
-            ));
+            l1.push(Span::styled("detached ", Style::new().fg(t().error).bold()));
             l1.push(Span::styled(
                 o.chars().take(7).collect::<String>(),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(t().warn),
             ));
         }
         (None, None) => l1.push(Span::styled("no commits yet", dim())),
@@ -547,7 +539,7 @@ fn status_lines(app: &App, _w: usize) -> Vec<Line<'static>> {
             l1.push(Span::styled(format!(" → {u} "), dim()));
             let c = |n: u32| {
                 if n > 0 {
-                    Style::new().fg(Color::Yellow).bold()
+                    Style::new().fg(t().warn).bold()
                 } else {
                     dim()
                 }
@@ -563,7 +555,7 @@ fn status_lines(app: &App, _w: usize) -> Vec<Line<'static>> {
         l1.push(Span::raw(" "));
         l1.push(Span::styled(
             format!(" {s} "),
-            Style::new().bg(Color::Red).fg(Color::Black).bold(),
+            Style::new().bg(t().error).fg(t().on_accent).bold(),
         ));
     }
     let st = &g.status;
@@ -594,21 +586,12 @@ fn status_lines(app: &App, _w: usize) -> Vec<Line<'static>> {
     vec![Line::from(l1), Line::from(l2)]
 }
 
-const LANES: [Color; 6] = [
-    Color::Cyan,
-    Color::Green,
-    Color::Yellow,
-    Color::Magenta,
-    Color::Blue,
-    Color::Red,
-];
-
 /// `git log --graph` ascii → box-drawing, colored per lane.
 pub fn graph_spans(g: &str) -> Spans {
     g.chars()
         .enumerate()
         .map(|(i, c)| {
-            let st = Style::new().fg(LANES[(i / 2) % LANES.len()]);
+            let st = Style::new().fg(t().lanes[(i / 2) % t().lanes.len()]);
             let (t, st) = match c {
                 '*' => ("●", st.bold()),
                 '|' => ("│", st),
@@ -628,7 +611,7 @@ pub fn graph_spans(g: &str) -> Spans {
 fn chip(text: String, bg: Color) -> Span<'static> {
     Span::styled(
         format!(" {text} "),
-        Style::new().bg(bg).fg(Color::Black).bold(),
+        Style::new().bg(bg).fg(t().on_accent).bold(),
     )
 }
 
@@ -657,10 +640,7 @@ pub fn log_spans(row: &LogRow, agents: &HashMap<String, String>, author: bool) -
         return v;
     };
     v.push(Span::raw(" "));
-    v.push(Span::styled(
-        c.short.clone(),
-        Style::new().fg(Color::Yellow),
-    ));
+    v.push(Span::styled(c.short.clone(), Style::new().fg(t().warn)));
     let mut i = 0;
     while i < c.refs.len() {
         let (k, name) = &c.refs[i];
@@ -668,12 +648,12 @@ pub fn log_spans(row: &LogRow, agents: &HashMap<String, String>, author: bool) -
             // `HEAD -> main`: one chip.
             RefKind::Head if c.refs.get(i + 1).is_some_and(|r| r.0 == RefKind::Local) => {
                 i += 1;
-                (Color::Cyan, format!("HEAD→{}", c.refs[i].1))
+                (t().accent, format!("HEAD→{}", c.refs[i].1))
             }
-            RefKind::Head => (Color::Cyan, name.clone()),
-            RefKind::Local => (Color::Green, name.clone()),
-            RefKind::Remote => (Color::Red, name.clone()),
-            RefKind::Tag => (Color::Yellow, format!("tag {name}")),
+            RefKind::Head => (t().accent, name.clone()),
+            RefKind::Local => (t().ok, name.clone()),
+            RefKind::Remote => (t().error, name.clone()),
+            RefKind::Tag => (t().warn, format!("tag {name}")),
         };
         v.push(Span::raw(" "));
         v.push(chip(text, bg));
@@ -681,7 +661,7 @@ pub fn log_spans(row: &LogRow, agents: &HashMap<String, String>, author: bool) -
     }
     if let Some(a) = agent_label(c, agents) {
         v.push(Span::raw(" "));
-        v.push(chip(format!("⚙ {a}"), Color::Magenta));
+        v.push(chip(format!("⚙ {a}"), t().review));
     }
     let subject = match &c.task {
         Some(t) => c
@@ -711,7 +691,7 @@ pub fn preview_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
             }
             for l in t.iter().skip(p.scroll).take(h) {
                 let st = if l.starts_with("commit ") {
-                    Style::new().fg(Color::Yellow).bold()
+                    Style::new().fg(crate::theme::t().warn).bold()
                 } else {
                     diff_style(l)
                 };
@@ -853,6 +833,7 @@ fn dialog(
     let h = (rows as u16 + 2).min(area.height.saturating_sub(2));
     let r = centered(area, w, h);
     f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(t().popup()), r);
     f.render_widget(
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::new()
@@ -869,7 +850,7 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
     let Some(m) = &app.git.modal else {
         return;
     };
-    let red = Style::new().fg(Color::Red);
+    let red = Style::new().fg(t().error);
     match m {
         Modal::Confirm { title, body, .. } => {
             let mut l: Vec<Line> = body.iter().map(|b| Line::raw(format!(" {b}"))).collect();
@@ -880,7 +861,7 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled("n", accent().bold()),
                 Span::raw(" / Esc cancel"),
             ]));
-            dialog(f, area, title, l, 70, Style::new().fg(Color::Yellow));
+            dialog(f, area, title, l, 70, Style::new().fg(t().warn));
         }
         Modal::Choice {
             title,
@@ -899,7 +880,7 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled(" Esc", accent().bold()),
                 Span::raw(" cancel"),
             ]));
-            dialog(f, area, title, l, 76, Style::new().fg(Color::Yellow));
+            dialog(f, area, title, l, 76, Style::new().fg(t().warn));
         }
         Modal::Prompt { title, text, .. } => {
             let l = vec![Line::from(vec![
@@ -920,7 +901,7 @@ pub fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 .skip(*scroll)
                 .map(|b| {
                     if b.starts_with("hint:") {
-                        Line::styled(format!(" {b}"), Style::new().fg(Color::Yellow))
+                        Line::styled(format!(" {b}"), Style::new().fg(t().warn))
                     } else {
                         Line::raw(format!(" {b}"))
                     }
@@ -941,6 +922,7 @@ fn draw_editor(f: &mut Frame, area: Rect, ed: &Editor) {
     let extra = if ed.pushed { 4 } else { 3 };
     let r = centered(area, w, body_h + 2 + extra);
     f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(t().popup()), r);
     let subject = ed.lines.first().map_or(0, |l| l.chars().count());
     let title = if ed.amend {
         " amend last commit "
@@ -948,16 +930,16 @@ fn draw_editor(f: &mut Frame, area: Rect, ed: &Editor) {
         " commit "
     };
     let count_style = if subject > 72 {
-        Style::new().fg(Color::Red)
+        Style::new().fg(t().error)
     } else if subject > 50 {
-        Style::new().fg(Color::Yellow)
+        Style::new().fg(t().warn)
     } else {
         dim()
     };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(accent())
+        .border_style(Style::new().fg(t().border_focus))
         .title(Span::styled(title, Style::new().bold()))
         .title_bottom(Line::styled(format!(" subject {subject} "), count_style).right_aligned());
     let inner = block.inner(r);
@@ -967,7 +949,7 @@ fn draw_editor(f: &mut Frame, area: Rect, ed: &Editor) {
     if ed.pushed {
         lines.push(Line::styled(
             " already pushed: amending rewrites a published commit",
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(t().warn),
         ));
     }
     let top = ed.row.saturating_sub(body_h as usize - 1);
@@ -1102,12 +1084,13 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
         (lines.len() as u16 + 2).min(area.height),
     );
     f.render_widget(Clear, r);
+    f.render_widget(Block::new().style(t().popup()), r);
     f.render_widget(
         Paragraph::new(lines).block(
             Block::new()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(accent())
+                .border_style(Style::new().fg(t().border_focus))
                 .title(Span::styled(" git · help ", Style::new().bold())),
         ),
         r,

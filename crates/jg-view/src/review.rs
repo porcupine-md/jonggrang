@@ -9,20 +9,17 @@ use crate::diffview::{kind_of, DiffDoc, DiffView, Outcome, Row};
 use crate::hints::{accent, dim, Hint};
 use crate::keys::{b, bar, Bind, DOWN, ENTER, ESC, K, UP};
 use crate::text::{clip, cw, str_width, Spans};
+use crate::theme::t;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use std::fmt;
 use std::sync::Arc;
-
-const SEL_BG: Color = Color::Rgb(96, 84, 24);
-const CUR_BG: Color = Color::Rgb(150, 128, 30);
-const SPAN_BG: Color = Color::Rgb(120, 100, 28);
 
 /// Delivers a formatted review message; `Ok` is the toast to show.
 type SendFn = dyn Fn(&str) -> Result<String, String> + Send + Sync;
@@ -957,8 +954,12 @@ impl DiffView {
             return line;
         }
         let (nw, w, split) = (self.doc.numw, self.w, self.split_on);
-        let bg = if i == sel.cursor { CUR_BG } else { SEL_BG };
-        let st = Style::new().bg(bg).fg(Color::White);
+        let bg = if i == sel.cursor {
+            t().review_cur_bg
+        } else {
+            t().review_sel_bg
+        };
+        let st = Style::new().bg(bg).fg(t().review_fg);
         let sides: &[Side] = match (split, matches!(row, Row::Pair(..)), sel.side) {
             (true, true, Side::Both) => &[Side::Old, Side::New],
             (true, true, Side::Old) => &[Side::Old],
@@ -984,7 +985,12 @@ impl DiffView {
                 let from = (cx + x0).saturating_sub(self.hscroll).max(cx);
                 let to = (cx + x1).saturating_sub(self.hscroll);
                 if to > from {
-                    line = patch_cols(line, from, to, Style::new().bg(SPAN_BG).fg(Color::White));
+                    line = patch_cols(
+                        line,
+                        from,
+                        to,
+                        Style::new().bg(t().review_span_bg).fg(t().review_fg),
+                    );
                 }
             }
         }
@@ -999,10 +1005,11 @@ impl DiffView {
         if let Some(m) = &r.menu {
             let rect = self.menu_rect(m);
             f.render_widget(Clear, rect);
+            f.render_widget(Block::new().style(t().popup()), rect);
             let block = Block::new()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(accent());
+                .border_style(Style::new().fg(t().border_focus));
             let inner = block.inner(rect);
             f.render_widget(block, rect);
             let lines: Vec<Line> = self
@@ -1012,7 +1019,7 @@ impl DiffView {
                 .map(|(k, (_, label))| {
                     let l = Line::from(format!(" {label} "));
                     if k == m.sel {
-                        l.patch_style(Style::new().bg(Color::DarkGray))
+                        l.patch_style(Style::new().bg(t().sel_bg))
                     } else {
                         l
                     }
@@ -1027,6 +1034,7 @@ impl DiffView {
             let h = (text_lines + quoted + 5).clamp(8, area.height.max(8));
             let rect = crate::draw::centered(area, w, h);
             f.render_widget(Clear, rect);
+            f.render_widget(Block::new().style(t().popup()), rect);
             let title = format!(
                 " comment for lead · {}:{} ",
                 ed.draft.file,
@@ -1035,7 +1043,7 @@ impl DiffView {
             let block = Block::new()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(accent())
+                .border_style(Style::new().fg(t().border_focus))
                 .title(Span::styled(
                     title,
                     Style::new().add_modifier(Modifier::BOLD),
@@ -1050,9 +1058,9 @@ impl DiffView {
             let mut lines: Vec<Line> = vec![];
             for q in ed.draft.lines.iter().take(4) {
                 let color = match q.sign {
-                    '+' => Color::Green,
-                    '-' => Color::Red,
-                    _ => Color::DarkGray,
+                    '+' => t().ok,
+                    '-' => t().error,
+                    _ => t().muted,
                 };
                 let s: Spans = vec![Span::styled(
                     format!("{}{}", q.sign, q.text),
@@ -1436,9 +1444,9 @@ mod tests {
         t.draw(|f| dv.draw(f, f.area())).unwrap();
         let buf = t.backend().buffer().clone();
         // The selected line's gutter is painted.
-        assert_eq!(buf[(1, 2)].bg, SEL_BG);
-        assert_eq!(buf[(1, 3)].bg, CUR_BG);
-        assert_ne!(buf[(1, 4)].bg, SEL_BG);
+        assert_eq!(buf[(1, 2)].bg, crate::theme::t().review_sel_bg);
+        assert_eq!(buf[(1, 3)].bg, crate::theme::t().review_cur_bg);
+        assert_ne!(buf[(1, 4)].bg, crate::theme::t().review_sel_bg);
         key(&mut dv, KeyCode::Char('c'));
         typ(&mut dv, "hello");
         t.draw(|f| dv.draw(f, f.area())).unwrap();

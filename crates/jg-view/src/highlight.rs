@@ -1,9 +1,11 @@
 //! Syntax highlighting with syntect's bundled syntaxes plus TOML and
-//! TypeScript (compiled in by `build.rs` from `syntaxes/`) and the
-//! `base16-ocean.dark` theme (foreground colors only: the terminal keeps its
-//! own background). Highlighting is incremental: lines are colored on
+//! TypeScript (compiled in by `build.rs` from `syntaxes/`) and a syntect
+//! theme that fits the viewer's palette ([`theme_name`]; foreground colors
+//! only: the background stays the palette's). Colours too faint on the
+//! palette's background are nudged towards its text colour. Highlighting is incremental: lines are colored on
 //! demand, top to bottom, so opening a big file costs only the visible part.
 use crate::text::Spans;
+use jg_proto::palette::Colour;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use std::path::Path;
@@ -27,14 +29,53 @@ fn syntaxes() -> &'static SyntaxSet {
     })
 }
 
+/// The bundled syntect theme for a palette: `base16-ocean.dark` for
+/// `terminal` (as before themes), the Solarized pair for the solarized
+/// themes, else `base16-eighties.dark` on dark backgrounds and
+/// `InspiredGitHub` on light ones.
+pub fn theme_name(palette: &str, dark: bool) -> &'static str {
+    match (palette, dark) {
+        ("terminal", _) => "base16-ocean.dark",
+        (p, true) if p.starts_with("solarized") => "Solarized (dark)",
+        (p, false) if p.starts_with("solarized") => "Solarized (light)",
+        (_, true) => "base16-eighties.dark",
+        (_, false) => "InspiredGitHub",
+    }
+}
+
 fn theme() -> &'static Theme {
     static T: OnceLock<Theme> = OnceLock::new();
     T.get_or_init(|| {
+        let v = crate::theme::t();
         let mut ts = ThemeSet::load_defaults();
         ts.themes
-            .remove("base16-ocean.dark")
+            .remove(theme_name(&v.name, v.dark))
+            .or_else(|| ts.themes.remove("base16-ocean.dark"))
             .unwrap_or_else(|| ts.themes.into_values().next().unwrap_or_default())
     })
+}
+
+/// Minimum contrast of highlighted code on the palette's background.
+const MIN_CODE_CONTRAST: f64 = 3.0;
+
+/// `fg` moved towards `text` until it has [`MIN_CODE_CONTRAST`] on `base`;
+/// unchanged when either is not 24-bit (the `terminal` theme).
+pub fn legible(fg: Color, base: Color, text: Color) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb), Color::Rgb(tr, tg, tb)) = (fg, base, text)
+    else {
+        return fg;
+    };
+    let (fg, base, text) = (
+        Colour::Rgb(r, g, b),
+        Colour::Rgb(br, bg, bb),
+        Colour::Rgb(tr, tg, tb),
+    );
+    (0..=10)
+        .map(|i| fg.mix(text, f64::from(i) * 0.1))
+        .find(|c| c.contrast(base).is_some_and(|x| x >= MIN_CODE_CONTRAST))
+        .unwrap_or(text)
+        .rgb()
+        .map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b))
 }
 
 /// Extensions the bundled set lacks, mapped to a close syntax.
@@ -83,7 +124,9 @@ pub fn syntax_for_token(token: &str) -> Option<&'static SyntaxReference> {
 }
 
 fn to_style(s: syntect::highlighting::Style) -> Style {
-    let mut st = Style::new().fg(Color::Rgb(s.foreground.r, s.foreground.g, s.foreground.b));
+    let v = crate::theme::t();
+    let fg = Color::Rgb(s.foreground.r, s.foreground.g, s.foreground.b);
+    let mut st = Style::new().fg(legible(fg, v.base, v.text));
     if s.font_style.contains(FontStyle::BOLD) {
         st = st.add_modifier(Modifier::BOLD);
     }
@@ -191,5 +234,42 @@ mod tests {
         let toml = vec!["name = \"x\" # c".to_string()];
         let out = highlight_block(syntax_for_token("toml").unwrap(), &toml);
         assert!(out[0].len() > 2, "TOML colored: {:?}", out[0]);
+    }
+
+    #[test]
+    fn syntax_theme_follows_the_palette() {
+        let names: Vec<String> = ThemeSet::load_defaults().themes.into_keys().collect();
+        for (p, dark) in [
+            ("terminal", true),
+            ("catppuccin", true),
+            ("catppuccin-latte", false),
+            ("solarized", true),
+            ("solarized-light", false),
+        ] {
+            let n = theme_name(p, dark);
+            assert!(names.iter().any(|x| x == n), "{n} is bundled");
+        }
+        assert_eq!(theme_name("terminal", true), "base16-ocean.dark");
+        assert_eq!(theme_name("catppuccin-latte", false), "InspiredGitHub");
+        assert_eq!(theme_name("solarized-light", false), "Solarized (light)");
+        assert_ne!(theme_name("nord", true), theme_name("one-light", false));
+    }
+
+    #[test]
+    fn faint_code_colours_are_nudged_to_the_text() {
+        let base = Color::Rgb(250, 250, 250);
+        let text = Color::Rgb(40, 40, 40);
+        let faint = Color::Rgb(240, 240, 200);
+        let Color::Rgb(r, g, b) = legible(faint, base, text) else {
+            panic!("rgb")
+        };
+        let c = Colour::Rgb(r, g, b)
+            .contrast(Colour::Rgb(250, 250, 250))
+            .unwrap();
+        assert!(c >= MIN_CODE_CONTRAST, "{c}");
+        let strong = Color::Rgb(20, 60, 160);
+        assert_eq!(legible(strong, base, text), strong);
+        // The terminal theme (Reset background) keeps syntect's colours.
+        assert_eq!(legible(faint, Color::Reset, Color::Reset), faint);
     }
 }

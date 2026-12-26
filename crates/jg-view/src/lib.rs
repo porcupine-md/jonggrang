@@ -31,6 +31,7 @@ pub mod patch;
 pub mod review;
 pub mod target;
 pub mod text;
+pub mod theme;
 pub mod tree;
 
 #[cfg(test)]

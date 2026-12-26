@@ -12,11 +12,12 @@ use crate::hints::{accent, dim, Hint};
 use crate::issues::{Action, Detail, Msg, Row};
 use crate::keys::{b, h, Bind, DOWN, ENTER, ESC, K, LEFT, PGDN, PGUP, RIGHT, TAB, UP};
 use crate::text::{truncate, width, Spans};
+use crate::theme::t;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -387,27 +388,24 @@ fn now(app: &App) -> i64 {
 /// comments on the right.
 fn row(r: &Row, w: usize, now: i64) -> Line<'static> {
     let mut left: Spans = vec![if r.picked.is_some() {
-        Span::styled(" ▶", Style::new().fg(Color::Green).bold())
+        Span::styled(" ▶", Style::new().fg(t().ok).bold())
     } else {
         Span::raw("  ")
     }];
     left.push(Span::styled(
         format!("#{} ", r.number),
-        Style::new().fg(Color::Cyan).bold(),
+        Style::new().fg(t().accent).bold(),
     ));
     left.push(Span::raw(r.title.clone()));
     if !r.labels.is_empty() {
         left.push(Span::styled(
             format!(" [{}]", r.labels.join(", ")),
-            Style::new().fg(Color::Magenta),
+            Style::new().fg(t().review),
         ));
     }
     let mut right: Spans = vec![];
     if let Some(a) = r.assignees.first() {
-        right.push(Span::styled(
-            format!(" @{a}"),
-            Style::new().fg(Color::Yellow),
-        ));
+        right.push(Span::styled(format!(" @{a}"), Style::new().fg(t().warn)));
     }
     right.push(Span::styled(
         format!(" {:>3}", age(now, r.created_at)),
@@ -458,7 +456,7 @@ pub fn draw_list(f: &mut Frame, r: Rect, app: &App) {
     let h = r.height.saturating_sub(1) as usize;
     if let Some(e) = &s.error {
         lines.push(Line::raw(""));
-        lines.extend(wrapped(e, w, Style::new().fg(Color::Yellow)));
+        lines.extend(wrapped(e, w, Style::new().fg(t().warn)));
     } else if !s.loaded {
         lines.push(Line::styled(
             if s.source.is_some() {
@@ -529,20 +527,20 @@ fn detail_lines(app: &App, w: usize) -> Vec<Line<'static>> {
     if !labels.is_empty() {
         out.push(Line::from(vec![
             Span::styled(" labels ", dim()),
-            Span::styled(labels.join(", "), Style::new().fg(Color::Magenta)),
+            Span::styled(labels.join(", "), Style::new().fg(t().review)),
         ]));
     }
     if !assignees.is_empty() {
         let a: Vec<String> = assignees.iter().map(|a| format!("@{a}")).collect();
         out.push(Line::from(vec![
             Span::styled(" assigned ", dim()),
-            Span::styled(a.join(", "), Style::new().fg(Color::Yellow)),
+            Span::styled(a.join(", "), Style::new().fg(t().warn)),
         ]));
     }
     if let Some(p) = d.and_then(|d| d.picked.clone()).or(r.picked.clone()) {
         out.push(Line::from(vec![
             Span::styled(" picked up ", dim()),
-            Span::styled(p, Style::new().fg(Color::Green).bold()),
+            Span::styled(p, Style::new().fg(t().ok).bold()),
         ]));
     }
     if !r.url.is_empty() {
@@ -661,7 +659,7 @@ pub fn status_spans(app: &App) -> Spans {
                 "Open a pull request for #{n}? It pushes the branch and comments the link on the issue. y: yes"
             ),
         };
-        v.push(Span::styled(q, Style::new().fg(Color::Yellow).bold()));
+        v.push(Span::styled(q, Style::new().fg(t().warn).bold()));
         return v;
     }
     if let Some(b) = &s.busy {

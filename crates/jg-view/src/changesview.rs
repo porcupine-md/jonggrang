@@ -8,9 +8,10 @@ use crate::diffview::{DiffDoc, DiffView};
 use crate::draw::{heading, sel_style};
 use crate::hints::dim;
 use crate::text::{truncate, width, Spans};
+use crate::theme::t;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -222,8 +223,8 @@ fn row(e: &Entry, w: usize, now: i64, changed: usize) -> Line<'static> {
     let (left, right): (Spans, Spans) = match e {
         Entry::Uncommitted => (
             vec![
-                Span::styled(" ● ", Style::new().fg(Color::Yellow).bold()),
-                Span::styled("Uncommitted", Style::new().fg(Color::Yellow).bold()),
+                Span::styled(" ● ", Style::new().fg(t().warn).bold()),
+                Span::styled("Uncommitted", Style::new().fg(t().warn).bold()),
             ],
             vec![Span::styled(
                 format!("{changed} file{} ", if changed == 1 { "" } else { "s" }),
@@ -232,7 +233,7 @@ fn row(e: &Entry, w: usize, now: i64, changed: usize) -> Line<'static> {
         ),
         Entry::Commit(c) => {
             let mut l: Spans = vec![
-                Span::styled(format!(" {} ", c.task), Style::new().fg(Color::Cyan).bold()),
+                Span::styled(format!(" {} ", c.task), Style::new().fg(t().accent).bold()),
                 Span::raw(c.title.clone()),
             ];
             if let Some(a) = &c.agent {
@@ -241,8 +242,8 @@ fn row(e: &Entry, w: usize, now: i64, changed: usize) -> Line<'static> {
             (
                 l,
                 vec![
-                    Span::styled(format!(" +{}", c.added), Style::new().fg(Color::Green)),
-                    Span::styled(format!(" −{}", c.removed), Style::new().fg(Color::Red)),
+                    Span::styled(format!(" +{}", c.added), Style::new().fg(t().ok)),
+                    Span::styled(format!(" −{}", c.removed), Style::new().fg(t().error)),
                     Span::styled(format!(" {:>3} ", changes::age(now, c.time)), dim()),
                 ],
             )
