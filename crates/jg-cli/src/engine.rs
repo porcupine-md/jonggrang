@@ -318,7 +318,7 @@ impl Engine {
                 .collect();
             self.deliver_wakes(p, h, &settled, &mut live);
             self.deliver(p, h, &settled, &mut live);
-            self.nudge(p, h, &settled, &mut live)?;
+            self.nudge(p, h, &settled, &agents, &mut live)?;
             self.titles(p, h, &settled, &panes);
             // Feature rounds: every registered agent (kickoff-pending ones
             // included), after this round's deliveries and nudges.
@@ -537,6 +537,7 @@ impl Engine {
         p: &Project,
         h: &Candi,
         agents: &[AgentInfo],
+        team: &[AgentInfo],
         live: &mut HashMap<String, String>,
     ) -> anyhow::Result<()> {
         for e in p.ledger.events_since(self.seen_seq)? {
@@ -556,10 +557,13 @@ impl Engine {
                 && p.ledger.current_task(id).ok().flatten().is_none()
         };
         let mut offered: HashSet<String> = HashSet::new();
-        // "starting": `up` has not sent the kickoff yet.
+        // Workers and reviewers, whether or not the team has a lead (a
+        // `lead: none` team, or a branch team another lead drives with
+        // `--root`): nobody else would tell them a task is ready.
+        // "starting": `up` has not sent the kickoff yet; "gone": stopped.
         for a in agents
             .iter()
-            .filter(|a| a.role != Role::Lead && a.status != "starting")
+            .filter(|a| a.role != Role::Lead && a.status != "starting" && a.status != "gone")
         {
             if !live.get(&a.id).is_some_and(|s| is_ready_status(s)) {
                 continue;
@@ -579,7 +583,7 @@ impl Engine {
                 .filter(|t| !held_for_other(self.offers.get(&t.id), &a.id, at, free))
                 .collect();
             let profile = p.ledger.agent_model(&a.id)?.profile;
-            let Some(t) = candidate(a, profile.as_deref(), &rest, &leases) else {
+            let Some(t) = candidate(a, profile.as_deref(), &rest, &leases, team) else {
                 continue;
             };
             offered.insert(t.id.clone());
@@ -1100,17 +1104,29 @@ pub fn lead_line(e: &Event) -> Option<String> {
 /// only that agent is offered it, and it is offered before other ready tasks.
 /// The task's own lease rows do not block — a handoff keeps them. A task
 /// with a profile goes only to an agent of that `profile`.
+/// A reservation holds only while its agent is still on the team: a task
+/// reserved for an agent that is gone (stopped, pane died) or forgotten is
+/// offered to anyone, as `next_task` does (`review::reserved_for_other`).
+/// `team` is every registered agent, kickoff-pending ones included.
 pub fn candidate<'a>(
     info: &AgentInfo,
     profile: Option<&str>,
     ready: &'a [Task],
     leases: &[Lease],
+    team: &[AgentInfo],
 ) -> Option<&'a Task> {
+    let reserved_for_other = |t: &Task| {
+        t.assignee.as_deref().is_some_and(|o| {
+            o != info.id
+                && t.status == TaskStatus::Queued
+                && team.iter().any(|a| a.id == o && a.status != "gone")
+        })
+    };
     let fits = |t: &&Task| {
         t.role == info.role
             && t.agent.as_deref().is_none_or(|k| k == info.kind)
             && t.profile.as_deref().is_none_or(|p| profile == Some(p))
-            && t.assignee.as_deref().is_none_or(|a| a == info.id)
+            && !reserved_for_other(t)
             && !jg_core::handoff::claim_blocked(&t.id, &t.paths, leases)
     };
     ready
@@ -2287,5 +2303,137 @@ mod tests {
         Engine::new(false).tick(&p).unwrap();
         assert!(c.calls("agent.prompt").is_empty());
         assert!(p.ledger.next_task("worker-1").unwrap().is_none());
+    }
+
+    /// A FakeCandi whose `agent.get` answers per pane from `status`.
+    fn per_pane_candi(
+        dir: &std::path::Path,
+        status: Arc<Mutex<HashMap<String, String>>>,
+    ) -> FakeCandi {
+        let c = FakeCandi::start(dir, move |method, params| match method {
+            "agent.get" => {
+                let pane = params["target"].as_str().unwrap_or("w1:p1");
+                let s = status
+                    .lock()
+                    .unwrap()
+                    .get(pane)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(agent_info(pane, &s, None, false))
+            }
+            "agent.prompt" => Ok(json!({"type": "agent_prompted"})),
+            _ => Ok(json!({"type": "ok"})),
+        });
+        c.record_for(dir);
+        c
+    }
+
+    fn panes(list: &[(&str, &str)]) -> Arc<Mutex<HashMap<String, String>>> {
+        Arc::new(Mutex::new(
+            list.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        ))
+    }
+
+    /// A team with no lead (`lead: none`, or a branch team another lead
+    /// drives with `--root`): when a dep finishes and its dependent becomes
+    /// ready, the board nudges the idle worker, once. A worker holding a
+    /// task, or a stopped one, is never nudged.
+    #[test]
+    fn no_lead_team_nudges_an_idle_worker_once_when_a_task_becomes_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        worker_task(&p, "t1", "src/**");
+        p.ledger
+            .add_task(NewTask {
+                id: Some("t2".into()),
+                title: "x".into(),
+                goal: String::new(),
+                role: Role::Worker,
+                paths: vec!["docs/**".into()],
+                deps: vec!["t1".into()],
+                agent: None,
+                profile: None,
+                graph: None,
+                accept: None,
+                preview: None,
+                reviews: None,
+            })
+            .unwrap();
+        live_named(&p, "worker-1", "w1:p1");
+        live_named(&p, "worker-2", "w1:p2");
+        live_named(&p, "worker-3", "w1:p3");
+        p.ledger.heartbeat("worker-3", Some("gone"), None).unwrap();
+        assert!(p
+            .ledger
+            .list_agents()
+            .unwrap()
+            .iter()
+            .all(|a| a.role != Role::Lead));
+        assert_eq!(p.ledger.next_task("worker-1").unwrap().unwrap().id, "t1");
+        // worker-1 sits at its prompt holding t1; worker-3's pane still
+        // answers idle although it was stopped.
+        let status = panes(&[("w1:p1", "idle"), ("w1:p2", "idle"), ("w1:p3", "idle")]);
+        let c = per_pane_candi(dir.path(), status.clone());
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert!(c.calls("agent.prompt").is_empty(), "t2 waits for t1");
+
+        // t1 is done: t2 is ready. worker-1 is still busy finishing.
+        p.ledger.set_status("t1", TaskStatus::Done, None).unwrap();
+        status
+            .lock()
+            .unwrap()
+            .insert("w1:p1".into(), "working".into());
+        e.tick(&p).unwrap();
+        let sent = c.calls("agent.prompt");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["params"]["target"], "w1:p2");
+        assert_eq!(sent[0]["params"]["text"], NUDGE_TEXT);
+
+        // worker-2 ignores it and stays idle: one nudge per worker per
+        // ready task, also from another board.
+        e.tick(&p).unwrap();
+        Engine::new(false).tick(&p).unwrap();
+        assert_eq!(c.calls("agent.prompt").len(), 1);
+        assert!(
+            prompts_to(&c, "w1:p3").is_empty(),
+            "a stopped worker is never nudged"
+        );
+        assert_eq!(p.ledger.next_task("worker-2").unwrap().unwrap().id, "t2");
+    }
+
+    /// A task handed off (or sent back from review) to a worker that has
+    /// since stopped is free for anyone in task_next, so the board offers it
+    /// to an idle worker instead of leaving it ready forever. While the
+    /// reserved worker is still on the team, nobody else is nudged.
+    #[test]
+    fn a_task_reserved_for_a_gone_worker_is_nudged_to_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        worker_task(&p, "t1", "src/**");
+        for id in ["worker-8", "worker-9"] {
+            let mut a = agent(now());
+            a.id = id.into();
+            a.name = id.into();
+            a.pane_id = None;
+            p.ledger.register_agent(a).unwrap();
+        }
+        assert_eq!(p.ledger.next_task("worker-8").unwrap().unwrap().id, "t1");
+        p.ledger
+            .handoff_task("worker-8", "over to you", Some("worker-9"))
+            .unwrap();
+        live_named(&p, "worker-1", "w1:p1");
+        let c = per_pane_candi(dir.path(), panes(&[("w1:p1", "idle")]));
+        let mut e = Engine::new(false);
+        e.tick(&p).unwrap();
+        assert!(c.calls("agent.prompt").is_empty(), "t1 is worker-9's");
+        assert!(p.ledger.next_task("worker-1").unwrap().is_none());
+
+        p.ledger.heartbeat("worker-9", Some("gone"), None).unwrap();
+        e.tick(&p).unwrap();
+        assert_eq!(prompts_to(&c, "w1:p1"), vec![NUDGE_TEXT.to_string()]);
+        assert_eq!(p.ledger.next_task("worker-1").unwrap().unwrap().id, "t1");
     }
 }

@@ -582,7 +582,9 @@ carries its own memory and later tasks start from it.
   written only after candi accepted the prompt, so a refused nudge is retried
   next round and several boards do not repeat it). A nudge is offered only
   for a task `task_next` would hand out right then: dep-ready, no lease
-  overlap with another task, ready tasks and leases re-read for each agent.
+  overlap with another task, ready tasks and leases re-read for each agent;
+  a task reserved for an agent that is gone is offered to anyone, as in
+  `task_next`. Nudges do not depend on a lead (`lead: none` teams too).
   A nudge holds its task for the nudged agent for 120 seconds, or until that
   agent is gone or has another task, so a second idle agent is not sent to
   the same task. Keep pane titles current.

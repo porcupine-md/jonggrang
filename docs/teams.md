@@ -322,6 +322,31 @@ and an editable, unique **name**. Old names stay as aliases, so any command
 or tool takes a name, a former name or an id. Output shows the current name.
 `jonggrang link send '*' …` messages everyone.
 
+## Nudges
+
+When a task becomes ready (its deps are done and no other task leases its
+paths) and a worker is idle, the board (or `jonggrang watch`) prompts that
+worker: `There is a ready task for you: call task_next.` This works the
+same whether the team has a lead or not, for example a `lead: none` team,
+or a branch team that another project's lead drives with `--root`. The
+board running for that project root sends the nudge.
+
+- **One nudge per worker per ready task.** A worker that ignores the nudge
+  is not prompted again for the same task. A task that is retried or sent
+  back gets a new revision and is offered again.
+- **One worker per task.** A nudge holds its task for the nudged worker for
+  120 seconds, so a second idle worker is not sent to the same task. The
+  hold ends early if that worker stops or claims another task.
+- **Routing.** A worker is offered only a task `task_next` would give it
+  right then: the task's role, `agent` (harness) and `profile` must match.
+  A task handed off or sent back from review to one agent goes only to that
+  agent. If that agent has stopped, any matching worker may take it.
+- **Never**: a worker or reviewer that holds a task, one that is still
+  starting (the kickoff comes first), a stopped one, or the lead.
+- **Autoscale** counts idle workers as supply, so it adds a worker only when
+  no idle one can take the ready task. The new worker claims it after its
+  kickoff.
+
 ## Autoscale
 
 With an `autoscale:` block enabled, every orchestrator round sizes the team:
