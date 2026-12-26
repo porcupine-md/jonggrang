@@ -6,6 +6,8 @@ use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
+    // jonggrang's board and viewer keys ([board.keys], [viewer.keys]).
+    "board",
     "clipboard",
     "experimental",
     "keys",
@@ -17,6 +19,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "theme",
     "ui",
     "update",
+    "viewer",
     "worktrees",
 ];
 

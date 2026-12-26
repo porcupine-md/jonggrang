@@ -199,3 +199,35 @@ fn doctor_stuck_lease_fix_per_status() {
         assert!(stuck_fix("t1", Some(s), "w").contains("--reason"));
     }
 }
+
+/// `[board.keys]` / `[viewer.keys]`: a conflict and an unknown action are
+/// warned about; a missing file or tables means defaults.
+#[test]
+fn keys_check_reports_conflicts_and_unknown_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let c = keys_check(&path);
+    assert_eq!(
+        (c.level, c.detail.as_str()),
+        (Level::Ok, "board and viewer keys: defaults")
+    );
+    std::fs::write(
+        &path,
+        "[board.keys]\nrevert = \"X\"\nretry = \"b\"\n[viewer.keys]\nnope = \"z\"\n",
+    )
+    .unwrap();
+    let c = keys_check(&path);
+    assert_eq!(c.level, Level::Warn);
+    assert!(
+        c.detail.contains("`b` would take both retry and block"),
+        "{}",
+        c.detail
+    );
+    assert!(c.detail.contains("unknown action `nope`"), "{}", c.detail);
+    std::fs::write(&path, "[board.keys]\nrevert = \"X\"\n").unwrap();
+    let c = keys_check(&path);
+    assert_eq!(
+        (c.level, c.detail.as_str()),
+        (Level::Ok, "board and viewer keys: 1 action(s) rebound")
+    );
+}

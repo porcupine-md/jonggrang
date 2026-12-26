@@ -186,8 +186,7 @@ const H_MESSAGE: &[Bind] = &[
 ];
 const H_HELP: &[Bind] = &[b(&[], "any key", "closes help", "close")];
 
-/// Every Git view table, for tests.
-#[cfg(test)]
+/// Every Git view table with its name (`keys::tables`).
 pub const TABLES: &[(&str, &[Bind])] = &[
     ("git status", H_STATUS),
     ("git files", H_FILES),

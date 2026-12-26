@@ -292,6 +292,11 @@ const BOARD_HINTS: &[Hint] = &[
     ("?", "help", "help"),
     ("q", "quit", "quit"),
 ];
+/// The board's hint bar with the keys `[board.keys]` gives.
+fn board_hints() -> Vec<Hint> {
+    let m = jg_view::keys::board();
+    BOARD_HINTS.iter().map(|h| m.hint("board", *h)).collect()
+}
 const MEMORY_HINTS: &[Hint] = &[
     ("j/k", "select", "sel"),
     ("⏎", "show node", "show"),
@@ -338,7 +343,7 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
 }
 
 fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
-    let hint = hints(BOARD_HINTS, area.width);
+    let hint = hints(&board_hints(), area.width);
     let done = board::all_done(&d.snap.tasks);
     let deadlock = d.snap.deadlock(d.now);
     let [head, banner, body, status, foot] = Layout::vertical([
@@ -492,7 +497,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
 /// Tasks, agents, link, recent (and on narrow panes a short detail strip).
 /// Agent row under a right-click, if the click landed on one.
 fn agent_at(area: Rect, d: &Data, sel: Option<usize>, col: u16, row: u16) -> Option<usize> {
-    let hint_h = hints(BOARD_HINTS, area.width).len() as u16;
+    let hint_h = hints(&board_hints(), area.width).len() as u16;
     let banner = u16::from(
         board::all_done(&d.snap.tasks)
             || d.snap.deadlock(d.now).is_some()
@@ -1349,7 +1354,11 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for (k, v) in keys {
         for (i, part) in wrap_words(v, desc_w).into_iter().enumerate() {
-            let key = if i == 0 { *k } else { "" };
+            let key = if i == 0 {
+                jg_view::keys::board().relabel("board", k, None)
+            } else {
+                ""
+            };
             lines.push(Line::from(vec![
                 Span::styled(format!(" {key:<13}"), accent().bold()),
                 Span::raw(part),
@@ -1852,7 +1861,15 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
             KeyCode::Esc | KeyCode::Backspace if !jump => ui.view = View::Board,
             _ => {
                 view.flash = None;
-                view.on_key(k);
+                // `[viewer.keys]` holds the diff keys, as in the viewer.
+                let k = if jump {
+                    Some(k)
+                } else {
+                    jg_view::keys::viewer().remap("diffview", k)
+                };
+                if let Some(k) = k {
+                    view.on_key(k);
+                }
             }
         }
         return Flow::Continue;
@@ -1886,6 +1903,10 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
         }
         return Flow::Continue;
     }
+    // `[board.keys]`: a rebound key arrives as its action's default.
+    let Some(k) = jg_view::keys::board().remap("board", k) else {
+        return Flow::Continue;
+    };
     let sel = selected(d, ui).and_then(|i| d.snap.tasks.get(i)).cloned();
     match k.code {
         KeyCode::Char('q') => return Flow::Quit,
@@ -3983,6 +4004,38 @@ mod tests {
         let land = render(&d, &ui, 96, 24);
         assert!(land.contains("○ t6"), "{land}");
         assert!(land.contains("── RECENT"), "{land}");
+    }
+
+    /// `[board.keys]`: a rebound key works and shows in the hint bar and
+    /// help; the old key does nothing.
+    #[test]
+    fn board_keys_rebind_quit_and_show_it() {
+        use jg_view::keys::{set_thread_keymaps, Keymap, BOARD_ACTIONS, VIEWER_ACTIONS};
+        let b = Keymap::from_config(
+            "board",
+            BOARD_ACTIONS,
+            "[board.keys]\nquit = \"Q\"\nretry = [\"t\", \"T\"]\n",
+        );
+        assert!(b.problems.is_empty(), "{:?}", b.problems);
+        set_thread_keymaps(b, Keymap::defaults("viewer", VIEWER_ACTIONS));
+        let h = board_hints();
+        assert!(h.contains(&("Q", "quit", "quit")), "{h:?}");
+        assert!(h.contains(&("t/T", "retry", "retry")), "{h:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let d = data();
+        let mut ui = Ui::default();
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert!(matches!(
+            handle_key(&p, &d, &mut ui, key('q')),
+            Flow::Continue
+        ));
+        assert!(matches!(handle_key(&p, &d, &mut ui, key('Q')), Flow::Quit));
+        set_thread_keymaps(
+            Keymap::defaults("board", BOARD_ACTIONS),
+            Keymap::defaults("viewer", VIEWER_ACTIONS),
+        );
+        assert_eq!(board_hints(), BOARD_HINTS.to_vec(), "defaults unchanged");
     }
 
     /// Esc on the task list leaves the board running: a stray Esc from a

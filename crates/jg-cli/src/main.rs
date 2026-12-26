@@ -562,6 +562,8 @@ fn main() {
         std::process::exit(hook::run(event, kind));
     }
     style::init(cli.json);
+    // Board and viewer keys come from the candi config, read on first use.
+    jg_view::keys::set_config_path(candi::config_path());
     let code = match dispatch(cli) {
         Ok(c) => c,
         Err(e) => {

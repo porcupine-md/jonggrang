@@ -614,6 +614,12 @@ pub mod theme {
     };
 }
 
+/// candi's config file (`CANDI_CONFIG_PATH`, else `config.toml` in the
+/// config dir); jonggrang reads its `[board.keys]` and `[viewer.keys]` there.
+pub fn config_path() -> std::path::PathBuf {
+    crate::config::config_path()
+}
+
 static HOST_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The release version of the program candi is embedded in (jonggrang's

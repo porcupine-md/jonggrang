@@ -97,7 +97,8 @@ restarts, `esc` cancels. The lead is never restarted from the menu.
   instead.
 
 **Board.** `jonggrang board` stays open after everything is done (a "all
-done" banner). `?` opens help.
+done" banner). `?` opens help. Every key below can be rebound, see
+[Rebind board and viewer keys](#rebind-board-and-viewer-keys).
 
 Tasks are grouped by status, newest first in each group. The groups go:
 running, claimed, waiting, approval and review, blocked, queued, done,
@@ -132,6 +133,100 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+## Rebind board and viewer keys
+
+Every key lives in one file, the candi config (`~/.config/candi/config.toml`,
+or `CANDI_CONFIG_PATH`): candi's prefix keys under `[keys]`, the board's under
+`[board.keys]` and the file viewer's (and every diff's) under `[viewer.keys]`.
+Each entry maps an action name to one key or a list of keys:
+
+```toml
+[board.keys]
+revert = "X"
+retry = ["r", "t"]
+
+[viewer.keys]
+search = "F"
+git_discard = "x"
+```
+
+A key is one character (`R`, `?`, case matters), `ctrl+x`, or a name:
+`enter`, `esc`, `tab`, `space`, `up`, `down`, `left`, `right`, `pgup`,
+`pgdn`, `home`, `end`, `backspace`, `delete`, `f1`…`f12`. Rebinding an action
+replaces its default keys: the old key stops working on that screen (unless
+you list it too). Hint bars and `?` help show the keys that work. Missing file
+or tables: the defaults below. Restart the board or viewer to pick up a change.
+
+Unknown action names, keys that do not parse, and conflicts (two actions of
+one screen on the same key) are ignored, the default kept, and reported by
+`jonggrang doctor` (the `keys` line). Text input (search, filters, the commit
+message, the comment box), confirmations and the board's own forms and
+overlays (memory, links, prompts) keep fixed keys. The viewer header still
+writes the tabs as `1`…`5`.
+
+**`[board.keys]`** (the task list):
+
+| Action | Default | Action | Default |
+|---|---|---|---|
+| `down` / `up` | `j` `↓` / `k` `↑` | `first` / `last` | `g` `Home` / `G` `End` |
+| `jump` | `enter` | `diff` | `d` |
+| `files` | `f` | `diffs` | `D` |
+| `import_issues` | `I` | `retry` | `r` |
+| `revert` | `R` | `block` | `b` |
+| `links` | `l` | `memory` | `m` |
+| `prev_agent` / `next_agent` | `[` / `]` | `add_agent` | `a` |
+| `stop_agent` | `x` | `rename_agent` | `n` |
+| `layout` | `y` | `hide_pane` | `h` |
+| `agent_menu` | `o` | `dismiss_summary` | `s` |
+| `help` | `?` | `quit` | `q` |
+
+**`[viewer.keys]`**, everywhere and moving:
+
+| Action | Default | Where |
+|---|---|---|
+| `tab_files` `tab_uncommitted` `tab_git` `tab_changes` `tab_issues` | `1` … `5` | every view |
+| `help` / `quit` | `?` / `q` | every screen that lists them |
+| `refresh` | `r` | files, lists, issues |
+| `switch_focus` | `tab` | list ↔ viewer (files, changes, issues) |
+| `find_file` | `ctrl+p` | files |
+| `toggle_uncommitted` | `D` | files ↔ uncommitted |
+| `hidden_files` | `.` | files |
+| `down` / `up` | `j` `↓` / `k` `↑` | lists, files, diffs, issues, git |
+| `page_up` / `page_down` | `pgup` / `pgdn` | files, diffs, issues, git text |
+| `top` / `bottom` | `g` / `G` | files, diffs, issues, git text |
+| `open` | `enter` `l` | tree, changes list, issues list |
+| `close_dir` | `h` `←` | tree |
+| `search` | `/` | tree, files, issues |
+
+Files and diffs:
+
+| Action | Default | Action | Default |
+|---|---|---|---|
+| `next_match` / `prev_match` | `n` / `N` | `wrap` | `w` |
+| `scroll_left` / `scroll_right` | `←` / `→` | `toggle_diff` | `d` |
+| `markdown` | `m` | `fold` | `enter` |
+| `next_hunk` / `prev_hunk` | `n` / `N` | `next_file` / `prev_file` | `]` / `[` |
+| `split` | `s` | `file_list` | `f` |
+| `select_lines` | `v` | `send_review` | `S` |
+
+Issues: `pickup` `p`, `open_pr` `o`, `back_to_list` `h` `←`.
+
+Git view:
+
+| Action | Default | Action | Default |
+|---|---|---|---|
+| `git_next_panel` | `tab` `l` | `git_prev_panel` | `h` |
+| `git_open` (preview, hunks, lines) | `enter` | `git_back` | `esc` `h` |
+| `git_commit` | `c` | `git_amend` | `A` |
+| `git_push` / `git_pull` / `git_fetch` | `P` / `p` / `f` | `git_stage` (also resolve) | `space` |
+| `git_stage_all` | `a` | `git_discard` | `d` |
+| `git_tree` | `t` | `git_ignore` | `i` |
+| `git_stash` | `s` | `git_pop` | `g` |
+| `git_ours` / `git_theirs` / `git_both` | `o` / `t` / `b` | `git_checkout` | `space` `enter` |
+| `git_new_branch` | `n` | `git_delete` (branch, stash) | `D` |
+| `git_merge` | `M` | `git_rename` | `R` |
+| `git_range` | `v` | | |
 
 ## Send text to the lead
 

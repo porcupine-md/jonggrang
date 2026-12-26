@@ -1233,6 +1233,7 @@ dependencies = [
  "serde_json",
  "syntect",
  "tempfile",
+ "toml",
  "unicode-width",
 ]
 

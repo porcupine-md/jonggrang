@@ -74,6 +74,34 @@ impl Check {
     }
 }
 
+/// `[board.keys]` / `[viewer.keys]` in the candi config: unknown actions,
+/// bad keys and conflicts (each ignored, the default kept).
+pub(crate) fn keys_check(config: &Path) -> Check {
+    let (board, viewer) = jg_view::keys::load(config);
+    let problems: Vec<String> = board
+        .problems
+        .iter()
+        .chain(&viewer.problems)
+        .cloned()
+        .collect();
+    if !problems.is_empty() {
+        return check("keys", Level::Warn, problems.join("; ")).fix(format!(
+            "edit {} (action names: docs/keybindings.md)",
+            config.display()
+        ));
+    }
+    let n = board.rebinds() + viewer.rebinds();
+    if n == 0 {
+        check("keys", Level::Ok, "board and viewer keys: defaults")
+    } else {
+        check(
+            "keys",
+            Level::Ok,
+            format!("board and viewer keys: {n} action(s) rebound"),
+        )
+    }
+}
+
 /// `jonggrang doctor`.
 pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
     let mut checks = Vec::new();
@@ -106,6 +134,7 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
         checks.extend(lease_checks(&tasks, &leases, &agents));
         checks.extend(agent_checks(&agents, crate::style::now()));
     }
+    checks.push(keys_check(&candi::config_path()));
     checks.push(gitignore_check(root));
     checks.push(notify_check(root));
     checks.push(disk_check(&root.join(".jonggrang")));

@@ -119,7 +119,7 @@ All pages live in [docs/](docs/README.md).
 | [Onboarding](docs/onboarding.md) | `jonggrang onboard`, the setup wizard |
 | [Getting started](docs/guide.md) | first `up`, tasks and plans, starting and watching a team |
 | [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, watchdog, harnesses, `team apply`, restarting agents |
-| [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; sending text to the lead |
+| [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; rebinding them; sending text to the lead |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down` |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |

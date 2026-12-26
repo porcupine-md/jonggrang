@@ -857,6 +857,10 @@ impl App {
     // ─────────────────────────── input ───────────────────────────
 
     pub fn on_key(&mut self, k: KeyEvent) -> Flow {
+        // `[viewer.keys]`: a rebound key arrives as its action's default.
+        let Some(k) = crate::keys::remap_app(self, k) else {
+            return Flow::Continue;
+        };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if self.mode == Mode::Git {
             if ctrl && k.code == KeyCode::Char('c') && self.git.modal.take().is_some() {

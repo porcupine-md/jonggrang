@@ -92,33 +92,8 @@ fn clicking_a_header_tab_switches_the_view() {
     assert_eq!(a.mode, Mode::Files);
 }
 
-/// Every table a screen of the viewer can show.
 fn tables() -> Vec<(&'static str, &'static [Bind])> {
-    use crate::diffview::{JUMP_KEYS, KEYS};
-    use crate::review::{EDIT_KEYS, MENU_KEYS, QUEUE_KEYS, REVIEW_KEYS, SEL_KEYS};
-    let mut v: Vec<(&'static str, &'static [Bind])> = vec![
-        ("global", draw::GLOBAL_KEYS),
-        ("tree", draw::TREE_KEYS),
-        ("diffs list", draw::DIFFS_LIST_KEYS),
-        ("view", draw::VIEW_KEYS),
-        ("markdown", draw::MD_KEYS),
-        ("diff", draw::DIFF_KEYS),
-        ("uncommitted diff", draw::UNCOMMITTED_DIFF_KEYS),
-        ("commits", draw::COMMITS_LIST_KEYS),
-        ("commit diff", draw::COMMIT_DIFF_KEYS),
-        ("issues", crate::issuesview::ISSUES_LIST_KEYS),
-        ("issue", crate::issuesview::ISSUE_KEYS),
-        ("issues input", crate::issuesview::ISSUES_INPUT_KEYS),
-        ("diffview", KEYS),
-        ("jump", JUMP_KEYS),
-        ("select", SEL_KEYS),
-        ("edit", EDIT_KEYS),
-        ("menu", MENU_KEYS),
-        ("review", REVIEW_KEYS),
-        ("queue", QUEUE_KEYS),
-    ];
-    v.extend(crate::gitdraw::TABLES.iter().copied());
-    v
+    crate::keys::tables()
 }
 
 /// A label names the keys it stands for: every letter key appears in it.
@@ -233,4 +208,155 @@ fn hint_bar_snapshots_at_80_and_160_columns() {
         assert!(s.lines().last().unwrap().contains("? help"), "{s}");
     }
     snapshot("hint_bar", &out);
+}
+
+// ───────────── configurable keys ([viewer.keys]) ─────────────
+
+use crate::keys::{set_thread_keymaps, Keymap, BOARD_ACTIONS, VIEWER_ACTIONS};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+/// Tables with no configurable keys: text input, modals, help.
+const FIXED: &[&str] = &[
+    "issues input",
+    "jump",
+    "select",
+    "edit",
+    "menu",
+    "git confirm",
+    "git prompt",
+    "git choice",
+    "git commit",
+    "git message",
+    "git help",
+];
+
+fn viewer(cfg: &str) -> Keymap {
+    Keymap::from_config("viewer", VIEWER_ACTIONS, cfg)
+}
+
+fn ev(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+}
+
+#[test]
+fn every_table_has_a_distinct_name() {
+    for (name, t) in tables() {
+        assert_eq!(crate::keys::table_name(t), Some(name));
+    }
+}
+
+/// Every key of every configurable screen belongs to an action of that
+/// screen, and the defaults never put two actions on one key.
+#[test]
+fn every_key_has_an_action_and_defaults_do_not_conflict() {
+    let d = viewer("[viewer.keys]\n");
+    assert!(d.problems.is_empty(), "{:?}", d.problems);
+    let b = Keymap::from_config("board", BOARD_ACTIONS, "[board.keys]\n");
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    for (name, t) in tables() {
+        if FIXED.contains(&name) {
+            continue;
+        }
+        for x in t {
+            for k in x.keys {
+                assert!(
+                    VIEWER_ACTIONS
+                        .iter()
+                        .any(|a| a.tables.contains(&name) && a.keys.contains(k)),
+                    "{name}: {k:?} ({}) has no action",
+                    x.label
+                );
+            }
+        }
+    }
+    for a in VIEWER_ACTIONS {
+        for t in a.tables {
+            assert!(
+                tables().iter().any(|x| x.0 == *t),
+                "{}: no table {t}",
+                a.name
+            );
+        }
+    }
+}
+
+#[test]
+fn defaults_are_unchanged() {
+    let d = viewer("");
+    assert_eq!(d, Keymap::defaults("viewer", VIEWER_ACTIONS));
+    assert!(d.is_default());
+    for c in ['j', 'q', '/', 'D'] {
+        assert_eq!(d.remap("tree", ev(c)), Some(ev(c)));
+    }
+    assert_eq!(d.relabel("tree", "j/k", None), "j/k");
+    let (_t, root) = fixture();
+    let mut a = app(&root, None, false);
+    render(&mut a, 120, 20);
+    assert!(bar(draw::TREE_KEYS, false).contains(&("/", "find file", "find")));
+}
+
+/// A rebind works on the real screen and shows in its hint bar; the old
+/// key no longer does anything there.
+#[test]
+fn a_rebind_works_and_shows_in_the_hint_bar() {
+    let v = viewer("[viewer.keys]\nsearch = \"F\"\ndown = [\"J\", \"down\"]\n");
+    assert!(v.problems.is_empty(), "{:?}", v.problems);
+    set_thread_keymaps(Keymap::defaults("board", BOARD_ACTIONS), v);
+    let (_t, root) = fixture();
+    let mut a = app(&root, None, false);
+    a.focus = Focus::Tree;
+    let screen = render(&mut a, 160, 20);
+    let last = screen.lines().last().unwrap();
+    assert!(last.contains("F find"), "{last}");
+    assert!(
+        last.contains("J/k move") || last.contains("J/↓/k move"),
+        "{last}"
+    );
+    a.on_key(ev('/'));
+    assert!(a.input.is_none(), "the old key is free");
+    a.on_key(ev('F'));
+    assert!(a.input.is_some(), "the new key searches");
+    set_thread_keymaps(
+        Keymap::defaults("board", BOARD_ACTIONS),
+        Keymap::defaults("viewer", VIEWER_ACTIONS),
+    );
+}
+
+#[test]
+fn conflicts_unknown_actions_and_bad_keys_are_reported_and_ignored() {
+    let v = viewer("[viewer.keys]\nsearch = \"j\"\nbogus = \"x\"\nwrap = \"ctrl+\"\nquit = 3\n");
+    let p = v.problems.join("\n");
+    assert!(p.contains("`j` would take both down and search"), "{p}");
+    assert!(p.contains("unknown action `bogus`"), "{p}");
+    assert!(p.contains("wrap"), "{p}");
+    assert!(p.contains("quit = 3"), "{p}");
+    assert!(v.is_default(), "every bad entry is dropped");
+    assert_eq!(v.remap("tree", ev('j')), Some(ev('j')));
+    assert_eq!(v.remap("tree", ev('/')), Some(ev('/')));
+    // A broken file is candi's to report: defaults, no crash.
+    assert!(viewer("[viewer.keys\n").is_default());
+}
+
+#[test]
+fn rebinding_is_per_screen() {
+    let v = viewer("[viewer.keys]\ngit_discard = \"X\"\n");
+    assert!(v.problems.is_empty(), "{:?}", v.problems);
+    assert_eq!(v.remap("git files", ev('X')), Some(ev('d')));
+    assert_eq!(v.remap("git files", ev('d')), None);
+    // `d` in a file view is toggle_diff, untouched.
+    assert_eq!(v.remap("view", ev('d')), Some(ev('d')));
+    assert_eq!(v.relabel("git files", "d", Some(&[K::Ch('d')])), "X");
+    assert_eq!(v.relabel("view", "d", Some(&[K::Ch('d')])), "d");
+}
+
+#[test]
+fn docs_list_every_action() {
+    let doc = include_str!("../../../docs/keybindings.md");
+    for a in VIEWER_ACTIONS.iter().chain(BOARD_ACTIONS) {
+        assert!(
+            doc.contains(&format!("`{}`", a.name)),
+            "docs/keybindings.md misses `{}`",
+            a.name
+        );
+    }
 }
