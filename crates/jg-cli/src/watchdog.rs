@@ -22,6 +22,11 @@
 //!
 //! The board row shows `stuck: <reason>` while the record ([`stuck_key`])
 //! exists. Event `agent.recovered` when it ends.
+//!
+//! Before any of that, at `context_checkpoint` % (default 60, 0 = off) the
+//! agent is asked once per task to write a checkpoint note (`task_note`:
+//! done so far, files touched, what is left, how to verify), so the next
+//! holder can pick the task up ([`checkpoint`], `jg_core::task`).
 use crate::engine::{Engine, JONGGRANG};
 use crate::project::Project;
 use crate::restale::Restarter;
@@ -44,6 +49,10 @@ fn default_context_handoff() -> u8 {
     90
 }
 
+fn default_context_checkpoint() -> u8 {
+    60
+}
+
 fn yes() -> bool {
     true
 }
@@ -61,6 +70,10 @@ pub struct Config {
     /// Context use (percent) at which an agent is stuck.
     #[serde(default = "default_context_handoff")]
     pub context_handoff: u8,
+    /// Context use (percent) at which an agent holding a task is asked,
+    /// once per task, for a checkpoint note (`task_note`). 0 = off.
+    #[serde(default = "default_context_checkpoint")]
+    pub context_checkpoint: u8,
 }
 
 impl Default for Config {
@@ -69,6 +82,7 @@ impl Default for Config {
             enabled: true,
             stuck_minutes: default_stuck_minutes(),
             context_handoff: default_context_handoff(),
+            context_checkpoint: default_context_checkpoint(),
         }
     }
 }
@@ -92,6 +106,12 @@ impl Config {
         }
         if !(1..=100).contains(&self.context_handoff) {
             return Err(err("context_handoff", "must be a percent from 1 to 100"));
+        }
+        if self.context_checkpoint > 100 {
+            return Err(err(
+                "context_checkpoint",
+                "must be a percent from 1 to 100, or 0 for off",
+            ));
         }
         Ok(())
     }
@@ -432,6 +452,7 @@ fn round(
             tokens: tokens.get(&a.id).map_or(0, |u| u.tokens()),
             progress: progress_mark(p, &task),
         };
+        checkpoint(p, eng, cfg, a, &task)?;
         let track = st.tracks.entry(a.id.clone()).or_default();
         track.observe(&sample);
         for e in events.iter().filter(|e| by(e, a)) {
@@ -493,6 +514,52 @@ fn round(
     Ok(())
 }
 
+/// Ask `a` once per task for a checkpoint note when its context is at
+/// `context_checkpoint` % or more (and below `context_handoff`, where the
+/// stuck steps take over). Event `task.checkpoint_asked`.
+fn checkpoint(
+    p: &Project,
+    eng: &mut Engine,
+    cfg: &Config,
+    a: &AgentInfo,
+    task: &Task,
+) -> anyhow::Result<()> {
+    let Some(c) = a.context_used else {
+        return Ok(());
+    };
+    if !should_checkpoint(cfg, c) {
+        return Ok(());
+    }
+    let pct = (c * 100.0).round().clamp(0.0, 100.0) as u8;
+    if !p.ledger.ask_checkpoint(&task.id, &a.id, pct)? {
+        return Ok(());
+    }
+    p.inbox
+        .send(JONGGRANG, &a.id, &checkpoint_text(&task.id, pct))?;
+    eng.note(format!(
+        "{} asked for a checkpoint note on {} (context {pct}%)",
+        a.name, task.id
+    ));
+    Ok(())
+}
+
+/// Is context use `c` (0..=1) in the checkpoint band? Pure.
+pub fn should_checkpoint(cfg: &Config, c: f32) -> bool {
+    cfg.context_checkpoint > 0
+        && c >= f32::from(cfg.context_checkpoint) / 100.0
+        && c < cfg.context_frac()
+}
+
+/// The board's checkpoint request.
+pub fn checkpoint_text(task: &str, pct: u8) -> String {
+    format!(
+        "[jonggrang] checkpoint: your context is at {pct}% on {task}. Call task_note now with a \
+         short checkpoint: what is done, the files touched, what is left, how to verify. Then \
+         keep working. Whoever holds {task} next sees it (task_next, task_get), and \
+         task_handoff without a note reuses it."
+    )
+}
+
 /// The next recovery step for a stuck agent, when its time has come.
 #[allow(clippy::too_many_arguments)]
 fn step(
@@ -526,7 +593,8 @@ fn step(
                     &a.id,
                     &format!(
                         "[jonggrang] watchdog: you are still stuck on {} ({}). Call task_handoff \
-                         now with a note: what is done, what is left, what failed. Your edits stay.",
+                         now with a note: what is done, what is left, what failed (omit the note \
+                         to reuse your checkpoint note from task_note). Your edits stay.",
                         task.id, r.reason
                     ),
                 )?;

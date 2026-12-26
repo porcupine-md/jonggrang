@@ -68,7 +68,9 @@ fn pi_fallback(tool: &str) -> &'static str {
         "agent_forget" => "`jonggrang agent forget <agent>` / `jonggrang agent prune` (lead)",
         "agent_hide" => "`jonggrang agent hide <agent>` (lead)",
         "agent_show" => "`jonggrang agent show <agent>` (lead)",
-        "task_split" | "task_handoff" => "none yet: tell the lead with `jg_link_send`",
+        "task_split" | "task_handoff" | "task_note" => {
+            "none yet: tell the lead with `jg_link_send`"
+        }
         _ => "`jonggrang --help`",
     }
 }

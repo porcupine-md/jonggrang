@@ -35,7 +35,7 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 | claim the next task / show mine | `task_next`, `task_current` | `jg_task_next`, `jg_task_current` |
 | finish: gate, commit, learnings | `task_done` | `jg_task_done` |
 | give up, or wait for another task or path | `task_block`, `task_wait` | `jg_task_block`, `jg_task_wait` |
-| split my task / hand it off | `task_split`, `task_handoff` | none yet: `jg_link_send` the lead |
+| split my task / hand it off / checkpoint note | `task_split`, `task_handoff`, `task_note` | none yet: `jg_link_send` the lead |
 | message an agent / read my messages | `link_send`, `link_inbox` | `jg_link_send`, `jg_link_inbox` |
 | list agents, roles, tasks | `link_list` | `jg_link_list` |
 | ask for a leased file / release mine | `lease_request`, `lease_requests`, `lease_release` | `jg_lease_request`, `jg_lease_requests`, `jg_lease_release` |
@@ -82,7 +82,7 @@ it against the goal, then `review_approve {task}` (`done` once every lane it nee
 | `LEASE VIOLATION` after a Bash command | Undo exactly what your command changed in those files by hand. Never use `git checkout` or `git restore`: the holder may have uncommitted work there. Then handle it as LEASE GUARD. |
 | You need another task's output (API, type, file) | Call `task_wait {on: "tN", reason}` (or `{path, reason}`), then end your turn. You keep your task and leases. `not waiting: … already done` or `free now`: continue. Refused (cycle, blocked or review target): work around it, `link_send` the lead, or `task_block`. |
 | Prompt `▶ resume tN: …` | The wait is over. Re-read the files the other task touched (listed in the prompt) and the memory shown, then continue. Bad news (blocked, reclaimed, deadlock): work around it, ask the lead, wait again later, or `task_block`. |
-| The task is more than one assignee can finish | `task_split {keep_paths, parts}` keeps what you finish and queues the rest as new tasks (their paths must not overlap the ones you keep). Cannot finish at all: `task_handoff {note, to?}` puts it back with your note for the next assignee. |
+| The task is more than one assignee can finish | `task_split {keep_paths, parts}` keeps what you finish and queues the rest as new tasks (their paths must not overlap the ones you keep). Cannot finish at all: `task_handoff {note, to?}` puts it back with your note for the next assignee (no `note`: your latest `task_note` is reused). `[jonggrang] checkpoint: …` (context filling up): call `task_note {text}` (done, files touched, what is left, how to verify), then keep working; the next holder sees it in `task_next`/`task_get`. |
 | Inside `task_done`: gate failed / gate passed | Failed: the task is in `review`, its leases are released and it is not yours. Stop editing its files; `link_send lead` the failing check and the fix it needs (the lead can `jonggrang task retry tN`); then `task_next`. Passed while a reviewer is on the team: it waits in `approval` (commit made, leases released) until approved or sent back to you with a reason, queued for you first. |
 | `[Link: N message(s) received]` | Read every `From "name":` block, do what it asks, and reply only if a reply is needed. |
 | `task_done` refused: unread messages | The refusal shows them (now marked read). Act on them, then call `task_done` again. |

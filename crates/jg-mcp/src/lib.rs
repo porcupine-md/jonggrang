@@ -24,6 +24,7 @@ mod tools_agent;
 mod tools_cancel;
 mod tools_handoff;
 mod tools_lease;
+mod tools_note;
 mod tools_pane;
 mod tools_review;
 
@@ -489,6 +490,10 @@ impl Server<'_> {
         if let Some(a) = &t.assignee {
             v["assignee"] = json!(AgentNames::of(self.ledger).name(a));
         }
+        // The latest checkpoint note (task_note), for whoever holds it next.
+        if let Some(n) = tools_note::latest(self, &t.id) {
+            v["checkpoint"] = tools_note::note_json(self, &n);
+        }
         v
     }
 
@@ -523,6 +528,7 @@ impl Server<'_> {
                 return tools_agent::call(self, name, args)
                     .or_else(|| tools_review::call(self, name, args))
                     .or_else(|| tools_handoff::call(self, name, args))
+                    .or_else(|| tools_note::call(self, name, args))
                     .or_else(|| tools_lease::call(self, name, args))
                     .or_else(|| tools_cancel::call(self, name, args))
                     .or_else(|| tools_pane::call(self, name, args))
@@ -1178,13 +1184,13 @@ pub(crate) fn task_hint(t: &Task) -> String {
     )
 }
 
-/// Last `max_lines` lines, at most `max_chars` chars.
 /// Cap of a failed gate's output in the `task_done` reply. The ledger
 /// already sends a summary of about 150 lines (jg_core::gate::summary);
 /// this only bounds an output that is not one.
 const GATE_SUMMARY_LINES: usize = 170;
 const GATE_SUMMARY_CHARS: usize = 16_000;
 
+/// Last `max_lines` lines, at most `max_chars` chars.
 pub(crate) fn tail(s: &str, max_lines: usize, max_chars: usize) -> String {
     let s = s.trim_end();
     let lines: Vec<&str> = s.lines().collect();
@@ -1255,6 +1261,7 @@ pub fn tool_defs() -> Vec<Value> {
     defs.extend(tools_agent::defs());
     defs.extend(tools_review::defs());
     defs.extend(tools_handoff::defs());
+    defs.extend(tools_note::defs());
     defs.extend(tools_lease::defs());
     defs.extend(tools_cancel::defs());
     defs.extend(tools_pane::defs());
@@ -1419,6 +1426,8 @@ mod tests_cancel;
 mod tests_handoff;
 #[cfg(test)]
 mod tests_lease;
+#[cfg(test)]
+mod tests_note;
 #[cfg(test)]
 mod tests_pane;
 #[cfg(test)]

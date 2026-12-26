@@ -355,3 +355,117 @@ fn turned_off_does_nothing() {
     assert!(f.calls.borrow().is_empty());
     assert!(kinds(&w).is_empty());
 }
+
+// ── checkpoint notes
+
+#[test]
+fn checkpoint_band_and_config() {
+    let c = cfg();
+    assert_eq!(c.context_checkpoint, 60);
+    assert!(!should_checkpoint(&c, 0.59));
+    assert!(should_checkpoint(&c, 0.60));
+    assert!(should_checkpoint(&c, 0.89));
+    assert!(!should_checkpoint(&c, 0.90), "the stuck steps take over");
+    let off = Config {
+        context_checkpoint: 0,
+        ..cfg()
+    };
+    assert!(!should_checkpoint(&off, 0.75));
+    assert!(off.validate("").is_ok());
+    let bad = Config {
+        context_checkpoint: 101,
+        ..cfg()
+    };
+    let e = bad
+        .validate("watchdog:\n  context_checkpoint: 101\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 2: watchdog.context_checkpoint"), "{e}");
+    let c: Config = serde_yaml::from_str("context_checkpoint: 0").unwrap();
+    assert_eq!(c.context_checkpoint, 0);
+}
+
+fn asked(w: &World) -> usize {
+    w.p.ledger
+        .events_since(0)
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == jg_core::task::ASKED_EVENT)
+        .count()
+}
+
+#[test]
+fn checkpoint_is_asked_once_per_task_at_the_threshold() {
+    let w = world();
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    w.p.ledger
+        .heartbeat("a2", Some("working"), Some(0.55))
+        .unwrap();
+    round(&w, &mut eng, &f, 1000);
+    assert_eq!(asked(&w), 0);
+    assert!(inbox(&w, "a2").is_empty());
+
+    w.p.ledger
+        .heartbeat("a2", Some("working"), Some(0.63))
+        .unwrap();
+    round(&w, &mut eng, &f, 1000 + MIN);
+    let msg = inbox(&w, "a2").join("\n");
+    assert!(
+        msg.contains("context is at 63% on t1") && msg.contains("task_note"),
+        "{msg}"
+    );
+    assert_eq!(asked(&w), 1);
+    assert!(load(&w.p, "a2").is_none(), "a checkpoint is not stuck");
+
+    // Once per task and agent, even as the context keeps rising.
+    w.p.inbox
+        .ack(
+            &w.p.inbox
+                .unread("a2")
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    w.p.ledger
+        .heartbeat("a2", Some("working"), Some(0.75))
+        .unwrap();
+    round(&w, &mut eng, &f, 1000 + 2 * MIN);
+    assert_eq!(asked(&w), 1);
+    assert!(inbox(&w, "a2").is_empty());
+}
+
+#[test]
+fn checkpoint_off_or_watchdog_off_asks_nothing() {
+    let w = world();
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    w.p.ledger
+        .heartbeat("a2", Some("working"), Some(0.70))
+        .unwrap();
+    for c in [
+        Config {
+            context_checkpoint: 0,
+            ..cfg()
+        },
+        Config {
+            enabled: false,
+            ..cfg()
+        },
+    ] {
+        let mut st = State::default();
+        super::round(
+            &w.p,
+            &agents(&w),
+            &HashMap::new(),
+            &mut eng,
+            &mut st,
+            &f,
+            &c,
+            1000,
+        )
+        .unwrap();
+    }
+    assert_eq!(asked(&w), 0);
+    assert!(inbox(&w, "a2").is_empty());
+}

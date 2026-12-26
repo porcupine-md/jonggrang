@@ -47,6 +47,7 @@ watchdog:              # optional: on by default with these values
   enabled: true
   stuck_minutes: 15    # minutes of work with no progress before an agent is stuck
   context_handoff: 90  # context use (percent) at which an agent is stuck
+  context_checkpoint: 60 # context use (percent) at which it is asked for a checkpoint note; 0 = off
 ```
 
 **Tab kinds.** `kind:` says what a tab shows:
@@ -420,6 +421,15 @@ The watchdog never discards edits. The lead is told about every restart.
 The agent's board row shows `stuck: <reason>` until it recovers. The event
 log records `agent.stuck` and `agent.recovered` (see `jonggrang events`).
 The hook records each failed tool call as a `tool.failed` event.
+
+**Checkpoint note.** Earlier, when an agent that holds a task reaches
+`context_checkpoint` % context (default 60; 0 turns it off), the board asks
+it once per task to call `task_note {text}`: what is done, the files
+touched, what is left, how to verify. An agent may also call `task_note` at
+any time. The latest note is shown as `checkpoint` by `task_next`,
+`task_current` and `task_get` to whoever holds the task next, and
+`task_handoff` without a `note` reuses it. The event log records
+`task.checkpoint_asked` and `task.note`.
 
 Turn it off with `watchdog: {enabled: false}`.
 

@@ -42,12 +42,12 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "task_handoff",
-            "Give your current task up without finishing it. Uncommitted edits stay in the checkout; the touched-file list and leases stay with the task. note is stored and shown by task_next to the next assignee. If to is set, that agent is offered the task first.",
+            "Give your current task up without finishing it. Uncommitted edits stay in the checkout; the touched-file list and leases stay with the task. note is stored and shown by task_next to the next assignee; omit it to reuse your latest checkpoint note (task_note). If to is set, that agent is offered the task first.",
             json!({
-                "note": {"type": "string", "description": "What the next assignee needs to know (left as the task note; task_next shows it)."},
+                "note": {"type": "string", "description": "What the next assignee needs to know (left as the task note; task_next shows it). Omit to reuse the task's latest checkpoint note (task_note)."},
                 "to": {"type": "string", "description": "Agent id, name or alias who should get the task first. Omit to put it back on the queue for anyone."}
             }),
-            &["note"],
+            &[],
         ),
     ]
 }
@@ -61,8 +61,18 @@ pub(crate) fn call(srv: &Server, name: &str, args: &Map<String, Value>) -> Optio
     })
 }
 
+/// The project's SQLite ledger. Refused where the root has no database:
+/// opening would create one (e.g. in a test's working directory for a fake
+/// ledger's empty root).
 fn ledger(srv: &Server) -> Result<SqliteLedger, String> {
-    SqliteLedger::open(srv.ledger.root()).map_err(fmt_err)
+    let root = srv.ledger.root();
+    if root.as_os_str().is_empty() || !jg_core::db_path(root).exists() {
+        return Err(format!(
+            "not a jonggrang project: {:?} has no ledger database",
+            root
+        ));
+    }
+    SqliteLedger::open(root).map_err(fmt_err)
 }
 
 fn tell(srv: &Server, from: &str, to: &str, body: &str) -> Result<(), String> {
@@ -120,10 +130,26 @@ fn task_split(srv: &Server, args: &Map<String, Value>) -> ToolOut {
 }
 
 fn task_handoff(srv: &Server, args: &Map<String, Value>) -> ToolOut {
-    let note = req_str(args, "note")?;
+    let note = opt_str(args, "note")?.filter(|n| !n.trim().is_empty());
     let to = opt_str(args, "to")?;
     let me = srv.me()?;
     let l = ledger(srv)?;
+    let note = match note {
+        Some(n) => n,
+        None => {
+            let cur = srv.current(me)?;
+            match l.task_note(&cur.id).map_err(fmt_err)? {
+                Some(n) => n.text,
+                None => {
+                    return Err(format!(
+                        "task_handoff needs a note: task {} has no checkpoint note (task_note) \
+                         to reuse. Pass note: what is done, what is left, what failed.",
+                        cur.id
+                    ))
+                }
+            }
+        }
+    };
     let done = l.handoff_task(me, &note, to.as_deref()).map_err(fmt_err)?;
     if let Some(a) = &done.to {
         let body = format!(

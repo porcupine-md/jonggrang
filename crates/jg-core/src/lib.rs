@@ -19,6 +19,7 @@ pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
 pub mod review;
+pub mod task;
 pub mod usage;
 
 pub(crate) use agents::tx_agent_model;
