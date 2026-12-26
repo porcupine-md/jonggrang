@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub mod command;
 pub mod handler;
 pub mod pickup;
+pub mod relay;
 #[cfg(test)]
 mod tests;
 
