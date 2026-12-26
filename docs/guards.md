@@ -87,6 +87,25 @@ Two kinds of touched path stay out of the commit:
 | leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
 | back at HEAD | there is nothing to commit. |
 
+### Gate timeout and leftover processes
+
+The gate runs as `sh -c` in a process group of its own, with a 600 s
+timeout. Nothing it starts outlives it:
+
+- **Timeout**: the whole group is killed (`SIGKILL`), the gate fails with
+  `[gate timed out after 600s]`.
+- **Gate finished**: anything still running in the group (a backgrounded
+  server, a hung test binary) is killed. A gate cannot leave a daemon
+  behind on purpose.
+- **Jonggrang dies** (the MCP server or CLI running the gate is killed, even
+  with `SIGKILL`): the group is killed too. A small `sh` leads the group and
+  waits on a pipe that only jonggrang holds open; when the pipe closes it
+  runs `kill -KILL 0`. Without it, a test binary whose gate lost its parent
+  once ran for 19 hours as an orphan and grew to 44 GB.
+
+A process that calls `setsid` or moves to another process group leaves the
+gate's group and is not killed.
+
 ### Failed gate output
 
 A failed gate does not send its whole output to the agent: `cargo test`

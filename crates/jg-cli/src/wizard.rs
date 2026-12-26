@@ -1301,6 +1301,12 @@ pub fn interactive(
                 return Ok(go.then_some(p));
             }
             Err(e) => {
+                // At end of input every question takes its default, so
+                // asking again would fail the same way forever (a test
+                // once looped for 19 hours, growing `out` to 44 GB).
+                if inp.fill_buf()?.is_empty() {
+                    bail!("{e:#} (input ended before a valid answer)");
+                }
                 writeln!(out, "  {e:#}\n  (answer again)")?;
                 defaults = a;
             }
@@ -1526,6 +1532,31 @@ mod tests {
         std::io::Cursor::new(s.as_bytes().to_vec())
     }
 
+    /// Output for the interactive tests, capped at 1 MiB: past it every
+    /// write fails, so a question loop that never ends fails the test at
+    /// once instead of growing without bound (one ran 19 hours, 44 GB).
+    #[derive(Default)]
+    struct Capped(Vec<u8>);
+
+    impl Write for Capped {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() + b.len() > 1 << 20 {
+                return Err(std::io::Error::other("test output over 1 MiB: a loop?"));
+            }
+            self.0.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Capped {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.clone()).unwrap()
+        }
+    }
+
     fn loaded(src: &str) -> Loaded {
         Loaded {
             src: src.into(),
@@ -1633,7 +1664,7 @@ mod tests {
             exists: false,
             broken: None,
         };
-        let mut out = Vec::new();
+        let mut out = Capped::default();
         let a = interview(&mut feed(""), &mut out, &Answers::from_team(&l.team)).unwrap();
         assert_eq!(a, Answers::default());
         let p = plan(t.path(), &l, &a).unwrap();
@@ -1732,14 +1763,14 @@ env_passthrough: [DATABASE_URL]
         std::fs::write(&p, EDITED).unwrap();
         let l = loaded(EDITED);
         let flags = WizardArgs::default();
-        let mut out = Vec::new();
+        let mut out = Capped::default();
         // Every Enter keeps the file.
         let r = interactive(&mut feed(""), &mut out, &p, &l, &flags).unwrap();
         assert!(r.is_none());
-        assert!(String::from_utf8_lossy(&out).contains("no changes"));
+        assert!(out.text().contains("no changes"));
         // lead, workers=2, same? n, w1, w2, reviewer, profiles, max, then
         // Enter for the rest (… reuse_gone, placement), confirm.
-        let mut out = Vec::new();
+        let mut out = Capped::default();
         let plan = interactive(
             &mut feed("pi@high\n2\nn\nclaude\ncodex@low\nclaude:opus@max\n\n\n\n\n\n\n\n\n\ny\n"),
             &mut out,
@@ -1749,7 +1780,7 @@ env_passthrough: [DATABASE_URL]
         )
         .unwrap()
         .unwrap();
-        let out = String::from_utf8(out).unwrap();
+        let out = out.text();
         assert!(out.contains("[claude]"), "lead pre-filled: {out}");
         assert!(out.contains("-    harness: claude"), "diff shown: {out}");
         let t = &plan.team;
@@ -1772,7 +1803,7 @@ env_passthrough: [DATABASE_URL]
             .src
             .contains("# idle workers stop after 5 minutes"));
         // Bad answers are asked again; max below the agents re-asks all.
-        let mut out = Vec::new();
+        let mut out = Capped::default();
         let r = interactive(
             &mut feed(concat!(
                 "nosuch\n\n3\ny\n\n\n\n1\n\n\n\n\n\n\n\n",
@@ -1785,9 +1816,30 @@ env_passthrough: [DATABASE_URL]
         )
         .unwrap();
         assert!(r.is_none(), "declined");
-        let out = String::from_utf8(out).unwrap();
+        let out = out.text();
         assert!(out.contains("unknown harness \"nosuch\""), "{out}");
         assert!(out.contains("answer again"), "{out}");
+    }
+
+    /// Input that ends while the answers still fail (max below the agents)
+    /// is an error, not the same questions again forever.
+    #[test]
+    fn input_ending_on_a_bad_answer_is_an_error_not_a_loop() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("jonggrang.yaml");
+        std::fs::write(&p, EDITED).unwrap();
+        let l = loaded(EDITED);
+        let mut out = Capped::default();
+        let e = interactive(
+            &mut feed("\n3\ny\n\n\n\n1\n"),
+            &mut out,
+            &p,
+            &l,
+            &WizardArgs::default(),
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("input ended"), "{e:#}");
+        assert_eq!(out.text().matches("(answer again)").count(), 0);
     }
 
     #[test]

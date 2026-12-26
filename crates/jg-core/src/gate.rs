@@ -93,8 +93,48 @@ impl RawRun {
     }
 }
 
+/// The gate's process-group leader: `kill 0` signals its own group, the
+/// gate and everything it started. It waits on a pipe only this process
+/// writes, so it fires when the gate is over (we drop the pipe) and when
+/// jonggrang dies in any way, SIGKILL included (the kernel closes the pipe).
+/// A test binary orphaned by a dead parent once ran for 19 hours and grew
+/// to 44 GB; with the group killed nothing the gate started outlives it.
+/// Ignoring SIGTERM/SIGINT/SIGHUP keeps it alive until the pipe closes.
+const REAPER: &str = "trap '' TERM INT HUP; read -r _; kill -KILL 0";
+
+/// Start the reaper, leader of a new process group, or `None` when `sh`
+/// cannot start (then the group is only killed on timeout).
+fn reaper() -> Option<std::process::Child> {
+    Command::new("sh")
+        .args(["-c", REAPER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()
+}
+
+/// Kill the gate's process group: close the reaper's pipe and reap it.
+fn reap(reaper: Option<std::process::Child>, pgid: u32) {
+    match reaper {
+        Some(mut r) => {
+            drop(r.stdin.take());
+            let _ = r.wait();
+        }
+        None => {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pgid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 fn run_raw(root: &Path, cmd: &str, timeout: Duration, env: &[(String, String)]) -> Result<RawRun> {
-    let mut child = Command::new("sh")
+    let reaper = reaper();
+    let child = Command::new("sh")
         .arg("-c")
         .arg(format!("exec 2>&1\n{cmd}"))
         .current_dir(root)
@@ -102,9 +142,16 @@ fn run_raw(root: &Path, cmd: &str, timeout: Duration, env: &[(String, String)]) 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| Error::Other(format!("gate: spawn sh: {e}")))?;
+        .process_group(reaper.as_ref().map_or(0, |r| r.id() as i32))
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            reap(reaper, 0);
+            return Err(Error::Other(format!("gate: spawn sh: {e}")));
+        }
+    };
+    let pgid = reaper.as_ref().map_or(child.id(), |r| r.id());
     let mut out = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut keep: Vec<u8> = Vec::new();
@@ -137,18 +184,21 @@ fn run_raw(root: &Path, cmd: &str, timeout: Duration, env: &[(String, String)]) 
             Ok(Some(s)) => break Some(s),
             Ok(None) if Instant::now() >= deadline => {
                 timed_out = true;
-                let _ = Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
                 let _ = child.kill();
                 break child.wait().ok();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(e) => return Err(Error::Other(format!("gate: wait: {e}"))),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                reap(reaper, pgid);
+                return Err(Error::Other(format!("gate: wait: {e}")));
+            }
         }
     };
+    // Done or timed out: kill what the gate left running (a backgrounded
+    // server, a hung test binary), which also ends the output pipe.
+    reap(reaper, pgid);
     let mut output = reader.join().unwrap_or_default();
     let exit = if timed_out {
         output.extend_from_slice(
@@ -546,5 +596,106 @@ mod tests {
         let r = run_gate(d.path(), "sleep 30", Duration::from_millis(300)).unwrap();
         assert!(!r.passed && r.output.contains("timed out"));
         assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Whether `pid` is gone, polled for up to 10 s (a killed orphan is
+    /// reaped by init shortly after).
+    fn gone(pid: &str) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !alive {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    fn pid_in(f: &Path) -> String {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(s) = std::fs::read_to_string(f) {
+                if s.ends_with('\n') {
+                    return s.trim().to_string();
+                }
+            }
+            assert!(Instant::now() < end, "no pid in {}", f.display());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A gate that starts a grandchild in the background and then hangs:
+    /// the timeout must kill the grandchild too, not only `sh`.
+    #[test]
+    fn a_timeout_kills_the_gates_grandchildren() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let r = run_gate(
+            d.path(),
+            "sleep 300 & echo $! > pid.txt; sleep 300",
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!(!r.passed && r.output.contains("timed out"));
+        assert!(t.elapsed() < Duration::from_secs(10), "no hang on the pipe");
+        let pid = pid_in(&d.path().join("pid.txt"));
+        assert!(gone(&pid), "grandchild {pid} outlived the gate");
+    }
+
+    /// A gate that passes but leaves a process running (holding the output
+    /// pipe): it is killed and the gate returns at once.
+    #[test]
+    fn a_finished_gate_leaves_nothing_running() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let r = run_gate(
+            d.path(),
+            "sleep 300 & echo $! > pid.txt; echo ok",
+            GATE_TIMEOUT,
+        )
+        .unwrap();
+        assert!(r.passed, "{}", r.output);
+        assert!(t.elapsed() < Duration::from_secs(10), "no hang on the pipe");
+        let pid = pid_in(&d.path().join("pid.txt"));
+        assert!(gone(&pid), "background process {pid} outlived the gate");
+    }
+
+    const HELPER: &str = "JG_TEST_GATE_PARENT_DIR";
+
+    /// Not a test on its own: the gate's parent in
+    /// [`a_dead_parent_takes_the_gate_with_it`] (a no-op without its env).
+    #[test]
+    fn gate_parent_helper() {
+        let Some(dir) = std::env::var_os(HELPER) else {
+            return;
+        };
+        let _ = run_gate(
+            Path::new(&dir),
+            "sleep 300 & echo $! > pid.txt; sleep 300",
+            GATE_TIMEOUT,
+        );
+    }
+
+    /// The parent running a gate is SIGKILLed (a dead MCP server or CLI):
+    /// the gate's whole process group dies with it, no orphan stays behind.
+    #[test]
+    fn a_dead_parent_takes_the_gate_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gate::tests::gate_parent_helper", "--nocapture"])
+            .env(HELPER, d.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = pid_in(&d.path().join("pid.txt"));
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        assert!(gone(&pid), "gate grandchild {pid} outlived its dead parent");
     }
 }
