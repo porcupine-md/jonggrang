@@ -7,6 +7,59 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-26
+
+### Added
+
+- Themes: the board and the file viewer follow the candi theme
+  (`[theme] name` in `~/.config/candi/config.toml`, with `auto_switch`
+  picking `dark_name` or `light_name`). One shared palette with semantic
+  roles (accent, muted, ok, info, warn, error, review, borders, diff
+  backgrounds) is built from candi's own theme definitions for every
+  built-in theme. With no config the default is `catppuccin`.
+  `JONGGRANG_THEME=<name>` previews a theme on jonggrang's screens only.
+  See [docs/themes.md](docs/themes.md).
+- Phone use: SSH from a phone terminal app, `jonggrang attach` and
+  `jonggrang compact on`. The e2e scenario `e2e/33-phone-compact.yaml`
+  checks the board and the pane menu at 46x30. See
+  [docs/phone.md](docs/phone.md).
+- `jonggrang e2e run` accepts a scenario path as well as a name.
+
+### Changed
+
+- The board draws every colour by role: headings in accent, the
+  progress bar in accent then ok, rounded popups, status words and
+  glyphs in their status colour. Running tasks are info (cyan with the
+  `terminal` theme) instead of yellow. The text board and the status
+  words of other commands (`task list`, `link list`, `up`) follow the
+  theme too.
+- The viewer (header, hints, tree, code, markdown, diff, Git, Changes,
+  Issues, popups) draws with the palette, and syntax highlighting picks
+  a dark or light theme to match it (`base16-ocean` stays for
+  `terminal`).
+- The board fits phone terminals down to 46 columns: agent rows and
+  task ids keep their room, prompts and help wrap, header counts
+  shorten. The viewer header shows only keys for inactive tabs when
+  narrow.
+- `Esc` no longer quits the board; `q` does. A stray `Esc` from a phone
+  keyboard's extra key row left the board pane closed.
+
+### Docs
+
+- New [docs/themes.md](docs/themes.md) (picking a theme, the palette
+  roles, the board and the viewer) and [docs/phone.md](docs/phone.md)
+  (apps, compact mode, the keys that matter, screenshots), linked from
+  the docs index, the README and docs/remote.md.
+- jonggrang.dev: the docs pages are rebuilt, the home page has a
+  three.js animation of how a team works, and a "Works from your phone"
+  block links the phone page.
+
+### Upgrade notes
+
+- The board and the viewer change colour to the candi theme
+  (`catppuccin` when there is no config). Set `name = "terminal"` under
+  `[theme]` in `~/.config/candi/config.toml` to keep the old ANSI look.
+
 ## [0.36.0] - 2026-12-26
 
 ### Added
@@ -655,6 +708,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.37.0]: https://github.com/porcupine-md/jonggrang/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/porcupine-md/jonggrang/compare/v0.35.1...v0.36.0
 [0.35.1]: https://github.com/porcupine-md/jonggrang/compare/v0.35.0...v0.35.1
 [0.35.0]: https://github.com/porcupine-md/jonggrang/compare/v0.34.0...v0.35.0
