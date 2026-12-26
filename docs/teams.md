@@ -199,6 +199,8 @@ jonggrang team apply --dry-run            # after editing jonggrang.yaml: what w
 jonggrang team apply                      # ... do it (busy agents when idle; `--now` restarts them now)
 jonggrang compact on                      # small screen: hide workers/reviewers, board to its own tab (placement pane/role)
 jonggrang compact off                     # ... undo exactly that (`compact status [--json]` shows it)
+jonggrang board hide                      # take the board out of the layout; it keeps running
+jonggrang board show                      # ... put it back (`board toggle`, `board status [--json]`)
 ```
 
 **Reuse.** `agent add` first looks for a gone agent that holds no task and
@@ -258,6 +260,30 @@ Gone agents (stopped, or their pane died) are not started by `--idle` or
 candi's space menu has **Restart agents…**: idle only, or all, with the
 number of working agents named. Each shows its plan for confirmation
 ([keybindings](keybindings.md)).
+
+## Hide the board
+
+`ctrl+b A` (candi action `toggle_board`, rebind it under `[keys]` in
+`~/.config/candi/config.toml`), **Hide board** in the pane or space menu, or
+`jonggrang board hide` takes the board pane out of the layout. Like `agent
+hide`, the pane is parked on the `hidden` tab: the board process keeps
+running, so rounds, kickoffs, notifications, auto-restart and lead updates
+go on. `ctrl+b A` again, **Show board**, `ctrl+b a` or `jonggrang board show`
+puts it back at the same place and size:
+
+- in an agents tab that places the board (`board: right|bottom`), that tab
+  runs with `board: none` while it is hidden and gets its layout back;
+- anywhere else (a board split off with `ctrl+b a`), it goes back beside the
+  pane it sat next to, with the same split direction and ratio; a tab that
+  closed meanwhile is reopened.
+
+Where it was is kept in the project's ledger (`board status [--json]`), so a
+detach/attach or another client sees the same state.
+`layout reset` shows a hidden board first. While it is hidden, the space's
+entry in the sidebar gets an extra line with a team summary, e.g. `5/6 done
+· 1 running · 1 approval · 1 blocked`. It is the space metadata token
+`$jonggrang_team`; if your `[ui.sidebar.spaces] rows` place that token
+themselves, it shows there instead.
 
 ## After a reinstall
 
