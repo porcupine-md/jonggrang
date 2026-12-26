@@ -7,6 +7,69 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-26
+
+### Added
+
+- `ctrl+b A` hides and shows the board like the sidebar (`jonggrang
+  board hide|show|toggle|status`, and Hide board / Show board in the
+  pane and space menus). The board keeps running while hidden, and the
+  sidebar shows a team summary line for it.
+- Board and viewer keys are configurable in `[board.keys]` and
+  `[viewer.keys]` of the candi config. Hint bars and `?` help follow
+  the bindings, and `jonggrang doctor` reports bad keys and conflicts.
+  See [docs/keybindings.md](docs/keybindings.md).
+- Workers restart with a fresh session after each accepted task
+  (`fresh_after_task`, on by default; also `fresh_after_task_min` and
+  `fresh_after_reviews`). See [docs/teams.md](docs/teams.md).
+- `agent add --fresh` without a name reuses a gone worker's name. A gone
+  worker that was too full (`restart_fresh_above`, default 70%) restarts
+  fresh with a handoff note, and task-less gone workers are pruned
+  automatically (`prune_gone_after`, default 30 min).
+- A checkpoint note at 60% context: the watchdog asks the holder for a
+  `task_note` once (`context_checkpoint`), and the next holder sees it.
+  `task_handoff` reuses it when no note is given.
+- A hook hint when an agent reads a whole large file (`large_read_lines`,
+  default 800).
+- `task add` and `task_add` warn when a task looks too big for one
+  context.
+- `task cancel --replaced-by` and `jonggrang memory drop <id>`.
+
+### Changed
+
+- A failed gate sends a short summary (failing tests, errors, the last
+  lines) and keeps the full log in `.jonggrang/gates/`.
+- `task cancel` keeps the task's memory notes. The replacement task
+  commits them when it passes its gate.
+- The board nudges idle workers to a ready task also when the team has
+  no lead.
+- `task_done` on a stale MCP server runs with a warning when the
+  reinstalled binary is the same or newer; older binaries are still
+  refused. `jonggrang --version` shows the build commit.
+- `task_done` commits an in-progress merge, keeping its parents.
+- After a passed `task_done`, workers end their turn; the board prompts
+  them with the next task.
+- A rejected review's message names the task, the reviewer's note and
+  the commit.
+
+### Fixed
+
+- Gates kill their whole process group, so test binaries cannot
+  outlive them.
+- The interactive wizard test no longer hangs when input ends on a bad
+  answer.
+- The `board_reexec` tests no longer flake.
+
+### Docs
+
+- Copy mode and keyboard scrolling in
+  [docs/keybindings.md](docs/keybindings.md).
+- Gate output, leftover processes and large reads in
+  [docs/guards.md](docs/guards.md); nudges, fresh restarts and the
+  checkpoint in [docs/teams.md](docs/teams.md); stale binaries in
+  [docs/update.md](docs/update.md); task sizing in
+  [docs/guide.md](docs/guide.md).
+
 ## [0.37.0] - 2026-12-26
 
 ### Added
@@ -708,6 +771,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.38.0]: https://github.com/porcupine-md/jonggrang/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/porcupine-md/jonggrang/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/porcupine-md/jonggrang/compare/v0.35.1...v0.36.0
 [0.35.1]: https://github.com/porcupine-md/jonggrang/compare/v0.35.0...v0.35.1
