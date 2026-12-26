@@ -104,7 +104,10 @@ Each poll reads:
 
 - **GitHub**: open issues assigned to the bot (and who assigned them), and
   the repository's issue comments since the last poll, which cover issues
-  and pull requests. Inline review comments on a diff are not read.
+  and pull requests. Inline review comments on a diff are not read. GitHub
+  filters these on the time a comment was last *updated*, and the bot reads
+  at most 100 a poll: if more than 100 comments arrive between two polls,
+  the rest are skipped. Lower `interval` on a very busy repository.
 - **GitLab**: open issues assigned to the bot (who assigned them comes from
   the issue's system note), and the bot's to-do list for the project, where
   GitLab puts every mention of it. The bot leaves the to-dos pending.

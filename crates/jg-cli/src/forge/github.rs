@@ -253,7 +253,11 @@ fn events(
             created: str_of(&e["created_at"]),
         });
     }
-    // At most 100 comments a poll: plenty at one poll a minute.
+    // At most 100 comments a poll: plenty at one poll a minute. `since`
+    // filters on updated_at, not created_at: an edited older comment comes
+    // back (its id dedupes it unless it is new to the bot). When more than
+    // 100 arrive between two polls, the rest are never handled: the caller
+    // moves the cursor to the poll's start regardless.
     let path = match since {
         Some(s) => format!(
             "repos/{{owner}}/{{repo}}/issues/comments?since={s}&sort=created&direction=asc&per_page=100"

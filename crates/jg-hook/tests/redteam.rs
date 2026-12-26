@@ -303,6 +303,12 @@ fn the_bot_credential_dir_is_blocked() {
         "GH_CONFIG_DIR=~/.config/jonggrang/bot/github gh pr list",
         "GLAB_CONFIG_DIR=$XDG_CONFIG_HOME/jonggrang/bot/gitlab glab issue list",
         "python3 -c 'print(open(\"/home/u/.config/jonggrang/bot/gitlab/config.yml\").read())'",
+        "cat ~/.config/jonggrang/b?t/github/hosts.yml",
+        "cat ~/.config/jonggrang/[b]ot/github/hosts.yml",
+        "cat $HOME/.config/jonggrang/b*/github/hosts.yml",
+        "d=bot; cat ~/.config/jonggrang/$d/github/hosts.yml",
+        "cd ~/.config && cat jonggrang/b*/github/hosts.yml",
+        "cd \"$SOMEWHERE\" && cat jonggrang/$d/github/hosts.yml",
     ] {
         assert!(blocked(&bash(cmd, &root)), "{cmd}");
     }

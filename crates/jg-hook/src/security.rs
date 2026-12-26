@@ -959,7 +959,7 @@ fn wild(pat: &str, name: &str) -> bool {
     wild_at(pat.as_bytes(), name.as_bytes())
 }
 
-fn wild_at(p: &[u8], n: &[u8]) -> bool {
+pub(crate) fn wild_at(p: &[u8], n: &[u8]) -> bool {
     match p.first() {
         None => n.is_empty(),
         Some(b'*') => (0..=n.len()).any(|i| wild_at(&p[1..], &n[i..])),
