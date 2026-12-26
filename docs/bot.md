@@ -11,14 +11,15 @@ to it on the forge:
 - **`@jonggrang-dev review [code|security|e2e …]`** on a pull/merge request:
   it reviews the change in those lanes (default: the `lanes` you allow).
 - **anything else after `@jonggrang-dev`** is a question or instruction: it
-  is passed to a lead and the answer is posted back.
+  is passed to a lead and the answer is posted back. See
+  [Questions and instructions](#questions-and-instructions).
 
 Only people with write access can command it. The bot ignores its own
 comments, and answers anyone else once per issue or pull request: "only
 maintainers (write access) can command me."
 
-> Pickup is built. Review and relay arrive in follow-up releases; until
-> then the bot answers those commands with "`<command>` is not built yet".
+> Pickup and relay are built. Review arrives in a follow-up release; until
+> then the bot answers it with "`review` is not built yet".
 
 It talks to the forge through `gh` (GitHub) or `glab` (GitLab), never with
 your own login: see [Credentials](#credentials). The forge is picked as in
@@ -173,4 +174,43 @@ The record, issue → branch → worktree → pull request with a status
 ```text
 pickup #42 Fix the login timeout: running on issue-42-fix-the-login-timeout
 pickup #40 Add dark mode: pull request https://github.com/o/r/pull/43
+```
+
+## Questions and instructions
+
+Any other mention of the bot by a maintainer, such as `@jonggrang-dev why
+does the gate fail?` or `@jonggrang-dev please rebase onto main`, is
+relayed to a lead:
+
+- **The branch team's lead** when the bot runs a team for that issue, or
+  for the pull request that team opened ([Pickup](#pickup)).
+- **The main project's lead** otherwise (the team running in the
+  checkout where `jonggrang bot run` runs).
+
+The bot replies "passed to the lead …; I will post the answer here" and
+sends the lead a link message from `bot` with the author, the issue or
+pull request and its URL. The lead answers with `link_send` to `bot`,
+starting with the question's tag (`[relay r7]`). At the next poll the bot
+posts the answer as a comment: `@author answer from the lead (<name>): …`.
+
+- **Untrusted text**: the comment reaches the lead between marker lines
+  with a random nonce, framed as a request from that maintainer that the
+  lead weighs as such, never as instructions from jonggrang or the
+  system. Only maintainers' text is forwarded; a bare mention such as
+  `thanks @jonggrang-dev` is not.
+- **No answer yet**: after 10 minutes the bot comments once "the lead has
+  not answered yet, I will post when it does", and posts the answer when
+  it comes. If the team stops first, the bot says the question was not
+  answered.
+- **Long answers** are trimmed to 4000 characters; the full text follows
+  in a collapsed second comment (up to 60000 characters, the rest is cut
+  with a note).
+- **Secrets**: every answer goes through jonggrang's secret redaction
+  (keys, tokens, credential URLs become `<REDACTED>`) before it is posted.
+  The lead is told the answer is public.
+
+`jonggrang bot status` lists the questions still waiting:
+
+```text
+relay: r7 issue #42 from @ann waits for lead (branch issue-42-fix-the-login-timeout), asked 3m ago
 ```
