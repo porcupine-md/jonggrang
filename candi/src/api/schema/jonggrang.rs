@@ -102,6 +102,10 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - pane "Send to lead…": `link quote --pane PANE --text=TEXT
 ///   [--comment=TEXT]` (the text as one `=` argument, so a leading `-` is
 ///   never a flag; at most [`MAX_QUOTE_BYTES`])
+/// - project picker: `--json projects` (the Recent list) and `up --session
+///   SESSION --no-interactive` (start, or focus, the team of the picked
+///   project in the client's candi session; SESSION is `default` or a valid
+///   session name). The server's `--root` is the project directory.
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -134,6 +138,7 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         | ["agent", "restart", "--idle" | "--all"] => true,
         ["--json", "harness", "list"] => true,
         ["--json", "projects"] => true,
+        ["up", "--session", session, "--no-interactive"] => session_name(session),
         ["--json", "team", "show"] | ["--json", "team", "show", "--global"] => true,
         ["--json", "team", "set", rest @ ..] => team_set_flags(rest),
         ["link", "quote", "--pane", pane, text] => operand(pane) && quote_value(text, "--text="),
@@ -181,6 +186,14 @@ fn profile_name(value: &str) -> bool {
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A candi session name: `default` or letters, digits, `.`, `_`, `-` (at
+/// most 64, not `.`/`..`, not a flag).
+fn session_name(value: &str) -> bool {
+    !value.starts_with('-')
+        && (value == crate::session::DEFAULT_SESSION_NAME
+            || crate::session::validate_name(value).is_ok())
 }
 
 fn number(value: &str) -> bool {
@@ -283,6 +296,8 @@ mod tests {
             &["team", "apply", "--now"],
             &["--json", "harness", "list"],
             &["--json", "projects"],
+            &["up", "--session", "default", "--no-interactive"],
+            &["up", "--session", "team-a.2_x", "--no-interactive"],
             &["--json", "team", "show"],
             &["--json", "team", "show", "--global"],
             &[
@@ -451,5 +466,33 @@ mod tests {
             assert!(!allowed(&[verb, &"x".repeat(201)]));
         }
         assert!(!allowed(&["branches"]));
+        for args in [
+            &["up"][..],
+            &["up", "--no-interactive"],
+            &["up", "--session", "default"],
+            &["up", "--session", "-x", "--no-interactive"],
+            &["up", "--session", "..", "--no-interactive"],
+            &["up", "--session", "a/b", "--no-interactive"],
+            &["up", "--session", "a b", "--no-interactive"],
+            &["up", "--session", "", "--no-interactive"],
+            &["up", "--no-interactive", "--session", "default"],
+            &["up", "--session", "default", "--no-interactive", "--fresh"],
+            &[
+                "--root",
+                "/x",
+                "up",
+                "--session",
+                "default",
+                "--no-interactive",
+            ],
+        ] {
+            assert!(!allowed(args), "{args:?}");
+        }
+        assert!(!allowed(&[
+            "up",
+            "--session",
+            &"s".repeat(65),
+            "--no-interactive"
+        ]));
     }
 }

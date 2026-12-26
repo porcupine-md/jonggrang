@@ -4,10 +4,13 @@
 //! A job runs on its own thread; the request answers at once with a job id and
 //! the client polls. Jobs live in a process-wide table: finished jobs are
 //! removed when polled, or after `UNCLAIMED_TTL` when nobody polls them.
+//! While a job runs, a poll returns the tail of its output so far
+//! (`progress`), so a client can show a long command (`up`) working.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
@@ -25,6 +28,8 @@ const UNCLAIMED_TTL: Duration = Duration::from_secs(600);
 /// stdout is returned whole up to this size (the ledger query is JSON), then tailed.
 const STDOUT_MAX_BYTES: usize = 256 * 1024;
 const STDERR_MAX_BYTES: usize = 16 * 1024;
+/// The live output tail (stdout and stderr interleaved) a running job keeps.
+const PROGRESS_MAX_BYTES: usize = 8 * 1024;
 
 /// jonggrang identity variables of the server process: they would point the
 /// command at whatever agent or project launched the server.
@@ -33,9 +38,13 @@ const SCRUBBED_VARS: [&str; 4] = ["JG_ROOT", "JG_AGENT", "JG_ROLE", "JG_KIND"];
 #[derive(Default)]
 struct Jobs {
     next: u64,
-    running: HashSet<String>,
+    /// Running jobs and the tail of their output so far.
+    running: HashMap<String, Progress>,
     finished: HashMap<String, (Instant, JonggrangExecOutcome)>,
 }
+
+/// The bounded output tail of a running job, shared with its reader threads.
+type Progress = Arc<Mutex<Vec<u8>>>;
 
 static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(Mutex::default);
 
@@ -108,16 +117,18 @@ fn start_job_with(exe: PathBuf, params: &JonggrangExecParams) -> Result<String, 
         }
         jobs.next = jobs.next.wrapping_add(1);
         let job = format!("jg-{}-{}", std::process::id(), jobs.next);
-        jobs.running.insert(job.clone());
-        job
+        let progress = Progress::default();
+        jobs.running.insert(job.clone(), progress.clone());
+        (job, progress)
     };
+    let (job, progress) = job;
     let root = params.root.clone();
     let args = params.args.clone();
     let thread_job = job.clone();
     let spawned = std::thread::Builder::new()
         .name("jonggrang-exec".into())
         .spawn(move || {
-            let outcome = run(&exe, &root, &args);
+            let outcome = run(&exe, &root, &args, &progress);
             let mut jobs = lock_jobs();
             jobs.running.remove(&thread_job);
             jobs.finished.insert(thread_job, (Instant::now(), outcome));
@@ -132,7 +143,7 @@ fn start_job_with(exe: PathBuf, params: &JonggrangExecParams) -> Result<String, 
     Ok(job)
 }
 
-fn run(exe: &Path, root: &str, args: &[String]) -> JonggrangExecOutcome {
+fn run(exe: &Path, root: &str, args: &[String], progress: &Progress) -> JonggrangExecOutcome {
     let mut command = std::process::Command::new(exe);
     command
         .arg("--root")
@@ -140,24 +151,79 @@ fn run(exe: &Path, root: &str, args: &[String]) -> JonggrangExecOutcome {
         .args(args)
         .current_dir(root)
         .env("NO_COLOR", "1")
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     for name in SCRUBBED_VARS {
         command.env_remove(name);
     }
-    match command.output() {
-        Ok(output) => JonggrangExecOutcome {
-            success: output.status.success(),
-            exit_code: output.status.code(),
-            stdout: tail(&output.stdout, STDOUT_MAX_BYTES),
-            stderr: tail(&output.stderr, STDERR_MAX_BYTES),
+    let failed = |err: std::io::Error| JonggrangExecOutcome {
+        success: false,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: format!("run jonggrang: {err}"),
+    };
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => return failed(err),
+    };
+    let stdout = child
+        .stdout
+        .take()
+        .map(|pipe| read_tracked(pipe, STDOUT_MAX_BYTES, progress.clone()));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| read_tracked(pipe, STDERR_MAX_BYTES, progress.clone()));
+    let status = child.wait();
+    let collect = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        reader
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    };
+    let (stdout, stderr) = (collect(stdout), collect(stderr));
+    match status {
+        Ok(status) => JonggrangExecOutcome {
+            success: status.success(),
+            exit_code: status.code(),
+            stdout: tail(&stdout, STDOUT_MAX_BYTES),
+            stderr: tail(&stderr, STDERR_MAX_BYTES),
         },
-        Err(err) => JonggrangExecOutcome {
-            success: false,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: format!("run jonggrang: {err}"),
-        },
+        Err(err) => failed(err),
     }
+}
+
+/// Read `pipe` to its end on a thread: keep its end (at least `max` bytes,
+/// cut by [`tail`] later) and append every chunk to `progress`, bounded to
+/// about [`PROGRESS_MAX_BYTES`].
+fn read_tracked(
+    mut pipe: impl Read + Send + 'static,
+    max: usize,
+    progress: Progress,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            kept.extend_from_slice(&chunk[..read]);
+            if kept.len() > max * 2 {
+                kept.drain(..kept.len() - max);
+            }
+            let mut shared = progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.extend_from_slice(&chunk[..read]);
+            if shared.len() > PROGRESS_MAX_BYTES * 2 {
+                let excess = shared.len() - PROGRESS_MAX_BYTES;
+                shared.drain(..excess);
+            }
+        }
+        kept
+    })
 }
 
 /// The last `max` bytes of `bytes` as text, cut at a line start when possible.
@@ -173,14 +239,25 @@ fn tail(bytes: &[u8], max: usize) -> String {
     String::from_utf8_lossy(cut).into_owned()
 }
 
-/// `Ok(None)` while the job runs; a finished job is handed out once.
-pub(crate) fn poll_job(job: &str) -> Result<Option<JonggrangExecOutcome>, ExecError> {
+/// How a polled job stands.
+#[derive(Debug)]
+pub(crate) enum JobPoll {
+    /// Still running: the tail of its output so far.
+    Running(String),
+    /// Finished; handed out once.
+    Finished(JonggrangExecOutcome),
+}
+
+pub(crate) fn poll_job(job: &str) -> Result<JobPoll, ExecError> {
     let mut jobs = lock_jobs();
     if let Some((_, outcome)) = jobs.finished.remove(job) {
-        return Ok(Some(outcome));
+        return Ok(JobPoll::Finished(outcome));
     }
-    if jobs.running.contains(job) {
-        return Ok(None);
+    if let Some(progress) = jobs.running.get(job) {
+        let bytes = progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return Ok(JobPoll::Running(tail(&bytes, PROGRESS_MAX_BYTES)));
     }
     Err(("not_found", format!("no jonggrang job {job:?}")))
 }
@@ -265,13 +342,20 @@ impl App {
         params: JonggrangExecResultParams,
     ) -> String {
         match poll_job(&params.job) {
-            Ok(outcome) => encode_success(
-                id,
-                ResponseResult::JonggrangExecResult {
-                    job: params.job,
-                    outcome,
-                },
-            ),
+            Ok(poll) => {
+                let (outcome, progress) = match poll {
+                    JobPoll::Running(progress) => (None, Some(progress)),
+                    JobPoll::Finished(outcome) => (Some(outcome), None),
+                };
+                encode_success(
+                    id,
+                    ResponseResult::JonggrangExecResult {
+                        job: params.job,
+                        outcome,
+                        progress,
+                    },
+                )
+            }
             Err((code, message)) => encode_error(id, code, message),
         }
     }
@@ -291,7 +375,7 @@ mod tests {
     fn wait(job: &str) -> JonggrangExecOutcome {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(outcome) = poll_job(job).expect("job known") {
+            if let JobPoll::Finished(outcome) = poll_job(job).expect("job known") {
                 return outcome;
             }
             assert!(Instant::now() < deadline, "job {job} did not finish");
@@ -352,6 +436,49 @@ mod tests {
         assert_eq!(outcome.stderr.trim(), "oops");
         // Handed out once.
         assert_eq!(poll_job(&job).unwrap_err().0, "not_found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_job_reports_its_output_so_far() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("candi-jg-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-jonggrang");
+        let gate = dir.join("gate");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\necho starting lead\necho warn >&2\nwhile [ ! -e '{}' ]; do sleep 0.02; done\necho done\n",
+                gate.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
+
+        let job = start_job_with(exe, &params(&root, &["up"])).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match poll_job(&job).expect("job known") {
+                JobPoll::Running(progress)
+                    if progress.contains("starting lead") && progress.contains("warn") =>
+                {
+                    break
+                }
+                JobPoll::Running(_) => {}
+                JobPoll::Finished(outcome) => panic!("finished early: {outcome:?}"),
+            }
+            assert!(Instant::now() < deadline, "no progress");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(&gate, "").unwrap();
+        let outcome = wait(&job);
+        assert!(outcome.success);
+        assert_eq!(outcome.stdout, "starting lead\ndone\n");
+        assert_eq!(outcome.stderr, "warn\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

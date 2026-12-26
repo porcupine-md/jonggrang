@@ -655,6 +655,10 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                // A project's loading screen covers the focused space.
+                if self.route_project_up_key(key, outcome) {
+                    return None;
+                }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
             ClientShellMode::Prefix => {

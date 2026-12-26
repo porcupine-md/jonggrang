@@ -287,6 +287,10 @@ pub enum ResponseResult {
         job: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<super::jonggrang::JonggrangExecOutcome>,
+        /// Tail of the output so far (stdout and stderr interleaved) while
+        /// the job runs; absent once it has finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<String>,
     },
     /// `jonggrang.root`: one entry per asked directory, in order.
     JonggrangRoot {

@@ -43,6 +43,8 @@ cd my-project && jonggrang up   # first run opens a short wizard
 jonggrang attach                # the board, the lead and the workers
 ```
 
+Inside candi, `ctrl+b N` opens a project picker that starts the picked project's team for you.
+
 Install options, macOS notes and building from source: [Installing](docs/install.md).
 The full tour: [Getting started](docs/guide.md).
 

@@ -480,6 +480,25 @@ impl ClientShellState {
                 }
             }
         }
+        if let Some(up) = self.focused_project_up() {
+            // A project the picker is starting: its loading screen covers
+            // the placeholder space's panes.
+            let mut composed = frame.to_ratatui_buffer()?;
+            super::overlay_input::project_picker::up::render_project_up(
+                &mut composed,
+                layout.pane_surface,
+                up,
+                super::overlay_input::project_picker::up::spinner_frame(
+                    std::time::Instant::now(),
+                    up,
+                ),
+                &self.config.palette,
+            );
+            occlusion.cover(layout.pane_surface);
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
+            self.hits.panes.clear();
+            self.hits.pane_splits.clear();
+        }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();

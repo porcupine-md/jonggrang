@@ -6,7 +6,12 @@
 //! completes directories), "New project…" (name + parent, creates the folder
 //! and runs `git init`) and "Empty shell" (the old new-workspace behaviour).
 //! The picker ends at a [`PickerAction`]; [`ClientShellState::run_picker_action`]
-//! carries it out.
+//! carries it out: a project starts its team with `jonggrang up` (`up.rs`).
+//!
+//! Recent and the new space's directory are on the server; Browse and New
+//! project read and create folders on the client's own filesystem. When the
+//! two differ (a client of `jonggrang attach --remote`, or another machine
+//! picked in the sidebar) Browse and New project are hidden.
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -18,6 +23,11 @@ pub(in crate::client::shell) enum PickerAction {
     OpenProject { path: PathBuf },
     /// A folder the picker just created (and ran `git init` in).
     NewProject { path: PathBuf },
+    /// A recent project whose team runs in this candi session: its space.
+    FocusWorkspace { workspace: String },
+    /// A recent project whose team runs in another candi session, confirmed:
+    /// switch this client to that session.
+    SwitchSession { session: String, path: PathBuf },
     /// Today's new workspace: a shell, after the name prompt when
     /// `prompt_new_workspace_name` is on.
     EmptyShell,
@@ -31,6 +41,8 @@ pub(in crate::client::shell) struct RecentProject {
     pub(in crate::client::shell) running: bool,
     /// The live candi session the project's team runs in.
     pub(in crate::client::shell) session: Option<String>,
+    /// The workspace id of the running team in that session.
+    pub(in crate::client::shell) workspace: Option<String>,
 }
 
 impl RecentProject {
@@ -107,6 +119,12 @@ pub(in crate::client::shell) enum PickerView {
         parent: TextEditor,
         focus: NewField,
     },
+    /// "<name> is already running in session X. Open it?"
+    ConfirmSwitch {
+        name: String,
+        session: String,
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -120,6 +138,11 @@ pub(in crate::client::shell) struct ProjectPickerOverlay {
     pub(in crate::client::shell) error: Option<String>,
     /// Where Browse starts and `~` points.
     pub(in crate::client::shell) home: PathBuf,
+    /// The candi session this client is in (case a / b of a running project).
+    pub(in crate::client::shell) session: String,
+    /// The client's filesystem is the server's: Browse and New project are
+    /// offered.
+    pub(in crate::client::shell) local_files: bool,
 }
 
 impl ProjectPickerOverlay {
@@ -131,6 +154,8 @@ impl ProjectPickerOverlay {
             view: PickerView::List,
             error: None,
             home,
+            session: crate::session::DEFAULT_SESSION_NAME.to_owned(),
+            local_files: true,
         }
     }
 
@@ -142,14 +167,47 @@ impl ProjectPickerOverlay {
     }
 
     /// The list view's rows: recent projects matching the filter, then the
-    /// fixed rows (always shown).
+    /// fixed rows (always shown; Browse and New project only when the
+    /// client's files are the server's).
     pub(in crate::client::shell) fn rows(&self) -> Vec<PickerRow> {
         let mut rows: Vec<PickerRow> = filter_recent(self.recent_projects(), &self.filter)
             .into_iter()
             .map(PickerRow::Recent)
             .collect();
-        rows.extend(FixedRow::ALL.into_iter().map(PickerRow::Fixed));
+        rows.extend(
+            FixedRow::ALL
+                .into_iter()
+                .filter(|row| self.local_files || *row == FixedRow::EmptyShell)
+                .map(PickerRow::Fixed),
+        );
         rows
+    }
+
+    /// ↵ on a recent project: focus its space (running here), ask before
+    /// switching session (running in another one), or start it.
+    fn choose_recent(&mut self, index: usize) -> KeyResult {
+        let Some(project) = self.recent_row(index).cloned() else {
+            return KeyResult::Ignored;
+        };
+        let path = PathBuf::from(&project.path);
+        let session = project.session.filter(|s| !s.is_empty());
+        match (project.running, session) {
+            (true, Some(session)) if session == self.session => match project.workspace {
+                Some(workspace) => KeyResult::Done(PickerAction::FocusWorkspace { workspace }),
+                // `up` focuses the running team's space itself.
+                None => KeyResult::Done(PickerAction::OpenProject { path }),
+            },
+            (true, Some(session)) => {
+                self.view = PickerView::ConfirmSwitch {
+                    name: project.name,
+                    session,
+                    path,
+                };
+                self.error = None;
+                KeyResult::Repaint
+            }
+            _ => KeyResult::Done(PickerAction::OpenProject { path }),
+        }
     }
 
     pub(in crate::client::shell) fn recent_row(&self, index: usize) -> Option<&RecentProject> {
@@ -218,6 +276,17 @@ impl ProjectPickerOverlay {
             PickerView::List => self.list_key(key),
             PickerView::Browse { .. } => self.browse_key(key),
             PickerView::New { .. } => self.new_key(key),
+            PickerView::ConfirmSwitch { session, path, .. } => match key.code {
+                KeyCode::Esc => {
+                    self.view = PickerView::List;
+                    KeyResult::Repaint
+                }
+                KeyCode::Enter => KeyResult::Done(PickerAction::SwitchSession {
+                    session: session.clone(),
+                    path: path.clone(),
+                }),
+                _ => KeyResult::Ignored,
+            },
         }
     }
 
@@ -238,12 +307,7 @@ impl ProjectPickerOverlay {
             }
             KeyCode::Enter => {
                 return match self.rows().get(self.selected).copied() {
-                    Some(PickerRow::Recent(index)) => match self.recent_row(index) {
-                        Some(project) => KeyResult::Done(PickerAction::OpenProject {
-                            path: PathBuf::from(&project.path),
-                        }),
-                        None => KeyResult::Ignored,
-                    },
+                    Some(PickerRow::Recent(index)) => self.choose_recent(index),
                     Some(PickerRow::Fixed(FixedRow::Browse)) => {
                         self.open_browse();
                         KeyResult::Repaint
@@ -403,6 +467,7 @@ impl ProjectPickerOverlay {
                     NewField::Parent => parent.insert(text),
                 };
             }
+            PickerView::ConfirmSwitch { .. } => {}
         }
         self.error = None;
     }
@@ -466,6 +531,11 @@ pub(in crate::client::shell) fn parse_projects(stdout: &str) -> Option<Vec<Recen
                     session: row
                         .get("session")
                         .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    workspace: row
+                        .get("workspace")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
                         .map(str::to_owned),
                     path,
                 })
@@ -694,16 +764,21 @@ impl ClientShellState {
                 root: "/".to_owned(),
                 args: projects_args(),
             });
-        let can_ask = self.endpoint_is_online(&self.active_endpoint_id)
+        // Another machine picked in the sidebar: this client's session means
+        // nothing there, and its files are not the server's.
+        let local_endpoint = self.active_endpoint_id.is_local();
+        let can_ask = local_endpoint
+            && self.endpoint_is_online(&self.active_endpoint_id)
             && self.supports_endpoint_method(&method);
         let recent = if can_ask {
             RecentState::Loading
         } else {
             RecentState::Unavailable
         };
-        self.overlay = Some(ClientShellOverlay::ProjectPicker(Box::new(
-            ProjectPickerOverlay::new(home_dir(), recent),
-        )));
+        let mut picker = ProjectPickerOverlay::new(home_dir(), recent);
+        picker.session = crate::client::session_switch::current_session_name();
+        picker.local_files = local_endpoint && !self.remote_client;
+        self.overlay = Some(ClientShellOverlay::ProjectPicker(Box::new(picker)));
         if can_ask {
             self.start_jonggrang(
                 "/".to_owned(),
@@ -765,35 +840,29 @@ impl ClientShellState {
     ) {
         match action {
             PickerAction::OpenProject { path } | PickerAction::NewProject { path } => {
-                self.open_project_workspace_stub(path, outcome);
+                self.start_project_up(path, outcome);
+            }
+            PickerAction::FocusWorkspace { workspace } => {
+                self.push_endpoint_method(
+                    crate::api::schema::Method::WorkspaceFocus(
+                        crate::api::schema::WorkspaceTarget {
+                            workspace_id: workspace,
+                        },
+                    ),
+                    outcome,
+                );
+            }
+            PickerAction::SwitchSession { session, path } => {
+                self.switch_to_project_session(session, path, outcome);
             }
             PickerAction::EmptyShell => self.new_empty_workspace(outcome),
         }
         outcome.repaint = true;
     }
-
-    /// STUB (replaced by the `picker-up` task): a workspace with a shell in
-    /// `path`. It does not start the project's team yet.
-    pub(in crate::client::shell) fn open_project_workspace_stub(
-        &mut self,
-        path: PathBuf,
-        outcome: &mut ClientShellInput,
-    ) {
-        self.push_endpoint_method(
-            crate::api::schema::Method::WorkspaceCreate(
-                crate::api::schema::WorkspaceCreateParams {
-                    source_workspace_id: self.workspace_action_id(),
-                    cwd: Some(path.to_string_lossy().into_owned()),
-                    focus: true,
-                    label: None,
-                    env: Default::default(),
-                    worktree: false,
-                },
-            ),
-            outcome,
-        );
-    }
 }
+
+#[path = "project_picker/up.rs"]
+pub(in crate::client::shell) mod up;
 
 #[cfg(test)]
 #[path = "project_picker/tests.rs"]

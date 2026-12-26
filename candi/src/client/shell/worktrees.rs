@@ -530,6 +530,7 @@ impl ClientShellState {
                 | PendingEndpointKind::Jonggrang(_)
                 | PendingEndpointKind::PopupCommand
                 | PendingEndpointKind::BoardSplit
+                | PendingEndpointKind::ProjectPlaceholder { .. }
                 | PendingEndpointKind::ReloadConfig
                 | PendingEndpointKind::IntegrationList
                 | PendingEndpointKind::IntegrationInstall

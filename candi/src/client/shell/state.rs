@@ -741,6 +741,10 @@ pub(super) enum PendingEndpointKind {
     PopupCommand,
     /// jonggrang "show board" split: label the new pane and start the board.
     BoardSplit,
+    /// The placeholder space of a project the picker starts (its `up` id).
+    ProjectPlaceholder {
+        id: u64,
+    },
     ReloadConfig,
     IntegrationList,
     IntegrationInstall,
@@ -1091,6 +1095,18 @@ pub(crate) struct ClientShellState {
     pub(super) sessions_last: Option<super::sessions::SessionsView>,
     /// The current session is stopping: detach on the next tick.
     pub(super) session_detach_requested: bool,
+    /// Switch to this session on the next tick (the picker's "already
+    /// running in session X", once its `up` focused the team's space there).
+    pub(super) pending_session_switch: Option<String>,
+    /// This client runs under `jonggrang attach --remote`: its files are not
+    /// the server's.
+    pub(super) remote_client: bool,
+    /// Projects the picker is starting (`jonggrang up`), with their
+    /// placeholder spaces and loading screens (`project_picker/up.rs`).
+    pub(super) project_ups: Vec<super::overlay_input::project_picker::up::ProjectUp>,
+    pub(super) project_up_next: u64,
+    /// The loading screen's spinner frame last drawn.
+    pub(super) project_up_frame: usize,
     /// Hidden-agent ledger rows per project root, as the server last reported them.
     pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerHidden>>,
     /// Project roots whose ledger `tick_jonggrang` should query.
@@ -1251,6 +1267,11 @@ impl ClientShellState {
             session_jobs: Vec::new(),
             sessions_last: None,
             session_detach_requested: false,
+            pending_session_switch: None,
+            remote_client: crate::client::session_switch::remote_client(),
+            project_ups: Vec::new(),
+            project_up_next: 0,
+            project_up_frame: 0,
             jonggrang_ledgers: HashMap::new(),
             jonggrang_ledger_refresh: Vec::new(),
             jonggrang_servers: HashMap::new(),

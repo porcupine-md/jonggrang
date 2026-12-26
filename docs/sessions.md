@@ -241,13 +241,52 @@ layout's **+ new workspace**) opens the **Open project** picker:
 behaviour. Keys and details: [New workspace: Open
 project](keybindings.md#new-workspace-open-project).
 
-For now opening a project gives a workspace with a shell in that folder; it
-does not start the team yet.
+### What opening a project does
 
-Recent and the new workspace's folder come from the candi server, while
-Browse folder… and New project… read and create folders on the machine the
-candi client runs on. Attached to a server on another machine, those are
-different filesystems: pick a folder that exists on the server.
+Opening a project starts its team in the session you are in. Which way
+depends on where the team already runs:
+
+- **Running in this session** (a Recent row saying `running in session X`
+  where X is your session): no `up`, its space is focused.
+- **Running in another session**: a centered confirmation, "<name> is
+  already running in session X. Open it?". `↵` runs `jonggrang up --session
+  X` on the server, which only focuses the team's space there, then switches
+  this client to session X (the same switch as **Sessions…** → Jump). `esc`
+  goes back to the list. A second team is never started.
+- **Stopped** (and every folder from **Browse folder…** or **New
+  project…**): a new space for the project opens right away, focused, with a
+  loading screen: "Initializing <name>… (jonggrang up)", a spinner and the
+  last lines of `up`'s output. Meanwhile the candi server runs `jonggrang up
+  --root <dir> --session <this session> --no-interactive`: no wizard, the
+  project's `jonggrang.yaml` or else the default team. When `up` finishes,
+  the space it built (lead, board, workers) is focused and the loading space
+  is closed, so no extra empty space is left behind.
+
+The loading space is closed rather than reused because `up` builds the
+team's space itself from `jonggrang.yaml` (tabs, layout, board); taking over
+an existing space would need a new `up` flag for no visible gain.
+
+When `up` fails, the loading screen shows the error and the output with
+three keys:
+
+| Key | Does |
+|---|---|
+| `r` | retry: run `up` again |
+| `s` | shell: drop the loading screen; the space's shell is already in the project folder |
+| `esc` | close the space |
+
+While `up` runs, keys typed into that space are ignored (candi's prefix keys
+still work, so you can switch to another space meanwhile).
+
+### Remote servers
+
+Recent, the space's folder and `up` are on the candi server, while
+**Browse folder…** and **New project…** would read and create folders on the
+machine the candi client runs on. On a remote server those are different
+filesystems, so the picker hides **Browse folder…** and **New project…** in a
+client of `jonggrang attach --remote`. With another machine picked in the
+sidebar it shows no Recent either (this client's session means nothing
+there): only **Empty shell**.
 
 ## Plain CLI
 

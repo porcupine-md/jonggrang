@@ -48,6 +48,36 @@ fn valid(name: &str) -> bool {
     name == crate::session::DEFAULT_SESSION_NAME || crate::session::validate_name(name).is_ok()
 }
 
+/// The candi session this client is attached to: the remote session under
+/// `jonggrang attach --remote`, else the local session (`default` for the
+/// shared one). It is what `jonggrang up --session` and the `session` of
+/// `jonggrang projects` call it.
+pub(crate) fn current_session_name() -> String {
+    let remote = std::env::var(crate::remote::REMOTE_PREFERENCES_ENV_VAR).ok();
+    session_name_from(remote.as_deref(), crate::session::active_name())
+}
+
+/// Whether this client is the child of `jonggrang attach --remote`: its
+/// server, and so the projects it opens, are on another machine.
+pub(crate) fn remote_client() -> bool {
+    std::env::var_os(crate::remote::REMOTE_PREFERENCES_ENV_VAR).is_some()
+}
+
+/// [`current_session_name`] from the remote identity (a JSON `[target,
+/// session]`) and the local active session.
+fn session_name_from(remote_identity: Option<&str>, local: Option<String>) -> String {
+    if let Some(identity) = remote_identity {
+        if let Ok((_, session)) = serde_json::from_str::<(String, String)>(identity) {
+            if valid(&session) {
+                return session;
+            }
+        }
+    }
+    local
+        .filter(|name| valid(name))
+        .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,6 +87,30 @@ mod tests {
         request("team-a");
         assert_eq!(take().as_deref(), Some("team-a"));
         assert_eq!(take(), None);
+    }
+
+    #[test]
+    fn the_current_session_is_the_remote_one_then_the_local_one() {
+        assert_eq!(session_name_from(None, None), "default");
+        assert_eq!(session_name_from(None, Some("work".into())), "work");
+        assert_eq!(
+            session_name_from(Some(r#"["host","team"]"#), Some("work".into())),
+            "team"
+        );
+        assert_eq!(
+            session_name_from(Some(r#"["host","default"]"#), None),
+            "default"
+        );
+        // A broken or invalid identity falls back to the local session.
+        assert_eq!(
+            session_name_from(Some("not json"), Some("work".into())),
+            "work"
+        );
+        assert_eq!(
+            session_name_from(Some(r#"["host","../x"]"#), None),
+            "default"
+        );
+        assert_eq!(session_name_from(None, Some("../x".into())), "default");
     }
 
     #[test]

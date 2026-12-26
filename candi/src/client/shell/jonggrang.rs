@@ -432,6 +432,12 @@ pub(crate) enum JonggrangPurpose {
     /// The "Open project" picker's Recent rows: `--json projects`; any
     /// failure means no Recent, never a notice.
     Projects,
+    /// The picker's `up --session S --no-interactive` for the project `id`
+    /// of `project_ups`: a loading screen, then the team's space.
+    ProjectUp { id: u64 },
+    /// The picker's "already running in session X. Open it?": `up --session
+    /// X` focuses the team's space there; then switch to `session`.
+    ProjectSwitch { session: String },
 }
 
 /// A jonggrang command a confirmation runs (space menu team actions).
@@ -690,7 +696,9 @@ fn exec_error_text(error: &ClientShellEndpointError) -> String {
 }
 
 /// Notice body for a finished job.
-fn outcome_summary(outcome: &crate::api::schema::JonggrangExecOutcome) -> Result<String, String> {
+pub(super) fn outcome_summary(
+    outcome: &crate::api::schema::JonggrangExecOutcome,
+) -> Result<String, String> {
     job_summary(outcome.success, &outcome.stdout, &outcome.stderr).map_err(|err| {
         if !err.is_empty() {
             err
@@ -995,6 +1003,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         self.tick_sessions(now, outcome);
+        self.tick_project_up(now, outcome);
         self.request_jonggrang_roots(outcome);
         for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
             self.start_jonggrang(
@@ -1103,10 +1112,20 @@ impl ClientShellState {
                     return (false, Vec::new());
                 };
                 match result {
-                    Ok(ResponseResult::JonggrangExecResult { outcome: None, .. }) => {
+                    Ok(ResponseResult::JonggrangExecResult {
+                        outcome: None,
+                        progress,
+                        ..
+                    }) => {
                         let entry = &mut self.jonggrang_jobs[index];
                         entry.polling = false;
                         entry.next_poll = std::time::Instant::now() + JONGGRANG_POLL_INTERVAL;
+                        if let (JonggrangPurpose::ProjectUp { id }, Some(progress)) =
+                            (&entry.purpose, progress)
+                        {
+                            let id = *id;
+                            return (self.project_up_progress(id, progress), Vec::new());
+                        }
                         (false, Vec::new())
                     }
                     Ok(ResponseResult::JonggrangExecResult {
@@ -1114,6 +1133,9 @@ impl ClientShellState {
                         ..
                     }) => {
                         let entry = self.jonggrang_jobs.remove(index);
+                        if let JonggrangPurpose::ProjectUp { id } = entry.purpose {
+                            return self.project_up_finished(id, Ok(outcome));
+                        }
                         if entry.purpose.is_team() {
                             let result = outcome_summary(&outcome).map(|_| outcome.stdout.clone());
                             return (self.complete_team_job(&entry.purpose, result), Vec::new());
@@ -1171,6 +1193,18 @@ impl ClientShellState {
         if let JonggrangPurpose::RestartChoice { root } = purpose {
             return (self.restart_choice_ready(root, result, stdout), Vec::new());
         }
+        if let JonggrangPurpose::ProjectUp { id } = purpose {
+            // It did not run (the server refused or failed the request).
+            let error = result
+                .err()
+                .unwrap_or_else(|| "jonggrang up did not run".to_owned());
+            return self.project_up_finished(*id, Err(error));
+        }
+        if let JonggrangPurpose::ProjectSwitch { session } = purpose {
+            // Switch whether or not `up` could focus the space there.
+            self.pending_session_switch = Some(session.clone());
+            return (true, Vec::new());
+        }
         if *purpose == JonggrangPurpose::Projects {
             let rows = result
                 .ok()
@@ -1190,7 +1224,9 @@ impl ClientShellState {
                 JonggrangPurpose::Ledger { .. }
                 | JonggrangPurpose::Preview { .. }
                 | JonggrangPurpose::RestartChoice { .. }
-                | JonggrangPurpose::Projects,
+                | JonggrangPurpose::Projects
+                | JonggrangPurpose::ProjectUp { .. }
+                | JonggrangPurpose::ProjectSwitch { .. },
                 _,
             )
             | (

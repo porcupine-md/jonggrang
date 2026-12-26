@@ -619,6 +619,9 @@ impl ClientShellState {
                 };
             }
             PendingEndpointKind::BoardSplit => return self.complete_board_split(result),
+            PendingEndpointKind::ProjectPlaceholder { id } => {
+                return self.project_placeholder_created(id, result);
+            }
             PendingEndpointKind::PaneScroll { pane_id, serial } => {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.complete_pane_scroll(pane_id, serial, result, &mut outcome);

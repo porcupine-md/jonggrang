@@ -1381,6 +1381,39 @@ fn render_project_picker(
     let home = v.home.clone();
     let short = |path: &str| super::super::sessions::shorten_home(path, &home);
 
+    if let PickerView::ConfirmSwitch {
+        name,
+        session,
+        path,
+    } = &v.view
+    {
+        // "Already running in session X. Open it?": a small centered box.
+        let question = format!("{name} is already running in session {session}. Open it?");
+        let width = (display_width(&question) + 4).clamp(40, 72);
+        let q = popup(b.area, width, 7)?;
+        let i = panel(b, q, p.accent, p.panel_bg)?;
+        put_text(b, i.x, i.y, i.width, "Open project", title_style);
+        let shown = super::super::sessions::truncate_middle(&question, usize::from(i.width));
+        put_text(b, i.x, i.y + 2, i.width, &shown, text);
+        let dir = super::super::sessions::truncate_middle(
+            &short(&path.to_string_lossy()),
+            usize::from(i.width),
+        );
+        put_text(b, i.x, i.y + 3, i.width, &dir, dim);
+        put_text(
+            b,
+            i.x,
+            i.bottom() - 1,
+            i.width,
+            "↵ switch to that session  esc cancel",
+            dim,
+        );
+        return Some(OverlayRender {
+            area: q,
+            ..OverlayRender::default()
+        });
+    }
+
     // Lines of the body under the title and input: (text, status, style).
     let mut lines: Vec<(String, String, Style)> = Vec::new();
     let (title, hint, input) = match &v.view {
@@ -1445,6 +1478,7 @@ fn render_project_picker(
             )
         }
         PickerView::New { .. } => ("New project", "tab next field  ↵ create  esc back", None),
+        PickerView::ConfirmSwitch { .. } => return None,
     };
 
     let body_cap: u16 = 14;

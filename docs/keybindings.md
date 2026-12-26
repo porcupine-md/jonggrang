@@ -152,13 +152,16 @@ open a centered **Open project** picker:
 - **Empty shell**: the plain new workspace, as before (it still asks for a
   name when `prompt_new_workspace_name = true`).
 
-For now opening a project gives a workspace with a shell in that folder; it
-does not start the team. Without jonggrang (plain candi, or an older
-jonggrang) the picker shows no Recent, only the other three rows. Browse
-folder… and New project… use the client machine's folders, Recent and the
-workspace's folder the server's: with a remote server, pick a path that
-exists there. To get the
-old behaviour back, set this in the candi config (`[ui]`, next to
+Opening a project starts its team in your session with `jonggrang up`: a
+space with a loading screen opens at once and becomes the team's space when
+`up` is done (`r` retry, `s` shell, `esc` close if it fails). A project
+already running here is only focused; one running in another session asks
+before switching to it. Details: [Open a project from
+candi](sessions.md#open-a-project-from-candi). Without jonggrang (plain
+candi, or an older jonggrang) the picker shows no Recent, only the other
+three rows. Browse folder… and New project… use the client machine's
+folders, so a client of `jonggrang attach --remote` does not show them. To
+get the old behaviour back, set this in the candi config (`[ui]`, next to
 `prompt_new_workspace_name`):
 
 ```toml

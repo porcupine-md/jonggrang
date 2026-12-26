@@ -119,6 +119,12 @@ jonggrang up
 jonggrang attach
 ```
 
+Already inside candi? `ctrl+b N` (a new workspace) opens the **Open
+project** picker: pick a recent project, browse to a folder or create a new
+one, and candi runs `up` for it in the session you are in, showing a
+loading screen until the team's space is ready (see [Open a project from
+candi](sessions.md#open-a-project-from-candi)).
+
 `up` opens the team as a space in a candi session, and starts that
 session's server when none is listening. The session is, in this order:
 
