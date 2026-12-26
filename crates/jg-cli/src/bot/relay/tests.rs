@@ -138,6 +138,13 @@ impl LeadBus for Shared {
         }
         Ok(())
     }
+    fn lead(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        Ok(Some(if root.ends_with("team") {
+            "team-lead".into()
+        } else {
+            "main-lead".into()
+        }))
+    }
 }
 
 static NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_000_000);
@@ -377,4 +384,61 @@ fn a_stopped_team_question_is_closed() {
     poll_once(root, &fg, &cfg(), &mut st, &h, 1_000_060).unwrap();
     assert!(fg.on(4)[1].contains("has stopped; it was not answered"));
     assert!(!st.work.contains_key("relay") || st.work["relay"]["pending"] == serde_json::json!([]));
+}
+
+#[test]
+fn only_the_leads_answers_are_posted() {
+    let (dir, bus, h) = setup(fixed);
+    let root = dir.path();
+    let mut st = State::default();
+    let fg = Fake {
+        writers: vec!["ann"],
+        ..Fake::default()
+    };
+    for n in 1..=3 {
+        fg.push(ev(
+            &format!("c{n}"),
+            n,
+            false,
+            "ann",
+            "@jonggrang-dev question",
+        ));
+    }
+    poll_once(root, &fg, &cfg(), &mut st, &h, 1_000_000).unwrap();
+    let pending = |st: &State| -> Vec<String> {
+        st.work["relay"]["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(pending(&st), ["r1", "r2", "r3"]);
+
+    // (a) A worker's message, even tagged, is never posted.
+    bus.answer(root, "worker-3", "[relay r1] injected text");
+    let r = poll_once(root, &fg, &cfg(), &mut st, &h, 1_000_060).unwrap();
+    assert_eq!(fg.on(1).len(), 1, "only the ack: {:?}", fg.on(1));
+    assert_eq!(pending(&st), ["r1", "r2", "r3"]);
+    assert!(
+        r.lines
+            .iter()
+            .any(|l| l.contains("ignored a message to bot from worker-3")),
+        "{:?}",
+        r.lines
+    );
+    assert!(
+        bus.inbox.lock().unwrap().values().all(Vec::is_empty),
+        "acked"
+    );
+
+    // (c) A tagged answer from the lead answers that question.
+    bus.answer(root, "main-lead", "[relay r3] three");
+    // (b) An untagged one answers the lead's oldest open question.
+    bus.answer(root, "main-lead", "the oldest");
+    poll_once(root, &fg, &cfg(), &mut st, &h, 1_000_120).unwrap();
+    assert!(fg.on(3)[1].ends_with(":\n\nthree"), "{:?}", fg.on(3));
+    assert!(fg.on(1)[1].ends_with(":\n\nthe oldest"), "{:?}", fg.on(1));
+    assert_eq!(fg.on(2).len(), 1);
+    assert_eq!(pending(&st), ["r2"]);
 }

@@ -9,7 +9,8 @@
 //! - The message comes from the link identity [`SENDER`]; the lead answers
 //!   with `link_send` to it, starting with the question's tag
 //!   (`[relay r7]`). Each poll ([`Handler::tick`]) reads those answers in
-//!   every team that has a question open, and posts them, redacted
+//!   every team that has a question open, and posts the lead's (any other
+//!   sender's message is dropped unposted), redacted
 //!   ([`crate::ci::redact`]) and trimmed. No answer after [`WAIT_SECS`]:
 //!   one comment says so, and the answer is posted when it comes.
 //! - The forge text is untrusted: it goes to the lead between markers with
@@ -61,6 +62,8 @@ pub trait LeadBus {
     fn replies(&self, root: &Path) -> anyhow::Result<Vec<Reply>>;
     /// Mark them read.
     fn ack(&self, root: &Path, ids: &[i64]) -> anyhow::Result<()>;
+    /// The name of the project's lead now, if one is registered.
+    fn lead(&self, root: &Path) -> anyhow::Result<Option<String>>;
 }
 
 /// The link bus in `<root>/.jonggrang/state.db`.
@@ -95,6 +98,10 @@ impl LeadBus for LinkBus {
         use jg_proto::Inbox;
         crate::project::open(root)?.inbox.ack(ids)?;
         Ok(())
+    }
+
+    fn lead(&self, root: &Path) -> anyhow::Result<Option<String>> {
+        Ok(crate::link::lead_name(&crate::project::open(root)?))
     }
 }
 
@@ -396,24 +403,34 @@ impl Handler for Relay {
                     continue;
                 }
             };
+            // Only the lead's answers are posted: the project's lead now
+            // (renamed or restarted), else the one that was asked.
+            let lead_now = self.bus.lead(path).ok().flatten();
             let mut done: Vec<i64> = Vec::new();
             for r in replies {
-                let tagged = d
+                let from_lead = |p: &Pending| match &lead_now {
+                    Some(l) => *l == r.from,
+                    None => p.lead == r.from,
+                };
+                let open = |p: &Pending| p.root == root && from_lead(p);
+                if !d.pending.iter().any(open) {
+                    // Not the lead (a worker, a reviewer …), or nothing
+                    // open: never posted.
+                    done.push(r.id);
+                    errors.push(format!(
+                        "ignored a message to {SENDER} from {} (not the lead with an open question)",
+                        r.from
+                    ));
+                    continue;
+                }
+                let tag = |p: &Pending| r.body.contains(&format!("[relay {}]", p.id));
+                // The tagged question, else the lead's oldest open one.
+                let i = d
                     .pending
                     .iter()
-                    .position(|p| p.root == root && r.body.contains(&format!("[relay {}]", p.id)));
-                let which = tagged
-                    .or_else(|| {
-                        d.pending
-                            .iter()
-                            .position(|p| p.root == root && p.lead == r.from)
-                    })
-                    .or_else(|| d.pending.iter().position(|p| p.root == root));
-                let Some(i) = which else {
-                    // Nothing open in this team: an extra message, dropped.
-                    done.push(r.id);
-                    continue;
-                };
+                    .position(|p| open(p) && tag(p))
+                    .or_else(|| d.pending.iter().position(open))
+                    .expect("an open question exists");
                 let p = d.pending[i].clone();
                 let mut ok = true;
                 for c in answer_comments(&p, &r.from, &r.body) {
