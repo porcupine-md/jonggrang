@@ -629,6 +629,9 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
         );
     }
     let code = crate::orchestrate::up(&p, up, json)?;
+    if code == 0 {
+        crate::projects::record(&c.path);
+    }
     if let Some(ws) = crate::runtime::recorded_workspace(&c.path) {
         let _ = add_record(
             &repo,

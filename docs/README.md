@@ -13,7 +13,7 @@ These pages hold the details.
 | [Teams](teams.md) | `jonggrang.yaml`, tabs and placement, compact mode, agents and profiles, autoscale, watchdog, automations, harnesses, the global team config |
 | [CI reactions](ci.md) | watch the CI runs of pushed commits with gh or glab, turn a failed run into a fix task, `jonggrang ci status`, `jonggrang ci watch` |
 | [Keybindings](keybindings.md) | candi terminal keys, the pane menu, board keys, viewer tabs, diff keys, sending text to the lead |
-| [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions |
+| [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions. Recent projects (`jonggrang projects`) |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
 | [Remote teams](remote.md) | attach to a team on another machine over SSH, saved machines |
 | [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes |

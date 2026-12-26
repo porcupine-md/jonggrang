@@ -172,6 +172,57 @@ picker (one session, or no terminal) and no `--session` is given, it still
 joins the session named after the project's directory. Pass
 `--session default` to reach the shared one. See [Remote teams](remote.md).
 
+## Recent projects
+
+Every `jonggrang up` that starts or joins a team, and every `jonggrang
+branch` that starts one, records its project in a global list:
+`$XDG_CONFIG_HOME/jonggrang/projects.json`, else
+`~/.config/jonggrang/projects.json`. An entry already in the list moves to
+the front. The list keeps the 50 newest. `up --dry-run` records nothing.
+
+```bash
+jonggrang projects                 # newest first: name, running <session> | stopped, path
+jonggrang projects list            # the same
+jonggrang projects --json          # the shape below
+jonggrang projects forget <path>   # drop one (its files are not touched)
+```
+
+`projects` works anywhere: it needs no project and ignores `--root`. With
+no list file yet it prints `{"projects": []}` and exits 0.
+
+A project whose directory no longer exists is skipped when listing. A
+project is `running` when the session and space `up` recorded in its
+`.jonggrang/runtime.json` are live: the server answers and still has that
+space. Otherwise it is `stopped`. candi's project picker reads the JSON
+form. Treat its shape as a contract:
+
+```json
+{
+  "projects": [
+    {
+      "path": "/home/me/src/app",
+      "name": "app",
+      "last_used": 1767000000,
+      "last_session": "default",
+      "status": "running",
+      "running": true,
+      "session": "default",
+      "workspace": "w3"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `path` | the project root, canonical |
+| `name` | its directory name |
+| `last_used` | when `up` last ran there, in Unix seconds |
+| `last_session` | the candi session `up` last used (`default` is the shared one), or `null` |
+| `status` | `running` or `stopped` |
+| `running` | `true` when `status` is `running` |
+| `session`, `workspace` | the live candi session and space while running, else `null` |
+
 ## Plain CLI
 
 `jonggrang runtime session` lists, attaches, stops and deletes sessions

@@ -37,6 +37,7 @@ mod orchestrate;
 mod pane;
 mod placement;
 mod project;
+mod projects; // `jonggrang projects`: docs/sessions.md "Recent projects"
 mod quote;
 mod relayout;
 mod remote;
@@ -278,6 +279,15 @@ enum Cmd {
         /// List the topics.
         #[arg(long)]
         list: bool,
+    },
+    /// Recent projects: every `up` (and `branch`) records its project in
+    /// ~/.config/jonggrang/projects.json ($XDG_CONFIG_HOME). Lists them
+    /// newest first with `running <session>` or `stopped` (`list`, the
+    /// default); `forget <path>` drops one. Projects whose directory is gone
+    /// are skipped. `--json`: the shape in docs/sessions.md.
+    Projects {
+        #[command(subcommand)]
+        action: Option<projects::ProjectsCmd>,
     },
     /// Attach this terminal to the team's candi session (`--session`, else
     /// the one `up` recorded for this project, else the shared `default`
@@ -617,6 +627,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     }
     let cli = match cli.cmd {
         Cmd::Update(a) => return update::run(a, json),
+        Cmd::Projects { action } => return projects::run(action, json),
         cmd => Cli { cmd, ..cli },
     };
     let cli = match cli.cmd {
@@ -678,7 +689,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             if cli.root.is_none() {
                 project::check_env_root_matches_cwd()?;
             }
-            onboard::up::up(&root, a, json)
+            let dry_run = a.dry_run;
+            let code = onboard::up::up(&root, a, json)?;
+            if code == 0 && !dry_run && runtime::recorded_workspace(&root).is_some() {
+                projects::record(&root);
+            }
+            Ok(code)
         }
         Cmd::Down(a) => orchestrate::down(&project::open(&root)?, a, json),
         // A clone is its own project: `up` there needs no JG_ROOT check.
@@ -768,6 +784,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Harness(_) => unreachable!("handled above"),
         Cmd::E2e(_) => unreachable!("handled above"),
         Cmd::Update(_) => unreachable!("handled above"),
+        Cmd::Projects { .. } => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(
