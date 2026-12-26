@@ -56,18 +56,34 @@ fn project() -> tempfile::TempDir {
 }
 
 /// Install `BIN` at `dst` as an installer does: write a temp file next to
-/// it and rename it over (a new inode). `extra` bytes make the build differ.
-fn install(dst: &Path, extra: &[u8]) {
+/// it and rename it over (a new inode). `extra` text makes the build differ.
+///
+/// The copy runs in a `sh` child, never in this process: an executable
+/// written here is open for writing while sibling test threads fork (git,
+/// `script`, the board itself), and each forked child keeps that fd until it
+/// execs. Exec'ing the file in that window fails with ETXTBSY ("Text file
+/// busy"): CI hit it as a spawn panic, and inside `script` as a board that
+/// never started (a silent first-round timeout). A child's fds are not
+/// inherited by this process's forks, and it has exited before we exec.
+fn install(dst: &Path, extra: &str) {
     let tmp = dst.with_extension("tmp");
-    let mut body = std::fs::read(BIN).unwrap();
-    body.extend_from_slice(extra);
-    std::fs::write(&tmp, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    std::fs::rename(&tmp, dst).unwrap();
+    let o = Command::new("sh")
+        .args([
+            "-c",
+            r#"cat "$1" > "$2" && printf %s "$3" >> "$2" && chmod 755 "$2" && mv -f "$2" "$4""#,
+            "install",
+        ])
+        .arg(BIN)
+        .arg(&tmp)
+        .arg(extra)
+        .arg(dst)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "install: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 /// How many `kind` events the ledger holds. Read straight from the SQLite
@@ -89,18 +105,34 @@ fn events(root: &Path, kind: &str) -> usize {
     .map_or(0, |n| n as usize)
 }
 
-/// Poll `ok` until it holds. Budgets are generous on purpose: polls return
+/// Poll `ok` until it holds, failing fast (with the board's output) when
+/// the board process exits. Budgets are generous on purpose: polls return
 /// as soon as the condition holds, and a loaded machine (several agents and
 /// cargo builds) can take tens of seconds to start a debug binary in a pty.
-fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+fn wait_for(what: &str, secs: u64, child: &mut Kill, log: &Path, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         if ok() {
             return;
         }
+        if let Ok(Some(st)) = child.0.try_wait() {
+            panic!(
+                "the board exited ({st}) while waiting for {what}; output:\n{}",
+                tail(log)
+            );
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
-    panic!("timed out after {secs}s waiting for {what}");
+    panic!(
+        "timed out after {secs}s waiting for {what}; output so far:\n{}",
+        tail(log)
+    );
+}
+
+/// The last 4 KiB of the board's output, for a failure message.
+fn tail(log: &Path) -> String {
+    let b = std::fs::read(log).unwrap_or_default();
+    String::from_utf8_lossy(&b[b.len().saturating_sub(4096)..]).into_owned()
 }
 
 struct Kill(Child);
@@ -125,7 +157,7 @@ fn swap_under_watch(how: Run) {
     let root = proj.path();
     let bin = tempdir();
     let exe = bin.path().join("jonggrang");
-    install(&exe, b"");
+    install(&exe, "");
     let mut c = if matches!(how, Run::WatchViaPath) {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![bin.path().to_path_buf()];
@@ -150,10 +182,14 @@ fn swap_under_watch(how: Run) {
     } else {
         c.args(["watch", "--json", "--interval", "1"]);
     }
+    // Output goes to a file so a board that dies or never starts says why
+    // (under `script` its errors arrive on stdout, through the pty).
+    let log = bin.path().join("board.log");
+    let out = std::fs::File::create(&log).unwrap();
     let child = c
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
         .spawn()
         .unwrap();
     let pid = child.id();
@@ -175,14 +211,14 @@ fn swap_under_watch(how: Run) {
             })
             .expect("the board process")
     };
-    let _guard = Kill(child);
-    wait_for("the first watch round", 90, || {
+    let mut child = Kill(child);
+    wait_for("the first watch round", 90, &mut child, &log, || {
         events(root, "board.self_watch") > 0
     });
     assert_eq!(events(root, "board.reexec"), 0);
 
-    install(&exe, b"\0new-build");
-    wait_for("the re-exec on the new build", 90, || {
+    install(&exe, "new-build");
+    wait_for("the re-exec on the new build", 90, &mut child, &log, || {
         events(root, "board.reexec") > 0
     });
     if cfg!(target_os = "linux") {
