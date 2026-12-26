@@ -396,11 +396,18 @@ pub enum TaskCmd {
     /// Drop a task that is no longer needed (lead or human only): its
     /// leases are released, its agent goes idle and is told, and queued
     /// tasks that depend on it become blocked. Not for done/approval tasks.
+    /// Its uncommitted memory nodes are kept: the replacement task commits
+    /// them, else the next task about their paths (`memory drop` removes one).
     Cancel {
         id: String,
-        /// Why (shown to the lead, the assignee and on the board).
+        /// Why (shown to the lead, the assignee and on the board). A task id
+        /// in it (e.g. "replaced by bot-e2e-2") names the replacement.
         #[arg(long, allow_hyphen_values = true)]
         reason: String,
+        /// The task that replaces it: it commits the cancelled task's memory
+        /// nodes. May be added after the cancel.
+        #[arg(long, value_name = "ID")]
+        replaced_by: Option<String>,
         #[command(flatten)]
         who: AgentArg,
     },

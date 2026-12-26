@@ -330,8 +330,13 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        TaskCmd::Cancel { id, reason, who } => {
-            let code = cancel(p, &id, &reason, who.agent, json)?;
+        TaskCmd::Cancel {
+            id,
+            reason,
+            replaced_by,
+            who,
+        } => {
+            let code = cancel(p, &id, &reason, replaced_by.as_deref(), who.agent, json)?;
             crate::github::sync_quiet(p);
             Ok(code)
         }
@@ -345,12 +350,13 @@ fn cancel(
     p: &Project,
     id: &str,
     reason: &str,
+    replaced_by: Option<&str>,
     agent: Option<String>,
     json: bool,
 ) -> anyhow::Result<i32> {
     let by =
         crate::identity::require_lead(p, agent, "task cancel")?.unwrap_or_else(|| "human".into());
-    let r = p.ledger.cancel_task(id, &by, reason)?;
+    let r = p.ledger.cancel_task_with(id, &by, reason, replaced_by)?;
     let names = AgentNames::of(&p.ledger);
     let mut told = None;
     if let Some(a) = &r.assignee {
@@ -374,7 +380,9 @@ fn cancel(
             "released": r.released,
             "assignee": told,
             "blocked": r.blocked,
-            "dropped_memory": r.dropped_memory,
+            "replaced_by": r.replaced_by,
+            "kept_memory": r.kept_memory,
+            "left_dirty": r.left_dirty,
         }));
         return Ok(0);
     }
@@ -399,14 +407,8 @@ fn cancel(
             jg_core::cancel::dep_note(id)
         );
     }
-    if !r.dropped_memory.is_empty() {
-        println!(
-            "  {}",
-            dim(&format!(
-                "removed its uncommitted memory node(s): {}",
-                r.dropped_memory.join(", ")
-            ))
-        );
+    if let Some(line) = jg_core::cancel::kept_memory_line(&r) {
+        println!("  {}", dim(&line));
     }
     Ok(0)
 }

@@ -1,6 +1,7 @@
-//! A cancelled task never commits, so `task cancel` removes the memory nodes
-//! it wrote that git does not track yet, and lists them. Committed nodes stay.
-//! `memory doctor --prune` removes such orphans of tasks cancelled before.
+//! `task cancel` keeps the memory nodes the task wrote that git does not
+//! track yet (pending memory): the replacement task, named by the reason or
+//! `--replaced-by`, commits them, else the next task about their paths.
+//! `memory drop` and `memory doctor --prune` remove them (lead or human).
 #![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::{Command, Output};
@@ -49,7 +50,8 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-/// A git project with worker w1, and tasks t1 (src/**) and t2 (docs/**).
+/// A git project with workers w1 and w2, and tasks t1 (src/**) and t2
+/// (docs/**).
 fn project() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
@@ -58,29 +60,53 @@ fn project() -> tempfile::TempDir {
     git(root, &["config", "user.email", "t@example.invalid"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     must(run(root, None, &["up", "--no-start"]), "up");
-    must(
-        run(
-            root,
-            None,
-            &[
-                "agent", "register", "--name", "w1", "--role", "worker", "--kind", "claude",
-            ],
-        ),
-        "register",
-    );
-    for (t, paths) in [("t1", "src/**"), ("t2", "docs/**")] {
+    for w in ["w1", "w2"] {
         must(
             run(
                 root,
                 None,
                 &[
-                    "task", "add", "--id", t, "--title", "T", "--paths", paths, "--accept", "true",
+                    "agent", "register", "--name", w, "--role", "worker", "--kind", "claude",
                 ],
             ),
-            "task add",
+            "register",
         );
     }
+    for (t, paths) in [("t1", "src/**"), ("t2", "docs/**")] {
+        add_task(root, t, paths);
+    }
     d
+}
+
+fn add_task(root: &Path, id: &str, paths: &str) {
+    must(
+        run(
+            root,
+            None,
+            &[
+                "task", "add", "--id", id, "--title", "T", "--paths", paths, "--accept", "true",
+            ],
+        ),
+        "task add",
+    );
+}
+
+/// Is `id`'s node file committed?
+fn committed(root: &Path, id: &str) -> bool {
+    let o = Command::new("git")
+        .args(["ls-files", "--error-unmatch", &format!("{NODES}/{id}.md")])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    o.status.success()
+}
+
+/// `task cancel` as a human, with `--json`.
+fn cancel(root: &Path, args: &[&str]) -> serde_json::Value {
+    let mut a = vec!["--json", "task", "cancel"];
+    a.extend_from_slice(args);
+    let o = must(run(root, None, &a), "cancel");
+    serde_json::from_slice(&o.stdout).unwrap()
 }
 
 /// w1 adds a node to its current task; returns the node id.
@@ -109,80 +135,168 @@ fn node(root: &Path, id: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn cancel_removes_the_tasks_uncommitted_nodes_and_keeps_committed_ones() {
+fn cancel_keeps_nodes_for_the_replacement_the_reason_names() {
     let d = project();
     let root = d.path();
     must(run(root, Some("w1"), &["task", "next"]), "claim t1");
-    let kept = add_node(root, "committed earlier");
-    let rel = format!("{NODES}/{kept}.md");
-    git(root, &["add", "-f", &rel]);
-    git(root, &["commit", "-q", "-m", "node"]);
-    let dropped = add_node(root, "never committed");
-    assert!(node(root, &dropped).exists());
+    let kept = add_node(root, "learned in t1");
+    add_task(root, "t1-2", "lib/**");
 
+    let v = cancel(root, &["t1", "--reason", "replaced by t1-2."]);
+    assert_eq!(v["kept_memory"], serde_json::json!([kept]), "{v}");
+    assert_eq!(v["replaced_by"], "t1-2", "{v}");
+    assert!(node(root, &kept).exists(), "the node stays");
+
+    // t2 (docs/**) shares no paths: its commit leaves the node alone.
+    must(run(root, Some("w2"), &["task", "next"]), "claim t2");
+    must(run(root, Some("w2"), &["task", "done"]), "t2 done");
+    assert!(!committed(root, &kept));
+    // The replacement commits it, though its paths differ.
+    must(run(root, Some("w2"), &["task", "next"]), "claim t1-2");
+    must(run(root, Some("w2"), &["task", "done"]), "t1-2 done");
+    assert!(committed(root, &kept), "committed with t1-2");
+}
+
+#[test]
+fn replaced_by_may_name_a_task_added_after_the_cancel() {
+    let d = project();
+    let root = d.path();
+    must(run(root, Some("w1"), &["task", "next"]), "claim t1");
+    let kept = add_node(root, "learned in t1");
     let o = must(
         run(
             root,
             None,
             &[
-                "--json",
                 "task",
                 "cancel",
                 "t1",
                 "--reason",
-                "replaced by t2",
+                "redo",
+                "--replaced-by",
+                "t3",
             ],
         ),
         "cancel",
     );
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["dropped_memory"], serde_json::json!([dropped]), "{v}");
-    assert!(!node(root, &dropped).exists());
-    assert!(node(root, &kept).exists(), "a committed node stays");
-
-    // The text output lists them too.
-    let o = must(run(root, Some("w1"), &["task", "next"]), "claim t2");
-    drop(o);
-    let other = add_node(root, "t2 learning");
-    let o = must(
-        run(root, None, &["task", "cancel", "t2", "--reason", "x"]),
-        "cancel t2",
-    );
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(
-        text.contains(&format!("removed its uncommitted memory node(s): {other}")),
+        text.contains(&format!(
+            "kept its uncommitted memory node(s) {kept}: committed with t3"
+        )),
         "{text}"
     );
+    // Refused: itself, or a task that will never commit.
+    let o = run(
+        root,
+        None,
+        &[
+            "task",
+            "cancel",
+            "t2",
+            "--reason",
+            "x",
+            "--replaced-by",
+            "t2",
+        ],
+    );
+    assert!(!o.status.success());
+    let o = run(
+        root,
+        None,
+        &[
+            "task",
+            "cancel",
+            "t2",
+            "--reason",
+            "x",
+            "--replaced-by",
+            "t1",
+        ],
+    );
+    assert!(!o.status.success(), "t1 is cancelled");
+
+    add_task(root, "t3", "lib/**");
+    must(run(root, Some("w2"), &["task", "next"]), "claim t2");
+    must(run(root, Some("w2"), &["task", "done"]), "t2 done");
+    must(run(root, Some("w2"), &["task", "next"]), "claim t3");
+    must(run(root, Some("w2"), &["task", "done"]), "t3 done");
+    assert!(committed(root, &kept), "committed with t3");
 }
 
 #[test]
-fn memory_doctor_prune_removes_orphans_of_tasks_cancelled_before() {
+fn pending_memory_goes_to_the_next_task_about_its_paths_or_is_dropped() {
+    let d = project();
+    let root = d.path();
+    must(run(root, Some("w1"), &["task", "next"]), "claim t1");
+    let a = add_node(root, "about src, from t1's paths");
+    let o = must(
+        run(
+            root,
+            None,
+            &["task", "cancel", "t1", "--reason", "not needed"],
+        ),
+        "cancel",
+    );
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.contains(&format!(
+            "kept its uncommitted memory node(s) {a} as pending memory"
+        )),
+        "{text}"
+    );
+    // memory doctor lists it.
+    let o = must(run(root, None, &["--json", "memory", "doctor"]), "doctor");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["pending"][0]["id"], a.as_str(), "{v}");
+    assert_eq!(v["pending"][0]["task"], "t1", "{v}");
+
+    // A later task on src/** commits it.
+    add_task(root, "t4", "src/api/**");
+    must(run(root, Some("w2"), &["task", "next"]), "claim t2");
+    must(run(root, Some("w2"), &["task", "done"]), "t2 done");
+    assert!(!committed(root, &a), "docs/** is not about src");
+    must(run(root, Some("w2"), &["task", "next"]), "claim t4");
+    must(run(root, Some("w2"), &["task", "done"]), "t4 done");
+    assert!(committed(root, &a));
+
+    // Drop: lead or human only, pending nodes only.
+    add_task(root, "t5", "x/**");
+    must(run(root, Some("w2"), &["task", "next"]), "claim t5");
+    let b = add_node_as(root, "w2", "to drop");
+    let o = run(root, None, &["memory", "drop", &b]);
+    assert!(!o.status.success(), "t5 is live: not pending");
+    must(
+        run(root, None, &["task", "cancel", "t5", "--reason", "x"]),
+        "cancel t5",
+    );
+    let o = run(root, Some("w1"), &["memory", "drop", &b]);
+    assert!(!o.status.success(), "a worker may not drop");
+    assert!(node(root, &b).exists());
+    let o = run(root, None, &["memory", "drop", &a]);
+    assert!(!o.status.success(), "committed: not pending");
+    must(run(root, None, &["memory", "drop", &b]), "drop");
+    assert!(!node(root, &b).exists());
+}
+
+#[test]
+fn memory_doctor_prune_removes_pending_memory_and_is_for_the_lead() {
     let d = project();
     let root = d.path();
     must(run(root, Some("w1"), &["task", "next"]), "claim t1");
     let orphan = add_node(root, "left behind");
-    // A node of a task that is not cancelled stays.
-    must(
-        run(
-            root,
-            None,
-            &[
-                "agent", "register", "--name", "w2", "--role", "worker", "--kind", "claude",
-            ],
-        ),
-        "register w2",
-    );
     must(run(root, Some("w2"), &["task", "next"]), "claim t2");
     let live = add_node_as(root, "w2", "live task");
-    // t1 cancelled the old way, which left its node file behind.
-    let db = rusqlite::Connection::open(root.join(".jonggrang/state.db")).unwrap();
-    db.execute("UPDATE tasks SET status = 'cancelled' WHERE id = 't1'", [])
-        .unwrap();
-    drop(db);
-
+    must(
+        run(root, None, &["task", "cancel", "t1", "--reason", "x"]),
+        "cancel",
+    );
     assert!(node(root, &orphan).exists());
+
+    let o = run(root, Some("w2"), &["memory", "doctor", "--prune"]);
+    assert!(!o.status.success(), "a worker may not prune");
     let o = must(
-        run(root, Some("w2"), &["--json", "memory", "doctor", "--prune"]),
+        run(root, None, &["--json", "memory", "doctor", "--prune"]),
         "prune",
     );
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();

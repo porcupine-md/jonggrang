@@ -20,14 +20,14 @@
 
 | Command | What |
 |---|---|
-| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Undo a done task](#undo-a-done-task) |
+| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Cancel a task](#cancel-a-task) and [Undo a done task](#undo-a-done-task) |
 | `jonggrang task import FILE` | add the tasks of a plan YAML file. Ids already on the board are skipped. `--dry-run` lists them |
 | `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
 | `jonggrang task import --gitlab [QUERY]` / `--issues [QUERY]` | the same for GitLab issues (default `label:jonggrang`), or for the forge detected from the remote. See [Forges](forges.md) |
 | `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only. See [below](#free-a-stuck-lease) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
-| `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add` |
+| `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add`, `drop`. See [Memory](memory.md) |
 | `jonggrang security …` | the security review lane: `install`, `packet tN`, `gate`, `audit`. See [Security](security.md) |
 
 ## Watch and inspect
@@ -137,6 +137,23 @@ jonggrang lease release --task t7 --force     # t7 is still running
 
 Each freed task gets a `lease.freed` event. Open lease requests for the
 freed paths are closed.
+
+### Cancel a task
+
+```bash
+jonggrang task cancel bot-e2e --reason "replaced by bot-e2e-2"
+jonggrang task cancel bot-e2e --reason "redo it" --replaced-by bot-e2e-2
+```
+
+Lead or human only. Not for done or approval tasks. The task's leases are
+released, its agent goes idle and is told, and queued tasks that depend on
+it become blocked. Uncommitted edits stay in the checkout.
+
+The task's uncommitted [memory nodes](memory.md#cancelled-tasks) are kept.
+The replacement task commits them when it is done. `--replaced-by ID` names
+it, and the task need not exist yet. Without the flag, a task id in the
+reason names it, if exactly one live task is named. The output says where
+the nodes go. `--json` has `replaced_by` and `kept_memory`.
 
 ### Undo a done task
 

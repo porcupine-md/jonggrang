@@ -14,10 +14,11 @@ use serde_json::{json, Map, Value};
 pub(crate) fn defs() -> Vec<Value> {
     vec![tool(
         "task_cancel",
-        "Cancel a task that is no longer needed. Lead only. Its leases are released, its wait ends, its assignee goes idle and is told, and queued tasks that depend on it become blocked (\"dep <id> cancelled\"). Refused for done and approval tasks. Terminal: the id stays taken.",
+        "Cancel a task that is no longer needed. Lead only. Its leases are released, its wait ends, its assignee goes idle and is told, and queued tasks that depend on it become blocked (\"dep <id> cancelled\"). Its uncommitted memory nodes are kept: the replacement commits them, else the next task about their paths. Refused for done and approval tasks. Terminal: the id stays taken.",
         json!({
             "task": {"type": "string", "description": "Id of the task to cancel, e.g. \"pane-image-drop\"."},
-            "reason": {"type": "string", "description": "Why it is dropped (shown to the assignee and on the board)."},
+            "reason": {"type": "string", "description": "Why it is dropped (shown to the assignee and on the board). A task id in it (\"replaced by x-2\") names the replacement."},
+            "replaced_by": {"type": "string", "description": "Id of the task that replaces it (may be added later): it commits the cancelled task's uncommitted memory nodes."},
         }),
         &["task", "reason"],
     )]
@@ -35,9 +36,12 @@ fn task_cancel(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     srv.lead_only("task_cancel")?;
     let id = req_str(args, "task")?;
     let reason = req_str(args, "reason")?;
+    let replaced_by = args.get("replaced_by").and_then(Value::as_str);
     let me = srv.me_id()?;
     let l = SqliteLedger::open(srv.ledger.root()).map_err(fmt_err)?;
-    let r = l.cancel_task(&id, &me, &reason).map_err(fmt_err)?;
+    let r = l
+        .cancel_task_with(&id, &me, &reason, replaced_by)
+        .map_err(fmt_err)?;
     let names = AgentNames::of(&l);
     let mut out = format!(
         "⊘ {} cancelled (was {}); {} lease(s) released.",
@@ -60,11 +64,10 @@ fn task_cancel(srv: &Server, args: &Map<String, Value>) -> ToolOut {
             r.blocked.join(", ")
         ));
     }
-    if !r.dropped_memory.is_empty() {
-        out.push_str(&format!(
-            " Removed its uncommitted memory node(s): {}.",
-            r.dropped_memory.join(", ")
-        ));
+    if let Some(line) = jg_core::cancel::kept_memory_line(&r) {
+        out.push(' ');
+        out.push_str(&line);
+        out.push('.');
     }
     if !r.left_dirty.is_empty() {
         out.push_str(&format!(

@@ -33,11 +33,24 @@ pub enum MemoryCmd {
         limit: usize,
     },
     /// Check the node files: parse errors, forks, dangling links, git-ignored.
+    /// Also lists pending memory: uncommitted nodes of cancelled tasks.
     Doctor {
-        /// First remove the uncommitted nodes of cancelled tasks. They never
-        /// get committed and only duplicate; committed nodes stay.
+        /// First remove all pending memory (uncommitted nodes of cancelled
+        /// tasks; lead or human only). Committed nodes stay.
         #[arg(long)]
         prune: bool,
+        #[command(flatten)]
+        who: crate::AgentArg,
+    },
+    /// Remove a pending memory node: an uncommitted node of a cancelled task
+    /// that you do not want committed (lead or human only). A unique id
+    /// prefix will do. Committed nodes are superseded or retracted instead.
+    Drop {
+        /// Node ids (or unique prefixes).
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[command(flatten)]
+        who: crate::AgentArg,
     },
     /// Add a node. With --agent / $JG_AGENT it belongs to the agent's current
     /// task and is committed with it; without, it is yours to commit.
@@ -259,7 +272,31 @@ pub fn run(p: &Project, cmd: MemoryCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        MemoryCmd::Doctor { prune } => doctor(p, prune, json),
+        MemoryCmd::Doctor { prune, who } => {
+            if prune {
+                crate::identity::require_lead(p, who.agent, "memory doctor --prune")?;
+            }
+            doctor(p, prune, json)
+        }
+        MemoryCmd::Drop { ids, who } => {
+            crate::identity::require_lead(p, who.agent, "memory drop")?;
+            let mut dropped = Vec::new();
+            for id in &ids {
+                dropped.push(p.ledger.drop_pending_memory(id)?);
+            }
+            if json {
+                print_json(&json!({ "dropped": dropped }));
+            } else {
+                for id in &dropped {
+                    println!(
+                        "{} dropped pending memory node {}",
+                        green("✔"),
+                        dim(&memory::node_rel(id))
+                    );
+                }
+            }
+            Ok(0)
+        }
         MemoryCmd::Add {
             kind,
             title,
@@ -317,8 +354,8 @@ pub fn run(p: &Project, cmd: MemoryCmd, json: bool) -> anyhow::Result<i32> {
 }
 
 fn doctor(p: &Project, prune: bool, json: bool) -> anyhow::Result<i32> {
-    // Anyone may prune: it only removes files of cancelled tasks that git
-    // does not track, which no live task will ever commit.
+    // Lead or human only (checked by the caller): pending memory is what a
+    // cancelled task learned, waiting for the task that replaces it.
     let pruned = if prune {
         p.ledger.prune_cancelled_memory(None)?
     } else {
@@ -338,6 +375,7 @@ fn doctor(p: &Project, prune: bool, json: bool) -> anyhow::Result<i32> {
     }
     // Make sure the index matches the files, then check the files themselves.
     p.ledger.mem_sync()?;
+    let pending = p.ledger.pending_memory()?;
     let d = memory::doctor(&p.root);
     let fts = p.ledger.mem_fts();
     if json {
@@ -347,6 +385,10 @@ fn doctor(p: &Project, prune: bool, json: bool) -> anyhow::Result<i32> {
         if prune {
             v["pruned"] = json!(pruned);
         }
+        v["pending"] = json!(pending
+            .iter()
+            .map(|(n, t, r)| json!({ "id": n, "task": t, "replaced_by": r }))
+            .collect::<Vec<_>>());
         print_json(&v);
         return Ok(if d.ok() { 0 } else { 1 });
     }
@@ -369,6 +411,19 @@ fn doctor(p: &Project, prune: bool, json: bool) -> anyhow::Result<i32> {
             if fts { "fts5" } else { "substring" }
         ))
     );
+    for (node, task, repl) in &pending {
+        let to = match repl {
+            Some(r) => format!("committed with {r}"),
+            None => "committed by the next task about its paths".into(),
+        };
+        println!(
+            "{} pending: {} {} of cancelled task {task}: {}",
+            yellow("·"),
+            bold(&s(node)),
+            title(node),
+            dim(&format!("{to}; drop: jonggrang memory drop {}", s(node)))
+        );
+    }
     for (node, heads) in &d.forks {
         let hs: Vec<String> = heads
             .iter()

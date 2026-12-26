@@ -1551,6 +1551,16 @@ impl Ledger for SqliteLedger {
         // Phase 3: commit touched paths.
         let mut note: Option<String> = None;
         if gate.passed && gate::is_work_tree(&self.root) {
+            // Pending memory of cancelled tasks that this task replaces or
+            // whose paths it shares becomes touched, so it is committed here.
+            if let Err(e) = self.adopt_pending_memory(id) {
+                let _ = self.emit(
+                    "memory.adopt_failed",
+                    Some(id),
+                    Some(agent),
+                    json!({ "error": e.to_string() }),
+                );
+            }
             let mut paths: Vec<String> = self.touched(id)?.into_iter().map(|t| t.path).collect();
             // Safety net for changes no hook recorded as touched: a deleted
             // file (Edit/Write never touch one), or a write by a Bash command
