@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 pub mod command;
 pub mod handler;
+pub mod pickup;
 #[cfg(test)]
 mod tests;
 
