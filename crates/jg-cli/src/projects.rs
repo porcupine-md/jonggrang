@@ -6,7 +6,9 @@
 //! with live status, after merging in the projects that exist already
 //! (candi sessions' spaces, branch clones, the current directory:
 //! [`discover`]); `jonggrang projects add <path>` records one by hand and
-//! `jonggrang projects forget <path>` drops one. The JSON
+//! `jonggrang projects forget <path>` drops one. `projects ls <dir>` and
+//! `projects new <parent> <name>` ([`browse`]) are the picker's Browse
+//! folder… and New project…, run on the server. The JSON
 //! shape is a contract (candi's picker reads it): docs/sessions.md
 //! "Recent projects".
 use anyhow::Context;
@@ -15,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+pub mod browse;
 pub mod discover;
 
 /// Most entries kept: the newest win.
@@ -37,6 +40,24 @@ pub enum ProjectsCmd {
     Forget {
         /// The project root, as listed.
         path: PathBuf,
+    },
+    /// List the sub-folders of a directory on this machine (`~` is $HOME;
+    /// hidden ones only when --prefix starts with `.`; at most 200): the
+    /// picker's Browse folder… completion.
+    Ls {
+        /// An absolute directory, or `~`/`~/…`.
+        dir: String,
+        /// Only folders whose name starts with this.
+        #[arg(long)]
+        prefix: Option<String>,
+    },
+    /// Create a project folder `<parent>/<name>` and run `git init` in it;
+    /// prints its path. An existing non-empty folder is refused.
+    New {
+        /// An absolute directory, or `~`/`~/…`.
+        parent: String,
+        /// The folder name (one path component).
+        name: String,
     },
 }
 
@@ -329,10 +350,16 @@ where
     json!({ "projects": rows })
 }
 
-/// `jonggrang projects [list|add <path>|forget <path>]`.
+/// `jonggrang projects [list|add <path>|forget <path>|ls <dir>|new <parent> <name>]`.
 pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
+    let cmd = cmd.unwrap_or(ProjectsCmd::List);
+    match &cmd {
+        ProjectsCmd::Ls { dir, prefix } => return browse::run_ls(dir, prefix.as_deref(), json),
+        ProjectsCmd::New { parent, name } => return browse::run_new(parent, name, json),
+        _ => {}
+    }
     let file = global_path().context("neither $XDG_CONFIG_HOME nor $HOME is set")?;
-    match cmd.unwrap_or(ProjectsCmd::List) {
+    match cmd {
         ProjectsCmd::List => {
             let cwd = std::env::current_dir().ok();
             backfill(&file, &discover::real_sessions(), cwd.as_deref());
@@ -389,6 +416,7 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
             }
             Ok(if gone { 0 } else { 1 })
         }
+        ProjectsCmd::Ls { .. } | ProjectsCmd::New { .. } => unreachable!("handled above"),
     }
 }
 

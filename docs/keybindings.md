@@ -150,12 +150,13 @@ open a centered **Open project** picker:
 - Type to filter the **Recent** projects (`jonggrang projects`, newest
   first; a project whose team runs says `running` or `running in session X`).
   `↑` `↓` move, `↵` opens, `esc` cancels and creates nothing.
-- **Browse folder…**: type a path (it starts at your home folder; `~` works).
+- **Browse folder…**: type a path on the server (it starts at the server's
+  home folder, `~/`).
   `tab` completes folder names, `↑` `↓` pick among the matching folders, `↵`
   opens the folder, `esc` goes back.
 - **New project…**: a name and the folder to create it in (default: the
-  folder of your most recent project, else home); `tab` switches fields, `↵`
-  creates the folder and runs `git init` in it.
+  folder of your most recent project, else `~`); `tab` switches fields, `↵`
+  creates the folder on the server and runs `git init` in it.
 - **Empty shell**: the plain new workspace, as before (it still asks for a
   name when `prompt_new_workspace_name = true`).
 
@@ -165,9 +166,10 @@ space with a loading screen opens at once and becomes the team's space when
 already running here is only focused; one running in another session asks
 before switching to it. Details: [Open a project from
 candi](sessions.md#open-a-project-from-candi). Without jonggrang (plain
-candi, or an older jonggrang) the picker shows no Recent, only the other
-three rows. Browse folder… and New project… use the client machine's
-folders, so a client of `jonggrang attach --remote` does not show them. To
+candi, or an older jonggrang) the picker shows only Empty shell. Browse
+folder… and New project… run on the server (`jonggrang projects ls|new`), so
+a client of `jonggrang attach --remote` browses and creates folders on the
+remote host. To
 get the old behaviour back, set this in the candi config (`[ui]`, next to
 `prompt_new_workspace_name`):
 

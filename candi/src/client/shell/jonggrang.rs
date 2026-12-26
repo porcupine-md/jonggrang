@@ -432,6 +432,11 @@ pub(crate) enum JonggrangPurpose {
     /// The "Open project" picker's Recent rows: `--json projects`; any
     /// failure means no Recent, never a notice.
     Projects,
+    /// The picker's Browse completion / folder check and New project:
+    /// `--json projects ls|new …`; the outcome goes back to the picker.
+    PickerFiles {
+        query: super::overlay_input::project_picker::FilesQuery,
+    },
     /// The picker's `up --session S --no-interactive` for the project `id`
     /// of `project_ups`: a loading screen, then the team's space.
     ProjectUp { id: u64 },
@@ -1042,6 +1047,7 @@ impl ClientShellState {
     ) {
         self.tick_sessions(now, outcome);
         self.tick_project_up(now, outcome);
+        self.tick_project_picker(now, outcome);
         self.request_jonggrang_roots(outcome);
         for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
             self.start_jonggrang(
@@ -1231,6 +1237,9 @@ impl ClientShellState {
         if let JonggrangPurpose::RestartChoice { root } = purpose {
             return (self.restart_choice_ready(root, result, stdout), Vec::new());
         }
+        if let JonggrangPurpose::PickerFiles { query } = purpose {
+            return self.picker_files_finished(query, result, stdout);
+        }
         if let JonggrangPurpose::ProjectUp { id } = purpose {
             // It did not run (the server refused or failed the request).
             let error = result
@@ -1266,6 +1275,7 @@ impl ClientShellState {
                 | JonggrangPurpose::Preview { .. }
                 | JonggrangPurpose::RestartChoice { .. }
                 | JonggrangPurpose::Projects
+                | JonggrangPurpose::PickerFiles { .. }
                 | JonggrangPurpose::ProjectUp { .. }
                 | JonggrangPurpose::ProjectSwitch { .. }
                 | JonggrangPurpose::MoveSession { .. },
@@ -1547,12 +1557,12 @@ impl ClientShellState {
                 tab_target: None,
                 title: format!("Close branch {}?", target.name),
                 detail: format!(
-                "Stops its team and deletes its folder (uncommitted changes are lost); {} stays.",
-                match &target.branch {
-                    Some(branch) => format!("branch {branch}"),
-                    None => "its branch".to_owned(),
-                }
-            ),
+                    "Stops its team and deletes its folder (uncommitted changes are lost); {} stays.",
+                    match &target.branch {
+                        Some(branch) => format!("branch {branch}"),
+                        None => "its branch".to_owned(),
+                    }
+                ),
                 stop_agent: None,
                 close_clone: Some(target),
                 session_action: None,

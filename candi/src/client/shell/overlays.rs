@@ -1438,7 +1438,11 @@ fn render_project_picker(
                 RecentState::Loaded(all) if !all.is_empty() => {
                     lines.push(line("Recent".into(), dim))
                 }
-                _ => {}
+                RecentState::Loaded(_) => lines.push(line(
+                    "No recent projects yet: Browse folder… or New project…".into(),
+                    dim,
+                )),
+                RecentState::Unavailable => {}
             }
             for (index, row) in rows.iter().enumerate() {
                 let style = if index == v.selected { picked } else { text };
@@ -1473,6 +1477,7 @@ fn render_project_picker(
             input,
             matches,
             selected,
+            listing,
         } => {
             for (index, path) in matches.iter().enumerate() {
                 let style = if Some(index) == *selected {
@@ -1488,7 +1493,12 @@ fn render_project_picker(
                 });
             }
             if matches.is_empty() {
-                lines.push(line("  no matching folders".into(), dim));
+                let empty = if listing.is_some() || v.pending.is_none() {
+                    "  no matching folders"
+                } else {
+                    "  looking…"
+                };
+                lines.push(line(empty.into(), dim));
             }
             (
                 "Browse folder",
@@ -1503,7 +1513,7 @@ fn render_project_picker(
     let body_cap: u16 = 14;
     let body_rows = (lines.len() as u16).min(body_cap);
     let fields = if input.is_some() { 1 } else { 2 };
-    let error_rows = u16::from(v.error.is_some());
+    let error_rows = u16::from(v.error.is_some() || v.busy.is_some());
     let height = 2 + 1 + 1 + fields * 2 + body_rows + error_rows + 2;
     let q = popup(b.area, 72, height)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
@@ -1546,6 +1556,9 @@ fn render_project_picker(
     }
     if let Some(error) = &v.error {
         put_text(b, i.x, y, i.width, error, error_style);
+        y += 1;
+    } else if let Some(busy) = v.busy {
+        put_text(b, i.x, y, i.width, busy, dim);
         y += 1;
     }
     // Keep the selected line in view.

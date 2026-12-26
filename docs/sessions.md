@@ -240,7 +240,18 @@ jonggrang projects list            # the same
 jonggrang projects --json          # the shape below
 jonggrang projects add <path>      # record a project (a folder with .jonggrang/) by hand
 jonggrang projects forget <path>   # drop one (its files are not touched)
+jonggrang projects ls <dir> [--prefix P]   # sub-folders of dir (the picker's Browse)
+jonggrang projects new <parent> <name>     # create a project folder + git init (New project)
 ```
+
+`projects ls` lists the folders in `<dir>` (`~` is `$HOME`) whose names
+start with `--prefix`, sorted, at most 200; hidden ones only when the prefix
+starts with `.`. With `--json`: `{"home", "dir" (canonical), "entries":
+[{"name", "project" (holds .jonggrang/), "git" (holds .git)}], "truncated"}`.
+`projects new` checks the name (one folder name, no leading `-`), creates
+the folder (an empty existing one is reused, a non-empty one refused), runs
+`git init` and prints the path (`--json`: `{"path", "git"}`). candi's picker
+runs both on the server through `jonggrang.exec`.
 
 `projects` works anywhere: it needs no project and ignores `--root`. With
 no list file yet it prints `{"projects": []}` and exits 0.
@@ -290,14 +301,17 @@ layout's **+ new workspace**) opens the **Open project** picker:
   runs says `running` or `running in session X`. Type to filter, `↵` opens.
   A long path is shortened in the middle (`~/src/…/deep/project`) so the
   status stays whole; on a narrow terminal the status itself shortens to
-  `running: X` or `running`.
-- **Browse folder…** starts at your home folder: `tab` completes, `↑` `↓`
-  pick, `↵` opens.
+  `running: X` or `running`. With no recent project yet it says
+  `No recent projects yet: Browse folder… or New project…`.
+- **Browse folder…** starts at the server's home folder (`~/`): `tab`
+  completes, `↑` `↓` pick, `↵` opens.
 - **New project…** asks a name and a folder (default: the folder of your
-  most recent project, else home), creates it and runs `git init`.
+  most recent project, else `~`), creates it on the server and runs
+  `git init`. An existing empty folder is used; a non-empty one is refused.
 - **Empty shell** is the old new workspace.
 
-`esc` cancels and creates nothing. Without jonggrang there is no Recent.
+`esc` cancels and creates nothing. Without jonggrang there is no Recent,
+and no Browse folder… or New project… either: only Empty shell.
 `[ui] new_workspace_picker = false` in the candi config restores the old
 behaviour. Keys and details: [New workspace: Open
 project](keybindings.md#new-workspace-open-project).
@@ -352,13 +366,15 @@ still work, so you can switch to another space meanwhile).
 
 ### Remote servers
 
-Recent, the space's folder and `up` are on the candi server, while
-**Browse folder…** and **New project…** would read and create folders on the
-machine the candi client runs on. On a remote server those are different
-filesystems, so the picker hides **Browse folder…** and **New project…** in a
-client of `jonggrang attach --remote`. With another machine picked in the
-sidebar it shows no Recent either (this client's session means nothing
-there): only **Empty shell**.
+Everything the picker does runs on the candi server, where the team runs:
+Recent, the space's folder, `up`, and also **Browse folder…** and **New
+project…**, which ask the server's jonggrang (`jonggrang --json projects
+ls <dir>` while you type, `jonggrang --json projects new <parent> <name>` to
+create). So a client of `jonggrang attach --remote` (say a Mac attached to a
+Linux host) browses and creates folders on the remote host, and paths are
+typed as the host sees them (`~` is the host's home). With another machine
+picked in the sidebar the picker shows no Recent, Browse or New project
+(this client's session means nothing there): only **Empty shell**.
 
 ## Plain CLI
 

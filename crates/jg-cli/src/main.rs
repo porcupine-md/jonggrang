@@ -292,7 +292,9 @@ enum Cmd {
     /// newest first with `running <session>` or `stopped` (`list`, the
     /// default), after adding the projects that exist already (candi
     /// sessions' spaces, `<repo>.clones/*`, the current directory); `add
-    /// <path>` records one by hand, `forget <path>` drops one. Projects
+    /// <path>` records one by hand, `forget <path>` drops one; `ls <dir>`
+    /// and `new <parent> <name>` browse and create folders here (the candi
+    /// picker's Browse folder… / New project…). Projects
     /// whose directory is gone are skipped. `--json`: the shape in
     /// docs/sessions.md.
     Projects {

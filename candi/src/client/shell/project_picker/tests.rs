@@ -108,178 +108,98 @@ fn parse_projects_reads_the_jonggrang_shape() {
 }
 
 #[test]
-fn browse_completes_directories_only() {
-    let tmp = TempDir::new("browse");
-    for dir in ["alpha", "alpine", "beta", ".hidden"] {
-        std::fs::create_dir(tmp.0.join(dir)).unwrap();
-    }
-    std::fs::write(tmp.0.join("alpaca.txt"), "x").unwrap();
-    let base = format!("{}/", tmp.0.display());
-    let home = Path::new("/nonexistent-home");
+fn browse_helpers_split_reuse_and_build_args() {
+    assert_eq!(split_typed("~/src/je"), Some(("~/src/", "je")));
+    assert_eq!(split_typed("/"), Some(("/", "")));
+    assert_eq!(split_typed("relative/x"), None);
+    assert_eq!(split_typed("~user/x"), None);
+    assert_eq!(split_typed("nothing"), None);
+    assert_eq!(ls_args("~/", ""), ["--json", "projects", "ls", "~/"]);
+    assert_eq!(
+        ls_args("/srv/", ".c"),
+        ["--json", "projects", "ls", "/srv/", "--prefix=.c"]
+    );
+    assert!(crate::api::schema::jonggrang_exec_allowed(&ls_args(
+        "/srv/", ".c"
+    )));
 
-    let all = dir_matches(&base, home);
+    let listing = Listing {
+        dir_part: "~/".into(),
+        prefix: String::new(),
+        names: vec!["alpha".into(), "alpine".into(), "beta".into()],
+        truncated: false,
+    };
     assert_eq!(
-        all,
-        [
-            format!("{base}alpha/"),
-            format!("{base}alpine/"),
-            format!("{base}beta/")
-        ]
-    );
-    let al = dir_matches(&format!("{base}al"), home);
-    assert_eq!(al.len(), 2, "files never match: {al:?}");
-    assert_eq!(
-        complete_dir(&format!("{base}al"), &al),
-        format!("{base}alp")
-    );
-    let b = dir_matches(&format!("{base}b"), home);
-    assert_eq!(
-        complete_dir(&format!("{base}b"), &b),
-        format!("{base}beta/")
+        listing_matches(&listing, "~/al"),
+        Some(vec!["~/alpha/".to_owned(), "~/alpine/".to_owned()])
     );
     assert_eq!(
-        dir_matches(&format!("{base}."), home),
-        [format!("{base}.hidden/")]
+        listing_matches(&listing, "~/"),
+        Some(vec![
+            "~/alpha/".to_owned(),
+            "~/alpine/".to_owned(),
+            "~/beta/".to_owned()
+        ])
     );
+    // Another folder, a hidden name, or a cut list asks again.
+    assert_eq!(listing_matches(&listing, "~/alpha/"), None);
+    assert_eq!(listing_matches(&listing, "~/."), None);
+    let cut = Listing {
+        truncated: true,
+        ..listing.clone()
+    };
+    assert_eq!(listing_matches(&cut, "~/a"), None);
+    assert!(listing_matches(&cut, "~/").is_some());
+    let al = Listing {
+        prefix: "al".into(),
+        ..listing
+    };
+    assert_eq!(
+        listing_matches(&al, "~/a"),
+        None,
+        "a shorter name asks again"
+    );
+
+    let matches = ["~/alpha/".to_owned(), "~/alpine/".to_owned()];
+    assert_eq!(complete_dir("~/al", &matches), "~/alp");
+    assert_eq!(complete_dir("~/b", &["~/beta/".to_owned()]), "~/beta/");
     assert_eq!(complete_dir("/zz", &[]), "/zz");
-    assert!(dir_matches("relative/", home).is_empty());
-
-    // `~` is the home directory and stays written as `~`.
-    let tilde = dir_matches("~/al", &tmp.0);
-    assert_eq!(tilde, ["~/alpha/", "~/alpine/"]);
 
     assert_eq!(
-        resolve_dir(&format!("{base}beta/"), home),
-        Ok(tmp.0.join("beta"))
+        open_args("/srv/shop/").unwrap(),
+        ["--json", "projects", "ls", "/srv/shop/"]
     );
-    assert_eq!(resolve_dir("~/beta", &tmp.0), Ok(tmp.0.join("beta")));
-    assert!(resolve_dir(&format!("{base}alpaca.txt"), home).is_err());
-    assert!(resolve_dir("  ", home).is_err());
-}
+    assert_eq!(open_args("code").unwrap()[3], "~/code");
+    assert!(open_args("  ").is_err());
 
-#[test]
-fn browse_view_keys_complete_choose_and_open() {
-    let tmp = TempDir::new("browse-keys");
-    for dir in ["one", "two"] {
-        std::fs::create_dir(tmp.0.join(dir)).unwrap();
-    }
-    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
-    // No Recent: Browse folder… is the first row.
-    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
-    let PickerView::Browse { input, matches, .. } = &picker.view else {
-        panic!("browse view");
-    };
-    assert_eq!(input.as_str(), format!("{}/", tmp.0.display()));
-    assert_eq!(matches.len(), 2);
-    for k in typed("t") {
-        picker.handle_key(&k);
-    }
-    picker.handle_key(&key(KeyCode::Tab));
-    let PickerView::Browse { input, .. } = &picker.view else {
-        panic!("browse view");
-    };
-    assert_eq!(input.as_str(), format!("{}/two/", tmp.0.display()));
     assert_eq!(
-        picker.handle_key(&key(KeyCode::Enter)),
-        KeyResult::Done(PickerAction::OpenProject {
-            path: tmp.0.join("two")
-        })
+        new_args(" shop ", "~").unwrap(),
+        ["--json", "projects", "new", "~", "shop"]
     );
-
-    // ↑↓ picks among the matches; esc goes back to the list.
-    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
-    picker.handle_key(&key(KeyCode::Enter));
-    picker.handle_key(&key(KeyCode::Down));
-    assert_eq!(
-        picker.handle_key(&key(KeyCode::Enter)),
-        KeyResult::Done(PickerAction::OpenProject {
-            path: tmp.0.join("one")
-        })
-    );
-    let mut picker = ProjectPickerOverlay::new(tmp.0.clone(), RecentState::Unavailable);
-    picker.handle_key(&key(KeyCode::Enter));
-    for k in typed("nope") {
-        picker.handle_key(&k);
+    for bad in ["", "  ", ".", "..", "a/b", "-x", "a\nb"] {
+        assert!(new_args(bad, "~").is_err(), "{bad:?}");
     }
-    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
-    assert!(picker.error.is_some());
-    picker.handle_key(&key(KeyCode::Esc));
-    assert!(matches!(picker.view, PickerView::List));
-    assert_eq!(picker.handle_key(&key(KeyCode::Esc)), KeyResult::Cancel);
-}
+    assert!(new_args("shop", "relative").is_err());
+    assert!(new_args("shop", "").is_err());
 
-#[test]
-fn new_project_names_are_validated_before_anything_is_created() {
-    let tmp = TempDir::new("new");
-    std::fs::create_dir(tmp.0.join("taken")).unwrap();
-    let parent = tmp.0.display().to_string();
-    let home = tmp.0.as_path();
     assert_eq!(
-        new_project_path("shop", &parent, home),
-        Ok(tmp.0.join("shop"))
+        default_parent(&[project("/srv/apps/shop", false, None)]),
+        "/srv/apps"
     );
+    assert_eq!(default_parent(&[]), "~");
+
     assert_eq!(
-        new_project_path(" shop ", "~", home),
-        Ok(tmp.0.join("shop"))
+        parse_ls(
+            r#"{"home":"/h","dir":"/h/x","entries":[{"name":"a","project":true,"git":false}],"truncated":true}"#
+        ),
+        Some(("/h".into(), "/h/x".into(), vec!["a".into()], true))
     );
-    for bad in ["", "  ", ".", "..", "a/b", "-x", "taken"] {
-        assert!(new_project_path(bad, &parent, home).is_err(), "{bad:?}");
-    }
-    assert!(new_project_path("shop", "relative", home).is_err());
-    assert!(new_project_path("shop", "/nonexistent-parent-dir", home).is_err());
-    assert!(new_project_path("shop", "", home).is_err());
-    assert!(!tmp.0.join("shop").exists(), "validation creates nothing");
-
-    let path = tmp.0.join("shop");
-    create_project(&path).unwrap();
-    assert!(path.is_dir());
-    if std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok()
-    {
-        assert!(path.join(".git").exists(), "git init ran");
-    }
-    assert!(
-        create_project(&path).is_err(),
-        "an existing folder is refused"
-    );
-}
-
-#[test]
-fn new_project_defaults_to_the_parent_of_the_most_recent_project() {
-    let tmp = TempDir::new("parent");
-    std::fs::create_dir(tmp.0.join("p")).unwrap();
-    let home = Path::new("/home/u");
-    let recent = [project(&tmp.0.join("p").display().to_string(), false, None)];
-    assert_eq!(default_parent(&recent, home), tmp.0);
-    assert_eq!(default_parent(&[], home), home);
-    let gone = [project("/nonexistent-x/y", false, None)];
-    assert_eq!(default_parent(&gone, home), home);
-
-    // Through the keys: type a name, ↵ creates it under the default parent.
-    let mut picker = ProjectPickerOverlay::new(
-        PathBuf::from("/home/u"),
-        RecentState::Loaded(recent.to_vec()),
-    );
-    picker.selected = 2; // Recent, Browse folder…, New project…
-    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
-    let PickerView::New { parent, .. } = &picker.view else {
-        panic!("new view");
-    };
-    assert_eq!(parent.as_str(), tmp.0.display().to_string());
-    assert_eq!(picker.handle_key(&key(KeyCode::Enter)), KeyResult::Repaint);
-    assert!(picker.error.is_some(), "an empty name is refused");
-    for k in typed("fresh") {
-        picker.handle_key(&k);
-    }
+    assert_eq!(parse_ls("error"), None);
     assert_eq!(
-        picker.handle_key(&key(KeyCode::Enter)),
-        KeyResult::Done(PickerAction::NewProject {
-            path: tmp.0.join("fresh")
-        })
+        parse_new(r#"{"path":"/h/shop","git":true}"#),
+        Some(PathBuf::from("/h/shop"))
     );
-    assert!(tmp.0.join("fresh").is_dir());
+    assert_eq!(parse_new(r#"{"path":""}"#), None);
 }
 
 // ── The picker inside the shell ──────────────────────────────────────────
@@ -419,7 +339,7 @@ fn esc_cancels_and_creates_nothing() {
 }
 
 #[test]
-fn without_jonggrang_the_picker_still_offers_browse_new_and_empty_shell() {
+fn without_jonggrang_the_picker_offers_only_the_empty_shell() {
     let mut state = shell(true, false);
     let outcome = new_workspace(&mut state);
     let (id, _) = methods(&outcome).remove(0);
@@ -429,9 +349,10 @@ fn without_jonggrang_the_picker_still_offers_browse_new_and_empty_shell() {
         state.visible_endpoint_notice.is_none(),
         "no jonggrang is not an error"
     );
+    // Browse and New project run jonggrang on the server: not here.
     assert_eq!(
         picker(&state).rows(),
-        FixedRow::ALL.map(PickerRow::Fixed).to_vec()
+        vec![PickerRow::Fixed(FixedRow::EmptyShell)]
     );
 
     // A failing command (an old jonggrang without `projects`) is the same.
@@ -452,7 +373,6 @@ fn without_jonggrang_the_picker_still_offers_browse_new_and_empty_shell() {
     assert!(state.visible_endpoint_notice.is_none());
 
     // Empty shell: today's new workspace.
-    press(&mut state, KeyCode::Up);
     let outcome = press(&mut state, KeyCode::Enter);
     assert!(state.overlay.is_none());
     let sent = methods(&outcome);
@@ -932,20 +852,216 @@ fn browse_and_new_open_a_folder_through_up() {
     assert_eq!(up.status, up::ProjectUpStatus::Running);
 }
 
+fn exec_ok(stdout: serde_json::Value) -> JonggrangExecOutcome {
+    up_outcome(true, &stdout.to_string(), "")
+}
+
+/// The one `jonggrang.exec` in `outcome`: (request id, args).
+fn sent_exec(outcome: &ClientShellInput) -> (String, Vec<String>) {
+    let sent = methods(outcome);
+    let execs: Vec<_> = sent
+        .iter()
+        .filter_map(|(id, m)| match m {
+            Method::JonggrangExec(p) => Some((id.clone(), p.args.clone(), p.root.clone())),
+            _ => None,
+        })
+        .collect();
+    let [(id, args, root)] = execs.as_slice() else {
+        panic!("one exec: {sent:?}");
+    };
+    assert_eq!(root, "/");
+    assert!(crate::api::schema::jonggrang_exec_allowed(args), "{args:?}");
+    (id.clone(), args.clone())
+}
+
+fn type_into(state: &mut ClientShellState, text: &str) -> ClientShellInput {
+    let mut all = ClientShellInput::default();
+    for k in typed(text) {
+        let mut outcome = ClientShellInput::default();
+        state.route_overlay_key(&k, &mut outcome);
+        all.actions.extend(outcome.actions);
+    }
+    all
+}
+
+fn browse_matches(state: &ClientShellState) -> Vec<String> {
+    match &picker(state).view {
+        PickerView::Browse { matches, .. } => matches.clone(),
+        other => panic!("browse view: {other:?}"),
+    }
+}
+
 #[test]
-fn a_remote_client_has_no_browse_or_new_project() {
+fn browse_lists_and_opens_folders_on_the_server() {
+    let mut state = picker_with(serde_json::json!([]));
+    // No Recent: Browse folder… is the first row; it asks for `~/`.
+    let (id, args) = sent_exec(&press(&mut state, KeyCode::Enter));
+    assert_eq!(args, ["--json", "projects", "ls", "~/"]);
+    answer_job(
+        &mut state,
+        Some(&id),
+        "ls-1",
+        Ok(exec_ok(serde_json::json!({
+            "home": "/home/srv", "dir": "/home/srv", "truncated": false,
+            "entries": [{"name": "one"}, {"name": "two"}]
+        }))),
+    );
+    assert_eq!(browse_matches(&state), ["~/one/", "~/two/"]);
+    assert_eq!(picker(&state).home, PathBuf::from("/home/srv"));
+    // A longer name reuses the answer: nothing is sent.
+    assert!(methods(&type_into(&mut state, "t")).is_empty());
+    assert_eq!(browse_matches(&state), ["~/two/"]);
+    // Tab completes into the folder and lists it at once.
+    let (id, args) = sent_exec(&press(&mut state, KeyCode::Tab));
+    assert_eq!(args, ["--json", "projects", "ls", "~/two/"]);
+    answer_job(&mut state, Some(&id), "ls-2", Err("unused"));
+    answer_job(
+        &mut state,
+        None,
+        "ls-2",
+        Ok(up_outcome(false, "", "error: denied")),
+    );
+    assert!(browse_matches(&state).is_empty());
+    assert!(
+        picker(&state).error.is_none(),
+        "completion errors stay quiet"
+    );
+    // ↵ checks the folder on the server, then opens the folder it names.
+    let (id, args) = sent_exec(&press(&mut state, KeyCode::Enter));
+    assert_eq!(args, ["--json", "projects", "ls", "~/two/"]);
+    assert_eq!(picker(&state).busy, Some("Opening…"));
+    let outcome = answer_job(
+        &mut state,
+        Some(&id),
+        "ls-3",
+        Ok(exec_ok(serde_json::json!({
+            "home": "/home/srv", "dir": "/home/srv/two", "truncated": false, "entries": []
+        }))),
+    );
+    assert!(state.overlay.is_none());
+    let create = methods(&outcome).into_iter().find_map(|(_, m)| match m {
+        Method::WorkspaceCreate(p) => p.cwd.clone(),
+        _ => None,
+    });
+    assert_eq!(create.as_deref(), Some("/home/srv/two"));
+}
+
+#[test]
+fn browse_typing_is_debounced_and_a_bad_folder_shows_the_error() {
+    let mut state = picker_with(serde_json::json!([]));
+    let (id, _) = sent_exec(&press(&mut state, KeyCode::Enter));
+    answer_job(
+        &mut state,
+        Some(&id),
+        "ls-1",
+        Ok(exec_ok(serde_json::json!({
+            "home": "/h", "dir": "/h", "truncated": true, "entries": [{"name": "a"}]
+        }))),
+    );
+    // The list was cut: a longer name asks again, after the debounce.
+    assert!(methods(&type_into(&mut state, "zz")).is_empty());
+    let mut tick = ClientShellInput::default();
+    state.tick_jonggrang(
+        std::time::Instant::now() + std::time::Duration::from_secs(1),
+        &mut tick,
+    );
+    let (_, args) = sent_exec(&tick);
+    assert_eq!(args, ["--json", "projects", "ls", "~/", "--prefix=zz"]);
+    // ↵ before that answer: the open check wins, the listing is dropped.
+    let (id, _) = sent_exec(&press(&mut state, KeyCode::Enter));
+    answer_job(
+        &mut state,
+        Some(&id),
+        "ls-3",
+        Ok(up_outcome(false, "", "error: /h/zz is not a folder")),
+    );
+    assert_eq!(
+        picker(&state).error.as_deref(),
+        Some("/h/zz is not a folder")
+    );
+    assert_eq!(picker(&state).busy, None);
+    assert!(matches!(picker(&state).view, PickerView::Browse { .. }));
+}
+
+#[test]
+fn new_project_is_created_on_the_server() {
+    let mut state = picker_with(serde_json::json!([
+        {"path": "/srv/apps/shop", "name": "shop", "running": false, "session": null}
+    ]));
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down); // Recent, Browse folder…, New project…
+    press(&mut state, KeyCode::Enter);
+    let PickerView::New { parent, .. } = &picker(&state).view else {
+        panic!("new view");
+    };
+    assert_eq!(parent.as_str(), "/srv/apps");
+    assert!(methods(&press(&mut state, KeyCode::Enter)).is_empty());
+    assert!(picker(&state).error.is_some(), "an empty name is refused");
+    type_into(&mut state, "fresh");
+    let (id, args) = sent_exec(&press(&mut state, KeyCode::Enter));
+    assert_eq!(args, ["--json", "projects", "new", "/srv/apps", "fresh"]);
+    assert_eq!(picker(&state).busy, Some("Creating…"));
+    answer_job(
+        &mut state,
+        Some(&id),
+        "new-1",
+        Ok(up_outcome(
+            false,
+            "",
+            "error: /srv/apps/fresh already exists",
+        )),
+    );
+    assert_eq!(
+        picker(&state).error.as_deref(),
+        Some("/srv/apps/fresh already exists")
+    );
+    let (id, _) = sent_exec(&press(&mut state, KeyCode::Enter));
+    let outcome = answer_job(
+        &mut state,
+        Some(&id),
+        "new-2",
+        Ok(exec_ok(
+            serde_json::json!({"path": "/srv/apps/fresh", "git": true}),
+        )),
+    );
+    assert!(state.overlay.is_none());
+    let sent = methods(&outcome);
+    assert!(
+        sent.iter().any(|(_, m)| matches!(m, Method::WorkspaceCreate(p) if p.cwd.as_deref() == Some("/srv/apps/fresh"))),
+        "{sent:?}"
+    );
+    assert_eq!(state.project_ups[0].dir, "/srv/apps/fresh");
+}
+
+#[test]
+fn a_remote_client_has_browse_and_new_project_on_the_server() {
     let mut state = shell(true, false);
     state.remote_client = true;
     let outcome = new_workspace(&mut state);
     let (id, _) = methods(&outcome).remove(0);
-    answer_projects(&mut state, &id, None);
+    answer_projects(
+        &mut state,
+        &id,
+        Some(exec_ok(serde_json::json!({ "projects": [] }))),
+    );
     assert_eq!(
         picker(&state).rows(),
-        vec![PickerRow::Fixed(FixedRow::EmptyShell)]
+        FixedRow::ALL.map(PickerRow::Fixed).to_vec()
+    );
+    assert_eq!(
+        picker(&state).home,
+        PathBuf::new(),
+        "the client's home is not the server's"
+    );
+    let text = drawn_rows(&state, 100).join("\n");
+    assert!(
+        text.contains("No recent projects yet: Browse folder… or New project…"),
+        "{text}"
     );
     let mut picker = ProjectPickerOverlay::new(PathBuf::from("/h"), RecentState::Unavailable);
-    picker.local_files = false;
     assert_eq!(picker.rows(), vec![PickerRow::Fixed(FixedRow::EmptyShell)]);
+    picker.set_recent(RecentState::Loading);
+    assert!(picker.can_browse());
 }
 
 // ── Long paths and session names fit the row ─────────────────────────────

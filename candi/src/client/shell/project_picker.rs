@@ -8,10 +8,15 @@
 //! The picker ends at a [`PickerAction`]; [`ClientShellState::run_picker_action`]
 //! carries it out: a project starts its team with `jonggrang up` (`up.rs`).
 //!
-//! Recent and the new space's directory are on the server; Browse and New
-//! project read and create folders on the client's own filesystem. When the
-//! two differ (a client of `jonggrang attach --remote`, or another machine
-//! picked in the sidebar) Browse and New project are hidden.
+//! Everything happens on the server, where the team runs, for a local client
+//! and a client of `jonggrang attach --remote` alike: Browse's completion
+//! asks `jonggrang --json projects ls <dir> [--prefix=…]` (debounced while
+//! typing, answers reused while the typed name only grows) and ↵ checks the
+//! folder the same way; New project runs `jonggrang --json projects new
+//! <parent> <name>`, which creates the folder and runs `git init`. Paths are
+//! typed as the server sees them (`~` is the server's home). Browse and New
+//! project are hidden only when the endpoint cannot run jonggrang (another
+//! machine picked in the sidebar, an old server, the Recent query failed).
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -221,6 +226,8 @@ pub(in crate::client::shell) enum PickerView {
         matches: Vec<String>,
         /// A match picked with ↑↓ (`None`: ↵ takes the typed path).
         selected: Option<usize>,
+        /// The last `projects ls` answer the matches come from.
+        listing: Option<Listing>,
     },
     New {
         name: TextEditor,
@@ -235,6 +242,46 @@ pub(in crate::client::shell) enum PickerView {
     },
 }
 
+/// One `jonggrang --json projects ls` answer: the folders of `dir_part`
+/// (as typed, with its trailing `/`) whose names start with `prefix`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) struct Listing {
+    pub(in crate::client::shell) dir_part: String,
+    pub(in crate::client::shell) prefix: String,
+    pub(in crate::client::shell) names: Vec<String>,
+    /// The server cut the list: a longer prefix must ask again.
+    pub(in crate::client::shell) truncated: bool,
+}
+
+/// A `projects ls|new` request of the picker (`JonggrangPurpose::PickerFiles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FilesQuery {
+    /// Browse's completion for the folder `dir_part` and name `prefix`.
+    List {
+        seq: u64,
+        dir_part: String,
+        prefix: String,
+    },
+    /// ↵ in Browse: is the typed path a folder? Then open it.
+    Open { seq: u64 },
+    /// ↵ in New project: create the folder.
+    Create { seq: u64 },
+}
+
+impl FilesQuery {
+    fn seq(&self) -> u64 {
+        match self {
+            FilesQuery::List { seq, .. }
+            | FilesQuery::Open { seq }
+            | FilesQuery::Create { seq } => *seq,
+        }
+    }
+}
+
+/// Typing in Browse waits this long before asking the server again.
+pub(in crate::client::shell) const BROWSE_DEBOUNCE: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
 #[derive(Debug)]
 pub(in crate::client::shell) struct ProjectPickerOverlay {
     pub(in crate::client::shell) filter: TextEditor,
@@ -244,13 +291,19 @@ pub(in crate::client::shell) struct ProjectPickerOverlay {
     pub(in crate::client::shell) view: PickerView,
     /// The last error (bad path, folder exists…), shown under the input.
     pub(in crate::client::shell) error: Option<String>,
-    /// Where Browse starts and `~` points.
+    /// The home directory paths are shortened with: the client's until a
+    /// `projects ls` answer names the server's.
     pub(in crate::client::shell) home: PathBuf,
     /// The candi session this client is in (case a / b of a running project).
     pub(in crate::client::shell) session: String,
-    /// The client's filesystem is the server's: Browse and New project are
-    /// offered.
-    pub(in crate::client::shell) local_files: bool,
+    /// The next `projects ls|new` to send (its args) and when.
+    pub(in crate::client::shell) outbox: Option<(FilesQuery, Vec<String>, std::time::Instant)>,
+    /// The `projects ls|new` sent and not answered yet (older answers are
+    /// dropped).
+    pub(in crate::client::shell) pending: Option<FilesQuery>,
+    /// "Opening…" / "Creating…" while ↵ waits for the server.
+    pub(in crate::client::shell) busy: Option<&'static str>,
+    next_seq: u64,
 }
 
 impl ProjectPickerOverlay {
@@ -263,8 +316,22 @@ impl ProjectPickerOverlay {
             error: None,
             home,
             session: crate::session::DEFAULT_SESSION_NAME.to_owned(),
-            local_files: true,
+            outbox: None,
+            pending: None,
+            busy: None,
+            next_seq: 0,
         }
+    }
+
+    fn seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    /// Browse and New project run `jonggrang projects ls|new` on the server:
+    /// offered unless jonggrang is unavailable there.
+    pub(in crate::client::shell) fn can_browse(&self) -> bool {
+        self.recent != RecentState::Unavailable
     }
 
     fn recent_projects(&self) -> &[RecentProject] {
@@ -275,8 +342,8 @@ impl ProjectPickerOverlay {
     }
 
     /// The list view's rows: recent projects matching the filter, then the
-    /// fixed rows (always shown; Browse and New project only when the
-    /// client's files are the server's).
+    /// fixed rows (always shown; Browse and New project only when
+    /// [`Self::can_browse`]).
     pub(in crate::client::shell) fn rows(&self) -> Vec<PickerRow> {
         let mut rows: Vec<PickerRow> = filter_recent(self.recent_projects(), &self.filter)
             .into_iter()
@@ -285,7 +352,7 @@ impl ProjectPickerOverlay {
         rows.extend(
             FixedRow::ALL
                 .into_iter()
-                .filter(|row| self.local_files || *row == FixedRow::EmptyShell)
+                .filter(|row| self.can_browse() || *row == FixedRow::EmptyShell)
                 .map(PickerRow::Fixed),
         );
         rows
@@ -350,24 +417,85 @@ impl ProjectPickerOverlay {
         };
     }
 
+    /// Browse starts in the server's home (`~/`, expanded there).
     fn open_browse(&mut self) {
-        let start = with_trailing_slash(&self.home.to_string_lossy());
-        let matches = dir_matches(&start, &self.home);
         self.view = PickerView::Browse {
-            input: TextEditor::new(&start, false),
-            matches,
+            input: TextEditor::new("~/", false),
+            matches: Vec::new(),
             selected: None,
+            listing: None,
         };
         self.error = None;
+        self.busy = None;
+        self.browse_changed(std::time::Duration::ZERO);
     }
 
     fn open_new(&mut self) {
-        let parent = default_parent(self.recent_projects(), &self.home);
+        let parent = default_parent(self.recent_projects());
         self.view = PickerView::New {
             name: TextEditor::default(),
-            parent: TextEditor::new(&parent.to_string_lossy(), false),
+            parent: TextEditor::new(&parent, false),
             focus: NewField::Name,
         };
+        self.error = None;
+        self.busy = None;
+    }
+
+    /// The Browse input changed: matches from the last answer when it still
+    /// covers the typed text, else ask the server after `delay`.
+    fn browse_changed(&mut self, delay: std::time::Duration) {
+        let PickerView::Browse {
+            input,
+            matches,
+            selected,
+            listing,
+        } = &mut self.view
+        else {
+            return;
+        };
+        *selected = None;
+        let typed = input.as_str().to_owned();
+        if typed == "~" {
+            *matches = vec!["~/".to_owned()];
+            return;
+        }
+        if let Some(found) = listing.as_ref().and_then(|l| listing_matches(l, &typed)) {
+            *matches = found;
+            return;
+        }
+        *matches = Vec::new();
+        let Some((dir_part, prefix)) = split_typed(&typed) else {
+            return;
+        };
+        let args = ls_args(dir_part, prefix);
+        if !crate::api::schema::jonggrang_exec_allowed(&args) {
+            return;
+        }
+        let query = FilesQuery::List {
+            seq: self.seq(),
+            dir_part: dir_part.to_owned(),
+            prefix: prefix.to_owned(),
+        };
+        self.outbox = Some((query, args, std::time::Instant::now() + delay));
+    }
+
+    /// The request to send now, if one is due.
+    pub(in crate::client::shell) fn take_due(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<(FilesQuery, Vec<String>)> {
+        if self.outbox.as_ref().is_some_and(|(_, _, due)| *due <= now) {
+            let (query, args, _) = self.outbox.take()?;
+            self.pending = Some(query.clone());
+            return Some((query, args));
+        }
+        None
+    }
+
+    /// ↵ waits for the server: send `query` at once.
+    fn send_now(&mut self, query: FilesQuery, args: Vec<String>, busy: &'static str) {
+        self.outbox = Some((query, args, std::time::Instant::now()));
+        self.busy = Some(busy);
         self.error = None;
     }
 
@@ -443,11 +571,14 @@ impl ProjectPickerOverlay {
     }
 
     fn browse_key(&mut self, key: &crate::input::TerminalKey) -> KeyResult {
-        let home = self.home.clone();
+        if self.busy.is_some() && key.code != KeyCode::Esc {
+            return KeyResult::Ignored;
+        }
         let PickerView::Browse {
             input,
             matches,
             selected,
+            ..
         } = &mut self.view
         else {
             return KeyResult::Ignored;
@@ -456,6 +587,9 @@ impl ProjectPickerOverlay {
             KeyCode::Esc => {
                 self.view = PickerView::List;
                 self.error = None;
+                self.busy = None;
+                self.outbox = None;
+                self.pending = None;
                 return KeyResult::Repaint;
             }
             KeyCode::Up | KeyCode::Down => {
@@ -476,8 +610,8 @@ impl ProjectPickerOverlay {
                     None => complete_dir(input.as_str(), matches),
                 };
                 *input = TextEditor::new(&typed, false);
-                *matches = dir_matches(&typed, &home);
                 self.error = None;
+                self.browse_changed(std::time::Duration::ZERO);
                 return KeyResult::Repaint;
             }
             KeyCode::Enter => {
@@ -485,26 +619,28 @@ impl ProjectPickerOverlay {
                     Some(at) => matches[at].clone(),
                     None => input.as_str().to_owned(),
                 };
-                return match resolve_dir(&typed, &home) {
-                    Ok(path) => KeyResult::Done(PickerAction::OpenProject { path }),
-                    Err(error) => {
-                        self.error = Some(error);
-                        KeyResult::Repaint
+                match open_args(&typed) {
+                    Ok(args) => {
+                        let query = FilesQuery::Open { seq: self.seq() };
+                        self.send_now(query, args, "Opening…");
                     }
-                };
+                    Err(error) => self.error = Some(error),
+                }
+                return KeyResult::Repaint;
             }
             _ => {}
         }
         if input.handle_key(key) == Some(true) {
-            *matches = dir_matches(input.as_str(), &home);
-            *selected = None;
             self.error = None;
+            self.browse_changed(BROWSE_DEBOUNCE);
         }
         KeyResult::Repaint
     }
 
     fn new_key(&mut self, key: &crate::input::TerminalKey) -> KeyResult {
-        let home = self.home.clone();
+        if self.busy.is_some() && key.code != KeyCode::Esc {
+            return KeyResult::Ignored;
+        }
         let PickerView::New {
             name,
             parent,
@@ -517,6 +653,9 @@ impl ProjectPickerOverlay {
             KeyCode::Esc => {
                 self.view = PickerView::List;
                 self.error = None;
+                self.busy = None;
+                self.outbox = None;
+                self.pending = None;
                 return KeyResult::Repaint;
             }
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
@@ -527,15 +666,14 @@ impl ProjectPickerOverlay {
                 return KeyResult::Repaint;
             }
             KeyCode::Enter => {
-                let result = new_project_path(name.as_str(), parent.as_str(), &home)
-                    .and_then(|path| create_project(&path).map(|()| path));
-                return match result {
-                    Ok(path) => KeyResult::Done(PickerAction::NewProject { path }),
-                    Err(error) => {
-                        self.error = Some(error);
-                        KeyResult::Repaint
+                match new_args(name.as_str(), parent.as_str()) {
+                    Ok(args) => {
+                        let query = FilesQuery::Create { seq: self.seq() };
+                        self.send_now(query, args, "Creating…");
                     }
-                };
+                    Err(error) => self.error = Some(error),
+                }
+                return KeyResult::Repaint;
             }
             _ => {}
         }
@@ -551,21 +689,18 @@ impl ProjectPickerOverlay {
 
     /// Pasted or composed text goes to the focused input.
     pub(in crate::client::shell) fn insert_text(&mut self, text: &str) {
-        let home = self.home.clone();
+        if self.busy.is_some() {
+            return;
+        }
         match &mut self.view {
             PickerView::List => {
                 if self.filter.insert(text) {
                     self.selected = 0;
                 }
             }
-            PickerView::Browse {
-                input,
-                matches,
-                selected,
-            } => {
+            PickerView::Browse { input, .. } => {
                 if input.insert(text) {
-                    *matches = dir_matches(input.as_str(), &home);
-                    *selected = None;
+                    self.browse_changed(BROWSE_DEBOUNCE);
                 }
             }
             PickerView::New {
@@ -668,54 +803,127 @@ pub(in crate::client::shell) fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn with_trailing_slash(path: &str) -> String {
-    if path.ends_with('/') {
-        path.to_owned()
-    } else {
-        format!("{path}/")
-    }
+/// A typed Browse path split into its folder part (with the trailing `/`)
+/// and the name being typed. `None` for a path the server cannot take
+/// (relative, `~user`).
+pub(in crate::client::shell) fn split_typed(typed: &str) -> Option<(&str, &str)> {
+    let at = typed.rfind('/')?;
+    let (dir_part, prefix) = (&typed[..=at], &typed[at + 1..]);
+    (dir_part.starts_with('/') || dir_part.starts_with("~/")).then_some((dir_part, prefix))
 }
 
-/// `~` and `~/…` written out with `home`.
-pub(in crate::client::shell) fn expand_home(typed: &str, home: &Path) -> PathBuf {
-    if typed == "~" {
-        return home.to_path_buf();
+/// `--json projects ls <dir_part> [--prefix=<prefix>]`.
+pub(in crate::client::shell) fn ls_args(dir_part: &str, prefix: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["--json", "projects", "ls", dir_part]
+        .map(str::to_owned)
+        .to_vec();
+    if !prefix.is_empty() {
+        args.push(format!("--prefix={prefix}"));
     }
-    match typed.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        None => PathBuf::from(typed),
-    }
+    args
 }
 
-/// The directories a typed path can complete to: the subdirectories of its
-/// parent part whose names start with its last part, sorted, each written
-/// the way it was typed (a leading `~` stays) with a trailing `/`. Hidden
-/// directories show only when the last part starts with `.`.
-pub(in crate::client::shell) fn dir_matches(typed: &str, home: &Path) -> Vec<String> {
-    let (dir_part, prefix) = match typed.rfind('/') {
-        Some(at) => (&typed[..=at], &typed[at + 1..]),
-        None if typed == "~" => return vec!["~/".to_owned()],
-        None => return Vec::new(),
-    };
-    let dir = expand_home(dir_part, home);
-    if !dir.is_absolute() {
-        return Vec::new();
-    }
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with(prefix))
-        .filter(|name| prefix.starts_with('.') || !name.starts_with('.'))
+/// The matches for `typed` from `listing`, when it covers it: the same
+/// folder, a name that only grew (and the server did not cut the list), and
+/// hidden folders only when the listing asked for them.
+pub(in crate::client::shell) fn listing_matches(
+    listing: &Listing,
+    typed: &str,
+) -> Option<Vec<String>> {
+    let (dir_part, prefix) = split_typed(typed)?;
+    let covers = listing.dir_part == dir_part
+        && prefix.starts_with(listing.prefix.as_str())
+        && (prefix == listing.prefix || !listing.truncated)
+        && (!prefix.starts_with('.') || listing.prefix.starts_with('.'));
+    covers.then(|| {
+        listing
+            .names
+            .iter()
+            .filter(|name| name.starts_with(prefix))
+            .map(|name| format!("{dir_part}{name}/"))
+            .collect()
+    })
+}
+
+/// `projects ls`'s answer: (the server's home, the canonical folder, the
+/// listing's names, truncated).
+pub(in crate::client::shell) fn parse_ls(
+    stdout: &str,
+) -> Option<(String, String, Vec<String>, bool)> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let names = v
+        .get("entries")?
+        .as_array()?
+        .iter()
+        .filter_map(|row| row.get("name")?.as_str().map(str::to_owned))
         .collect();
-    names.sort();
-    names
-        .into_iter()
-        .map(|name| format!("{dir_part}{name}/"))
-        .collect()
+    Some((
+        v.get("home")?.as_str()?.to_owned(),
+        v.get("dir")?.as_str()?.to_owned(),
+        names,
+        v.get("truncated")
+            .and_then(|t| t.as_bool())
+            .unwrap_or(false),
+    ))
+}
+
+/// `projects new`'s answer: the created folder.
+pub(in crate::client::shell) fn parse_new(stdout: &str) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let path = v.get("path")?.as_str()?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// ↵ in Browse: `--json projects ls <path>`, which fails unless the path is
+/// a folder on the server. A relative path is taken from `~`.
+pub(in crate::client::shell) fn open_args(typed: &str) -> Result<Vec<String>, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err("type a folder".to_owned());
+    }
+    let path = if typed.starts_with('/') || typed == "~" || typed.starts_with("~/") {
+        typed.to_owned()
+    } else {
+        format!("~/{typed}")
+    };
+    let args: Vec<String> = ["--json", "projects", "ls", &path]
+        .map(str::to_owned)
+        .to_vec();
+    if crate::api::schema::jonggrang_exec_allowed(&args) {
+        Ok(args)
+    } else {
+        Err(format!("{path} is not a folder path"))
+    }
+}
+
+/// ↵ in New project: `--json projects new <parent> <name>`, the name and
+/// parent checked first (the server checks again and creates the folder).
+pub(in crate::client::shell) fn new_args(name: &str, parent: &str) -> Result<Vec<String>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("type a project name".to_owned());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err("a project name is one folder name (no `/`)".to_owned());
+    }
+    if name.starts_with('-') {
+        return Err("a project name cannot start with `-`".to_owned());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a project name cannot hold control characters".to_owned());
+    }
+    let parent = parent.trim();
+    if parent.is_empty() {
+        return Err("type the folder to create it in".to_owned());
+    }
+    let args: Vec<String> = ["--json", "projects", "new", parent, name]
+        .map(str::to_owned)
+        .to_vec();
+    if crate::api::schema::jonggrang_exec_allowed(&args) {
+        Ok(args)
+    } else {
+        Err(format!("{parent} is not an absolute path (or ~/…)"))
+    }
 }
 
 /// Tab: the longest common prefix of the matches (at least what was typed);
@@ -742,95 +950,15 @@ pub(in crate::client::shell) fn complete_dir(typed: &str, matches: &[String]) ->
     }
 }
 
-/// ↵ in Browse: the typed path, if it is an existing directory.
-pub(in crate::client::shell) fn resolve_dir(typed: &str, home: &Path) -> Result<PathBuf, String> {
-    let typed = typed.trim();
-    if typed.is_empty() {
-        return Err("type a folder".to_owned());
-    }
-    let mut path = expand_home(typed, home);
-    if !path.is_absolute() {
-        path = home.join(path);
-    }
-    let path = normalize(&path);
-    if path.is_dir() {
-        Ok(path)
-    } else {
-        Err(format!("{} is not a folder", path.display()))
-    }
-}
-
-/// `path` without `.` parts and trailing slashes (`..` is kept: the
-/// filesystem resolves it).
-fn normalize(path: &Path) -> PathBuf {
-    path.components()
-        .filter(|part| !matches!(part, std::path::Component::CurDir))
-        .collect()
-}
-
 /// "New project…"'s default parent: the parent of the most recent project,
-/// else `home`.
-pub(in crate::client::shell) fn default_parent(recent: &[RecentProject], home: &Path) -> PathBuf {
+/// else the server's home (`~`).
+pub(in crate::client::shell) fn default_parent(recent: &[RecentProject]) -> String {
     recent
         .first()
         .and_then(|project| Path::new(&project.path).parent())
-        .filter(|parent| parent.is_absolute() && parent.is_dir())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| home.to_path_buf())
-}
-
-/// "New project…": the folder `name` in `parent`, checked before anything
-/// is created.
-pub(in crate::client::shell) fn new_project_path(
-    name: &str,
-    parent: &str,
-    home: &Path,
-) -> Result<PathBuf, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("type a project name".to_owned());
-    }
-    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        return Err("a project name is one folder name (no `/`)".to_owned());
-    }
-    if name.starts_with('-') {
-        return Err("a project name cannot start with `-`".to_owned());
-    }
-    if name.chars().any(char::is_control) {
-        return Err("a project name cannot hold control characters".to_owned());
-    }
-    let parent = parent.trim();
-    if parent.is_empty() {
-        return Err("type the folder to create it in".to_owned());
-    }
-    let parent = expand_home(parent, home);
-    if !parent.is_absolute() {
-        return Err(format!("{} is not an absolute path", parent.display()));
-    }
-    let parent = normalize(&parent);
-    if !parent.is_dir() {
-        return Err(format!("{} is not a folder", parent.display()));
-    }
-    let path = parent.join(name);
-    if path.exists() {
-        return Err(format!("{} already exists", path.display()));
-    }
-    Ok(path)
-}
-
-/// Create the project folder and run `git init` in it. A missing or failing
-/// git leaves the folder (an error only when the folder itself fails).
-pub(in crate::client::shell) fn create_project(path: &Path) -> Result<(), String> {
-    std::fs::create_dir(path).map_err(|err| format!("cannot create {}: {err}", path.display()))?;
-    let _ = std::process::Command::new("git")
-        .arg("init")
-        .arg("--quiet")
-        .current_dir(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    Ok(())
+        .filter(|parent| parent.is_absolute())
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "~".to_owned())
 }
 
 impl ClientShellState {
@@ -876,7 +1004,8 @@ impl ClientShellState {
                 args: projects_args(),
             });
         // Another machine picked in the sidebar: this client's session means
-        // nothing there, and its files are not the server's.
+        // nothing there. Without the Recent query there is no jonggrang to
+        // browse with either.
         let local_endpoint = self.active_endpoint_id.is_local();
         let can_ask = local_endpoint
             && self.endpoint_is_online(&self.active_endpoint_id)
@@ -886,9 +1015,15 @@ impl ClientShellState {
         } else {
             RecentState::Unavailable
         };
-        let mut picker = ProjectPickerOverlay::new(home_dir(), recent);
+        // A remote client's home is not the server's: shorten nothing until
+        // a `projects ls` answer names the server's home.
+        let home = if self.remote_client {
+            PathBuf::new()
+        } else {
+            home_dir()
+        };
+        let mut picker = ProjectPickerOverlay::new(home, recent);
         picker.session = crate::client::session_switch::current_session_name();
-        picker.local_files = local_endpoint && !self.remote_client;
         self.overlay = Some(ClientShellOverlay::ProjectPicker(Box::new(picker)));
         if can_ask {
             self.start_jonggrang(
@@ -920,6 +1055,94 @@ impl ClientShellState {
         true
     }
 
+    /// Send the picker's due `projects ls|new` (debounced Browse typing, ↵).
+    pub(in crate::client::shell) fn tick_project_picker(
+        &mut self,
+        now: std::time::Instant,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(ClientShellOverlay::ProjectPicker(picker)) = self.overlay.as_mut() else {
+            return;
+        };
+        let Some((query, args)) = picker.take_due(now) else {
+            return;
+        };
+        self.start_jonggrang(
+            "/".to_owned(),
+            args,
+            super::super::jonggrang::JonggrangPurpose::PickerFiles { query },
+            outcome,
+        );
+    }
+
+    /// A `projects ls|new` of the picker ended. `result` is the job's
+    /// summary (`Err`: it failed or did not run), `stdout` its output.
+    pub(in crate::client::shell) fn picker_files_finished(
+        &mut self,
+        query: &FilesQuery,
+        result: Result<String, String>,
+        stdout: Option<String>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let Some(ClientShellOverlay::ProjectPicker(picker)) = self.overlay.as_mut() else {
+            return (false, Vec::new());
+        };
+        if picker.pending.as_ref().map(FilesQuery::seq) != Some(query.seq()) {
+            return (false, Vec::new());
+        }
+        picker.pending = None;
+        picker.busy = None;
+        let stdout = result.as_ref().ok().and(stdout);
+        let error = |result: Result<String, String>| {
+            result
+                .err()
+                .map(|e| e.trim().trim_start_matches("error: ").to_owned())
+                .unwrap_or_else(|| "the server gave an unexpected answer".to_owned())
+        };
+        let action = match query {
+            FilesQuery::List {
+                dir_part, prefix, ..
+            } => {
+                let parsed = stdout.as_deref().and_then(parse_ls);
+                if let Some((home, ..)) = &parsed {
+                    picker.home = PathBuf::from(home);
+                }
+                let (names, truncated) = parsed
+                    .map(|(_, _, names, truncated)| (names, truncated))
+                    .unwrap_or_default();
+                if let PickerView::Browse { listing, .. } = &mut picker.view {
+                    *listing = Some(Listing {
+                        dir_part: dir_part.clone(),
+                        prefix: prefix.clone(),
+                        names,
+                        truncated,
+                    });
+                }
+                picker.browse_changed(std::time::Duration::ZERO);
+                return (true, Vec::new());
+            }
+            FilesQuery::Open { .. } => match stdout.as_deref().and_then(parse_ls) {
+                Some((_, dir, ..)) => PickerAction::OpenProject {
+                    path: PathBuf::from(dir),
+                },
+                None => {
+                    picker.error = Some(error(result));
+                    return (true, Vec::new());
+                }
+            },
+            FilesQuery::Create { .. } => match stdout.as_deref().and_then(parse_new) {
+                Some(path) => PickerAction::NewProject { path },
+                None => {
+                    picker.error = Some(error(result));
+                    return (true, Vec::new());
+                }
+            },
+        };
+        self.overlay = None;
+        let mut outcome = ClientShellInput::default();
+        self.run_picker_action(action, &mut outcome);
+        (true, outcome.actions)
+    }
+
     /// A key while the picker is open.
     pub(in crate::client::shell) fn route_project_picker_key(
         &mut self,
@@ -931,7 +1154,10 @@ impl ClientShellState {
         };
         match picker.handle_key(key) {
             KeyResult::Ignored => {}
-            KeyResult::Repaint => outcome.repaint = true,
+            KeyResult::Repaint => {
+                outcome.repaint = true;
+                self.tick_project_picker(std::time::Instant::now(), outcome);
+            }
             KeyResult::Cancel => {
                 self.overlay = None;
                 outcome.repaint = true;

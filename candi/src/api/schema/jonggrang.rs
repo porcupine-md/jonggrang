@@ -66,6 +66,18 @@ fn operand(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Longest path `projects ls|new` take.
+const MAX_PATH_BYTES: usize = 1024;
+
+/// A server path for `projects ls|new`: absolute or `~`/`~/…` (expanded on
+/// the server), no control characters (NUL included), at most
+/// [`MAX_PATH_BYTES`].
+fn server_path(value: &str) -> bool {
+    value.len() <= MAX_PATH_BYTES
+        && (value.starts_with('/') || value == "~" || value.starts_with("~/"))
+        && !value.chars().any(char::is_control)
+}
+
 /// The largest quoted selection a client may send.
 pub const MAX_QUOTE_BYTES: usize = 64 * 1024;
 
@@ -102,7 +114,10 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - pane "Send to lead…": `link quote --pane PANE --text=TEXT
 ///   [--comment=TEXT]` (the text as one `=` argument, so a leading `-` is
 ///   never a flag; at most [`MAX_QUOTE_BYTES`])
-/// - project picker: `--json projects` (the Recent list) and `up --session
+/// - project picker: `--json projects` (the Recent list), `--json projects
+///   ls PATH [--prefix=NAME]` (Browse folder… completion), `--json projects
+///   new PATH NAME` (New project…; PATH absolute or `~`/`~/…`, NAME one
+///   folder name), and `up --session
 ///   SESSION --no-interactive` (start, or focus, the team of the picked
 ///   project in the client's candi session; SESSION is `default` or a valid
 ///   session name). The server's `--root` is the project directory.
@@ -141,6 +156,19 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         | ["agent", "restart", "--idle" | "--all"] => true,
         ["--json", "harness", "list"] => true,
         ["--json", "projects"] => true,
+        ["--json", "projects", "ls", dir] => server_path(dir),
+        ["--json", "projects", "ls", dir, prefix] => {
+            server_path(dir)
+                && prefix.strip_prefix("--prefix=").is_some_and(|p| {
+                    p.len() <= 255 && !p.contains('/') && !p.chars().any(char::is_control)
+                })
+        }
+        ["--json", "projects", "new", parent, name] => {
+            server_path(parent)
+                && operand(name)
+                && !matches!(*name, "." | "..")
+                && !name.contains(['/', '\\'])
+        }
         ["up", "--session", session, "--no-interactive"] => session_name(session),
         ["--json", "session", "move", session, "--dry-run"]
         | ["session", "move", session, "--yes"] => session_name(session),
@@ -345,6 +373,48 @@ mod tests {
             &["--json", "team", "set", "--placement", "role"],
         ] {
             assert!(allowed(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn allowlist_takes_projects_ls_and_new_with_checked_paths() {
+        for args in [
+            &["--json", "projects", "ls", "/srv"][..],
+            &["--json", "projects", "ls", "~"],
+            &["--json", "projects", "ls", "~/src/"],
+            &["--json", "projects", "ls", "/", "--prefix=.conf"],
+            &["--json", "projects", "ls", "/srv", "--prefix=-x"],
+            &["--json", "projects", "new", "~", "shop"],
+            &["--json", "projects", "new", "/srv/apps", "my shop"],
+        ] {
+            assert!(allowed(args), "{args:?}");
+        }
+        let long = format!("/{}", "x".repeat(super::MAX_PATH_BYTES));
+        for args in [
+            &["projects", "ls", "/srv"][..],
+            &["--json", "projects", "ls"],
+            &["--json", "projects", "ls", "relative"],
+            &["--json", "projects", "ls", "~user/x"],
+            &["--json", "projects", "ls", "-x"],
+            &["--json", "projects", "ls", "/a\0b"],
+            &["--json", "projects", "ls", "/a\nb"],
+            &["--json", "projects", "ls", &long],
+            &["--json", "projects", "ls", "/srv", "--prefix", "x"],
+            &["--json", "projects", "ls", "/srv", "--prefix=a/b"],
+            &["--json", "projects", "ls", "/srv", "x"],
+            &["--json", "projects", "ls", "/srv", "--prefix=a", "x"],
+            &["--json", "projects", "new", "~"],
+            &["--json", "projects", "new", "rel", "shop"],
+            &["--json", "projects", "new", "~", "a/b"],
+            &["--json", "projects", "new", "~", ".."],
+            &["--json", "projects", "new", "~", "-x"],
+            &["--json", "projects", "new", "~", ""],
+            &["--json", "projects", "new", "~", "a\nb"],
+            &["--json", "projects", "new", "~", "a", "b"],
+            &["--json", "projects", "add", "/srv"],
+            &["--json", "projects", "forget", "/srv"],
+        ] {
+            assert!(!allowed(args), "{args:?}");
         }
     }
 
