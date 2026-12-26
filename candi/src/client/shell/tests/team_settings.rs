@@ -70,6 +70,7 @@ fn finish(state: &mut ClientShellState, request_id: &str, job: &str, stdout: &st
         &poll,
         Ok(ResponseResult::JonggrangExecResult {
             job: job.into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: ok,
                 exit_code: Some(if ok { 0 } else { 1 }),

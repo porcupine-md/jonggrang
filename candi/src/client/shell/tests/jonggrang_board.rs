@@ -777,6 +777,7 @@ fn pane_menu_reads_the_hidden_agent_ledger_from_the_server() {
         &poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-7".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),

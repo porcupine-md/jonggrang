@@ -336,6 +336,7 @@ fn clone_runs_on_the_server_through_exec_and_poll() {
         poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: None,
         }),
     );
@@ -348,6 +349,7 @@ fn clone_runs_on_the_server_through_exec_and_poll() {
         again_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: false,
                 exit_code: Some(1),
@@ -433,6 +435,7 @@ fn new_clone_focuses_the_workspace_its_team_started_in() {
         poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),

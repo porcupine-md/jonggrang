@@ -90,6 +90,7 @@ fn preview(state: &mut ClientShellState, stdout: &str) {
         &poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),

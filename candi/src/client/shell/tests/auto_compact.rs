@@ -343,6 +343,7 @@ fn compact_is_undone_on_a_server_that_was_switched_away_and_retried_after_a_fail
         &poll_id,
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),
@@ -416,6 +417,7 @@ fn a_poll_answer_dropped_by_a_server_switch_is_polled_again() {
     let done = || {
         Ok(ResponseResult::JonggrangExecResult {
             job: "jg-1".into(),
+            progress: None,
             outcome: Some(JonggrangExecOutcome {
                 success: true,
                 exit_code: Some(0),

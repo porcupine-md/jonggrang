@@ -10643,6 +10643,13 @@
                     }
                   ]
                 },
+                "progress": {
+                  "description": "Tail of the output so far (stdout and stderr interleaved) while\nthe job runs; absent once it has finished.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "type": {
                   "const": "jonggrang_exec_result",
                   "type": "string"
