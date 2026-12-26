@@ -859,16 +859,19 @@ impl Server<'_> {
                 Some(_) => Some(str_list(args, "reviews")?),
             },
         };
+        let size = jg_core::tasksize::size_warnings(self.ledger.root(), &nt.paths, &nt.goal);
         let by = self.me_id().ok();
         let t = self
             .ledger
             .add_task_by(nt, by.as_deref())
             .map_err(fmt_err)?;
-        Ok(format!(
-            "added task {}\n{}",
-            t.id,
-            pretty(&self.task_json(&t))
-        ))
+        let mut out = format!("added task {}\n{}", t.id, pretty(&self.task_json(&t)));
+        // A hint, never a refusal: the task is added either way.
+        if let Some(w) = jg_core::tasksize::warning_text(&t.id, &size) {
+            out.push_str("\n\n");
+            out.push_str(&w);
+        }
+        Ok(out)
     }
 
     // ───────────── leases ─────────────
