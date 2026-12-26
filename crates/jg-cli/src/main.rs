@@ -290,8 +290,11 @@ enum Cmd {
     /// Recent projects: every `up` (and `branch`) records its project in
     /// ~/.config/jonggrang/projects.json ($XDG_CONFIG_HOME). Lists them
     /// newest first with `running <session>` or `stopped` (`list`, the
-    /// default); `forget <path>` drops one. Projects whose directory is gone
-    /// are skipped. `--json`: the shape in docs/sessions.md.
+    /// default), after adding the projects that exist already (candi
+    /// sessions' spaces, `<repo>.clones/*`, the current directory); `add
+    /// <path>` records one by hand, `forget <path>` drops one. Projects
+    /// whose directory is gone are skipped. `--json`: the shape in
+    /// docs/sessions.md.
     Projects {
         #[command(subcommand)]
         action: Option<projects::ProjectsCmd>,

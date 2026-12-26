@@ -214,10 +214,31 @@ branch` that starts one, records its project in a global list:
 `~/.config/jonggrang/projects.json`. An entry already in the list moves to
 the front. The list keeps the 50 newest. `up --dry-run` records nothing.
 
+Each listing also finds the projects that exist already and adds them to
+the list, so Recent is full even for projects started before 0.39.0. A
+project is a directory with an initialised `.jonggrang/` (its
+`state.db`). The listing looks in three places:
+
+- **candi sessions**: every space of every session, `default` included.
+  A running session is asked for its panes' folders. A stopped one is read
+  from its saved `session.json`: each space's folder and its panes'
+  folders. A folder inside a project counts for that project. No server is
+  started. Sessions are asked in parallel, and one that has not answered
+  within 0.8 s is skipped, so a hung session never stalls the picker.
+- **branch clones**: the `<repo>.clones/*` folders of every known project
+  ([branches.md](branches.md)).
+- **the current directory**: its project, when it has one.
+
+A project found this way gets the time its ledger was last written as
+`last_used`, and the session it was seen in as `last_session`. A project
+already in the list moves up when that time is later. A project you
+`forget` is not added back until `up` or `projects add` records it again.
+
 ```bash
 jonggrang projects                 # newest first: name, running <session> | stopped, path
 jonggrang projects list            # the same
 jonggrang projects --json          # the shape below
+jonggrang projects add <path>      # record a project (a folder with .jonggrang/) by hand
 jonggrang projects forget <path>   # drop one (its files are not touched)
 ```
 
@@ -227,7 +248,8 @@ no list file yet it prints `{"projects": []}` and exits 0.
 A project whose directory no longer exists is skipped when listing. A
 project is `running` when the session and space `up` recorded in its
 `.jonggrang/runtime.json` are live: the server answers and still has that
-space. Otherwise it is `stopped`. candi's project picker reads the JSON
+space. Otherwise it is `stopped`. A server that has not answered within
+0.8 s also counts as `stopped`. candi's project picker reads the JSON
 form. Treat its shape as a contract:
 
 ```json
@@ -251,8 +273,8 @@ form. Treat its shape as a contract:
 |---|---|
 | `path` | the project root, canonical |
 | `name` | its directory name |
-| `last_used` | when `up` last ran there, in Unix seconds |
-| `last_session` | the candi session `up` last used (`default` is the shared one), or `null` |
+| `last_used` | when `up` last ran there, or the project's last known use when it was discovered, in Unix seconds |
+| `last_session` | the candi session `up` last used, or the one the project was discovered in (`default` is the shared one), or `null` |
 | `status` | `running` or `stopped` |
 | `running` | `true` when `status` is `running` |
 | `session`, `workspace` | the live candi session and space while running, else `null` |

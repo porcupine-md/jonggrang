@@ -3,7 +3,10 @@
 //! `$XDG_CONFIG_HOME/jonggrang/projects.json` (else
 //! `~/.config/jonggrang/projects.json`), so candi can offer them when a new
 //! workspace opens. `jonggrang projects [--json]` lists them newest first
-//! with live status; `jonggrang projects forget <path>` drops one. The JSON
+//! with live status, after merging in the projects that exist already
+//! (candi sessions' spaces, branch clones, the current directory:
+//! [`discover`]); `jonggrang projects add <path>` records one by hand and
+//! `jonggrang projects forget <path>` drops one. The JSON
 //! shape is a contract (candi's picker reads it): docs/sessions.md
 //! "Recent projects".
 use anyhow::Context;
@@ -11,6 +14,8 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+pub mod discover;
 
 /// Most entries kept: the newest win.
 pub const CAP: usize = 50;
@@ -22,7 +27,13 @@ const FILE: &str = "projects.json";
 pub enum ProjectsCmd {
     /// List recent projects, newest first (the default).
     List,
-    /// Drop a project from the list (its files are not touched).
+    /// Record a project by hand (a directory holding `.jonggrang/`).
+    Add {
+        /// The project root.
+        path: PathBuf,
+    },
+    /// Drop a project from the list (its files are not touched); discovery
+    /// leaves it out until `up` or `projects add` records it again.
     Forget {
         /// The project root, as listed.
         path: PathBuf,
@@ -43,11 +54,15 @@ pub struct Entry {
     pub last_session: Option<String>,
 }
 
-/// The file on disk: `{"projects": [Entry…]}`, newest first.
+/// The file on disk: `{"projects": [Entry…], "forgotten": [path…]}`,
+/// newest first. `forgotten`: roots `forget` dropped, which discovery
+/// must not bring back.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct List {
     #[serde(default)]
     projects: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forgotten: Vec<PathBuf>,
 }
 
 /// The list's path from `$XDG_CONFIG_HOME` / `$HOME` values (empty ones ignored).
@@ -70,22 +85,27 @@ pub fn global_path() -> Option<PathBuf> {
     )
 }
 
-/// Every entry in `file`, as stored (a missing or unreadable file: none).
-fn load(file: &Path) -> Vec<Entry> {
+/// The list in `file`, as stored (a missing or unreadable file: empty).
+fn load_list(file: &Path) -> List {
     std::fs::read_to_string(file)
         .ok()
         .and_then(|s| serde_json::from_str::<List>(&s).ok())
-        .map(|l| l.projects)
         .unwrap_or_default()
 }
 
-/// Write `projects` to `file` atomically (temp file, then rename).
-fn save(file: &Path, projects: Vec<Entry>) -> anyhow::Result<()> {
+/// Every entry in `file`, as stored.
+#[cfg(test)]
+fn load(file: &Path) -> Vec<Entry> {
+    load_list(file).projects
+}
+
+/// Write `list` to `file` atomically (temp file, then rename).
+fn save(file: &Path, list: &List) -> anyhow::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
     let tmp = file.with_extension(format!("json.tmp{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&List { projects })?)
+    std::fs::write(&tmp, serde_json::to_string_pretty(list)?)
         .with_context(|| format!("write {}", tmp.display()))?;
     std::fs::rename(&tmp, file).with_context(|| format!("write {}", file.display()))
 }
@@ -106,7 +126,9 @@ fn now() -> u64 {
 pub fn record_in(file: &Path, root: &Path, session: Option<String>, at: u64) -> anyhow::Result<()> {
     let path = canon(root);
     let name = crate::project::project_name(&path);
-    let mut projects = load(file);
+    let mut list = load_list(file);
+    list.forgotten.retain(|f| canon(f) != path);
+    let projects = &mut list.projects;
     projects.retain(|e| canon(&e.path) != path);
     projects.insert(
         0,
@@ -119,7 +141,64 @@ pub fn record_in(file: &Path, root: &Path, session: Option<String>, at: u64) -> 
     );
     projects.sort_by_key(|e| std::cmp::Reverse(e.last_used));
     projects.truncate(CAP);
-    save(file, projects)
+    save(file, &list)
+}
+
+/// Merge discovered projects into `file`: a new one is added with its
+/// best known time and session, a listed one moves up when `found` knows
+/// a later use; a forgotten one stays out. Written only when it changed.
+pub fn merge_in(file: &Path, found: &[discover::Found]) -> anyhow::Result<()> {
+    let mut list = load_list(file);
+    let forgotten: Vec<PathBuf> = list.forgotten.iter().map(|f| canon(f)).collect();
+    let mut changed = false;
+    for f in found {
+        let path = canon(&f.root);
+        if forgotten.contains(&path) {
+            continue;
+        }
+        match list.projects.iter_mut().find(|e| canon(&e.path) == path) {
+            Some(e) => {
+                if f.at > e.last_used {
+                    e.last_used = f.at;
+                    changed = true;
+                }
+                if e.last_session.is_none() && f.session.is_some() {
+                    e.last_session = f.session.clone();
+                    changed = true;
+                }
+            }
+            None => {
+                list.projects.push(Entry {
+                    name: crate::project::project_name(&path),
+                    path,
+                    last_used: f.at,
+                    last_session: f.session.clone(),
+                });
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    list.projects
+        .sort_by_key(|e| std::cmp::Reverse(e.last_used));
+    list.projects.truncate(CAP);
+    save(file, &list)
+}
+
+/// Discover the projects that exist already ([`discover::discover`]) and
+/// merge them into `file`. Best effort: a write failure is a warning.
+fn backfill(file: &Path, sessions: &[discover::SessionSrc], cwd: Option<&Path>) {
+    let known: Vec<PathBuf> = load_list(file)
+        .projects
+        .into_iter()
+        .map(|e| e.path)
+        .collect();
+    let found = discover::discover(sessions, &known, cwd, discover::PROBE_TIMEOUT);
+    if let Err(e) = merge_in(file, &found) {
+        eprintln!("warning: recent projects: {e:#}");
+    }
 }
 
 /// Record `root` after a successful `up`, with the session it recorded in
@@ -141,7 +220,11 @@ fn record_up_in(file: &Path, root: &Path, at: u64) -> anyhow::Result<()> {
 
 /// The entries in `file` whose directory still exists, newest first.
 pub fn list_in(file: &Path) -> Vec<Entry> {
-    let mut v: Vec<Entry> = load(file).into_iter().filter(|e| e.path.is_dir()).collect();
+    let mut v: Vec<Entry> = load_list(file)
+        .projects
+        .into_iter()
+        .filter(|e| e.path.is_dir())
+        .collect();
     v.sort_by_key(|e| std::cmp::Reverse(e.last_used));
     v
 }
@@ -149,13 +232,17 @@ pub fn list_in(file: &Path) -> Vec<Entry> {
 /// Drop `root` from `file`. `false`: it was not listed.
 pub fn forget_in(file: &Path, root: &Path) -> anyhow::Result<bool> {
     let want = canon(root);
-    let mut projects = load(file);
-    let before = projects.len();
-    projects.retain(|e| e.path != root && canon(&e.path) != want);
-    if projects.len() == before {
+    let mut list = load_list(file);
+    let before = list.projects.len();
+    list.projects
+        .retain(|e| e.path != root && canon(&e.path) != want);
+    if list.projects.len() == before {
         return Ok(false);
     }
-    save(file, projects)?;
+    if !list.forgotten.iter().any(|f| canon(f) == want) {
+        list.forgotten.push(want);
+    }
+    save(file, &list)?;
     Ok(true)
 }
 
@@ -210,20 +297,45 @@ fn row(e: &Entry, live: Option<Live>) -> serde_json::Value {
     })
 }
 
-/// The `--json` document for `file`, with `live` asked per project.
-fn report(file: &Path, live: impl Fn(&Path) -> Option<Live>) -> serde_json::Value {
-    let rows: Vec<_> = list_in(file)
-        .iter()
-        .map(|e| row(e, live(&e.path)))
-        .collect();
+/// The `--json` document for `file`, with `live` asked per project, all
+/// in parallel: a project whose server has not answered within
+/// [`discover::PROBE_TIMEOUT`] is listed as stopped (a hung session never
+/// stalls the picker).
+fn report<F>(file: &Path, live: F) -> serde_json::Value
+where
+    F: Fn(&Path) -> Option<Live> + Send + Sync + 'static,
+{
+    let entries = list_in(file);
+    let live = std::sync::Arc::new(live);
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, e) in entries.iter().enumerate() {
+        let (tx, live, path) = (tx.clone(), live.clone(), e.path.clone());
+        // A thread that never answers is left behind: it dies with us.
+        std::thread::spawn(move || {
+            let _ = tx.send((i, live(&path)));
+        });
+    }
+    drop(tx);
+    let mut lives: Vec<Option<Live>> = vec![None; entries.len()];
+    let deadline = std::time::Instant::now() + discover::PROBE_TIMEOUT;
+    for _ in 0..entries.len() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok((i, l)) = rx.recv_timeout(left) else {
+            break;
+        };
+        lives[i] = l;
+    }
+    let rows: Vec<_> = entries.iter().zip(lives).map(|(e, l)| row(e, l)).collect();
     json!({ "projects": rows })
 }
 
-/// `jonggrang projects [list|forget <path>]`.
+/// `jonggrang projects [list|add <path>|forget <path>]`.
 pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
     let file = global_path().context("neither $XDG_CONFIG_HOME nor $HOME is set")?;
     match cmd.unwrap_or(ProjectsCmd::List) {
         ProjectsCmd::List => {
+            let cwd = std::env::current_dir().ok();
+            backfill(&file, &discover::real_sessions(), cwd.as_deref());
             let doc = report(&file, live);
             if json {
                 crate::task::print_json(&doc);
@@ -231,7 +343,10 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
             }
             let rows = doc["projects"].as_array().cloned().unwrap_or_default();
             if rows.is_empty() {
-                println!("no recent projects (each `jonggrang up` adds its project)");
+                println!(
+                    "no recent projects (each `jonggrang up` adds its project; \
+                     `jonggrang projects add <path>` adds one by hand)"
+                );
             }
             for r in rows {
                 let status = match r["session"].as_str() {
@@ -244,6 +359,22 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
                     status,
                     r["path"].as_str().unwrap_or("")
                 );
+            }
+            Ok(0)
+        }
+        ProjectsCmd::Add { path } => {
+            let root = canon(&path);
+            if !root.join(".jonggrang").is_dir() {
+                anyhow::bail!(
+                    "{} is not a jonggrang project (no .jonggrang/): run `jonggrang up` there first",
+                    path.display()
+                );
+            }
+            record_up_in(&file, &root, now())?;
+            if json {
+                crate::task::print_json(&json!({ "added": true, "path": root }));
+            } else {
+                println!("added {}", root.display());
             }
             Ok(0)
         }
@@ -265,6 +396,7 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
 mod tests {
     use super::*;
     use crate::fakecandi::FakeCandi;
+    use std::time::Duration;
 
     fn dir(base: &Path, name: &str) -> PathBuf {
         let d = base.join(name);
@@ -395,5 +527,129 @@ mod tests {
         assert_eq!(by("gamma")["status"], "stopped");
         assert_eq!(by("gamma")["last_session"], "team");
         assert_eq!(rows[0]["name"], "gamma", "newest first");
+    }
+
+    /// An initialised project at `base/name` (its `.jonggrang/state.db`).
+    fn project(base: &Path, name: &str) -> PathBuf {
+        let d = dir(base, name);
+        std::fs::create_dir_all(d.join(".jonggrang")).unwrap();
+        std::fs::write(jg_core::db_path(&d), "").unwrap();
+        d
+    }
+
+    fn found_roots(f: &[discover::Found]) -> Vec<PathBuf> {
+        let mut v: Vec<_> = f.iter().map(|f| f.root.clone()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn discovers_stopped_sessions_clones_and_cwd() {
+        let t = tempfile::tempdir().unwrap();
+        let a = project(t.path(), "alpha");
+        let sub = dir(&a, "src/deep");
+        let clone = project(t.path(), "alpha.clones/fix-1");
+        let _plain = dir(t.path(), "alpha.clones/not-a-project");
+        let b = project(t.path(), "beta");
+        let c = project(t.path(), "gamma");
+        let other = dir(t.path(), "elsewhere");
+        let cfg = t.path().join("candi");
+        std::fs::create_dir_all(cfg.join("sessions/team")).unwrap();
+        std::fs::create_dir_all(cfg.join("sessions/bad name")).unwrap();
+        std::fs::write(
+            cfg.join("sessions/team/session.json"),
+            json!({"version": 3, "workspaces": [
+                {"custom_name": "jonggrang:alpha", "identity_cwd": other,
+                 "tabs": [{"panes": {"1": {"cwd": sub}, "2": {"cwd": other}}}]},
+                {"identity_cwd": b, "tabs": []},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.join("session.json"),
+            json!({"workspaces": [{"identity_cwd": other}]}).to_string(),
+        )
+        .unwrap();
+        let sessions = discover::sessions_in(&cfg);
+        let mut names: Vec<_> = sessions.iter().map(|s| s.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["default", "team"]);
+        let found = discover::discover(&sessions, &[], Some(&c), discover::PROBE_TIMEOUT);
+        let mut want = vec![a.clone(), clone.clone(), b.clone(), c.clone()];
+        want.sort();
+        assert_eq!(found_roots(&found), want);
+        let by = |r: &Path| found.iter().find(|f| f.root == r).unwrap().clone();
+        assert_eq!(by(&a).session.as_deref(), Some("team"));
+        assert_eq!(by(&b).session.as_deref(), Some("team"));
+        assert_eq!(by(&clone).session, None);
+        assert_eq!(by(&c).session, None);
+        assert!(by(&a).at > 0, "best known time: the ledger's mtime");
+
+        // Merged and persisted, then listed.
+        let file = t.path().join("cfg/jonggrang/projects.json");
+        record_in(&file, &b, Some("own".into()), 1).unwrap();
+        merge_in(&file, &found).unwrap();
+        let l = list_in(&file);
+        assert_eq!(l.len(), 4, "{l:?}");
+        let e = l.iter().find(|e| e.path == b).unwrap();
+        assert_eq!(e.last_session.as_deref(), Some("own"), "kept");
+        assert!(e.last_used > 1, "moved up to the later known use");
+        assert_eq!(l.iter().find(|e| e.path == a).unwrap().name, "alpha");
+    }
+
+    #[test]
+    fn discovers_running_sessions_and_skips_a_silent_one() {
+        let t = tempfile::tempdir().unwrap();
+        let d = project(t.path(), "delta");
+        let pane_dir = dir(&d, "crates");
+        let fake = FakeCandi::start(t.path(), move |m, _| match m {
+            "pane.list" => Ok(json!({"panes": [
+                {"pane_id": "p1", "workspace_id": "w1", "cwd": pane_dir, "foreground_cwd": null},
+                {"pane_id": "p2", "workspace_id": "w1", "cwd": "/"},
+            ]})),
+            _ => Err(("not_found", "no".into())),
+        });
+        // A server that accepts but never answers.
+        let silent_dir = tempfile::Builder::new()
+            .prefix("jgsil")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let silent = silent_dir.path().join("candi.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+        let src = |name: &str, socket: &Path| discover::SessionSrc {
+            name: name.into(),
+            socket: socket.to_path_buf(),
+            state: t.path().join("none.json"),
+        };
+        let sessions = [src("live", &fake.socket), src("hung", &silent)];
+        let start = std::time::Instant::now();
+        let found = discover::discover(&sessions, &[], None, Duration::from_millis(300));
+        assert!(start.elapsed() < Duration::from_secs(3), "bounded");
+        assert_eq!(found_roots(&found), vec![d.clone()]);
+        assert_eq!(found[0].session.as_deref(), Some("live"));
+    }
+
+    #[test]
+    fn forgotten_projects_stay_out_until_recorded_again() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("projects.json");
+        let a = project(t.path(), "alpha");
+        let found = vec![discover::Found {
+            root: a.clone(),
+            at: 7,
+            session: None,
+        }];
+        merge_in(&file, &found).unwrap();
+        assert_eq!(list_in(&file).len(), 1);
+        assert!(forget_in(&file, &a).unwrap());
+        merge_in(&file, &found).unwrap();
+        assert!(list_in(&file).is_empty(), "forget sticks");
+        record_in(&file, &a, None, 9).unwrap();
+        assert_eq!(list_in(&file)[0].path, a);
+        assert!(forget_in(&file, &a).unwrap());
+        record_up_in(&file, &a, 10).unwrap();
+        merge_in(&file, &found).unwrap();
+        assert_eq!(list_in(&file)[0].last_used, 10, "a newer use is kept");
     }
 }
