@@ -1735,3 +1735,40 @@ fn finish_makes_no_commit_when_only_foreign_or_unchanged_paths_remain() {
     assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
     assert_eq!(g.left_out.len(), 1);
 }
+
+/// task_done of a task that resolves a merge commits it with both parents,
+/// even though `git commit -- <paths>` is refused during a merge.
+#[test]
+fn finish_commits_a_resolved_merge() {
+    let d = repo();
+    let root = d.path().to_path_buf();
+    std::fs::write(root.join("a.txt"), "base\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "a"]);
+    let main = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&root, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(root.join("a.txt"), "theirs\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "theirs"]);
+    git(&root, &["checkout", "-q", main.trim()]);
+    std::fs::write(root.join("a.txt"), "ours\n").unwrap();
+    git(&root, &["commit", "-q", "-am", "ours"]);
+    // Conflicts: exits non-zero and leaves MERGE_HEAD.
+    let _ = Command::new("git")
+        .args(["merge", "-q", "other"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(gate::merge_in_progress(&root));
+    let l = SqliteLedger::open(&root).unwrap();
+    agent(&l, "w", Role::Worker, "claude");
+    let t = l.add_task(nt("merge", &["a.txt"])).unwrap();
+    l.next_task("w").unwrap();
+    l.record_base(&t.id, "a.txt", None).unwrap();
+    std::fs::write(root.join("a.txt"), "resolved\n").unwrap();
+    let (t, g) = l.finish(&t.id, "w").expect("finish");
+    assert!(g.passed);
+    assert_eq!(t.status, TaskStatus::Done);
+    let parents = git(&root, &["rev-list", "--parents", "-n1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
+    assert_eq!(git(&root, &["show", "HEAD:a.txt"]).trim(), "resolved");
+}

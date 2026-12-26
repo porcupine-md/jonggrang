@@ -87,6 +87,27 @@ Two kinds of touched path stay out of the commit:
 | leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
 | back at HEAD | there is nothing to commit. |
 
+### A task that resolves a merge
+
+Git refuses a pathspec commit (`git commit -- <paths>`) while a merge is in
+progress (`MERGE_HEAD` exists). So when a task resolves a merge, `task_done`
+commits the index as it is, without a pathspec. The commit keeps both merge
+parents and gets the usual task message and trailers. It works like this:
+
+1. Every staged path must be the task's own: inside its leases, project
+   memory (`.jonggrang/memory/`), or the `Cargo.lock` of a touched
+   `Cargo.toml`. A staged path can also come from the merge itself: its
+   staged content matches the merged branch or git's own clean merge
+   result. Any other staged change refuses the commit, and the error names
+   the paths. Unstage them, or lease them, and run `task_done` again.
+2. The task's own touched paths are staged (`git add`). Files outside the
+   leases are never staged, and unstaged changes stay out of the commit.
+3. Paths that are still unmerged (conflict markers not yet `git add`ed)
+   refuse the commit with their names.
+
+A refused or failed merge commit unstages nothing: the resolution you
+staged stays staged, and the merge stays in progress.
+
 ### Isolated re-run
 
 The gate runs over the whole shared tree. Another task's uncommitted work

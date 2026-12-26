@@ -1608,15 +1608,32 @@ impl Ledger for SqliteLedger {
                     shown.assignee = Some(self.get_agent(a).map(|x| x.name).unwrap_or(a.clone()));
                 }
                 let msg = task_commit_message_with(&shown, commit);
-                note = gate::commit_paths(&self.root, &paths, &msg).map_err(|e| {
+                let merging = gate::merge_in_progress(&self.root);
+                let committed = if merging {
+                    // A merge cannot take a pathspec: commit the index with
+                    // its merge parents, own paths and project memory only.
+                    let own = |p: &str| {
+                        p.starts_with(".jonggrang/memory/")
+                            || globs.iter().any(|g| glob::matches(g, p))
+                    };
+                    gate::commit_merge(&self.root, &paths, &own, &msg)
+                } else {
+                    gate::commit_paths(&self.root, &paths, &msg)
+                };
+                note = committed.map_err(|e| {
                     let _ = self.emit(
                         "task.commit_failed",
                         Some(id),
                         Some(agent),
                         json!({ "error": e.to_string() }),
                     );
+                    let left = if merging {
+                        "the merge and its staged files are left as they were"
+                    } else {
+                        "nothing was left staged"
+                    };
                     Error::Other(format!(
-                        "task {id}: gate passed but the commit failed; nothing was left staged \
+                        "task {id}: gate passed but the commit failed; {left} \
                          and the task is still {} with its leases. Run `task done` again. ({e})",
                         task.status.as_str()
                     ))

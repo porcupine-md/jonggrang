@@ -8,8 +8,10 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub mod isolate;
+mod merge;
 mod rerun;
 pub use isolate::{GateConfig, IsolatedTree};
+pub use merge::{commit_merge, merge_in_progress};
 pub use rerun::{decided_by, isolated_line, rerun_line, EVENT as ISOLATED_EVENT};
 
 pub const GATE_TIMEOUT: Duration = Duration::from_secs(600);
