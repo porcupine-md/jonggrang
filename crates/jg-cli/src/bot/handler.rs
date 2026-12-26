@@ -60,16 +60,14 @@ pub trait Handler {
 pub fn registry() -> Vec<Box<dyn Handler>> {
     vec![
         Box::new(super::pickup::Pickup::real()),
-        // bot-review: bot/review.rs
-        Box::new(Stub {
-            name: "review",
-            takes: |c| matches!(c, Command::Review(_)),
-        }),
+        Box::new(super::review::Review::new()),
         Box::new(super::relay::Relay::new()),
     ]
 }
 
-/// A behaviour that is not built yet: it says so.
+/// A behaviour that is not built yet: it says so. Every behaviour is
+/// built now; tests still use it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct Stub {
     pub name: &'static str,
     pub takes: fn(&Command) -> bool,

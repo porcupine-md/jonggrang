@@ -225,8 +225,6 @@ pub trait Forge: Send + Sync {
     fn events(&self, root: &Path, login: &str, since: Option<&str>) -> anyhow::Result<Vec<Event>>;
     /// Comment on issue or pull/merge request `number` (`pr` says which).
     fn reply(&self, root: &Path, number: u64, pr: bool, body: &str) -> anyhow::Result<()>;
-    // create_pr, review_comment and checkout_pr serve the bot's pickup and
-    // review handlers (bot-pickup, bot-review), not built yet.
     /// Open a pull/merge request from branch `head` into `base`; its URL.
     #[allow(dead_code)]
     fn create_pr(
@@ -238,13 +236,33 @@ pub trait Forge: Send + Sync {
         body: &str,
     ) -> anyhow::Result<String>;
     /// Post a review comment on pull/merge request `number`.
-    #[allow(dead_code)]
     fn review_comment(&self, root: &Path, number: u64, body: &str) -> anyhow::Result<()>;
     /// Check the head of pull/merge request `number` out into `dir` (a new
     /// directory with its own git repository: `git fetch` of the forge's
     /// PR ref from the origin remote). Never a worktree of `root`.
-    #[allow(dead_code)]
     fn checkout_pr(&self, root: &Path, number: u64, dir: &Path) -> anyhow::Result<()>;
+    /// Who opened pull/merge request `number`, and whether it comes from a
+    /// fork. Default: unsupported (callers then treat it as a fork by an
+    /// unknown author).
+    fn pr_meta(&self, _root: &Path, _number: u64) -> anyhow::Result<PrMeta> {
+        anyhow::bail!("{} cannot read pull request details", self.kind().cli())
+    }
+    /// The unified diff of pull/merge request `number`. Default:
+    /// unsupported.
+    fn pr_diff(&self, _root: &Path, _number: u64) -> anyhow::Result<String> {
+        anyhow::bail!("{} cannot read pull request diffs", self.kind().cli())
+    }
+}
+
+/// What the bot's review needs to know about a pull/merge request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrMeta {
+    /// Its author's login.
+    pub author: String,
+    /// The head branch lives in another repository (or one that is gone).
+    pub fork: bool,
+    /// Its title (untrusted text).
+    pub title: String,
 }
 
 /// What brought a bot [`Event`].

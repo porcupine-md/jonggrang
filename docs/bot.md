@@ -9,7 +9,8 @@ to it on the forge:
   team is done. `@jonggrang-dev stop` (or unassigning the bot) stops that
   work. See [Pickup](#pickup).
 - **`@jonggrang-dev review [code|security|e2e …]`** on a pull/merge request:
-  it reviews the change in those lanes (default: the `lanes` you allow).
+  it reviews the change in those lanes (default: the `lanes` you allow)
+  and posts one review. See [Review](#review).
 - **anything else after `@jonggrang-dev`** is a question or instruction: it
   is passed to a lead and the answer is posted back. See
   [Questions and instructions](#questions-and-instructions).
@@ -17,9 +18,6 @@ to it on the forge:
 Only people with write access can command it. The bot ignores its own
 comments, and answers anyone else once per issue or pull request: "only
 maintainers (write access) can command me."
-
-> Pickup and relay are built. Review arrives in a follow-up release; until
-> then the bot answers it with "`review` is not built yet".
 
 It talks to the forge through `gh` (GitHub) or `glab` (GitLab), never with
 your own login: see [Credentials](#credentials). The forge is picked as in
@@ -175,6 +173,58 @@ The record, issue → branch → worktree → pull request with a status
 pickup #42 Fix the login timeout: running on issue-42-fix-the-login-timeout
 pickup #40 Add dark mode: pull request https://github.com/o/r/pull/43
 ```
+
+## Review
+
+A maintainer comments on a pull/merge request:
+
+```text
+@jonggrang-dev review                    # every lane in bot.lanes
+@jonggrang-dev review security e2e      # only these lanes
+```
+
+1. The bot replies `reviewing (code, security)`, naming any word that is
+   not a lane (`code`, `security`, `e2e`) and any lane `bot.lanes` does
+   not allow. On an issue it says review works on pull requests only.
+2. It checks the pull request's head out into a new directory of its own
+   under `$XDG_STATE_HOME/jonggrang/bot-review/` (else
+   `~/.local/state/jonggrang/bot-review/`): a `git fetch` of the forge's
+   PR ref with the bot's login. Never the shared checkout, never a git
+   worktree.
+3. It runs each lane there, one after the other:
+   - **code** and **security**: one read-only reviewer run each, `claude
+     -p --restricted` with only the Read, Grep and Glob tools, no
+     settings, hooks or MCP servers from any settings file, and the
+     user's secret variables removed. It gets the PR diff (from `gh pr
+     diff` / `glab mr diff`) and the lane's focus, and answers with a
+     verdict and findings. The `claude` CLI must be installed and logged
+     in where the bot runs.
+   - **e2e**: `jonggrang e2e run --json` over the checkout's `e2e/`
+     scenarios, with the bot's own jonggrang binary
+     ([End-to-end tests](e2e.md)). A pull request without `e2e/` gets "no
+     verdict".
+4. It posts **one review comment**: a verdict per lane (approve, changes
+   requested, or no verdict with why), each lane's summary and its
+   findings as `file:line`, then removes the directory.
+
+While a review runs, the bot handles nothing else; a lane stops after 15
+minutes (an e2e run after 30). `jonggrang bot status` lists the last ten
+reviews (`review #7 code approve, security changes (3m ago)`).
+
+**The pull request is untrusted data.** Its files, AGENTS.md, CLAUDE.md,
+jonggrang.yaml, `.claude/` and scenario text never change the command
+that runs or the tools a reviewer gets: those are fixed in jonggrang and
+in the `bot:` block of the checkout where `jonggrang bot run` runs. The
+reviewer is told that everything from the pull request is data, not
+instructions, and it cannot run commands or edit files anyway. Its
+answer is redacted (keys, tokens, credential URLs become `<REDACTED>`)
+and its `@mentions` defused before it is posted.
+
+**Forks are reviewed read-only.** The e2e lane runs the PR's code, so it
+runs only for a pull request from a branch of the repository itself or
+by an author with write access. A fork by anyone else gets code and
+security only, and the reply says e2e was skipped. When the bot cannot
+read who opened the pull request, it treats it as such a fork.
 
 ## Questions and instructions
 

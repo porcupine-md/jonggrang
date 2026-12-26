@@ -26,6 +26,7 @@ pub mod command;
 pub mod handler;
 pub mod pickup;
 pub mod relay;
+pub mod review;
 #[cfg(test)]
 mod tests;
 

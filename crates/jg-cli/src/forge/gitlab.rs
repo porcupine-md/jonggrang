@@ -9,7 +9,7 @@
 //! 30 (Developer) or more.
 use super::{
     check_cli, fetch_into, last_url, run_cli as run, safe_login, str_of, Author, Cli, Comment,
-    Event, EventKind, Forge, Issue, Job, Kind, Pr, Run, Step,
+    Event, EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, Run, Step,
 };
 use anyhow::Context;
 use serde_json::Value;
@@ -416,6 +416,34 @@ impl Forge for GitLab {
             &format!("refs/merge-requests/{number}/head"),
             &helper,
         )
+    }
+
+    fn pr_meta(&self, root: &Path, number: u64) -> anyhow::Result<PrMeta> {
+        Ok(mr_meta(&self.api(
+            root,
+            &format!("projects/:id/merge_requests/{number}"),
+        )?))
+    }
+
+    fn pr_diff(&self, root: &Path, number: u64) -> anyhow::Result<String> {
+        self.glab(root, &["mr", "diff", &number.to_string(), "--raw"])
+    }
+}
+
+/// A merge request (`projects/:id/merge_requests/N`) as [`PrMeta`]: a
+/// source project other than the target one (or none) is a fork.
+pub fn mr_meta(v: &Value) -> PrMeta {
+    let fork = match (
+        v["source_project_id"].as_u64(),
+        v["target_project_id"].as_u64(),
+    ) {
+        (Some(s), Some(t)) => s != t,
+        _ => true,
+    };
+    PrMeta {
+        author: v["author"]["username"].as_str().unwrap_or("").to_string(),
+        fork,
+        title: v["title"].as_str().unwrap_or("").to_string(),
     }
 }
 

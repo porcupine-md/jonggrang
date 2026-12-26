@@ -2,7 +2,7 @@
 //! finds the repository from its git remote.
 use super::{
     check_cli, fetch_into, last_url, mentions, run_cli as run, safe_login, str_of, Cli, Event,
-    EventKind, Forge, Issue, Job, Kind, Pr, Run,
+    EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, Run,
 };
 use anyhow::Context;
 use serde::Deserialize;
@@ -188,6 +188,33 @@ impl Forge for GitHub {
             &helper,
         )
     }
+
+    fn pr_meta(&self, root: &Path, number: u64) -> anyhow::Result<PrMeta> {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}");
+        pr_meta(&self.gh(root, &["api", &path])?)
+    }
+
+    fn pr_diff(&self, root: &Path, number: u64) -> anyhow::Result<String> {
+        self.gh(root, &["pr", "diff", &number.to_string()])
+    }
+}
+
+/// Parse `gh api repos/{owner}/{repo}/pulls/N`. A head repository that is
+/// gone (`null`) or differs from the base one is a fork.
+pub fn pr_meta(reply: &str) -> anyhow::Result<PrMeta> {
+    let v: Value = serde_json::from_str(reply.trim()).context("parse gh api pulls")?;
+    let author = v["user"]["login"].as_str().unwrap_or("").to_string();
+    let head = v["head"]["repo"]["full_name"].as_str();
+    let base = v["base"]["repo"]["full_name"].as_str();
+    let fork = match (head, base) {
+        (Some(h), Some(b)) => !h.eq_ignore_ascii_case(b),
+        _ => true,
+    };
+    Ok(PrMeta {
+        author,
+        fork,
+        title: v["title"].as_str().unwrap_or("").to_string(),
+    })
 }
 
 /// Does a GitHub collaborator permission reply grant write or more?
