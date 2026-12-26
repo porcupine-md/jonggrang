@@ -341,6 +341,10 @@ impl Engine {
                 self.note_failure("board-summary", format!("sidebar team summary: {e}"));
             }
         }
+        // Gone workers with no task are forgotten after prune_gone_after.
+        if let Err(e) = crate::agentcmd::prune_tick(p, &agents, self) {
+            self.note_failure("prune", format!("prune_gone_after: {e:#}"));
+        }
         // CI reactions: polls gh in a background thread, at most every 30s.
         for n in crate::ci::tick(p, &mut self.ci) {
             self.note(n);

@@ -682,38 +682,46 @@ fn add_reuses_a_gone_worker_unless_fresh_or_off() {
         .inbox("lead")
         .contains("worker-1 rejoined as worker (claude)"));
     assert!(p.ok(None, &["events"]).contains("agent.restarted"));
-    // --fresh always adds.
+    // --fresh never restarts: it takes the gone worker-1's name (that entry
+    // is forgotten) for a new agent with a new id, so names stay small.
     p.ok(None, &["agent", "stop", "worker-1"]);
-    assert_eq!(who(&add(&["--fresh"])), ("worker-3".into(), false));
+    let v = add(&["--fresh"]);
+    assert_eq!(who(&v), ("worker-1".into(), false), "{v}");
+    assert_ne!(v["id"].as_str(), Some("a2"), "{v}");
+    // A running agent's name is never taken: the next new worker-N.
+    let v = add(&["--fresh"]);
+    assert_eq!(who(&v), ("worker-3".into(), false), "{v}");
+    p.ok(None, &["agent", "stop", "worker-3"]);
+    p.ok(None, &["agent", "forget", "worker-3"]);
+    p.ok(None, &["agent", "stop", "worker-1"]);
     // A gone worker still holding a task is not picked.
     p.ok(None, &["task", "add", "--title", "x", "--paths", "src/**"]);
     p.ok(Some("worker-1"), &["task", "next"]);
-    assert_eq!(who(&add(&[])), ("worker-4".into(), false));
+    assert_eq!(who(&add(&[])), ("worker-3".into(), false));
     // reuse_gone: false always adds, but an explicit name still restarts
     // that gone agent (keeping its task).
     let file = p.root().join("jonggrang.yaml");
     let yaml = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{yaml}reuse_gone: false\n")).unwrap();
     p.ok(None, &["task", "add", "--title", "y", "--paths", "lib/**"]);
-    p.ok(Some("worker-4"), &["task", "next"]);
-    p.ok(None, &["agent", "stop", "worker-4"]); // requeues t2, holds nothing
-    assert_eq!(who(&add(&[])), ("worker-5".into(), false));
+    p.ok(Some("worker-3"), &["task", "next"]);
+    p.ok(None, &["agent", "stop", "worker-3"]); // requeues t2, holds nothing
+    assert_eq!(who(&add(&[])), ("worker-4".into(), false));
     let v = add(&["--name", "worker-1"]);
     assert_eq!(who(&v), ("worker-1".into(), true));
     assert_eq!(v["task"], "t1");
     // A gone agent's name with another harness is refused, not reused.
     let o = p.run(
         None,
-        &["agent", "add", "--name", "worker-4", "--harness", "pi"],
+        &["agent", "add", "--name", "worker-3", "--harness", "pi"],
     );
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("worker-4 is a gone worker (claude)"),
+        String::from_utf8_lossy(&o.stderr).contains("worker-3 is a gone worker (claude)"),
         "{o:?}"
     );
     // On again: the lowest-numbered gone match wins.
     std::fs::write(&file, &yaml).unwrap();
-    p.ok(None, &["agent", "stop", "worker-5"]);
-    p.ok(None, &["agent", "stop", "worker-3"]);
+    p.ok(None, &["agent", "stop", "worker-4"]);
     assert_eq!(
         who(&add(&["--harness", "claude"])),
         ("worker-3".into(), true)

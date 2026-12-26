@@ -210,7 +210,13 @@ must match too. It restarts the lowest-numbered match like `agent restart`:
 same id, name and tab. The team hears `worker-3 rejoined …`. The lead's
 `agent_add`, the board's `a` and autoscale do the same.
 
-- `--fresh` always adds a new agent.
+- `--fresh` always starts a new session and never restarts a gone agent.
+  Without `--name` it takes the lowest free name of a gone agent with that
+  role and harness that holds no task and is not in the team file. That
+  gone entry is forgotten and the new agent gets a new id. When there is
+  no such name, or the next new `worker-N` is lower, it takes `worker-N`.
+  So names stay small. A running agent or one holding a task is never
+  reused.
 - `reuse_gone: false` at the top of `jonggrang.yaml` turns reuse off.
 - `--name` of a gone agent restarts that agent.
 
@@ -253,10 +259,28 @@ Gone agents (stopped, or their pane died) are not started by `--idle` or
   `task_current` and carry on.
 - `--gone` also starts every gone agent. It works alone or with `--idle` / `--all`.
 - `--include-lead` includes the lead, which is left out by default.
+- A gone worker whose last known context use was above
+  `restart_fresh_above` (default `70`, a percent; `100` = never) restarts
+  fresh, whether through `agent restart`, `--gone` or the reuse in
+  `agent add`. Its task, if it holds one, stays its own. The task's note
+  (what `task_current` shows) says the worker restarted fresh and
+  should read the goal and `jonggrang diff` first, followed by any earlier
+  note. The lead gets a message saying why (event `agent.restart_fresh`).
 - `--dry-run` prints the plan and changes nothing: `Restart: …`,
   `Restart (working, loses its current context; task and leases kept): …`,
   `Keep: …`. With `--json` it is structured: `restart`, `skip`, `working`,
   `lines`, `changes`.
+
+**Pruning.** The board forgets a gone worker that holds no task once it
+has not been seen for `prune_gone_after` minutes (default `30`, `0` =
+never), so its name is free again. This is quiet: the board log shows
+`forgot gone worker-4 …` and no message goes to the agents. `jonggrang agent prune` does
+it at once for every gone agent.
+
+```yaml
+restart_fresh_above: 70     # a gone worker above this context % restarts fresh
+prune_gone_after: 30        # minutes before the board forgets a gone worker; 0 = never
+```
 
 candi's space menu has **Restart agents…**: idle only, or all, with the
 number of working agents named. Each shows its plan for confirmation

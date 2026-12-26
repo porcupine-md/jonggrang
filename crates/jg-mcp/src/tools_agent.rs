@@ -26,7 +26,7 @@ pub(crate) fn defs() -> Vec<Value> {
                 "placement": {"type": "string", "enum": ["tab", "role", "pane"], "description": "tab: a tab of its own; role: the workers / reviewers tab; pane: share `tab`. Omit for the team's placement (jonggrang.yaml `placement`, default tab)."},
                 "tab": {"type": "string", "description": "Share this agents tab (placement pane). Omit for the team's placement."},
                 "save": {"type": "boolean", "description": "Also add it to jonggrang.yaml, so the next `up` starts it too. Default false."},
-                "fresh": {"type": "boolean", "description": "Always add a new agent, never restart a gone one. Default false."}
+                "fresh": {"type": "boolean", "description": "Always start a new session, never restart a gone one. Without name it takes the lowest free name of a gone agent of that role and harness holding no task (that gone entry is forgotten), else the next new worker-N, so names stay small. Default false."}
             }),
             &[],
         ),
@@ -38,7 +38,7 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "agent_restart",
-            "Restart a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab. A task it still holds stays its own. Lead only. Refused while its pane is alive.",
+            "Restart a gone agent (stopped, or its pane died) with the same id, name, harness, role and tab, in a new session. A task it still holds stays its own. A worker whose last context use was above restart_fresh_above (jonggrang.yaml, default 70 %) starts fresh: its task gets a handoff note and you are told why. Lead only. Refused while its pane is alive.",
             json!({"agent": agent("")}),
             &["agent"],
         ),

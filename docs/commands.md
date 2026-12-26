@@ -11,7 +11,7 @@
 | `jonggrang down` | stop this project's team. Its space closes and its agents are marked gone. Other teams' spaces and the `default` session keep running. Asks first when the team is busy. `-y/--yes` skips the question. See [Sessions](sessions.md#stop-one-team-down) |
 | `jonggrang branch …` | `[name]` starts a second team on its own branch worktree. `list`, `close`. Old name: `clone` |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, `reconnect`, `rename`, `enable`, `disable` |
-| `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `list`, `place`, `rename`, `register`. `restart --idle` or `--all [--include-lead] [--dry-run]` gives agents a fresh context |
+| `jonggrang agent …` | `add`, `stop`, `restart`, `forget`, `prune`, `hide`, `show`, `list`, `place`, `rename`, `register`. `restart --idle` or `--all [--include-lead] [--dry-run]` gives agents a fresh context; `add --fresh` reuses the lowest gone worker name ([teams](teams.md)) |
 | `jonggrang layout <tab> [preset]` | show or change a tab's layout. `layout apply` moves agents to their placement tabs. `layout reset [--dry-run]` puts the whole workspace back to jonggrang.yaml |
 | `jonggrang compact on\|off\|status` | small-screen mode: workers and reviewers hidden, the board on its own tab. `off` undoes it |
 | `jonggrang pane …` | candi inside the team's space: `list`, `read`, `wait`, `send`, `keys`. Lead only: `prompt`, `split`, `close`, `move`, `focus`, `run`, `tab-create`, `tab-close`, `tab-rename` |
@@ -90,7 +90,7 @@ What it checks:
 | `<harness> hooks` | old project files from an earlier `init` are still there (warn) |
 | `database` | `.jonggrang/state.db` is missing or does not open (fail) |
 | `stuck lease` | a task that is not claimed, running or waiting still holds a lease, or the holder is gone (warn). The fix depends on the task's status, see below. |
-| `gone agents` | info only. `jonggrang agent prune` forgets them. |
+| `gone agents` | info only. `jonggrang agent prune` forgets them; the board forgets gone workers with no task after `prune_gone_after` minutes ([teams](teams.md)). |
 | `stale agent` | an agent marked working was not seen for 30 minutes (warn) |
 | `.gitignore` | `.jonggrang/` is not ignored (warn) |
 | `disk` | less than 1 GB free where `.jonggrang/` lives (warn), less than 100 MB (fail) |

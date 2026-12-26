@@ -31,6 +31,8 @@
 //! fresh_after_task: true     # restart a worker fresh after each accepted task
 //! fresh_after_task_min: 20   # ... only when its context is at 20 % or more
 //! fresh_after_reviews: 0     # restart a reviewer after N reviews (0 = off)
+//! restart_fresh_above: 70    # a gone worker above 70 % context restarts fresh
+//! prune_gone_after: 30       # forget gone workers with no task after 30 min (0 = never)
 //! session_summary: true      # write a summary when every task is done
 //! env_passthrough: [DATABASE_URL, AWS_*]   # secrets agents may still see
 //! ```
@@ -320,6 +322,21 @@ pub struct Team {
     /// (approved or rejected lanes). 0, the default, is off (left out).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fresh_after_reviews: u32,
+    /// Restarting a gone worker whose last context use (percent) was above
+    /// this starts it fresh: its task gets a handoff note and the lead is
+    /// told why. Default 70 (left out); 100 = never.
+    #[serde(
+        default = "default_restart_fresh_above",
+        skip_serializing_if = "is_default_restart_fresh_above"
+    )]
+    pub restart_fresh_above: u8,
+    /// Minutes after which the board forgets a gone worker that holds no
+    /// task (its name is free again). Default 30 (left out); 0 = never.
+    #[serde(
+        default = "default_prune_gone_after",
+        skip_serializing_if = "is_default_prune_gone_after"
+    )]
+    pub prune_gone_after: u32,
     /// When every task is done the board writes a session summary to
     /// `.jonggrang/reports/`, sends it to the lead and shows it on the board
     /// (see `crate::automate::summary_tick`). On by default (then left out).
@@ -384,6 +401,28 @@ fn default_fresh_min() -> u8 {
 
 fn is_default_fresh_min(n: &u8) -> bool {
     *n == DEFAULT_FRESH_MIN
+}
+
+/// Default `restart_fresh_above`.
+pub const DEFAULT_RESTART_FRESH_ABOVE: u8 = 70;
+
+fn default_restart_fresh_above() -> u8 {
+    DEFAULT_RESTART_FRESH_ABOVE
+}
+
+fn is_default_restart_fresh_above(n: &u8) -> bool {
+    *n == DEFAULT_RESTART_FRESH_ABOVE
+}
+
+/// Default `prune_gone_after` (minutes).
+pub const DEFAULT_PRUNE_GONE_AFTER: u32 = 30;
+
+fn default_prune_gone_after() -> u32 {
+    DEFAULT_PRUNE_GONE_AFTER
+}
+
+fn is_default_prune_gone_after(n: &u32) -> bool {
+    *n == DEFAULT_PRUNE_GONE_AFTER
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -540,6 +579,13 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   another task. Skipped while its context is under fresh_after_task_min
 #   (default 20 %). fresh_after_reviews: N restarts a reviewer after N
 #   reviews (default 0, off). The lead is never restarted.
+#
+# restart_fresh_above: 70 (default): restarting a gone worker whose last
+#   context use was above 70 % starts it fresh: its task, if any, stays its
+#   own with a handoff note, and the lead is told why. 100 = never.
+#
+# prune_gone_after: 30 (default): the board forgets a gone worker that holds
+#   no task after 30 minutes, so its name is free again. 0 = never.
 #
 # session_summary: true (default): when every task is done the board writes
 #   .jonggrang/reports/<time>.md (tasks, commits, time, tokens, open
@@ -912,6 +958,14 @@ impl Team {
                 .map(|n| format!(" line {}", n + 1))
                 .unwrap_or_default();
             bail!("{TEAM_FILE}{at}: fresh_after_task_min: must be a percent from 0 to 100");
+        }
+        if self.restart_fresh_above > 100 {
+            let at = src
+                .lines()
+                .position(|l| l.starts_with("restart_fresh_above:"))
+                .map(|n| format!(" line {}", n + 1))
+                .unwrap_or_default();
+            bail!("{TEAM_FILE}{at}: restart_fresh_above: must be a percent from 0 to 100");
         }
         if self.tabs.is_empty() {
             bail!("{TEAM_FILE}: tabs: at least one tab is needed");
@@ -1552,6 +1606,20 @@ mod tests {
         assert_eq!((t.fresh_after_task_min, t.fresh_after_reviews), (35, 3));
         let e = Team::parse(&format!("{EXAMPLE}fresh_after_task_min: 120\n")).unwrap_err();
         assert!(format!("{e:#}").contains("fresh_after_task_min"), "{e:#}");
+    }
+
+    #[test]
+    fn restart_fresh_and_prune_defaults_and_parse() {
+        let t = Team::default_team();
+        assert_eq!(t.restart_fresh_above, DEFAULT_RESTART_FRESH_ABOVE);
+        assert_eq!(t.prune_gone_after, DEFAULT_PRUNE_GONE_AFTER);
+        let t = Team::parse(&format!(
+            "{EXAMPLE}restart_fresh_above: 85\nprune_gone_after: 0\n"
+        ))
+        .unwrap();
+        assert_eq!((t.restart_fresh_above, t.prune_gone_after), (85, 0));
+        let e = Team::parse(&format!("{EXAMPLE}restart_fresh_above: 101\n")).unwrap_err();
+        assert!(format!("{e:#}").contains("restart_fresh_above"), "{e:#}");
     }
 
     #[test]

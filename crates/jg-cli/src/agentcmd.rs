@@ -59,7 +59,10 @@ pub struct AddArgs {
     /// Add even when the team is already at max_agents. The lead's tools never set this.
     #[arg(long)]
     pub force: bool,
-    /// Always add a new agent: never restart a gone one (see `reuse_gone`).
+    /// Always start a new session: never restart a gone one (see
+    /// `reuse_gone`). Takes the lowest free name of a gone agent of that
+    /// role and harness holding no task (forgetting the gone entry), else
+    /// the next new worker-N.
     #[arg(long)]
     pub fresh: bool,
 }
@@ -380,17 +383,48 @@ pub fn add(p: &Project, mut a: AddArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     let harness = sel.harness.clone();
+    // `--fresh` without a name: the lowest free name of a gone agent of this
+    // role and harness, when lower than the next new worker-N.
+    let mut slot = None;
     let name = match a.name {
         Some(n) => n,
-        None => next_worker_name(p, &team)?,
+        None => {
+            let next = next_worker_name(p, &team)?;
+            let gone = if a.fresh {
+                let agents = p.ledger.list_agents()?;
+                fresh_slot(
+                    &agents,
+                    role,
+                    &harness,
+                    |id| p.ledger.current_task(id).ok().flatten().is_some(),
+                    |n| team.agents.iter().any(|x| x.name == n),
+                )
+            } else {
+                None
+            };
+            match gone.filter(|g| name_number(&g.name) < name_number(&next)) {
+                Some(g) => {
+                    let n = g.name.clone();
+                    slot = Some(g);
+                    n
+                }
+                None => next,
+            }
+        }
     };
     if !valid_agent_name(&name) {
         bail!("agent name {name:?}: use lowercase letters, digits and '-' (not a<digits>)");
     }
-    if p.ledger.resolve_agent(&name)?.is_some() || team.agents.iter().any(|x| x.name == name) {
+    if slot.is_none()
+        && (p.ledger.resolve_agent(&name)?.is_some() || team.agents.iter().any(|x| x.name == name))
+    {
         bail!("agent name {name} is taken");
     }
     check_cap(p, &team, a.force)?;
+    if let Some(g) = &slot {
+        // Its name and aliases become free; the new agent gets a new id.
+        p.ledger.forget_agent(&g.id)?;
+    }
     let pl = placement.unwrap_or(file.placement);
     let others = crate::placement::placed_agents(p, &file);
     let tab = match crate::placement::ensure_tab(&mut team, &others, pl, &name, role) {
@@ -519,6 +553,99 @@ pub(crate) fn name_number(name: &str) -> (u64, String) {
     (digits.parse().unwrap_or(u64::MAX), name.to_string())
 }
 
+/// The gone agent whose name `agent add --fresh` takes, pure: the
+/// lowest-numbered gone agent of `role` and `harness` that holds no task
+/// (`has_task`) and that no team-file entry names (`in_file`). A running
+/// agent is never picked.
+pub(crate) fn fresh_slot(
+    agents: &[AgentInfo],
+    role: Role,
+    harness: &str,
+    has_task: impl Fn(&str) -> bool,
+    in_file: impl Fn(&str) -> bool,
+) -> Option<AgentInfo> {
+    agents
+        .iter()
+        .filter(|a| {
+            a.status == "gone"
+                && a.role == role
+                && a.kind == harness
+                && !has_task(&a.id)
+                && !in_file(&a.name)
+        })
+        .min_by_key(|a| name_number(&a.name))
+        .cloned()
+}
+
+/// Is gone worker `info` too full to carry on? Its last known context use
+/// is above `above` percent (never for the lead or a reviewer, nor with
+/// `above` 100 or an unknown context).
+pub(crate) fn too_full(info: &AgentInfo, above: u8) -> Option<u8> {
+    if info.role != Role::Worker || above >= 100 {
+        return None;
+    }
+    let pct = (info.context_used? * 100.0).round().clamp(0.0, 100.0) as u8;
+    (pct > above).then_some(pct)
+}
+
+/// The handoff note a too-full worker's task gets on a fresh restart.
+pub(crate) fn fresh_note(name: &str, pct: u8, old: Option<&str>) -> String {
+    let mut t = format!(
+        "{name} was restarted with a fresh session (its last one was at {pct}% context): \
+         read this note, the task goal and `jonggrang diff` of the task's files before you go on."
+    );
+    if let Some(o) = old.map(str::trim).filter(|o| !o.is_empty()) {
+        t.push_str(" Earlier note: ");
+        t.push_str(o);
+    }
+    t
+}
+
+/// Before relaunching gone `info`: when it is [`too_full`], record that the
+/// restart starts fresh. Its task, if any, stays its own with a handoff
+/// note; the lead is told why; event `agent.restart_fresh`. Returns the
+/// percent when it was too full.
+fn restart_fresh_if_full(p: &Project, info: &AgentInfo) -> Option<u8> {
+    let above = Team::load_or_default(&p.root)
+        .map(|t| t.restart_fresh_above)
+        .unwrap_or(crate::team::DEFAULT_RESTART_FRESH_ABOVE);
+    let pct = too_full(info, above)?;
+    let task = p.ledger.current_task(&info.id).ok().flatten().map(|t| t.id);
+    if let Some(t) = &task {
+        let old = p.ledger.task_note(t).ok().flatten().map(|n| n.text);
+        let _ = p
+            .ledger
+            .add_task_note(t, &info.id, &fresh_note(&info.name, pct, old.as_deref()));
+    }
+    let _ = p.ledger.emit(
+        "agent.restart_fresh",
+        task.as_deref(),
+        Some(&info.id),
+        json!({"name": info.name, "context": pct, "above": above}),
+    );
+    let lead = p
+        .ledger
+        .list_agents()
+        .ok()
+        .and_then(|v| v.into_iter().find(|a| a.role == Role::Lead));
+    if let Some(lead) = lead {
+        let held = match &task {
+            Some(t) => format!("; task {t} stays its own with a handoff note"),
+            None => String::new(),
+        };
+        let _ = p.inbox.send(
+            JONGGRANG,
+            &lead.id,
+            &format!(
+                "{} restarts with a fresh session: its last one was at {pct}% context \
+                 (restart_fresh_above: {above}){held}.",
+                info.name
+            ),
+        );
+    }
+    Some(pct)
+}
+
 /// The gone agent `agent add` restarts instead of adding a new one, if any.
 /// An explicit `name` of a gone agent picks that one (it must have `role`,
 /// and `harness` and `model` when given; its task, if any, stays its own).
@@ -595,6 +722,7 @@ fn rejoin(
     let r = running(p)?;
     ensure_gone(&r, &info)?;
     let live = crate::placement::augment(p, team);
+    restart_fresh_if_full(p, &info);
     let back = relaunch(p, &r, &live, &info, json)?;
     let model = p.ledger.agent_model(&info.id)?;
     if save && !team.agents.iter().any(|x| x.name == info.name) {
@@ -942,6 +1070,8 @@ fn restart_live(p: &Project, r: &Running, x: &RestartPick, json: bool) -> anyhow
         status: "gone".into(),
         ..info.clone()
     };
+    // Only a gone one (`--gone`) is checked: a live restart is fresh anyway.
+    let full = x.gone.then(|| restart_fresh_if_full(p, &info)).flatten();
     p.ledger.register_agent(gone.clone())?;
     let team = crate::placement::live_team(p)?;
     let back = relaunch(p, r, &team, &gone, json)?;
@@ -950,12 +1080,17 @@ fn restart_live(p: &Project, r: &Running, x: &RestartPick, json: bool) -> anyhow
         let _ = hide_one(p, r, &team, &now);
     }
     if let Some(t) = &back.task {
+        let note = if full.is_some() {
+            " Read its handoff note (task_current shows it) first."
+        } else {
+            ""
+        };
         p.inbox.send(
             JONGGRANG,
             &x.id,
             &format!(
                 "▶ resume {}: you were restarted with a fresh context. Task {t} and its leases \
-                 are still yours: call task_current, then continue it.",
+                 are still yours: call task_current, then continue it.{note}",
                 x.name
             ),
         )?;
@@ -991,6 +1126,7 @@ fn restart_one(p: &Project, agent: &str, json: bool) -> anyhow::Result<i32> {
     let r = running(p)?;
     ensure_gone(&r, &info)?;
     let team = crate::placement::live_team(p)?;
+    restart_fresh_if_full(p, &info);
     let Back { tab, pane, task } = relaunch(p, &r, &team, &info, json)?;
     let label = crate::team::kind_label(&info.kind, &p.ledger.agent_model(&info.id)?);
     let text = match &task {
@@ -1159,6 +1295,60 @@ pub fn prune(p: &Project, json: bool) -> anyhow::Result<i32> {
         );
     }
     Ok(0)
+}
+
+/// Gone workers the board forgets now, pure: gone (no live pane), holding
+/// no task (`has_task`), and not seen for more than `minutes` (`last_seen`,
+/// its last heartbeat). Never the lead or a reviewer; `minutes` 0 = never.
+pub(crate) fn prune_due(
+    agents: &[AgentInfo],
+    has_task: impl Fn(&str) -> bool,
+    now: i64,
+    minutes: u32,
+) -> Vec<String> {
+    if minutes == 0 {
+        return Vec::new();
+    }
+    let limit = i64::from(minutes) * 60;
+    agents
+        .iter()
+        .filter(|a| {
+            a.role == Role::Worker
+                && a.status == "gone"
+                && a.pane_id.is_none()
+                && now - a.last_seen > limit
+                && !has_task(&a.id)
+        })
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+/// Board round: forget the gone workers [`prune_due`] names (setting
+/// `prune_gone_after`, minutes). Quiet: a board log line, no broadcast,
+/// whose unread mail would refuse other agents' `task_done`.
+pub(crate) fn prune_tick(
+    p: &Project,
+    agents: &[AgentInfo],
+    eng: &mut crate::engine::Engine,
+) -> anyhow::Result<()> {
+    let Ok(team) = Team::load_or_default(&p.root) else {
+        return Ok(()); // autoscale already reports a broken team file
+    };
+    let due = prune_due(
+        agents,
+        |id| p.ledger.current_task(id).ok().flatten().is_some(),
+        now(),
+        team.prune_gone_after,
+    );
+    for id in due {
+        if let Ok(a) = p.ledger.forget_agent(&id) {
+            eng.note(format!(
+                "forgot gone {} (gone over {} min, no task); the name is free",
+                a.name, team.prune_gone_after
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn stop(p: &Project, a: StopArgs, json: bool) -> anyhow::Result<i32> {
@@ -1673,6 +1863,10 @@ pub(crate) fn focus_away(r: &Running, origin: &str, away: &str) {
 fn caller() -> Option<String> {
     std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty())
 }
+
+#[cfg(test)]
+#[path = "agentcmd/fresh_tests.rs"]
+mod fresh_tests;
 
 #[cfg(test)]
 mod tests {
