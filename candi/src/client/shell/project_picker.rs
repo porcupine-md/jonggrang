@@ -59,6 +59,111 @@ impl RecentProject {
             _ => "running".to_owned(),
         })
     }
+
+    /// [`Self::status`] in at most `max` columns: whole when it fits, else
+    /// `running: <session>` with the session name cut in the middle, else
+    /// `running` (always shown, even past `max`: the state must stay visible).
+    pub(in crate::client::shell) fn status_fitted(&self, max: usize) -> Option<String> {
+        let full = self.status()?;
+        if width(&full) <= max {
+            return Some(full);
+        }
+        let short = "running";
+        if let Some(session) = self.session.as_deref().filter(|s| !s.is_empty()) {
+            let prefix = "running: ";
+            // Only worth it when a few columns of the name remain.
+            if max >= width(prefix) + 4 {
+                return Some(format!(
+                    "{prefix}{}",
+                    cut_middle(session, max - width(prefix))
+                ));
+            }
+        }
+        Some(short.to_owned())
+    }
+}
+
+fn width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+/// The longest prefix (or, with `chars` reversed, suffix) of at most `max` columns.
+fn take_width(chars: impl Iterator<Item = char>, max: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in chars {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > max {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
+}
+
+/// `text` in at most `max` columns, its middle replaced by "…".
+fn cut_middle(text: &str, max: usize) -> String {
+    if width(text) <= max {
+        return text.to_owned();
+    }
+    if max <= 1 {
+        return "…".repeat(max);
+    }
+    let keep = max - 1;
+    let head = take_width(text.chars(), keep - keep / 2);
+    let tail: String = take_width(text.chars().rev(), keep / 2)
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}…{tail}")
+}
+
+/// A path in at most `max` columns: whole when it fits, else its middle
+/// components replaced by "…" so the start (`~/`, `/srv`) and the last
+/// components stay readable, e.g. `~/src/…/deep/project`. When not even the
+/// first and last component fit, the text is cut in the middle instead.
+pub(in crate::client::shell) fn truncate_path(path: &str, max: usize) -> String {
+    if width(path) <= max {
+        return path.to_owned();
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 3 {
+        return cut_middle(path, max);
+    }
+    // parts[..head] + "…" + parts[tail..]; grow the tail first, then the head.
+    let joined = |head: usize, tail: usize| {
+        let mut shown: Vec<&str> = parts[..head].to_vec();
+        shown.push("…");
+        shown.extend_from_slice(&parts[tail..]);
+        shown.join("/")
+    };
+    let (mut head, mut tail) = (1, parts.len() - 1);
+    // An absolute path starts with an empty part: keep its first name too.
+    if parts[0].is_empty() && head + 1 < tail {
+        head += 1;
+    }
+    if width(&joined(head, tail)) > max {
+        head = 1;
+        if width(&joined(head, tail)) > max {
+            return cut_middle(path, max);
+        }
+    }
+    loop {
+        let mut grew = false;
+        if head < tail - 1 && width(&joined(head, tail - 1)) <= max {
+            tail -= 1;
+            grew = true;
+        }
+        if head + 1 < tail && width(&joined(head + 1, tail)) <= max {
+            head += 1;
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+    joined(head, tail)
 }
 
 /// Where the Recent list stands.

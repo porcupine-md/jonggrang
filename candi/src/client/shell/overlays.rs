@@ -1414,16 +1414,29 @@ fn render_project_picker(
         });
     }
 
-    // Lines of the body under the title and input: (text, status, style).
-    let mut lines: Vec<(String, String, Style)> = Vec::new();
+    // Lines of the body under the title and input. A path is cut from its
+    // middle to fit beside the status, which is never cut (only shortened).
+    struct Line<'a> {
+        text: String,
+        path: bool,
+        project: Option<&'a crate::client::shell::overlay_input::project_picker::RecentProject>,
+        style: Style,
+    }
+    let line = |text: String, style: Style| Line {
+        text,
+        path: false,
+        project: None,
+        style,
+    };
+    let mut lines: Vec<Line> = Vec::new();
     let (title, hint, input) = match &v.view {
         PickerView::List => {
             let rows = v.rows();
             let mut fixed_started = false;
             match &v.recent {
-                RecentState::Loading => lines.push(("Recent: loading…".into(), String::new(), dim)),
+                RecentState::Loading => lines.push(line("Recent: loading…".into(), dim)),
                 RecentState::Loaded(all) if !all.is_empty() => {
-                    lines.push(("Recent".into(), String::new(), dim))
+                    lines.push(line("Recent".into(), dim))
                 }
                 _ => {}
             }
@@ -1434,18 +1447,19 @@ fn render_project_picker(
                         let Some(project) = v.recent_row(*at) else {
                             continue;
                         };
-                        lines.push((
-                            format!("  {}", short(&project.path)),
-                            project.status().unwrap_or_default(),
+                        lines.push(Line {
+                            text: short(&project.path),
+                            path: true,
+                            project: Some(project),
                             style,
-                        ));
+                        });
                     }
                     PickerRow::Fixed(fixed) => {
                         if !fixed_started && !lines.is_empty() {
-                            lines.push((String::new(), String::new(), dim));
+                            lines.push(line(String::new(), dim));
                         }
                         fixed_started = true;
-                        lines.push((format!("  {}", fixed.label()), String::new(), style));
+                        lines.push(line(format!("  {}", fixed.label()), style));
                     }
                 }
             }
@@ -1466,10 +1480,15 @@ fn render_project_picker(
                 } else {
                     text
                 };
-                lines.push((format!("  {}", short(path)), String::new(), style));
+                lines.push(Line {
+                    text: short(path),
+                    path: true,
+                    project: None,
+                    style,
+                });
             }
             if matches.is_empty() {
-                lines.push(("  no matching folders".into(), String::new(), dim));
+                lines.push(line("  no matching folders".into(), dim));
             }
             (
                 "Browse folder",
@@ -1532,15 +1551,35 @@ fn render_project_picker(
     // Keep the selected line in view.
     let selected_line = lines
         .iter()
-        .position(|(_, _, style)| *style == picked)
+        .position(|line| line.style == picked)
         .unwrap_or(0);
     let skip = selected_line.saturating_sub(usize::from(body_rows).saturating_sub(1));
-    for (line, status, style) in lines.iter().skip(skip).take(usize::from(body_rows)) {
+    // A path keeps at least this many columns beside its status.
+    const PATH_MIN: usize = 16;
+    for line in lines.iter().skip(skip).take(usize::from(body_rows)) {
+        let style = &line.style;
         let row = Rect::new(i.x, y, i.width, 1);
         b.set_style(row, *style);
-        let status_w = display_width(status).min(i.width / 2);
+        let width = usize::from(i.width);
+        let status = line
+            .project
+            .and_then(|project| {
+                // Indent, path, a gap, then the status.
+                let path_min = usize::from(display_width(&line.text)).min(PATH_MIN);
+                project.status_fitted(width.saturating_sub(2 + path_min + 1))
+            })
+            .unwrap_or_default();
+        let status_w = display_width(&status).min(i.width);
         let room = i.width.saturating_sub(status_w + u16::from(status_w > 0));
-        let shown = super::super::sessions::truncate_middle(line, usize::from(room));
+        let shown = if line.path {
+            let path = crate::client::shell::overlay_input::project_picker::truncate_path(
+                &line.text,
+                usize::from(room).saturating_sub(2),
+            );
+            format!("  {path}")
+        } else {
+            super::super::sessions::truncate_middle(&line.text, usize::from(room))
+        };
         put_text(b, i.x, y, room, &shown, *style);
         if status_w > 0 {
             let status_style = if *style == picked {
@@ -1548,7 +1587,7 @@ fn render_project_picker(
             } else {
                 Style::default().fg(p.green).bg(p.panel_bg)
             };
-            put_text(b, i.right() - status_w, y, status_w, status, status_style);
+            put_text(b, i.right() - status_w, y, status_w, &status, status_style);
         }
         y += 1;
     }

@@ -947,3 +947,113 @@ fn a_remote_client_has_no_browse_or_new_project() {
     picker.local_files = false;
     assert_eq!(picker.rows(), vec![PickerRow::Fixed(FixedRow::EmptyShell)]);
 }
+
+// ── Long paths and session names fit the row ─────────────────────────────
+
+#[test]
+fn truncate_path_keeps_the_start_and_the_last_components() {
+    let path = "~/src/clients/acme/monorepo/services/deep/project";
+    assert_eq!(truncate_path(path, 80), path);
+    let cut = truncate_path(path, 24);
+    assert!(
+        unicode_width::UnicodeWidthStr::width(cut.as_str()) <= 24,
+        "{cut}"
+    );
+    assert!(cut.starts_with("~/"), "{cut}");
+    assert!(cut.ends_with("/deep/project"), "{cut}");
+    assert!(cut.contains('…'), "{cut}");
+    assert_eq!(truncate_path(path, 20), "~/src/…/deep/project");
+    // An absolute path keeps its first name; wide characters count double.
+    let wide = "/srv/日本語/ずっと深い/フォルダ/プロジェクト";
+    let cut = truncate_path(wide, 24);
+    assert!(
+        unicode_width::UnicodeWidthStr::width(cut.as_str()) <= 24,
+        "{cut}"
+    );
+    assert!(cut.starts_with("/srv/…/"), "{cut}");
+    assert!(cut.ends_with("プロジェクト"), "{cut}");
+    // Not even first and last fit: cut in the middle, still within max.
+    let cut = truncate_path("~/a/very-long-last-component-name", 10);
+    assert!(
+        unicode_width::UnicodeWidthStr::width(cut.as_str()) <= 10,
+        "{cut}"
+    );
+}
+
+#[test]
+fn status_shortens_but_never_disappears() {
+    let p = project("/srv/shop", true, Some("feature-branch-review-session"));
+    let full = "running in session feature-branch-review-session";
+    assert_eq!(p.status_fitted(80).as_deref(), Some(full));
+    let short = p.status_fitted(20).unwrap();
+    assert!(short.starts_with("running: "), "{short}");
+    assert!(unicode_width::UnicodeWidthStr::width(short.as_str()) <= 20);
+    assert_eq!(p.status_fitted(8).as_deref(), Some("running"));
+    assert_eq!(p.status_fitted(0).as_deref(), Some("running"));
+    let stopped = project("/srv/shop", false, None);
+    assert_eq!(stopped.status_fitted(80), None);
+}
+
+/// The picker of `state` drawn in a `width`×30 terminal, as text rows.
+fn drawn_rows(state: &ClientShellState, width: u16) -> Vec<String> {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, width, 30));
+    let overlay = state.overlay.as_ref().unwrap();
+    let snapshot = crate::client::shell::tests::snapshot();
+    let drawn = crate::client::shell::render::render_client_overlay(
+        &mut buffer,
+        overlay,
+        &snapshot,
+        &state.endpoints,
+        &state.active_endpoint_id,
+        &state.config.keybinds,
+        false,
+        &state.config.palette,
+    )
+    .expect("drawn");
+    (drawn.area.y..drawn.area.bottom())
+        .map(|y| {
+            let mut row = String::new();
+            let mut x = drawn.area.x;
+            while x < drawn.area.right() {
+                let symbol = buffer[(x, y)].symbol();
+                row.push_str(symbol);
+                x += unicode_width::UnicodeWidthStr::width(symbol).max(1) as u16;
+            }
+            row
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_path_is_cut_and_the_status_stays_whole() {
+    let long = "/home/someone/src/clients/acme/monorepo/services/deep/project";
+    let session = "feature-branch-review-session";
+    let state = picker_with(serde_json::json!([
+        { "path": long, "name": "project", "running": true, "session": session },
+    ]));
+    // 80 columns: the whole status, right-aligned, and the path's ends.
+    let rows = drawn_rows(&state, 80);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("running"))
+        .unwrap_or_else(|| panic!("a running row in\n{}", rows.join("\n")));
+    let status = format!("running in session {session}");
+    assert!(
+        row.trim_end_matches('│').trim_end().ends_with(&status),
+        "whole status at the right edge: {row:?}"
+    );
+    assert!(row.contains("…/project"), "{row:?}");
+    assert!(row.contains("/home/"), "{row:?}");
+
+    // 50 columns: the status shortens but stays, and so does the path's end.
+    let rows = drawn_rows(&state, 50);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("running"))
+        .unwrap_or_else(|| panic!("a running row in\n{}", rows.join("\n")));
+    let end = row.trim_end_matches('│').trim_end();
+    assert!(end.contains("running: "), "shortened status: {row:?}");
+    assert!(end.ends_with("session"), "the session's end shows: {row:?}");
+    assert!(row.contains("project"), "{row:?}");
+    assert!(row.contains('…'), "{row:?}");
+}

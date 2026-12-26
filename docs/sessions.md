@@ -266,6 +266,9 @@ layout's **+ new workspace**) opens the **Open project** picker:
 
 - **Recent** lists `jonggrang projects`, newest first; a project whose team
   runs says `running` or `running in session X`. Type to filter, `↵` opens.
+  A long path is shortened in the middle (`~/src/…/deep/project`) so the
+  status stays whole; on a narrow terminal the status itself shortens to
+  `running: X` or `running`.
 - **Browse folder…** starts at your home folder: `tab` completes, `↑` `↓`
   pick, `↵` opens.
 - **New project…** asks a name and a folder (default: the folder of your
