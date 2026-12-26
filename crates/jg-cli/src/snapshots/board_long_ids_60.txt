@@ -12,10 +12,10 @@
    ↳ expected 422, got 200
 
 ── AGENTS ───────────────────────────────────────────── 4 ──
- ▸ lead     claude idle    —    ▰▱▱▱▱▱  21%
- ● worker-1 claude working memo…▰▰▰▱▱▱  47%
- ● worker-2 pi     working task…▰▰▰▰▰▱  88%
- ● checker  pi     idle    —    ▰▱▱▱▱▱  12%
+ ▸ lead     claude idle    —     ▰▱▱▱▱▱  21%
+ ● worker-1 claude working memo… ▰▰▰▱▱▱  47%
+ ● worker-2 pi     working task… ▰▰▰▰▰▱  88%
+ ● checker  pi     idle    —     ▰▱▱▱▱▱  12%
 ── LINK ──────────────────────────────────────── 1 unread ──
   4m lead → worker-1  Use the shared Todo type from t1.
   3m worker-2 → worker-1  I need src/t2/types.rs too: can y…

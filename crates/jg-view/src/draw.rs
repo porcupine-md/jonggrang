@@ -354,12 +354,15 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| app.root.display().to_string());
     let mut spans: Spans = Vec::new();
+    let short = short_tabs(r);
     for (m, k, label) in VIEWS {
         if *m == app.mode {
             spans.push(Span::styled(
                 format!(" {k} {label} "),
                 Style::new().fg(t().on_accent).bg(t().accent).bold(),
             ));
+        } else if short {
+            spans.push(Span::styled(format!(" {k} "), accent().bold()));
         } else {
             spans.push(Span::styled(format!(" {k} "), accent().bold()));
             spans.push(Span::styled(format!("{label} "), dim()));
@@ -367,7 +370,9 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
     }
     debug_assert_eq!(
         crate::text::width(&spans),
-        header_tabs(r).last().map_or(0, |t| (t.2 - r.x) as usize)
+        header_tabs(r, app.mode)
+            .last()
+            .map_or(0, |t| (t.2 - r.x) as usize)
     );
     spans.push(Span::raw(" "));
     spans.push(Span::styled(name, Style::new().bold()));
@@ -394,15 +399,31 @@ fn draw_header(f: &mut Frame, r: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(clip(spans, r.width as usize))), r);
 }
 
-/// The header tabs drawn in `r`: `(mode, first column, end column)`. Each
-/// is ` K Label ` (the key, then the label), as [`draw_header`] draws it;
-/// clicks are hit-tested against the same columns.
-pub fn header_tabs(r: Rect) -> Vec<(Mode, u16, u16)> {
+/// Whether `r` is too narrow for every tab's label (a phone terminal):
+/// then only the active tab shows its label, the others just their key.
+fn short_tabs(r: Rect) -> bool {
+    let full: usize = VIEWS
+        .iter()
+        .map(|(_, k, label)| str_width(&format!(" {k} {label} ")))
+        .sum();
+    full > r.width as usize
+}
+
+/// The header tabs drawn in `r` with `active` selected: `(mode, first
+/// column, end column)`. Each is ` K Label ` (the key, then the label), or
+/// ` K ` for an inactive tab when `r` is narrow, as [`draw_header`] draws
+/// it; clicks are hit-tested against the same columns.
+pub fn header_tabs(r: Rect, active: Mode) -> Vec<(Mode, u16, u16)> {
     let mut x = r.x;
+    let short = short_tabs(r);
     VIEWS
         .iter()
         .map(|(m, k, label)| {
-            let w = (str_width(&format!(" {k} {label} "))) as u16;
+            let w = if short && *m != active {
+                str_width(&format!(" {k} "))
+            } else {
+                str_width(&format!(" {k} {label} "))
+            } as u16;
             let t = (*m, x, x + w);
             x += w;
             t
@@ -416,7 +437,7 @@ pub fn header_hit(app: &App, x: u16, y: u16) -> Option<Mode> {
     if y != r.y || r.width == 0 {
         return None;
     }
-    header_tabs(r)
+    header_tabs(r, app.mode)
         .into_iter()
         .find(|t| x >= t.1 && x < t.2 && t.2 <= r.x + r.width)
         .map(|t| t.0)

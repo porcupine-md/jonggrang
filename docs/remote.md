@@ -45,6 +45,10 @@ like a detach does. The SSH bridge is cleaned up and the remote session keeps
 running. `attach` exits with 128 + the signal number (143, 129, 130). A local
 `jonggrang attach` does the same.
 
+From a phone there is no local jonggrang: SSH in with a phone terminal app
+and run `jonggrang attach` on the host. [Using jonggrang from a phone](phone.md)
+covers the apps, compact mode and the keys.
+
 ### Version mismatch warning
 
 Before attaching, `attach --remote` compares this binary's jonggrang release
