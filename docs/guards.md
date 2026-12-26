@@ -87,6 +87,28 @@ Two kinds of touched path stay out of the commit:
 | leased by another task now | a retried task still lists files it touched before. Their changes belong to the holder. They are listed in the `task_done` result and in a `task.commit_left_out` event. |
 | back at HEAD | there is nothing to commit. |
 
+### Failed gate output
+
+A failed gate does not send its whole output to the agent: `cargo test`
+alone prints thousands of `test … ok` lines. Jonggrang saves the full output
+to `.jonggrang/gates/<task>-<n>.log` (git-ignored; `<n>` counts the task's
+runs) and replies with a summary of at most about 150 lines:
+
+- the command and its exit code (or the timeout);
+- the path of the full log, to read or grep when the summary is not enough;
+- the failing tests or steps it recognises: `cargo test` (`test … FAILED`,
+  `error: test failed`), `cargo clippy` and `rustc` (`error[…]:` blocks),
+  `cargo fmt --check` (`Diff in <file>`), pytest (`FAILED`/`ERROR` lines,
+  `E ` lines), jest/vitest (`FAIL`, `✕`, `●`), `go test` (`--- FAIL:`,
+  `FAIL <pkg>`, `panic:`). Any other output falls back to lines that say
+  error, failed, panic, traceback or exception;
+- panics and error lines with a few lines of context;
+- the last 40 lines.
+
+The isolated re-run's output gets the same treatment, in its own log. The
+summary is also the task's note in `review`, and `jonggrang task done`
+prints it.
+
 ### A task that resolves a merge
 
 Git refuses a pathspec commit (`git commit -- <paths>`) while a merge is in
