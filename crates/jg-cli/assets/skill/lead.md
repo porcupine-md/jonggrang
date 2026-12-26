@@ -35,6 +35,16 @@ files**. Each task needs:
 - `agent`: `claude` or `pi` to route the task (optional). `role`: defaults to
   `worker`.
 
+Size each task to fit one agent context: one concern per task (a feature,
+a fix, a doc page), narrow leases (the files it changes, not the whole crate)
+and a goal the assignee can hold in mind at once. A worker that runs out of
+context mid-task loses its working state. `task_add` warns, but still adds
+the task, when one looks too big: a glob that covers a whole crate or
+package or matches more than 40 files, more than 8 lease globs, or a goal
+over 2500 characters that lists 5 or more parts. Split those into tasks with
+`deps` (the assignee can also `task_split` it). Release and doc tasks are
+fine even with long goals: a long checklist over a few files is one concern.
+
 How to add tasks:
 
 - Claude: call `task_add {id, title, goal, paths, deps, accept, agent, profile, role}`
@@ -101,8 +111,9 @@ the board do it (autoscale, below).
   with the same id, name, harness, role and tab; a task it still holds stays
   its own. Refused while its pane is alive.
 - `[jonggrang] agent X … still runs the jonggrang binary that was replaced`:
-  a reinstall happened under it and its task_done is refused; `agent_stop` then
-  `agent_restart` it (its task stays its own).
+  a reinstall happened under it and its task_done is refused only if the
+  installed binary is older or unknown; `agent_stop` then `agent_restart` it
+  (its task stays its own).
 - `agent_forget {agent}` or `agent_forget {all: true}`: drop gone agents (and
   their names) from the team; ones still holding a task are kept. The CLI is
   `jonggrang agent forget <agent>` / `jonggrang agent prune`.

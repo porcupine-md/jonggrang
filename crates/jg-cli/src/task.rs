@@ -109,6 +109,7 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
                     );
                 }
             }
+            let size = jg_core::tasksize::size_warnings(&p.root, &a.paths, &a.goal);
             let nt = NewTask {
                 id: a.id,
                 title: a.title,
@@ -132,10 +133,19 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             // task.added event, as with the MCP `task_add`.
             let by = std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty());
             let t = l.add_task_by(nt, by.as_deref())?;
+            let warning = jg_core::tasksize::warning_text(&t.id, &size);
             if json {
-                print_json(&named(l, &t));
+                let mut v = serde_json::to_value(named(l, &t))?;
+                if !size.is_empty() {
+                    v["size_warnings"] = json!(size);
+                }
+                print_json(&v);
             } else {
                 println!("{} {}  {}", green("+"), bold(&t.id), t.title);
+            }
+            // Never a refusal: the task is added; the lead decides.
+            if let Some(w) = warning {
+                eprintln!("{}", yellow(&w));
             }
             Ok(0)
         }

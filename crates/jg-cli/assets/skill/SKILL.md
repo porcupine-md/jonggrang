@@ -89,7 +89,7 @@ it against the goal, then `review_approve {task}` (`done` once every lane it nee
 | `STOP GATE: task tN … is not finished` | Call `task_done`, `task_wait`, `task_handoff` or `task_block`. |
 | `OUTPUT GATE: new untracked .md file(s)` | Move your notes under `.jonggrang/` (or `docs/` if they are real documentation), or delete them. |
 | `task_next` says no task is ready | End your turn. |
-| Tool result starts `⚠ jonggrang was reinstalled after this agent started` | Your MCP server runs the old binary and `task_done` is refused (the lead was told). Keep working, then wait for the lead to restart you; `allow_stale: true` forces it only if the lead says so. |
+| Tool result starts `⚠ jonggrang was reinstalled after this agent started` | Your MCP server runs the old binary (the lead was told). `task_done` still runs, with a warning, when the installed binary is a newer release, or the same release built from the same or a later commit; it is refused when it is older, from another branch, or unknown. Then wait for the lead to restart you; `allow_stale: true` forces it only if the lead says so. |
 | Stuck, or work outside your task's scope | Stuck (missing info, broken dependency): `task_block {reason}` with what you need. Outside scope: don't do it; `link_send lead` a proposal (only the lead adds tasks). |
 
 ## Messages

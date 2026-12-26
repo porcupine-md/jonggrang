@@ -69,6 +69,24 @@ Unknown fields are errors. Ids already on the board are skipped. See
 The same flags exist on `task add`: `--title` (required), `--goal`, `--paths`
 (comma-separated), `--deps`, `--agent`, `--role`, `--accept`, `--id`.
 
+`task add` and the MCP `task_add` warn when a task looks too big for one
+agent context. The task is still added. The warning names each reason and
+suggests splitting the task, or letting its assignee `task_split` it. The
+reasons are:
+
+- a lease glob covers a whole crate or package (a folder with a
+  `Cargo.toml`, `package.json`, `pyproject.toml` or `go.mod`) or the whole
+  project;
+- a lease glob matches more than 40 files (counted over git's tracked and
+  untracked, not ignored files);
+- more than 8 distinct lease globs;
+- a goal over 2500 characters that lists 5 or more parts (`- …`, `1. …` or
+  inline `(1) … (2) …`). Tasks that lease only docs (`docs/**`, `*.md`) are
+  exempt, since a long checklist over a few files is one concern.
+
+`task add` prints the warning on stderr, and `--json` output carries the
+reasons in `size_warnings`. `task_add` appends the warning to its reply.
+
 A task is ready when it is queued, every dependency is done, and no other
 task holds a lease that overlaps its paths. That is the task `task next`
 would hand out. A queued task that waits only on another task's lease shows
