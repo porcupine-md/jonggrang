@@ -223,6 +223,32 @@ form. Treat its shape as a contract:
 | `running` | `true` when `status` is `running` |
 | `session`, `workspace` | the live candi session and space while running, else `null` |
 
+## Open a project from candi
+
+A new workspace in candi (`ctrl+b N`, the sidebar's **+**, the phone
+layout's **+ new workspace**) opens the **Open project** picker:
+
+- **Recent** lists `jonggrang projects`, newest first; a project whose team
+  runs says `running` or `running in session X`. Type to filter, `↵` opens.
+- **Browse folder…** starts at your home folder: `tab` completes, `↑` `↓`
+  pick, `↵` opens.
+- **New project…** asks a name and a folder (default: the folder of your
+  most recent project, else home), creates it and runs `git init`.
+- **Empty shell** is the old new workspace.
+
+`esc` cancels and creates nothing. Without jonggrang there is no Recent.
+`[ui] new_workspace_picker = false` in the candi config restores the old
+behaviour. Keys and details: [New workspace: Open
+project](keybindings.md#new-workspace-open-project).
+
+For now opening a project gives a workspace with a shell in that folder; it
+does not start the team yet.
+
+Recent and the new workspace's folder come from the candi server, while
+Browse folder… and New project… read and create folders on the machine the
+candi client runs on. Attached to a server on another machine, those are
+different filesystems: pick a folder that exists on the server.
+
 ## Plain CLI
 
 `jonggrang runtime session` lists, attaches, stops and deletes sessions

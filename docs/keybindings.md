@@ -154,7 +154,10 @@ open a centered **Open project** picker:
 
 For now opening a project gives a workspace with a shell in that folder; it
 does not start the team. Without jonggrang (plain candi, or an older
-jonggrang) the picker shows no Recent, only the other three rows. To get the
+jonggrang) the picker shows no Recent, only the other three rows. Browse
+folder… and New project… use the client machine's folders, Recent and the
+workspace's folder the server's: with a remote server, pick a path that
+exists there. To get the
 old behaviour back, set this in the candi config (`[ui]`, next to
 `prompt_new_workspace_name`):
 
