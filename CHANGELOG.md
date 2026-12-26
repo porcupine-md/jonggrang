@@ -7,6 +7,49 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-26
+
+### Added
+
+- A new candi workspace opens an "Open project" picker: Recent projects
+  (with a filter and their running status), Browse folder…, New
+  project… (folder + `git init`) and Empty shell. Set
+  `new_workspace_picker = false` in candi's config to keep the old empty
+  shell. See [docs/sessions.md](docs/sessions.md) and
+  [docs/keybindings.md](docs/keybindings.md).
+- Picking a project shows a loading space and runs `jonggrang up` in this
+  candi session with the default team; on failure `r` retries, `s` opens
+  a shell there, `esc` closes. A project already running here is just
+  focused; one running in another session asks to switch there or (`m`)
+  move it here.
+- `jonggrang projects [--json]` lists the projects jonggrang has run
+  (newest first, running or stopped), and `jonggrang projects forget
+  <path>` drops one. `up` and `branch` record them.
+- `jonggrang session move <session> [--yes] [--dry-run]` and the space
+  menu's Move to session… move a team to another candi session: the team
+  restarts there, tasks and leases are kept, and busy agents get a
+  `▶ resume` prompt. A failed close of the old space changes nothing.
+- End-to-end scenario `e2e/34-project-picker` for the picker, the loading
+  space, New project…, Empty shell and Move to session….
+
+### Changed
+
+- Browse folder… and New project… are hidden when the client is attached
+  to a remote server, whose filesystem they cannot see.
+
+### Fixed
+
+- Long Recent paths in the picker are cut in the middle
+  (`~/src/…/deep/project`) so the status column stays visible.
+- The candi tests and API schema left out of the picker commit are
+  committed, so candi's tests compile again.
+
+### Docs
+
+- docs/sessions.md: Recent projects, Open a project from candi, Move to
+  session, with screenshots. docs/keybindings.md: the new-workspace
+  picker and the space menu's Move to session….
+
 ## [0.38.0] - 2026-12-26
 
 ### Added
@@ -771,6 +814,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.39.0]: https://github.com/porcupine-md/jonggrang/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/porcupine-md/jonggrang/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/porcupine-md/jonggrang/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/porcupine-md/jonggrang/compare/v0.35.1...v0.36.0
