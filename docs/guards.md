@@ -103,7 +103,7 @@ runs) and replies with a summary of at most about 150 lines:
   `FAIL <pkg>`, `panic:`). Any other output falls back to lines that say
   error, failed, panic, traceback or exception;
 - panics and error lines with a few lines of context;
-- the last 40 lines.
+- the last 40 lines, leaving out passing-test lines (`test … ok`, `PASSED`, `✓`, `--- PASS`).
 
 The isolated re-run's output gets the same treatment, in its own log. The
 summary is also the task's note in `review`, and `jonggrang task done`
