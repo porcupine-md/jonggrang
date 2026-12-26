@@ -538,6 +538,27 @@ fn task_commits(dir: &Path) -> HashMap<String, Vec<String>> {
     m
 }
 
+/// The done tasks `done` of branch team `bp`, with their commits and the
+/// gate run that passed, for [`pr_body`] (also the bot's pickup).
+pub fn done_tasks(bp: &crate::project::Project, done: &[&jg_proto::Task]) -> Vec<Done> {
+    let commits = task_commits(&bp.root);
+    let mut runs: HashMap<String, String> = HashMap::new();
+    for e in bp.ledger.events_since(0).unwrap_or_default() {
+        if let (Some(t), Some(r)) = (&e.task_id, e.data["gate_run"].as_str()) {
+            runs.insert(t.clone(), r.to_string());
+        }
+    }
+    done.iter()
+        .map(|t| Done {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            shas: commits.get(&t.id).cloned().unwrap_or_default(),
+            accept: t.accept.clone().filter(|a| !a.trim().is_empty()),
+            gate_run: runs.get(&t.id).cloned(),
+        })
+        .collect()
+}
+
 /// `jonggrang issues pr N`.
 fn pr(root: &Path, n: u64, dry_run: bool, json: bool) -> anyhow::Result<ActionReply> {
     require_lead(root, "issues pr")?;
@@ -568,23 +589,7 @@ fn pr(root: &Path, n: u64, dry_run: bool, json: bool) -> anyhow::Result<ActionRe
     if done.is_empty() {
         bail!("branch {} has no done task yet", c.branch);
     }
-    let commits = task_commits(&c.path);
-    let mut runs: HashMap<String, String> = HashMap::new();
-    for e in bp.ledger.events_since(0).unwrap_or_default() {
-        if let (Some(t), Some(r)) = (&e.task_id, e.data["gate_run"].as_str()) {
-            runs.insert(t.clone(), r.to_string());
-        }
-    }
-    let list: Vec<Done> = done
-        .iter()
-        .map(|t| Done {
-            id: t.id.clone(),
-            title: t.title.clone(),
-            shas: commits.get(&t.id).cloned().unwrap_or_default(),
-            accept: t.accept.clone().filter(|a| !a.trim().is_empty()),
-            gate_run: runs.get(&t.id).cloned(),
-        })
-        .collect();
+    let list = done_tasks(&bp, &done);
     let kind = forge::detect(root);
     let title = match ready(root) {
         Ok(k) => data::show(k, root, n)
