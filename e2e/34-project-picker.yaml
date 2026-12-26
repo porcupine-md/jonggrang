@@ -1,0 +1,173 @@
+# The Open project picker (docs/sessions.md#open-a-project-from-candi),
+# driven in a real candi client: `jonggrang attach` inside a private tmux
+# server whose socket lives in the sandbox (never your own tmux), so
+# `tmux capture-pane` reads exactly what the client draws, its overlays
+# included. Every session here is the sandbox's own: `$E2E_SESSION` and a
+# second one, `$E2E_SESSION-b` (never your `default`).
+#
+# Projects: the sandbox repo (its team runs in $E2E_SESSION, so the client
+# has something to attach to), demo-app (up, then down: stopped) and other
+# (running in $E2E_SESSION-b).
+# - ctrl+b N opens the picker; Recent lists demo-app first (newest), with
+#   its status; ↵ opens it: a loading space ("Initializing demo-app…"),
+#   then demo-app's team space (lead, board) is focused and the loading
+#   space is gone;
+# - other runs in another session: ↵ shows the confirmation, esc goes back;
+# - New project… creates a folder with git and starts the default team in
+#   this session;
+# - Empty shell opens a plain shell space.
+# - The space menu of a team space has Move to session… (right-click in
+#   the sidebar, sent as an SGR mouse event).
+#
+# Each screen worth a picture is also saved as `capture-pane -e -p` in
+# $E2E_SANDBOX/shots/*.ans (keep the sandbox with --keep and render them
+# with scripts/demo/frames2cast.py --still; see docs/sessions.md).
+name: project-picker
+description: ctrl+b N opens the project picker; open a stopped project (loading, team), another session's (confirmation), New project, Empty shell
+timeout: 480
+covers:
+  - "candi/src/client/shell/project_picker.rs"
+  - "candi/src/client/shell/project_picker/**"
+  - "candi/src/client/shell/context_menu.rs"
+  - "crates/jg-cli/src/projects.rs"
+  - "e2e/34-project-picker.yaml"
+requires:
+  - {run: "command -v tmux", reason: "needs tmux (the client's terminal)"}
+env:
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -e -p -t term'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+steps:
+  - name: three projects; the repo's team runs in this session, demo-app is stopped, other runs in a second session
+    run: |
+      set -e
+      unset CANDI_SESSION JG_ROOT
+      mkdir -p "$E2E_SANDBOX/shots"
+      $INIT
+      for p in demo-app other; do
+        mkdir -p "$E2E_SANDBOX/$p"; (cd "$E2E_SANDBOX/$p" && git init -q && $INIT)
+      done
+      jonggrang up -s "$E2E_SESSION" --no-files --no-git --settle-secs 1
+      (cd "$E2E_SANDBOX/demo-app" && jonggrang up -s "$E2E_SESSION" --no-files --no-git --settle-secs 1 && jonggrang down --yes)
+      (cd "$E2E_SANDBOX/other" && jonggrang up -s "$E2E_SESSION-b" --no-files --no-git --settle-secs 1)
+    timeout: 120
+  - name: the recent projects, newest first
+    run: jonggrang projects
+    expect: '(?s)other\s+running\s+\S+-b.*demo-app\s+stopped'
+
+  - name: a client attaches at 144x38
+    run: >-
+      $T new-session -d -s term -x 144 -y 38 "env -u CANDI_SESSION jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600" \; set -g status off
+  - wait: $T capture-pane -p -t term
+    expect: 'jonggrang:'
+    timeout: 30
+
+  - name: ctrl+b N opens the picker with Recent
+    run: $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Open project.*filter.*Recent\s.*/other\s+running in session jg-e2e-.*/demo-app\s.*Browse folder….*New project….*Empty shell.*↑↓ move  ↵ open  esc cancel'
+    timeout: 20
+  - run: $SHOT >$E2E_SANDBOX/shots/picker.ans
+
+  - name: other runs in another session; ↵ asks first
+    run: $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: 'other is already running in session \S+-b\. Open it\?(?s).*↵ switch to that session  m move it here  esc cancel'
+    timeout: 10
+  - run: $SHOT >$E2E_SANDBOX/shots/confirm.ans
+  - name: esc goes back to the list
+    run: $T send-keys -t term Escape
+  - wait: $T capture-pane -p -t term
+    expect: 'Browse folder…'
+    not_expect: 'already running'
+    timeout: 10
+
+  - name: down to demo-app, ↵ opens it with a loading screen
+    run: $T send-keys -t term Down && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: 'Initializing demo-app… \(jonggrang up\)'
+    timeout: 10
+  - run: $SHOT >$E2E_SANDBOX/shots/loading.ans
+  - name: demo-app's team space is focused, the loading screen is gone
+    wait: $T capture-pane -p -t term
+    expect: '(?s)jonggrang:demo-app.*lead'
+    not_expect: 'Initializing demo-app'
+    timeout: 150
+  - name: one demo-app space (the loading space was closed)
+    wait: "jonggrang e2e api workspace.list | grep -o '\"label\": *\"[^\"]*demo-app[^\"]*\"' | sort | uniq -c"
+    expect: '^\s*1 "label": *"jonggrang:demo-app"\s*$'
+    timeout: 20
+  - name: demo-app recorded this session
+    run: cat "$E2E_SANDBOX/demo-app/.jonggrang/runtime.json"
+    expect: '"session": "${E2E_SESSION}"'
+
+  - name: New project… (two rows up from the top) asks a name
+    run: $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*Empty shell'
+    timeout: 20
+  - run: $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)New project.*tab next field  ↵ create  esc back'
+    timeout: 10
+  - name: name fresh (the folder defaults to the newest project's parent), ↵ creates it
+    run: $T send-keys -t term -l fresh && sleep 0.5 && $SHOT >$E2E_SANDBOX/shots/new-project.ans && $T send-keys -t term Enter
+  - name: the folder has a git repository
+    wait: test -d "$E2E_SANDBOX/fresh/.git" && echo ok
+    expect: ok
+    timeout: 10
+  - name: the default team starts in this session
+    wait: jonggrang e2e api workspace.list
+    expect: '"label": "jonggrang:fresh"'
+    timeout: 60
+  - name: its space is focused once up is done (the fake lead takes up's 90s settle)
+    wait: $T capture-pane -p -t term
+    expect: 'jonggrang:fresh'
+    not_expect: 'Initializing fresh'
+    timeout: 150
+  - name: fresh recorded this session
+    run: cat "$E2E_SANDBOX/fresh/.jonggrang/runtime.json"
+    expect: '"session": "${E2E_SESSION}"'
+
+  - name: Empty shell (the bottom row) opens a plain shell space
+    run: >-
+      jonggrang e2e api workspace.list | grep -c '"label"' >"$E2E_SANDBOX/n-before";
+      $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*Empty shell'
+    timeout: 20
+  - run: $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+  - name: one more space, no team started
+    wait: "echo $(( $(jonggrang e2e api workspace.list | grep -c '\"label\"') - $(cat $E2E_SANDBOX/n-before) ))"
+    expect: '^1\s*$'
+    timeout: 15
+  - wait: $T capture-pane -p -t term
+    expect: '\$'
+    not_expect: 'Open project|Initializing'
+    timeout: 10
+
+  - name: right-click demo-app's space in the sidebar (an SGR mouse event)
+    run: |
+      y=$($T capture-pane -p -t term | grep -n 'jonggrang:demo-app' | head -1 | cut -d: -f1)
+      test -n "$y"
+      $T send-keys -t term -H $(printf '\033[<2;5;%dM' "$y" | od -An -tx1) && sleep 0.1 &&
+      $T send-keys -t term -H $(printf '\033[<2;5;%dm' "$y" | od -An -tx1)
+  - name: the space menu has Move to session…
+    wait: $T capture-pane -p -t term
+    expect: '(?s)Restart agents….*Move to session….*Sessions…'
+    timeout: 10
+  - run: $SHOT >$E2E_SANDBOX/shots/space-menu.ans
+  - name: Move to session… lists the other sessions and New session…
+    run: |
+      y=$($T capture-pane -p -t term | grep -n 'Move to session…' | head -1 | cut -d: -f1)
+      x=$($T capture-pane -p -t term | grep 'Move to session…' | head -1 | sed 's/Move to session.*//' | wc -m)
+      $T send-keys -t term -H $(printf '\033[<0;%d;%dM' "$((x + 2))" "$y" | od -An -tx1) && sleep 0.1 &&
+      $T send-keys -t term -H $(printf '\033[<0;%d;%dm' "$((x + 2))" "$y" | od -An -tx1)
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)● jg-e2e-\S+-b +│.*○ default \(stopped\).*New session….*Cancel'
+    timeout: 15
+  - run: $SHOT >$E2E_SANDBOX/shots/move-to-session.ans
+  - run: $T send-keys -t term Escape
+teardown:
+  - run: $T kill-server ; true
+  - run: jonggrang runtime session stop "$E2E_SESSION-b" ; true

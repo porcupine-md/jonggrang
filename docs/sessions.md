@@ -172,6 +172,10 @@ session stop <name>`). Run from a pane inside the team's space, the move
 carries on in the background (its output in `.jonggrang/move.log`), since
 that pane closes with the space.
 
+| Space menu of a team space | Move to session… |
+|---|---|
+| ![Right-clicking jonggrang:demo-app in the sidebar opens its space menu: Rename, Close, New branch…, Hide board, Reset layout…, Apply team config…, Restart agents…, Move to session…, Sessions…](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-space-menu.png) | ![Move to session… lists the session scratch (● running), default (○ stopped), New session… and Cancel](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-move-to-session.png) |
+
 In candi: **Move to session…** in a team space's right-click menu lists the
 other sessions (`●` running, `○` stopped) and **New session…** (a name
 prompt). Picking one shows the plan in the centered confirmation; `↵` moves
@@ -258,6 +262,8 @@ form. Treat its shape as a contract:
 A new workspace in candi (`ctrl+b N`, the sidebar's **+**, the phone
 layout's **+ new workspace**) opens the **Open project** picker:
 
+![ctrl+b N in the session work opens Open project: a filter, then Recent with ~/src/other running in session scratch, ~/src/demo-app (stopped) and ~/src/repo running in session work, then Browse folder…, New project… and Empty shell](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-picker.png)
+
 - **Recent** lists `jonggrang projects`, newest first; a project whose team
   runs says `running` or `running in session X`. Type to filter, `↵` opens.
 - **Browse folder…** starts at your home folder: `tab` completes, `↑` `↓`
@@ -293,6 +299,15 @@ depends on where the team already runs:
   project's `jonggrang.yaml` or else the default team. When `up` finishes,
   the space it built (lead, board, workers) is focused and the loading space
   is closed, so no extra empty space is left behind.
+
+| Running in another session | Stopped: loading |
+|---|---|
+| ![other is already running in session scratch. Open it? ↵ switch to that session, m move it here, esc cancel](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-confirm.png) | ![A new space demo-app, focused, shows Initializing demo-app… (jonggrang up) and ~/src/demo-app while up builds the space jonggrang:demo-app below it](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-loading.png) |
+
+The e2e scenario `project-picker` ([e2e/34-project-picker.yaml](../e2e/34-project-picker.yaml))
+drives all of this in a real client and saves these screens (`jonggrang e2e
+run --keep project-picker`, then `shots/*.ans` in the sandbox; render with
+`scripts/demo/frames2cast.py --still`).
 
 The loading space is closed rather than reused because `up` builds the
 team's space itself from `jonggrang.yaml` (tabs, layout, board); taking over
