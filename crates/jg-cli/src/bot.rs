@@ -22,6 +22,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+pub mod cleanup;
 pub mod command;
 pub mod handler;
 pub mod pickup;

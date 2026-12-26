@@ -47,6 +47,9 @@ pub enum Status {
     Stopped,
     /// Stopped because the team got stuck (`reason` says why).
     Failed,
+    /// Its pull/merge request was merged or closed and the bot cleaned up
+    /// (`crate::bot::cleanup`; `reason` says what it did, `since` when).
+    Done,
 }
 
 /// One picked-up issue (`State::work["pickup"].issues[]`).
@@ -103,6 +106,11 @@ fn save(state: &mut State, w: &Work) {
 /// Every picked-up issue, in pickup order.
 pub fn entries(state: &State) -> Vec<Entry> {
     load(state).issues
+}
+
+/// Write back the entries (all of them, as [`entries`] gave them).
+pub fn save_entries(state: &mut State, issues: Vec<Entry>) {
+    save(state, &Work { issues });
 }
 
 /// The latest entry for issue `issue` or pull request `pr` (the relay
@@ -239,6 +247,7 @@ fn line(e: &Entry) -> String {
         Status::Pr => format!("pull request {}", e.pr_url.as_deref().unwrap_or("(no URL)")),
         Status::Stopped => "stopped".to_string(),
         Status::Failed => "failed".to_string(),
+        Status::Done => format!("done {}", jg_core::memory::rfc3339(e.since)),
     };
     let why = e
         .reason

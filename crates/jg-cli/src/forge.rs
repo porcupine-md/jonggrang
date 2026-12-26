@@ -252,6 +252,21 @@ pub trait Forge: Send + Sync {
     fn pr_diff(&self, _root: &Path, _number: u64) -> anyhow::Result<String> {
         anyhow::bail!("{} cannot read pull request diffs", self.kind().cli())
     }
+    /// Whether pull/merge request `number` is open, merged or closed
+    /// unmerged. Default: unsupported.
+    fn pr_state(&self, _root: &Path, _number: u64) -> anyhow::Result<PrState> {
+        anyhow::bail!("{} cannot read pull request states", self.kind().cli())
+    }
+}
+
+/// Where a pull/merge request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PrState {
+    Open,
+    Merged,
+    /// Closed without merging.
+    Closed,
 }
 
 /// What the bot's review needs to know about a pull/merge request.

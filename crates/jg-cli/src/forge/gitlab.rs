@@ -9,7 +9,7 @@
 //! 30 (Developer) or more.
 use super::{
     check_cli, fetch_into, last_url, run_cli as run, safe_login, str_of, Author, Cli, Comment,
-    Event, EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, Run, Step,
+    Event, EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, PrState, Run, Step,
 };
 use anyhow::Context;
 use serde_json::Value;
@@ -427,6 +427,21 @@ impl Forge for GitLab {
 
     fn pr_diff(&self, root: &Path, number: u64) -> anyhow::Result<String> {
         self.glab(root, &["mr", "diff", &number.to_string(), "--raw"])
+    }
+
+    fn pr_state(&self, root: &Path, number: u64) -> anyhow::Result<PrState> {
+        mr_state(&self.api(root, &format!("projects/:id/merge_requests/{number}"))?)
+    }
+}
+
+/// A merge request's [`PrState`]: `opened` and `locked` (merging right
+/// now) are open.
+pub fn mr_state(v: &Value) -> anyhow::Result<PrState> {
+    match v["state"].as_str() {
+        Some("opened" | "locked") => Ok(PrState::Open),
+        Some("merged") => Ok(PrState::Merged),
+        Some("closed") => Ok(PrState::Closed),
+        other => anyhow::bail!("unknown merge request state {other:?}"),
     }
 }
 

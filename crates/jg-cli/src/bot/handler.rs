@@ -62,6 +62,7 @@ pub fn registry() -> Vec<Box<dyn Handler>> {
         Box::new(super::pickup::Pickup::real()),
         Box::new(super::review::Review::new()),
         Box::new(super::relay::Relay::new()),
+        Box::new(super::cleanup::Cleanup::real()),
     ]
 }
 

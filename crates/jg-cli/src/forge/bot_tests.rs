@@ -207,3 +207,49 @@ fn last_url_and_before() {
 fn enc_for_test(s: &str) -> String {
     gitlab::enc(s)
 }
+
+#[test]
+fn github_pr_state() {
+    let f = fake("gh");
+    let fg = with_bin(Kind::Github, f.bin.clone());
+    let pr = |n: u64, body: &str| f.api(&format!("repos/{{owner}}/{{repo}}/pulls/{n}"), body);
+    pr(1, r#"{"state":"open","merged":false,"merged_at":null}"#);
+    pr(
+        2,
+        r#"{"state":"closed","merged":true,"merged_at":"2026-12-26T01:00:00Z"}"#,
+    );
+    pr(3, r#"{"state":"closed","merged":false,"merged_at":null}"#);
+    pr(
+        4,
+        r#"{"state":"closed","merged_at":"2026-12-26T01:00:00Z"}"#,
+    );
+    pr(5, r#"{"state":"weird"}"#);
+    assert_eq!(fg.pr_state(&f.root, 1).unwrap(), PrState::Open);
+    assert_eq!(fg.pr_state(&f.root, 2).unwrap(), PrState::Merged);
+    assert_eq!(fg.pr_state(&f.root, 3).unwrap(), PrState::Closed);
+    assert_eq!(fg.pr_state(&f.root, 4).unwrap(), PrState::Merged);
+    assert!(fg.pr_state(&f.root, 5).is_err());
+    assert!(fg.pr_state(&f.root, 6).is_err(), "404 is an error");
+}
+
+#[test]
+fn gitlab_mr_state() {
+    let f = fake("glab");
+    let fg = with_bin(Kind::Gitlab, f.bin.clone());
+    let mr = |n: u64, st: &str| {
+        f.api(
+            &format!("projects/:id/merge_requests/{n}"),
+            &format!(r#"{{"iid":{n},"state":"{st}"}}"#),
+        )
+    };
+    mr(1, "opened");
+    mr(2, "merged");
+    mr(3, "closed");
+    mr(4, "locked");
+    mr(5, "weird");
+    assert_eq!(fg.pr_state(&f.root, 1).unwrap(), PrState::Open);
+    assert_eq!(fg.pr_state(&f.root, 2).unwrap(), PrState::Merged);
+    assert_eq!(fg.pr_state(&f.root, 3).unwrap(), PrState::Closed);
+    assert_eq!(fg.pr_state(&f.root, 4).unwrap(), PrState::Open);
+    assert!(fg.pr_state(&f.root, 5).is_err());
+}

@@ -912,6 +912,27 @@ fn own_workspace(h: &jg_runtime::Candi) -> Option<String> {
     r["pane"]["workspace_id"].as_str().map(str::to_string)
 }
 
+/// Remove the worktree at `path` (forced: the caller checked it), drop its
+/// clone record and an empty `<repo>.clones/`. Touches no other worktree
+/// (no `git worktree prune`).
+pub fn remove_worktree(repo: &Path, path: &Path) -> anyhow::Result<()> {
+    let key = canon(path);
+    if path.exists() {
+        let p = path.to_string_lossy().into_owned();
+        git(repo, &["worktree", "remove", "--force", &p])?;
+    }
+    drop_record(repo, &key)?;
+    let _ = std::fs::remove_dir(clones_dir(repo)); // only when empty
+    Ok(())
+}
+
+/// Whether `path` is a worktree jonggrang made (recorded in the clone
+/// record file), not one the user added.
+pub fn is_recorded(repo: &Path, path: &Path) -> bool {
+    let here = canon(path);
+    records(repo).iter().any(|r| canon(&r.path) == here)
+}
+
 /// Close the clone's workspace and remove its worktree (forced: the caller
 /// confirmed), prune, and drop an empty `<repo>.clones/`. When this process
 /// runs in a pane of that workspace, the worktree goes first: closing the
@@ -928,14 +949,8 @@ pub fn close(repo: &Path, c: &Clone) -> anyhow::Result<bool> {
     if let (false, Some(h)) = (inside, &h) {
         closed = close_team(h, repo, c);
     }
-    let key = canon(&c.path);
-    let p = c.path.to_string_lossy().into_owned();
-    if c.path.exists() {
-        git(repo, &["worktree", "remove", "--force", &p])?;
-    }
+    remove_worktree(repo, &c.path)?;
     git(repo, &["worktree", "prune"])?;
-    drop_record(repo, &key)?;
-    let _ = std::fs::remove_dir(clones_dir(repo)); // only when empty
     if let (true, Some(h)) = (inside, &h) {
         eprintln!(
             "{} closing workspace {} (this pane closes)",

@@ -2,7 +2,7 @@
 //! finds the repository from its git remote.
 use super::{
     check_cli, fetch_into, last_url, mentions, run_cli as run, safe_login, str_of, Cli, Event,
-    EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, Run,
+    EventKind, Forge, Issue, Job, Kind, Pr, PrMeta, PrState, Run,
 };
 use anyhow::Context;
 use serde::Deserialize;
@@ -196,6 +196,24 @@ impl Forge for GitHub {
 
     fn pr_diff(&self, root: &Path, number: u64) -> anyhow::Result<String> {
         self.gh(root, &["pr", "diff", &number.to_string()])
+    }
+
+    fn pr_state(&self, root: &Path, number: u64) -> anyhow::Result<PrState> {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}");
+        pr_state(&self.gh(root, &["api", &path])?)
+    }
+}
+
+/// Parse `gh api repos/{owner}/{repo}/pulls/N` into its [`PrState`]: a
+/// closed pull request with `merged` (or a `merged_at`) was merged.
+pub fn pr_state(reply: &str) -> anyhow::Result<PrState> {
+    let v: Value = serde_json::from_str(reply.trim()).context("parse gh api pulls")?;
+    let merged = v["merged"].as_bool() == Some(true) || v["merged_at"].is_string();
+    match v["state"].as_str() {
+        _ if merged => Ok(PrState::Merged),
+        Some("open") => Ok(PrState::Open),
+        Some("closed") => Ok(PrState::Closed),
+        other => anyhow::bail!("unknown pull request state {other:?}"),
     }
 }
 

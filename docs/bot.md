@@ -7,7 +7,8 @@ to it on the forge:
 - **assign an issue to the bot**, or comment `@jonggrang-dev pickup`: it
   picks the issue up for a branch team and opens a pull request when the
   team is done. `@jonggrang-dev stop` (or unassigning the bot) stops that
-  work. See [Pickup](#pickup).
+  work. Once the pull request is merged or closed it removes the team and
+  its worktree. See [Pickup](#pickup) and [Cleanup](#cleanup).
 - **`@jonggrang-dev review [code|security|e2e …]`** on a pull/merge request:
   it reviews the change in those lanes (default: the `lanes` you allow)
   and posts one review. See [Review](#review).
@@ -166,13 +167,41 @@ An issue already picked up, queued, closed or picked up from the issues
 tab gets a reply saying so instead of a second team.
 
 The record, issue → branch → worktree → pull request with a status
-(`queued`, `running`, `pr`, `stopped`, `failed`) and the reason, lives in
-`.jonggrang/bot.json`. `jonggrang bot status` lists it, one line per issue:
+(`queued`, `running`, `pr`, `stopped`, `failed`, `done`) and the reason,
+lives in `.jonggrang/bot.json`. `jonggrang bot status` lists it, one line
+per issue:
 
 ```text
 pickup #42 Fix the login timeout: running on issue-42-fix-the-login-timeout
 pickup #40 Add dark mode: pull request https://github.com/o/r/pull/43
+pickup #37 Typo in README: done 2026-12-20T09:12:00Z (merged: worktree removed, branch issue-37-typo-in-readme deleted)
 ```
+
+### Cleanup
+
+Each poll the bot also checks the pull/merge request of every record in
+`pr`. Once it is **merged** or **closed**, the bot:
+
+1. stops the issue's branch team (`jonggrang down`);
+2. removes its worktree under `<repo>.clones/`, but only one jonggrang
+   made (recorded in `.git/jonggrang-clones.json`): any other worktree is
+   left as is. It removes that one worktree and nothing else (no `git
+   worktree prune`);
+3. deletes the local branch when the request was merged (forced, since a
+   squash or rebase merge leaves it unmerged locally), unless it is still
+   checked out somewhere. When the request was closed unmerged it keeps
+   the branch and says so on the issue;
+4. marks the record `done` with the time and what it did.
+
+A worktree with uncommitted changes (`git status` shows any) is kept: the
+team is stopped, the issue gets one comment listing the changes, and the
+bot tries again each poll. Commit or drop them, or remove the worktree
+yourself with `jonggrang branch close <branch>`.
+
+The worktree holds only tracked files. Dependencies (`node_modules`,
+`target/` …) are installed again by the team that needs them: there are
+no shared caches or symlinks into the main checkout, so removing the
+worktree removes them too.
 
 ## Review
 
