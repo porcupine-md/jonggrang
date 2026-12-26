@@ -18,7 +18,7 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `c` / `n` / `p` / `1`…`9` | new / next / previous / numbered tab (also `alt+→` / `alt+←`, no prefix) |
 | `w` / `g` | workspaces / find an agent, pane or workspace |
 | `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([Sessions](sessions.md)) |
-| `r` / `[` | resize mode / copy mode |
+| `r` / `[` | resize mode / copy mode ([Scrolling and copy mode](#scrolling-and-copy-mode)) |
 | `P` | rename the pane |
 | `b` | toggle the sidebar |
 | `q` | detach (the team keeps running) |
@@ -227,6 +227,35 @@ Git view:
 | `git_new_branch` | `n` | `git_delete` (branch, stash) | `D` |
 | `git_merge` | `M` | `git_rename` | `R` |
 | `git_range` | `v` | | |
+
+## Scrolling and copy mode
+
+How to scroll with the keyboard depends on the pane:
+
+| Pane | Keys |
+|---|---|
+| shell at a prompt | `PgUp` / `PgDn` scroll candi's scrollback by a page; any other key jumps back to the bottom. The mouse wheel scrolls too (`mouse_scroll_lines` under `[ui]`, default 3) |
+| full-screen program or agent (alternate screen, or the program reads the mouse: `less`, `vim`, agent TUIs) | `PgUp` / `PgDn` and the wheel go to the program, which scrolls its own view. To scroll candi's scrollback anyway, use copy mode |
+| any pane | `ctrl+b [` enters copy mode (action `copy_mode`; rebind it under `[keys]`) |
+| board, file viewer, diff viewer | their own keys (`j` / `k`, `PgUp` / `PgDn`, `g` / `G`, the wheel): see **Board** above, [File viewer](#file-viewer) and [Diff viewer](#diff-viewer) |
+
+In copy mode the keys are fixed (vi-like) and the pane stops following new
+output until you leave:
+
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l` / arrows | move the cursor |
+| `PgUp` / `PgDn`, `ctrl+b` / `ctrl+f` | page up / down (pane height − 2 lines) |
+| `ctrl+u` / `ctrl+d` | half page up / down |
+| `g` / `G` | top of the scrollback / bottom |
+| `0` or `Home`, `^`, `$` or `End` | line start, first non-blank, line end |
+| `w` `b` `e` / `W` `B` `E` | next word start, previous word start, word end (`W` `B` `E`: whitespace-separated words) |
+| `{` / `}` | previous / next paragraph |
+| `/` / `?` | search forward / backward (type, `↵`); `n` / `N` next / previous match |
+| `v` or `space` / `V` | start a character / line selection |
+| `y` or `↵` | copy the selection (or the current search match) and leave |
+| `Esc` | clear the selection or search; with nothing to clear, leave |
+| `q` | leave without copying |
 
 ## Send text to the lead
 
