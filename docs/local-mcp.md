@@ -96,7 +96,10 @@ server wait for your answer. A server with confirm on is marked
 - **The prompt is in your local candi** (the client of `jonggrang attach
   --remote`): `local-chrome.navigate — requested by worker-2 (task foo,
   reported by server)`, a short argument summary (secrets masked) and a
-  countdown. Keys: `↵` allow once, `t` allow this tool for 10 minutes, `a`
+  countdown. The agent is named as the board shows it (`worker-2`, not its
+  id `a3`), looked up by the host in the project's ledger (`$JG_ROOT`, else
+  the project around the proxy's directory); a caller the host cannot place
+  in a project shows its id, and `no task` when it has none. Keys: `↵` allow once, `t` allow this tool for 10 minutes, `a`
   allow this tool until you detach, `esc` deny ([keybindings](keybindings.md)).
   Several requests queue; one whose connection closed disappears.
 - **No answer within 60 seconds means deny**, whether candi is focused or

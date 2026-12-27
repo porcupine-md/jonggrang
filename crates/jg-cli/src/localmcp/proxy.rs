@@ -46,15 +46,32 @@ pub struct Proxy {
 }
 
 /// Who is calling, as this server knows it: the agent's display name and
-/// current task from the ledger (`JG_AGENT`, `JG_ROOT`). Only shown in the
-/// user's confirm prompt, labelled as reported by the server.
+/// current task from the ledger (`JG_AGENT`; the project is `JG_ROOT`, else
+/// the one around the cwd). Only shown in the user's confirm prompt,
+/// labelled as reported by the server.
 fn reported_caller() -> wire::Caller {
-    use jg_proto::Ledger as _;
     let Some(agent) = std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty()) else {
         return wire::Caller::default();
     };
-    let ledger = std::env::var_os("JG_ROOT")
-        .and_then(|r| jg_core::SqliteLedger::open(std::path::Path::new(&r)).ok());
+    let root = std::env::var_os("JG_ROOT")
+        .filter(|r| !r.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|d| crate::project::find_marker(&d))
+        });
+    caller_in(agent, root.as_deref())
+}
+
+/// The caller `agent` (an id such as `a2`) as the board shows it: its
+/// display name (the id when the ledger does not know it) and current task.
+/// Never creates a ledger: a `root` without `.jonggrang/` is ignored.
+fn caller_in(agent: String, root: Option<&std::path::Path>) -> wire::Caller {
+    use jg_proto::Ledger as _;
+    let ledger = root
+        .filter(|r| r.join(".jonggrang").is_dir())
+        .and_then(|r| jg_core::SqliteLedger::open(r).ok());
     let Some(l) = ledger else {
         return wire::Caller {
             agent: Some(agent),
@@ -307,6 +324,35 @@ mod tests {
 
     fn tok() -> String {
         "7a".repeat(32)
+    }
+
+    #[test]
+    fn caller_is_the_display_name_with_id_fallback() {
+        use jg_proto::{AgentInfo, Ledger as _, Role};
+        let d = tempfile::tempdir().unwrap();
+        // No project there: the id as given, and no ledger is created.
+        let c = caller_in("a2".into(), Some(d.path()));
+        assert_eq!(c.agent.as_deref(), Some("a2"));
+        assert!(!d.path().join(".jonggrang").exists());
+        let l = jg_core::SqliteLedger::open(d.path()).unwrap();
+        l.register_agent(AgentInfo {
+            id: "a2".into(),
+            name: "worker-1".into(),
+            aliases: vec![],
+            role: Role::Worker,
+            kind: "claude".into(),
+            pane_id: None,
+            status: "idle".into(),
+            context_used: None,
+            last_seen: 0,
+        })
+        .unwrap();
+        let c = caller_in("a2".into(), Some(d.path()));
+        assert_eq!(c.agent.as_deref(), Some("worker-1"));
+        assert_eq!(c.task, None);
+        // Unknown to the ledger: the id.
+        let c = caller_in("a9".into(), Some(d.path()));
+        assert_eq!(c.agent.as_deref(), Some("a9"));
     }
 
     #[test]
