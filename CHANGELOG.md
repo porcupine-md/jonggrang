@@ -7,6 +7,61 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-27
+
+### Added
+
+- Local MCP for remote teams: register MCP servers on your own machine
+  and, while you are attached with `jonggrang attach --remote`, your
+  team's agents get them as `local-<name>`. Commands, env and tokens
+  stay on your machine; the server only sees a token-checked reverse
+  SSH socket. See [docs/local-mcp.md](docs/local-mcp.md).
+- `jonggrang machine mcp list|add|rm|enable|disable|scope|tools|confirm|import|test`
+  manages the local registry (`$XDG_CONFIG_HOME/jonggrang/local-mcp.toml`,
+  mode 0600). `import` copies Claude Code user-scope servers (disabled).
+- candi: an "MCP servers…" dialog (global menu, and the space menu of a
+  remote team) to add, import, enable, scope, pick tools for, test and
+  remove local MCP servers. It runs locally. See
+  [docs/keybindings.md](docs/keybindings.md#local-mcp-servers).
+- Confirm entries (`machine mcp confirm <name> on`): the local bridge
+  holds each tool call until you answer the prompt in your local candi
+  (allow once, for 10 minutes, until detach, or deny; 60 s without an
+  answer denies). Allow keys are ignored for 700 ms after a prompt
+  appears, against stray keystrokes. The prompt names the calling agent
+  (worker-1) and its task.
+- On the server, the hook denies local tools outside the allowlist and
+  logs every `localmcp.call` (with a redacted argument summary) to the
+  event log and the board.
+- e2e/35-local-mcp: a real SSH host, round-trip, allowlist, batch
+  refusal, confirm, live registry changes, detach/re-attach and signal
+  cleanup.
+
+### Changed
+
+- The local bridge enforces the tools allowlist itself and refuses
+  JSON-RPC batch requests and non-object lines.
+- Agents started while you are detached still list the local tools
+  (cached at register time) and get `notifications/tools/list_changed`
+  when you attach again. Re-registering the same servers no longer
+  restarts agents.
+- A changed set of local servers restarts idle non-lead agents and
+  tells the lead.
+
+### Fixed
+
+- `attach --remote` cleans up its local MCP state on SIGTERM and SIGHUP
+  too, and the next attach sweeps state left by a killed one; the server
+  probes the socket instead of trusting a stale file.
+- Tests that copy an executable and then run it no longer flake with
+  "Text file busy" (os error 26).
+
+### Docs
+
+- New docs/local-mcp.md (setup, forwarding, security, confirm, the candi
+  dialog, screenshots, testing), linked from the README; local MCP
+  sections in docs/remote.md, docs/guards.md, docs/keybindings.md and
+  docs/commands.md.
+
 ## [0.39.1] - 2026-12-27
 
 ### Added
@@ -852,6 +907,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.40.0]: https://github.com/porcupine-md/jonggrang/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/porcupine-md/jonggrang/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/porcupine-md/jonggrang/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/porcupine-md/jonggrang/compare/v0.37.0...v0.38.0
