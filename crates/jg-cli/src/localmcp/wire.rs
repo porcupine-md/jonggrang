@@ -6,6 +6,12 @@
 //! `{"token":"<64 hex>","name":"<server>"}`. A wrong token closes the
 //! stream without a word; a right token gets `{"ok":true}` (then MCP
 //! JSON-RPC, one message per line, both ways) or `{"ok":false,"error":…}`.
+//!
+//! A confirm stream (from the server's hook, jg-hook `localmcp`) carries
+//! `"confirm": {agent, server, tool, args, task}` in its handshake: the
+//! bridge asks its user (allow once, allow for the task, deny), answers one
+//! line `{"ok":true,"answer":"once"|"task"|"deny"}` ([`confirm_reply`])
+//! and closes. No answer within [`CONFIRM_SECS`]: the hook denies.
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
@@ -20,22 +26,14 @@ pub const NOT_CONNECTED_CODE: i64 = -32000;
 /// The private runtime dir for local MCP forwarding on this machine:
 /// `$XDG_RUNTIME_DIR/jonggrang/mcp`, else `~/.local/state/jonggrang/mcp`.
 /// Created by its users with mode 0700.
+/// The hook reads the same dir ([`jg_hook::localmcp::runtime_dir`]).
 pub fn runtime_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("JG_LOCAL_MCP_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(d));
-    }
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
-    let base = match xdg {
-        Some(x) => x,
-        None => PathBuf::from(std::env::var_os("HOME").filter(|v| !v.is_empty())?)
-            .join(".local")
-            .join("state"),
-    };
-    Some(base.join("jonggrang").join("mcp"))
+    jg_hook::localmcp::runtime_dir()
 }
+
+// The bridge (task t15) answers confirm streams with these.
+#[allow(unused_imports)]
+pub use jg_hook::localmcp::{confirm_reply, Answer, ConfirmRequest, CONFIRM_SECS};
 
 /// Create `dir` (and its parents) and make it 0700.
 pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -120,6 +118,9 @@ pub enum Handshake {
     Accept(String),
     /// Right token, but the name is not forwarded: say so and close.
     Refuse(String),
+    /// Right token, forwarded name, a confirm request: ask the user,
+    /// answer with [`confirm_reply`] and close.
+    Confirm(ConfirmRequest),
     /// Wrong or missing token, or garbage: close without a word.
     Drop,
 }
@@ -138,7 +139,18 @@ pub fn check_hello(line: &str, token: &str, names: &[String]) -> Handshake {
         return Handshake::Drop;
     }
     let name = v["name"].as_str().unwrap_or_default();
-    if names.iter().any(|n| n == name) {
+    let forwarded = names.iter().any(|n| n == name);
+    if let (true, Some(c)) = (forwarded, v.get("confirm").filter(|c| c.is_object())) {
+        let s = |k: &str| c[k].as_str().unwrap_or_default().to_string();
+        return Handshake::Confirm(ConfirmRequest {
+            agent: s("agent"),
+            server: name.to_string(),
+            tool: s("tool"),
+            args: s("args"),
+            task: c["task"].as_str().map(str::to_string),
+        });
+    }
+    if forwarded {
         Handshake::Accept(name.to_string())
     } else {
         Handshake::Refuse(format!(
@@ -153,6 +165,8 @@ pub fn check_hello(line: &str, token: &str, names: &[String]) -> Handshake {
 pub fn reply(h: &Handshake) -> Option<String> {
     match h {
         Handshake::Accept(_) => Some(format!("{}\n", json!({"ok": true}))),
+        // Answered once the user has: confirm_reply.
+        Handshake::Confirm(_) => None,
         Handshake::Refuse(e) => Some(format!("{}\n", json!({"ok": false, "error": e}))),
         Handshake::Drop => None,
     }
@@ -305,6 +319,34 @@ mod tests {
         assert_eq!(
             check_hello(hello("ab", "github").trim(), &tok(), &names),
             Handshake::Drop
+        );
+    }
+
+    #[test]
+    fn confirm_handshake_round_trips() {
+        let names = vec!["chrome".to_string()];
+        let req = ConfirmRequest {
+            agent: "worker-1".into(),
+            server: "chrome".into(),
+            tool: "navigate".into(),
+            args: r#"{"url":"https://x"}"#.into(),
+            task: Some("t1".into()),
+        };
+        let line = jg_hook::localmcp::confirm_hello(&tok(), &req);
+        assert_eq!(
+            check_hello(line.trim(), &tok(), &names),
+            Handshake::Confirm(req.clone())
+        );
+        // Wrong token or an unforwarded name never reach the user.
+        let wrong = jg_hook::localmcp::confirm_hello(&"cd".repeat(32), &req);
+        assert_eq!(check_hello(wrong.trim(), &tok(), &names), Handshake::Drop);
+        assert!(matches!(
+            check_hello(line.trim(), &tok(), &[]),
+            Handshake::Refuse(_)
+        ));
+        assert_eq!(
+            jg_hook::localmcp::parse_reply(&confirm_reply(Answer::Task)),
+            Ok(Answer::Task)
         );
     }
 

@@ -969,6 +969,12 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 Style::new().fg(theme::error()),
             ));
         }
+        if let Some(m) = local_mcp_recent(d, &a.id) {
+            spans.push(Span::styled(
+                format!("  {m}"),
+                Style::new().fg(theme::info()),
+            ));
+        }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), r);
@@ -1014,6 +1020,57 @@ fn message_line(m: &Message, now: i64, w: usize) -> Line<'static> {
     ])
 }
 
+/// A local MCP call (`localmcp.call`, recorded by the hook) as
+/// `worker-1 → local-chrome.navigate  {args}`.
+fn local_mcp_detail(d: &Data, e: &Event) -> Option<String> {
+    if e.kind != jg_hook::localmcp::CALL_EVENT {
+        return None;
+    }
+    let who = e
+        .agent
+        .as_deref()
+        .map(|id| {
+            d.snap
+                .agents
+                .iter()
+                .find(|a| a.id == id)
+                .map_or_else(|| id.to_string(), |a| d.snap.shown_name(a))
+        })
+        .unwrap_or_default();
+    let server = e.data["server"].as_str().unwrap_or("local-?");
+    let tool = e.data["tool"].as_str().unwrap_or("?");
+    let mut s = format!("{who} \u{2192} {server}.{tool}");
+    if let Some(c) = e.data["confirm"].as_str() {
+        s.push_str(&format!(" (approved: {c})"));
+    }
+    if let Some(a) = e.data["args"].as_str().filter(|a| !a.is_empty()) {
+        s.push_str("  ");
+        s.push_str(a);
+    }
+    Some(s)
+}
+
+/// How long the agents view shows an agent's last local MCP call.
+const LOCAL_MCP_RECENT_SECS: i64 = 120;
+
+/// `→ local-chrome.navigate` when agent `id` called a local MCP tool
+/// within [`LOCAL_MCP_RECENT_SECS`].
+fn local_mcp_recent(d: &Data, id: &str) -> Option<String> {
+    let e = d
+        .snap
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.kind == jg_hook::localmcp::CALL_EVENT && e.agent.as_deref() == Some(id))?;
+    (d.now - e.at <= LOCAL_MCP_RECENT_SECS).then(|| {
+        format!(
+            "\u{2192} {}.{}",
+            e.data["server"].as_str().unwrap_or("local-?"),
+            e.data["tool"].as_str().unwrap_or("?")
+        )
+    })
+}
+
 fn event_color(kind: &str) -> Color {
     if kind.ends_with(".done") || kind.ends_with(".delivered") {
         theme::ok()
@@ -1027,7 +1084,7 @@ fn event_color(kind: &str) -> Color {
         || kind.contains("violation")
     {
         theme::error()
-    } else if kind.starts_with("link.") {
+    } else if kind.starts_with("link.") || kind.starts_with("localmcp.") {
         theme::accent()
     } else if kind.contains("claimed") || kind.contains("running") {
         theme::info()
@@ -1053,7 +1110,7 @@ fn draw_recent(f: &mut Frame, r: Rect, d: &Data) {
             .collect::<Vec<_>>()
             .join(" ");
         let head = format!(" {:>3} ", ago(d.now, e.at));
-        let detail = board::event_detail(&e.data);
+        let detail = local_mcp_detail(d, e).unwrap_or_else(|| board::event_detail(&e.data));
         let used = head.len() + kind_w + 1 + who.chars().count() + 2;
         lines.push(Line::from(vec![
             Span::styled(head, dim()),
@@ -3648,6 +3705,36 @@ mod tests {
         d.now = NOW + board::DEADLOCK_SHOW_SECS;
         let out = render(&d, &Ui::default(), 140, 34);
         assert!(!out.contains("⚠ deadlock"), "{out}");
+    }
+
+    #[test]
+    fn local_mcp_calls_show_in_recent_and_agents() {
+        let mut d = data();
+        d.snap.events.push(Event {
+            seq: 10,
+            at: NOW - 5,
+            kind: jg_hook::localmcp::CALL_EVENT.into(),
+            task_id: Some("t2".into()),
+            agent: Some("worker-1".into()),
+            data: jg_hook::localmcp::event_data(
+                "chrome",
+                "navigate",
+                r#"{"url":"https://x"}"#,
+                Some("once"),
+            ),
+        });
+        let out = render(&d, &Ui::default(), 220, 40);
+        assert!(
+            out.contains("worker-1 → local-chrome.navigate (approved: once)"),
+            "{out}"
+        );
+        assert!(out.contains("→ local-chrome.navigate"), "{out}");
+        // Old calls leave the agents view (RECENT keeps them).
+        d.now = NOW + LOCAL_MCP_RECENT_SECS;
+        assert_eq!(local_mcp_recent(&d, "worker-1"), None);
+        d.now = NOW;
+        assert!(local_mcp_recent(&d, "worker-1").is_some());
+        assert_eq!(local_mcp_recent(&d, "worker-2"), None);
     }
 
     /// The agent forms draw over the board at 60 columns; the selected

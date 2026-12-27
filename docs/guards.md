@@ -462,6 +462,47 @@ files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
 
+## Local MCP calls
+
+A user attached from their own machine can forward local MCP servers to
+their remote session ([Local MCP servers](local-mcp.md)). Agents call them as
+`mcp__local-<name>__<tool>` (also matched: `local-<name>__<tool>` and
+`local-<name>.<tool>`). The proxy and the user's bridge already apply the
+tools allowlist. The hook checks every such call again on the server before
+it runs:
+
+| Case | Result |
+|---|---|
+| the session (the one `up` recorded, else `default`) has no registration for `<name>` | blocked: `LOCAL MCP: no user has forwarded local MCP server …` |
+| `<tool>` is outside the name's allowlist | blocked, naming the allowed tools |
+| the name has confirm on | the call waits for the user's answer on their own machine (see below) |
+| otherwise | allowed, and recorded |
+
+Every allowed call is a `localmcp.call` event. It holds the agent, the task,
+`server` (`local-<name>`), `tool`, and `args`: a summary of at most 120
+characters. Values of secret-looking keys (`token`, `password`, `auth`,
+`api_key`, …) and values that look like a secret become `***`, and secret
+shapes (keys, credential URLs) are redacted. The full arguments are never
+stored. A blocked call is a `hook.blocked` event with policy `local-mcp`. The
+board shows each call in RECENT as `worker-1 → local-chrome.navigate  {…}`.
+In AGENTS, an agent's last local call stays next to it for two minutes.
+
+**Confirm.** For a server with confirm on (`jonggrang machine mcp confirm
+<name> on`), the hook sends the request (agent, server, tool, argument
+summary) through the attach's forwarded socket, using its token. The user's
+machine asks them to choose:
+
+- allow once;
+- allow for this task: later calls of the same tool in the same task pass
+  without asking, until the user detaches;
+- deny.
+
+No answer within 60 seconds is a denial. So is a user who is not attached.
+The prompt on the user's machine comes with the attach-side bridge, which
+is still being built. Until then every call of a confirm server is denied.
+Claude Code's PreToolUse hook and Codex's hooks get a 90 second timeout so
+that they wait out the full 60 seconds.
+
 ## Large reads
 
 An agent can read a whole file over 800 lines in two ways: Claude `Read` or

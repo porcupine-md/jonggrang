@@ -1,7 +1,8 @@
 //! Universal hook: normalise -> policies -> render. See docs/architecture.md "Hooks".
 //!
 //! Policies by event (first Block wins; contexts are joined):
-//! - pre_tool: block-sensitive-files, block-secret-commands, commit-convention
+//! - pre_tool: block-sensitive-files, block-secret-commands, commit-convention,
+//!   local-mcp (allowlist, registration, confirm; records `localmcp.call`)
 //!   (all sessions); no-worktree, candi-scope, agent-first, lease-guard,
 //!   change-capture, bash-guard memory writes (managed sessions, i.e. `JG_AGENT` set).
 //! - post_tool: sanitize-output (all); large-read-hint, inbox-inject +
@@ -21,6 +22,7 @@ pub mod harness;
 mod identity;
 mod install;
 pub mod largeread;
+pub mod localmcp;
 mod normalize;
 mod render;
 pub mod review_guard;

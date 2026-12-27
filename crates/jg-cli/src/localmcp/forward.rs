@@ -35,6 +35,9 @@ pub enum ForwardCmd {
         /// A server's allowed tools, NAME=t1,t2 (repeatable; absent: all).
         #[arg(long = "tools", value_name = "NAME=TOOLS")]
         tools: Vec<String>,
+        /// Servers whose calls wait for the user's approval (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        confirm: Vec<String>,
     },
     /// The user detached: drop the token and socket, keep the names.
     Unregister {
@@ -55,6 +58,10 @@ pub struct State {
     pub names: Vec<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Vec<String>>,
+    /// Names whose calls wait for the user's approval (the hook asks
+    /// through the socket: jg-hook `localmcp`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirm: Vec<String>,
     /// The registration's private dir (token and socket); `None` once
     /// unregistered.
     #[serde(default)]
@@ -160,11 +167,25 @@ pub struct Change {
 /// Register `names` for `session` with connection `token`: a fresh private
 /// dir with the token file, the state file pointing at it. An earlier
 /// registration's dir goes.
+// Used by tests (here and in orchestrate.rs); the CLI calls register_with.
+#[allow(dead_code)]
 pub fn register(
     base: &Path,
     session: &str,
     names: &[String],
     tools: BTreeMap<String, Vec<String>>,
+    token: &str,
+) -> anyhow::Result<Change> {
+    register_with(base, session, names, tools, &[], token)
+}
+
+/// [`register`] with the names whose calls need the user's approval.
+pub fn register_with(
+    base: &Path,
+    session: &str,
+    names: &[String],
+    tools: BTreeMap<String, Vec<String>>,
+    confirm: &[String],
     token: &str,
 ) -> anyhow::Result<Change> {
     check_session(session)?;
@@ -181,6 +202,13 @@ pub fn register(
         .into_iter()
         .filter(|(n, t)| names.contains(n) && !t.is_empty())
         .collect();
+    let mut confirm: Vec<String> = confirm
+        .iter()
+        .filter(|n| names.contains(n))
+        .cloned()
+        .collect();
+    confirm.sort();
+    confirm.dedup();
     let old = load(base, session);
     if let Some(d) = old.as_ref().and_then(|o| o.dir.clone()) {
         drop_dir(base, &d);
@@ -197,11 +225,12 @@ pub fn register(
         session: session.to_string(),
         names,
         tools,
+        confirm,
         dir,
     };
     save(base, &state)?;
     let changed = old.map_or(!state.names.is_empty(), |o| {
-        o.names != state.names || o.tools != state.tools
+        o.names != state.names || o.tools != state.tools || o.confirm != state.confirm
     });
     Ok(Change { state, changed })
 }
@@ -291,11 +320,19 @@ pub fn run(cmd: ForwardCmd) -> anyhow::Result<i32> {
             session,
             names,
             tools,
+            confirm,
         } => {
             let mut token = String::new();
             std::io::stdin().read_line(&mut token)?;
             let names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
-            let ch = register(&base, &session, &names, parse_tools(&tools)?, token.trim())?;
+            let ch = register_with(
+                &base,
+                &session,
+                &names,
+                parse_tools(&tools)?,
+                &confirm,
+                token.trim(),
+            )?;
             if ch.changed {
                 notify_session(&ch.state);
             }
@@ -337,8 +374,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let base = d.path().join("mcp");
         let tools = parse_tools(&["gh=echo,list".into(), "other=x".into()]).unwrap();
-        let ch = register(&base, "proj", &["gh".into(), "docs".into()], tools, &tok()).unwrap();
+        let ch = register_with(
+            &base,
+            "proj",
+            &["gh".into(), "docs".into()],
+            tools,
+            &["gh".into(), "nope".into()],
+            &tok(),
+        )
+        .unwrap();
         assert!(ch.changed);
+        assert_eq!(ch.state.confirm, ["gh"], "only forwarded names");
         let st = load(&base, "proj").unwrap();
         assert_eq!(st.names, ["docs", "gh"]);
         assert_eq!(st.tools_of("gh"), ["echo", "list"]);
@@ -355,11 +401,12 @@ mod tests {
         assert!(!state_text.contains(&tok()));
         // Same set again: no restart; the old dir goes.
         let old_dir = st.dir.clone().unwrap();
-        let again = register(
+        let again = register_with(
             &base,
             "proj",
             &["gh".into(), "docs".into()],
             parse_tools(&["gh=echo,list".into()]).unwrap(),
+            &["gh".into()],
             &tok(),
         )
         .unwrap();

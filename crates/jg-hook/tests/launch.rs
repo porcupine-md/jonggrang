@@ -203,7 +203,7 @@ fn codex_gets_inline_config_overrides() {
     );
     assert!(
         hooks.contains(&format!(
-            r#"PreToolUse=[{{matcher="*",hooks=[{{type="command",command="\"{BIN}\" hook pre_tool --agent codex",timeout=60}}]}}]"#
+            r#"PreToolUse=[{{matcher="*",hooks=[{{type="command",command="\"{BIN}\" hook pre_tool --agent codex",timeout=90}}]}}]"#
         )),
         "{hooks}"
     );

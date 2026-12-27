@@ -186,6 +186,11 @@ pub fn retarget(out: &mut HookOutput, raw: &Value) {
     out.stdout = v.to_string();
 }
 
+/// PreToolUse hook timeout (seconds): above Claude Code's 60 s default,
+/// because a local MCP confirm waits up to
+/// [`crate::localmcp::CONFIRM_SECS`] for the user's answer.
+pub const PRE_TOOL_TIMEOUT: u64 = 90;
+
 /// (Claude event name, universal event, matcher)
 const CLAUDE_EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("PreToolUse", "pre_tool", Some("*")),
@@ -254,10 +259,12 @@ fn add_hooks(settings: &mut Map<String, Value>, bin: &Path) {
             if let Some(m) = matcher {
                 group.insert("matcher".into(), json!(m));
             }
-            group.insert(
-                "hooks".into(),
-                json!([{ "type": "command", "command": claude_command(bin, event) }]),
-            );
+            let mut hook = json!({ "type": "command", "command": claude_command(bin, event) });
+            if *event == "pre_tool" {
+                // A local MCP confirm waits up to 60 s for the user.
+                hook["timeout"] = json!(PRE_TOOL_TIMEOUT);
+            }
+            group.insert("hooks".into(), json!([hook]));
             let v = hooks.entry(name.to_string()).or_insert_with(|| json!([]));
             if !v.is_array() {
                 *v = json!([]);

@@ -42,6 +42,7 @@ a remote team only learns a server's name and its allowed tool names.
 | `scope <name> --all` | forward it to every machine and session (the default for `add`) |
 | `scope <name> [--machine LABEL]… [--session NAME]…` | forward it only to the given saved machines (labels from `jonggrang machine list`) and remote session names. No flag: show the scope |
 | `tools <name> --allow t1,t2` / `--all` | which tools agents may call (default: all). No flag: show them |
+| `confirm <name> [on\|off]` | whether agents' calls of its tools wait for your approval (see [Security](#security)). No value: show it |
 | `import [--from claude] [--yes]` | copy your Claude Code MCP servers, disabled (see below) |
 | `test <name> [--timeout SECS]` | start a stdio server here, run `initialize` and `tools/list`, print the tool names, stop it. Tools outside the allowlist are marked `(not allowed)` |
 
@@ -57,6 +58,32 @@ session you attach to.
 its `--env` values, in its `--cwd`, and is stopped after the tool list (or
 after `--timeout`, 30 seconds by default). When it fails, the last lines of
 its stderr are shown.
+
+## Security
+
+- Nothing is forwarded by default: a server must be enabled **and** in
+  scope for the session.
+- The server only learns names, allowed tool names and which names need
+  confirm. Commands, env values, URLs, headers and tokens stay on your
+  machine.
+- Every `mcp__local-<name>__<tool>` call goes through the agents' hook on
+  the server. The hook refuses a name your session has not registered and a
+  tool outside its allowlist. It records each allowed call as a
+  `localmcp.call` event: agent, task, server, tool and an argument summary of
+  at most 120 characters with secrets masked, never the full arguments.
+  The board shows these calls in RECENT (`worker-1 → local-chrome.navigate`)
+  and next to the agent. Details: [Guards](guards.md#local-mcp-calls).
+- **Confirm.** `jonggrang machine mcp confirm <name> on` makes each call of
+  that server's tools wait for your answer: allow once, allow this tool for
+  the rest of the agent's task (until you detach), or deny. The hook sends
+  the request (agent, server, tool, argument summary) to your machine
+  through the attach's forwarded socket, using its token. No answer within
+  60 seconds, or not attached, means deny. A server with confirm on is
+  marked `confirm: on` in `list`.
+
+> The prompt on your machine needs the attach-side bridge, which is still
+> being built (see the Status note above). Until it answers, every call of a
+> confirm server is denied.
 
 ## Importing from Claude Code
 

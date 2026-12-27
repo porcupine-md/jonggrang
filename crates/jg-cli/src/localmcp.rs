@@ -112,6 +112,14 @@ pub enum McpCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Whether agents' calls of a server's tools wait for your approval
+    /// (a prompt in your candi while you are attached; no answer in 60s
+    /// denies): `on` or `off`. No value: show it.
+    Confirm {
+        name: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Copy your Claude Code MCP servers (user scope: ~/.claude.json and
     /// ~/.claude/settings.json) into the registry, disabled. Shows what it
     /// would import; imports after a y on a terminal, or with --yes.
@@ -227,8 +235,9 @@ pub fn render_list(reg: &Registry) -> String {
             e.tools.join(",")
         };
         out.push_str(&format!(
-            "    scope: {}  tools: {tools}\n",
-            e.scope.describe()
+            "    scope: {}  tools: {tools}{}\n",
+            e.scope.describe(),
+            if e.confirm { "  confirm: on" } else { "" }
         ));
     }
     out
@@ -369,6 +378,18 @@ pub fn run(cmd: McpCmd, path: &std::path::Path, json: bool) -> anyhow::Result<i3
                 e.tools.join(",")
             };
             done(json, &e, format!("{name} tools: {tools}"))
+        }
+        McpCmd::Confirm { name, state } => {
+            let e = reg.get_mut(&name)?;
+            if let Some(st) = &state {
+                e.confirm = st == "on";
+            }
+            let e = e.clone();
+            if state.is_some() {
+                reg.save(path)?;
+            }
+            let on = if e.confirm { "on" } else { "off" };
+            done(json, &e, format!("{name} confirm: {on}"))
         }
         McpCmd::Import { from: _, yes } => {
             let home = std::env::var_os("HOME")
@@ -612,6 +633,14 @@ mod tests {
         run(cli(&["tools", "x", "--allow", "a, b"]), &p, false).unwrap();
         assert_eq!(Registry::load(&p).unwrap().servers[0].tools, ["a", "b"]);
         run(cli(&["tools", "x", "--all"]), &p, false).unwrap();
+        run(cli(&["confirm", "x", "on"]), &p, false).unwrap();
+        assert!(Registry::load(&p).unwrap().servers[0].confirm);
+        assert!(render_list(&Registry::load(&p).unwrap()).contains("confirm: on"));
+        run(cli(&["confirm", "x"]), &p, false).unwrap(); // shows, keeps
+        assert!(Registry::load(&p).unwrap().servers[0].confirm);
+        assert!(McpCli::try_parse_from(["x", "confirm", "x", "maybe"]).is_err());
+        run(cli(&["confirm", "x", "off"]), &p, false).unwrap();
+        assert!(!Registry::load(&p).unwrap().servers[0].confirm);
         let e = Registry::load(&p).unwrap().servers[0].clone();
         assert!(e.scope.all && e.tools.is_empty());
         assert!(run(cli(&["enable", "nope"]), &p, false).is_err());

@@ -341,8 +341,9 @@ const EVENTS: &[(&str, &str, Option<&str>)] = &[
 ];
 
 /// Hook handler timeout (seconds). Hooks are quick; `task_done`'s gate runs
-/// in the MCP server, not in a hook.
-const HOOK_TIMEOUT: u64 = 60;
+/// in the MCP server, not in a hook. A local MCP confirm (PreToolUse) waits
+/// up to [`crate::localmcp::CONFIRM_SECS`] for the user, so this is above it.
+const HOOK_TIMEOUT: u64 = 90;
 /// MCP tool timeout (seconds): `task_done` runs the gate (up to 600 s).
 const MCP_TOOL_TIMEOUT: u64 = 900;
 

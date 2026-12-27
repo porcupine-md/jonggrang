@@ -250,6 +250,11 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
 
+    // 3b. local-mcp: forwarded local MCP servers (docs/local-mcp.md).
+    if let Some(b) = local_mcp(st) {
+        return Some(b);
+    }
+
     let Some(agent) = st.id.agent.clone() else {
         return None; // unmanaged: security only
     };
@@ -377,6 +382,68 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
     None
+}
+
+/// The local MCP guard ([`crate::localmcp`]): a `mcp__local-<name>__<tool>`
+/// call must be registered for the session and allowed by the name's
+/// allowlist (and confirmed by the user when the name asks for it). Every
+/// allowed call is recorded as a `localmcp.call` event.
+fn local_mcp(st: &mut St) -> Option<(&'static str, String)> {
+    use crate::localmcp as lm;
+    let name = match st.tool() {
+        Some(Tool::Other(n)) => n.clone(),
+        _ => return None,
+    };
+    lm::parse_tool(&name)?;
+    let root = st.id.root.clone();
+    let session = lm::session_of(&root);
+    let reg = lm::runtime_dir().and_then(|b| lm::load(&b, &session));
+    let raw = &st.input.raw;
+    let args = raw
+        .get("tool_input")
+        .or_else(|| raw.get("arguments"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let agent = st.id.agent.clone();
+    let task = agent
+        .as_deref()
+        .and_then(|a| st.ledger.current_task(a).ok().flatten())
+        .map(|t| t.id);
+    let shown = agent
+        .as_deref()
+        .map(|a| st.name(a))
+        .unwrap_or_else(|| "a session".into());
+    let confirmer = reg.as_ref().and_then(lm::SocketConfirmer::of);
+    let verdict = lm::check(
+        &name,
+        &args,
+        reg.as_ref(),
+        &lm::Call {
+            session: &session,
+            agent: &shown,
+            task: task.as_deref(),
+        },
+        confirmer.as_ref().map(|c| c as &dyn lm::Confirmer),
+    );
+    match verdict {
+        lm::Verdict::NotLocal => None,
+        lm::Verdict::Deny(r) => Some(("local-mcp", r)),
+        lm::Verdict::Allow {
+            server,
+            tool,
+            args,
+            confirm,
+        } => {
+            let data = lm::event_data(&server, &tool, &args, confirm);
+            if let Err(e) = st
+                .ledger
+                .emit(lm::CALL_EVENT, task.as_deref(), agent.as_deref(), data)
+            {
+                st.note("local-mcp event", e);
+            }
+            None
+        }
+    }
 }
 
 /// The task whose security lane `agent` has claimed and not yet approved.
