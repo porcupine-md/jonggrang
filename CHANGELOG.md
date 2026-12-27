@@ -7,6 +7,49 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-27
+
+### Added
+
+- `jonggrang projects clone <url> [--dir D] [--json]` clones a git
+  repository into the projects folder on this machine (the server when
+  attached remotely), `~/workspaces` by default, and records it in the
+  recent projects. It accepts https, ssh, `file://`, local paths and the
+  `owner/repo` shorthand and refuses anything else (`ext::`, leading
+  `-`, control characters). git never prompts (`GIT_TERMINAL_PROMPT=0`,
+  ssh `BatchMode=yes`); an auth failure prints a hint and removes the
+  partial folder. A clone of the same remote is reused, otherwise the
+  name gets `-2`, `-3` ….
+- Open project picker: a "Clone from git…" row. Type a URL or
+  `owner/repo`, see where it will land, then a space shows git's live
+  progress and runs `jonggrang up` in the clone. On failure: `r` retry,
+  `e` edit the URL, `esc` close. See [docs/sessions.md](docs/sessions.md).
+- `jonggrang projects dir` prints the projects folder.
+- e2e/34-project-picker clones a repo from the picker, reuses it on a
+  second clone and checks a refused URL.
+
+### Changed
+
+- The projects folder is set with `projects.dir` in the global team
+  file (`projects.clone_dir` still works).
+- "New project…" in the picker creates in the projects folder
+  (`~/workspaces`) by default and shows the target path;
+  `jonggrang projects new <name>` without a parent does the same.
+
+### Fixed
+
+- Security: the hook stops agents from reading the local MCP registry
+  (`local-mcp.toml`, which holds your MCP servers' env and tokens), with
+  the same coverage as the bot credential store (paths, globs,
+  recursive search, scripts).
+
+### Docs
+
+- docs/sessions.md: cloning and the projects folder, with screenshots
+  of the Clone, Cloning and New project screens; docs/teams.md,
+  docs/keybindings.md, docs/guards.md, docs/local-mcp.md and
+  docs/threat-model.md updated.
+
 ## [0.40.0] - 2026-12-27
 
 ### Added
@@ -907,6 +950,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.41.0]: https://github.com/porcupine-md/jonggrang/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/porcupine-md/jonggrang/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/porcupine-md/jonggrang/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/porcupine-md/jonggrang/compare/v0.38.0...v0.39.0
