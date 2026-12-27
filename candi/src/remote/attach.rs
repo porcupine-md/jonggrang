@@ -5717,14 +5717,13 @@ mod tests {
     #[test]
     fn cached_posix_api_command_forwards_payload_and_exit_status() {
         use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
 
         let directory =
             std::env::temp_dir().join(format!("candi-posix-bridge-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let executable = directory.join("candi");
-        fs::write(
+        crate::test_support::write_executable(
             &executable,
             "#!/bin/sh\n\
              if [ \"$1\" = \"--session\" ] && [ \"$3\" = \"remote-api-bridge\" ]; then\n\
@@ -5733,9 +5732,7 @@ mod tests {
              \x20 exit 23\n\
              fi\n\
              exit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let run = |command: &str, payload: Option<&[u8]>| {
             let mut child = Command::new("/bin/sh")

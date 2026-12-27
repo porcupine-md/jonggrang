@@ -35,12 +35,10 @@ fn lead_tools_are_lead_only_and_call_the_binary() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("jg");
     let log = dir.path().join("args");
-    std::fs::write(
+    jg_core::testexec::write_executable(
         &script,
         format!("#!/bin/sh\necho \"$*\" >> {}\necho '{{}}'\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     let prev = std::env::var_os("JONGGRANG_BIN");
     std::env::set_var("JONGGRANG_BIN", &script);
     let l = FakeLedger::new();

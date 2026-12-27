@@ -4274,7 +4274,6 @@ fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
 #[test]
 fn letta_session_hook_is_silent_and_encodes_default_conversation() {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
     let _lock = integration_env_lock();
@@ -4287,17 +4286,13 @@ fn letta_session_hook_is_silent_and_encodes_default_conversation() {
 
     let capture = base.join("args.txt");
     let fake_candi = base.join("candi");
-    fs::write(
+    crate::test_support::write_executable(
         &fake_candi,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
             capture.display()
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&fake_candi).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fake_candi, permissions).unwrap();
+    );
 
     let mut child = Command::new("sh")
         .arg(&installed.hook_path)

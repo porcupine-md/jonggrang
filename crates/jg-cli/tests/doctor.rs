@@ -2,7 +2,6 @@
 //! harness the team starts must be installed (exit 1 otherwise), versions
 //! are shown, and `--report` hides the home directory.
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -53,8 +52,7 @@ fn doctor_needs_the_team_harness_and_reports_without_home() {
     let bin = root.join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("claude");
-    std::fs::write(&claude, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&claude, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n");
     let path = format!("{}:{sys}", bin.display());
     let o = run(root, &path, &["--json", "doctor"]);
     let v: Value = serde_json::from_str(&out(&o)).unwrap();

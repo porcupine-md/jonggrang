@@ -399,17 +399,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exec_runs_in_root_with_root_flag_and_reports_once() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("candi-jg-exec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("fake-jonggrang");
-        std::fs::write(
+        crate::test_support::write_executable(
             &exe,
             "#!/bin/sh\necho \"args: $*\"\necho \"cwd: $(pwd)\"\necho \"jg_root: ${JG_ROOT:-unset}\"\necho oops >&2\nexit 3\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
 
         let job = start_job_with(exe, &params(&root, &["clone", "feat"])).unwrap();
@@ -442,21 +439,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_running_job_reports_its_output_so_far() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("candi-jg-progress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("fake-jonggrang");
         let gate = dir.join("gate");
-        std::fs::write(
+        crate::test_support::write_executable(
             &exe,
             format!(
                 "#!/bin/sh\necho starting lead\necho warn >&2\nwhile [ ! -e '{}' ]; do sleep 0.02; done\necho done\n",
                 gate.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
 
         let job = start_job_with(exe, &params(&root, &["up"])).unwrap();

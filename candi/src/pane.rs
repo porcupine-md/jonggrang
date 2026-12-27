@@ -5345,12 +5345,7 @@ mod tests {
         let bin = base.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let shell = bin.join("fake-shell");
-        std::fs::write(&shell, "#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_support::write_executable(&shell, "#!/bin/sh\nexit 0\n");
         let original_path = std::env::var_os("PATH");
         // Prepend, never replace: other tests spawn git and sh through PATH
         // while this one runs. `fake-shell` exists only in `bin`.

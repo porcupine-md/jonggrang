@@ -2,7 +2,6 @@
 //! OS notifiers record their arguments, no candi runs, and the global and
 //! project `notify:` blocks merge field by field.
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -33,15 +32,13 @@ fn fake_bin(dir: &Path, log: &Path, names: &[&str]) {
     std::fs::create_dir_all(dir).unwrap();
     for n in names {
         let f = dir.join(n);
-        std::fs::write(
+        jg_core::testexec::write_executable(
             &f,
             format!(
                 "#!/bin/sh\nprintf '%s %s\\n' {n} \"$*\" >> '{}'\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 }
 

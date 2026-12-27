@@ -4,7 +4,6 @@
 use super::gitlab::*;
 use super::*;
 use jg_proto::Ledger;
-use std::os::unix::fs::PermissionsExt;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/forge/fixtures");
 
@@ -177,8 +176,7 @@ fn world() -> World {
     let fake = dir.path().join("glab");
     std::fs::create_dir_all(fake.join("api")).unwrap();
     let bin = fake.join("glab");
-    std::fs::copy(format!("{FIX}/glab.sh"), &bin).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::copy_executable(Path::new(&format!("{FIX}/glab.sh")), &bin);
     let p = crate::project::open_unchecked(&root).unwrap();
     World {
         _dir: dir,

@@ -3,7 +3,6 @@
 //! close, only when configured) once the task is done or cancelled.
 #![cfg(unix)]
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -162,8 +161,7 @@ fn world_with(team: &str) -> World {
     git(root, &["commit", "-q", "-m", "init"]);
     std::fs::create_dir_all(w.bin()).unwrap();
     let gh = w.bin().join("gh");
-    std::fs::write(&gh, FAKE_GH).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&gh, FAKE_GH);
     w.must(None, &["up", "--no-start"]);
     w.must(
         None,

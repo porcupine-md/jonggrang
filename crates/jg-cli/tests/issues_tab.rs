@@ -5,7 +5,6 @@
 //! push, open the pull request and comment its link).
 #![cfg(unix)]
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -156,8 +155,7 @@ fn ok(o: &Output) -> String {
 }
 
 fn script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(path, text);
 }
 
 /// A jonggrang project pushed to a bare `remote.git`, fake gh and glab,

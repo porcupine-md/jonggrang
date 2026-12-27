@@ -1,7 +1,6 @@
 //! CI reactions against a fake gh (fixtures/gh.sh) and a temp ledger.
 use super::*;
 use jg_proto::AgentInfo;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ci/fixtures");
@@ -31,8 +30,7 @@ fn world() -> World {
     let fake = dir.path().join("gh");
     std::fs::create_dir_all(&fake).unwrap();
     let bin = fake.join("gh");
-    std::fs::copy(format!("{FIX}/gh.sh"), &bin).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::copy_executable(Path::new(&format!("{FIX}/gh.sh")), &bin);
     let p = crate::project::open_unchecked(&root).unwrap();
     World {
         _dir: dir,

@@ -4,7 +4,6 @@
 //! pipeline becomes a fix task, and a missing glab turns CI reactions off.
 #![cfg(unix)]
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -137,8 +136,7 @@ fn world(extra: &str) -> World {
     git(root, &["commit", "-q", "-m", "init"]);
     std::fs::create_dir_all(w.bin().join("api")).unwrap();
     let glab = w.bin().join("glab");
-    std::fs::copy(format!("{FIX}/glab.sh"), &glab).unwrap();
-    std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::copy_executable(std::path::Path::new(&format!("{FIX}/glab.sh")), &glab);
     w.must(None, &["up", "--no-start"]);
     w.must(
         None,

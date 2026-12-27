@@ -1816,7 +1816,7 @@ command = ["cmd.exe", "/d", "/c", "slot.cmd", "default"]
             let root = std::path::PathBuf::from(root);
             let executable = std::env::current_exe().unwrap();
             let replacement = root.join("replacement");
-            std::fs::copy(&executable, &replacement).unwrap();
+            crate::test_support::copy_executable(&executable, &replacement);
             std::fs::rename(&replacement, &executable).unwrap();
             assert!(!std::env::current_exe().unwrap().exists());
 
@@ -1895,7 +1895,8 @@ command = ["sh", "-c", '"$CANDI_BIN_PATH" --list >/dev/null; printf "%s\n" "$?" 
         ));
         std::fs::create_dir_all(&root).unwrap();
         let executable = root.join("candi test");
-        std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        // Never fs::copy here: see test_support (ETXTBSY on exec).
+        crate::test_support::copy_executable(&std::env::current_exe().unwrap(), &executable);
         let result = std::process::Command::new(&executable)
             .args([
                 "--exact",

@@ -2,7 +2,6 @@
 //! fixtures/glab.sh): events since a cursor, replies, pull/merge requests,
 //! review comments, and the bot's own CLI variables. No network.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/forge/fixtures");
 const SINCE: &str = "2026-12-26T00:00:00Z";
@@ -21,8 +20,7 @@ fn fake(name: &str) -> Fake {
     let fake = dir.path().join(name);
     std::fs::create_dir_all(fake.join("api")).unwrap();
     let bin = fake.join(name);
-    std::fs::copy(format!("{FIX}/{name}.sh"), &bin).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::copy_executable(Path::new(&format!("{FIX}/{name}.sh")), &bin);
     settle(&bin);
     // The warm-up run above logged `--version`; start each test clean.
     let _ = std::fs::remove_file(fake.join("calls.log"));
@@ -201,12 +199,10 @@ fn the_cli_env_reaches_the_child_only() {
     let f = fake("gh");
     // A gh that prints the variables it sees.
     let bin = f.fake.join("envgh");
-    std::fs::write(
+    jg_core::testexec::write_executable(
         &bin,
         "#!/bin/sh\necho \"dir=$GH_CONFIG_DIR tok=${GH_TOKEN:-none}\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     settle(&bin);
     let cli = Cli {
         bin,

@@ -1,6 +1,5 @@
 //! `jonggrang ci watch|status` with a fake gh on PATH, in a temp git repo.
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -41,8 +40,7 @@ fn world(yaml: &str) -> World {
     );
     let fake = dir.path().join("fake");
     std::fs::create_dir_all(&fake).unwrap();
-    std::fs::copy(format!("{FIX}/gh.sh"), fake.join("gh")).unwrap();
-    std::fs::set_permissions(fake.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::copy_executable(Path::new(&format!("{FIX}/gh.sh")), &fake.join("gh"));
     for f in ["jobs-101.json", "log-101.txt"] {
         std::fs::copy(format!("{FIX}/{f}"), fake.join(f)).unwrap();
     }

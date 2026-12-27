@@ -669,9 +669,7 @@ fn d1_failed_commit_unstages_and_can_rerun() {
     let d = repo();
     let root = d.path().to_path_buf();
     let hook = root.join(".git/hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testexec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
     let l = SqliteLedger::open(&root).unwrap();
     agent(&l, "w1", Role::Worker, "claude");
     let t = l.add_task(nt("a", &["a.txt"])).unwrap();

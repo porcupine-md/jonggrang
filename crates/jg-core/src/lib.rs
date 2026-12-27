@@ -9,6 +9,8 @@ use std::time::Duration;
 pub mod gate;
 pub mod glob;
 pub mod memory;
+#[doc(hidden)]
+pub mod testexec;
 pub mod wait;
 
 // Feature modules: each adds `impl SqliteLedger` blocks and its own schema

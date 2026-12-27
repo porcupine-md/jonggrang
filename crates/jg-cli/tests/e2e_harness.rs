@@ -8,7 +8,6 @@
 use jg_hook::harness::{self, Effort};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -153,8 +152,10 @@ impl World {
         for k in kinds {
             for c in harness::get(k).unwrap().commands {
                 let p = self.bin.join(c);
-                std::fs::write(&p, format!("#!/bin/sh\necho \"{c} 9.9.9 (fake)\"\n")).unwrap();
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                jg_core::testexec::write_executable(
+                    &p,
+                    format!("#!/bin/sh\necho \"{c} 9.9.9 (fake)\"\n"),
+                );
             }
         }
     }
