@@ -1,0 +1,393 @@
+//! Server side of local MCP forwarding: `jonggrang mcp-forward register |
+//! unregister` (run over SSH by an attaching user's jonggrang) and the
+//! per-session registration the agents' `local-<name>` entries and
+//! `jonggrang mcp-proxy` read (docs/local-mcp.md).
+//!
+//! In [`super::wire::runtime_dir`] (0700):
+//! - `sessions/<session>.json` (0600): the session's names, tools
+//!   allowlists, socket path and token file path. Never a command, an env
+//!   or header value, nor the token itself.
+//! - `<random>/` (0700): `token` (0600) and the socket `s` the attach's
+//!   `ssh -R` creates.
+//!
+//! `unregister` (detach) removes the token and socket but keeps the names:
+//! agents keep their `local-<name>` proxies, which answer "not connected"
+//! until the user attaches again. Agents are restarted only when the names
+//! or allowlists change.
+use super::wire;
+use anyhow::{bail, Context};
+use clap::Subcommand;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// `jonggrang mcp-forward …` (internal: run by `attach --remote`).
+#[derive(Subcommand, Debug)]
+pub enum ForwardCmd {
+    /// Register this session's forwarded local MCP servers. Reads the
+    /// connection token (64 hex) on stdin; prints {"socket": path}.
+    Register {
+        #[arg(long)]
+        session: String,
+        /// Forwarded server names (comma-separated; none clears them).
+        #[arg(long, value_delimiter = ',')]
+        names: Vec<String>,
+        /// A server's allowed tools, NAME=t1,t2 (repeatable; absent: all).
+        #[arg(long = "tools", value_name = "NAME=TOOLS")]
+        tools: Vec<String>,
+    },
+    /// The user detached: drop the token and socket, keep the names.
+    Unregister {
+        #[arg(long)]
+        session: String,
+    },
+    /// Show the session's registration (JSON).
+    Status {
+        #[arg(long)]
+        session: String,
+    },
+}
+
+/// One session's registration (`sessions/<session>.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub session: String,
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub tools: BTreeMap<String, Vec<String>>,
+    /// The registration's private dir (token and socket); `None` once
+    /// unregistered.
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+}
+
+impl State {
+    pub fn socket(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("s"))
+    }
+
+    pub fn token_file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("token"))
+    }
+
+    /// The user is attached: registered and the forward's socket exists.
+    pub fn connected(&self) -> bool {
+        self.socket().is_some_and(|s| s.exists())
+    }
+
+    pub fn tools_of(&self, name: &str) -> Vec<String> {
+        self.tools.get(name).cloned().unwrap_or_default()
+    }
+
+    /// The token, read from its 0600 file.
+    pub fn token(&self) -> Option<String> {
+        let t = std::fs::read_to_string(self.token_file()?).ok()?;
+        let t = t.trim().to_string();
+        wire::valid_token(&t).then_some(t)
+    }
+}
+
+/// A candi session name usable as a file name.
+pub fn check_session(s: &str) -> anyhow::Result<()> {
+    if s.is_empty()
+        || s.len() > 64
+        || s.starts_with('.')
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("bad session name {s:?}");
+    }
+    Ok(())
+}
+
+fn state_path(base: &Path, session: &str) -> PathBuf {
+    base.join("sessions").join(format!("{session}.json"))
+}
+
+/// The session's registration, if any.
+pub fn load(base: &Path, session: &str) -> Option<State> {
+    check_session(session).ok()?;
+    let text = std::fs::read_to_string(state_path(base, session)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn save(base: &Path, st: &State) -> anyhow::Result<()> {
+    let dir = base.join("sessions");
+    wire::private_dir(base)?;
+    wire::private_dir(&dir)?;
+    wire::write_private(
+        &state_path(base, &st.session),
+        serde_json::to_string_pretty(st)?.as_bytes(),
+    )
+    .with_context(|| format!("write {}", state_path(base, &st.session).display()))
+}
+
+/// Remove a registration's private dir (token and socket), only when it
+/// is a direct child of `base`.
+fn drop_dir(base: &Path, dir: &Path) {
+    if dir.parent() == Some(base) && dir.file_name().is_some_and(|n| n != "sessions") {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// `NAME=t1,t2` pairs.
+pub fn parse_tools(items: &[String]) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let mut out = BTreeMap::new();
+    for i in items {
+        let Some((n, t)) = i.split_once('=') else {
+            bail!("bad --tools {i:?}: give NAME=t1,t2");
+        };
+        let tools: Vec<String> = t
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        out.insert(n.trim().to_string(), tools);
+    }
+    Ok(out)
+}
+
+/// What a (re)registration changed for the session's agents.
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    pub state: State,
+    /// Names or allowlists differ from before: agents need a restart.
+    pub changed: bool,
+}
+
+/// Register `names` for `session` with connection `token`: a fresh private
+/// dir with the token file, the state file pointing at it. An earlier
+/// registration's dir goes.
+pub fn register(
+    base: &Path,
+    session: &str,
+    names: &[String],
+    tools: BTreeMap<String, Vec<String>>,
+    token: &str,
+) -> anyhow::Result<Change> {
+    check_session(session)?;
+    if !wire::valid_token(token) {
+        bail!("bad token on stdin: give 64 hex characters");
+    }
+    let mut names: Vec<String> = names.to_vec();
+    names.sort();
+    names.dedup();
+    for n in &names {
+        super::store::check_name(n)?;
+    }
+    let tools: BTreeMap<String, Vec<String>> = tools
+        .into_iter()
+        .filter(|(n, t)| names.contains(n) && !t.is_empty())
+        .collect();
+    let old = load(base, session);
+    if let Some(d) = old.as_ref().and_then(|o| o.dir.clone()) {
+        drop_dir(base, &d);
+    }
+    let dir = if names.is_empty() {
+        None
+    } else {
+        let d = base.join(wire::random_hex(8)?);
+        wire::private_dir(&d)?;
+        wire::write_private(&d.join("token"), token.as_bytes())?;
+        Some(d)
+    };
+    let state = State {
+        session: session.to_string(),
+        names,
+        tools,
+        dir,
+    };
+    save(base, &state)?;
+    let changed = old.map_or(!state.names.is_empty(), |o| {
+        o.names != state.names || o.tools != state.tools
+    });
+    Ok(Change { state, changed })
+}
+
+/// The user detached: token and socket go, the names stay.
+pub fn unregister(base: &Path, session: &str) -> anyhow::Result<Option<State>> {
+    check_session(session)?;
+    let Some(mut st) = load(base, session) else {
+        return Ok(None);
+    };
+    if let Some(d) = st.dir.take() {
+        drop_dir(base, &d);
+    }
+    save(base, &st)?;
+    Ok(Some(st))
+}
+
+/// `ledger` meta key: restart agent `id` onto the new local MCP set.
+pub const RESTART_PREFIX: &str = "localmcp.restart.";
+
+/// Harnesses that get `local-<name>` entries at launch.
+pub fn harness_supported(kind: &str) -> bool {
+    matches!(kind, "claude" | "codex")
+}
+
+/// Ask the board of every project running in `session` to restart its
+/// idle agents onto the new set, and tell its lead.
+fn notify_session(st: &State) {
+    let Some(file) = crate::projects::global_path() else {
+        return;
+    };
+    for e in crate::projects::list_in(&file) {
+        let session = crate::runtime::recorded_session(&e.path)
+            .flatten()
+            .unwrap_or_else(|| "default".to_string());
+        if session != st.session || !crate::project::is_initialised(&e.path) {
+            continue;
+        }
+        if let Ok(p) = crate::project::open(&e.path) {
+            let _ = mark_restarts(&p, st);
+        }
+    }
+}
+
+/// [`notify_session`] for one project.
+pub fn mark_restarts(p: &crate::project::Project, st: &State) -> anyhow::Result<usize> {
+    use jg_proto::{Inbox, Ledger, Role};
+    let agents = p.ledger.list_agents()?;
+    let mut n = 0;
+    for a in agents
+        .iter()
+        .filter(|a| a.status != "gone" && a.role != Role::Lead && harness_supported(&a.kind))
+    {
+        p.ledger
+            .set_meta(&format!("{RESTART_PREFIX}{}", a.id), "1")?;
+        n += 1;
+    }
+    let names = if st.names.is_empty() {
+        "none".to_string()
+    } else {
+        st.names
+            .iter()
+            .map(|n| format!("local-{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let text = format!(
+        "[jonggrang] the local MCP servers an attached user forwards to session {} are now: \
+         {names}. {n} agent(s) restart onto them when idle; your own session loads them only \
+         after a restart.",
+        st.session
+    );
+    for l in agents
+        .iter()
+        .filter(|a| a.status != "gone" && a.role == Role::Lead)
+    {
+        p.inbox.send(crate::engine::JONGGRANG, &l.id, &text)?;
+    }
+    Ok(n)
+}
+
+/// `jonggrang mcp-forward …`.
+pub fn run(cmd: ForwardCmd) -> anyhow::Result<i32> {
+    let base = wire::runtime_dir().context("no $XDG_RUNTIME_DIR or $HOME")?;
+    match cmd {
+        ForwardCmd::Register {
+            session,
+            names,
+            tools,
+        } => {
+            let mut token = String::new();
+            std::io::stdin().read_line(&mut token)?;
+            let names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
+            let ch = register(&base, &session, &names, parse_tools(&tools)?, token.trim())?;
+            if ch.changed {
+                notify_session(&ch.state);
+            }
+            println!(
+                "{}",
+                serde_json::json!({"socket": ch.state.socket(), "names": ch.state.names})
+            );
+        }
+        ForwardCmd::Unregister { session } => {
+            unregister(&base, &session)?;
+        }
+        ForwardCmd::Status { session } => {
+            let st = load(&base, &session);
+            let connected = st.as_ref().is_some_and(State::connected);
+            println!(
+                "{}",
+                serde_json::json!({"registration": st, "connected": connected})
+            );
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tok() -> String {
+        "0f".repeat(32)
+    }
+
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn register_writes_only_names_tools_and_a_private_token() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let tools = parse_tools(&["gh=echo,list".into(), "other=x".into()]).unwrap();
+        let ch = register(&base, "proj", &["gh".into(), "docs".into()], tools, &tok()).unwrap();
+        assert!(ch.changed);
+        let st = load(&base, "proj").unwrap();
+        assert_eq!(st.names, ["docs", "gh"]);
+        assert_eq!(st.tools_of("gh"), ["echo", "list"]);
+        assert!(st.tools_of("docs").is_empty());
+        assert!(!st.tools.contains_key("other"));
+        assert_eq!(st.token().as_deref(), Some(tok().as_str()));
+        assert_eq!(mode(&base), 0o700);
+        assert_eq!(mode(st.dir.as_ref().unwrap()), 0o700);
+        assert_eq!(mode(&st.token_file().unwrap()), 0o600);
+        assert_eq!(mode(&state_path(&base, "proj")), 0o600);
+        assert!(!st.connected(), "no socket until ssh -R makes one");
+        // The token only ever lands in the 0600 token file.
+        let state_text = std::fs::read_to_string(state_path(&base, "proj")).unwrap();
+        assert!(!state_text.contains(&tok()));
+        // Same set again: no restart; the old dir goes.
+        let old_dir = st.dir.clone().unwrap();
+        let again = register(
+            &base,
+            "proj",
+            &["gh".into(), "docs".into()],
+            parse_tools(&["gh=echo,list".into()]).unwrap(),
+            &tok(),
+        )
+        .unwrap();
+        assert!(!again.changed);
+        assert!(!old_dir.exists());
+        // Detach: names kept, token gone.
+        let st = unregister(&base, "proj").unwrap().unwrap();
+        assert_eq!(st.names, ["docs", "gh"]);
+        assert!(st.dir.is_none() && st.token().is_none());
+        assert!(!again.state.dir.unwrap().exists());
+        // A different set: restart.
+        assert!(
+            register(&base, "proj", &["gh".into()], BTreeMap::new(), &tok())
+                .unwrap()
+                .changed
+        );
+    }
+
+    #[test]
+    fn register_refuses_bad_input() {
+        let d = tempfile::tempdir().unwrap();
+        let b = d.path();
+        assert!(register(b, "../x", &[], BTreeMap::new(), &tok()).is_err());
+        assert!(register(b, "s", &[], BTreeMap::new(), "short").is_err());
+        assert!(register(b, "s", &["Bad Name".into()], BTreeMap::new(), &tok()).is_err());
+        assert!(load(b, "s").is_none());
+        // No names: a cleared registration, nothing to connect to.
+        let ch = register(b, "s", &[], BTreeMap::new(), &tok()).unwrap();
+        assert!(!ch.changed && ch.state.dir.is_none());
+    }
+}

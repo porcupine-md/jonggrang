@@ -338,6 +338,18 @@ enum Cmd {
         #[arg(long, value_delimiter = ',')]
         tools: Vec<String>,
     },
+    /// Local MCP forwarding, server side (internal: run over SSH by
+    /// `attach --remote`; docs/local-mcp.md).
+    #[command(name = "mcp-forward", subcommand, hide = true)]
+    McpForward(localmcp::forward::ForwardCmd),
+    /// The `local-<name>` MCP server an agent runs: reaches the attached
+    /// user's local MCP server (internal; docs/local-mcp.md).
+    #[command(name = "mcp-proxy", hide = true)]
+    McpProxy {
+        name: String,
+        #[arg(long)]
+        session: String,
+    },
     /// The embedded candi runtime (terminal workspaces, sessions, socket
     /// API): `jonggrang runtime <candi args…>`, e.g. `runtime session list`.
     #[command(alias = "candi")]
@@ -656,6 +668,13 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::FakeMcp { tools } = cli.cmd {
         return localmcp::fake::run(tools);
     }
+    if let Cmd::McpProxy { name, session } = &cli.cmd {
+        return localmcp::proxy::run(name, session);
+    }
+    let cli = match cli.cmd {
+        Cmd::McpForward(c) => return localmcp::forward::run(c),
+        cmd => Cli { cmd, ..cli },
+    };
     let cli = match cli.cmd {
         Cmd::Update(a) => return update::run(a, json),
         Cmd::Projects { action } => return projects::run(action, json),
@@ -813,7 +832,9 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Machine(a) => remote::machine(a, json),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
-        Cmd::FakeMcp { .. } => unreachable!("handled above"),
+        Cmd::FakeMcp { .. } | Cmd::McpForward(_) | Cmd::McpProxy { .. } => {
+            unreachable!("handled above")
+        }
         Cmd::Harness(_) => unreachable!("handled above"),
         Cmd::E2e(_) => unreachable!("handled above"),
         Cmd::Update(_) => unreachable!("handled above"),

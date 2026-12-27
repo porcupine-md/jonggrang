@@ -5,9 +5,12 @@
 //! attach forwards the enabled, in-scope entries to the remote team over a
 //! reverse SSH socket; the server only learns names and allowed tool names.
 pub mod fake;
+pub mod forward;
 pub mod import;
 pub mod probe;
+pub mod proxy;
 pub mod store;
+pub mod wire;
 
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};

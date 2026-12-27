@@ -370,3 +370,33 @@ fn a_symlinked_install_counts_when_its_target_changes() {
     assert_eq!(w.check(true), SelfStep::Reexec);
     assert_eq!(w.path(), link.as_path());
 }
+
+#[test]
+fn a_new_local_mcp_set_restarts_idle_workers_and_tells_the_lead() {
+    let w = world(TEAM);
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    let st = crate::localmcp::forward::State {
+        session: "proj".into(),
+        names: vec!["gh".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::localmcp::forward::mark_restarts(&w.p, &st).unwrap(),
+        2
+    );
+    let told = inbox(&w, "a1");
+    assert!(
+        told.iter()
+            .any(|m| m.contains("local-gh") && m.contains("session proj")),
+        "{told:?}"
+    );
+    // worker-2 is mid-turn: only worker-1 restarts now; the lead never.
+    let mut live = idle(&["a1", "a2"]);
+    live.insert("a3".into(), "working".into());
+    round(&w, &live, &mut eng, &f);
+    assert_eq!(f.take(), ["restart a2"]);
+    round(&w, &idle(&["a1", "a2", "a3"]), &mut eng, &f);
+    assert_eq!(f.take(), ["restart a3"]);
+    round(&w, &idle(&["a1", "a2", "a3"]), &mut eng, &f);
+    assert!(f.take().is_empty(), "once per change");
+}

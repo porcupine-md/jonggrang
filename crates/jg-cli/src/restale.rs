@@ -215,6 +215,60 @@ fn apply_config_changes(
     Ok(())
 }
 
+/// Restart the agents an attached user's new set of local MCP servers
+/// marked (`jonggrang mcp-forward register`, docs/local-mcp.md) once they
+/// are idle: MCP servers load only at start. Busy ones wait.
+fn apply_local_mcp_changes(
+    p: &Project,
+    agents: &[AgentInfo],
+    live: &HashMap<String, String>,
+    eng: &mut Engine,
+    actor: &dyn Restarter,
+) -> anyhow::Result<()> {
+    let prefix = crate::localmcp::forward::RESTART_PREFIX;
+    let marked: Vec<String> = p
+        .ledger
+        .meta_keys(prefix)?
+        .into_iter()
+        .filter_map(|k| k.strip_prefix(prefix).map(str::to_string))
+        .collect();
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let has_task = |id: &str| p.ledger.current_task(id).ok().flatten().is_some();
+    let hidden: HashSet<String> = p
+        .ledger
+        .hidden_agents()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    for id in due_config_changes(&marked, agents, has_task, live) {
+        p.ledger.take_meta(&format!("{prefix}{id}"))?;
+        let name = agents
+            .iter()
+            .find(|a| a.id == id)
+            .map_or(id.clone(), |a| a.name.clone());
+        match actor.restart(&id) {
+            Ok(()) => {
+                if hidden.contains(&id) {
+                    let _ = actor.hide(&id);
+                }
+                eng.note(format!("{name} restarted onto the new local MCP servers"));
+            }
+            Err(e) => eng.note(format!(
+                "restart {name} onto the new local MCP servers failed: {e:#}"
+            )),
+        }
+    }
+    // Marks for agents that are gone are dropped.
+    for id in marked {
+        if !agents.iter().any(|a| a.id == id && a.status != "gone") {
+            p.ledger.take_meta(&format!("{prefix}{id}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Kept across rounds: agents already noted as waiting for their task.
 #[derive(Default)]
 pub struct State {
@@ -248,6 +302,7 @@ pub fn tick_with(
         return Ok(()); // autoscale already reports a broken team file
     };
     apply_config_changes(p, agents, live, eng, actor)?;
+    apply_local_mcp_changes(p, agents, live, eng, actor)?;
     if !team.auto_restart_stale {
         eng.restale = State::default();
         return Ok(());

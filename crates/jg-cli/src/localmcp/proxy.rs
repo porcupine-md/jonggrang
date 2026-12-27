@@ -1,0 +1,403 @@
+//! `jonggrang mcp-proxy <name> --session S`: the `local-<name>` MCP server
+//! an agent runs on the server. It reaches the attached user's machine
+//! through the session's forwarded socket ([`super::forward`]) and pipes
+//! MCP JSON-RPC lines both ways, applying the tools allowlist again.
+//!
+//! While the user is not attached it stays up: `initialize` succeeds (the
+//! harness must not fail), `ping` answers, notifications are dropped and
+//! every other request gets [`wire::not_connected`]. Each request retries
+//! the socket; a new connection replays the agent's `initialize` first.
+use super::forward::{self, State};
+use super::wire;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The id the proxy gives a replayed `initialize`; its answer is dropped.
+const REPLAY_ID: &str = "jg-proxy-init";
+
+type Out = Arc<Mutex<Box<dyn Write + Send>>>;
+
+fn emit(out: &Out, line: &str) {
+    let mut o = out.lock().unwrap();
+    let _ = o.write_all(line.as_bytes());
+    if !line.ends_with('\n') {
+        let _ = o.write_all(b"\n");
+    }
+    let _ = o.flush();
+}
+
+/// Where the session's registration lives and which one to read.
+pub struct Proxy {
+    name: String,
+    session: String,
+    base: PathBuf,
+    out: Out,
+    filter: Arc<Mutex<wire::ToolFilter>>,
+    /// Requests sent and not answered, by id: answered with an error when
+    /// the connection drops.
+    pending: Arc<Mutex<HashMap<String, Value>>>,
+    conn: Option<(UnixStream, Arc<Mutex<bool>>)>,
+    init: Option<Value>,
+}
+
+impl Proxy {
+    pub fn new(name: &str, session: &str, base: PathBuf, out: Box<dyn Write + Send>) -> Self {
+        let tools = forward::load(&base, session)
+            .map(|s| s.tools_of(name))
+            .unwrap_or_default();
+        Proxy {
+            name: name.to_string(),
+            session: session.to_string(),
+            base,
+            out: Arc::new(Mutex::new(out)),
+            filter: Arc::new(Mutex::new(wire::ToolFilter::new(name, &tools))),
+            pending: Arc::default(),
+            conn: None,
+            init: None,
+        }
+    }
+
+    fn alive(&self) -> bool {
+        self.conn
+            .as_ref()
+            .is_some_and(|(_, up)| *up.lock().unwrap())
+    }
+
+    /// Open a stream to the user's machine and say hello. `None`: not
+    /// attached (no registration, no socket, refused).
+    fn dial(&self) -> Option<UnixStream> {
+        let st: State = forward::load(&self.base, &self.session)?;
+        if !st.names.contains(&self.name) {
+            return None;
+        }
+        let token = st.token()?;
+        let mut s = UnixStream::connect(st.socket()?).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+        s.write_all(wire::hello(&token, &self.name).as_bytes())
+            .ok()?;
+        let mut r = BufReader::new(s.try_clone().ok()?);
+        let reply = wire::read_line_max(&mut r, wire::MAX_HANDSHAKE)?;
+        let v: Value = serde_json::from_str(&reply).ok()?;
+        if v["ok"] != json!(true) {
+            return None;
+        }
+        s.set_read_timeout(None).ok()?;
+        Some(s)
+    }
+
+    /// Connect when not connected; replays `initialize` unless `line` is
+    /// one.
+    fn connect(&mut self, sending_init: bool) -> bool {
+        if self.alive() {
+            return true;
+        }
+        self.conn = None;
+        let Some(mut s) = self.dial() else {
+            return false;
+        };
+        if !sending_init {
+            if let Some(init) = &self.init {
+                let mut replay = init.clone();
+                replay["id"] = json!(REPLAY_ID);
+                let done = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+                if s.write_all(format!("{replay}\n{done}\n").as_bytes())
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        let Ok(read) = s.try_clone() else {
+            return false;
+        };
+        let up = Arc::new(Mutex::new(true));
+        let (out, filter, pending, flag, name) = (
+            Arc::clone(&self.out),
+            Arc::clone(&self.filter),
+            Arc::clone(&self.pending),
+            Arc::clone(&up),
+            self.name.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(read);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match r.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let t = line.trim_end();
+                if t.is_empty() {
+                    continue;
+                }
+                let v: Value = serde_json::from_str(t).unwrap_or(Value::Null);
+                if v["id"] == json!(REPLAY_ID) {
+                    continue;
+                }
+                if !v["id"].is_null() && v.get("method").is_none() {
+                    pending.lock().unwrap().remove(&wire::id_key(&v["id"]));
+                }
+                let shown = filter.lock().unwrap().response(t);
+                emit(&out, &shown);
+            }
+            *flag.lock().unwrap() = false;
+            for (_, id) in pending.lock().unwrap().drain() {
+                emit(
+                    &out,
+                    &wire::error_line(&id, wire::NOT_CONNECTED_CODE, &wire::not_connected(&name)),
+                );
+            }
+        });
+        self.conn = Some((s, up));
+        true
+    }
+
+    /// The answer while not connected (`None`: say nothing).
+    fn offline(&self, v: &Value) -> Option<String> {
+        let id = v.get("id").filter(|i| !i.is_null())?;
+        let method = v["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": v["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": format!("local-{}", self.name), "version": env!("CARGO_PKG_VERSION")},
+                "instructions": wire::not_connected(&self.name),
+            }),
+            "ping" => json!({}),
+            _ => {
+                return Some(wire::error_line(
+                    id,
+                    wire::NOT_CONNECTED_CODE,
+                    &wire::not_connected(&self.name),
+                ))
+            }
+        };
+        Some(format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        ))
+    }
+
+    /// One line from the agent.
+    pub fn handle(&mut self, line: &str) {
+        let line = line.trim_end();
+        if line.is_empty() {
+            return;
+        }
+        let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        if let Err(refusal) = self.filter.lock().unwrap().request(line) {
+            emit(&self.out, &refusal);
+            return;
+        }
+        let is_init = v["method"] == json!("initialize");
+        if is_init {
+            self.init = Some(v.clone());
+        }
+        if self.connect(is_init) {
+            let has_id = !v["id"].is_null() && v.get("method").is_some();
+            if has_id {
+                self.pending
+                    .lock()
+                    .unwrap()
+                    .insert(wire::id_key(&v["id"]), v["id"].clone());
+            }
+            if let Some((s, _)) = self.conn.as_mut() {
+                if s.write_all(format!("{line}\n").as_bytes()).is_ok() {
+                    return;
+                }
+            }
+            if has_id {
+                self.pending.lock().unwrap().remove(&wire::id_key(&v["id"]));
+            }
+            self.conn = None;
+        }
+        if let Some(answer) = self.offline(&v) {
+            emit(&self.out, &answer);
+        }
+    }
+}
+
+/// `jonggrang mcp-proxy <name> --session S`: until stdin closes.
+pub fn run(name: &str, session: &str) -> anyhow::Result<i32> {
+    let base =
+        wire::runtime_dir().ok_or_else(|| anyhow::anyhow!("no $XDG_RUNTIME_DIR or $HOME"))?;
+    let mut p = Proxy::new(name, session, base, Box::new(std::io::stdout()));
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        p.handle(&line);
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Buf {
+        fn lines(&self) -> Vec<Value> {
+            String::from_utf8(self.0.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+        fn wait(&self, n: usize) -> Vec<Value> {
+            for _ in 0..200 {
+                if self.lines().len() >= n {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.lines()
+        }
+    }
+
+    fn tok() -> String {
+        "7a".repeat(32)
+    }
+
+    #[test]
+    fn not_connected_keeps_initialize_working() {
+        let d = tempfile::tempdir().unwrap();
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", d.path().to_path_buf(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#);
+        p.handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
+        let l = out.lines();
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert_eq!(l[0]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(l[0]["result"]["serverInfo"]["name"], "local-gh");
+        assert_eq!(l[1]["id"], 2);
+        assert_eq!(
+            l[1]["error"]["message"],
+            "local MCP gh is not connected: the user who registered it is not attached"
+        );
+        assert_eq!(l[2]["result"], json!({}));
+    }
+
+    /// A stand-in for the user's bridge: checks the hello, then echoes
+    /// each request back as a result naming its method.
+    fn fake_bridge(sock: PathBuf, names: Vec<String>, once: bool) -> std::thread::JoinHandle<()> {
+        let l = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let s = s.unwrap();
+                let mut w = s.try_clone().unwrap();
+                let mut r = BufReader::new(s);
+                let hello = wire::read_line_max(&mut r, wire::MAX_HANDSHAKE).unwrap();
+                let h = wire::check_hello(&hello, &tok(), &names);
+                match wire::reply(&h) {
+                    Some(rep) => w.write_all(rep.as_bytes()).unwrap(),
+                    None => continue,
+                }
+                if !matches!(h, wire::Handshake::Accept(_)) {
+                    continue;
+                }
+                for line in r.lines() {
+                    let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    if v["id"].is_null() {
+                        continue;
+                    }
+                    let result = if v["method"] == "tools/list" {
+                        json!({"tools":[{"name":"echo"},{"name":"env"}]})
+                    } else {
+                        json!({"method": v["method"]})
+                    };
+                    let r = json!({"jsonrpc":"2.0","id":v["id"],"result":result});
+                    w.write_all(format!("{r}\n").as_bytes()).unwrap();
+                }
+                if once {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn connected_proxy_pipes_and_applies_the_allowlist() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let tools = forward::parse_tools(&["gh=echo".into()]).unwrap();
+        let ch = forward::register(&base, "s", &["gh".into()], tools, &tok()).unwrap();
+        let _b = fake_bridge(ch.state.socket().unwrap(), vec!["gh".into()], true);
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", base.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"env"}}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo"}}"#);
+        let l = out.wait(4);
+        let by_id = |i: i64| l.iter().find(|v| v["id"] == i).unwrap().clone();
+        assert_eq!(by_id(1)["result"]["method"], "initialize");
+        assert_eq!(by_id(2)["result"]["tools"], json!([{"name":"echo"}]));
+        assert!(by_id(3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not allowed"));
+        assert_eq!(by_id(4)["result"]["method"], "tools/call");
+    }
+
+    #[test]
+    fn wrong_token_or_other_name_is_not_connected() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        // The bridge forwards only "docs": "gh" is refused.
+        let ch = forward::register(&base, "s", &["gh".into()], Default::default(), &tok()).unwrap();
+        let _b = fake_bridge(ch.state.socket().unwrap(), vec!["docs".into()], false);
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", base.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#);
+        assert!(out.lines()[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not connected"));
+        // A wrong token in the token file: the bridge closes silently.
+        std::fs::write(ch.state.token_file().unwrap(), "ab".repeat(32)).unwrap();
+        let out2 = Buf::default();
+        let mut p2 = Proxy::new("gh", "s", base, Box::new(out2.clone()));
+        p2.handle(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#);
+        assert_eq!(out2.lines()[0]["error"]["code"], wire::NOT_CONNECTED_CODE);
+    }
+
+    #[test]
+    fn reconnect_replays_initialize() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", base.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        assert_eq!(out.lines().len(), 1, "answered offline");
+        // The user attaches.
+        let ch = forward::register(&base, "s", &["gh".into()], Default::default(), &tok()).unwrap();
+        let _b = fake_bridge(ch.state.socket().unwrap(), vec!["gh".into()], true);
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#);
+        let l = out.wait(2);
+        assert_eq!(
+            l.len(),
+            2,
+            "the replayed initialize's answer is dropped: {l:?}"
+        );
+        assert_eq!(l[1]["result"]["method"], "tools/call");
+    }
+}

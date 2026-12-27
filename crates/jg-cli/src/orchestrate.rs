@@ -232,9 +232,30 @@ pub fn agent_launch(
     root: &std::path::Path,
     passthrough: &[String],
 ) -> anyhow::Result<AgentLaunch> {
+    let session = crate::runtime::recorded_session(root).flatten();
+    agent_launch_in(kind, model, yolo, root, passthrough, session.as_deref())
+}
+
+/// [`agent_launch`] for an agent of candi session `session` (`None`: the
+/// default session): it also gets that session's `local-<name>` MCP servers
+/// ([`add_local_mcp`]).
+pub fn agent_launch_in(
+    kind: &str,
+    model: &jg_core::AgentModel,
+    yolo: bool,
+    root: &std::path::Path,
+    passthrough: &[String],
+    session: Option<&str>,
+) -> anyhow::Result<AgentLaunch> {
     let bin = jg_hook::hook_bin()?;
     let home = jg_hook::harness::config_dir(root);
     let mut l = agent_launch_with(kind, model, yolo, root, &bin, &home)?;
+    let session = session.unwrap_or("default");
+    if let Some(st) = crate::localmcp::wire::runtime_dir()
+        .and_then(|base| crate::localmcp::forward::load(&base, session))
+    {
+        add_local_mcp(kind, &mut l.args, &st.names, session, &bin);
+    }
     // The harness's own launch variables are never removed.
     let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
     l.scrub = scrub_env(kind, passthrough, &own);
@@ -323,6 +344,61 @@ pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runti
     jg_runtime::EnvScrub {
         remove: SECRET_PATTERNS.iter().map(|s| s.to_string()).collect(),
         keep,
+    }
+}
+
+/// Give an agent one `local-<name>` MCP server per local MCP server an
+/// attached user forwards to `session` (docs/local-mcp.md): the command is
+/// `<bin> mcp-proxy <name> --session <session>`; nothing else of the entry
+/// is known here. Claude: one more value of its `--mcp-config` (it takes
+/// several); codex: a `-c mcp_servers.local-<name>=…` override. Other
+/// harnesses: not yet.
+pub fn add_local_mcp(
+    kind: &str,
+    args: &mut Vec<String>,
+    names: &[String],
+    session: &str,
+    bin: &std::path::Path,
+) {
+    if names.is_empty() {
+        return;
+    }
+    let command = bin.display().to_string();
+    let argv = |n: &str| ["mcp-proxy", n, "--session", session].map(String::from);
+    match kind {
+        "claude" => {
+            let servers: serde_json::Map<String, serde_json::Value> = names
+                .iter()
+                .map(|n| {
+                    (
+                        format!("local-{n}"),
+                        json!({"type": "stdio", "command": command, "args": argv(n)}),
+                    )
+                })
+                .collect();
+            let cfg = json!({ "mcpServers": servers }).to_string();
+            match args.iter().position(|a| a == "--mcp-config") {
+                Some(i) if i + 1 < args.len() => args.insert(i + 2, cfg),
+                _ => args
+                    .splice(0..0, ["--mcp-config".to_string(), cfg])
+                    .for_each(drop),
+            }
+        }
+        "codex" => {
+            let q = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+            let mut extra = Vec::new();
+            for n in names {
+                let a: Vec<String> = argv(n).iter().map(|s| q(s)).collect();
+                extra.push("-c".to_string());
+                extra.push(format!(
+                    "mcp_servers.local-{n}={{command={},args=[{}]}}",
+                    q(&command),
+                    a.join(",")
+                ));
+            }
+            args.splice(0..0, extra).for_each(drop);
+        }
+        _ => {}
     }
 }
 
@@ -1339,7 +1415,16 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // project's or the user's harness config.
     let launches: Vec<AgentLaunch> = team
         .iter()
-        .map(|m| agent_launch(&m.kind, &m.model, !a.ask, &p.root, &spec.env_passthrough))
+        .map(|m| {
+            agent_launch_in(
+                &m.kind,
+                &m.model,
+                !a.ask,
+                &p.root,
+                &spec.env_passthrough,
+                session.as_deref(),
+            )
+        })
         .collect::<anyhow::Result<_>>()?;
     let specs: Vec<PaneSpec> = team
         .iter()
@@ -2238,6 +2323,54 @@ mod tests {
             let prefix = tools.prefix();
             assert!(t.contains(&format!("{prefix}review_approve")), "{k}: {t}");
         }
+    }
+
+    #[test]
+    fn local_mcp_entries_only_for_the_registered_session() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let token = "1f".repeat(32);
+        crate::localmcp::forward::register(
+            &base,
+            "proj",
+            &["gh".into(), "docs".into()],
+            Default::default(),
+            &token,
+        )
+        .unwrap();
+        let bin = std::path::Path::new("/opt/jg/jonggrang");
+        let launch = |kind: &str, session: &str| {
+            let mut args = vec![
+                "--mcp-config".to_string(),
+                "/h/mcp.json".into(),
+                "--append-system-prompt".into(),
+                "x".into(),
+            ];
+            if let Some(st) = crate::localmcp::forward::load(&base, session) {
+                add_local_mcp(kind, &mut args, &st.names, session, bin);
+            }
+            args
+        };
+        let c = launch("claude", "proj");
+        assert_eq!(c[0..2], ["--mcp-config", "/h/mcp.json"]);
+        let cfg: serde_json::Value = serde_json::from_str(&c[2]).unwrap();
+        assert_eq!(
+            cfg["mcpServers"]["local-gh"],
+            json!({"type": "stdio", "command": "/opt/jg/jonggrang",
+                   "args": ["mcp-proxy", "gh", "--session", "proj"]})
+        );
+        assert!(cfg["mcpServers"]["local-docs"].is_object());
+        assert_eq!(c[3], "--append-system-prompt");
+        assert!(!c.join(" ").contains(&token), "never the token");
+        // Another session gets nothing.
+        assert_eq!(launch("claude", "other").len(), 4);
+        let x = launch("codex", "proj");
+        assert_eq!(x[0], "-c");
+        assert_eq!(
+            x[1],
+            r#"mcp_servers.local-docs={command="/opt/jg/jonggrang",args=["mcp-proxy","docs","--session","proj"]}"#
+        );
+        assert_eq!(launch("pi", "proj").len(), 4, "pi: not yet");
     }
 
     #[test]
