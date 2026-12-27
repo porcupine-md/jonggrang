@@ -134,6 +134,36 @@ JSON file with the names, tool allowlists and confirm names, and while you
 are attached a 0700 dir with the 0600 token file and the socket. Never a
 command, an env value, a URL or a header.
 
+## From candi: MCP servers…
+
+**MCP servers…** opens a centered dialog with the servers kept on this
+machine. It is in the global menu (the launcher), and in the space menu of a
+team reached with `jonggrang attach --remote`. Each row shows the server's
+transport, whether it is enabled, its scope, its tool allowlist and its
+status for this connection:
+
+| Status | Meaning |
+|---|---|
+| `forwarded` | enabled and in scope here |
+| `not in scope` | enabled, but not for this machine or session |
+| `disabled` | switched off |
+| `error` | its last test failed |
+| `enabled` | on a client that is not attached to a remote team |
+
+The dialog's actions: **Add…** (a name, then a command line or an
+`http(s)://` URL, then env or header rows, whose values are masked), **Import
+from Claude Code…** (checkboxes), **Enable**/**Disable**, **Scope…** (all
+machines and sessions, this machine, or this session), **Tools…** (starts the
+server here, lists its tools with checkboxes, saves the allowlist), **Test**
+and **Remove** (asks first).
+
+The dialog always runs on your own machine, also when you are attached
+remotely. It runs your local `jonggrang machine mcp` and changes only the
+local registry; the attach bridge reloads it. The server never sees commands,
+env values or headers. The keys are listed in
+[Keybindings](keybindings.md#local-mcp-servers). They are fixed and cannot
+be rebound.
+
 ## Importing from Claude Code
 
 `jonggrang machine mcp import` reads your user-scope Claude Code servers:
