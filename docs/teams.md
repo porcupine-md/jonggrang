@@ -267,7 +267,10 @@ jonggrang agent restart lead
 Viewer panes (files, git, changes, issues) and the board restart the same
 way. A viewer opened by a team started before 0.43.0 has no recorded
 command: jonggrang rebuilds it from the pane's name (`files`, `git`,
-`changes`, `issues`), as `up` names them. To open another viewer or board
+`changes`, `issues`), as `up` names them, or, when the pane has no such
+name, from its tab's name if it is the first pane of that tab (a shell
+you split off a viewer is not a viewer). candi's **Restart pane** item
+follows the same rule. To open another viewer or board
 tab later, use candi's **New tab** choice (see
 [keybindings](keybindings.md)) or `jonggrang tab new KIND`.
 

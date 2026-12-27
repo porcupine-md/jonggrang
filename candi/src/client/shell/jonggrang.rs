@@ -80,8 +80,20 @@ pub(super) struct PaneRestart {
 /// files`, `git`, `changes`, `issues`), whose command it records.
 const VIEWER_TITLES: [&str; 4] = ["files", "git", "changes", "issues"];
 
-fn is_viewer_pane(pane: &crate::protocol::ClientShellPane) -> bool {
-    [pane.label.as_deref(), pane.title.as_deref()]
+/// A viewer pane: its label or title is a viewer name, or (teams started
+/// before jonggrang recorded viewer launches: candi reports no title for
+/// them) it is the first pane, in layout order, of a tab with a viewer
+/// name; a shell split off it later is not. The same rule as `jonggrang
+/// agent restart --pane` (`revive::viewer_fallback`).
+fn is_viewer_pane(snapshot: &ClientShellSnapshot, pane: &crate::protocol::ClientShellPane) -> bool {
+    let tab_name = snapshot
+        .panes
+        .iter()
+        .find(|first| first.tab_id == pane.tab_id)
+        .filter(|first| first.pane_id == pane.pane_id)
+        .and_then(|_| snapshot.tabs.iter().find(|tab| tab.tab_id == pane.tab_id))
+        .map(|tab| tab.label.as_str());
+    [pane.label.as_deref(), pane.title.as_deref(), tab_name]
         .into_iter()
         .flatten()
         .any(|title| VIEWER_TITLES.contains(&title.trim()))
@@ -114,7 +126,7 @@ pub(super) fn pane_restart(
             resume: agent.agent.as_deref() == Some("claude"),
         });
     }
-    (is_board_pane(pane) || is_viewer_pane(pane)).then_some(PaneRestart { resume: false })
+    (is_board_pane(pane) || is_viewer_pane(snapshot, pane)).then_some(PaneRestart { resume: false })
 }
 
 fn in_hidden_tab(snapshot: &ClientShellSnapshot, tab_id: &str) -> bool {

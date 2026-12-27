@@ -111,3 +111,35 @@ fn a_viewer_without_a_launch_record_is_rebuilt_from_its_title() {
     assert!(viewer_fallback(&names(&["zsh", "3"]), exe, root).is_none());
     assert!(viewer_fallback(&[], exe, root).is_none());
 }
+
+#[test]
+fn an_untitled_viewer_is_known_by_its_tab_when_it_is_the_tabs_first_pane() {
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // Layout order, as pane.list gives it: the git tab holds the viewer
+    // (w1:p5) and a shell split off it later (w1:p7).
+    let panes = vec![
+        s("w1:p1", "w1:t1"),
+        s("w1:p5", "w1:t3"),
+        s("w1:p7", "w1:t3"),
+        s("w1:p4", "w1:t2"),
+    ];
+    let tabs = vec![s("w1:t1", "team"), s("w1:t2", "files"), s("w1:t3", "git")];
+    assert_eq!(
+        tab_name_of_first_pane("w1:p5", &panes, &tabs).as_deref(),
+        Some("git")
+    );
+    assert_eq!(
+        tab_name_of_first_pane("w1:p4", &panes, &tabs).as_deref(),
+        Some("files")
+    );
+    // The split shell is not the viewer.
+    assert_eq!(tab_name_of_first_pane("w1:p7", &panes, &tabs), None);
+    assert_eq!(tab_name_of_first_pane("w1:p9", &panes, &tabs), None);
+    // The tab name then rebuilds the viewer; a team tab does not.
+    let exe = std::path::Path::new("/bin/jonggrang");
+    let root = std::path::Path::new("/repo");
+    let v = viewer_fallback(&["git".to_string()], exe, root).unwrap();
+    assert_eq!(v["command"], "exec /bin/jonggrang --root /repo git --here");
+    let team = tab_name_of_first_pane("w1:p1", &panes, &tabs).unwrap();
+    assert!(viewer_fallback(&[team], exe, root).is_none());
+}

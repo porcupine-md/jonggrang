@@ -1185,6 +1185,14 @@ fn has(labels: &[String], label: &str) -> bool {
 /// pane_4 the lead whose harness quit (only the ledger places it), pane_5 a
 /// `git` viewer, pane_6 a pi worker, pane_7 a gone agent's old pane.
 fn restart_state(project: &Project) -> ClientShellState {
+    restart_state_with(project, |_| {})
+}
+
+/// `restart_state` with `extra` applied to the snapshot first.
+fn restart_state_with(
+    project: &Project,
+    extra: impl FnOnce(&mut ClientShellSnapshot),
+) -> ClientShellState {
     let mut snap = board_snapshot(project, "tab_1");
     snap.panes.push(pane("pane_2", "tab_1", &project.root()));
     snap.panes.push(pane("pane_4", "tab_1", &project.root()));
@@ -1196,6 +1204,7 @@ fn restart_state(project: &Project) -> ClientShellState {
     let mut pi = agent("pane_6", "worker-2");
     pi.agent = Some("pi".into());
     snap.agents.push(pi);
+    extra(&mut snap);
     let mut state = state_with(snap);
     let mut gone = ledger_row("worker-3", "pane_7", "claude");
     gone.gone = true;
@@ -1238,6 +1247,45 @@ fn restart_pane_items_show_on_jonggrang_panes_only() {
         assert!(has(&labels, "Show board"), "{pane_id}: {labels:?}");
         assert!(!has(&labels, RESTART), "{pane_id}: {labels:?}");
         assert!(!has(&labels, RESUME), "{pane_id}: {labels:?}");
+    }
+}
+
+/// A tab of `ws_1` labelled `label`.
+fn named_tab(tab_id: &str, number: usize, label: &str) -> ClientShellTab {
+    ClientShellTab {
+        tab_id: tab_id.into(),
+        workspace_id: "ws_1".into(),
+        number,
+        label: label.into(),
+        custom_label: true,
+        zoomed: false,
+        focused: false,
+        agent_status: AgentStatus::Idle,
+    }
+}
+
+#[test]
+fn restart_pane_shows_on_untitled_viewers_by_their_tab_name() {
+    // A team started before viewer launches were recorded: candi reports
+    // its viewer panes with no title; only the tab says what they are.
+    let project = Project::new("restart-viewer-tabs");
+    let root = project.root();
+    let mut state = restart_state_with(&project, |snap| {
+        snap.tabs.push(named_tab("tab_git", 2, "git"));
+        snap.tabs.push(named_tab("tab_notes", 3, "notes"));
+        // Layout order: the git viewer, then a shell split off it.
+        snap.panes.push(pane("pane_8", "tab_git", &root));
+        snap.panes.push(pane("pane_9", "tab_git", &root));
+        snap.panes.push(pane("pane_10", "tab_notes", &root));
+    });
+
+    let labels = menu_labels(&mut state, "pane_8");
+    assert!(has(&labels, RESTART), "{labels:?}");
+    assert!(!has(&labels, RESUME), "{labels:?}");
+    // The split shell and the first pane of a tab of another name: none.
+    for pane_id in ["pane_9", "pane_10"] {
+        let labels = menu_labels(&mut state, pane_id);
+        assert!(!has(&labels, RESTART), "{pane_id}: {labels:?}");
     }
 }
 

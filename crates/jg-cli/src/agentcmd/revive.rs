@@ -450,6 +450,24 @@ pub(crate) fn viewer_fallback(
     Some(json!({"kind": "viewer", "command": command, "title": title}))
 }
 
+/// The label of `pane`'s tab when `pane` is that tab's first pane (layout
+/// order, as candi lists them): the viewer pane `up` opens a viewer tab
+/// with, not a shell split off it later. `panes`: (pane id, tab id) of the
+/// workspace in list order; `tabs`: (tab id, label).
+pub(crate) fn tab_name_of_first_pane(
+    pane: &str,
+    panes: &[(String, String)],
+    tabs: &[(String, String)],
+) -> Option<String> {
+    let (_, tab) = panes.iter().find(|(p, _)| p == pane)?;
+    let (first, _) = panes.iter().find(|(_, t)| t == tab)?;
+    if first != pane {
+        return None;
+    }
+    let (_, label) = tabs.iter().find(|(t, _)| t == tab)?;
+    Some(label.clone())
+}
+
 /// `agent restart --pane PANE`: put the pane back to what jonggrang
 /// started in it.
 pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyhow::Result<i32> {
@@ -465,15 +483,41 @@ pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyho
         .get_meta(&launch_key(pane))?
         .and_then(|s| serde_json::from_str::<Value>(&s).ok());
     // Teams started before pane.launch existed: a viewer pane is known by
-    // the title/label `up` gave it, and its command is rebuilt the same way.
+    // the title/label `up` gave it, else (candi reports no title for them)
+    // by its tab's name when it is that tab's first pane; its command is
+    // rebuilt the way `up` types it. Agents and the board never get here.
+    let known = agents.iter().any(|(a, _)| a == pane) || board.as_deref() == Some(pane);
     let viewer = viewer.or_else(|| {
+        if known {
+            return None;
+        }
         let r = running(p).ok()?;
         let info = r.h.call("pane.get", json!({ "pane_id": pane })).ok()?;
-        let names = [&info["pane"]["label"], &info["pane"]["title"]]
+        let mut names = [&info["pane"]["label"], &info["pane"]["title"]]
             .into_iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect::<Vec<_>>();
+        let has_agent = info["pane"]["agent"]
+            .as_str()
+            .is_some_and(|a| !a.is_empty());
+        if let Some(ws) = info["pane"]["workspace_id"].as_str().filter(|_| !has_agent) {
+            let pairs = |v: &Value, key: &str, a: &str, b: &str| -> Vec<(String, String)> {
+                v[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| Some((x[a].as_str()?.to_string(), x[b].as_str()?.to_string())))
+                    .collect()
+            };
+            let list = r.h.call("pane.list", json!({ "workspace_id": ws }));
+            let tabs = r.h.call("tab.list", json!({ "workspace_id": ws }));
+            if let (Ok(list), Ok(tabs)) = (list, tabs) {
+                let panes = pairs(&list, "panes", "pane_id", "tab_id");
+                let tabs = pairs(&tabs, "tabs", "tab_id", "label");
+                names.extend(tab_name_of_first_pane(pane, &panes, &tabs));
+            }
+        }
         viewer_fallback(&names, &crate::files::self_exe(), &p.root)
     });
     let kind = pane_kind(pane, &agents, board.as_deref(), viewer.as_ref())
