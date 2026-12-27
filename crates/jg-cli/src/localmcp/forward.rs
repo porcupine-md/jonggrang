@@ -35,7 +35,8 @@ pub enum ForwardCmd {
         /// A server's allowed tools, NAME=t1,t2 (repeatable; absent: all).
         #[arg(long = "tools", value_name = "NAME=TOOLS")]
         tools: Vec<String>,
-        /// Servers whose calls wait for the user's approval (comma-separated).
+        /// Servers whose calls wait for the user's approval (comma-separated;
+        /// display only: the user's own bridge asks).
         #[arg(long, value_delimiter = ',')]
         confirm: Vec<String>,
     },
@@ -58,8 +59,8 @@ pub struct State {
     pub names: Vec<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Vec<String>>,
-    /// Names whose calls wait for the user's approval (the hook asks
-    /// through the socket: jg-hook `localmcp`).
+    /// Names whose calls wait for the user's approval. Display only: the
+    /// user's own bridge holds and asks (jg-cli `localmcp::confirm`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirm: Vec<String>,
     /// The registration's private dir (token and socket); `None` once

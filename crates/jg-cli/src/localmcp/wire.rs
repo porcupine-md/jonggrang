@@ -7,11 +7,9 @@
 //! stream without a word; a right token gets `{"ok":true}` (then MCP
 //! JSON-RPC, one message per line, both ways) or `{"ok":false,"error":…}`.
 //!
-//! A confirm stream (from the server's hook, jg-hook `localmcp`) carries
-//! `"confirm": {agent, server, tool, args, task}` in its handshake: the
-//! bridge asks its user (allow once, allow for the task, deny), answers one
-//! line `{"ok":true,"answer":"once"|"task"|"deny"}` ([`confirm_reply`])
-//! and closes. No answer within [`CONFIRM_SECS`]: the hook denies.
+//! The proxy may add `"agent"` and `"task"` (what the server knows of its
+//! caller, [`Caller`]): the local confirm prompt shows them as reported by
+//! the server and never decides on them (`localmcp::confirm`).
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
@@ -30,10 +28,6 @@ pub const NOT_CONNECTED_CODE: i64 = -32000;
 pub fn runtime_dir() -> Option<PathBuf> {
     jg_hook::localmcp::runtime_dir()
 }
-
-// The bridge (task t15) answers confirm streams with these.
-#[allow(unused_imports)]
-pub use jg_hook::localmcp::{confirm_reply, Answer, ConfirmRequest, CONFIRM_SECS};
 
 /// Create `dir` (and its parents) and make it 0700.
 pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -90,9 +84,44 @@ pub fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// The handshake line a proxy sends.
+/// The handshake line without a caller.
+#[cfg(test)]
 pub fn hello(token: &str, name: &str) -> String {
-    format!("{}\n", json!({"token": token, "name": name}))
+    hello_as(token, name, &Caller::default())
+}
+
+/// What the server reports about the agent behind a stream: shown to the
+/// user, never trusted for a decision.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub agent: Option<String>,
+    pub task: Option<String>,
+}
+
+/// The handshake line with the caller as the server knows it.
+pub fn hello_as(token: &str, name: &str, c: &Caller) -> String {
+    let mut v = json!({"token": token, "name": name});
+    if let Some(a) = &c.agent {
+        v["agent"] = json!(a);
+    }
+    if let Some(t) = &c.task {
+        v["task"] = json!(t);
+    }
+    format!("{v}\n")
+}
+
+/// The caller a handshake line reports (short, one-line strings only).
+pub fn caller(line: &str) -> Caller {
+    let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+    let s = |k: &str| {
+        v[k].as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control))
+            .map(str::to_string)
+    };
+    Caller {
+        agent: s("agent"),
+        task: s("task"),
+    }
 }
 
 /// One line, at most `max` bytes (without the newline). `None`: EOF or too
@@ -118,9 +147,6 @@ pub enum Handshake {
     Accept(String),
     /// Right token, but the name is not forwarded: say so and close.
     Refuse(String),
-    /// Right token, forwarded name, a confirm request: ask the user,
-    /// answer with [`confirm_reply`] and close.
-    Confirm(ConfirmRequest),
     /// Wrong or missing token, or garbage: close without a word.
     Drop,
 }
@@ -139,18 +165,7 @@ pub fn check_hello(line: &str, token: &str, names: &[String]) -> Handshake {
         return Handshake::Drop;
     }
     let name = v["name"].as_str().unwrap_or_default();
-    let forwarded = names.iter().any(|n| n == name);
-    if let (true, Some(c)) = (forwarded, v.get("confirm").filter(|c| c.is_object())) {
-        let s = |k: &str| c[k].as_str().unwrap_or_default().to_string();
-        return Handshake::Confirm(ConfirmRequest {
-            agent: s("agent"),
-            server: name.to_string(),
-            tool: s("tool"),
-            args: s("args"),
-            task: c["task"].as_str().map(str::to_string),
-        });
-    }
-    if forwarded {
+    if names.iter().any(|n| n == name) {
         Handshake::Accept(name.to_string())
     } else {
         Handshake::Refuse(format!(
@@ -165,8 +180,6 @@ pub fn check_hello(line: &str, token: &str, names: &[String]) -> Handshake {
 pub fn reply(h: &Handshake) -> Option<String> {
     match h {
         Handshake::Accept(_) => Some(format!("{}\n", json!({"ok": true}))),
-        // Answered once the user has: confirm_reply.
-        Handshake::Confirm(_) => None,
         Handshake::Refuse(e) => Some(format!("{}\n", json!({"ok": false, "error": e}))),
         Handshake::Drop => None,
     }
@@ -323,31 +336,21 @@ mod tests {
     }
 
     #[test]
-    fn confirm_handshake_round_trips() {
-        let names = vec!["chrome".to_string()];
-        let req = ConfirmRequest {
-            agent: "worker-1".into(),
-            server: "chrome".into(),
-            tool: "navigate".into(),
-            args: r#"{"url":"https://x"}"#.into(),
-            task: Some("t1".into()),
+    fn hello_reports_the_caller_for_display_only() {
+        let c = Caller {
+            agent: Some("worker-2".into()),
+            task: Some("foo".into()),
         };
-        let line = jg_hook::localmcp::confirm_hello(&tok(), &req);
+        let line = hello_as(&tok(), "chrome", &c);
+        let names = vec!["chrome".to_string()];
         assert_eq!(
             check_hello(line.trim(), &tok(), &names),
-            Handshake::Confirm(req.clone())
+            Handshake::Accept("chrome".into())
         );
-        // Wrong token or an unforwarded name never reach the user.
-        let wrong = jg_hook::localmcp::confirm_hello(&"cd".repeat(32), &req);
-        assert_eq!(check_hello(wrong.trim(), &tok(), &names), Handshake::Drop);
-        assert!(matches!(
-            check_hello(line.trim(), &tok(), &[]),
-            Handshake::Refuse(_)
-        ));
-        assert_eq!(
-            jg_hook::localmcp::parse_reply(&confirm_reply(Answer::Task)),
-            Ok(Answer::Task)
-        );
+        assert_eq!(caller(line.trim()), c);
+        assert_eq!(caller(hello(&tok(), "chrome").trim()), Caller::default());
+        let odd = r#"{"agent":"a\nb","task":""}"#;
+        assert_eq!(caller(odd), Caller::default());
     }
 
     #[test]

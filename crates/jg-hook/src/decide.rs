@@ -386,7 +386,7 @@ fn pre_tool(st: &mut St) -> Block {
 
 /// The local MCP guard ([`crate::localmcp`]): a `mcp__local-<name>__<tool>`
 /// call must be registered for the session and allowed by the name's
-/// allowlist (and confirmed by the user when the name asks for it). Every
+/// allowlist (confirmation happens on the user's machine). Every
 /// allowed call is recorded as a `localmcp.call` event.
 fn local_mcp(st: &mut St) -> Option<(&'static str, String)> {
     use crate::localmcp as lm;
@@ -409,32 +409,14 @@ fn local_mcp(st: &mut St) -> Option<(&'static str, String)> {
         .as_deref()
         .and_then(|a| st.ledger.current_task(a).ok().flatten())
         .map(|t| t.id);
-    let shown = agent
-        .as_deref()
-        .map(|a| st.name(a))
-        .unwrap_or_else(|| "a session".into());
-    let confirmer = reg.as_ref().and_then(lm::SocketConfirmer::of);
-    let verdict = lm::check(
-        &name,
-        &args,
-        reg.as_ref(),
-        &lm::Call {
-            session: &session,
-            agent: &shown,
-            task: task.as_deref(),
-        },
-        confirmer.as_ref().map(|c| c as &dyn lm::Confirmer),
-    );
+    // Confirmation is the user's machine's job (the local bridge holds
+    // the call), so a call is never asked twice.
+    let verdict = lm::check(&name, &args, reg.as_ref(), &lm::Call { session: &session });
     match verdict {
         lm::Verdict::NotLocal => None,
         lm::Verdict::Deny(r) => Some(("local-mcp", r)),
-        lm::Verdict::Allow {
-            server,
-            tool,
-            args,
-            confirm,
-        } => {
-            let data = lm::event_data(&server, &tool, &args, confirm);
+        lm::Verdict::Allow { server, tool, args } => {
+            let data = lm::event_data(&server, &tool, &args);
             if let Err(e) = st
                 .ledger
                 .emit(lm::CALL_EVENT, task.as_deref(), agent.as_deref(), data)

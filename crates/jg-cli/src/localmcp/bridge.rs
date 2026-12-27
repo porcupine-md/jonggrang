@@ -13,6 +13,11 @@
 //! allowlist: it holds even if the server side were bypassed (an agent can
 //! run `jonggrang mcp-proxy` from bash), and refuses batches and lines that
 //! are not one JSON object.
+//!
+//! For an entry with `confirm = true` the bridge is also the authority on
+//! confirmation: every `tools/call` is held here, not forwarded, until the
+//! local [`Broker`] has the user's answer (docs/local-mcp.md, "Confirm").
+use super::confirm::{self, Broker};
 use super::store::{Entry, Transport};
 use super::wire::{self, Handshake};
 use serde_json::Value;
@@ -45,6 +50,7 @@ struct Shared {
     entries: Mutex<BTreeMap<String, Entry>>,
     active: Mutex<BTreeMap<u64, Active>>,
     next: AtomicU64,
+    confirm: Arc<Broker>,
 }
 
 /// A running bridge. Dropping it stops it, closes its streams and removes
@@ -58,8 +64,14 @@ pub struct Bridge {
 
 impl Bridge {
     /// Listen in a fresh private dir under `base`, accepting streams that
-    /// present `token` and name one of `entries`.
-    pub fn start(base: &Path, token: &str, entries: Vec<Entry>) -> std::io::Result<Bridge> {
+    /// present `token` and name one of `entries`. Calls of confirm entries
+    /// wait for `confirm`.
+    pub fn start(
+        base: &Path,
+        token: &str,
+        entries: Vec<Entry>,
+        confirm: Arc<Broker>,
+    ) -> std::io::Result<Bridge> {
         let dir = base.join(wire::random_hex(8)?);
         wire::private_dir(&dir)?;
         let socket = dir.join("b");
@@ -71,6 +83,7 @@ impl Bridge {
             entries: Mutex::new(BTreeMap::new()),
             active: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(0),
+            confirm,
         });
         let stop = Arc::new(AtomicBool::new(false));
         let mut bridge = Bridge {
@@ -115,6 +128,11 @@ impl Bridge {
     pub fn set_entries(&self, entries: Vec<Entry>) {
         let map: BTreeMap<String, Entry> =
             entries.into_iter().map(|e| (e.name.clone(), e)).collect();
+        for (name, old) in self.shared.entries.lock().unwrap().iter() {
+            if map.get(name) != Some(old) {
+                self.shared.confirm.forget(name);
+            }
+        }
         let mut active = self.shared.active.lock().unwrap();
         active.retain(|_, a| {
             let keep = map.get(&a.name) == Some(&a.entry);
@@ -184,14 +202,9 @@ fn serve(stream: UnixStream, shared: &Shared) {
             }
             return;
         }
-        // Asking the user is a separate task (local-mcp-confirm): until
-        // then a confirm entry's calls are denied, never run unasked.
-        Handshake::Confirm(_) => {
-            let _ = w.write_all(wire::confirm_reply(wire::Answer::Deny).as_bytes());
-            return;
-        }
         Handshake::Accept(ref n) => n.clone(),
     };
+    let caller = wire::caller(&line);
     let Some(entry) = shared.entries.lock().unwrap().get(&name).cloned() else {
         return;
     };
@@ -212,15 +225,124 @@ fn serve(stream: UnixStream, shared: &Shared) {
         .is_ok()
     {
         let filter = Arc::new(Mutex::new(wire::ToolFilter::new(&name, &entry.tools)));
+        let mut gate = Gate::start(
+            r,
+            &stream,
+            Arc::clone(&filter),
+            entry.confirm.then(|| Arc::clone(&shared.confirm)),
+            caller,
+        );
         match &entry.transport {
-            Transport::Stdio { .. } => pipe_stdio(&entry, r, &stream, filter),
+            Transport::Stdio { .. } => pipe_stdio(&entry, &mut gate, &stream, filter),
             Transport::Http { url, headers } => {
-                pipe_http(&shared.dir, url, headers, r, &stream, filter)
+                pipe_http(&shared.dir, url, headers, &mut gate, &stream, filter)
             }
         }
     }
     shared.active.lock().unwrap().remove(&id);
     let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+/// The agent's side of one stream: lines read on their own thread (so a
+/// closed stream is seen while a call is held), checked by the allowlist
+/// and, for a confirm entry, held until the user answers.
+struct Gate {
+    lines: std::sync::mpsc::Receiver<String>,
+    closed: Arc<AtomicBool>,
+    out: UnixStream,
+    filter: Arc<Mutex<wire::ToolFilter>>,
+    confirm: Option<Arc<Broker>>,
+    caller: wire::Caller,
+}
+
+impl Gate {
+    fn start(
+        mut from_agent: BufReader<UnixStream>,
+        stream: &UnixStream,
+        filter: Arc<Mutex<wire::ToolFilter>>,
+        confirm: Option<Arc<Broker>>,
+        caller: wire::Caller,
+    ) -> Gate {
+        let (tx, lines) = std::sync::mpsc::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let c = Arc::clone(&closed);
+        std::thread::spawn(move || {
+            while let Some(line) = wire::read_line_max(&mut from_agent, MAX_LINE) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+            c.store(true, Ordering::SeqCst);
+        });
+        Gate {
+            lines,
+            closed,
+            out: stream.try_clone().expect("clone the stream"),
+            filter,
+            confirm,
+            caller,
+        }
+    }
+
+    /// The next line to forward. Refused or denied lines are answered
+    /// here. `None`: the stream closed.
+    fn next(&mut self) -> Option<String> {
+        loop {
+            let line = self.lines.recv().ok()?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let checked = self.filter.lock().unwrap().request(&line);
+            if let Err(answer) = checked {
+                if !send(&self.out, &answer) {
+                    return None;
+                }
+                continue;
+            }
+            match self.held(&line) {
+                Ok(()) => return Some(line),
+                Err(answer) => {
+                    if !send(&self.out, &answer) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A confirm entry's `tools/call`: ask the local user first.
+    fn held(&self, line: &str) -> Result<(), String> {
+        let Some(broker) = &self.confirm else {
+            return Ok(());
+        };
+        let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        if v["method"] != "tools/call" {
+            return Ok(());
+        }
+        let server = self.filter.lock().unwrap().server.clone();
+        let tool = v["params"]["name"].as_str().unwrap_or_default().to_string();
+        let req = confirm::Request {
+            server: server.clone(),
+            tool: tool.clone(),
+            agent: self.caller.agent.clone(),
+            task: self.caller.task.clone(),
+            args: jg_hook::localmcp::summary(&v["params"]["arguments"]),
+        };
+        let why = match broker.ask(req, &self.closed) {
+            Ok(_) => return Ok(()),
+            Err(confirm::Refusal::Denied) => "denied by the user".to_string(),
+            Err(confirm::Refusal::TimedOut) => format!(
+                "denied by the user: no answer within {}s",
+                confirm::CONFIRM_SECS
+            ),
+            Err(confirm::Refusal::Gone) => "denied by the user: the request was withdrawn".into(),
+        };
+        Err(wire::error_line(
+            &v["id"],
+            -32001,
+            &format!("local MCP {server}.{tool}: {why}"),
+        ))
+    }
 }
 
 fn send(mut w: &UnixStream, line: &str) -> bool {
@@ -246,7 +368,7 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
 /// A stdio entry: one local process for this stream.
 fn pipe_stdio(
     entry: &Entry,
-    mut from_agent: BufReader<UnixStream>,
+    gate: &mut Gate,
     stream: &UnixStream,
     filter: Arc<Mutex<wire::ToolFilter>>,
 ) {
@@ -260,7 +382,7 @@ fn pipe_stdio(
         Ok(c) => c,
         Err(e) => {
             // Answer the first request so the agent sees why.
-            if let Some(line) = wire::read_line_max(&mut from_agent, MAX_LINE) {
+            if let Some(line) = gate.next() {
                 let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                 if !v["id"].is_null() {
                     let msg = format!("local MCP {} could not start: {e}", entry.name);
@@ -297,26 +419,13 @@ fn pipe_stdio(
         // The process ended: so does the stream.
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
-    while let Some(line) = wire::read_line_max(&mut from_agent, MAX_LINE) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let checked = filter.lock().unwrap().request(&line);
-        match checked {
-            Ok(()) => {
-                if stdin
-                    .write_all(format!("{line}\n").as_bytes())
-                    .and_then(|_| stdin.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(answer) => {
-                if !send(stream, &answer) {
-                    break;
-                }
-            }
+    while let Some(line) = gate.next() {
+        if stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .and_then(|_| stdin.flush())
+            .is_err()
+        {
+            break;
         }
     }
     drop(stdin);
@@ -475,23 +584,13 @@ fn pipe_http(
     dir: &Path,
     url: &str,
     headers: &BTreeMap<String, String>,
-    mut from_agent: BufReader<UnixStream>,
+    gate: &mut Gate,
     stream: &UnixStream,
     filter: Arc<Mutex<wire::ToolFilter>>,
 ) {
     let mut session = None;
     let name = filter.lock().unwrap().server.clone();
-    while let Some(line) = wire::read_line_max(&mut from_agent, MAX_LINE) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let checked = filter.lock().unwrap().request(&line);
-        if let Err(answer) = checked {
-            if !send(stream, &answer) {
-                break;
-            }
-            continue;
-        }
+    while let Some(line) = gate.next() {
         let id = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null)["id"].clone();
         match post(dir, url, headers, &mut session, &line) {
             Ok(body) => {
@@ -566,7 +665,13 @@ mod tests {
     #[test]
     fn bridge_accepts_refuses_and_drops() {
         let d = tempfile::tempdir().unwrap();
-        let b = Bridge::start(d.path(), &tok(), vec![sh_entry("gh", SERVER, &[])]).unwrap();
+        let b = Bridge::start(
+            d.path(),
+            &tok(),
+            vec![sh_entry("gh", SERVER, &[])],
+            broker(&d),
+        )
+        .unwrap();
         let dir = b.dir().to_path_buf();
         assert_eq!(
             std::os::unix::fs::PermissionsExt::mode(
@@ -597,7 +702,13 @@ mod tests {
     #[test]
     fn bridge_enforces_the_allowlist_itself() {
         let d = tempfile::tempdir().unwrap();
-        let b = Bridge::start(d.path(), &tok(), vec![sh_entry("gh", SERVER, &["echo"])]).unwrap();
+        let b = Bridge::start(
+            d.path(),
+            &tok(),
+            vec![sh_entry("gh", SERVER, &["echo"])],
+            broker(&d),
+        )
+        .unwrap();
         let (mut s, mut r) = dial(&b, &tok(), "gh");
         assert_eq!(line(&mut r).unwrap()["ok"], json!(true));
         s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"l\",\"method\":\"tools/list\"}\n")
@@ -626,24 +737,103 @@ mod tests {
         assert!(line(&mut r).unwrap()["error"].is_object());
     }
 
+    fn broker(d: &tempfile::TempDir) -> Arc<Broker> {
+        Broker::start(d.path()).unwrap()
+    }
+
+    fn call(id: u64, tool: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":{"url":"https://x"}}})
+        )
+    }
+
+    /// Wait until the broker holds `n` requests.
+    fn held(b: &Broker, n: usize) -> Vec<(u64, confirm::Request)> {
+        for _ in 0..500 {
+            let p = b.pending();
+            if p.len() == n {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never {n} held");
+    }
+
+    /// An agent-equivalent: opens the socket itself with the right token
+    /// (as `jonggrang mcp-proxy` run from bash would) and calls a confirm
+    /// entry's tool. Nothing reaches the local MCP until the local user
+    /// allows; deny and timeout answer with an error.
     #[test]
-    fn confirm_streams_are_denied_until_the_prompt_exists() {
+    fn confirm_calls_are_held_until_the_local_user_answers() {
         let d = tempfile::tempdir().unwrap();
-        let b = Bridge::start(d.path(), &tok(), vec![sh_entry("gh", SERVER, &[])]).unwrap();
-        let req = wire::ConfirmRequest {
-            agent: "w".into(),
-            server: "gh".into(),
-            tool: "echo".into(),
-            args: String::new(),
-            task: None,
-        };
+        let mark = d.path().join("ran");
+        // Every forwarded line is appended to `ran`, then echoed.
+        let script = format!(
+            r#"while IFS= read -r l; do printf '%s\n' "$l" >> '{}'; printf '{{"jsonrpc":"2.0","id":1,"result":{{"seen":%s}}}}\n' "$l"; done"#,
+            mark.display()
+        );
+        let mut e = sh_entry("chrome", &script, &[]);
+        e.confirm = true;
+        let brk = Broker::start_with(d.path(), Duration::from_millis(700)).unwrap();
+        let b = Bridge::start(d.path(), &tok(), vec![e], Arc::clone(&brk)).unwrap();
         let mut s = UnixStream::connect(b.socket()).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        s.write_all(jg_hook::localmcp::confirm_hello(&tok(), &req).as_bytes())
+        let c = wire::Caller {
+            agent: Some("worker-2".into()),
+            task: Some("foo".into()),
+        };
+        s.write_all(wire::hello_as(&tok(), "chrome", &c).as_bytes())
             .unwrap();
-        let mut r = BufReader::new(s);
-        let l = wire::read_line_max(&mut r, MAX_LINE).unwrap();
-        assert_eq!(jg_hook::localmcp::parse_reply(&l), Ok(wire::Answer::Deny));
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        assert_eq!(line(&mut r).unwrap()["ok"], json!(true));
+        let ran = || std::fs::read_to_string(&mark).unwrap_or_default();
+        // tools/list passes unasked.
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\"}\n")
+            .unwrap();
+        line(&mut r).unwrap();
+        // Held: not forwarded until allowed.
+        s.write_all(call(1, "navigate").as_bytes()).unwrap();
+        let p = held(&brk, 1);
+        assert_eq!(p[0].1.tool, "navigate");
+        assert_eq!(p[0].1.agent.as_deref(), Some("worker-2"));
+        assert!(p[0].1.args.contains("https://x"));
+        assert!(!ran().contains("navigate"), "forwarded before the answer");
+        brk.answer(p[0].0, confirm::Answer::Once);
+        let v = line(&mut r).unwrap();
+        assert_eq!(v["result"]["seen"]["params"]["name"], "navigate");
+        // Deny: an error for that id, nothing forwarded.
+        s.write_all(call(2, "click").as_bytes()).unwrap();
+        let p = held(&brk, 1);
+        brk.answer(p[0].0, confirm::Answer::Deny);
+        let v = line(&mut r).unwrap();
+        assert_eq!(v["id"], 2);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("denied by the user"));
+        // Timeout: denied too.
+        s.write_all(call(3, "click").as_bytes()).unwrap();
+        let v = line(&mut r).unwrap();
+        assert_eq!(v["id"], 3);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no answer"),
+            "{v}"
+        );
+        assert!(!ran().contains("click"));
+        // A forged server-side grant changes nothing: the bridge never
+        // reads one (grants live in the broker's memory only).
+        std::fs::write(b.dir().join("grants"), "foo\tchrome\tclick\n").unwrap();
+        s.write_all(call(4, "click").as_bytes()).unwrap();
+        held(&brk, 1);
+        assert!(!ran().contains("click"));
+        // The stream closes while held: the request disappears.
+        drop(r);
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        held(&brk, 0);
     }
 
     #[test]
@@ -651,7 +841,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let gh = sh_entry("gh", SERVER, &[]);
         let docs = sh_entry("docs", SERVER, &[]);
-        let b = Bridge::start(d.path(), &tok(), vec![gh.clone(), docs.clone()]).unwrap();
+        let b =
+            Bridge::start(d.path(), &tok(), vec![gh.clone(), docs.clone()], broker(&d)).unwrap();
         let (_s1, mut r1) = dial(&b, &tok(), "gh");
         assert_eq!(line(&mut r1).unwrap()["ok"], json!(true));
         let (_s2, mut r2) = dial(&b, &tok(), "docs");

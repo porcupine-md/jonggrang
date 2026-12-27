@@ -45,6 +45,28 @@ pub struct Proxy {
     init: Option<Value>,
 }
 
+/// Who is calling, as this server knows it: the agent's display name and
+/// current task from the ledger (`JG_AGENT`, `JG_ROOT`). Only shown in the
+/// user's confirm prompt, labelled as reported by the server.
+fn reported_caller() -> wire::Caller {
+    use jg_proto::Ledger as _;
+    let Some(agent) = std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty()) else {
+        return wire::Caller::default();
+    };
+    let ledger = std::env::var_os("JG_ROOT")
+        .and_then(|r| jg_core::SqliteLedger::open(std::path::Path::new(&r)).ok());
+    let Some(l) = ledger else {
+        return wire::Caller {
+            agent: Some(agent),
+            task: None,
+        };
+    };
+    wire::Caller {
+        task: l.current_task(&agent).ok().flatten().map(|t| t.id),
+        agent: Some(l.get_agent(&agent).map(|a| a.name).unwrap_or(agent)),
+    }
+}
+
 impl Proxy {
     pub fn new(name: &str, session: &str, base: PathBuf, out: Box<dyn Write + Send>) -> Self {
         let tools = forward::load(&base, session)
@@ -78,7 +100,7 @@ impl Proxy {
         let token = st.token()?;
         let mut s = UnixStream::connect(st.socket()?).ok()?;
         s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
-        s.write_all(wire::hello(&token, &self.name).as_bytes())
+        s.write_all(wire::hello_as(&token, &self.name, &reported_caller()).as_bytes())
             .ok()?;
         let mut r = BufReader::new(s.try_clone().ok()?);
         let reply = wire::read_line_max(&mut r, wire::MAX_HANDSHAKE)?;

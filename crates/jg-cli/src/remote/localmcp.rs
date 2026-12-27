@@ -12,6 +12,7 @@
 //! Commands, env values, headers and the token never appear on an ssh argv:
 //! the server only ever sees names and tool names there.
 use crate::localmcp::bridge::Bridge;
+use crate::localmcp::confirm::Broker;
 use crate::localmcp::store::{self, Entry, Registry};
 use crate::localmcp::wire;
 use std::collections::BTreeMap;
@@ -283,6 +284,9 @@ pub struct Live<R: Remote> {
     /// The plan last registered (`None`: not yet).
     registered: Option<Plan>,
     bridge: Option<Bridge>,
+    /// The local confirm authority for the whole attach: its grants outlive
+    /// a bridge restart.
+    broker: Arc<Broker>,
     /// The server socket forwarded now, and the local socket it points at.
     forwarded: Option<(String, PathBuf)>,
     retry_until: Option<Instant>,
@@ -298,8 +302,10 @@ impl<R: Remote> Live<R> {
         registry: Option<PathBuf>,
         reg: Registry,
     ) -> std::io::Result<Self> {
+        let broker = Broker::start(&base)?;
         Ok(Live {
             remote,
+            broker,
             base,
             session: session.to_string(),
             machine,
@@ -340,8 +346,13 @@ impl<R: Remote> Live<R> {
         } else if let Some(b) = &self.bridge {
             b.set_entries(plan.entries.clone());
         } else {
-            let b = Bridge::start(&self.base, &self.token, plan.entries.clone())
-                .map_err(|e| RegisterError::Other(format!("local bridge: {e}")))?;
+            let b = Bridge::start(
+                &self.base,
+                &self.token,
+                plan.entries.clone(),
+                Arc::clone(&self.broker),
+            )
+            .map_err(|e| RegisterError::Other(format!("local bridge: {e}")))?;
             self.bridge = Some(b);
         }
         let same_server_view = self.registered.as_ref().is_some_and(|r| {
@@ -413,6 +424,14 @@ impl<R: Remote> Live<R> {
         }
         self.bridge = None;
         self.remote.exit();
+    }
+}
+
+impl Forwarding {
+    /// The env vars that let the local candi client show confirm prompts
+    /// ([`crate::localmcp::confirm`]).
+    pub fn client_env(&self) -> Vec<(String, String)> {
+        self.live.lock().unwrap().broker.client_env()
     }
 }
 

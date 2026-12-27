@@ -1040,9 +1040,6 @@ fn local_mcp_detail(d: &Data, e: &Event) -> Option<String> {
     let server = e.data["server"].as_str().unwrap_or("local-?");
     let tool = e.data["tool"].as_str().unwrap_or("?");
     let mut s = format!("{who} \u{2192} {server}.{tool}");
-    if let Some(c) = e.data["confirm"].as_str() {
-        s.push_str(&format!(" (approved: {c})"));
-    }
     if let Some(a) = e.data["args"].as_str().filter(|a| !a.is_empty()) {
         s.push_str("  ");
         s.push_str(a);
@@ -3716,18 +3713,10 @@ mod tests {
             kind: jg_hook::localmcp::CALL_EVENT.into(),
             task_id: Some("t2".into()),
             agent: Some("worker-1".into()),
-            data: jg_hook::localmcp::event_data(
-                "chrome",
-                "navigate",
-                r#"{"url":"https://x"}"#,
-                Some("once"),
-            ),
+            data: jg_hook::localmcp::event_data("chrome", "navigate", r#"{"url":"https://x"}"#),
         });
         let out = render(&d, &Ui::default(), 220, 40);
-        assert!(
-            out.contains("worker-1 → local-chrome.navigate (approved: once)"),
-            "{out}"
-        );
+        assert!(out.contains("worker-1 → local-chrome.navigate"), "{out}");
         assert!(out.contains("→ local-chrome.navigate"), "{out}");
         // Old calls leave the agents view (RECENT keeps them).
         d.now = NOW + LOCAL_MCP_RECENT_SECS;

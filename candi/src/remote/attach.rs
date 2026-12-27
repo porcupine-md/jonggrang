@@ -4174,6 +4174,16 @@ mod launcher_signal_tests {
     }
 }
 
+/// Extra env for the local `client` child of `attach --remote`, set by the
+/// host binary (jonggrang: the local MCP confirm socket).
+static REMOTE_CLIENT_ENV: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// See [`REMOTE_CLIENT_ENV`]; replaces what was set before.
+pub(crate) fn set_remote_client_env(vars: Vec<(String, String)>) {
+    *REMOTE_CLIENT_ENV.lock().unwrap_or_else(|e| e.into_inner()) = vars;
+}
+
 fn configure_remote_client_environment(
     command: &mut Command,
     local_socket: &Path,
@@ -4193,6 +4203,13 @@ fn configure_remote_client_environment(
         .env(REATTACH_COMMAND_ENV_VAR, reattach_command)
         .env(REMOTE_KEYBINDINGS_ENV_VAR, keybindings.as_str())
         .env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+    for (k, v) in REMOTE_CLIENT_ENV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+    {
+        command.env(k, v);
+    }
     Ok(())
 }
 

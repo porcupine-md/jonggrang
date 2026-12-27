@@ -588,6 +588,12 @@ pub fn set_launch_prefix(args: Vec<String>) {
     let _ = LAUNCH_PREFIX.set(args);
 }
 
+/// Extra env vars for the local client process of `--remote` attaches
+/// (jonggrang passes its local MCP confirm socket). Call before [`run`].
+pub fn set_remote_client_env(vars: Vec<(String, String)>) {
+    remote::set_remote_client_env(vars);
+}
+
 /// See [`set_launch_prefix`]; empty for the standalone `candi` binary.
 pub(crate) fn launch_prefix() -> &'static [String] {
     LAUNCH_PREFIX.get().map(Vec::as_slice).unwrap_or(&[])

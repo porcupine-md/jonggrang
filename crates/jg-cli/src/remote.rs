@@ -145,6 +145,13 @@ pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Resul
     // Local MCP servers (docs/local-mcp.md): only with a non-empty local
     // registry; dropped (unregister, close) when candi returns.
     let forwarding = localmcp::start(target, &session);
+    // The local client shows the confirm prompts of the local bridge.
+    candi::set_remote_client_env(
+        forwarding
+            .as_ref()
+            .map(localmcp::Forwarding::client_env)
+            .unwrap_or_default(),
+    );
     let code = run_candi(argv);
     drop(forwarding);
     Ok(code)

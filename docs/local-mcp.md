@@ -68,21 +68,48 @@ its stderr are shown.
   at most 120 characters with secrets masked, never the full arguments.
   The board shows these calls in RECENT (`worker-1 → local-chrome.navigate`)
   and next to the agent. Details: [Guards](guards.md#local-mcp-calls).
-- **Confirm.** `jonggrang machine mcp confirm <name> on` makes each call of
-  that server's tools wait for your answer: allow once, allow this tool for
-  the rest of the agent's task (until you detach), or deny. The hook sends
-  the request (agent, server, tool, argument summary) to your machine
-  through the attach's forwarded socket, using its token. No answer within
-  60 seconds, or not attached, means deny. A server with confirm on is
-  marked `confirm: on` in `list`.
-
-> The prompt on your machine is not built yet: until it is, your bridge
-> answers every confirm request with deny, so a confirm server's calls are
-> refused.
 - **Your bridge has the last word.** It applies the tools allowlist and
   refuses JSON-RPC batches and lines that are not one JSON object itself, so
   an agent that runs `jonggrang mcp-proxy` from its shell gets no more than
   the hook allows.
+- **Your machine decides confirm**, too: see [Confirm](#confirm).
+- **What the server can and cannot do.** Agents run as the server's OS user,
+  so anything the server side does (the hook, its registration file, the
+  token next to the socket) can be bypassed by an agent on that host. It can
+  therefore open a stream with the right token and call an allowed tool of a
+  server without confirm, exactly as its `local-<name>` entry could. It
+  cannot call a tool outside the allowlist, reach a server that is not
+  forwarded, see a command, env value, URL or header, or get a confirm
+  server's call through without your answer: those checks run on your
+  machine.
+
+## Confirm
+
+`jonggrang machine mcp confirm <name> on` makes each tool call of that
+server wait for your answer. A server with confirm on is marked
+`confirm: on` in `list`.
+
+- **The bridge holds the call.** Each `tools/call` of a confirm server is
+  kept on your machine, not passed to the local server, until you answer.
+  Other messages (`initialize`, `tools/list`, notifications) pass as usual.
+  A call outside the allowlist is refused before it is asked.
+- **The prompt is in your local candi** (the client of `jonggrang attach
+  --remote`): `local-chrome.navigate — requested by worker-2 (task foo,
+  reported by server)`, a short argument summary (secrets masked) and a
+  countdown. Keys: `↵` allow once, `t` allow this tool for 10 minutes, `a`
+  allow this tool until you detach, `esc` deny ([keybindings](keybindings.md)).
+  Several requests queue; one whose connection closed disappears.
+- **No answer within 60 seconds means deny**, whether candi is focused or
+  not. A denied or timed-out call gets the JSON-RPC error "denied by the
+  user" and never reaches the local server.
+- **Grants stay on your machine**, in the attach's memory, keyed on (server,
+  tool): never by agent or task, which come from the server and are only
+  shown. They end when you detach; changing or removing a server drops its
+  grants. Nothing the server writes (a grants file, a forged agent name) can
+  make a call pass.
+- The prompt reaches the bridge through a private unix socket on your
+  machine (0600, in a 0700 dir, with its own token), never forwarded to the
+  server. Each call is asked exactly once: the server's hook no longer asks.
 
 ## How forwarding works
 
@@ -97,7 +124,7 @@ entries; with an empty registry attach is unchanged.
 3. It opens its own ssh connection to the target (a control master, with
    agent and X11 forwarding off; it may ask for your password once), and runs
    `jonggrang mcp-forward register` there with the names, tool allowlists
-   and confirm names on the command line and a fresh random token on stdin.
+   and confirm names (for display only) on the command line and a fresh random token on stdin.
    When the binary is not on the host yet (candi installs it), it retries in
    the background for two minutes.
 4. It adds a reverse forward from the server's socket to the bridge

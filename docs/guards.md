@@ -475,7 +475,6 @@ it runs:
 |---|---|
 | the session (the one `up` recorded, else `default`) has no registration for `<name>` | blocked: `LOCAL MCP: no user has forwarded local MCP server …` |
 | `<tool>` is outside the name's allowlist | blocked, naming the allowed tools |
-| the name has confirm on | the call waits for the user's answer on their own machine (see below) |
 | otherwise | allowed, and recorded |
 
 Every allowed call is a `localmcp.call` event. It holds the agent, the task,
@@ -487,21 +486,11 @@ stored. A blocked call is a `hook.blocked` event with policy `local-mcp`. The
 board shows each call in RECENT as `worker-1 → local-chrome.navigate  {…}`.
 In AGENTS, an agent's last local call stays next to it for two minutes.
 
-**Confirm.** For a server with confirm on (`jonggrang machine mcp confirm
-<name> on`), the hook sends the request (agent, server, tool, argument
-summary) through the attach's forwarded socket, using its token. The user's
-machine asks them to choose:
-
-- allow once;
-- allow for this task: later calls of the same tool in the same task pass
-  without asking, until the user detaches;
-- deny.
-
-No answer within 60 seconds is a denial. So is a user who is not attached.
-The prompt on the user's machine comes with the attach-side bridge, which
-is still being built. Until then every call of a confirm server is denied.
-Claude Code's PreToolUse hook and Codex's hooks get a 90 second timeout so
-that they wait out the full 60 seconds.
+**Confirm** is not a hook check. Agents run as the server's OS user and
+could get around the hook, so the user's own machine decides: their bridge
+holds every tool call of a confirm server until they answer in their local
+candi, and keeps the grants there. The hook never asks, so a call is asked
+once. See [Local MCP: Confirm](local-mcp.md#confirm).
 
 ## Large reads
 
