@@ -7,6 +7,81 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-27
+
+### Added
+
+- Operator MCP: `jonggrang mcp --operator` lets an outside agent such as
+  Hermes Agent or OpenClaw drive jonggrang and candi the way you do, over
+  stdio (locally, or `ssh host jonggrang mcp --operator`). Modes:
+  `--mode read-only`, `control` (default) or `full`; read-only lists only
+  read and watch tools. Scope is one candi session (`--session`) and an
+  optional project allowlist (`--project`, repeatable, or the `operator:`
+  block in the global team file). Secret guards stay on in every mode.
+  See [docs/operator-mcp.md](docs/operator-mcp.md).
+- Operator tools: projects and sessions (`projects_list`,
+  `project_open`, `project_clone`, `project_new`, `team_up`,
+  `team_down`, `session_list`, `session_move`); the team (`team_status`,
+  `task_*`, `agent_*`, `review_approve`, `review_reject`); the lead's
+  planning commands (`task_retry`, `task_revert`, `task_import`,
+  `memory_search`, `memory_get`, `team_get`, `team_set`, `layout`,
+  `board_hide`, `board_show`, `compact`, `branch`, `report`); candi
+  workspaces, tabs and panes (`workspace_*`, `tab_*`, `pane_*`,
+  `layout_apply`, `notify`); `events_wait` (long-poll for candi and
+  ledger events with a cursor), `diff` and `files_read` (refuses `.env`,
+  credentials, the bot store, `local-mcp.toml`). `candi_call`, a raw
+  candi API call, is off unless `operator.candi_call` is set, and then
+  only in full mode.
+- In control mode, risky operator actions (closing workspaces, tabs or
+  panes that are not agents', typing into a plain shell, `team_down`,
+  `session_move`, `task_revert`, `team_set`, closing a branch) ask you in
+  candi first: allow once, allow this kind for the connection, or deny.
+  No answer within `operator.confirm_timeout` (120 s) denies; nobody
+  attached denies at once.
+- Every operator action (allowed, denied, timed out) is recorded in the
+  event log with mode, client and outcome; `jonggrang events` shows
+  them.
+- `jonggrang review list|next|approve|reject` with `--json`, sharing one
+  code path and the same authority rules with the review MCP tools.
+- docs/agent-control.md: a coverage matrix of every command and candi
+  API method, its `--json` support and its MCP tools.
+- e2e/36-operator-mcp drives the operator server with a real stdio MCP
+  client across modes, confirm answers and the allowlist.
+
+### Changed
+
+- With `--json`, errors print one `{"error": ...}` line on stdout and
+  exit non-zero (2 for usage errors), so callers parse one format.
+- `jonggrang machine add|rm|rename|enable|disable|reconnect` honour
+  `--json` like `list` and `status`.
+- The lead can use the team MCP review tools too, as with the new CLI.
+- The board shows context use as tokens over the budget (e.g.
+  `42k/200k`); `status --json` adds `context_tokens`, `context_budget`
+  and `context_window`. A new team setting `context_budget` (default
+  200000) sets what counts as 100 %; `JG_CONTEXT_WINDOW` still wins.
+
+### Fixed
+
+- Context use of Claude agents is read from the current prompt size in
+  the transcript and resets after `/compact`, `/clear` or a fresh
+  restart. The board no longer shows agents as nearly full far too
+  early, and the fresh-restart and handoff rules no longer fire on stale
+  numbers.
+- Claude Code no longer quits at "Trust this folder?" on a new folder:
+  a `❯` shell prompt above the dialog fooled the auto-answer into
+  pressing Enter on "No, exit". In full automation jonggrang now
+  pre-trusts the project folder in Claude's `~/.claude.json` (or
+  `$CLAUDE_CONFIG_DIR`; never with `--ask`), and `up` restarts an agent
+  once if it quit at a startup dialog.
+
+### Docs
+
+- New docs/operator-mcp.md (quick start, modes, confirm prompt, event
+  log, security notes, Hermes Agent and OpenClaw setup, local and over
+  ssh) and docs/agent-control.md; docs/teams.md (context budget,
+  pre-trust), docs/remote.md, docs/commands.md, docs/guards.md and
+  docs/e2e.md updated.
+
 ## [0.41.0] - 2026-12-27
 
 ### Added
@@ -950,6 +1025,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.42.0]: https://github.com/porcupine-md/jonggrang/compare/v0.41.0...v0.42.0
 [0.41.0]: https://github.com/porcupine-md/jonggrang/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/porcupine-md/jonggrang/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/porcupine-md/jonggrang/compare/v0.39.0...v0.39.1

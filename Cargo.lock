@@ -1122,7 +1122,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jg-cli"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "candi",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "jg-core"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "globset",
  "jg-hook",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "jg-hook"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "globset",
  "jg-proto",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "jg-link"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "jg-proto",
  "rusqlite",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "jg-mcp"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "jg-core",
  "jg-hook",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "jg-proto"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "candi",
  "jg-proto",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "jg-runtime"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "jg-proto",
  "serde",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "jg-view"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "ignore",
