@@ -440,6 +440,10 @@ pub(crate) enum JonggrangPurpose {
     /// The picker's `up --session S --no-interactive` for the project `id`
     /// of `project_ups`: a loading screen, then the team's space.
     ProjectUp { id: u64 },
+    /// The picker's Clone from git…: `--json projects clone URL` for the
+    /// project `id` of `project_ups` (its loading screen shows git's
+    /// progress); success runs `up` in the clone.
+    ProjectClone { id: u64 },
     /// The picker's "already running in session X. Open it?": `up --session
     /// X` focuses the team's space there; then switch to `session`.
     ProjectSwitch { session: String },
@@ -1166,8 +1170,11 @@ impl ClientShellState {
                         let entry = &mut self.jonggrang_jobs[index];
                         entry.polling = false;
                         entry.next_poll = std::time::Instant::now() + JONGGRANG_POLL_INTERVAL;
-                        if let (JonggrangPurpose::ProjectUp { id }, Some(progress)) =
-                            (&entry.purpose, progress)
+                        if let (
+                            JonggrangPurpose::ProjectUp { id }
+                            | JonggrangPurpose::ProjectClone { id },
+                            Some(progress),
+                        ) = (&entry.purpose, progress)
                         {
                             let id = *id;
                             return (self.project_up_progress(id, progress), Vec::new());
@@ -1181,6 +1188,9 @@ impl ClientShellState {
                         let entry = self.jonggrang_jobs.remove(index);
                         if let JonggrangPurpose::ProjectUp { id } = entry.purpose {
                             return self.project_up_finished(id, Ok(outcome));
+                        }
+                        if let JonggrangPurpose::ProjectClone { id } = entry.purpose {
+                            return self.project_clone_finished(id, Ok(outcome));
                         }
                         if entry.purpose.is_team() {
                             let result = outcome_summary(&outcome).map(|_| outcome.stdout.clone());
@@ -1249,6 +1259,12 @@ impl ClientShellState {
                 .unwrap_or_else(|| "jonggrang up did not run".to_owned());
             return self.project_up_finished(*id, Err(error));
         }
+        if let JonggrangPurpose::ProjectClone { id } = purpose {
+            let error = result
+                .err()
+                .unwrap_or_else(|| "jonggrang projects clone did not run".to_owned());
+            return self.project_clone_finished(*id, Err(error));
+        }
         if let JonggrangPurpose::MoveSession { session, title } = purpose {
             return self.move_session_finished(session, title, result, stdout.as_deref());
         }
@@ -1279,6 +1295,7 @@ impl ClientShellState {
                 | JonggrangPurpose::Projects
                 | JonggrangPurpose::PickerFiles { .. }
                 | JonggrangPurpose::ProjectUp { .. }
+                | JonggrangPurpose::ProjectClone { .. }
                 | JonggrangPurpose::ProjectSwitch { .. }
                 | JonggrangPurpose::MoveSession { .. },
                 _,

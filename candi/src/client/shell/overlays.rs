@@ -1511,6 +1511,14 @@ fn render_project_picker(
             )
         }
         PickerView::New { .. } => ("New project", "tab next field  ↵ create  esc back", None),
+        PickerView::Clone { input, .. } => {
+            lines.push(line(format!("  {}", v.clone_hint()), dim));
+            (
+                "Clone from git: Repository URL or owner/repo",
+                "↵ clone and open  esc back",
+                Some(("repo", input)),
+            )
+        }
         PickerView::ConfirmSwitch { .. } => return None,
     };
 

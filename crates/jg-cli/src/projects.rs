@@ -73,6 +73,10 @@ pub enum ProjectsCmd {
         /// Clone into this folder instead (absolute, or `~`/`~/…`).
         #[arg(long)]
         dir: Option<String>,
+        /// Clone nothing: print where it would go (with --json also
+        /// `existing`, `clone_dir` and this machine's `host`).
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -371,7 +375,9 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
     match &cmd {
         ProjectsCmd::Ls { dir, prefix } => return browse::run_ls(dir, prefix.as_deref(), json),
         ProjectsCmd::New { parent, name } => return browse::run_new(parent, name, json),
-        ProjectsCmd::Clone { url, dir } => return clone::run(url, dir.as_deref(), json),
+        ProjectsCmd::Clone { url, dir, dry_run } => {
+            return clone::run(url, dir.as_deref(), *dry_run, json)
+        }
         _ => {}
     }
     let file = global_path().context("neither $XDG_CONFIG_HOME nor $HOME is set")?;

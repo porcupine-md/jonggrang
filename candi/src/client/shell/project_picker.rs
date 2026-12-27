@@ -4,7 +4,9 @@
 //! on the server through `jonggrang.exec` like every other jonggrang
 //! command), then three fixed rows: "Browse folder…" (type a path, tab
 //! completes directories), "New project…" (name + parent, creates the folder
-//! and runs `git init`) and "Empty shell" (the old new-workspace behaviour).
+//! and runs `git init`), "Clone from git…" (a repository URL, cloned into the
+//! clone folder on the server, then started like a stopped project) and
+//! "Empty shell" (the old new-workspace behaviour).
 //! The picker ends at a [`PickerAction`]; [`ClientShellState::run_picker_action`]
 //! carries it out: a project starts its team with `jonggrang up` (`up.rs`).
 //!
@@ -28,6 +30,13 @@ pub(in crate::client::shell) enum PickerAction {
     OpenProject { path: PathBuf },
     /// A folder the picker just created (and ran `git init` in).
     NewProject { path: PathBuf },
+    /// "Clone from git…": clone `url` on the server (`projects clone`),
+    /// then start it; `name` is the expected folder name (the title of the
+    /// loading space until the server names it).
+    CloneRepo { url: String, name: String },
+    /// "Clone from git…" for a repository already cloned in the clone
+    /// folder: open that clone (with a one-line notice).
+    OpenExistingClone { path: PathBuf },
     /// A recent project whose team runs in this candi session: its space.
     FocusWorkspace { workspace: String },
     /// A recent project whose team runs in another candi session, confirmed:
@@ -186,17 +195,23 @@ pub(in crate::client::shell) enum RecentState {
 pub(in crate::client::shell) enum FixedRow {
     Browse,
     NewProject,
+    Clone,
     EmptyShell,
 }
 
 impl FixedRow {
-    pub(in crate::client::shell) const ALL: [FixedRow; 3] =
-        [FixedRow::Browse, FixedRow::NewProject, FixedRow::EmptyShell];
+    pub(in crate::client::shell) const ALL: [FixedRow; 4] = [
+        FixedRow::Browse,
+        FixedRow::NewProject,
+        FixedRow::Clone,
+        FixedRow::EmptyShell,
+    ];
 
     pub(in crate::client::shell) fn label(self) -> &'static str {
         match self {
             FixedRow::Browse => "Browse folder…",
             FixedRow::NewProject => "New project…",
+            FixedRow::Clone => "Clone from git…",
             FixedRow::EmptyShell => "Empty shell",
         }
     }
@@ -234,6 +249,13 @@ pub(in crate::client::shell) enum PickerView {
         parent: TextEditor,
         focus: NewField,
     },
+    /// "Clone from git…": the repository URL, and where the server says it
+    /// would land (`projects clone --dry-run`, asked while typing).
+    Clone {
+        input: TextEditor,
+        /// The server's plan for the URL typed when it was asked.
+        plan: Option<ClonePlan>,
+    },
     /// "<name> is already running in session X. Open it?"
     ConfirmSwitch {
         name: String,
@@ -253,6 +275,18 @@ pub(in crate::client::shell) struct Listing {
     pub(in crate::client::shell) truncated: bool,
 }
 
+/// `projects clone URL --dry-run`'s answer for the URL `url` (as typed,
+/// trimmed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) struct ClonePlan {
+    pub(in crate::client::shell) url: String,
+    /// The folder it would clone into (or the clone already there).
+    pub(in crate::client::shell) path: String,
+    pub(in crate::client::shell) name: String,
+    /// A clone of the same remote is already there: ↵ opens it.
+    pub(in crate::client::shell) existing: bool,
+}
+
 /// A `projects ls|new` request of the picker (`JonggrangPurpose::PickerFiles`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FilesQuery {
@@ -266,6 +300,8 @@ pub(crate) enum FilesQuery {
     Open { seq: u64 },
     /// ↵ in New project: create the folder.
     Create { seq: u64 },
+    /// Clone from git: where would `url` land (`projects clone --dry-run`).
+    ClonePlan { seq: u64, url: String },
 }
 
 impl FilesQuery {
@@ -273,7 +309,8 @@ impl FilesQuery {
         match self {
             FilesQuery::List { seq, .. }
             | FilesQuery::Open { seq }
-            | FilesQuery::Create { seq } => *seq,
+            | FilesQuery::Create { seq }
+            | FilesQuery::ClonePlan { seq, .. } => *seq,
         }
     }
 }
@@ -303,6 +340,13 @@ pub(in crate::client::shell) struct ProjectPickerOverlay {
     pub(in crate::client::shell) pending: Option<FilesQuery>,
     /// "Opening…" / "Creating…" while ↵ waits for the server.
     pub(in crate::client::shell) busy: Option<&'static str>,
+    /// The server's clone folder, from the last `projects clone --dry-run`.
+    pub(in crate::client::shell) clone_dir: Option<String>,
+    /// The server's host name, from the same answer.
+    pub(in crate::client::shell) host: Option<String>,
+    /// This client is `jonggrang attach --remote`: the server is another
+    /// machine (Clone from git… names its host).
+    pub(in crate::client::shell) remote_client: bool,
     next_seq: u64,
 }
 
@@ -319,6 +363,9 @@ impl ProjectPickerOverlay {
             outbox: None,
             pending: None,
             busy: None,
+            clone_dir: None,
+            host: None,
+            remote_client: false,
             next_seq: 0,
         }
     }
@@ -441,6 +488,124 @@ impl ProjectPickerOverlay {
         self.busy = None;
     }
 
+    /// "Clone from git…": the URL input, prefilled with `url` (`e` edit
+    /// from a failed clone).
+    pub(in crate::client::shell) fn open_clone(&mut self, url: &str) {
+        self.view = PickerView::Clone {
+            input: TextEditor::new(url, false),
+            plan: None,
+        };
+        self.error = None;
+        self.busy = None;
+        self.clone_changed(std::time::Duration::ZERO);
+    }
+
+    /// The clone URL changed: ask the server where it would land after
+    /// `delay` (nothing to ask for a URL the allowlist refuses).
+    fn clone_changed(&mut self, delay: std::time::Duration) {
+        let PickerView::Clone { input, .. } = &self.view else {
+            return;
+        };
+        let url = input.as_str().trim().to_owned();
+        let args = clone_plan_args(&url);
+        if url.is_empty() || !crate::api::schema::jonggrang_exec_allowed(&args) {
+            self.outbox = None;
+            return;
+        }
+        let query = FilesQuery::ClonePlan {
+            seq: self.seq(),
+            url,
+        };
+        self.outbox = Some((query, args, std::time::Instant::now() + delay));
+    }
+
+    /// Where the typed URL would land, for the dim line under the input:
+    /// `clones into ~/workspaces/<name> on this machine`.
+    pub(in crate::client::shell) fn clone_hint(&self) -> String {
+        let PickerView::Clone { input, plan } = &self.view else {
+            return String::new();
+        };
+        let short = |path: &str| crate::client::shell::sessions::shorten_home(path, &self.home);
+        let place = match (self.remote_client, self.host.as_deref()) {
+            (false, _) => "this machine".to_owned(),
+            (true, Some(host)) if !host.is_empty() => host.to_owned(),
+            (true, _) => "the server".to_owned(),
+        };
+        let url = input.as_str().trim();
+        if let Some(plan) = plan.as_ref().filter(|plan| plan.url == url) {
+            if plan.existing {
+                return format!(
+                    "already cloned in {} on {place}: ↵ opens it",
+                    short(&plan.path)
+                );
+            }
+            return format!("clones into {} on {place}", short(&plan.path));
+        }
+        let dir = self
+            .clone_dir
+            .as_deref()
+            .map(short)
+            .unwrap_or_else(|| "~/workspaces".to_owned());
+        let name = if url.is_empty() {
+            "<name>".to_owned()
+        } else {
+            repo_name(url)
+        };
+        format!("clones into {dir}/{name} on {place}")
+    }
+
+    fn clone_key(&mut self, key: &crate::input::TerminalKey) -> KeyResult {
+        let PickerView::Clone { input, plan } = &mut self.view else {
+            return KeyResult::Ignored;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.view = PickerView::List;
+                self.error = None;
+                self.busy = None;
+                self.outbox = None;
+                self.pending = None;
+                return KeyResult::Repaint;
+            }
+            KeyCode::Enter => {
+                let url = input.as_str().trim().to_owned();
+                if url.is_empty() {
+                    self.error = Some("type a repository URL or owner/repo".to_owned());
+                    return KeyResult::Repaint;
+                }
+                if !crate::api::schema::jonggrang_exec_allowed(&clone_args(&url)) {
+                    self.error = Some(
+                        "not a git URL: use https://…, ssh://…, git@host:owner/repo, \
+                         file://…, an absolute path or owner/repo"
+                            .to_owned(),
+                    );
+                    return KeyResult::Repaint;
+                }
+                return match plan.as_ref().filter(|plan| plan.url == url) {
+                    Some(plan) if plan.existing => {
+                        KeyResult::Done(PickerAction::OpenExistingClone {
+                            path: PathBuf::from(&plan.path),
+                        })
+                    }
+                    Some(plan) => KeyResult::Done(PickerAction::CloneRepo {
+                        name: plan.name.clone(),
+                        url,
+                    }),
+                    None => KeyResult::Done(PickerAction::CloneRepo {
+                        name: repo_name(&url),
+                        url,
+                    }),
+                };
+            }
+            _ => {}
+        }
+        if input.handle_key(key) == Some(true) {
+            self.error = None;
+            self.clone_changed(BROWSE_DEBOUNCE);
+        }
+        KeyResult::Repaint
+    }
+
     /// The Browse input changed: matches from the last answer when it still
     /// covers the typed text, else ask the server after `delay`.
     fn browse_changed(&mut self, delay: std::time::Duration) {
@@ -512,6 +677,7 @@ impl ProjectPickerOverlay {
             PickerView::List => self.list_key(key),
             PickerView::Browse { .. } => self.browse_key(key),
             PickerView::New { .. } => self.new_key(key),
+            PickerView::Clone { .. } => self.clone_key(key),
             PickerView::ConfirmSwitch { session, path, .. } => match key.code {
                 KeyCode::Esc => {
                     self.view = PickerView::List;
@@ -553,6 +719,10 @@ impl ProjectPickerOverlay {
                     }
                     Some(PickerRow::Fixed(FixedRow::NewProject)) => {
                         self.open_new();
+                        KeyResult::Repaint
+                    }
+                    Some(PickerRow::Fixed(FixedRow::Clone)) => {
+                        self.open_clone("");
                         KeyResult::Repaint
                     }
                     Some(PickerRow::Fixed(FixedRow::EmptyShell)) => {
@@ -712,6 +882,11 @@ impl ProjectPickerOverlay {
                     NewField::Name => name.insert(text),
                     NewField::Parent => parent.insert(text),
                 };
+            }
+            PickerView::Clone { input, .. } => {
+                if input.insert(text) {
+                    self.clone_changed(BROWSE_DEBOUNCE);
+                }
             }
             PickerView::ConfirmSwitch { .. } => {}
         }
@@ -926,6 +1101,75 @@ pub(in crate::client::shell) fn new_args(name: &str, parent: &str) -> Result<Vec
     }
 }
 
+/// `--json projects clone <url>` (the clone itself).
+pub(in crate::client::shell) fn clone_args(url: &str) -> Vec<String> {
+    ["--json", "projects", "clone", url]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// `--json projects clone <url> --dry-run` (where it would land).
+pub(in crate::client::shell) fn clone_plan_args(url: &str) -> Vec<String> {
+    let mut args = clone_args(url);
+    args.push("--dry-run".to_owned());
+    args
+}
+
+/// `projects clone [--dry-run]`'s answer: `{path, name, existing, …}`
+/// (with `--dry-run` also `clone_dir` and `host`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) struct CloneAnswer {
+    pub(in crate::client::shell) path: String,
+    pub(in crate::client::shell) name: String,
+    pub(in crate::client::shell) existing: bool,
+    pub(in crate::client::shell) clone_dir: Option<String>,
+    pub(in crate::client::shell) host: Option<String>,
+}
+
+pub(in crate::client::shell) fn parse_clone(stdout: &str) -> Option<CloneAnswer> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let path = v.get("path")?.as_str()?.to_owned();
+    if path.is_empty() {
+        return None;
+    }
+    let text = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_owned);
+    Some(CloneAnswer {
+        name: text("name")
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| repo_name(&path)),
+        existing: v.get("existing").and_then(|x| x.as_bool()).unwrap_or(false),
+        clone_dir: text("clone_dir"),
+        host: text("host"),
+        path,
+    })
+}
+
+/// The folder name the server gives a clone of `url` (a guess until it
+/// answers): its last path segment, `.git` stripped, other characters than
+/// `[A-Za-z0-9._-]` turned into `-` (crates/jg-cli/src/projects/clone.rs
+/// `repo_name`).
+pub(in crate::client::shell) fn repo_name(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let last = trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed);
+    let last = last.strip_suffix(".git").unwrap_or(last);
+    let name: String = last
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_start_matches(['.', '-']);
+    if name.is_empty() {
+        "repo".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
 /// Tab: the longest common prefix of the matches (at least what was typed);
 /// the typed text when nothing matches.
 pub(in crate::client::shell) fn complete_dir(typed: &str, matches: &[String]) -> String {
@@ -1023,6 +1267,7 @@ impl ClientShellState {
             home_dir()
         };
         let mut picker = ProjectPickerOverlay::new(home, recent);
+        picker.remote_client = self.remote_client;
         picker.session = crate::client::session_switch::current_session_name();
         self.overlay = Some(ClientShellOverlay::ProjectPicker(Box::new(picker)));
         if can_ask {
@@ -1129,6 +1374,26 @@ impl ClientShellState {
                     return (true, Vec::new());
                 }
             },
+            FilesQuery::ClonePlan { url, .. } => {
+                // A refused URL leaves the guess in place: errors show on ↵.
+                if let Some(answer) = stdout.as_deref().and_then(parse_clone) {
+                    if answer.clone_dir.is_some() {
+                        picker.clone_dir = answer.clone_dir.clone();
+                    }
+                    if answer.host.is_some() {
+                        picker.host = answer.host.clone();
+                    }
+                    if let PickerView::Clone { plan, .. } = &mut picker.view {
+                        *plan = Some(ClonePlan {
+                            url: url.clone(),
+                            path: answer.path,
+                            name: answer.name,
+                            existing: answer.existing,
+                        });
+                    }
+                }
+                return (true, Vec::new());
+            }
             FilesQuery::Create { .. } => match stdout.as_deref().and_then(parse_new) {
                 Some(path) => PickerAction::NewProject { path },
                 None => {
@@ -1196,6 +1461,18 @@ impl ClientShellState {
                 let here = crate::client::session_switch::current_session_name();
                 let root = path.to_string_lossy().into_owned();
                 self.preview_move_session(root, &here, outcome);
+            }
+            PickerAction::CloneRepo { url, name } => {
+                self.start_project_clone(url, name, outcome);
+            }
+            PickerAction::OpenExistingClone { path } => {
+                self.jonggrang_notice_with(
+                    ClientEndpointNoticeKind::Info,
+                    "Open project",
+                    &format!("Already cloned: opening {}", path.display()),
+                    5,
+                );
+                self.start_project_up(path, outcome);
             }
             PickerAction::EmptyShell => self.new_empty_workspace(outcome),
         }

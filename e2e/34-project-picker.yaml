@@ -72,7 +72,7 @@ steps:
   - name: ctrl+b N opens the picker with Recent
     run: $T send-keys -t term C-b N
   - wait: $T capture-pane -p -t term
-    expect: '(?s)Open project.*filter.*Recent\s.*/other\s+running in session jg-e2e-.*/demo-app\s.*Browse folder….*New project….*Empty shell.*↑↓ move  ↵ open  esc cancel'
+    expect: '(?s)Open project.*filter.*Recent\s.*/other\s+running in session jg-e2e-.*/demo-app\s.*Browse folder….*New project….*Clone from git….*Empty shell.*↑↓ move  ↵ open  esc cancel'
     timeout: 20
   - run: $SHOT >$E2E_SANDBOX/shots/picker.ans
 
@@ -108,12 +108,14 @@ steps:
     run: cat "$E2E_SANDBOX/demo-app/.jonggrang/runtime.json"
     expect: '"session": "${E2E_SESSION}"'
 
-  - name: New project… (two rows up from the top) asks a name
+  - name: New project… (three rows up from the top) asks a name
     run: $T send-keys -t term C-b N
   - wait: $T capture-pane -p -t term
     expect: '(?s)Recent\s.*Empty shell'
     timeout: 20
-  - run: $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+  - run: >-
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 &&
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
   - wait: $T capture-pane -p -t term
     expect: '(?s)New project.*tab next field  ↵ create  esc back'
     timeout: 10
@@ -186,7 +188,7 @@ steps:
   - name: the picker's Recent lists the existing projects (discovered)
     run: $T send-keys -t term Escape && sleep 0.3 && $T send-keys -t term C-b N
   - wait: $T capture-pane -p -t term
-    expect: '(?s)Recent\s.*/other\s+running in session jg-e2e-.*Browse folder….*New project….*Empty shell'
+    expect: '(?s)Recent\s.*/other\s+running in session jg-e2e-.*Browse folder….*New project….*Clone from git….*Empty shell'
     not_expect: 'No recent projects yet'
     timeout: 20
   - wait: $T capture-pane -p -t term
@@ -202,10 +204,10 @@ steps:
   - name: discovery wrote projects.json back
     run: cat "$XDG_CONFIG_HOME/jonggrang/projects.json"
     expect: 'demo-app'
-  - name: Browse folder… (three rows up from the top) lists the server's folders
+  - name: Browse folder… (four rows up from the top) lists the server's folders
     run: >-
       $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 &&
-      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
   - wait: $T capture-pane -p -t term
     expect: '(?s)Browse folder.*path.*~/.*tab complete  ↑↓ choose  ↵ open  esc back'
     timeout: 10
@@ -245,26 +247,28 @@ steps:
   - name: its picker has Recent, Browse folder… and New project…
     run: $T send-keys -t remote C-b N
   - wait: $T capture-pane -p -t remote
-    expect: '(?s)Recent\s.*/demo-app\s.*Browse folder….*New project….*Empty shell'
+    expect: '(?s)Recent\s.*/demo-app\s.*Browse folder….*New project….*Clone from git….*Empty shell'
     timeout: 20
   - run: $T capture-pane -e -p -t remote >$E2E_SANDBOX/shots/remote-picker.ans
   - name: Browse lists the server's folders
     run: >-
       $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 &&
-      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter && sleep 0.5 &&
+      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter && sleep 0.5 &&
       $T send-keys -t remote C-u && sleep 0.3 && $T send-keys -t remote -l "$E2E_SANDBOX/"
   - wait: $T capture-pane -p -t remote
     expect: '(?s)Browse folder.*/demo-app/.*/fresh/.*/other/.*/repo/'
     not_expect: 'no matching folders|looking…'
     timeout: 15
-  - name: esc twice closes the picker; reopened, New project… (two rows up)
+  - name: esc twice closes the picker; reopened, New project… (three rows up)
     run: >-
       $T send-keys -t remote Escape && sleep 0.3 && $T send-keys -t remote Escape && sleep 0.5 &&
       $T send-keys -t remote C-b N
   - wait: $T capture-pane -p -t remote
     expect: '(?s)Recent\s.*/demo-app\s.*Empty shell'
     timeout: 20
-  - run: $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter
+  - run: >-
+      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Up && sleep 0.3 &&
+      $T send-keys -t remote Up && sleep 0.3 && $T send-keys -t remote Enter
   - wait: $T capture-pane -p -t remote
     expect: '(?s)New project.*tab next field  ↵ create  esc back'
     timeout: 10

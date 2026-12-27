@@ -15,6 +15,12 @@
 //! little gain. When `up` fails, the loading screen shows the error and
 //! output with `r` retry, `s` shell (drop the screen: the placeholder's shell
 //! is already in the project directory) and `esc` close.
+//!
+//! "Clone from git…" adds a first phase to the same loading space: it is
+//! titled "Cloning <name>…" and shows git's progress lines while the server
+//! runs `jonggrang --json projects clone <url>`; then `dir` becomes the
+//! clone and `up` runs as above. A failed clone offers `r` retry, `e` edit
+//! the URL (back to the picker) and `esc` close.
 
 use super::*;
 use crate::api::schema::{JonggrangExecOutcome, Method, ResponseResult};
@@ -33,6 +39,15 @@ pub(in crate::client::shell) enum ProjectUpStatus {
     Failed(String),
     /// `up` succeeded before the placeholder's id arrived: close it then.
     Finished,
+}
+
+/// What the loading space is waiting for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) enum ProjectPhase {
+    /// `projects clone <url>` (Clone from git…), then `up`.
+    Cloning { url: String },
+    /// `up`.
+    Up,
 }
 
 /// The placeholder space.
@@ -59,6 +74,7 @@ pub(in crate::client::shell) struct ProjectUp {
     pub(in crate::client::shell) progress: String,
     pub(in crate::client::shell) status: ProjectUpStatus,
     pub(in crate::client::shell) started: std::time::Instant,
+    pub(in crate::client::shell) phase: ProjectPhase,
 }
 
 /// `up --session SESSION --no-interactive` (the server adds `--root`).
@@ -86,12 +102,16 @@ pub(in crate::client::shell) fn spinner_frame(now: std::time::Instant, up: &Proj
     (now.saturating_duration_since(up.started).as_millis() / 100) as usize % SPINNER.len()
 }
 
-/// Last non-empty lines of `text`, at most `max`.
+/// Last non-empty lines of `text`, at most `max`. A line git redraws with
+/// `\r` (its progress counters) counts as its last state.
 fn last_lines(text: &str, max: usize) -> Vec<&str> {
     let lines: Vec<&str> = text
         .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            line.split('\r')
+                .map(str::trim_end)
+                .rfind(|part| !part.trim().is_empty())
+        })
         .collect();
     lines[lines.len().saturating_sub(max)..].to_vec()
 }
@@ -128,7 +148,23 @@ pub(in crate::client::shell) fn render_project_up(
     let accent = Style::default().fg(p.accent).bg(p.panel_bg);
     // (text, style)
     let mut lines: Vec<(String, Style)> = Vec::new();
+    let cloning = matches!(up.phase, ProjectPhase::Cloning { .. });
     match &up.status {
+        ProjectUpStatus::Failed(message) if cloning => {
+            lines.push((format!("✗ Could not clone {}", up.name), title));
+            lines.push((up.dir.clone(), dim));
+            lines.push((String::new(), bg));
+            for line in last_lines(message, 6) {
+                lines.push((line.to_owned(), error));
+            }
+            let tail = last_lines(&up.progress, TAIL_LINES);
+            if !tail.is_empty() {
+                lines.push((String::new(), bg));
+                lines.extend(tail.into_iter().map(|line| (line.to_owned(), dim)));
+            }
+            lines.push((String::new(), bg));
+            lines.push(("r retry   e edit URL   esc close".to_owned(), accent));
+        }
         ProjectUpStatus::Failed(message) => {
             lines.push((
                 format!("✗ Could not start {} (jonggrang up)", up.name),
@@ -148,14 +184,12 @@ pub(in crate::client::shell) fn render_project_up(
             lines.push(("r retry   s shell   esc close".to_owned(), accent));
         }
         _ => {
-            lines.push((
-                format!(
-                    "{} Initializing {}… (jonggrang up)",
-                    SPINNER[frame % SPINNER.len()],
-                    up.name
-                ),
-                title,
-            ));
+            let doing = if cloning {
+                format!("Cloning {}…", up.name)
+            } else {
+                format!("Initializing {}… (jonggrang up)", up.name)
+            };
+            lines.push((format!("{} {doing}", SPINNER[frame % SPINNER.len()]), title));
             lines.push((up.dir.clone(), dim));
             let tail = last_lines(&up.progress, TAIL_LINES);
             if !tail.is_empty() {
@@ -226,6 +260,7 @@ impl ClientShellState {
             progress: String::new(),
             status: ProjectUpStatus::Running,
             started: std::time::Instant::now(),
+            phase: ProjectPhase::Up,
         });
         if !self.push_endpoint_method_with_kind(
             create,
@@ -242,6 +277,142 @@ impl ClientShellState {
             outcome,
         );
         outcome.repaint = true;
+    }
+
+    /// Clone from git…: a placeholder space titled after the repository with
+    /// the loading screen at once, and `projects clone <url>` on the server;
+    /// [`Self::project_clone_finished`] then runs `up` in the clone.
+    pub(in crate::client::shell) fn start_project_clone(
+        &mut self,
+        url: String,
+        name: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        let args = super::clone_args(&url);
+        let exec = Method::JonggrangExec(crate::api::schema::JonggrangExecParams {
+            root: "/".to_owned(),
+            args: args.clone(),
+        });
+        outcome.repaint = true;
+        if !self.endpoint_is_online(&self.active_endpoint_id)
+            || !self.supports_endpoint_method(&exec)
+        {
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                NOTICE_TITLE,
+                "This server cannot run jonggrang: nothing was cloned.",
+                6,
+            );
+            return;
+        }
+        let session = crate::client::session_switch::current_session_name();
+        self.project_up_next = self.project_up_next.wrapping_add(1);
+        let id = self.project_up_next;
+        self.project_ups.push(ProjectUp {
+            id,
+            name: name.clone(),
+            dir: url.clone(),
+            session,
+            endpoint_id: self.active_endpoint_id.clone(),
+            placeholder: Placeholder::Creating,
+            progress: String::new(),
+            status: ProjectUpStatus::Running,
+            started: std::time::Instant::now(),
+            phase: ProjectPhase::Cloning { url },
+        });
+        // The clone does not exist yet: the placeholder's shell starts
+        // where a new space would.
+        let create = Method::WorkspaceCreate(crate::api::schema::WorkspaceCreateParams {
+            source_workspace_id: self.workspace_action_id(),
+            cwd: None,
+            focus: true,
+            label: Some(name),
+            env: Default::default(),
+            worktree: false,
+        });
+        if !self.push_endpoint_method_with_kind(
+            create,
+            PendingEndpointKind::ProjectPlaceholder { id },
+            outcome,
+        ) {
+            self.project_ups.retain(|up| up.id != id);
+            return;
+        }
+        self.start_jonggrang(
+            "/".to_owned(),
+            args,
+            super::super::super::jonggrang::JonggrangPurpose::ProjectClone { id },
+            outcome,
+        );
+    }
+
+    /// `projects clone` ended: `Ok(outcome)` when it ran, `Err(text)` when
+    /// it did not. Success moves the loading space on to `up` in the clone.
+    pub(in crate::client::shell) fn project_clone_finished(
+        &mut self,
+        id: u64,
+        result: Result<JonggrangExecOutcome, String>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        let Some(index) = self.project_up_index(id) else {
+            return (false, Vec::new());
+        };
+        let mut outcome = ClientShellInput::default();
+        let (error, output) = match result {
+            Ok(done) if done.success => match super::parse_clone(&done.stdout) {
+                Some(answer) => {
+                    let up = &mut self.project_ups[index];
+                    up.dir = answer.path.clone();
+                    up.name = answer.name;
+                    up.phase = ProjectPhase::Up;
+                    up.progress.clear();
+                    up.started = std::time::Instant::now();
+                    let (dir, session) = (up.dir.clone(), up.session.clone());
+                    if answer.existing {
+                        self.jonggrang_notice_with(
+                            ClientEndpointNoticeKind::Info,
+                            NOTICE_TITLE,
+                            &format!("Already cloned: opening {}", answer.path),
+                            5,
+                        );
+                    }
+                    self.start_jonggrang(
+                        dir,
+                        up_args(&session),
+                        super::super::super::jonggrang::JonggrangPurpose::ProjectUp { id },
+                        &mut outcome,
+                    );
+                    return (true, outcome.actions);
+                }
+                None => (
+                    "the server gave an unexpected answer".to_owned(),
+                    format!("{}\n{}", done.stdout, done.stderr),
+                ),
+            },
+            Ok(done) => {
+                let error = super::super::super::jonggrang::outcome_summary(&done)
+                    .err()
+                    .unwrap_or_else(|| "git clone failed".to_owned());
+                (error, done.stderr)
+            }
+            Err(error) => (error, String::new()),
+        };
+        let up = &mut self.project_ups[index];
+        if up.placeholder == Placeholder::Failed {
+            let name = up.name.clone();
+            self.project_ups.remove(index);
+            self.jonggrang_notice_with(
+                ClientEndpointNoticeKind::Rejected,
+                &format!("Cloning {name} failed"),
+                &error,
+                12,
+            );
+            return (true, Vec::new());
+        }
+        if !output.trim().is_empty() {
+            up.progress = output;
+        }
+        up.status = ProjectUpStatus::Failed(error);
+        (true, Vec::new())
     }
 
     /// Case b, confirmed: `up --session X` focuses the team's space in X
@@ -532,6 +703,43 @@ impl ClientShellState {
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
+            return true;
+        }
+        if let ProjectPhase::Cloning { url } = self.project_ups[index].phase.clone() {
+            match key.code {
+                KeyCode::Char('r') => {
+                    let up = &mut self.project_ups[index];
+                    up.status = ProjectUpStatus::Running;
+                    up.progress.clear();
+                    up.started = std::time::Instant::now();
+                    let id = up.id;
+                    self.start_jonggrang(
+                        "/".to_owned(),
+                        super::clone_args(&url),
+                        super::super::super::jonggrang::JonggrangPurpose::ProjectClone { id },
+                        outcome,
+                    );
+                }
+                KeyCode::Char('e') => {
+                    let up = self.project_ups.remove(index);
+                    if let Placeholder::Created(placeholder) = up.placeholder {
+                        self.close_workspace(placeholder, outcome);
+                    }
+                    self.open_project_picker(outcome);
+                    if let Some(ClientShellOverlay::ProjectPicker(picker)) = self.overlay.as_mut() {
+                        picker.open_clone(&url);
+                    }
+                    self.tick_project_picker(std::time::Instant::now(), outcome);
+                }
+                KeyCode::Esc => {
+                    let up = self.project_ups.remove(index);
+                    if let Placeholder::Created(placeholder) = up.placeholder {
+                        self.close_workspace(placeholder, outcome);
+                    }
+                }
+                _ => return true,
+            }
+            outcome.repaint = true;
             return true;
         }
         match key.code {

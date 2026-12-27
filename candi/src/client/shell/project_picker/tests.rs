@@ -70,7 +70,16 @@ fn list_rows_are_filtered_recent_then_the_fixed_rows() {
         ]),
     );
     let fixed = FixedRow::ALL.map(PickerRow::Fixed);
-    assert_eq!(picker.rows().len(), 5);
+    assert_eq!(picker.rows().len(), 6);
+    assert_eq!(
+        FixedRow::ALL.map(FixedRow::label),
+        [
+            "Browse folder…",
+            "New project…",
+            "Clone from git…",
+            "Empty shell"
+        ]
+    );
     for k in typed("two") {
         picker.handle_key(&k);
     }
@@ -1172,4 +1181,300 @@ fn a_long_path_is_cut_and_the_status_stays_whole() {
     assert!(end.ends_with("session"), "the session's end shows: {row:?}");
     assert!(row.contains("project"), "{row:?}");
     assert!(row.contains('…'), "{row:?}");
+}
+
+// ── Clone from git… ──────────────────────────────────────────────────────
+
+#[test]
+fn clone_helpers_name_parse_and_build_allowed_args() {
+    assert_eq!(repo_name("https://github.com/a/shop.git"), "shop");
+    assert_eq!(repo_name("git@host:owner/my repo/"), "my-repo");
+    assert_eq!(repo_name("owner/repo"), "repo");
+    assert_eq!(repo_name("https://h/.git"), "repo");
+    assert!(crate::api::schema::jonggrang_exec_allowed(&clone_args(
+        "owner/repo"
+    )));
+    assert!(crate::api::schema::jonggrang_exec_allowed(
+        &clone_plan_args("owner/repo")
+    ));
+    assert!(!crate::api::schema::jonggrang_exec_allowed(
+        &clone_plan_args("ext::sh")
+    ));
+    let answer = parse_clone(
+        r#"{"path":"/s/ws/shop","name":"shop","existing":true,"url":"u","clone_dir":"/s/ws","host":"box"}"#,
+    )
+    .unwrap();
+    assert_eq!(answer.path, "/s/ws/shop");
+    assert!(answer.existing);
+    assert_eq!(answer.clone_dir.as_deref(), Some("/s/ws"));
+    assert_eq!(answer.host.as_deref(), Some("box"));
+    assert_eq!(parse_clone(r#"{"path":""}"#), None);
+    assert_eq!(parse_clone("not json"), None);
+}
+
+/// The picker (no Recent) on "Clone from git…": Browse, New, Clone.
+fn clone_view(remote: bool) -> ClientShellState {
+    let mut state = shell(true, false);
+    state.remote_client = remote;
+    let outcome = new_workspace(&mut state);
+    let (id, _) = methods(&outcome).remove(0);
+    answer_projects(
+        &mut state,
+        &id,
+        Some(exec_ok(serde_json::json!({ "projects": [] }))),
+    );
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    let outcome = press(&mut state, KeyCode::Enter);
+    assert!(methods(&outcome).is_empty(), "an empty URL asks nothing");
+    assert!(matches!(picker(&state).view, PickerView::Clone { .. }));
+    state
+}
+
+/// Type `url`, let the debounce pass and answer the dry run with `plan`.
+fn plan_clone(state: &mut ClientShellState, url: &str, plan: serde_json::Value) {
+    assert!(methods(&type_into(state, url)).is_empty(), "debounced");
+    let mut tick = ClientShellInput::default();
+    state.tick_jonggrang(
+        std::time::Instant::now() + std::time::Duration::from_secs(1),
+        &mut tick,
+    );
+    let (id, args) = sent_exec(&tick);
+    assert_eq!(args, ["--json", "projects", "clone", url, "--dry-run"]);
+    answer_job(state, Some(&id), "plan-1", Ok(exec_ok(plan)));
+}
+
+/// ↵ in the Clone view: the placeholder (answered as `ws_1`) and the clone
+/// exec. Returns the exec request id.
+fn start_clone(state: &mut ClientShellState, url: &str, name: &str) -> String {
+    let outcome = press(state, KeyCode::Enter);
+    assert!(state.overlay.is_none());
+    let sent = methods(&outcome);
+    let [(create_id, Method::WorkspaceCreate(create)), (exec_id, Method::JonggrangExec(exec))] =
+        sent.as_slice()
+    else {
+        panic!("placeholder and clone: {sent:?}");
+    };
+    assert_eq!(create.label.as_deref(), Some(name));
+    assert_eq!(create.cwd, None);
+    assert_eq!(exec.root, "/");
+    assert_eq!(exec.args, ["--json", "projects", "clone", url]);
+    let (create_id, exec_id) = (create_id.clone(), exec_id.clone());
+    state.handle_endpoint_result("boot-1", &create_id, Ok(workspace_created("ws_1")));
+    exec_id
+}
+
+fn picker_text(state: &ClientShellState) -> String {
+    drawn_rows(state, 100).join("\n")
+}
+
+#[test]
+fn clone_shows_the_target_then_clones_with_progress_and_starts_the_team() {
+    let mut state = clone_view(false);
+    assert!(
+        picker_text(&state).contains("clones into ~/workspaces/<name> on this machine"),
+        "{}",
+        picker_text(&state)
+    );
+    plan_clone(
+        &mut state,
+        "owner/shop",
+        serde_json::json!({
+            "path": "/srv/ws/shop-2", "name": "shop-2", "existing": false,
+            "url": "https://github.com/owner/shop", "clone_dir": "/srv/ws", "host": "box"
+        }),
+    );
+    assert!(
+        picker_text(&state).contains("clones into /srv/ws/shop-2 on this machine"),
+        "{}",
+        picker_text(&state)
+    );
+    let exec_id = start_clone(&mut state, "owner/shop", "shop-2");
+    assert!(loading_text(&state).contains("Cloning shop-2…"));
+
+    // git's progress: a line redrawn with \r shows its last state.
+    let outcome = answer_job(
+        &mut state,
+        Some(&exec_id),
+        "jg-c",
+        Err("Cloning into '/srv/ws/shop-2'...\nReceiving objects:  10% (1/10)\rReceiving objects: 100% (10/10), done.\n"),
+    );
+    assert!(outcome.repaint);
+    let text = loading_text(&state);
+    assert!(text.contains("Receiving objects: 100% (10/10)"), "{text}");
+    assert!(!text.contains("10% (1/10)"), "{text}");
+
+    // Cloned: up runs in the clone, the loading screen says so.
+    let outcome = answer_job(
+        &mut state,
+        None,
+        "jg-c",
+        Ok(exec_ok(serde_json::json!({
+            "path": "/srv/ws/shop-2", "name": "shop-2", "existing": false, "url": "u"
+        }))),
+    );
+    let sent = methods(&outcome);
+    let [(up_id, Method::JonggrangExec(up))] = sent.as_slice() else {
+        panic!("up: {sent:?}");
+    };
+    assert_eq!(up.root, "/srv/ws/shop-2");
+    assert_eq!(
+        up.args,
+        ["up", "--session", current().as_str(), "--no-interactive"]
+    );
+    let up_id = up_id.clone();
+    assert!(loading_text(&state).contains("Initializing shop-2… (jonggrang up)"));
+    let outcome = answer_job(
+        &mut state,
+        Some(&up_id),
+        "jg-u",
+        Ok(up_outcome(true, "✔ workspace w9 (jonggrang:shop-2)\n", "")),
+    );
+    assert_eq!(
+        sent_workspace_ops(&outcome),
+        (vec!["w9".to_owned()], vec!["ws_1".to_owned()])
+    );
+    assert!(state.project_ups.is_empty());
+}
+
+#[test]
+fn an_existing_clone_is_opened_without_cloning() {
+    let mut state = clone_view(false);
+    plan_clone(
+        &mut state,
+        "owner/shop",
+        serde_json::json!({
+            "path": "/srv/ws/shop", "name": "shop", "existing": true, "url": "u",
+            "clone_dir": "/srv/ws", "host": "box"
+        }),
+    );
+    assert!(picker_text(&state).contains("already cloned in /srv/ws/shop"));
+    let outcome = press(&mut state, KeyCode::Enter);
+    let sent = methods(&outcome);
+    let [(_, Method::WorkspaceCreate(create)), (_, Method::JonggrangExec(exec))] = sent.as_slice()
+    else {
+        panic!("placeholder and up: {sent:?}");
+    };
+    assert_eq!(create.cwd.as_deref(), Some("/srv/ws/shop"));
+    assert_eq!(exec.args[0], "up");
+    assert_eq!(exec.root, "/srv/ws/shop");
+
+    // The clone itself may report existing too (no plan yet): up at once.
+    let mut state = clone_view(false);
+    type_into(&mut state, "owner/shop");
+    let exec_id = start_clone(&mut state, "owner/shop", "shop");
+    let outcome = answer_job(
+        &mut state,
+        Some(&exec_id),
+        "jg-c",
+        Ok(exec_ok(serde_json::json!({
+            "path": "/srv/ws/shop", "name": "shop", "existing": true, "url": "u"
+        }))),
+    );
+    let (_, args) = methods(&outcome)
+        .into_iter()
+        .find_map(|(id, m)| match m {
+            Method::JonggrangExec(p) => Some((id, p.args.clone())),
+            _ => None,
+        })
+        .expect("up");
+    assert_eq!(args[0], "up");
+}
+
+#[test]
+fn a_failed_clone_offers_retry_edit_and_close() {
+    let mut state = clone_view(false);
+    type_into(&mut state, "owner/secret");
+    let exec_id = start_clone(&mut state, "owner/secret", "secret");
+    answer_job(
+        &mut state,
+        Some(&exec_id),
+        "jg-c",
+        Ok(up_outcome(
+            false,
+            "",
+            "Cloning into 'secret'...\nfatal: Authentication failed\nError: private repository: log in on this machine (gh auth login)\n",
+        )),
+    );
+    let text = loading_text(&state);
+    assert!(text.contains("Could not clone secret"), "{text}");
+    assert!(text.contains("gh auth login"), "{text}");
+    assert!(text.contains("r retry   e edit URL   esc close"), "{text}");
+
+    // r: the clone again.
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Key(key(KeyCode::Char('r')))]);
+    let sent = methods(&outcome);
+    let [(retry_id, Method::JonggrangExec(exec))] = sent.as_slice() else {
+        panic!("clone again: {sent:?}");
+    };
+    assert_eq!(exec.args, ["--json", "projects", "clone", "owner/secret"]);
+    assert!(loading_text(&state).contains("Cloning secret…"));
+    let retry_id = retry_id.clone();
+    answer_job(
+        &mut state,
+        Some(&retry_id),
+        "jg-r",
+        Ok(up_outcome(false, "", "Error: network unreachable\n")),
+    );
+    assert!(loading_text(&state).contains("network unreachable"));
+
+    // e: the placeholder goes, the picker reopens on the URL.
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Key(key(KeyCode::Char('e')))]);
+    assert_eq!(sent_workspace_ops(&outcome).1, vec!["ws_1".to_owned()]);
+    assert!(state.project_ups.is_empty());
+    let PickerView::Clone { input, .. } = &picker(&state).view else {
+        panic!("clone view");
+    };
+    assert_eq!(input.as_str(), "owner/secret");
+    let plans = methods(&outcome)
+        .into_iter()
+        .filter(|(_, m)| {
+            matches!(m, Method::JonggrangExec(p) if p.args.last().map(String::as_str) == Some("--dry-run"))
+        })
+        .count();
+    assert_eq!(plans, 1, "the plan is asked again");
+
+    // esc: close the placeholder.
+    let mut state = clone_view(false);
+    type_into(&mut state, "owner/x");
+    let exec_id = start_clone(&mut state, "owner/x", "x");
+    answer_job(
+        &mut state,
+        Some(&exec_id),
+        "jg-c",
+        Ok(up_outcome(false, "", "Error: nope\n")),
+    );
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Key(key(KeyCode::Esc))]);
+    assert_eq!(
+        sent_workspace_ops(&outcome),
+        (vec![], vec!["ws_1".to_owned()])
+    );
+    assert!(state.project_ups.is_empty());
+}
+
+#[test]
+fn clone_refuses_a_bad_url_and_names_the_remote_host() {
+    let mut state = clone_view(true);
+    assert!(picker_text(&state).contains("on the server"));
+    type_into(&mut state, "ext::sh");
+    let outcome = press(&mut state, KeyCode::Enter);
+    assert!(methods(&outcome).is_empty());
+    assert!(picker(&state)
+        .error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("not a git URL")));
+    let mut state = clone_view(true);
+    plan_clone(
+        &mut state,
+        "owner/shop",
+        serde_json::json!({
+            "path": "/srv/ws/shop", "name": "shop", "existing": false, "url": "u",
+            "clone_dir": "/srv/ws", "host": "box"
+        }),
+    );
+    assert!(
+        picker_text(&state).contains("clones into /srv/ws/shop on box"),
+        "{}",
+        picker_text(&state)
+    );
 }

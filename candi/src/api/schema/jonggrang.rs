@@ -179,8 +179,9 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - project picker: `--json projects` (the Recent list), `--json projects
 ///   ls PATH [--prefix=NAME]` (Browse folder… completion), `--json projects
 ///   new PATH NAME` (New project…; PATH absolute or `~`/`~/…`, NAME one
-///   folder name), `--json projects clone URL [--dir PATH]` (git import;
-///   URL checked by [`clone_url`]), and `up --session
+///   folder name), `--json projects clone URL [--dir PATH] [--dry-run]`
+///   (git import, or with `--dry-run` only its target folder, shown while
+///   the URL is typed; URL checked by [`clone_url`]), and `up --session
 ///   SESSION --no-interactive` (start, or focus, the team of the picked
 ///   project in the client's candi session; SESSION is `default` or a valid
 ///   session name). The server's `--root` is the project directory.
@@ -234,6 +235,10 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         }
         ["--json", "projects", "clone", url] => clone_url(url),
         ["--json", "projects", "clone", url, "--dir", dir] => clone_url(url) && server_path(dir),
+        ["--json", "projects", "clone", url, "--dry-run"] => clone_url(url),
+        ["--json", "projects", "clone", url, "--dir", dir, "--dry-run"] => {
+            clone_url(url) && server_path(dir)
+        }
         ["up", "--session", session, "--no-interactive"] => session_name(session),
         ["--json", "session", "move", session, "--dry-run"]
         | ["session", "move", session, "--yes"] => session_name(session),
@@ -471,6 +476,16 @@ mod tests {
                 "~/code",
             ],
             &["--json", "projects", "clone", "owner/repo", "--dir", "/srv"],
+            &["--json", "projects", "clone", "owner/repo", "--dry-run"],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "owner/repo",
+                "--dir",
+                "/srv",
+                "--dry-run",
+            ],
         ] {
             assert!(allowed(ok), "{ok:?}");
         }
@@ -496,6 +511,16 @@ mod tests {
             &["--json", "projects", "clone", &long],
             &["--json", "projects", "clone", "owner/repo", "--dir", "rel"],
             &["--json", "projects", "clone", "owner/repo", "--dir"],
+            &["--json", "projects", "clone", "--dry-run", "owner/repo"],
+            &["--json", "projects", "clone", "ext::x", "--dry-run"],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "owner/repo",
+                "--dry-run",
+                "--dry-run",
+            ],
             &["--json", "projects", "clone", "--dir", "/srv", "owner/repo"],
             &[
                 "--json",

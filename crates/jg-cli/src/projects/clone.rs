@@ -480,14 +480,61 @@ pub fn clone(
     }
 }
 
-/// `jonggrang projects clone <url> [--dir <path>] [--json]`.
-pub fn run(input: &str, dir: Option<&str>, json: bool) -> anyhow::Result<i32> {
+/// What a clone of `input` into `base` would do, without cloning or
+/// creating anything: the same [`Cloned`] fields (`existing: true` when a
+/// clone of the same remote is already there). The picker shows it while
+/// the URL is typed.
+pub fn plan(git: &Path, input: &str, base: &Path) -> anyhow::Result<Cloned> {
+    let url = normalize(input)?;
+    let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let (path, existing) = target(git, &base, &repo_name(&url), &url)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Cloned {
+        path,
+        name,
+        existing,
+        url,
+    })
+}
+
+/// This machine's host name (empty when unknown).
+pub fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).trim().to_string()
+}
+
+/// `jonggrang projects clone <url> [--dir <path>] [--dry-run] [--json]`.
+pub fn run(input: &str, dir: Option<&str>, dry_run: bool, json: bool) -> anyhow::Result<i32> {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .context("$HOME is not set")?;
     let config = crate::team::global_path().and_then(|f| configured_dir(&f));
     let base = clone_dir(dir, config, &home)?;
+    if dry_run {
+        let plan = plan(Path::new("git"), input, &base)?;
+        if json {
+            let mut doc = plan.to_json();
+            doc["clone_dir"] = json!(base);
+            doc["host"] = json!(host_name());
+            doc["dry_run"] = json!(true);
+            crate::task::print_json(&doc);
+        } else if plan.existing {
+            println!("{} (already a clone of {})", plan.path.display(), plan.url);
+        } else {
+            println!("{}", plan.path.display());
+        }
+        return Ok(0);
+    }
     let mut err = std::io::stderr();
     let done = clone(Path::new("git"), input, &base, TIMEOUT, &mut err)?;
     if let Some(file) = super::global_path() {
@@ -687,6 +734,30 @@ mod tests {
             libc::umask(m);
             m as u32
         }
+    }
+
+    #[test]
+    fn plan_names_the_target_without_cloning() {
+        let t = tempfile::tempdir().unwrap();
+        let src = bare(t.path(), "demo");
+        let base = t.path().join("ws");
+        let git = Path::new("git");
+        let p = plan(git, src.to_str().unwrap(), &base).unwrap();
+        assert_eq!((p.name.as_str(), p.existing), ("demo", false));
+        assert_eq!(p.path, base.join("demo"));
+        assert!(!base.exists(), "a plan creates nothing");
+        let mut out = quiet();
+        let done = clone(git, src.to_str().unwrap(), &base, TIMEOUT, &mut out).unwrap();
+        let again = plan(git, src.to_str().unwrap(), &base).unwrap();
+        assert!(again.existing);
+        assert_eq!(again.path, done.path);
+        let other = plan(git, &format!("file://{}", src.display()), &base).unwrap();
+        assert_eq!((other.name.as_str(), other.existing), ("demo-2", false));
+        assert!(plan(git, "ext::sh", &base).is_err());
+        assert_eq!(
+            plan(git, "owner/repo", &base).unwrap().url,
+            "https://github.com/owner/repo"
+        );
     }
 
     #[test]

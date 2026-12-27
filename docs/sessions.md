@@ -242,7 +242,7 @@ jonggrang projects add <path>      # record a project (a folder with .jonggrang/
 jonggrang projects forget <path>   # drop one (its files are not touched)
 jonggrang projects ls <dir> [--prefix P]   # sub-folders of dir (the picker's Browse)
 jonggrang projects new <parent> <name>     # create a project folder + git init (New project)
-jonggrang projects clone <url> [--dir D]   # git clone into ~/workspaces/<repo> (git import)
+jonggrang projects clone <url> [--dir D] [--dry-run]   # git clone into ~/workspaces/<repo> (git import)
 ```
 
 `projects ls` lists the folders in `<dir>` (`~` is `$HOME`) whose names
@@ -329,6 +329,11 @@ jonggrang --json projects clone https://gitlab.com/me/app
 - A successful clone is added to the recent projects. With `--json` the
   last line on stdout is `{"path", "name", "existing", "url"}` (`url` as
   given to git, the shorthand expanded).
+- `--dry-run` clones and creates nothing: it prints the folder a clone
+  would get (or the existing clone, with `"existing": true`). With `--json`
+  it adds `"clone_dir"` (the clone folder, `~` expanded), `"host"` (this
+  machine's host name) and `"dry_run": true`. candi's picker asks it while
+  you type a URL.
 
 ## Open a project from candi
 
@@ -348,10 +353,18 @@ layout's **+ new workspace**) opens the **Open project** picker:
 - **New project…** asks a name and a folder (default: the folder of your
   most recent project, else `~`), creates it on the server and runs
   `git init`. An existing empty folder is used; a non-empty one is refused.
+- **Clone from git…** asks for a repository (`https://…`, `git@host:owner/repo`,
+  `owner/repo` …, the forms of [Clone a repository](#clone-a-repository)).
+  A dim line under it says where it goes, `clones into
+  ~/workspaces/<name> on this machine` (on a client of `attach --remote`:
+  the server's host name), updated as you type from `jonggrang --json
+  projects clone <url> --dry-run`. `↵` clones on the server and opens the
+  clone like a stopped project (see [Clone from git](#clone-from-git)); a
+  repository already cloned there is opened at once.
 - **Empty shell** is the old new workspace.
 
 `esc` cancels and creates nothing. Without jonggrang there is no Recent,
-and no Browse folder… or New project… either: only Empty shell.
+and no Browse folder…, New project… or Clone from git… either: only Empty shell.
 `[ui] new_workspace_picker = false` in the candi config restores the old
 behaviour. Keys and details: [New workspace: Open
 project](keybindings.md#new-workspace-open-project).
@@ -404,17 +417,40 @@ three keys:
 While `up` runs, keys typed into that space are ignored (candi's prefix keys
 still work, so you can switch to another space meanwhile).
 
+### Clone from git
+
+`↵` on a URL in **Clone from git…** opens the loading space right away,
+titled after the repository: "Cloning <name>…" with a spinner and git's
+live progress lines (`Receiving objects: 42% …`), while the server runs
+`jonggrang --json projects clone <url>`. When the clone is done the same
+space goes on with "Initializing <name>… (jonggrang up)" and the team
+starts exactly as for a stopped project (default team, this session). When
+the repository was already cloned in the clone folder (`existing`), nothing
+is cloned: a one-line notice says so and the clone is opened.
+
+When the clone fails (a refused URL, an authentication failure on a private
+repository, the network), the loading space shows git's last lines and the
+hint (for a private repository: log in on the server, e.g. `gh auth
+login`), with three keys:
+
+| Key | Does |
+|---|---|
+| `r` | retry the clone |
+| `e` | edit the URL: close the space and reopen the picker on Clone from git… with the URL |
+| `esc` | close the space |
+
 ### Remote servers
 
 Everything the picker does runs on the candi server, where the team runs:
 Recent, the space's folder, `up`, and also **Browse folder…** and **New
 project…**, which ask the server's jonggrang (`jonggrang --json projects
 ls <dir>` while you type, `jonggrang --json projects new <parent> <name>` to
-create), and the git import (`jonggrang --json projects clone <url>
-[--dir <path>]`, see [Clone a repository](#clone-a-repository)). So a client of `jonggrang attach --remote` (say a Mac attached to a
+create), and **Clone from git…** (`jonggrang --json projects clone <url>
+[--dry-run]`, see [Clone a repository](#clone-a-repository)), which clones
+into the host's clone folder. So a client of `jonggrang attach --remote` (say a Mac attached to a
 Linux host) browses and creates folders on the remote host, and paths are
 typed as the host sees them (`~` is the host's home). With another machine
-picked in the sidebar the picker shows no Recent, Browse or New project
+picked in the sidebar the picker shows no Recent, Browse, New project or Clone from git…
 (this client's session means nothing there): only **Empty shell**.
 
 ## Plain CLI

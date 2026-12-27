@@ -43,7 +43,7 @@ cd my-project && jonggrang up   # first run opens a short wizard
 jonggrang attach                # the board, the lead and the workers
 ```
 
-Inside candi, `ctrl+b N` opens a project picker that starts the picked project's team for you.
+Inside candi, `ctrl+b N` opens a project picker that starts the picked project's team for you; its **Clone from git…** clones a repository first ([Sessions](docs/sessions.md#clone-from-git)).
 `jonggrang projects clone owner/repo` clones a repository into `~/workspaces` to start from ([Sessions](docs/sessions.md#clone-a-repository)).
 
 Install options, macOS notes and building from source: [Installing](docs/install.md).

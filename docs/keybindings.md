@@ -160,6 +160,11 @@ open a centered **Open project** picker:
 - **New project…**: a name and the folder to create it in (default: the
   folder of your most recent project, else `~`); `tab` switches fields, `↵`
   creates the folder on the server and runs `git init` in it.
+- **Clone from git…**: a repository URL or `owner/repo`; a dim line shows
+  where it goes on the server (`clones into ~/workspaces/<name> on this
+  machine`). `↵` clones it and opens it like a stopped project; the
+  loading space shows git's progress and, if the clone fails, `r` retry,
+  `e` edit the URL, `esc` close. `esc` in the input goes back.
 - **Empty shell**: the plain new workspace, as before (it still asks for a
   name when `prompt_new_workspace_name = true`).
 
@@ -170,9 +175,9 @@ already running here is only focused; one running in another session asks
 before switching to it. Details: [Open a project from
 candi](sessions.md#open-a-project-from-candi). Without jonggrang (plain
 candi, or an older jonggrang) the picker shows only Empty shell. Browse
-folder… and New project… run on the server (`jonggrang projects ls|new`), so
-a client of `jonggrang attach --remote` browses and creates folders on the
-remote host. To
+folder…, New project… and Clone from git… run on the server (`jonggrang
+projects ls|new|clone`), so a client of `jonggrang attach --remote` browses,
+creates and clones folders on the remote host. To
 get the old behaviour back, set this in the candi config (`[ui]`, next to
 `prompt_new_workspace_name`):
 
