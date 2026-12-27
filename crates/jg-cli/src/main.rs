@@ -161,6 +161,11 @@ enum Cmd {
     Lease(LeaseCmd),
     /// Diff of everything a task touched (base -> current file).
     Diff { task: String },
+    /// Review tasks awaiting approval: next, approve, reject, list. Reviewers
+    /// (--agent / $JG_AGENT with role reviewer) work their lane; the lead and
+    /// the human at the terminal approve or reject the whole task.
+    #[command(subcommand)]
+    Review(reviewflow::cli::ReviewCmd),
     /// The security review lane (the security-audit skill, run with node):
     /// install the pinned skill, build a task's review packet, gate the
     /// reviewer's reply, advise a full audit.
@@ -838,6 +843,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Lease(LeaseCmd::List) => task::lease_list(&project::open(&root)?, json),
         Cmd::Lease(LeaseCmd::Release(a)) => lease::release(&project::open(&root)?, &a, json),
         Cmd::Diff { task: id } => task::diff(&project::open(&root)?, &id, json),
+        Cmd::Review(c) => reviewflow::cli::run(&project::open(&root)?, c, json),
         Cmd::Security(c) => security::run(&root, c, json),
         Cmd::Notify(c) => notify::run(&root, c, json),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),

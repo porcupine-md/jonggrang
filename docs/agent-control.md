@@ -91,7 +91,10 @@ works: `jonggrang agent --help`.
 | `agent place` | ✓ | `agent_place` (lead) | — | |
 | `agent rename` | ✓ | `agent_rename` (lead) | — | |
 | `pane prompt` | ✓ | `agent_prompt` (lead) | `agent_prompt` | |
-| (none) | | `review_next`, `review_approve`, `review_reject` | `review_approve`, `review_reject` | no CLI: see Gaps |
+| `review list` | ✓ | — | `team_status` (its `approvals`) | tasks awaiting approval with their lanes |
+| `review next` | ✓ | `review_next` (reviewer, lead) | — | a reviewer claims a lane; the lead claims nothing |
+| `review approve` | ✓ | `review_approve` (reviewer, lead) | `review_approve` | one code path: `jg_mcp::tools_review` |
+| `review reject` | ✓ | `review_reject` (reviewer, lead) | `review_reject` | |
 | (none) | | `heartbeat` | — | an agent reports its context use |
 
 ### Messages and memory
@@ -292,21 +295,17 @@ What is not closed yet, for the lead to plan.
 1. **`runtime …` ignores jonggrang's `--json`.** It is candi's CLI and is
    routed before jonggrang parses anything; candi's own `--json` flags work.
    Intended: document only.
-2. **Review has no CLI.** `review_next`, `review_approve` and
-   `review_reject` exist only as team MCP tools. The operator MCP has
-   `review_approve` and `review_reject`; a `jonggrang review` command with
-   `--json` would let scripts and the operator share one code path.
-3. **No MCP for the lead's planning commands.** `task import`, `task retry`,
+2. **No MCP for the lead's planning commands.** `task import`, `task retry`,
    `task revert`, `memory drop`, `branch`, `team set` / `apply`, `compact`,
    `board hide|show` and `layout` have a CLI with `--json` but no team MCP
    tool and no planned operator tool. A lead reaches them through Bash.
-4. **`events` and `watch` stream NDJSON, not one document.** Readers must
+3. **`events` and `watch` stream NDJSON, not one document.** Readers must
    parse line by line. `events --since N` without `--follow` ends, so a
    caller can poll; the operator's `events_wait` long-polls candi's events
    and the ledgers' `task.*`, `review.*` and `agent.*` events.
-5. **Operator MCP confirm prompt.** The operator's confirm actions are
+4. **Operator MCP confirm prompt.** The operator's confirm actions are
    refused in control mode until the candi confirm prompt ships.
-6. **Partial output before an error.** A command that printed part of its
+5. **Partial output before an error.** A command that printed part of its
    output and then failed prints its `{"error": …}` line after it, so stdout
    holds two JSON documents. Rare (commands build their document before
    printing), but a strict parser should read the last line on a non-zero
@@ -314,6 +313,12 @@ What is not closed yet, for the lead to plan.
 
 ### Closed
 
+- **Review has a CLI.** `jonggrang review list|next|approve|reject`, all
+  with `--json`, shares one code path (`jg_mcp::tools_review`) with the
+  team MCP's `review_*` tools and the operator MCP's `review_approve` /
+  `review_reject`: reviewers act in their lane; the lead, the human at the
+  terminal and the operator act on the whole task. See
+  [Review from the command line](guards.md#review-from-the-command-line).
 - **`machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect`
   honour `--json`.** candi's machine commands print one JSON document on
   success (`add`: `{id, label, target, session, enabled}`; `rename`:

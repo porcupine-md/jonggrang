@@ -321,6 +321,30 @@ the task note and a link message. Without a live reviewer a passed gate is
 `done` at once. The board shows `◇` for tasks awaiting review and who is
 reviewing them.
 
+The lead reviews too, with more authority: its `review_approve` and
+`review_reject` act on the whole task (every lane at once, no `lane`), and
+its `review_next` shows the oldest task awaiting approval without claiming
+it. Workers may not review. The same rules hold on the command line
+([`jonggrang review`](#review-from-the-command-line)) and in the
+[operator MCP](operator-mcp.md), which share one code path with these tools.
+
+### Review from the command line
+
+`jonggrang review` runs the same review flow from a shell, all honouring
+`--json`:
+
+| Command | What | `--json` |
+|---|---|---|
+| `jonggrang review list` | tasks awaiting approval, oldest first, with their lanes. Anyone may run it | `{"tasks": [{task, title, assignee, commit, lanes: [{lane, approved, reviewer}]}]}` |
+| `jonggrang review next` | a reviewer claims its next (task, lane), as `review_next`; the lead or the human gets the oldest task, unclaimed | `{task, lane, claimed, diff}` (`task` is null when there is none) |
+| `jonggrang review approve tN [--note TEXT] [--lane L]` | approve, as `review_approve` | `{task, status, lane, open}` (`lane` is `"all"` for the lead, `open` the lanes still waiting) |
+| `jonggrang review reject tN --reason TEXT [--lane L]` | reject, as `review_reject`: the previous assignee gets a message | `{task, status, assignee, told, tell_error}` |
+
+Who acts is `--agent NAME`, else `$JG_AGENT`: a reviewer works its lane
+(`--lane` defaults to its focus), the lead the whole task (`--lane` is
+refused). With neither, the human at the terminal counts as lead. Any other
+agent is refused.
+
 ## Review lanes
 
 Each reviewer has a `focus` (`code` by default; `focus:

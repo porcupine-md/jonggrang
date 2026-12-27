@@ -929,6 +929,19 @@ pub trait Ledger {
         let _ = id;
         Ok(vec![])
     }
+    /// Approve a task awaiting approval with the lead's authority (an agent
+    /// with role lead, the human at the terminal, the operator; `by` is its
+    /// label): it becomes `done` at once, every lane counted as approved.
+    fn lead_approve(&self, id: &str, by: &str, note: Option<&str>) -> Result<Task> {
+        let _ = (id, by, note);
+        Err(Error::Other("review is not available".into()))
+    }
+    /// Reject a task awaiting approval with the lead's authority: it is
+    /// queued again for its assignee with `reason` in its note.
+    fn lead_reject(&self, id: &str, by: &str, reason: &str) -> Result<Task> {
+        let _ = (id, by, reason);
+        Err(Error::Other("review is not available".into()))
+    }
 
     // leases
     fn leases(&self) -> Result<Vec<Lease>>;

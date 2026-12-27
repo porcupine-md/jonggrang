@@ -25,6 +25,7 @@
 | `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
 | `jonggrang task import --gitlab [QUERY]` / `--issues [QUERY]` | the same for GitLab issues (default `label:jonggrang`), or for the forge detected from the remote. See [Forges](forges.md) |
 | `jonggrang lease …` | `list`: who holds which glob. `release`: free stuck leases, lead or human only. See [below](#free-a-stuck-lease) |
+| `jonggrang review …` | `list`, `next`, `approve tN [--note]`, `reject tN --reason`: the review flow of tasks awaiting approval, as the `review_*` tools. Reviewers act in their lane; the lead and the human approve or reject the whole task. See [Review from the command line](guards.md#review-from-the-command-line) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add`, `drop`. See [Memory](memory.md) |

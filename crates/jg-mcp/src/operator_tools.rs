@@ -4,7 +4,7 @@
 //! lead's authority.
 use crate::operator::{Operator, ToolSpec, OPERATOR};
 use crate::{fmt_err, opt_str, pretty, req_str, tool, Server, ToolOut};
-use jg_proto::{AgentNames, Identity, Inbox, Ledger, Role, TaskStatus};
+use jg_proto::{AgentNames, Identity, Ledger, Role};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -206,40 +206,20 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             board(op, args, |p| p.with_server(|srv| reuse(srv, name, args)))
         }
         "review_approve" => board(op, args, |p| {
+            use crate::tools_review as rv;
             let id = req_str(args, "task")?;
-            let note = opt_str(args, "note")?.filter(|n| !n.trim().is_empty());
-            let t = p
-                .ledger
-                .operator_approve(&id, OPERATOR, note.as_deref())
-                .map_err(fmt_err)?;
-            Ok(format!(
-                "approved: task {} is now {}",
-                t.id,
-                t.status.as_str()
-            ))
+            let note = opt_str(args, "note")?;
+            let who = rv::Reviewer::Lead(OPERATOR.into());
+            let a = rv::approve(&p.ledger, &who, &id, None, note.as_deref())?;
+            Ok(rv::approved_text(&a))
         }),
         "review_reject" => board(op, args, |p| {
+            use crate::tools_review as rv;
             let id = req_str(args, "task")?;
             let reason = req_str(args, "reason")?;
-            let t = p
-                .ledger
-                .operator_reject(&id, OPERATOR, &reason)
-                .map_err(fmt_err)?;
-            let told = match &t.assignee {
-                Some(a) => {
-                    let body = crate::tools_review::reject_message(&t, &reason);
-                    match p.inbox.send(OPERATOR, a, &body) {
-                        Ok(_) => format!(" {} was told.", AgentNames::of(&p.ledger).name(a)),
-                        Err(e) => format!(" Telling its assignee failed: {e}."),
-                    }
-                }
-                None => String::new(),
-            };
-            Ok(format!(
-                "rejected: task {} is {} again.{told}",
-                t.id,
-                t.status.as_str()
-            ))
+            let who = rv::Reviewer::Lead(OPERATOR.into());
+            let r = rv::reject(&p.ledger, &p.inbox, &who, &id, None, &reason)?;
+            Ok(rv::rejected_text(&r))
         }),
         _ => crate::operator_candi::call(op, name, args)
             .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
@@ -460,22 +440,7 @@ pub(crate) fn team_status(l: &dyn Ledger) -> ToolOut {
         .iter()
         .map(|x| json!({"glob": x.glob, "task": x.task_id, "holder": names.name(&x.holder)}))
         .collect();
-    let approvals: Vec<Value> = tasks
-        .iter()
-        .filter(|t| t.status == TaskStatus::Approval)
-        .map(|t| {
-            let lanes: Vec<Value> = l
-                .review_lanes(&t.id)
-                .unwrap_or_default()
-                .iter()
-                .map(|s| {
-                    json!({"lane": s.lane, "approved": s.approved,
-                               "reviewer": s.reviewer.as_deref().map(|r| names.name(r))})
-                })
-                .collect();
-            json!({"task": t.id, "title": t.title, "lanes": lanes})
-        })
-        .collect();
+    let approvals = crate::tools_review::awaiting(l)?;
     let tasks: Vec<Value> = tasks
         .iter()
         .map(|t| {

@@ -98,6 +98,31 @@ impl Ledger for ReviewLedger {
         self.inner.set_status(id, TaskStatus::Queued, Some(&note))
     }
 
+    fn lead_approve(&self, id: &str, _by: &str, _note: Option<&str>) -> Result<Task> {
+        let t = self.inner.get_task(id)?;
+        if t.status != TaskStatus::Approval {
+            return Err(Error::Refused(format!(
+                "task {id} is {}",
+                t.status.as_str()
+            )));
+        }
+        self.claims.borrow_mut().retain(|c| c.task_id != id);
+        self.inner
+            .set_status(id, TaskStatus::Done, t.note.as_deref())
+    }
+    fn lead_reject(&self, id: &str, by: &str, reason: &str) -> Result<Task> {
+        let t = self.inner.get_task(id)?;
+        if t.status != TaskStatus::Approval {
+            return Err(Error::Refused(format!(
+                "task {id} is {}",
+                t.status.as_str()
+            )));
+        }
+        self.claims.borrow_mut().retain(|c| c.task_id != id);
+        let note = format!("review rejected by {by}: {reason}");
+        self.inner.set_status(id, TaskStatus::Queued, Some(&note))
+    }
+
     // Everything else: the plain fake.
     fn root(&self) -> &Path {
         self.inner.root()
@@ -179,7 +204,7 @@ fn awaiting(id: &str) -> Task {
 }
 
 #[test]
-fn only_reviewers_may_review() {
+fn workers_may_not_review() {
     let l = ReviewLedger::new(vec![awaiting("t1")]);
     let i = FakeInbox::default();
     for (name, args) in [
@@ -187,14 +212,67 @@ fn only_reviewers_may_review() {
         ("review_approve", json!({"task": "t1"})),
         ("review_reject", json!({"task": "t1", "reason": "no"})),
     ] {
-        for id in [worker(), ident(Some("lead"), Some(Role::Lead))] {
+        for id in [worker(), ident(Some("w9"), None)] {
             let (text, err) = call(name, args.clone(), &id, &l, &i);
             assert!(err, "{name}: {text}");
-            assert!(text.contains("only reviewers"), "{name}: {text}");
+            assert!(
+                text.contains("only reviewers or the lead"),
+                "{name}: {text}"
+            );
         }
     }
     assert_eq!(l.status("t1"), TaskStatus::Approval);
     assert!(l.claims.borrow().is_empty());
+}
+
+fn lead() -> Identity {
+    ident(Some("lead"), Some(Role::Lead))
+}
+
+#[test]
+fn the_lead_reviews_whole_tasks() {
+    let l = ReviewLedger::new(vec![awaiting("t1"), awaiting("t2")]);
+    let i = FakeInbox::default();
+    // next: the oldest task awaiting approval, nothing claimed.
+    let (text, err) = call("review_next", json!({}), &lead(), &l, &i);
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("t1") && text.contains("not claimed"),
+        "{text}"
+    );
+    assert!(l.claims.borrow().is_empty());
+    // A lane is refused: the lead approves every lane at once.
+    let (text, err) = call(
+        "review_approve",
+        json!({"task": "t1", "lane": "code"}),
+        &lead(),
+        &l,
+        &i,
+    );
+    assert!(err, "{text}");
+    assert!(text.contains("omit the lane"), "{text}");
+    let (text, err) = call("review_approve", json!({"task": "t1"}), &lead(), &l, &i);
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("every lane") && text.contains("t1 is now done"),
+        "{text}"
+    );
+    assert_eq!(l.status("t1"), TaskStatus::Done);
+    let (text, err) = call(
+        "review_reject",
+        json!({"task": "t2", "reason": "redo"}),
+        &lead(),
+        &l,
+        &i,
+    );
+    assert!(!err, "{text}");
+    assert_eq!(l.status("t2"), TaskStatus::Queued);
+    let msgs = i.msgs.borrow();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(
+        (msgs[0].from.as_str(), msgs[0].to.as_str()),
+        ("lead", "worker-1")
+    );
 }
 
 #[test]

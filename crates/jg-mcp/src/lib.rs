@@ -33,7 +33,7 @@ mod tools_handoff;
 mod tools_lease;
 mod tools_note;
 mod tools_pane;
-mod tools_review;
+pub mod tools_review;
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 

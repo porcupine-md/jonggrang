@@ -1797,6 +1797,14 @@ impl Ledger for SqliteLedger {
         self.review_lanes_tx(id)
     }
 
+    fn lead_approve(&self, id: &str, by: &str, note: Option<&str>) -> Result<Task> {
+        self.operator_approve(id, by, note)
+    }
+
+    fn lead_reject(&self, id: &str, by: &str, reason: &str) -> Result<Task> {
+        self.operator_reject(id, by, reason)
+    }
+
     fn wait_task(
         &self,
         agent: &str,

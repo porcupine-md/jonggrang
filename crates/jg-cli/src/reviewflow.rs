@@ -10,6 +10,8 @@
 //! ledger's copy of the team file's `review:` block current and finishes
 //! tasks whose remaining lanes lost their last reviewer
 //! (`SqliteLedger::review_settle`).
+pub mod cli;
+
 use crate::engine::{live_view, Engine};
 use crate::project::Project;
 use jg_proto::{
