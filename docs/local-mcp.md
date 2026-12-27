@@ -73,6 +73,18 @@ its stderr are shown.
   an agent that runs `jonggrang mcp-proxy` from its shell gets no more than
   the hook allows.
 - **Your machine decides confirm**, too: see [Confirm](#confirm).
+- **Agents on your machine cannot read the registry.** A team running on the
+  same machine as `local-mcp.toml` would otherwise see its env values and
+  headers. The agents' hook denies the Read, Edit, Write, Grep and Glob
+  tools, Bash commands and the scripts they run when they name the file or
+  its temp siblings (`local-mcp.toml*`, `.local-mcp.toml.<pid>.tmp`),
+  resolve into it (`~`, `$HOME`, `$XDG_CONFIG_HOME`, symlinks, globs,
+  brace lists, `cd`), or search a directory that holds it (`grep -r ~/.config`,
+  `rg`, `find`, `tar`). The reply names it as "the local MCP registry (your
+  MCP servers' env and tokens)". jonggrang itself (`machine mcp …`, the
+  bridge) is not an agent tool call and reads it as usual; `jonggrang.yaml`
+  and `projects.json` next to it stay readable. Same guard as the bot's
+  credential store: [Guards](guards.md#credential-stores).
 - **What the server can and cannot do.** Agents run as the server's OS user,
   so anything the server side does (the hook, its registration file, the
   token next to the socket) can be bypassed by an agent on that host. It can

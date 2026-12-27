@@ -207,13 +207,15 @@ fn pre_tool(st: &mut St) -> Block {
             return Some(("block-sensitive-files", r));
         }
     }
-    // 1c. The repository bot's credential store (docs/bot.md), every session.
+    // 1c. Credential stores in the jonggrang config dir, every session: the
+    // repository bot's (docs/bot.md) and the local MCP registry
+    // (docs/local-mcp.md). See `crate::protected`.
     if matches!(
         st.tool(),
         Some(Tool::Read | Tool::Edit | Tool::Write | Tool::Grep | Tool::Glob)
     ) {
         let search = matches!(st.tool(), Some(Tool::Grep | Tool::Glob));
-        if let Some(r) = crate::botcreds::check_path(
+        if let Some(r) = crate::protected::check_path(
             st.input.file_path.as_deref(),
             st.input.pattern.as_deref(),
             &base,
@@ -223,7 +225,7 @@ fn pre_tool(st: &mut St) -> Block {
         }
     }
     for path in &st.input.file_paths {
-        if let Some(r) = crate::botcreds::check_path(Some(path), None, &base, false) {
+        if let Some(r) = crate::protected::check_path(Some(path), None, &base, false) {
             return Some(("block-sensitive-files", r));
         }
     }
@@ -237,7 +239,7 @@ fn pre_tool(st: &mut St) -> Block {
         if let Some(r) = security::check_secret_command(cmd) {
             return Some(("block-secret-commands", r));
         }
-        if let Some(r) = crate::botcreds::check_command(cmd, &base) {
+        if let Some(r) = crate::protected::check_command(cmd, &base) {
             return Some(("block-secret-commands", r));
         }
         // 2b. block-secret-commands: reading a sensitive file through Bash

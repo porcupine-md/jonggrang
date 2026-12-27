@@ -462,6 +462,29 @@ files (only `.jonggrang/`). Nobody edits `.jonggrang/memory/` directly.
 Stopping is blocked while a claimed or running task is unfinished, or while
 messages are unread. A waiting task may stop.
 
+### Credential stores
+
+Two files in the jonggrang config dir (`$XDG_CONFIG_HOME/jonggrang`, else
+`~/.config/jonggrang`) hold tokens, and no agent, managed or not, may read
+them:
+
+- the repository bot's credential store, `bot/` (gh's and glab's config
+  dirs, [Bot](bot.md));
+- the local MCP registry, `local-mcp.toml` and its temp siblings
+  (`local-mcp.toml*`, `.local-mcp.toml.<pid>.tmp`): "the local MCP registry
+  (your MCP servers' env and tokens)", [Local MCP](local-mcp.md#security).
+
+The Read, Edit, Write, Grep and Glob tools, Bash commands and the scripts
+they run are denied when they name a store, resolve into it (`~`, `$HOME`,
+`$XDG_CONFIG_HOME`, `..`, symlinks, globs such as `jonggrang/*.toml`, brace
+lists, variables we cannot expand, `cd`/`pushd`), or search a directory that
+holds it (`grep -r ~/.config`, `rg`, `find`, `tar`, the Grep tool). Listing
+the `jonggrang` dir itself is denied too; `jonggrang.yaml` and
+`projects.json` in it stay readable. jonggrang's own process (the CLI,
+`machine mcp …`, the MCP bridge) is not an agent tool call and is not
+affected. A name built at run time, or a hard link made before the store
+existed, can't be detected.
+
 ## Local MCP calls
 
 A user attached from their own machine can forward local MCP servers to

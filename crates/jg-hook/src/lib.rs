@@ -24,6 +24,7 @@ mod install;
 pub mod largeread;
 pub mod localmcp;
 mod normalize;
+pub mod protected;
 mod render;
 pub mod review_guard;
 pub mod security;

@@ -182,6 +182,16 @@ Deployment facts:
     agent's context. Enforced: `crates/jg-hook/src/security.rs` `sanitize_output`, `redact`.
     Not enforced: the raw output is not removed. A post-tool hook cannot change what the harness already
     showed the agent.
+  - I4b No agent (managed or not) reads the credential stores in the jonggrang config dir: the
+    repository bot's (`<config>/jonggrang/bot/`) and the local MCP registry
+    (`<config>/jonggrang/local-mcp.toml` and its `local-mcp.toml*` / `.local-mcp.toml.<pid>.tmp`
+    siblings, which hold the user's MCP env and tokens). The Read/Edit/Write/Grep/Glob tools, Bash
+    commands and scripts they run are denied when they name a store, resolve into it (`~`, `$HOME`,
+    `$XDG_CONFIG_HOME`, symlinks, globs, brace lists, unknown variables, `cd`), list the `jonggrang` dir
+    or search a directory that holds a store. Enforced: `crates/jg-hook/src/protected.rs` `check_path`,
+    `check_command`, `check_text`; `crates/jg-hook/src/decide.rs` `pre_tool` (step 1c);
+    `crates/jg-hook/src/security.rs` `scan_script`.
+    Not enforced: names built at run time, hard links, compiled programs (V4).
   - I28 A reviewer holding a security review is read-only: it may write only its reply files and run an
     allowlist of read-only commands. Enforced: `crates/jg-hook/src/decide.rs` `security_review_guard`,
     `crates/jg-hook/src/review_guard.rs` `may_write`, `check_bash`.
