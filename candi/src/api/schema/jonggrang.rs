@@ -198,6 +198,9 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - space menu "Move to session…" (and the picker's "move it here"):
 ///   `--json session move SESSION --dry-run` (the plan), then `session move
 ///   SESSION --yes`
+/// - "New tab" chooser in a jonggrang project: `--json tab kinds` (the
+///   items it offers), then `--json tab new KIND --workspace WS` with KIND
+///   `files`, `git`, `board`, `changes` or `issues` (Shell needs no command)
 pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -233,6 +236,10 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         | ["agent", "restart", "--pane", pane, "--force"]
         | ["agent", "restart", "--pane", pane, "--resume", "--force"] => operand(pane),
         ["--json", "harness", "list"] => true,
+        ["--json", "tab", "kinds"] => true,
+        ["--json", "tab", "new", "files" | "git" | "board" | "changes" | "issues", "--workspace", workspace] => {
+            operand(workspace)
+        }
         ["--json", "projects"] => true,
         ["--json", "projects", "ls", dir] => server_path(dir),
         ["--json", "projects", "ls", dir, prefix] => {
@@ -805,5 +812,33 @@ mod tests {
             &"s".repeat(65),
             "--no-interactive"
         ]));
+    }
+
+    #[test]
+    fn allowlist_takes_the_new_tab_chooser_commands_only() {
+        assert!(allowed(&["--json", "tab", "kinds"]));
+        for kind in ["files", "git", "board", "changes", "issues"] {
+            assert!(allowed(&[
+                "--json",
+                "tab",
+                "new",
+                kind,
+                "--workspace",
+                "w1"
+            ]));
+        }
+        for args in [
+            &["tab", "kinds"][..],
+            &["--json", "tab", "new", "shell", "--workspace", "w1"],
+            &["--json", "tab", "new", "files"],
+            &["tab", "new", "files", "--workspace", "w1"],
+            &["--json", "tab", "new", "files", "--workspace", "--root"],
+            &["--json", "tab", "new", "files", "--workspace", ""],
+            &["--json", "tab", "new", "files", "--workspace", "w1\n"],
+            &["--json", "tab", "new", "files", "--workspace", "w1", "--x"],
+            &["--json", "tab", "new", "sh -c x", "--workspace", "w1"],
+        ] {
+            assert!(!allowed(args), "{args:?}");
+        }
     }
 }

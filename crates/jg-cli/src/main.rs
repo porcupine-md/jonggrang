@@ -35,6 +35,7 @@ mod lease;
 mod link;
 mod localmcp; // `jonggrang machine mcp`: docs/local-mcp.md
 mod memory;
+mod newtab; // `jonggrang tab kinds|new`: candi's New tab chooser
 mod notify;
 mod onboard;
 mod orchestrate;
@@ -294,6 +295,11 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
+    /// New tabs of the team's candi space: `tab kinds` (what candi's New
+    /// tab chooser offers here), `tab new KIND` (files, git, board, changes,
+    /// issues: a new tab running what `up` runs for that pane).
+    #[command(subcommand)]
+    Tab(newtab::TabCmd),
     /// Read-only file viewer (tree, code, markdown preview, diffs): in a
     /// `files` tab of the jonggrang candi session when run inside it, else
     /// in this terminal.
@@ -750,6 +756,7 @@ fn lead_only_command(c: &Cmd) -> Option<&'static str> {
         Cmd::Team(wizard::TeamCmd::Apply(_)) => "team apply",
         Cmd::Down(_) => "down",
         Cmd::Session(_) => "session move",
+        Cmd::Tab(newtab::TabCmd::New { .. }) => "tab new",
         _ => return None,
     })
 }
@@ -866,6 +873,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Session(c) => session::run(&root, c, json),
         // A clone is its own project: `up` there needs no JG_ROOT check.
         Cmd::Clone(a) => clone::run(&root, a, json),
+        Cmd::Tab(c) => newtab::run(&project::open(&root)?, c, json),
         Cmd::Files(a) => files::run(&root, a, json),
         Cmd::Git(a) => files::run_git(&root, a, json),
         Cmd::Board {

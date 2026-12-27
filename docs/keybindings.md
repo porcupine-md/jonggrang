@@ -100,6 +100,19 @@ session…** (type a name). The plan of `jonggrang session move <name>
 client to that session, `esc` cancels. See [Move a team to another
 session](sessions.md#move-a-team-to-another-session).
 
+**New tab** (`ctrl+b c`, the tab bar's `+`, the tab menu's **New tab**,
+the mobile view) inside a jonggrang project first opens a small centered
+choice of what the tab runs: **Shell** (highlighted: `↵` gives the plain
+shell, and the tab name prompt when `prompt_new_tab_name` is on),
+**Files**, **Git**, **Board**, and **Changes** / **Issues** when the
+project's team file has those tabs. `esc` cancels. Each runs what `jonggrang
+up` runs for that pane, through `jonggrang tab new KIND` (see
+[commands](commands.md)), and **Restart pane** works on it. **Board** never
+starts a second board: when the team's board runs it is shown (if hidden)
+and focused instead; only when no board runs does a new board tab open (it
+runs the orchestrator, like any board). Outside a project, or on a server
+without jonggrang, a new tab is a plain shell at once, as before.
+
 **MCP servers…** (same menu, only for a team you reached with `jonggrang
 attach --remote`) opens the [local MCP servers](#local-mcp-servers) dialog.
 

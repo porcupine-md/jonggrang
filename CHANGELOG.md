@@ -22,6 +22,18 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   claude agent panes. It runs at once when the program already quit to a
   shell, else asks first. The board marks such an agent `exited` with how
   to restart it.
+- candi's **New tab** inside a jonggrang project asks what the tab runs:
+  Shell (default, `↵`), Files, Git, Board, and Changes / Issues when the
+  team has those tabs; `esc` cancels. Outside a project it is a plain shell
+  as before. New `jonggrang tab kinds` and `jonggrang tab new KIND`; a
+  second Board shows the running board instead of starting another
+  orchestrator.
+
+### Fixed
+
+- **Restart pane** on a files/git/changes/issues viewer of a team started
+  before `pane.launch` was recorded rebuilds its command from the pane's
+  name instead of saying it was not started by jonggrang.
 
 ## [0.42.0] - 2026-12-27
 

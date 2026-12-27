@@ -264,6 +264,13 @@ in that same pane, right-click the pane and pick **Restart pane** (see
 jonggrang agent restart lead
 ```
 
+Viewer panes (files, git, changes, issues) and the board restart the same
+way. A viewer opened by a team started before 0.43.0 has no recorded
+command: jonggrang rebuilds it from the pane's name (`files`, `git`,
+`changes`, `issues`), as `up` names them. To open another viewer or board
+tab later, use candi's **New tab** choice (see
+[keybindings](keybindings.md)) or `jonggrang tab new KIND`.
+
 It starts again with the same id, name, harness, model, role, env and tab,
 and gets its kickoff (the lead gets the lead kickoff). The event is
 `agent.restarted`. The pane's old exit message does not count against the

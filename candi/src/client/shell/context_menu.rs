@@ -11,6 +11,7 @@ impl ClientContextMenuOverlay {
                 | ClientContextMenuTarget::SessionActions { .. }
                 | ClientContextMenuTarget::RestartAgents { .. }
                 | ClientContextMenuTarget::MoveToSession { .. }
+                | ClientContextMenuTarget::NewTabKind { .. }
         )
     }
 
@@ -231,6 +232,14 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::MoveToSession {
                 sessions, loading, ..
             } => move_to_session_items(sessions, *loading),
+            ClientContextMenuTarget::NewTabKind { kinds, .. } => kinds
+                .iter()
+                .enumerate()
+                .map(|(index, kind)| ClientContextMenuItem {
+                    label: super::jonggrang::tab_kind_label(kind).into(),
+                    action: Action::NewTabKind(index),
+                })
+                .collect(),
         }
     }
 }
@@ -506,6 +515,20 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        if let ClientContextMenuTarget::NewTabKind {
+            workspace_id,
+            root,
+            kinds,
+        } = &menu.target
+        {
+            if let ClientContextMenuAction::NewTabKind(index) = action {
+                if let Some(kind) = kinds.get(index) {
+                    self.open_new_tab_kind(workspace_id.clone(), root.clone(), kind, outcome);
+                }
+            }
+            outcome.repaint = true;
+            return;
+        }
         if let ClientContextMenuTarget::RestartAgents { root, .. } = &menu.target {
             // The lead is never restarted from the menu (no --include-lead).
             let all = match action {
@@ -524,7 +547,8 @@ impl ClientShellState {
         match menu.target {
             // Handled above.
             ClientContextMenuTarget::RestartAgents { .. }
-            | ClientContextMenuTarget::MoveToSession { .. } => {}
+            | ClientContextMenuTarget::MoveToSession { .. }
+            | ClientContextMenuTarget::NewTabKind { .. } => {}
             target @ (ClientContextMenuTarget::Sessions { .. }
             | ClientContextMenuTarget::SessionActions { .. }) => {
                 self.activate_sessions_action(target, origin, action, outcome);
@@ -754,40 +778,7 @@ impl ClientShellState {
         );
         match action {
             ClientContextMenuAction::NewTab => {
-                if self.config.prompt_new_tab_name {
-                    let default_name = (self
-                        .snapshot
-                        .as_deref()
-                        .map(|snapshot| {
-                            snapshot
-                                .tabs
-                                .iter()
-                                .filter(|tab| tab.workspace_id == workspace_id)
-                                .count()
-                        })
-                        .unwrap_or(0)
-                        + 1)
-                    .to_string();
-                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                        title: "new tab",
-                        input: TextEditor::new(&default_name, true),
-                        target: ClientRenameTarget::NewTab {
-                            workspace_id,
-                            default_name,
-                        },
-                    }));
-                } else {
-                    self.push_endpoint_method(
-                        Method::TabCreate(crate::api::schema::TabCreateParams {
-                            workspace_id: Some(workspace_id),
-                            cwd: None,
-                            focus: true,
-                            label: None,
-                            env: Default::default(),
-                        }),
-                        outcome,
-                    );
-                }
+                self.begin_new_tab(workspace_id, outcome);
             }
             ClientContextMenuAction::Rename => {
                 let tab = self

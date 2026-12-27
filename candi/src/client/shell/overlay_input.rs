@@ -219,11 +219,28 @@ impl ClientShellState {
         }));
     }
 
-    pub(super) fn open_new_tab_overlay(&mut self) {
+    /// The plain new tab (a shell): the name prompt when
+    /// `prompt_new_tab_name` is set, else `tab.create` at once.
+    pub(super) fn plain_new_tab(&mut self, workspace_id: String, outcome: &mut ClientShellInput) {
+        if self.config.prompt_new_tab_name {
+            self.open_new_tab_overlay(workspace_id);
+        } else {
+            self.push_endpoint_method(
+                crate::api::schema::Method::TabCreate(crate::api::schema::TabCreateParams {
+                    workspace_id: Some(workspace_id),
+                    cwd: None,
+                    focus: true,
+                    label: None,
+                    env: Default::default(),
+                }),
+                outcome,
+            );
+        }
+        outcome.repaint = true;
+    }
+
+    pub(super) fn open_new_tab_overlay(&mut self, workspace_id: String) {
         let Some(snapshot) = self.snapshot.as_deref() else {
-            return;
-        };
-        let Some(workspace_id) = snapshot.focused_workspace_id.clone() else {
             return;
         };
         let default_name = (snapshot

@@ -430,6 +430,26 @@ pub(crate) fn pane_kind(
     })
 }
 
+/// The launch record of a viewer pane that has none (started before
+/// `pane.launch` was recorded): one of `names` (its label, its title) is a
+/// viewer tab name `up` uses, and the command is the one `up` types there.
+pub(crate) fn viewer_fallback(
+    names: &[String],
+    exe: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<Value> {
+    use crate::files::{View, CHANGES_TAB, FILES_TAB, GIT_TAB, ISSUES_TAB};
+    let (view, title) = names.iter().find_map(|n| match n.trim() {
+        FILES_TAB => Some((View::Files, FILES_TAB)),
+        GIT_TAB => Some((View::Git, GIT_TAB)),
+        CHANGES_TAB => Some((View::Changes, CHANGES_TAB)),
+        ISSUES_TAB => Some((View::Issues, ISSUES_TAB)),
+        _ => None,
+    })?;
+    let command = crate::files::view_command(exe, root, None, view);
+    Some(json!({"kind": "viewer", "command": command, "title": title}))
+}
+
 /// `agent restart --pane PANE`: put the pane back to what jonggrang
 /// started in it.
 pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyhow::Result<i32> {
@@ -444,6 +464,18 @@ pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyho
         .ledger
         .get_meta(&launch_key(pane))?
         .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    // Teams started before pane.launch existed: a viewer pane is known by
+    // the title/label `up` gave it, and its command is rebuilt the same way.
+    let viewer = viewer.or_else(|| {
+        let r = running(p).ok()?;
+        let info = r.h.call("pane.get", json!({ "pane_id": pane })).ok()?;
+        let names = [&info["pane"]["label"], &info["pane"]["title"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        viewer_fallback(&names, &crate::files::self_exe(), &p.root)
+    });
     let kind = pane_kind(pane, &agents, board.as_deref(), viewer.as_ref())
         .with_context(|| format!("pane {pane} was not started by jonggrang: nothing to restart"))?;
     let (command, what) = match kind {

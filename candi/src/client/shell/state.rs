@@ -612,6 +612,9 @@ pub(super) enum ClientContextMenuAction {
     MoveToNewSession,
     /// Close a choice popup and do nothing.
     Cancel,
+    /// Index into `ClientContextMenuTarget::NewTabKind::kinds`: what the
+    /// new tab runs (`shell`: a plain shell, as outside a project).
+    NewTabKind(usize),
 }
 
 #[derive(Debug)]
@@ -668,6 +671,13 @@ pub(super) enum ClientContextMenuTarget {
     /// "Restart agents…" choice for the team in `root`; `working` agents
     /// would lose their current context with "All agents".
     RestartAgents { root: String, working: usize },
+    /// "New tab" inside the jonggrang project `root`: the centered choice
+    /// of what the tab in `workspace_id` runs (`jonggrang tab kinds`).
+    NewTabKind {
+        workspace_id: String,
+        root: String,
+        kinds: Vec<String>,
+    },
     /// "Move to session…" for the team in `root`: the other sessions
     /// (running first, then stopped) and "New session…". `loading` until
     /// the session list answers.
@@ -1144,6 +1154,8 @@ pub(crate) struct ClientShellState {
     pub(super) project_up_frame: usize,
     /// Hidden-agent ledger rows per project root, as the server last reported them.
     pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerAgent>>,
+    /// What "New tab" offers per project root (`jonggrang --json tab kinds`).
+    pub(super) jonggrang_tab_kinds: HashMap<String, Vec<String>>,
     /// Project roots whose ledger `tick_jonggrang` should query.
     pub(super) jonggrang_ledger_refresh: Vec<String>,
     /// What each server reported about jonggrang projects (`jonggrang.root`).
@@ -1309,6 +1321,7 @@ impl ClientShellState {
             project_up_next: 0,
             project_up_frame: 0,
             jonggrang_ledgers: HashMap::new(),
+            jonggrang_tab_kinds: HashMap::new(),
             jonggrang_ledger_refresh: Vec::new(),
             jonggrang_servers: HashMap::new(),
             jonggrang_root_refresh: Vec::new(),

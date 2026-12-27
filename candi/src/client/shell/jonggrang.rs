@@ -473,6 +473,9 @@ pub(crate) enum JonggrangPurpose {
     Quiet { title: String },
     /// Refresh the hidden-agent ledger of `root`; failures stay silent.
     Ledger { root: String },
+    /// "New tab": `--json tab kinds` for `root`; the open chooser gets the
+    /// project's items (changes, issues). Failures stay silent.
+    TabKinds { root: String },
     /// Auto compact's `jonggrang compact off` for `root` on `endpoint_id`:
     /// like `Quiet`, and the outcome goes back to auto compact.
     CompactOff {
@@ -861,6 +864,45 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// What "New tab" offers before the project answered `jonggrang tab kinds`.
+pub(super) const DEFAULT_TAB_KINDS: [&str; 4] = ["shell", "files", "git", "board"];
+
+/// Every kind a new tab can run (the allowlist's `tab new` kinds and shell).
+const TAB_KINDS: [&str; 6] = ["shell", "files", "git", "board", "changes", "issues"];
+
+/// The chooser's row for `kind`.
+pub(super) fn tab_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "files" => "Files",
+        "git" => "Git",
+        "board" => "Board",
+        "changes" => "Changes",
+        "issues" => "Issues",
+        _ => "Shell",
+    }
+}
+
+/// `jonggrang --json tab kinds` → the kinds candi knows, Shell first (and
+/// always there). `None`: no usable answer.
+pub(super) fn parse_tab_kinds(stdout: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let mut kinds = vec!["shell".to_owned()];
+    for kind in value.get("kinds")?.as_array()? {
+        let kind = kind.as_str()?;
+        if TAB_KINDS.contains(&kind) && !kinds.iter().any(|k| k == kind) {
+            kinds.push(kind.to_owned());
+        }
+    }
+    Some(kinds)
+}
+
+/// The `jonggrang.exec` args that open a `kind` tab in `workspace_id`.
+pub(super) fn tab_new_args(kind: &str, workspace_id: &str) -> Vec<String> {
+    ["--json", "tab", "new", kind, "--workspace", workspace_id]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 /// Shell line typed into the new board pane, which runs on the server: its
 /// jonggrang binary, or plain `jonggrang` when that is on its PATH or the
 /// server did not say.
@@ -876,6 +918,103 @@ pub(super) fn board_command(server: Option<&JonggrangServer>) -> String {
 }
 
 impl ClientShellState {
+    /// "New tab" in `workspace_id` (key, tab bar `+`, tab menu, mobile): in
+    /// a jonggrang project, the centered choice of what it runs (Shell
+    /// first: Enter keeps today's plain shell); elsewhere, or when the
+    /// server cannot run jonggrang, a plain shell at once.
+    pub(super) fn begin_new_tab(&mut self, workspace_id: String, outcome: &mut ClientShellInput) {
+        let roots = Self::server_roots(&self.jonggrang_servers, &self.active_endpoint_id);
+        let root = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| workspace_project(snapshot, &workspace_id, roots));
+        let probe =
+            crate::api::schema::Method::JonggrangExec(crate::api::schema::JonggrangExecParams {
+                root: String::new(),
+                args: Vec::new(),
+            });
+        let Some(root) = root.filter(|_| {
+            self.endpoint_is_online(&self.active_endpoint_id)
+                && self.supports_endpoint_method(&probe)
+        }) else {
+            self.plain_new_tab(workspace_id, outcome);
+            return;
+        };
+        let kinds = self
+            .jonggrang_tab_kinds
+            .get(&root)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_TAB_KINDS.map(str::to_owned).to_vec());
+        let args = ["--json", "tab", "kinds"].map(str::to_owned).to_vec();
+        self.start_jonggrang(
+            root.clone(),
+            args,
+            JonggrangPurpose::TabKinds { root: root.clone() },
+            outcome,
+        );
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::NewTabKind {
+                workspace_id,
+                root,
+                kinds,
+            },
+            x: 0,
+            y: 0,
+            highlighted: 0,
+        }));
+        outcome.repaint = true;
+    }
+
+    /// The chooser's pick: Shell is the plain new tab; the others run
+    /// `jonggrang tab new KIND` on the server (a failure is a notice).
+    pub(super) fn open_new_tab_kind(
+        &mut self,
+        workspace_id: String,
+        root: String,
+        kind: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        if kind == "shell" {
+            self.plain_new_tab(workspace_id, outcome);
+            return;
+        }
+        let title = format!("New {} tab", kind);
+        self.start_jonggrang(
+            root,
+            tab_new_args(kind, &workspace_id),
+            JonggrangPurpose::Quiet { title },
+            outcome,
+        );
+    }
+
+    /// Keep what "New tab" offers in `root`, and update an open chooser.
+    /// Returns whether to repaint.
+    fn store_tab_kinds(&mut self, root: &str, kinds: Option<Vec<String>>) -> bool {
+        let Some(kinds) = kinds else {
+            return false;
+        };
+        self.jonggrang_tab_kinds
+            .insert(root.to_owned(), kinds.clone());
+        if let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() {
+            if let ClientContextMenuTarget::NewTabKind {
+                root: open,
+                kinds: shown,
+                ..
+            } = &mut menu.target
+            {
+                if open == root && *shown != kinds {
+                    let picked = shown.get(menu.highlighted).cloned();
+                    menu.highlighted = picked
+                        .and_then(|kind| kinds.iter().position(|k| *k == kind))
+                        .unwrap_or(0);
+                    *shown = kinds;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// "Show board" from `pane_id`, or the focused pane.
     pub(super) fn show_board(&mut self, pane_id: Option<String>, outcome: &mut ClientShellInput) {
         let Some(snapshot) = self.snapshot.as_deref() else {
@@ -1111,7 +1250,9 @@ impl ClientShellState {
             });
         if matches!(
             purpose,
-            JonggrangPurpose::Ledger { .. } | JonggrangPurpose::Projects
+            JonggrangPurpose::Ledger { .. }
+                | JonggrangPurpose::Projects
+                | JonggrangPurpose::TabKinds { .. }
         ) && (!self.endpoint_is_online(&self.active_endpoint_id)
             || !self.supports_endpoint_method(&method))
         {
@@ -1299,6 +1440,13 @@ impl ClientShellState {
                                 .flatten();
                             return (self.store_recent_projects(rows), Vec::new());
                         }
+                        if let JonggrangPurpose::TabKinds { root } = &entry.purpose {
+                            let kinds = outcome
+                                .success
+                                .then(|| parse_tab_kinds(&outcome.stdout))
+                                .flatten();
+                            return (self.store_tab_kinds(root, kinds), Vec::new());
+                        }
                         if let JonggrangPurpose::Ledger { root } = &entry.purpose {
                             let rows = if outcome.success {
                                 parse_ledger_agents(&outcome.stdout)
@@ -1384,6 +1532,7 @@ impl ClientShellState {
         let repaint = match (purpose, result) {
             (
                 JonggrangPurpose::Ledger { .. }
+                | JonggrangPurpose::TabKinds { .. }
                 | JonggrangPurpose::Preview { .. }
                 | JonggrangPurpose::RestartChoice { .. }
                 | JonggrangPurpose::Projects

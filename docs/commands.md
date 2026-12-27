@@ -41,6 +41,8 @@
 | `jonggrang status` | the board once: tasks, agents, leases, recent events |
 | `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits, `--issues` on the open issues. See [Files and git](files-and-git.md) |
 | `jonggrang git` | the git UI: stage, commit, branches, stash, push and pull |
+| `jonggrang tab kinds` | what candi's **New tab** choice offers here: `shell files git board`, plus `changes` / `issues` when the team file has those tabs. `--json` |
+| `jonggrang tab new KIND [--workspace WS]` | a new tab in the team's candi space running KIND (`files`, `git`, `board`, `changes`, `issues`) the way `up` starts that pane, its command recorded for **Restart pane**. `board` shows and focuses the running board instead of starting a second one. Lead or human only. See [keybindings](keybindings.md) |
 | `jonggrang events` | the event log as NDJSON |
 | `jonggrang report` | session report: tasks, times, gate failures, commits, tokens and cost. `--json`, `--html FILE` |
 | `jonggrang issues …` | the repository's open issues (gh or glab): `list`, `show N`, `pickup N` (a branch team whose lead plans the issue), `pr N` (push and open the pull request; never merges). See [Issues](issues.md) |

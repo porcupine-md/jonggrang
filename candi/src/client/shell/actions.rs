@@ -144,9 +144,14 @@ impl ClientShellState {
                     }
                     return;
                 }
-                if action == crate::input::KeybindAction::NewTab && self.config.prompt_new_tab_name
-                {
-                    self.open_new_tab_overlay();
+                if action == crate::input::KeybindAction::NewTab {
+                    if let Some(workspace_id) = self
+                        .snapshot
+                        .as_deref()
+                        .and_then(|snapshot| snapshot.focused_workspace_id.clone())
+                    {
+                        self.begin_new_tab(workspace_id, outcome);
+                    }
                     outcome.repaint = true;
                     return;
                 }
@@ -873,7 +878,7 @@ impl ClientShellState {
         use crate::api::schema::{
             Method, PaneDirection, PaneFocusDirectionParams, PaneResizeParams, PaneSplitParams,
             PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
-            TabCreateParams, TabMoveParams, TabTarget, WorkspaceTarget,
+            TabMoveParams, TabTarget, WorkspaceTarget,
         };
         use crate::input::KeybindAction;
 
@@ -1044,15 +1049,6 @@ impl ClientShellState {
                 Some(Method::TabMove(TabMoveParams {
                     tab_id: focused_tab,
                     insert_index,
-                }))
-            }
-            KeybindAction::NewTab if !self.config.prompt_new_tab_name => {
-                Some(Method::TabCreate(TabCreateParams {
-                    workspace_id: Some(focused_workspace),
-                    cwd: None,
-                    focus: true,
-                    label: None,
-                    env: Default::default(),
                 }))
             }
             KeybindAction::FocusPaneLeft

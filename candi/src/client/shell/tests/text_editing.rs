@@ -15,7 +15,7 @@ fn shell(field: usize) -> ClientShellState {
     match field {
         0 => state.open_new_workspace_overlay(),
         1 => state.open_rename_workspace_overlay(),
-        2 => state.open_new_tab_overlay(),
+        2 => state.open_new_tab_overlay("ws_1".into()),
         3 => state.open_rename_tab_overlay(),
         4 => state.open_rename_pane_overlay(),
         5 => {

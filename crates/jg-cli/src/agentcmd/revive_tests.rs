@@ -80,3 +80,34 @@ fn resumed_note_keeps_the_task() {
     assert!(resumed_note("worker-1", Some("t3")).contains("Task t3"));
     assert!(resumed_note("lead", None).contains("resumed"));
 }
+
+#[test]
+fn a_viewer_without_a_launch_record_is_rebuilt_from_its_title() {
+    let exe = std::path::Path::new("/bin/jonggrang");
+    let root = std::path::Path::new("/repo");
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let v = viewer_fallback(&names(&["git"]), exe, root).expect("git viewer");
+    assert_eq!(v["command"], "exec /bin/jonggrang --root /repo git --here");
+    assert_eq!(v["title"], "git");
+    // The label wins over a title the viewer set itself.
+    let v = viewer_fallback(&names(&["changes", "something"]), exe, root).unwrap();
+    assert_eq!(
+        v["command"],
+        "exec /bin/jonggrang --root /repo files --here --changes"
+    );
+    let v = viewer_fallback(&names(&["x", "issues"]), exe, root).unwrap();
+    assert_eq!(v["title"], "issues");
+    let v = viewer_fallback(&names(&["files"]), exe, root).unwrap();
+    assert_eq!(
+        v["command"],
+        "exec /bin/jonggrang --root /repo files --here"
+    );
+    // It then restarts like a recorded viewer.
+    assert!(matches!(
+        pane_kind("w1:p5", &[], None, Some(&v)),
+        Some(PaneKind::Viewer { .. })
+    ));
+    // A plain shell stays unknown.
+    assert!(viewer_fallback(&names(&["zsh", "3"]), exe, root).is_none());
+    assert!(viewer_fallback(&[], exe, root).is_none());
+}

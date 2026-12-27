@@ -267,6 +267,7 @@ mod keybindings_settings;
 mod link_hover;
 mod mobile;
 mod mouse_selection;
+mod new_tab_kind;
 mod popup_focus_projection;
 mod sessions_menu;
 mod startup_overlays;
