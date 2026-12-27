@@ -84,14 +84,45 @@ fn runtime(root: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(crate::link::runtime_file(root)).ok()?).ok()
 }
 
+/// What `tab new board` does with the board pane recorded in runtime.json.
+#[derive(Debug, PartialEq, Eq)]
+enum BoardOpen {
+    /// The recorded board pane is alive: show and focus it.
+    Reuse(String),
+    /// No live board: open one and record it as `board_pane`.
+    Open,
+}
+
+fn board_open(recorded: Option<String>, alive: impl Fn(&str) -> bool) -> BoardOpen {
+    match recorded {
+        Some(b) if alive(&b) => BoardOpen::Reuse(b),
+        _ => BoardOpen::Open,
+    }
+}
+
+/// Record `pane` as runtime.json's `board_pane`, keeping every other key, so
+/// the next `tab new board` (and board hide/show, compact, relayout,
+/// Restart pane) finds it.
+fn record_board_pane(root: &Path, pane: &str) -> anyhow::Result<()> {
+    let mut rt = runtime(root)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    rt["board_pane"] = json!(pane);
+    std::fs::write(
+        crate::link::runtime_file(root),
+        serde_json::to_string_pretty(&rt)?,
+    )?;
+    Ok(())
+}
+
 fn new_tab(p: &Project, kind: &str, workspace: Option<&str>, json: bool) -> anyhow::Result<i32> {
     let exe = crate::files::self_exe();
     let (label, command) = launch(kind, &exe, &p.root)?;
     let r = crate::agentcmd::running(p)?;
     if kind == "board" {
-        if let Some(pane) =
-            crate::link::board_pane(&p.root).filter(|b| r.h.pane_exists(b).unwrap_or(false))
-        {
+        if let BoardOpen::Reuse(pane) = board_open(crate::link::board_pane(&p.root), |b| {
+            r.h.pane_exists(b).unwrap_or(false)
+        }) {
             // One board per team: every board runs the orchestrator.
             if crate::placement::board::hidden(p).is_some() {
                 crate::placement::board::show(p, json)?;
@@ -141,6 +172,10 @@ fn new_tab(p: &Project, kind: &str, workspace: Option<&str>, json: bool) -> anyh
         .and_then(Value::as_str)
         .context("candi tab.create: no root pane in the response")?
         .to_string();
+    if kind == "board" {
+        // Before the board starts, so a second `tab new board` reuses it.
+        record_board_pane(&p.root, &pane).context("record board_pane in runtime.json")?;
+    }
     r.h.run_in_pane(&pane, &command)?;
     let _ = r.h.set_title(&pane, &label);
     crate::agentcmd::record_pane_launch(&p.root, &pane, &command, &label);
@@ -174,6 +209,35 @@ mod tests {
             kinds(&team),
             ["shell", "files", "git", "board", "changes", "issues"]
         );
+    }
+
+    #[test]
+    fn a_second_board_tab_reuses_the_recorded_board() {
+        let d = tempfile::tempdir().unwrap();
+        let f = crate::link::runtime_file(d.path());
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(
+            &f,
+            r#"{"socket":"/s","workspace":"w1","session":"default","board_pane":"w1:p2"}"#,
+        )
+        .unwrap();
+        let alive = |b: &str| b == "w1:p9";
+        // The recorded board is gone: open a new one and record it.
+        assert_eq!(
+            board_open(crate::link::board_pane(d.path()), alive),
+            BoardOpen::Open
+        );
+        record_board_pane(d.path(), "w1:p9").unwrap();
+        let rt = runtime(d.path()).unwrap();
+        assert_eq!(rt["socket"], "/s");
+        assert_eq!(rt["workspace"], "w1");
+        assert_eq!(rt["session"], "default");
+        // The next `tab new board` reuses it instead of a second orchestrator.
+        assert_eq!(
+            board_open(crate::link::board_pane(d.path()), alive),
+            BoardOpen::Reuse("w1:p9".into())
+        );
+        assert_eq!(board_open(None, alive), BoardOpen::Open);
     }
 
     #[test]

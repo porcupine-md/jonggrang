@@ -110,7 +110,9 @@ up` runs for that pane, through `jonggrang tab new KIND` (see
 [commands](commands.md)), and **Restart pane** works on it. **Board** never
 starts a second board: when the team's board runs it is shown (if hidden)
 and focused instead; only when no board runs does a new board tab open (it
-runs the orchestrator, like any board). Outside a project, or on a server
+runs the orchestrator, like any board) and becomes the team's board: it is
+recorded in `.jonggrang/runtime.json`, so the next **Board** reuses it and
+`board hide`/`show`, compact mode and **Restart pane** act on it. Outside a project, or on a server
 without jonggrang, a new tab is a plain shell at once, as before.
 
 **MCP servers…** (same menu, only for a team you reached with `jonggrang
