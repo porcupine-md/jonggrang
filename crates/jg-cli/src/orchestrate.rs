@@ -35,7 +35,8 @@ pub struct UpArgs {
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
     /// shell commands) and the "trust this folder" dialog is left to you.
-    /// Default is full automation: no permission prompts, trust accepted;
+    /// Default is full automation: no permission prompts, trust accepted
+    /// (the project folder is pre-trusted in Claude's ~/.claude.json);
     /// jonggrang's hooks (leases, secrets) stay the guardrail.
     #[arg(long)]
     pub ask: bool,
@@ -247,6 +248,12 @@ pub fn agent_launch_in(
     passthrough: &[String],
     session: Option<&str>,
 ) -> anyhow::Result<AgentLaunch> {
+    // Claude's "Trust this folder?" dialog would stop a fully automated
+    // agent: trust the project root in its config first (not in unit tests,
+    // which must never touch the real ~/.claude.json).
+    if cfg!(not(test)) {
+        crate::claudetrust::before_launch(kind, yolo, root);
+    }
     let bin = jg_hook::hook_bin()?;
     let home = jg_hook::harness::config_dir(root);
     let mut l = agent_launch_with(kind, model, yolo, root, &bin, &home)?;
@@ -605,7 +612,11 @@ pub fn detect_dialog(text: &str) -> Option<(&'static str, Vec<&'static str>)> {
     } else {
         return None;
     };
-    let highlighted = t.lines().find(|l| l.contains('❯')).unwrap_or("");
+    // No highlighted option yet (still drawing): press nothing this round.
+    // A blind Enter picks whatever is preselected, which may be "No, exit".
+    let Some(highlighted) = highlighted_option(&t) else {
+        return Some((name, vec![]));
+    };
     let declines = ["no,", "no ", "exit", "without", "don't", "do not"]
         .iter()
         .any(|w| highlighted.contains(w));
@@ -617,10 +628,29 @@ pub fn detect_dialog(text: &str) -> Option<(&'static str, Vec<&'static str>)> {
     Some((name, keys))
 }
 
-/// The agent quit back to the shell (e.g. a declined dialog).
-fn agent_exited(text: &str) -> bool {
+/// The dialog's highlighted option: the text after the *last* `❯` on screen.
+/// The dialog is drawn at the bottom, below the shell line that launched
+/// the agent, and many shell prompts (pure, starship, powerlevel10k, …) use
+/// `❯` too: the first `❯` on screen is then the prompt, whose text does not
+/// read as "decline", so a bare Enter picked the preselected "No, exit".
+fn highlighted_option(t: &str) -> Option<&str> {
+    t.lines()
+        .rev()
+        .find_map(|l| l.rsplit_once('❯').map(|(_, after)| after.trim()))
+        .filter(|s| !s.is_empty())
+}
+
+/// How many "the agent quit back to the shell" messages (e.g. after a
+/// declined dialog) `text` shows.
+fn agent_exits(text: &str) -> usize {
     let t = text.to_lowercase();
-    t.contains("didn't start because") || t.contains("claude code exited")
+    t.matches("didn't start because").count() + t.matches("claude code exited").count()
+}
+
+/// The agent quit back to the shell.
+#[cfg(test)]
+fn agent_exited(text: &str) -> bool {
+    agent_exits(text) > 0
 }
 
 /// candi only starts an agent in a pane whose shell is the sole foreground
@@ -652,7 +682,17 @@ pub fn start_when_shell_ready(
 /// `jg_runtime::readiness_of`); right after `agent.start` the shell can look
 /// idle, but the managed launch is still pending then. Returns "idle" when
 /// ready, else the last status seen.
-fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> String {
+///
+/// `seen_exits`: exit messages already on screen before this launch (a
+/// restart runs in the pane the agent quit in, its old message still shown).
+fn settle(
+    h: &Candi,
+    pane: &str,
+    name: &str,
+    timeout: Duration,
+    trust: bool,
+    seen_exits: usize,
+) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
     let mut status = "unknown".to_string();
@@ -664,7 +704,7 @@ fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> 
         };
         // Only the bottom of the screen: an answered dialog may linger above.
         let text = h.read(pane, 30).unwrap_or_default();
-        if agent_exited(&text) {
+        if agent_exits(&text) > seen_exits {
             eprintln!("  {} {name}: the agent exited (see its pane)", yellow("!"));
             return "exited".into();
         }
@@ -692,7 +732,7 @@ fn settle(h: &Candi, pane: &str, name: &str, timeout: Duration, trust: bool) -> 
             let due = answered
                 .get(dialog)
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
-            if due {
+            if due && !keys.is_empty() {
                 eprintln!(
                     "  {} {name}: accepting {dialog} dialog ({})",
                     dim("…"),
@@ -1536,14 +1576,34 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     // kickoff was recorded as pending at registration; whoever delivers it
     // takes it, so if this fails the board delivers it later, once.
     let mut ready = Vec::new();
-    for ((m, pane), hname) in team.iter().zip(&panes).zip(&started) {
-        let st = settle(
-            &h,
-            pane,
-            &m.name,
-            Duration::from_secs(a.settle_secs),
-            !a.ask,
-        );
+    for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&started).zip(&launches) {
+        let wait = Duration::from_secs(a.settle_secs);
+        let mut st = settle(&h, pane, &m.name, wait, !a.ask, 0);
+        // Quit at a dialog (e.g. a declined trust question) in full
+        // automation: start it once more rather than leave a bare shell.
+        // With --ask the human answered it: leave it.
+        if st == "exited" && !a.ask {
+            eprintln!(
+                "  {} {}: the agent quit at a startup dialog; starting it once more",
+                yellow("!"),
+                m.name
+            );
+            crate::claudetrust::before_launch(&m.kind, true, &p.root);
+            let seen = agent_exits(&h.read(pane, 30).unwrap_or_default());
+            match start_when_shell_ready(&h, pane, hname, &m.kind, &l.args, &l.scrub) {
+                Ok(()) => st = settle(&h, pane, &m.name, wait, true, seen),
+                Err(e) => eprintln!("  {} {}: restart failed: {e}", yellow("!"), m.name),
+            }
+            if st == "exited" {
+                eprintln!(
+                    "  {} {} quit again at startup: attach (`jonggrang attach`), look at its \
+                     pane and run `jonggrang agent restart {}` once it is sorted out",
+                    yellow("!"),
+                    m.name,
+                    m.name
+                );
+            }
+        }
         let mut kicked = false;
         let mut pending = false;
         if st == "idle" {
@@ -2939,6 +2999,53 @@ agents:
         assert!(agent_exited(
             "Claude Code didn't start because this folder isn't trusted."
         ));
+    }
+
+    /// The trust dialog of Claude Code as a user saw it on macOS (0.41.0),
+    /// "No, exit" preselected.
+    const NEW_TRUST: &str =
+        "  Trust this folder?\n  /Users/el/Office/foobar\n  Files here can run \
+        code without asking. Learn more: https://code.claude.com/docs/en/permissions\n  \
+        ❯ No, exit\n    Yes, I trust this folder\n  enter to confirm · esc to cancel\n";
+
+    #[test]
+    fn trust_dialog_new_text_moves_off_no_exit() {
+        assert_eq!(
+            detect_dialog(NEW_TRUST),
+            Some(("trust", vec!["Down", "Enter"]))
+        );
+    }
+
+    #[test]
+    fn trust_dialog_below_a_chevron_shell_prompt() {
+        // pure / starship / powerlevel10k prompts use ❯ as well: the line
+        // that launched the agent is above the dialog and must not count
+        // as the highlighted option (it made us press Enter on "No, exit").
+        let screen = format!(
+            "~/Office/foobar ❯ sh /var/folders/xy/T/candi-launch-501/launch-3f2a.sh\n{NEW_TRUST}"
+        );
+        assert_eq!(
+            detect_dialog(&screen),
+            Some(("trust", vec!["Down", "Enter"]))
+        );
+        let yes_first = "foobar ❯ sh launch.sh\n Quick safety check\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n";
+        assert_eq!(detect_dialog(yes_first).map(|d| d.1), Some(vec!["Enter"]));
+    }
+
+    #[test]
+    fn trust_dialog_without_highlight_presses_nothing() {
+        // Drawn half-way (no ❯ yet): a blind Enter could pick "No, exit".
+        assert_eq!(
+            detect_dialog("  Trust this folder?\n  /Users/el/Office/foobar\n"),
+            Some(("trust", vec![]))
+        );
+    }
+
+    #[test]
+    fn exit_messages_are_counted() {
+        let quit = "Claude Code didn't start because this folder isn't trusted.";
+        assert_eq!(agent_exits("$ sh launch.sh\n"), 0);
+        assert_eq!(agent_exits(&format!("{quit}\n$ sh launch.sh\n{quit}")), 2);
         assert_eq!(
             detect_dialog("> try \"write a test\"\n? for shortcuts"),
             None

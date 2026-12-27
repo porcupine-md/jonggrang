@@ -14,6 +14,7 @@ mod autoscale;
 mod board;
 mod bot; // `jonggrang bot`: docs/bot.md
 mod ci;
+mod claudetrust; // pre-trust the project for Claude Code: docs/teams.md
 mod clone;
 mod compact;
 mod doctor;

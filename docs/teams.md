@@ -619,6 +619,25 @@ root and its git root). Nothing is written to `~/.codex/config.toml`. With
 `up --ask` the override is left out and Codex asks as usual. Codex also runs
 with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 
+Claude Code asks "Trust this folder?" the first time it runs in a folder,
+with "No, exit" preselected, and quits when that is the answer. Claude takes
+no per-run override, so before it starts a Claude agent in full automation
+(`up` without `--ask`, `agent add`, `agent restart`, autoscale) jonggrang
+pre-trusts the project root, as its real path (symlinks resolved, macOS
+`/var` read as `/private/var`), in Claude's own config: it sets
+`projects["<root>"].hasTrustDialogAccepted` to `true` in `~/.claude.json`, or
+in `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set. That is
+the same entry Claude writes when you choose "Yes, I trust this folder".
+The file is changed only when neither the root nor a parent folder is
+trusted yet. Only that entry is inserted and every other byte stays as it
+was. The write goes to a temp file that is renamed over the original, with
+the file's mode kept. A missing or unparsable file is never touched.
+`up` also answers the dialog when it still shows: it moves off a preselected
+"No, exit" before it presses Enter. If an agent quits at a startup dialog
+anyway, `up` starts it once more and says so; if it quits again, `up` tells
+you to attach and look at its pane. With `up --ask` jonggrang leaves
+`~/.claude.json` alone and the dialog to you.
+
 ## Global team config
 
 `jonggrang onboard` (alias `setup`) creates or edits
