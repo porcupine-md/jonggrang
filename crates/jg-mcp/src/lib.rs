@@ -26,6 +26,7 @@ mod operator_candi;
 pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
+mod operator_plan;
 mod operator_tools;
 mod tools_agent;
 mod tools_cancel;
@@ -1470,6 +1471,8 @@ mod tests_note;
 mod tests_operator;
 #[cfg(test)]
 mod tests_operator_candi;
+#[cfg(test)]
+mod tests_operator_plan;
 #[cfg(test)]
 mod tests_pane;
 #[cfg(test)]

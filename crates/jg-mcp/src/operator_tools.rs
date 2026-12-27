@@ -221,7 +221,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             let r = rv::reject(&p.ledger, &p.inbox, &who, &id, None, &reason)?;
             Ok(rv::rejected_text(&r))
         }),
-        _ => crate::operator_candi::call(op, name, args)
+        _ => crate::operator_plan::call(op, name, args)
+            .or_else(|| crate::operator_candi::call(op, name, args))
             .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
     }
 }

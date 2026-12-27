@@ -20,14 +20,16 @@
 # agent_prompt arrives; task_add shows in team_status; events_wait returns
 # task.added with a cursor and the next call with that cursor does not
 # repeat it; files_read of a file works and of .env is refused; diff;
-# read-only refuses task_add; control mode asks the attached client before
+# task_retry queues a blocked task again, memory_search finds a node,
+# team_get prints the team config; read-only refuses task_add and team_set;
+# control mode asks the attached client before
 # pane_send into a shell pane (allow once: the text arrives; deny: refused,
 # nothing typed; nobody attached: denied at once); full mode sends without
 # a prompt; a project outside --project is invisible and refused; every
 # call is in the project's event log (`jonggrang events`), the calls that
 # resolved no project in $XDG_STATE_HOME/jonggrang/operator.ndjson.
 name: operator-mcp
-description: jonggrang mcp --operator with a real stdio MCP client; modes, team and candi tools, events cursor, file guards, confirm in candi (allow, deny, nobody), allowlist, event log
+description: jonggrang mcp --operator with a real stdio MCP client; modes, team, planning and candi tools, events cursor, file guards, confirm in candi (allow, deny, nobody), allowlist, event log
 timeout: 600
 covers:
   - "crates/jg-mcp/src/operator*.rs"
@@ -162,6 +164,36 @@ steps:
     run: echo 'pane_list {}' | $OP -- $SRV --mode read-only
     expect: '"id": "${SHELL}",\s*"kind": "shell"|"id": "${SHELL}"[^}]*"kind": "shell"'
 
+  # ---- planning tools ----------------------------------------------------------
+  - name: a blocked task and a memory node for the planning tools
+    run: |
+      set -e
+      jonggrang agent register --name e2e-w --role worker >/dev/null
+      jonggrang task next --agent e2e-w --json > "$E2E_SANDBOX/claimed.json"
+      jonggrang task block --agent e2e-w "e2e: retry me" >/dev/null
+      jonggrang memory add --kind fact --title "opmem-$E2E_ID operator memory" --body "found by memory_search" --about notes.txt >/dev/null
+      python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d=d.get("task", d); print("BLOCKED="+d["id"])' "$E2E_SANDBOX/claimed.json"
+    expect: 'BLOCKED=(\S+)'
+    save: BLOCKED
+  - name: task_retry, memory_search and team_get return the CLI's --json documents
+    run: |
+      $OP -- $SRV --mode control <<EOF
+      task_retry {"task": "$BLOCKED"}
+      memory_search {"query": "opmem-$E2E_ID"}
+      team_get {}
+      EOF
+    expect: '(?s)>>> 1 task_retry\n.*"id": "${BLOCKED}".*"status": "queued".*<<< 1 ok.*>>> 2 memory_search\n.*opmem-${E2E_ID} operator memory.*<<< 2 ok.*>>> 3 team_get\n.*"lead".*<<< 3 ok'
+    timeout: 60
+  - name: the retried task is queued again
+    run: jonggrang task get "$BLOCKED"
+    expect: 'queued'
+  - name: read-only refuses team_set, the config is unchanged
+    run: |
+      echo 'team_set {"reviewer": "claude"}' | $OP -- $SRV --mode read-only
+      echo 'team_get {}' | $OP -- $SRV --mode read-only
+    expect: '(?s)team_set refused: this operator server runs in read-only mode.*<<< 1 error.*>>> 1 team_get\n.*<<< 1 ok'
+    not_expect: '"reviewer": "claude'
+
   # ---- read-only refuses, the allowlist hides ---------------------------------
   - name: read-only refuses task_add
     run: |
@@ -273,10 +305,12 @@ steps:
       want_board = [("project_open", "ok"), ("team_status", "ok"), ("pane_read", "ok"),
                     ("agent_prompt", "ok"), ("task_add", "ok"), ("files_read", "ok"),
                     ("diff", "ok"), ("pane_split", "ok"), ("pane_send", "confirmed"),
-                    ("pane_send", "denied"), ("pane_send", "no_confirmer"), ("pane_send", "ok")]
+                    ("pane_send", "denied"), ("pane_send", "no_confirmer"), ("pane_send", "ok"),
+                    ("task_retry", "ok"), ("memory_search", "ok"), ("team_get", "ok")]
       # calls about no one project, or refused before naming one
       want_side = [("projects_list", "ok"), ("pane_list", "ok"), ("events_wait", "ok"),
-                   ("files_read", "error"), ("task_add", "error"), ("project_open", "error")]
+                   ("files_read", "error"), ("task_add", "error"), ("project_open", "error"),
+                   ("team_set", "error")]
       missing = [w for w in want_board if w not in board] + [w for w in want_side if w not in side]
       print("board:", sorted(board))
       print("operator.ndjson:", sorted(side))

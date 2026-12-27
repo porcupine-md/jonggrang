@@ -189,8 +189,8 @@ When your teams run in a named session, pass `--session <name>`.
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. See [Confirm](#confirm) |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read` | not listed, and refused if called |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -264,6 +264,17 @@ then watch the team with `team_status` and `events_wait`.
 | | `agent_prompt` | `agent`, `text`: send an agent a prompt |
 | reviews | `review_approve` | a task in `approval` becomes done, with your authority (every lane counts as approved) |
 | | `review_reject` | `reason`: back to its assignee, who is told |
+| planning | `task_retry` | `task`: a task in review or blocked back in the queue (`task retry`) |
+| | `task_revert` | `task`: revert a done task's commit (`task revert --yes`); `dry_run` only shows it. **confirm** in control mode, unless `dry_run` |
+| | `task_import` | `plan`: import a plan YAML file inside the project (`task import`); `dry_run`. A file outside the project is refused |
+| | `memory_search`, `memory_get` | `query` and/or `path` (`limit`); `id`: one node (`memory search`, `memory show`) |
+| | `team_get` | the team config (`team show`); `global` for the global file |
+| | `team_set` | `lead`, `worker` (list), `workers`, `reviewer`, `profile` (list), `max_agents`, `layout`, `global` (`team set`); **confirm** in control mode |
+| | `layout` | `tab`, `preset`: apply a named layout to a team tab; `board`, `save` (writes jonggrang.yaml) (`layout <tab> <preset>`) |
+| | `board_hide`, `board_show` | take the board pane out of the layout and put it back (`board hide` / `show`) |
+| | `compact` | `action`: `on`, `off` or `status` (default) (`compact`) |
+| | `branch` | `action`: `list` (default), `show` (`name`: one row of `branch list`), `create` (`name`: a branch team in the operator's session), `close` (`name`, `push` true/false; **confirm** in control mode) |
+| | `report` | the session report since the last `up` (`report`); `since`, `all` |
 | candi | `workspace_list`, `workspace_focus` | workspaces in scope (id, label, counts, project); focus one |
 | | `workspace_close` | close a workspace and its panes; **confirm** in control mode |
 | | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
@@ -285,6 +296,10 @@ workspaces of the projects in scope (from each project's
 `.jonggrang/runtime.json`). With an empty allowlist they see every
 workspace of the session, plain shell workspaces included.
 
+Each planning tool runs the matching `jonggrang` command with `--json` as
+you, at the project's root, and returns its JSON document unchanged: the
+tool and the command are one contract (`jonggrang <command> --help`).
+
 ## Watching
 
 `events_wait` is a long-poll. It returns `{cursor, events}`; pass the
@@ -296,9 +311,11 @@ starts now.
 - candi events: `workspace.created` / `closed` / `focused` / `renamed`,
   `tab.created` / `closed` / `focused` / `renamed`, `pane.created` /
   `closed` / `focused`, `pane.agent_status_changed`.
-- Board events of the projects in scope: the ledger's `task.*`,
-  `review.*` and `agent.*` events (state changes, approvals, agents
-  joining and leaving).
+- Board events of the projects in scope, behind the same cursor: the
+  ledger's `task.*`, `review.*`, `agent.*`, `lease.*` and `operator.*`
+  events (state changes, approvals, agents joining and leaving, leases
+  taken and released, operator actions). `events_wait`'s own
+  `operator.call` entries are left out, so a wait never wakes the next.
 - Filters: `project`, `kinds` (kinds or prefixes, e.g. `["task",
   "pane.agent_status_changed"]`), `pane`, and `output` (a regular
   expression; needs `pane`): waits until that pane's output matches
@@ -404,6 +421,7 @@ Where it goes:
 drives the server with a real stdio MCP client
 ([e2e/operator_mcp_client.py](../e2e/operator_mcp_client.py)) in a scratch candi session.
 It checks the tools per mode, `project_open`, the board and pane tools,
+`task_retry`, `memory_search`, `team_get` and a read-only refusal of `team_set`,
 the `events_wait` cursor, the file guards, the confirm prompt (allow once,
 deny, nobody attached), full mode, the allowlist and both logs.
 

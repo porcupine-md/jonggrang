@@ -25,6 +25,7 @@ pub use crate::operator_events::EventsState;
 /// Every operator tool: the project and board tools, then the candi tools.
 pub fn tool_defs_all() -> Vec<ToolSpec> {
     let mut v = crate::operator_tools::defs();
+    v.extend(crate::operator_plan::defs());
     v.extend(crate::operator_candi::defs());
     v
 }
@@ -220,11 +221,12 @@ const CONFIRM_TOOLS: &[(&str, &str)] = &[
 
 /// Why `tool` always needs the user's confirm in control mode, if it does
 /// (the candi tools decide per target: [`candi_confirm`]).
-pub fn confirm_reason(tool: &str, _args: &Map<String, Value>) -> Option<&'static str> {
+pub fn confirm_reason(tool: &str, args: &Map<String, Value>) -> Option<&'static str> {
     CONFIRM_TOOLS
         .iter()
         .find(|(t, _)| *t == tool)
         .map(|(_, why)| *why)
+        .or_else(|| crate::operator_plan::confirm_reason(tool, args))
 }
 
 /// Does this action always need the user's confirm in control mode?
@@ -234,7 +236,7 @@ pub fn needs_confirm(tool: &str, args: &Map<String, Value>) -> bool {
 
 /// Whether `tool` may run in `mode` at all: Err is the refusal shown. The
 /// confirm of a risky action comes later ([`Operator::confirm`]).
-pub fn gate(mode: Mode, tool: &str, _args: &Map<String, Value>) -> Result<(), String> {
+pub fn gate(mode: Mode, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
     let Some(spec) = tool_defs_all().into_iter().find(|t| t.name == tool) else {
         return Err(format!("unknown tool: {tool}"));
     };
@@ -242,6 +244,11 @@ pub fn gate(mode: Mode, tool: &str, _args: &Map<String, Value>) -> Result<(), St
         return Err(format!(
             "{tool} refused: this operator server runs in read-only mode"
         ));
+    }
+    if mode == Mode::ReadOnly {
+        if let Some(why) = crate::operator_plan::read_only_refusal(tool, args) {
+            return Err(why);
+        }
     }
     Ok(())
 }
@@ -519,14 +526,18 @@ impl<'a> Operator<'a> {
              stop and switch project teams; plan and steer their work), not as a team member. \
              Scope: candi session `{session}` and {scope}; other projects are invisible and \
              refused. Mode: {mode}. Modes: read-only lists only read tools; control allows \
-             everything, but risky actions (team_down, session_move and the candi ones below) \
+             everything, but risky actions (team_down, session_move, the planning and candi ones below) \
              wait for the user's confirm in candi (up to {secs}s): the call returns only once \
              they answer, and a result saying denied, timed out or nobody attached to confirm \
              means it did not run (don't retry at once; ask the user); full needs no confirm. Tool groups: projects (projects_list, \
              project_open, project_clone, project_new, team_up, team_down), sessions \
              (session_list, session_move), the board of one project (team_status, task_list, \
              task_get, task_add, task_cancel), its agents (agent_add, agent_stop, agent_restart, \
-             agent_prompt), reviews (review_approve, review_reject), the candi session \
+             agent_prompt), reviews (review_approve, review_reject), planning (task_retry, \
+             task_revert, task_import, memory_search, memory_get, team_get, team_set, layout, \
+             board_hide, board_show, compact, branch, report: each returns the matching \
+             jonggrang command's --json document; task_revert, team_set and branch close need \
+             the user's confirm in control mode), the candi session \
              (workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, \
              tab_focus, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, \
              pane_focus, pane_zoom, layout_apply, notify), watching (events_wait: pass the \

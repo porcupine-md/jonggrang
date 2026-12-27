@@ -74,6 +74,11 @@ fn read_only_lists_only_read_tools() {
             "team_status",
             "task_list",
             "task_get",
+            "memory_search",
+            "memory_get",
+            "team_get",
+            "branch",
+            "report",
             "workspace_list",
             "tab_list",
             "pane_list",
@@ -356,7 +361,7 @@ fn serve_answers_initialize_and_tools_list() {
         instr.contains("operator") && instr.contains("read-only"),
         "{instr}"
     );
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 17);
     assert_eq!(lines[2]["result"]["isError"], true);
 }
 

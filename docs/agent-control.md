@@ -15,7 +15,9 @@ says for each one how an agent reaches it:
   `projects_list project_open project_clone project_new team_up team_down
   session_list session_move team_status task_list task_get task_add
   task_cancel agent_add agent_stop agent_restart agent_prompt review_approve
-  review_reject workspace_list workspace_focus workspace_close tab_list
+  review_reject task_retry task_revert task_import memory_search memory_get
+  team_get team_set layout board_hide board_show compact branch report
+  workspace_list workspace_focus workspace_close tab_list
   tab_create tab_close tab_focus pane_list pane_read pane_send pane_keys
   pane_split pane_close pane_focus pane_zoom layout_apply notify events_wait
   diff files_read candi_call`.
@@ -57,22 +59,22 @@ Legend: ✓ yes, — no.
 | `task list` | ✓ | `task_list` | `task_list` | |
 | `task get` | ✓ | `task_get` | `task_get` | |
 | `task add` | ✓ | `task_add` (lead) | `task_add` | |
-| `task import` | ✓ | — | — | a plan file, or forge issues; see Gaps |
+| `task import` | ✓ | — | `task_import` | a plan file inside the project; forge issues only by CLI |
 | `task next` | ✓ | `task_next` | — | an agent's own loop |
 | `task current` | ✓ | `task_current` | — | an agent's own loop |
 | `task done` | ✓ | `task_done` | — | an agent's own loop |
 | `task block` | ✓ | `task_block` | — | an agent's own loop |
 | `task wait` | ✓ | `task_wait` | — | an agent's own loop |
-| `task retry` | ✓ | — | — | see Gaps |
+| `task retry` | ✓ | — | `task_retry` | |
 | `task cancel` | ✓ | `task_cancel` (lead) | `task_cancel` | |
-| `task revert` | ✓ | — | — | see Gaps |
+| `task revert` | ✓ | — | `task_revert` | confirm in control mode |
 | (none) | | `task_split`, `task_handoff`, `task_note` | — | MCP only: an agent's own task |
 | `lease list` | ✓ | `lease_list` | — | |
 | `lease release` | ✓ | `lease_release` | — | |
 | (none) | | `lease_extend`, `lease_request`, `lease_requests` | — | MCP only: an agent's own leases |
 | `diff` | ✓ | — | `diff` | on a terminal without `--json` it opens the diff viewer |
-| `report` | ✓ | — | — | `--html FILE` writes a page |
-| `events` | NDJSON | — | `events_wait` (candi events) | `--follow` streams |
+| `report` | ✓ | — | `report` | `--html FILE` writes a page |
+| `events` | NDJSON | — | `events_wait` (candi and ledger events, one cursor) | `--follow` streams |
 
 ### Agents and review
 
@@ -105,7 +107,7 @@ works: `jonggrang agent --help`.
 | `link inbox` | ✓ | `link_inbox` | — | |
 | `link list` | ✓ | `link_list` | `team_status` | |
 | `link quote` | ✓ | — | — | the "Send to lead…" pane menu entry runs it |
-| `memory list` / `show` / `search` | ✓ | `mem_search`, `mem_get` | — | |
+| `memory list` / `show` / `search` | ✓ | `mem_search`, `mem_get` | `memory_search`, `memory_get` | |
 | `memory add` | ✓ | `mem_add` | — | |
 | `memory drop` | ✓ | — | — | |
 | `memory doctor` | ✓ | — | — | |
@@ -117,12 +119,12 @@ works: `jonggrang agent --help`.
 | `up` | ✓ | — | `team_up` | `--dry-run --json` prints the plan |
 | `down` | ✓ | — | `team_down` | asks first on a terminal; `--yes` |
 | `session move` | ✓ | — | `session_move` | |
-| `branch` / `branch list` / `branch close` | ✓ | — | — | see Gaps |
-| `team show` / `team set` / `team apply` | ✓ | — | — | |
-| `layout <tab> [preset]` | ✓ | — | `layout_apply` | |
+| `branch` / `branch list` / `branch close` | ✓ | — | `branch` | `close` is a confirm action |
+| `team show` / `team set` / `team apply` | ✓ | — | `team_get`, `team_set` | `team set` is a confirm action; `team apply` by CLI |
+| `layout <tab> [preset]` | ✓ | — | `layout`, `layout_apply` | |
 | `layout apply` / `layout reset` | ✓ | — | `layout_apply` | |
-| `compact on` / `off` / `status` | ✓ | — | — | |
-| `board hide` / `show` / `toggle` / `status` | ✓ | — | — | |
+| `compact on` / `off` / `status` | ✓ | — | `compact` | |
+| `board hide` / `show` / `toggle` / `status` | ✓ | — | `board_hide`, `board_show` | |
 | `projects list` | ✓ | — | `projects_list` | |
 | `projects add` / `forget` / `dir` / `ls` | ✓ | — | `projects_list` (`ls`, `dir`) | |
 | `projects new` | ✓ | — | `project_new` | |
@@ -295,23 +297,31 @@ What is not closed yet, for the lead to plan.
 1. **`runtime …` ignores jonggrang's `--json`.** It is candi's CLI and is
    routed before jonggrang parses anything; candi's own `--json` flags work.
    Intended: document only.
-2. **No MCP for the lead's planning commands.** `task import`, `task retry`,
-   `task revert`, `memory drop`, `branch`, `team set` / `apply`, `compact`,
-   `board hide|show` and `layout` have a CLI with `--json` but no team MCP
-   tool and no planned operator tool. A lead reaches them through Bash.
-3. **`events` and `watch` stream NDJSON, not one document.** Readers must
+2. **`events` and `watch` stream NDJSON, not one document.** Readers must
    parse line by line. `events --since N` without `--follow` ends, so a
    caller can poll; the operator's `events_wait` long-polls candi's events
-   and the ledgers' `task.*`, `review.*` and `agent.*` events.
-4. **Operator MCP confirm prompt.** The operator's confirm actions are
-   refused in control mode until the candi confirm prompt ships.
-5. **Partial output before an error.** A command that printed part of its
+   and the ledgers' events behind one cursor.
+3. **Partial output before an error.** A command that printed part of its
    output and then failed prints its `{"error": …}` line after it, so stdout
    holds two JSON documents. Rare (commands build their document before
    printing), but a strict parser should read the last line on a non-zero
    exit.
 
 ### Closed
+
+- **The lead's planning commands have operator tools.** `task_retry`,
+  `task_revert`, `task_import`, `memory_search`, `memory_get`, `team_get`,
+  `team_set`, `layout`, `board_hide`, `board_show`, `compact`, `branch` and
+  `report` each return the matching command's `--json` document
+  ([operator-mcp.md](operator-mcp.md#tools)). The team MCP still has none
+  of them (a team's lead reaches them through Bash); `memory drop` and
+  `team apply` stay CLI only.
+- **`events_wait` carries the ledger's events.** `task.*`, `review.*`,
+  `agent.*`, `lease.*` and `operator.*` events of the projects in scope come
+  with candi's, behind one cursor.
+- **Operator MCP confirm prompt.** Control mode's confirm actions ask the
+  user in candi ([Confirm](operator-mcp.md#confirm)) instead of being
+  refused.
 
 - **Review has a CLI.** `jonggrang review list|next|approve|reject`, all
   with `--json`, shares one code path (`jg_mcp::tools_review`) with the

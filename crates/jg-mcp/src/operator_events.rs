@@ -24,7 +24,7 @@ pub const KEEP: usize = 32;
 pub const TIMEOUT: u64 = 30;
 pub const TIMEOUT_MAX: u64 = 60;
 /// Board event kinds `events_wait` reports (prefixes).
-pub const BOARD_KINDS: &[&str] = &["task.", "review.", "agent."];
+pub const BOARD_KINDS: &[&str] = &["task.", "review.", "agent.", "lease.", "operator."];
 
 /// One look at the session.
 #[derive(Debug, Clone, Default)]
@@ -69,7 +69,7 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and board events (task.*, review.*, agent.*) of the projects in scope. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
@@ -232,6 +232,12 @@ fn board_events(a: &Snap, b: &Snap) -> Vec<Value> {
         };
         for e in l.events_since(from).unwrap_or_default() {
             if e.seq > *upto || !BOARD_KINDS.iter().any(|k| e.kind.starts_with(k)) {
+                continue;
+            }
+            // events_wait's own log entries would wake every next wait.
+            if e.kind == crate::operator::CALL_EVENT
+                && e.data.get("tool").and_then(Value::as_str) == Some("events_wait")
+            {
                 continue;
             }
             let mut v = json!({"kind": e.kind, "project": root.display().to_string(),
