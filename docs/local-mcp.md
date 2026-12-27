@@ -111,6 +111,8 @@ server wait for your answer. A server with confirm on is marked
   machine (0600, in a 0700 dir, with its own token), never forwarded to the
   server. Each call is asked exactly once: the server's hook no longer asks.
 
+![The confirm prompt in the local candi: local-conf.echo, requested by a2 (no task, reported by server), the argument {"word":"confirm-me"}, "denied in 59s unless you answer" and the keys ↵ allow once, t this tool 10 min, a until detach, esc deny](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/local-mcp/confirm.png)
+
 ## How forwarding works
 
 `jonggrang attach --remote <target>` does this only when your registry has
@@ -191,6 +193,10 @@ env values or headers. The keys are listed in
 [Keybindings](keybindings.md#local-mcp-servers). They are fixed and cannot
 be rebound.
 
+| | |
+|---|---|
+| ![MCP servers on this machine, attached to team on l4: demo (stdio, scope all, 2 tools, forwarded) with its command and env masked as E2E_MARK=***, second (disabled), conf (forwarded), then Add… and Import from Claude Code… and the keys](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/local-mcp/mcp-menu.png) | ![Add MCP server: name github, run npx -y @modelcontextprotocol/server-github, a K=V row GITHUB_TOKEN with its value masked; values stay on this machine](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/local-mcp/mcp-add.png) |
+
 ## Importing from Claude Code
 
 `jonggrang machine mcp import` reads your user-scope Claude Code servers:
@@ -212,3 +218,21 @@ characters become `-`. A name that is registered already is skipped.
 `jonggrang __fake-mcp [--tools a,b]` is a hidden stdio MCP server for tests
 and [e2e scenarios](e2e.md) only. Its tools echo their arguments; `env`
 returns the value of the variable named by its `name` argument.
+
+The e2e scenario `local-mcp` (`e2e/35-local-mcp.yaml`) runs the whole path
+against a real SSH host (`$JG_E2E_REMOTE`, default `l4`; skipped without key
+auth): the registry and the client on this machine (sandbox XDG dirs, the
+client in a private tmux), the team in one private dir on the host. It checks
+that the agent's launch has `local-<name>` and nothing else of the entry, that a
+call runs on this machine, the hook's allowlist deny and its `localmcp.call`
+event, that batches and disallowed calls sent straight to `mcp-proxy` are
+refused, that a second user dir with a wrong token cannot use the socket (dir
+0700, token 0600), confirm (one prompt; allow once, esc and the 60-second
+timeout), a live registry change (the lead is told, the idle worker restarts
+onto the new name), detach ("not connected") and re-attach, and that no
+command, env key or value reaches the host's disk. The fake harness on the host
+reports itself idle to candi (`pane.report_agent`), as a real harness's state
+hooks do, so the board can restart it. Run with `--keep` and the screen
+captures behind the screenshots on this page stay in the sandbox's `shots/`
+dir (`capture-pane -e -p`; render them with `scripts/demo/frames2cast.py
+--still`).

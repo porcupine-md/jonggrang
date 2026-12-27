@@ -1,0 +1,376 @@
+# Local MCP servers forwarded to a remote team (docs/local-mcp.md), against
+# a real SSH host ($JG_E2E_REMOTE, default `l4`; SKIP when key auth fails).
+#
+# Two sides, never your own config or sessions:
+# - "local" is the sandbox: its own XDG_CONFIG_HOME (the registry,
+#   `local-mcp.toml`) and XDG_RUNTIME_DIR (the attach's bridge, confirm
+#   socket and ssh control socket). The client is `jonggrang attach --remote`
+#   in a private tmux server (socket in the sandbox), so capture-pane reads
+#   what the local candi draws, overlays included.
+# - "server" is one private dir on the host, ~/.cache/jg-e2e/<id>/, set up
+#   as in remote-attach (13): the binary under test in its bin, the
+#   sandbox's ssh wrapper puts $E2E_REMOTE_PREFIX in front of every remote
+#   command (the attach's own ssh master for MCP too), so the host's
+#   XDG dirs, the session jg-e2e-<id>, its team (a repo in $D/repo) and its
+#   fake `claude` harness all live there.
+#
+# The local registry: demo (stdio `jonggrang __fake-mcp`, an env value
+# holding a marker string, tools allowlist echo,env), second (disabled),
+# conf (confirm on, allowlist echo).
+# Checks: the agent sees local-demo in its --mcp-config; a tools/call
+# through `jonggrang mcp-proxy` runs on the LOCAL machine (the env tool
+# answers the local sandbox path); the hook denies a tool outside the
+# allowlist and logs the allowed call; a batch and a disallowed call sent
+# straight to mcp-proxy from a shell are refused; a second user dir with a
+# wrong token cannot use the socket (dir 0700, token 0600); enabling
+# `second` while attached re-registers and tells the lead; a confirm call
+# is held until the local prompt (once: the hook does not ask), allow once
+# works, esc and the 60 s timeout deny; detach makes the proxy answer "not
+# connected", re-attach works again; nothing on the server side holds the
+# marker or the server's command.
+#
+# Screens worth a picture go to $E2E_SANDBOX/shots/*.ans (run with --keep).
+name: local-mcp
+description: local MCP servers forwarded to a team on an SSH host; allowlist, isolation, confirm, live reload, detach and re-attach
+timeout: 900
+covers:
+  - "crates/jg-cli/src/localmcp.rs"
+  - "crates/jg-cli/src/localmcp/**"
+  - "crates/jg-cli/src/remote/localmcp.rs"
+  - "crates/jg-hook/src/localmcp.rs"
+  - "candi/src/client/shell/local_mcp.rs"
+  - "candi/src/client/shell/local_mcp/**"
+  - "candi/src/client/shell/local_mcp_confirm.rs"
+  - "e2e/35-local-mcp.yaml"
+requires:
+  - run: ssh -o BatchMode=yes -o ConnectTimeout=8 "${JG_E2E_REMOTE:-l4}" true
+    reason: no key auth to the remote host ($JG_E2E_REMOTE, default l4)
+  - {run: "command -v tmux && command -v gzip && command -v python3", reason: "needs tmux, gzip and python3"}
+env:
+  E2E_REMOTE_PREFIX: 'D="$HOME/.cache/jg-e2e/${E2E_ID}"; PATH="$D/bin:$PATH"; XDG_CONFIG_HOME="$D/config"; XDG_STATE_HOME="$D/state"; XDG_RUNTIME_DIR="$D/run"; export D PATH XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR; '
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  R: 'ssh -o BatchMode=yes -o ConnectTimeout=10'
+  S: 'jg-e2e-${E2E_ID}'
+  MARK: 'mark${E2E_ID}zq'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -e -p -t term'
+steps:
+  # ---- the server side --------------------------------------------------
+  - name: a private temp dir on the host
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      'mkdir -p "$D/bin" "$D/config/candi-dev" "$D/state/candi-dev" "$D/run" "$D/rec" "$D/repo" && chmod 700 "$D" "$D/run" &&
+      ln -s candi-dev "$D/config/candi" && ln -s candi-dev "$D/state/candi" &&
+      cd "$D/repo" && git init -q && echo "dir $D"'
+    expect: 'dir (/\S+/\.cache/jg-e2e/${E2E_ID})'
+    save: RDIR
+  # The fake harness (records its argv in $D/rec, idles) reports its pane
+  # idle to candi every 2 s, as a real harness's state hooks do, so the
+  # board's "restart idle agents onto the new local MCP set" can run.
+  # Absolute paths: agents get a scrubbed env.
+  - name: a fake claude harness on the host
+    run: |
+      cat > "$E2E_SANDBOX/claude" <<EOF
+      #!/bin/sh
+      (while sleep 2; do XDG_CONFIG_HOME=${RDIR}/config ${RDIR}/bin/jonggrang e2e api pane.report_agent "{\"pane_id\":\"\$CANDI_PANE_ID\",\"source\":\"e2e\",\"agent\":\"claude\",\"state\":\"idle\"}" >/dev/null 2>&1; done) &
+      E2E_RECORDS=${RDIR}/rec E2E_FAKE_IDLE=1 exec ${RDIR}/bin/jonggrang e2e fake-agent --kind claude -- "\$@"
+      EOF
+      $R "${JG_E2E_REMOTE:-l4}" 'cat > "$D/bin/claude" && chmod 755 "$D/bin/claude"' < "$E2E_SANDBOX/claude"
+  - name: upload the binary under test (stripped, gzipped)
+    run: >-
+      (strip -o "$E2E_SANDBOX/jg-up" "$E2E_BIN" 2>/dev/null || cp "$E2E_BIN" "$E2E_SANDBOX/jg-up") &&
+      gzip -1c "$E2E_SANDBOX/jg-up" | $R "${JG_E2E_REMOTE:-l4}"
+      'gunzip > "$D/bin/jonggrang" && chmod 755 "$D/bin/jonggrang" && command -v jonggrang'
+    expect: '(?m)^${RDIR}/bin/jonggrang$'
+    timeout: 300
+  - name: JSON-RPC inputs for mcp-proxy on the host
+    run: |
+      set -e
+      I='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}'
+      N='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+      { echo "$I"; echo "$N"
+        echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"word":"ping-'"$E2E_ID"'"}}}'
+        echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"env","arguments":{"name":"E2E_SANDBOX"}}}'
+      } > "$E2E_SANDBOX/call.jsonl"
+      { echo "$I"; echo "$N"
+        echo '[{"jsonrpc":"2.0","id":5,"method":"tools/list"}]'
+        echo '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"forbidden","arguments":{}}}'
+        echo '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"word":"after"}}}'
+      } > "$E2E_SANDBOX/bad.jsonl"
+      { echo "$I"; echo "$N"
+        echo '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{"word":"confirm-me"}}}'
+      } > "$E2E_SANDBOX/conf.jsonl"
+      for f in call bad conf; do $R "${JG_E2E_REMOTE:-l4}" "cat > \"\$D/$f.jsonl\"" < "$E2E_SANDBOX/$f.jsonl"; done
+
+  # ---- the local registry ---------------------------------------------------
+  - name: register three servers on this machine
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+      jonggrang machine mcp add demo --env "E2E_MARK=$MARK" -- jonggrang __fake-mcp --tools echo,env,forbidden
+      jonggrang machine mcp tools demo --allow echo,env
+      jonggrang machine mcp add second --disabled -- jonggrang __fake-mcp --tools echo
+      jonggrang machine mcp add conf -- jonggrang __fake-mcp --tools echo,env
+      jonggrang machine mcp tools conf --allow echo
+      jonggrang machine mcp confirm conf on
+      jonggrang machine mcp list
+    expect: '(?s)conf.*confirm: on.*demo.*E2E_MARK=\*\*\*.*second'
+    not_expect: '${MARK}'
+
+  # ---- attach -----------------------------------------------------------------
+  - name: attach --remote in a private tmux (144x38)
+    run: >-
+      $T new-session -d -s term -x 144 -y 38
+      "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S 2>$E2E_SANDBOX/attach1.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - name: the host has the session's registration, connected
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '(?s)"connected":\s*true.*"names":\s*\[\s*"conf",\s*"demo"\s*\]'
+    timeout: 90
+  - name: the attach said what it forwards
+    run: cat "$E2E_SANDBOX/attach1.err"
+    expect: 'local MCP: forwarding 2 server'
+  - name: a team on the host, in the attached session
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "cd \"\$D/repo\" && jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers claude --no-files --no-git >/dev/null &&
+      jonggrang up -s $S --no-files --no-git --settle-secs 1"
+    timeout: 120
+  - name: the worker was launched with local-conf and local-demo in its --mcp-config
+    wait: >-
+      $R "${JG_E2E_REMOTE:-l4}" 'grep -l "\"role\": \"worker\"" "$D"/rec/agent-*.json | head -1 | xargs cat'
+    expect: '(?s)"agent": "([^"]+)".*local-conf.*local-demo.*mcp-proxy'
+    save: WID
+    timeout: 60
+  - name: no command, env value or second (disabled) in that launch
+    run: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D"/rec/agent-${WID}.json'
+    expect: 'local-demo\\":\{\\"args\\":\[\\"mcp-proxy\\",\\"demo\\",\\"--session\\",\\"${S}\\"\],\\"command\\":\\"jonggrang\\"'
+    not_expect: '(${MARK}|__fake-mcp|local-second|E2E_MARK)'
+
+  # ---- a call round-trips to this machine ---------------------------------
+  - name: tools/call through mcp-proxy runs here (env answers the local sandbox path)
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "cd \"\$D/repo\" && (cat \"\$D/call.jsonl\"; sleep 4) | JG_AGENT=$WID timeout 20 jonggrang mcp-proxy demo --session $S"
+    expect: '(?s)"id":\s*2.*ping-${E2E_ID}.*"id":\s*3.*${E2E_SANDBOX}'
+    timeout: 40
+
+  # ---- the hook -------------------------------------------------------------------
+  - name: the hook denies a tool outside demo's allowlist
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "cd \"\$D/repo\" && printf '%s' '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"e2e\",\"tool_name\":\"mcp__local-demo__forbidden\",\"tool_input\":{}}'
+      | JG_AGENT=$WID JG_ROLE=worker jonggrang hook pre_tool --agent claude"
+    exit: any
+    expect: '(?s)deny.*forbidden'
+  - name: the hook allows echo and logs it as localmcp.call
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "cd \"\$D/repo\" && printf '%s' '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"e2e\",\"tool_name\":\"mcp__local-demo__echo\",\"tool_input\":{\"word\":\"hi\",\"token\":\"tok-${E2E_ID}\"}}'
+      | JG_AGENT=$WID JG_ROLE=worker jonggrang hook pre_tool --agent claude; jonggrang --json events --since 0"
+    expect: '(?s)localmcp\.call.*local-demo.*echo'
+    not_expect: '(?s)permissionDecision"\s*:\s*"deny|tok-${E2E_ID}'
+  - name: the hook does not ask for conf (the local bridge asks, once)
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "cd \"\$D/repo\" && printf '%s' '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"e2e\",\"tool_name\":\"mcp__local-conf__echo\",\"tool_input\":{}}'
+      | JG_AGENT=$WID JG_ROLE=worker jonggrang hook pre_tool --agent claude; echo HOOK-EXIT=\$?"
+    expect: 'HOOK-EXIT=0'
+    not_expect: '"permissionDecision"\s*:\s*"(ask|deny)"'
+
+  # ---- straight to mcp-proxy from a shell -----------------------------------------
+  - name: the batch got an error, forbidden got an error, echo after them still works
+    run: |
+      $R "${JG_E2E_REMOTE:-l4}" "(cat \"\$D/bad.jsonl\"; sleep 4) | timeout 20 jonggrang mcp-proxy demo --session $S" > "$E2E_SANDBOX/bad.out"
+      cat "$E2E_SANDBOX/bad.out"
+      python3 -c 'import json,sys
+      ls=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+      by={l.get("id"):l for l in ls if isinstance(l,dict)}
+      nul=[l for l in ls if isinstance(l,dict) and l.get("id") is None and "error" in l]
+      assert nul or "error" in by.get(5,{}), ("batch", ls)
+      assert "error" in by[6] or by[6].get("result",{}).get("isError"), ("forbidden", by[6])
+      assert "after" in json.dumps(by[7]["result"]), ("echo", by[7])
+      print("ok")' "$E2E_SANDBOX/bad.out"
+    expect: '(?m)^ok$'
+    timeout: 40
+
+  # ---- another user's view of the socket ---------------------------------------
+  - name: the socket dir is 0700 and the token 0600
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"dir\"])' \"\$XDG_RUNTIME_DIR/jonggrang/mcp/sessions/$S.json\" > \"\$D/sockdir\";
+      d=\$(cat \"\$D/sockdir\"); stat -c '%a %n' \"\$d\" \"\$d/token\" \"\$XDG_RUNTIME_DIR/jonggrang/mcp/sessions/$S.json\""
+    expect: '(?s)^700 \S+\n600 \S+/token\n600 \S+\.json'
+  - name: a second user dir without the token cannot use the socket
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "d=\$(cat \"\$D/sockdir\"); O=\"\$D/other\"; mkdir -p \"\$O/sessions\" \"\$O/fake\" && chmod 700 \"\$O\" \"\$O/fake\" &&
+      ln -sf \"\$d/s\" \"\$O/fake/s\" && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > \"\$O/fake/token\" && chmod 600 \"\$O/fake/token\" &&
+      printf '{\"session\":\"$S\",\"names\":[\"conf\",\"demo\"],\"tools\":{},\"dir\":\"%s\"}' \"\$O/fake\" > \"\$O/sessions/$S.json\" &&
+      (cat \"\$D/call.jsonl\"; sleep 3) | JG_LOCAL_MCP_DIR=\"\$O\" timeout 20 jonggrang mcp-proxy demo --session $S"
+    expect: 'local MCP demo is not connected'
+    not_expect: 'ping-${E2E_ID}'
+    timeout: 40
+  - name: another session of the same user has no registration
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/call.jsonl\"; sleep 3) | timeout 20 jonggrang mcp-proxy demo --session $S-other"
+    expect: 'local MCP demo is not connected'
+    not_expect: 'ping-${E2E_ID}'
+    timeout: 40
+
+  # ---- detach and re-attach -----------------------------------------------------------
+  - name: detach with ctrl+b q (the client exits)
+    run: $T send-keys -t term C-b q
+  - wait: $T capture-pane -p -t term
+    expect: 'TERM-DETACHED'
+    timeout: 30
+  - name: the host's registration keeps the names but is not connected
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '(?s)"connected":\s*false.*"names":\s*\[\s*"conf",\s*"demo"\s*\]'
+    timeout: 30
+  - name: the proxy answers "not connected" (initialize still works)
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/call.jsonl\"; sleep 3) | timeout 20 jonggrang mcp-proxy demo --session $S"
+    expect: '(?s)"id":\s*1,?.*"result".*local MCP demo is not connected: the user who registered it is not attached'
+    timeout: 40
+  - name: re-attach
+    run: $T kill-server; $T new-session -d -s term -x 144 -y 38 "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"connected":\s*true'
+    timeout: 90
+  - name: the call works again
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/call.jsonl\"; sleep 4) | timeout 20 jonggrang mcp-proxy demo --session $S"
+    expect: '(?s)ping-${E2E_ID}.*${E2E_SANDBOX}'
+    timeout: 40
+
+  - name: the client's screen
+    run: mkdir -p "$E2E_SANDBOX/shots"; sleep 2; $SHOT > "$E2E_SANDBOX/shots/main.ans"; $T capture-pane -p -t term
+
+  # ---- the MCP servers… dialog (global menu: click `menu` in the sidebar) -------------
+  - name: the `menu` button's row and column
+    run: |
+      $T capture-pane -p -t term | python3 -c 'import sys
+      for y,l in enumerate(sys.stdin,1):
+          x=l.find("menu│")
+          if x>=0: print("at %d;%d" % (len(l[:x])+2, y)); break'
+    expect: 'at (\d+;\d+)'
+    save: MENU_AT
+  - name: click it
+    run: $T send-keys -t term -H $(printf '\033[<0;%sM\033[<0;%sm' "$MENU_AT" "$MENU_AT" | od -An -tx1)
+  - wait: $T capture-pane -p -t term
+    expect: 'MCP servers…'
+    timeout: 10
+  - name: MCP servers… (fifth item)
+    run: $T send-keys -t term Down Down Down Down Enter
+  - name: the dialog lists the servers on this machine with their status here
+    wait: $T capture-pane -p -t term
+    expect: '(?s)MCP servers on this machine.*demo\s.*forwarded.*second\s.*disabled.*conf\s.*forwarded'
+    timeout: 20
+  - run: $SHOT > "$E2E_SANDBOX/shots/mcp-menu.ans"
+  - name: a opens Add…
+    run: $T send-keys -t term a
+  - wait: $T capture-pane -p -t term
+    expect: '(?i)name'
+    timeout: 10
+  - run: $T send-keys -t term -l github; sleep 0.5; $T send-keys -t term Tab; $T send-keys -t term -l 'npx -y @modelcontextprotocol/server-github'; sleep 0.5; $T send-keys -t term Tab; $T send-keys -t term -l 'GITHUB_TOKEN=ghp_e2e'; sleep 1
+  - name: the Add dialog masks the value
+    wait: $T capture-pane -p -t term
+    expect: '(?s)github.*server-github.*GITHUB_TOKEN'
+    not_expect: 'ghp_e2e'
+    timeout: 10
+  - run: $SHOT > "$E2E_SANDBOX/shots/mcp-add.ans"
+  - name: esc leaves without adding; esc closes the dialog
+    run: $T send-keys -t term Escape; sleep 0.5; $T send-keys -t term Escape; sleep 0.5; $T send-keys -t term Escape; sleep 0.5; jonggrang machine mcp list
+    not_expect: 'github'
+  - wait: $T capture-pane -p -t term
+    not_expect: 'MCP servers on this machine'
+    timeout: 10
+
+  # ---- confirm: held on this machine until the local prompt is answered ------------
+  - name: a tools/call of conf from a shell on the host (allow once)
+    spawn: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/conf.jsonl\"; sleep 100) | JG_AGENT=$WID timeout 110 jonggrang mcp-proxy conf --session $S > \"\$D/c1.out\" 2>&1"
+  - name: the local client asks
+    wait: $T capture-pane -p -t term
+    expect: '(?s)local-conf\.echo.*requested by ${WID}.*confirm-me'
+    timeout: 30
+  - run: $SHOT > "$E2E_SANDBOX/shots/confirm.ans"
+  - name: asked once, and the call is held on this machine meanwhile
+    run: >-
+      sleep 2; n=$($T capture-pane -p -t term | grep -c 'requested by'); echo "prompts=$n";
+      $R "${JG_E2E_REMOTE:-l4}" 'cat "$D/c1.out"'
+    expect: 'prompts=1\n'
+    not_expect: '"id":\s*8'
+  - name: ↵ allows once
+    run: $T send-keys -t term Enter
+  - name: the call reached the local server and answered
+    wait: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D/c1.out"'
+    expect: '"id":\s*8,.*"result".*confirm-me|"id":8,"jsonrpc":"2.0","result".*confirm-me|confirm-me[^\n]*"id":\s*8'
+    timeout: 20
+  - name: the prompt is gone
+    wait: $T capture-pane -p -t term
+    not_expect: 'requested by'
+    timeout: 10
+  - name: another call (esc denies)
+    spawn: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/conf.jsonl\"; sleep 100) | JG_AGENT=$WID timeout 110 jonggrang mcp-proxy conf --session $S > \"\$D/c2.out\" 2>&1"
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)local-conf\.echo.*requested by'
+    timeout: 30
+  - run: $T send-keys -t term Escape
+  - name: denied by the user
+    wait: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D/c2.out"'
+    expect: '"id":\s*8[^\n]*denied by the user|denied by the user[^\n]*"id":\s*8'
+    not_expect: 'echo \{'
+    timeout: 20
+  - name: a third call, left unanswered
+    spawn: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/conf.jsonl\"; sleep 100) | JG_AGENT=$WID timeout 110 jonggrang mcp-proxy conf --session $S > \"\$D/c3.out\" 2>&1"
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)local-conf\.echo.*requested by'
+    timeout: 30
+  - name: no answer within 60 seconds is a deny
+    wait: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D/c3.out"'
+    expect: '"id":\s*8[^\n]*denied by the user|denied by the user[^\n]*"id":\s*8'
+    not_expect: 'echo \{'
+    timeout: 80
+
+  # ---- the registry changes while attached ------------------------------------------
+  - name: enable second on this machine
+    run: jonggrang machine mcp enable second
+  - name: the attach re-registers with the new name
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"names":\s*\[\s*"conf",\s*"demo",\s*"second"\s*\]'
+    timeout: 30
+  - name: the lead is told
+    wait: >-
+      $R "${JG_E2E_REMOTE:-l4}" "cd \"\$D/repo\" && jonggrang link inbox --agent lead"
+    expect: 'forwards to session ${S} are now: local-conf, local-demo, local-second'
+    timeout: 30
+  - name: the idle worker is restarted onto local-second
+    wait: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D"/rec/agent-${WID}.json'
+    expect: 'local-second'
+    timeout: 90
+
+  # ---- nothing secret on the server ------------------------------------------------
+  - name: no marker, command or env key anywhere on the server side
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "grep -rl -e $MARK -e __fake-mcp -e E2E_MARK \"\$D/run\" \"\$D/config\" \"\$D/state\" \"\$D/repo\" \"\$D/rec\" 2>/dev/null; echo GREP-DONE"
+    expect: '^GREP-DONE'
+teardown:
+  - run: $T kill-server
+  - name: stop the session on the host, kill its leftovers, remove the temp dir
+    run: >-
+      ssh -o BatchMode=yes "${JG_E2E_REMOTE:-l4}"
+      'case "$D" in */.cache/jg-e2e/*) ;; *) exit 3;; esac;
+      [ -x "$D/bin/jonggrang" ] && timeout 20 "$D/bin/jonggrang" runtime session stop jg-e2e-${E2E_ID} >/dev/null 2>&1;
+      pkill -f "^$D/bin/" ; sleep 1; pkill -9 -f "^$D/bin/";
+      rm -rf "$D"; rmdir "$HOME/.cache/jg-e2e" 2>/dev/null; test ! -e "$D"'
+    timeout: 60
