@@ -642,7 +642,7 @@ fn highlighted_option(t: &str) -> Option<&str> {
 
 /// How many "the agent quit back to the shell" messages (e.g. after a
 /// declined dialog) `text` shows.
-fn agent_exits(text: &str) -> usize {
+pub(crate) fn agent_exits(text: &str) -> usize {
     let t = text.to_lowercase();
     t.matches("didn't start because").count() + t.matches("claude code exited").count()
 }
@@ -685,7 +685,7 @@ pub fn start_when_shell_ready(
 ///
 /// `seen_exits`: exit messages already on screen before this launch (a
 /// restart runs in the pane the agent quit in, its old message still shown).
-fn settle(
+pub(crate) fn settle(
     h: &Candi,
     pane: &str,
     name: &str,
@@ -1254,7 +1254,7 @@ const SHELLS: &[&str] = &[
 ];
 
 /// `name` (a process name or argv0, maybe `-bash` or a path) is a shell.
-fn is_shell(name: &str) -> bool {
+pub(crate) fn is_shell(name: &str) -> bool {
     let base = name.rsplit('/').next().unwrap_or(name);
     SHELLS.contains(&base.trim_start_matches('-'))
 }

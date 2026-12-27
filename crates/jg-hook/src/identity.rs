@@ -79,6 +79,23 @@ pub fn context_used(input: &HookInput, root: &Path) -> Option<f32> {
     claude_transcript_usage(Path::new(path), context_budget(root))
 }
 
+/// The Claude session id of a transcript path (`…/<session-id>.jsonl`, as
+/// the hook payload's `transcript_path` gives it): what `claude --resume`
+/// takes. `None` for anything that does not look like one (a Pi session
+/// file, a path without a plain id).
+pub fn claude_session_id(transcript: &str) -> Option<String> {
+    let p = Path::new(transcript);
+    if p.extension()? != "jsonl" {
+        return None;
+    }
+    let id = p.file_stem()?.to_str()?;
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        && !id.starts_with('-');
+    ok.then(|| id.to_string())
+}
+
 /// The context budget in tokens: `JG_CONTEXT_WINDOW` if set, else
 /// `context_budget:` of the running team's config (`.jonggrang/runtime.json`
 /// `team_config`, else `<root>/jonggrang.yaml`, else the global one), else
@@ -321,6 +338,18 @@ mod context_tests {
         if std::env::var("JG_CONTEXT_WINDOW").is_err() {
             assert_eq!(context_budget(d.path()), 300_000.0);
         }
+    }
+
+    #[test]
+    fn claude_session_id_is_the_transcript_stem() {
+        assert_eq!(
+            claude_session_id("/h/.claude/projects/-x/0b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b.jsonl")
+                .as_deref(),
+            Some("0b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b")
+        );
+        assert_eq!(claude_session_id("/x/session.jsonl"), None);
+        assert_eq!(claude_session_id("/x/0b1e2f3a.json"), None);
+        assert_eq!(claude_session_id("/x/--continue.jsonl"), None);
     }
 
     #[test]

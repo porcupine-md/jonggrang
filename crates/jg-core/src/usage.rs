@@ -25,7 +25,26 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             cursor TEXT NOT NULL,
             PRIMARY KEY (agent, source)
         );",
-    )
+    )?;
+    // When each source was last read: the newest is the agent's current
+    // harness session (`agent restart --resume`).
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('usage_cursors') WHERE name = 'updated'")?
+        .exists([])?;
+    if !has {
+        conn.execute_batch(
+            "ALTER TABLE usage_cursors ADD COLUMN updated INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    Ok(())
+}
+
+/// Nanoseconds since the epoch: orders cursor writes within one second.
+fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn n(v: u64) -> i64 {
@@ -90,12 +109,27 @@ impl SqliteLedger {
                 .ctx("record usage")?;
             }
             tx.execute(
-                "INSERT OR REPLACE INTO usage_cursors (agent, source, cursor) VALUES (?1, ?2, ?3)",
-                params![agent, source, cursor],
+                "INSERT OR REPLACE INTO usage_cursors (agent, source, cursor, updated)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![agent, source, cursor, now_ns()],
             )
             .ctx("usage cursor")?;
             Ok(true)
         })
+    }
+
+    /// The session file (Claude: transcript) the hook read last for
+    /// `agent`, if any: its current or latest harness session.
+    pub fn latest_session_source(&self, agent: &str) -> Result<Option<String>> {
+        self.lock()
+            .query_row(
+                "SELECT source FROM usage_cursors WHERE agent = ?1
+                 ORDER BY updated DESC, rowid DESC LIMIT 1",
+                params![agent],
+                |r| r.get(0),
+            )
+            .optional()
+            .ctx("latest session")
     }
 
     pub(crate) fn usage_totals_impl(&self) -> Result<Vec<UsageRow>> {
@@ -173,6 +207,34 @@ mod tests {
         assert_eq!(rows[0].usage, u(3, 0, None));
         assert_eq!(rows[1].task_id.as_deref(), Some("t1"));
         assert_eq!(rows[1].usage, u(11, 6, Some(0.5)));
+    }
+
+    #[test]
+    fn latest_session_source_is_the_last_one_read() {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        assert_eq!(l.latest_session_source("a2").unwrap(), None);
+        let z = Usage::default();
+        assert!(l
+            .record_usage("a2", None, "/s1.jsonl", None, "c1", &z)
+            .unwrap());
+        assert!(l
+            .record_usage("a2", None, "/s2.jsonl", None, "c1", &z)
+            .unwrap());
+        assert!(l
+            .record_usage("a3", None, "/x.jsonl", None, "c1", &z)
+            .unwrap());
+        assert_eq!(
+            l.latest_session_source("a2").unwrap().as_deref(),
+            Some("/s2.jsonl")
+        );
+        assert!(l
+            .record_usage("a2", None, "/s1.jsonl", Some("c1"), "c2", &z)
+            .unwrap());
+        assert_eq!(
+            l.latest_session_source("a2").unwrap().as_deref(),
+            Some("/s1.jsonl")
+        );
     }
 
     /// Two hooks of one agent run at once (parallel tool calls): both read

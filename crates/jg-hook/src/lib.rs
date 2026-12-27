@@ -36,9 +36,9 @@ pub use decide::{
     BATCH_MAX_MSGS,
 };
 pub use identity::{
-    budget_from, claude_transcript_tokens, claude_transcript_usage, context_budget, context_used,
-    fmt_tokens, identity_from_env, identity_from_env_for_payload, identity_from_lookup,
-    model_window, DEFAULT_CONTEXT_BUDGET,
+    budget_from, claude_session_id, claude_transcript_tokens, claude_transcript_usage,
+    context_budget, context_used, fmt_tokens, identity_from_env, identity_from_env_for_payload,
+    identity_from_lookup, model_window, DEFAULT_CONTEXT_BUDGET,
 };
 pub use install::{
     claude_command, config_home, hook_bin, on_path, pi_extension_source, self_bin, skill_command,

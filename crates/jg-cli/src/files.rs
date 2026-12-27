@@ -278,8 +278,11 @@ pub fn open_view_tab(
         .context("candi tab.create: no root pane in the response")?
         .to_string();
     let target = target_arg(cwd, path);
-    h.run_in_pane(&pane, &view_command(exe, root, target.as_deref(), view))?;
+    let command = view_command(exe, root, target.as_deref(), view);
+    h.run_in_pane(&pane, &command)?;
     let _ = h.set_title(&pane, &label);
+    // `agent restart --pane` (candi's Restart pane) runs it again.
+    crate::agentcmd::record_pane_launch(root, &pane, &command, &label);
     Ok(Opened::Created { tab, pane })
 }
 

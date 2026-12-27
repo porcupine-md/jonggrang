@@ -185,6 +185,10 @@ jonggrang agent add --role reviewer --name checker --tab review
 jonggrang agent add --role reviewer --focus security   # reviews the security lane (see review:)
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
+jonggrang agent restart lead              # its harness quit to a shell: start it again in that pane
+jonggrang agent restart lead --resume     # ... with its own last conversation (claude)
+jonggrang agent restart worker-2 --force  # still running: a fresh context, same pane; keeps its task
+jonggrang agent restart --pane w1:p4      # any pane jonggrang started: agent, board or viewer
 jonggrang agent restart --idle --dry-run  # who a fresh-context restart of the idle agents would hit
 jonggrang agent restart --idle            # ... restart them (live agents only)
 jonggrang agent restart --gone            # start every gone agent again
@@ -248,6 +252,40 @@ Every change is broadcast to all agents (a message to `*`), for example:
 `jonggrang agent restart --idle` restarts every live idle agent (no task,
 not working) with a fresh context. Each keeps its id, name, harness, model,
 effort and home tab. A hidden agent is parked again.
+
+### Restart an agent that quit
+
+When an agent's harness exits (often the lead, by accident) its pane stays
+open on a plain shell. The board marks the agent `exited`. To bring it back
+in that same pane, right-click the pane and pick **Restart pane** (see
+[keybindings](keybindings.md)), or type:
+
+```bash
+jonggrang agent restart lead
+```
+
+It starts again with the same id, name, harness, model, role, env and tab,
+and gets its kickoff (the lead gets the lead kickoff). The event is
+`agent.restarted`. The pane's old exit message does not count against the
+new launch.
+
+- `--resume` (claude only) brings back the agent's own last conversation:
+  `claude --resume <session id>`, with the session id jonggrang recorded from
+  the agent's hooks (its transcript). It never uses `--continue`, because
+  the newest conversation of a folder shared by several agents may be
+  another agent's. A resumed agent gets a short "you were restarted" note
+  instead of its kickoff. With no session recorded yet, or on a harness
+  without resume, the command says so and exits non-zero.
+- An agent whose harness still runs is refused unless you pass `--force`:
+  its harness is stopped and started again in the same pane with a fresh
+  context. Its task and leases stay its own and it gets a `▶ resume`
+  prompt.
+- `--pane PANE` restarts whatever jonggrang started in that pane: an agent
+  (as above), the board, or a files / git / changes / issues viewer, whose
+  recorded command runs again. `--dry-run --json` prints the plan with
+  `confirm: true` when something still runs there.
+- `jonggrang agent list` marks such an agent `exited`; its `--json` rows
+  carry `harness_exited`.
 
 Gone agents (stopped, or their pane died) are not started by `--idle` or
 `--all`. The plan lists each one under `Keep:` as `gone (--gone)`.

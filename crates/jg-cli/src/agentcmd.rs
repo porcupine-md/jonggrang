@@ -841,12 +841,29 @@ pub(crate) fn launch(
 
 #[derive(Args)]
 pub struct RestartArgs {
-    /// Agent name, id or former name (a gone agent). Or use --idle / --all / --gone.
+    /// Agent name, id or former name: a gone agent, or one whose harness
+    /// quit to a shell (restarted in that same pane; the lead too). Or use
+    /// --pane / --idle / --all / --gone.
     #[arg(
-        required_unless_present_any = ["idle", "all", "gone"],
-        conflicts_with_all = ["idle", "all", "gone"]
+        required_unless_present_any = ["idle", "all", "gone", "pane"],
+        conflicts_with_all = ["idle", "all", "gone", "pane"]
     )]
     pub agent: Option<String>,
+    /// Restart the pane PANE (a candi pane id) to what jonggrang started in
+    /// it: its agent (as `agent restart NAME`), the board, or a viewer
+    /// (files, git, changes, issues), whose command runs again.
+    #[arg(long, value_name = "PANE", conflicts_with_all = ["idle", "all", "gone"])]
+    pub pane: Option<String>,
+    /// With NAME / --pane: claude only, bring back the agent's own last
+    /// conversation (`claude --resume <its session id>`, never the folder's
+    /// newest) instead of a fresh one. Fails when no session is recorded.
+    #[arg(long, conflicts_with_all = ["idle", "all", "gone"])]
+    pub resume: bool,
+    /// With NAME / --pane: restart it even though its harness (or program)
+    /// still runs: it loses its current context; an agent's task and leases
+    /// stay its own and it gets a `▶ resume` prompt.
+    #[arg(long, conflicts_with_all = ["idle", "all", "gone"])]
+    pub force: bool,
     /// Restart every live idle agent (no task, not working): a fresh
     /// context, same id, name, harness, model and tab. Gone agents are left
     /// out (--gone).
@@ -864,8 +881,8 @@ pub struct RestartArgs {
     /// With --idle / --all / --gone: the lead too (left out by default).
     #[arg(long)]
     pub include_lead: bool,
-    /// With --idle / --all / --gone: print who would restart and change nothing
-    /// (`--json`: structured).
+    /// Print who would restart and change nothing (`--json`: structured;
+    /// with NAME / --pane, `confirm` says whether something still runs).
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -1000,8 +1017,16 @@ pub(crate) fn restart_lines(pick: &[RestartPick], skip: &[RestartSkip]) -> Vec<S
 /// `jonggrang agent restart <agent>` (a gone agent) or `--idle` / `--all`
 /// / `--gone`.
 pub fn restart(p: &Project, a: RestartArgs, json: bool) -> anyhow::Result<i32> {
+    let one = revive::One {
+        resume: a.resume,
+        force: a.force,
+        dry_run: a.dry_run,
+    };
+    if let Some(pane) = &a.pane {
+        return revive::restart_pane(p, pane, one, json);
+    }
     match a.agent {
-        Some(agent) => restart_one(p, &agent, json),
+        Some(agent) => revive::restart_agent(p, &agent, one, json),
         None => {
             let sel = RestartSel {
                 idle: a.idle || a.all,
@@ -1706,9 +1731,18 @@ pub fn list(p: &Project, json: bool) -> anyhow::Result<i32> {
         .map(|(id, _)| id)
         .collect();
     let mut rows = crate::link::agent_rows(p)?;
+    let r = running(p).ok();
     for row in &mut rows {
         let id = row["id"].as_str().unwrap_or("");
         row["hidden"] = json!(hidden.contains(id));
+        // Its pane only runs a shell: the harness quit (`agent restart`).
+        let exited = match (&r, row["pane_id"].as_str()) {
+            (Some(r), Some(pane)) if row["status"] != "gone" => {
+                revive::pane_state(&r.h, pane) == revive::PaneState::Shell
+            }
+            _ => false,
+        };
+        row["harness_exited"] = json!(exited);
     }
     if json {
         print_json(&rows);
@@ -1720,7 +1754,10 @@ pub fn list(p: &Project, json: bool) -> anyhow::Result<i32> {
     }
     for r in &rows {
         let name = r["name"].as_str().unwrap_or("");
-        let mark = if r["hidden"] == true { " hidden" } else { "" };
+        let mut mark = if r["hidden"] == true { " hidden" } else { "" }.to_string();
+        if r["harness_exited"] == true {
+            mark.push_str(&format!(" exited (jonggrang agent restart {name})"));
+        }
         println!(
             "{}  {}  {}{mark}",
             bold(&pad(name, 12)),
@@ -1863,6 +1900,14 @@ pub(crate) fn focus_away(r: &Running, origin: &str, away: &str) {
 fn caller() -> Option<String> {
     std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty())
 }
+
+#[path = "agentcmd/revive.rs"]
+mod revive;
+pub(crate) use revive::record_pane_launch;
+
+#[cfg(test)]
+#[path = "agentcmd/revive_tests.rs"]
+mod revive_tests;
 
 #[cfg(test)]
 #[path = "agentcmd/fresh_tests.rs"]

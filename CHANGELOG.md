@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+
+- `jonggrang agent restart NAME` restarts an agent whose harness quit to a
+  shell in that same pane (the lead too), with its kickoff. `--force`
+  restarts one that still runs with a fresh context (task and leases kept),
+  `--resume` brings back a claude agent's own last conversation (`claude
+  --resume <its session id>`, never `--continue`), and `--pane PANE`
+  restarts any pane jonggrang started: an agent, the board or a viewer.
+  `agent list` marks such agents `exited` (`harness_exited` in `--json`).
+
 ## [0.42.0] - 2026-12-27
 
 ### Added
