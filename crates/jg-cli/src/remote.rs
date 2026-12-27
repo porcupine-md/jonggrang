@@ -20,7 +20,7 @@ use std::path::Path;
 pub struct MachineArgs {
     /// add <ssh-target> [--label L] [--remote-session S] | list [--json] |
     /// rm <profile-id> | status [<label-or-id>] | reconnect | rename |
-    /// enable | disable
+    /// enable | disable | mcp … (local MCP servers: `machine mcp --help`)
     #[arg(
         trailing_var_arg = true,
         allow_hyphen_values = true,
@@ -162,7 +162,12 @@ pub fn machine_args(argv0: OsString, args: &[String], json: bool) -> Vec<OsStrin
 }
 
 /// `jonggrang machine …`.
+/// `machine mcp …` is jonggrang's own local MCP registry
+/// ([`crate::localmcp`]); the rest goes to candi.
 pub fn machine(a: MachineArgs, json: bool) -> anyhow::Result<i32> {
+    if a.args.first().map(String::as_str) == Some("mcp") {
+        return crate::localmcp::run_args(&a.args[1..], json);
+    }
     Ok(run_candi(machine_args(argv0(), &a.args, json)))
 }
 

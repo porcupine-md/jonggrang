@@ -14,7 +14,12 @@ jonggrang attach --remote me@buildbox --session my-proj # no picker
 jonggrang machine add me@buildbox --label buildbox      # save it
 jonggrang machine list
 jonggrang machine rm <profile-id>                       # also: status, reconnect, rename, enable, disable
+jonggrang machine mcp list                              # MCP servers kept here for remote teams
 ```
+
+`jonggrang machine mcp` registers MCP servers on this machine for your remote
+teams' agents; their commands and tokens stay here. See
+[Local MCP servers](local-mcp.md).
 
 Without `--session`, on a terminal, `attach --remote` first lists the host's
 candi sessions. It uses the same SSH setup and the remote binary that attach

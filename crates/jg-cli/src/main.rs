@@ -30,6 +30,7 @@ mod identity;
 mod issues; // the `issues` tab and `jonggrang issues`: docs/issues.md
 mod lease;
 mod link;
+mod localmcp; // `jonggrang machine mcp`: docs/local-mcp.md
 mod memory;
 mod notify;
 mod onboard;
@@ -326,8 +327,17 @@ enum Cmd {
         clipboard: Option<String>,
     },
     /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
-    /// (also status, reconnect, rename, enable, disable).
+    /// (also status, reconnect, rename, enable, disable). `machine mcp …`:
+    /// MCP servers kept on this machine for your remote teams
+    /// (docs/local-mcp.md).
     Machine(remote::MachineArgs),
+    /// A tiny stdio MCP server, for tests and e2e only.
+    #[command(name = "__fake-mcp", hide = true)]
+    FakeMcp {
+        /// Tool names to offer (default: echo,env).
+        #[arg(long, value_delimiter = ',')]
+        tools: Vec<String>,
+    },
     /// The embedded candi runtime (terminal workspaces, sessions, socket
     /// API): `jonggrang runtime <candi args…>`, e.g. `runtime session list`.
     #[command(alias = "candi")]
@@ -643,6 +653,9 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::Skill { topic, list } = &cli.cmd {
         return skill::run(topic.as_deref(), *list, json);
     }
+    if let Cmd::FakeMcp { tools } = cli.cmd {
+        return localmcp::fake::run(tools);
+    }
     let cli = match cli.cmd {
         Cmd::Update(a) => return update::run(a, json),
         Cmd::Projects { action } => return projects::run(action, json),
@@ -800,6 +813,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Machine(a) => remote::machine(a, json),
         Cmd::Hook { .. } => unreachable!("handled in main"),
         Cmd::Skill { .. } => unreachable!("handled above"),
+        Cmd::FakeMcp { .. } => unreachable!("handled above"),
         Cmd::Harness(_) => unreachable!("handled above"),
         Cmd::E2e(_) => unreachable!("handled above"),
         Cmd::Update(_) => unreachable!("handled above"),

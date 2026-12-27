@@ -1144,6 +1144,7 @@ dependencies = [
  "sha2",
  "similar",
  "tempfile",
+ "toml",
  "toml_edit 0.22.27",
 ]
 
