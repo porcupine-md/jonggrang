@@ -8,7 +8,8 @@
 //! [`discover`]); `jonggrang projects add <path>` records one by hand and
 //! `jonggrang projects forget <path>` drops one. `projects ls <dir>` and
 //! `projects new <parent> <name>` ([`browse`]) are the picker's Browse
-//! folder… and New project…, run on the server. The JSON
+//! folder… and New project…, and `projects clone <url>` ([`clone`]) its
+//! git import, run on the server. The JSON
 //! shape is a contract (candi's picker reads it): docs/sessions.md
 //! "Recent projects".
 use anyhow::Context;
@@ -18,6 +19,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub mod browse;
+pub mod clone;
 pub mod discover;
 
 /// Most entries kept: the newest win.
@@ -58,6 +60,19 @@ pub enum ProjectsCmd {
         parent: String,
         /// The folder name (one path component).
         name: String,
+    },
+    /// Clone a git repository into the clone folder on this machine
+    /// (`--dir`, else `projects.clone_dir` in the global team file, else
+    /// ~/workspaces) as `<folder>/<repo name>`, and print its path. A clone
+    /// of the same remote already there is reused. Takes https://, http://,
+    /// ssh://, git@host:owner/repo, file://, an absolute path or owner/repo
+    /// (GitHub). git never prompts for a password.
+    Clone {
+        /// The repository: a URL, an absolute path or owner/repo.
+        url: String,
+        /// Clone into this folder instead (absolute, or `~`/`~/…`).
+        #[arg(long)]
+        dir: Option<String>,
     },
 }
 
@@ -350,12 +365,13 @@ where
     json!({ "projects": rows })
 }
 
-/// `jonggrang projects [list|add <path>|forget <path>|ls <dir>|new <parent> <name>]`.
+/// `jonggrang projects [list|add <path>|forget <path>|ls <dir>|new <parent> <name>|clone <url>]`.
 pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
     let cmd = cmd.unwrap_or(ProjectsCmd::List);
     match &cmd {
         ProjectsCmd::Ls { dir, prefix } => return browse::run_ls(dir, prefix.as_deref(), json),
         ProjectsCmd::New { parent, name } => return browse::run_new(parent, name, json),
+        ProjectsCmd::Clone { url, dir } => return clone::run(url, dir.as_deref(), json),
         _ => {}
     }
     let file = global_path().context("neither $XDG_CONFIG_HOME nor $HOME is set")?;
@@ -416,7 +432,9 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
             }
             Ok(if gone { 0 } else { 1 })
         }
-        ProjectsCmd::Ls { .. } | ProjectsCmd::New { .. } => unreachable!("handled above"),
+        ProjectsCmd::Ls { .. } | ProjectsCmd::New { .. } | ProjectsCmd::Clone { .. } => {
+            unreachable!("handled above")
+        }
     }
 }
 

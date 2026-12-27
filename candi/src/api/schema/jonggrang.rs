@@ -78,6 +78,68 @@ fn server_path(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Longest URL `projects clone` takes.
+pub const MAX_CLONE_URL_BYTES: usize = 2048;
+
+/// A repository for `projects clone`, checked as strictly as the server's
+/// jonggrang does (crates/jg-cli/src/projects/clone.rs `normalize`):
+/// `https://`, `http://`, `ssh://` or `file://` URLs, `user@host:path`, an
+/// absolute path, or the shorthand `owner/repo`. Never a git transport
+/// (`ext::`, `fd::`), a leading `-`, control characters, whitespace outside
+/// the path, or over [`MAX_CLONE_URL_BYTES`].
+fn clone_url(value: &str) -> bool {
+    let url = value;
+    if url.is_empty()
+        || url.len() > MAX_CLONE_URL_BYTES
+        || url != url.trim()
+        || url.starts_with('-')
+        || url.chars().any(char::is_control)
+        || url.contains("::")
+    {
+        return false;
+    }
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    let has_path = |p: &str| !p.trim_matches('/').is_empty();
+    for scheme in ["https://", "http://", "ssh://"] {
+        if let Some(rest) = url.strip_prefix(scheme) {
+            let (auth, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = auth.rsplit('@').next().unwrap_or(auth);
+            return !auth.is_empty()
+                && !host.is_empty()
+                && !auth.starts_with('-')
+                && !host.starts_with('-')
+                && !auth.chars().any(char::is_whitespace)
+                && has_path(path);
+        }
+    }
+    if let Some(rest) = url.strip_prefix("file://") {
+        return rest.starts_with('/') && has_path(rest);
+    }
+    if url.starts_with('/') {
+        return has_path(url);
+    }
+    if let Some((owner, repo)) = url.split_once('/') {
+        let part = |s: &str| word(s) && s.len() <= 100 && !s.starts_with(['.', '-']);
+        if part(owner) && part(repo) {
+            return true;
+        }
+    }
+    if let Some((user_host, path)) = url.split_once(':') {
+        if let Some((user, host)) = user_host.split_once('@') {
+            return word(user)
+                && word(host)
+                && !host.starts_with('-')
+                && has_path(path)
+                && !path.starts_with('-');
+        }
+    }
+    false
+}
+
 /// The largest quoted selection a client may send.
 pub const MAX_QUOTE_BYTES: usize = 64 * 1024;
 
@@ -117,7 +179,8 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - project picker: `--json projects` (the Recent list), `--json projects
 ///   ls PATH [--prefix=NAME]` (Browse folder… completion), `--json projects
 ///   new PATH NAME` (New project…; PATH absolute or `~`/`~/…`, NAME one
-///   folder name), and `up --session
+///   folder name), `--json projects clone URL [--dir PATH]` (git import;
+///   URL checked by [`clone_url`]), and `up --session
 ///   SESSION --no-interactive` (start, or focus, the team of the picked
 ///   project in the client's candi session; SESSION is `default` or a valid
 ///   session name). The server's `--root` is the project directory.
@@ -169,6 +232,8 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
                 && !matches!(*name, "." | "..")
                 && !name.contains(['/', '\\'])
         }
+        ["--json", "projects", "clone", url] => clone_url(url),
+        ["--json", "projects", "clone", url, "--dir", dir] => clone_url(url) && server_path(dir),
         ["up", "--session", session, "--no-interactive"] => session_name(session),
         ["--json", "session", "move", session, "--dry-run"]
         | ["session", "move", session, "--yes"] => session_name(session),
@@ -283,7 +348,7 @@ fn team_set_flags(args: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::jonggrang_exec_allowed;
+    use super::{jonggrang_exec_allowed, MAX_CLONE_URL_BYTES};
 
     fn allowed(args: &[&str]) -> bool {
         jonggrang_exec_allowed(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
@@ -373,6 +438,77 @@ mod tests {
             &["--json", "team", "set", "--placement", "role"],
         ] {
             assert!(allowed(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn allowlist_takes_projects_clone_with_a_checked_url() {
+        let long = format!("https://h/{}", "a".repeat(MAX_CLONE_URL_BYTES));
+        for ok in [
+            &["--json", "projects", "clone", "https://github.com/a/b"][..],
+            &["--json", "projects", "clone", "http://example.com/x/y.git"],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "ssh://git@example.com:22/a/b.git",
+            ],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "git@github.com:owner/repo.git",
+            ],
+            &["--json", "projects", "clone", "file:///srv/git/r.git"],
+            &["--json", "projects", "clone", "/srv/git/my repo"],
+            &["--json", "projects", "clone", "owner/repo"],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "owner/repo",
+                "--dir",
+                "~/code",
+            ],
+            &["--json", "projects", "clone", "owner/repo", "--dir", "/srv"],
+        ] {
+            assert!(allowed(ok), "{ok:?}");
+        }
+        for bad in [
+            &["projects", "clone", "owner/repo"][..],
+            &["--json", "projects", "clone"],
+            &["--json", "projects", "clone", "ext::sh -c touch% /tmp/x"],
+            &["--json", "projects", "clone", "fd::7"],
+            &["--json", "projects", "clone", "-uhttps://x/y"],
+            &["--json", "projects", "clone", "--upload-pack=x"],
+            &["--json", "projects", "clone", "https://exa mple.com/a"],
+            &["--json", "projects", "clone", "https://example.com/a\nb"],
+            &["--json", "projects", "clone", "https://example.com/a\x07"],
+            &["--json", "projects", "clone", "https://-oProxyCommand=x/a"],
+            &["--json", "projects", "clone", "ssh://u@-oProxy/a"],
+            &["--json", "projects", "clone", "git@-o:a/b"],
+            &["--json", "projects", "clone", "https://example.com"],
+            &["--json", "projects", "clone", "file://rel/x"],
+            &["--json", "projects", "clone", "rel/a/b"],
+            &["--json", "projects", "clone", "foo"],
+            &["--json", "projects", "clone", " owner/repo"],
+            &["--json", "projects", "clone", "ftp://h/a"],
+            &["--json", "projects", "clone", &long],
+            &["--json", "projects", "clone", "owner/repo", "--dir", "rel"],
+            &["--json", "projects", "clone", "owner/repo", "--dir"],
+            &["--json", "projects", "clone", "--dir", "/srv", "owner/repo"],
+            &[
+                "--json",
+                "projects",
+                "clone",
+                "owner/repo",
+                "--dir",
+                "/a",
+                "x",
+            ],
+            &["--json", "projects", "clone", "owner/repo", "--depth=1"],
+        ] {
+            assert!(!allowed(bad), "{bad:?}");
         }
     }
 

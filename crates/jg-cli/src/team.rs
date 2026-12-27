@@ -386,6 +386,27 @@ pub struct Team {
     /// (`jg_hook` large-read-hint, docs/guards.md); left out while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large_read_lines: Option<usize>,
+    /// The `projects:` block (`clone_dir`, where `jonggrang projects clone`
+    /// puts repositories; see `crate::projects::clone`). Read from the
+    /// global file; left out while it is the default.
+    #[serde(default, skip_serializing_if = "ProjectsConfig::is_default")]
+    pub projects: ProjectsConfig,
+}
+
+/// The `projects:` block of a team file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectsConfig {
+    /// Folder `projects clone` clones into (`~` is $HOME). Unset:
+    /// `~/workspaces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_dir: Option<String>,
+}
+
+impl ProjectsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == ProjectsConfig::default()
+    }
 }
 
 fn yes() -> bool {
@@ -1620,6 +1641,14 @@ mod tests {
         assert_eq!((t.restart_fresh_above, t.prune_gone_after), (85, 0));
         let e = Team::parse(&format!("{EXAMPLE}restart_fresh_above: 101\n")).unwrap_err();
         assert!(format!("{e:#}").contains("restart_fresh_above"), "{e:#}");
+    }
+
+    #[test]
+    fn projects_clone_dir_parses() {
+        let t = Team::parse(&format!("{EXAMPLE}projects:\n  clone_dir: ~/code\n")).unwrap();
+        assert_eq!(t.projects.clone_dir.as_deref(), Some("~/code"));
+        assert!(Team::default_team().projects.is_default());
+        assert!(Team::parse(&format!("{EXAMPLE}projects:\n  nope: 1\n")).is_err());
     }
 
     #[test]

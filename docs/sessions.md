@@ -242,6 +242,7 @@ jonggrang projects add <path>      # record a project (a folder with .jonggrang/
 jonggrang projects forget <path>   # drop one (its files are not touched)
 jonggrang projects ls <dir> [--prefix P]   # sub-folders of dir (the picker's Browse)
 jonggrang projects new <parent> <name>     # create a project folder + git init (New project)
+jonggrang projects clone <url> [--dir D]   # git clone into ~/workspaces/<repo> (git import)
 ```
 
 `projects ls` lists the folders in `<dir>` (`~` is `$HOME`) whose names
@@ -289,6 +290,45 @@ form. Treat its shape as a contract:
 | `status` | `running` or `stopped` |
 | `running` | `true` when `status` is `running` |
 | `session`, `workspace` | the live candi session and space while running, else `null` |
+
+### Clone a repository
+
+`jonggrang projects clone <url>` clones a git repository on this machine
+(the server, when candi's picker runs it for a client of `attach --remote`)
+and prints the folder it made:
+
+```bash
+jonggrang projects clone owner/repo                 # = https://github.com/owner/repo
+jonggrang projects clone git@github.com:me/app.git --dir ~/code
+jonggrang --json projects clone https://gitlab.com/me/app
+# {"path": "/home/me/workspaces/app", "name": "app", "existing": false, "url": "https://gitlab.com/me/app"}
+```
+
+- **Where**: `<clone folder>/<repo name>`. The clone folder is `--dir`,
+  else `projects.clone_dir` in the global team file
+  (`~/.config/jonggrang/jonggrang.yaml`, see [teams.md](teams.md#global-team-config)),
+  else `~/workspaces`; it is created (mode 0755) when missing. The repo
+  name is the URL's last path segment without `.git`, other characters
+  than `A-Z a-z 0-9 . _ -` turned into `-`.
+- **Already there**: when that folder is a clone of the same remote
+  (`origin`, ignoring a trailing `/` or `.git`), nothing is cloned and it is
+  reported with `"existing": true`, so the caller just opens it. When the
+  folder exists otherwise, the clone goes to `<name>-2`, `<name>-3` ….
+- **Accepted**: `https://…`, `http://…`, `ssh://…`, `git@host:owner/repo`,
+  `file:///…`, an absolute path to a repository, and `owner/repo` for
+  GitHub. Refused: git transports (`ext::`, `fd::`), anything starting with
+  `-`, control characters, spaces in the scheme or host, over 2048
+  characters.
+- **Never prompts**: git runs with terminal prompts and askpass off and ssh
+  in batch mode (`GIT_SSH_COMMAND='ssh -o BatchMode=yes'` unless you set
+  your own `GIT_SSH_COMMAND`), and is stopped after 15 minutes. Its
+  progress lines go to stderr. A private repository whose credentials this
+  machine lacks fails at once with a hint: log in on this machine first
+  (`gh auth login`, or an SSH key for the host). A failed clone leaves no
+  folder behind.
+- A successful clone is added to the recent projects. With `--json` the
+  last line on stdout is `{"path", "name", "existing", "url"}` (`url` as
+  given to git, the shorthand expanded).
 
 ## Open a project from candi
 
@@ -370,7 +410,8 @@ Everything the picker does runs on the candi server, where the team runs:
 Recent, the space's folder, `up`, and also **Browse folder…** and **New
 project…**, which ask the server's jonggrang (`jonggrang --json projects
 ls <dir>` while you type, `jonggrang --json projects new <parent> <name>` to
-create). So a client of `jonggrang attach --remote` (say a Mac attached to a
+create), and the git import (`jonggrang --json projects clone <url>
+[--dir <path>]`, see [Clone a repository](#clone-a-repository)). So a client of `jonggrang attach --remote` (say a Mac attached to a
 Linux host) browses and creates folders on the remote host, and paths are
 typed as the host sees them (`~` is the host's home). With another machine
 picked in the sidebar the picker shows no Recent, Browse or New project

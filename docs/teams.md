@@ -38,6 +38,8 @@ agents:                # the agents `up` starts, one pane each
 profiles:              # optional: named harness + model + effort
   deep: {harness: pi, model: openai/gpt-5.5, effort: high}
 env_passthrough: [DATABASE_URL, AWS_*]   # secret-looking env agents may still see (default none)
+projects:              # optional, read from the global file: where `projects clone` clones
+  clone_dir: ~/workspaces   # (the default; see sessions.md "Clone a repository")
 autoscale:             # optional: let the board size the team (off by default)
   enabled: true
   min_workers: 1       # never stop below this many workers
