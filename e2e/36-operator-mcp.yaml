@@ -1,0 +1,292 @@
+# The operator MCP server (docs/operator-mcp.md) driven by a real MCP
+# client: e2e/operator_mcp_client.py speaks newline JSON-RPC over stdio to
+# `jonggrang mcp --operator` (the binary under test), the way Hermes Agent,
+# OpenClaw or any other MCP client does. Each client run is one server
+# process; its answers are printed and saved per call in a dir of the
+# sandbox ($E2E_SANDBOX/<run>/<n>-<tool>.txt).
+#
+# Everything is the sandbox's: the candi session $E2E_SESSION (never your
+# `default`), two scratch git projects (the sandbox repo and `outside`), and
+# a candi client (`jonggrang attach`) in a private tmux server whose socket
+# lives in the sandbox, so `capture-pane` reads the confirm prompt and
+# `send-keys` answers it.
+#
+# The fake `claude` harness reports its pane idle to candi every 2 s, as a
+# real harness's state hooks do, so `agent_prompt` (`pane prompt`) types
+# into the lead's pane.
+#
+# Checks: tools/list per mode; projects_list, project_open (runs up),
+# team_status with the lead; pane_list / pane_read of the lead pane;
+# agent_prompt arrives; task_add shows in team_status; events_wait returns
+# task.added with a cursor and the next call with that cursor does not
+# repeat it; files_read of a file works and of .env is refused; diff;
+# read-only refuses task_add; control mode asks the attached client before
+# pane_send into a shell pane (allow once: the text arrives; deny: refused,
+# nothing typed; nobody attached: denied at once); full mode sends without
+# a prompt; a project outside --project is invisible and refused; every
+# call is in the project's event log (`jonggrang events`), the calls that
+# resolved no project in $XDG_STATE_HOME/jonggrang/operator.ndjson.
+name: operator-mcp
+description: jonggrang mcp --operator with a real stdio MCP client; modes, team and candi tools, events cursor, file guards, confirm in candi (allow, deny, nobody), allowlist, event log
+timeout: 600
+covers:
+  - "crates/jg-mcp/src/operator*.rs"
+  - "candi/src/client/shell/local_mcp_confirm.rs"
+  - "e2e/36-operator-mcp.yaml"
+  - "e2e/operator_mcp_client.py"
+requires:
+  - {run: "command -v tmux && command -v python3", reason: "needs tmux (the client's terminal) and python3 (the MCP client)"}
+files:
+  notes.txt: "operator notes\n"
+env:
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+  OP: 'python3 ${E2E_DIR}/operator_mcp_client.py'
+  SRV: 'jonggrang mcp --operator --session ${E2E_SESSION} --project ${E2E_ROOT}'
+  IN: '${E2E_SANDBOX}/in'
+steps:
+  - name: two scratch projects, both stopped; a fake claude that reports idle
+    run: |
+      set -e
+      unset CANDI_SESSION JG_ROOT
+      mkdir -p "$IN" "$E2E_SANDBOX/outside"
+      cat > "$E2E_SANDBOX/bin/claude" <<EOF
+      #!/bin/sh
+      p=\$\$
+      (while kill -0 \$p 2>/dev/null && sleep 2; do XDG_CONFIG_HOME=$XDG_CONFIG_HOME CANDI_SESSION=$E2E_SESSION $E2E_BIN e2e api pane.report_agent "{\"pane_id\":\"\$CANDI_PANE_ID\",\"source\":\"e2e\",\"agent\":\"claude\",\"state\":\"idle\"}" >/dev/null 2>&1; done) &
+      exec $E2E_BIN e2e fake-agent --kind claude -- "\$@"
+      EOF
+      chmod 755 "$E2E_SANDBOX/bin/claude"
+      $INIT
+      (cd "$E2E_SANDBOX/outside" && git init -q && $INIT)
+      # both up, then both down: `down` of the last team stops the session,
+      # and an `up` right after would race that shutdown
+      jonggrang up -s "$E2E_SESSION" --no-files --no-git --settle-secs 1
+      (cd "$E2E_SANDBOX/outside" && jonggrang up -s "$E2E_SESSION" --no-files --no-git --settle-secs 1)
+      jonggrang down --yes
+      (cd "$E2E_SANDBOX/outside" && jonggrang down --yes)
+      # a working-tree change for diff, a secret for files_read to refuse
+      echo "changed-$E2E_ID" >> notes.txt
+      printf 'E2E_TOKEN=canary-%s-op\n' "$E2E_ID" > .env
+      jonggrang projects
+    expect: '(?s)outside\s+stopped'
+    timeout: 180
+  - name: the session has stopped (project_open would race its shutdown)
+    wait: >-
+      jonggrang runtime session list --json | python3 -c 'import json,sys; s=[x for x in json.load(sys.stdin)["sessions"] if x["name"]==sys.argv[1]]; print("running" if s and s[0].get("running") else "stopped")' "$E2E_SESSION"
+    expect: '^stopped'
+    timeout: 30
+
+  # ---- tools/list per mode ---------------------------------------------------
+  - name: read-only lists only the read tools
+    run: echo '@list' | $OP -- $SRV --mode read-only
+    expect: '(?s)projects_list.*team_status.*pane_read.*events_wait.*files_read'
+    not_expect: '(?m)^(task_add|team_down|pane_send|pane_keys|agent_prompt|candi_call)$'
+  - name: control lists the write tools, not candi_call
+    run: echo '@list' | $OP -- $SRV --mode control
+    expect: '(?s)task_add.*agent_prompt.*pane_send'
+    not_expect: '(?m)^candi_call$'
+
+  # ---- projects, team, panes (control mode) ----------------------------------
+  - name: projects_list, project_open runs up, team_status shows the lead, pane_list the lead pane
+    run: |
+      $OP --out "$E2E_SANDBOX/p1" -- $SRV --mode control <<EOF
+      projects_list {}
+      project_open {"project": "$E2E_ROOT"}
+      team_status {} ~ "name": "lead",\s*"role": "lead",\s*"status": "(?!gone)
+      pane_list {} ~ "\"kind\": \"agent\""
+      EOF
+    expect: '(?s)>>> 1 projects_list\n.*"path": "[^"]*".*<<< 1 ok.*<<< 2 ok.*>>> 3 team_status\n.*lead.*<<< 3 ok.*"kind": "agent".*<<< 4 ok'
+    not_expect: 'outside'
+    timeout: 240
+  - name: the lead's pane id
+    run: |
+      python3 - "$E2E_SANDBOX/p1/4-pane_list.txt" <<'EOF'
+      import json, sys
+      text = open(sys.argv[1]).read().rsplit("\n<<<", 1)[0]
+      for p in json.loads(text)["panes"]:
+          if p["kind"] == "agent" and "lead" in json.dumps(p.get("agent")):
+              print("LEAD=" + p["id"])
+      EOF
+    expect: 'LEAD=(\S+)'
+    save: LEAD
+
+  # ---- one client session: prompt, board, events cursor, files ---------------
+  - name: the second client's calls
+    run: |
+      cat > "$IN/p2" <<EOF
+      pane_read {"pane": "$LEAD"}
+      agent_prompt {"agent": "lead", "text": "hello-op-$E2E_ID"}
+      pane_read {"pane": "$LEAD"} ~ hello-op-$E2E_ID
+      events_wait {"timeout": 0}
+      task_add {"id": "op-demo", "title": "Operator demo task", "goal": "e2e", "paths": ["notes.txt"], "accept": "true"}
+      team_status {}
+      events_wait {"cursor": "@cursor@", "timeout": 20, "kinds": ["task"]}
+      events_wait {"cursor": "@cursor@", "timeout": 2, "kinds": ["task"]}
+      files_read {"path": "notes.txt"}
+      files_read {"path": ".env"}
+      diff {}
+      pane_split {"pane": "$LEAD"}
+      EOF
+  - name: pane_read, agent_prompt, task_add, events_wait, files_read, diff, pane_split
+    run: $OP --out "$E2E_SANDBOX/p2" -- $SRV --mode control < "$IN/p2"
+    expect: '(?s)<<< 1 ok.*<<< 2 ok.*>>> 3 pane_read\n.*hello-op-${E2E_ID}.*<<< 3 ok.*<<< 5 ok.*<<< 12 ok'
+    not_expect: 'canary-'
+    timeout: 180
+  - name: team_status shows the new task
+    run: cat "$E2E_SANDBOX/p2/6-team_status.txt"
+    expect: '(?s)op-demo.*<<< ok'
+  - name: events_wait returns task.added with a cursor
+    run: cat "$E2E_SANDBOX/p2/7-events_wait.txt"
+    expect: '(?s)"cursor": "[^"]+".*"kind": "task.added".*op-demo'
+  - name: the next call with that cursor does not repeat it
+    run: cat "$E2E_SANDBOX/p2/8-events_wait.txt"
+    expect: '"cursor": "[^"]+"'
+    not_expect: 'op-demo|"reset"'
+  - name: files_read reads a project file
+    run: cat "$E2E_SANDBOX/p2/9-files_read.txt"
+    expect: '(?s)operator notes.*changed-${E2E_ID}.*<<< ok'
+  - name: files_read of .env is refused, the secret never shows
+    run: cat "$E2E_SANDBOX/p2/10-files_read.txt"
+    expect: '(?s)refused.*<<< error'
+    not_expect: 'canary-'
+  - name: diff shows the working-tree change
+    run: cat "$E2E_SANDBOX/p2/11-diff.txt"
+    expect: '(?s)notes.txt.*\+changed-${E2E_ID}.*<<< ok'
+  - name: the new shell pane's id
+    run: >-
+      grep -o '"pane_id": *"[^"]*"' "$E2E_SANDBOX/p2/12-pane_split.txt" | grep -v '"${LEAD}"' | head -1 | sed 's/.*: *"\(.*\)"/SHELL=\1/'
+    expect: 'SHELL=(\S+)'
+    save: SHELL
+  - name: pane_list calls it a shell
+    run: echo 'pane_list {}' | $OP -- $SRV --mode read-only
+    expect: '"id": "${SHELL}",\s*"kind": "shell"|"id": "${SHELL}"[^}]*"kind": "shell"'
+
+  # ---- read-only refuses, the allowlist hides ---------------------------------
+  - name: read-only refuses task_add
+    run: |
+      echo '{"id": "ro-task", "title": "never"}' | sed 's/^/task_add /' | $OP -- $SRV --mode read-only
+    expect: '(?s)task_add refused: this operator server runs in read-only mode.*<<< 1 error'
+  - name: a project outside --project is invisible and refused
+    run: |
+      $OP -- $SRV --mode control <<EOF
+      projects_list {}
+      project_open {"project": "$E2E_SANDBOX/outside"}
+      EOF
+    expect: '(?s)<<< 1 ok.*no project \S*outside in this operator.s scope.*<<< 2 error'
+    not_expect: '"path": "[^"]*outside"'
+  - name: without --project it is listed
+    run: echo 'projects_list {}' | $OP -- jonggrang mcp --operator --session "$E2E_SESSION" --mode read-only
+    expect: '"path": "[^"]*/outside"'
+  - name: the refused task never reached the board
+    run: jonggrang task list
+    not_expect: 'ro-task'
+
+  # ---- confirm in candi (control mode) ----------------------------------------
+  - name: the confirm calls
+    run: |
+      for w in allowed denied nobody full; do
+        printf 'pane_send {"pane": "%s", "text": "echo %s-op-%s"}\n' "$SHELL" "$w" "$E2E_ID" > "$IN/$w"
+      done
+  - name: a candi client attaches at 144x38
+    run: >-
+      $T new-session -d -s term -x 144 -y 38 "env -u CANDI_SESSION jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600" \; set -g status off
+  - wait: $T capture-pane -p -t term
+    expect: 'jonggrang:'
+    timeout: 30
+  - name: pane_send into a shell pane asks in candi
+    spawn: $OP --name e2e-control -- $SRV --mode control < "$IN/allowed" > "$E2E_SANDBOX/allowed.out" 2>&1
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)operator: pane_send.*requested by e2e-control \(operator MCP\): input to a pane.*pane: ${SHELL}.*text: echo allowed-op-${E2E_ID}.*↵ allow once.*esc deny'
+    timeout: 30
+  - run: $T capture-pane -p -t term > "$E2E_SANDBOX/confirm.txt"; $T capture-pane -e -p -t term > "$E2E_SANDBOX/confirm.ans"
+  - name: held until answered
+    run: sleep 1; cat "$E2E_SANDBOX/allowed.out"; jonggrang e2e screen "$SHELL"
+    not_expect: '<<< 1|(?m)^allowed-op-'
+  - name: ↵ allows once
+    run: $T send-keys -t term Enter
+  - wait: cat "$E2E_SANDBOX/allowed.out"
+    expect: '<<< 1 ok'
+    timeout: 20
+  - name: the text arrived and ran in the shell
+    wait: jonggrang e2e screen "$SHELL"
+    expect: '(?m)^allowed-op-${E2E_ID}\s*$'
+    timeout: 20
+  - name: the prompt is gone
+    wait: $T capture-pane -p -t term
+    not_expect: 'operator: pane_send'
+    timeout: 10
+
+  - name: a second pane_send, answered with esc
+    spawn: $OP --name e2e-control -- $SRV --mode control < "$IN/denied" > "$E2E_SANDBOX/denied.out" 2>&1
+  - wait: $T capture-pane -p -t term
+    expect: 'operator: pane_send'
+    timeout: 30
+  - name: esc denies
+    run: sleep 1; $T send-keys -t term Escape
+  - wait: cat "$E2E_SANDBOX/denied.out"
+    expect: '(?s)pane_send denied by the user in candi.*<<< 1 error'
+    timeout: 20
+  - name: nothing was typed
+    run: jonggrang e2e screen "$SHELL"
+    not_expect: 'denied-op-'
+
+  - name: the client detaches (tmux gone)
+    run: $T kill-server; sleep 1
+  - name: with nobody attached it is denied at once
+    run: >-
+      s=$(date +%s); $OP -- $SRV --mode control < "$IN/nobody"; echo "took=$(( $(date +%s) - s ))s"
+    expect: '(?s)pane_send denied: nobody attached to confirm.*<<< 1 error.*took=[0-9]s'
+    timeout: 20
+
+  # ---- full mode ----------------------------------------------------------------
+  - name: full mode sends without a prompt (nobody attached)
+    run: $OP -- $SRV --mode full < "$IN/full"
+    expect: '<<< 1 ok'
+    timeout: 20
+  - wait: jonggrang e2e screen "$SHELL"
+    expect: '(?m)^full-op-${E2E_ID}\s*$'
+    not_expect: 'nobody-op-'
+    timeout: 20
+
+  # ---- the log --------------------------------------------------------------------
+  - name: every call aimed at the project is in its event log, the rest in operator.ndjson
+    run: |
+      jonggrang events > "$E2E_SANDBOX/events.ndjson"
+      python3 - "$E2E_SANDBOX/events.ndjson" "$XDG_STATE_HOME/jonggrang/operator.ndjson" <<'EOF'
+      import json, sys
+      def calls(path, kind_field):
+          out = set()
+          for line in open(path):
+              line = line.strip()
+              if not line:
+                  continue
+              e = json.loads(line)
+              if kind_field and e.get("kind") != "operator.call":
+                  continue
+              d = e.get("data", e) if kind_field else e
+              out.add((d["tool"], d["outcome"]))
+          return out
+      board = calls(sys.argv[1], True)
+      side = calls(sys.argv[2], False)
+      # calls aimed at the project (or at a pane of its workspace)
+      want_board = [("project_open", "ok"), ("team_status", "ok"), ("pane_read", "ok"),
+                    ("agent_prompt", "ok"), ("task_add", "ok"), ("files_read", "ok"),
+                    ("diff", "ok"), ("pane_split", "ok"), ("pane_send", "confirmed"),
+                    ("pane_send", "denied"), ("pane_send", "no_confirmer"), ("pane_send", "ok")]
+      # calls about no one project, or refused before naming one
+      want_side = [("projects_list", "ok"), ("pane_list", "ok"), ("events_wait", "ok"),
+                   ("files_read", "error"), ("task_add", "error"), ("project_open", "error")]
+      missing = [w for w in want_board if w not in board] + [w for w in want_side if w not in side]
+      print("board:", sorted(board))
+      print("operator.ndjson:", sorted(side))
+      print("missing:", missing if missing else "none")
+      EOF
+    expect: 'missing: none'
+  - name: the log names the client and hides no secret in clear
+    run: grep '"operator.call"' "$E2E_SANDBOX/events.ndjson"
+    expect: '"client":\s*"e2e-control"'
+    not_expect: 'canary-'
+
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" -f /dev/null kill-server 2>/dev/null || true

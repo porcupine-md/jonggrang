@@ -112,7 +112,7 @@ teardown:                    # always run after the steps, best effort
 Steps run with `sh -c` in the sandbox repository. Checks poll every 100 ms
 until they hold or time out: no fixed sleeps. Variables, as `$NAME` in
 commands and `${NAME}` anywhere: `E2E_ROOT` (the repository), `E2E_SANDBOX`,
-`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_HARNESS` (the
+`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_DIR` (the scenario file's directory, absolute: helper scripts kept next to the scenarios, such as `e2e/operator_mcp_client.py`, a stdio MCP client used by `operator-mcp`, run as `python3 $E2E_DIR/…`), `E2E_HARNESS` (the
 `--real` harness, else `claude`; the scenario's `env` may use it), plus
 saved ones. Two
 hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw

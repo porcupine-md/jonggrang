@@ -192,6 +192,14 @@ impl Space {
         })
     }
 
+    /// Log the call to the project that owns workspace `ws`, if any: its
+    /// event log then records the action (outcome of a confirm included).
+    pub(crate) fn touch(&self, op: &Operator, ws: &str) {
+        if let Some(root) = self.project_of.get(ws) {
+            op.touched.replace(Some(root.clone()));
+        }
+    }
+
     pub(crate) fn ws_ids(&self) -> Vec<String> {
         self.workspaces
             .iter()
@@ -426,6 +434,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
         "workspace_focus" | "workspace_close" => (|| {
             let sp = Space::load(op)?;
             let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
+            sp.touch(op, &ws);
             let method = if name == "workspace_close" {
                 op.confirm(name, candi_confirm(name, Target::Workspace))?;
                 "workspace.close"
@@ -453,6 +462,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
         "tab_create" => (|| {
             let sp = Space::load(op)?;
             let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
+            sp.touch(op, &ws);
             let mut p = json!({"workspace_id": ws, "focus": args.get("focus").and_then(Value::as_bool).unwrap_or(false)});
             for k in ["label", "cwd"] {
                 if let Some(v) = opt_str(args, k)?.filter(|v| !v.trim().is_empty()) {
@@ -465,6 +475,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             let sp = Space::load(op)?;
             let t = sp.tab(op, &req_str(args, "tab")?)?;
             let id = s(&t, "tab_id").to_string();
+            sp.touch(op, s(&t, "workspace_id"));
             let method = if name == "tab_close" {
                 let holds_other = sp
                     .panes(op)?
@@ -562,7 +573,8 @@ fn workspace_list(op: &Operator) -> ToolOut {
 fn pane_read(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     let sp = Space::load(op)?;
     let id = req_str(args, "pane")?;
-    sp.pane(op, &id)?;
+    let p = sp.pane(op, &id)?;
+    sp.touch(op, s(&p, "workspace_id"));
     let lines = match args.get("lines") {
         None | Some(Value::Null) => READ_LINES,
         Some(v) => v
@@ -587,6 +599,7 @@ fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut 
     let sp = Space::load(op)?;
     let id = req_str(args, "pane")?;
     let p = sp.pane(op, &id)?;
+    sp.touch(op, s(&p, "workspace_id"));
     op.confirm(name, candi_confirm(name, Target::Pane(sp.kind(&p))))?;
     let (method, params) = match name {
         "pane_send" => {

@@ -564,6 +564,12 @@ fn run_one(
     // claude (a fake). Set first, so the scenario's `env` may use it.
     sb.env
         .insert("E2E_HARNESS".into(), real.unwrap_or("claude").into());
+    // The scenario file's directory, absolute: helper scripts shipped next
+    // to the scenarios (e2e/*.py) are run from there.
+    if let Some(dir) = s.path.parent() {
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        sb.env.insert("E2E_DIR".into(), dir.display().to_string());
+    }
     if let Some(k) = real {
         sb.env.insert("E2E_REAL".into(), k.into());
         report.notes.push(format!("real harness: {k}"));

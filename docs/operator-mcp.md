@@ -9,6 +9,30 @@ team's board with the lead's authority.
 The plain `jonggrang mcp` (without `--operator`) is the team members' server
 (`task_*`, `lease_*`, `link_*` tools). Don't give it to an outside agent.
 
+## Quick start
+
+1. Have candi running and attached (`jonggrang attach`), so control mode
+   has somewhere to ask you before a risky action.
+2. Register `jonggrang mcp --operator` in your MCP client as a stdio
+   server: see [Hermes Agent](#hermes-agent), [OpenClaw](#openclaw), or
+   any client that starts a command and speaks MCP over its stdin/stdout.
+3. Start with the narrowest scope that does the job: `--mode read-only` to
+   watch, and `--project` for each project the agent may touch.
+4. Ask the agent for something small, such as "list my jonggrang projects"
+   (`projects_list`) or "what is the team in ~/code/app doing?"
+   (`team_status`).
+5. Look at what it did: `jonggrang events | grep operator.call` in the
+   project (see [The log](#the-log)).
+
+Try it by hand without a client:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"me","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"projects_list","arguments":{}}}' \
+  | jonggrang mcp --operator --mode read-only
+```
+
 ## Run it
 
 The transport is stdio only. Run it locally, or on another machine over SSH:
@@ -20,7 +44,8 @@ jonggrang mcp --operator --project ~/code/app --project ~/code/api
 ssh host jonggrang mcp --operator --mode full  # a team on another machine
 ```
 
-Register it in your MCP client as a stdio server with that command line.
+Register it in your MCP client as a stdio server with that command line
+([examples](#connect-an-mcp-client)).
 
 | Flag | What |
 |---|---|
@@ -45,6 +70,121 @@ operator:
   confirm_timeout: 120 # seconds a confirm waits for your answer, then denies
 ```
 
+## Connect an MCP client
+
+Any MCP client that can start a stdio server works: the command is
+`jonggrang` with the arguments `mcp --operator …`. Over SSH the command is
+`ssh` and the operator runs on the other machine, next to its candi and
+its teams. Use key auth with no prompt (`BatchMode=yes`): the client
+cannot type a password. Plain `ssh` does not read your login shell's
+`PATH` changes, so give the full path to `jonggrang` on the host when it
+is not in `/usr/local/bin` or `/usr/bin` (for example
+`~/.local/bin/jonggrang`).
+
+Give the client a tool-call timeout longer than the confirm timeout
+(`operator.confirm_timeout`, default 120 s) and longer than a long
+`events_wait` (at most 60 s), and long enough for `project_open` to start
+a team (about 90 s per agent at worst). 300 s covers the usual team.
+Otherwise the client gives up while you are still reading the prompt, or
+while the team is still starting.
+
+### Hermes Agent
+
+[Hermes Agent](https://hermesagent.com/docs/user-guide/features/mcp)
+(Nous Research) reads MCP servers from `mcp_servers` in
+`~/.hermes/config.yaml`. Its default tool-call `timeout` is 300 s, which
+is long enough.
+
+<!-- Format from the Hermes Agent docs:
+     https://hermesagent.com/docs/user-guide/features/mcp
+     https://hermesagent.com/docs/reference/mcp-config-reference
+     (hermes-agent.nousresearch.com/docs/… redirects there). -->
+
+```yaml
+mcp_servers:
+  # this machine, read-only, two projects
+  jonggrang:
+    command: "jonggrang"
+    args: ["mcp", "--operator", "--mode", "read-only",
+           "--project", "/home/me/code/app", "--project", "/home/me/code/api"]
+    timeout: 300
+
+  # the teams on another machine, control mode
+  jonggrang-server:
+    command: "ssh"
+    args: ["-o", "BatchMode=yes", "server", "jonggrang", "mcp", "--operator", "--mode", "control"]
+    timeout: 300
+    connect_timeout: 60
+```
+
+Or from the command line (`--args` comes last):
+
+```bash
+hermes mcp add jonggrang --command jonggrang --args mcp --operator --mode read-only
+```
+
+Run `/reload mcp` in a running session, or start a new one. Hermes shows
+the tools with a prefix, such as `mcp_jonggrang_projects_list`. To give the
+agent only some tools, list them in `tools: include: [...]`. That narrows
+what it sees. The `--mode` flag stays the real limit.
+
+### OpenClaw
+
+[OpenClaw](https://docs.openclaw.ai/tools/mcp) keeps MCP servers under
+`mcp.servers` in its gateway config. Add one with `openclaw mcp add`.
+`--arg` takes one argument and repeats. `--timeout` is the per-request
+time in seconds. OpenClaw's default is 60 s, which is less than the
+confirm timeout, so raise it.
+
+<!-- Format from the OpenClaw docs:
+     https://docs.openclaw.ai/tools/mcp
+     https://docs.openclaw.ai/cli/mcp/registry
+     https://docs.openclaw.ai/cli/mcp/transports
+     https://docs.openclaw.ai/gateway/config-extensions -->
+
+```bash
+# this machine, read-only, one project
+openclaw mcp add jonggrang \
+  --command jonggrang \
+  --arg mcp --arg --operator --arg --mode --arg read-only \
+  --arg --project --arg /home/me/code/app \
+  --timeout 300
+openclaw mcp doctor jonggrang --probe     # connects and lists the tools
+
+# the teams on another machine, control mode
+openclaw mcp add jonggrang-server \
+  --command ssh \
+  --arg -o --arg BatchMode=yes --arg server \
+  --arg jonggrang --arg mcp --arg --operator --arg --mode --arg control \
+  --timeout 300
+```
+
+The same entries in the config (`mcp.servers`, JSON5):
+
+```json5
+mcp: {
+  servers: {
+    jonggrang: {
+      command: "jonggrang",
+      args: ["mcp", "--operator", "--mode", "read-only", "--project", "/home/me/code/app"],
+      requestTimeoutMs: 300000,
+    },
+    "jonggrang-server": {
+      command: "ssh",
+      args: ["-o", "BatchMode=yes", "server", "jonggrang", "mcp", "--operator", "--mode", "control"],
+      requestTimeoutMs: 300000,
+    },
+  },
+}
+```
+
+### Which session the prompt shows in
+
+Control mode asks in the candi session in scope: `--session`, else
+`operator.session`, else `$CANDI_SESSION`, else `default`. An MCP client
+started outside candi has no `$CANDI_SESSION`, so it asks in `default`.
+When your teams run in a named session, pass `--session <name>`.
+
 ## Modes
 
 | Mode | Tools listed | Risky actions |
@@ -58,11 +198,54 @@ tokens, the bot credential store or the local MCP registry
 (`local-mcp.toml`). Arguments that name one of them are refused, and every
 result passes through the secret redactor.
 
+Which mode to pick:
+
+- **read-only**: monitoring. A status bot, a daily summary, "tell me when
+  a task needs my approval" (`events_wait`). The agent cannot change
+  anything, so nothing needs your attention. Use it for any agent you
+  don't watch closely, and for every agent the first time.
+- **control**: an assistant that plans and steers with you. It can add
+  and cancel tasks, prompt agents, approve reviews and start teams. Typing
+  into your own shells, closing things and stopping teams wait for your
+  answer in candi. It needs you attached to candi to get anything risky
+  done.
+- **full**: unattended automation you trust as much as yourself, such as
+  a script on a machine nobody watches. Nothing asks first. Keep it to an
+  allowlist (`--project`) and a dedicated session.
+
+## Security
+
+- **Control and full hand an outside agent real control of your
+  terminals.** `pane_send` and `pane_keys` type into shells that run as
+  you, with your files, keys and logins. Control mode asks you first. Full
+  mode does not. Whoever can steer the outside agent (its prompt, the web
+  pages and messages it reads) can then steer your machine. Read the
+  confirm prompt's arguments before you press `Enter`.
+- **Read-only is for monitoring.** It still shows pane output, diffs and
+  project files to the outside agent and to whatever model provider that
+  agent uses. Keep secrets out of panes and files in scope. The redactor
+  catches known token shapes, not everything.
+- **Scope it.** `--project` hides every other project, workspace and pane,
+  and `--session` keeps the agent inside one candi session.
+- **Over SSH** the operator has the host user's rights there. Use a key
+  that only this client holds, and remove it when you stop using the agent.
+- **The guards hold in every mode.** Env files, credentials, the bot store
+  and `local-mcp.toml` are never read, and `candi_call` refuses server stop,
+  session delete, `jonggrang.exec` and harness reports.
+- **Check the log.** Every call is recorded (see [The log](#the-log)),
+  refusals included.
+
 ## Tools
 
 Team tools take `project`, a name as `projects_list` shows it or a root
 path. You can leave it out when only one project is in scope: the only
 allowlisted project, else the only one running in the operator's session.
+
+`project_open` and `team_up` return once every agent of the new team is
+ready: `up` answers each agent's startup dialogs (trust, permissions) and
+waits for it to go idle, up to about 90 s per agent. Give the client a
+tool-call timeout to match (see [Connect an MCP client](#connect-an-mcp-client)),
+then watch the team with `team_status` and `events_wait`.
 
 | Group | Tool | What |
 |---|---|---|
@@ -202,13 +385,27 @@ first 200 characters of a refusal) and its `outcome`:
 Where it goes:
 
 - in the project's event log, kind `operator.call`, agent `operator`, when
-  the call resolved a project with a board. Read it with `jonggrang events`
+  the call is aimed at a project with a board: a team or board tool, `diff`
+  and `files_read`, and a candi tool on a workspace, tab or pane of that
+  project's workspace (a confirmed or denied `pane_send` included). Read it with `jonggrang events`
   in the project (NDJSON; `-f` to follow, `--since N` for newer than event
   N), for example
   `jonggrang events | grep '"operator.call"'`;
-- else in `$XDG_STATE_HOME/jonggrang/operator.ndjson`
-  (`~/.local/state/jonggrang/operator.ndjson`), one JSON object per line
+- else in `$XDG_STATE_HOME/jonggrang/operator.ndjson`: calls about no
+  one project (`projects_list`, `session_list`, `pane_list`,
+  `workspace_list`, `events_wait`) and calls refused before they named one
+  (read-only mode, the secret guards, a project outside the allowlist). The file is
+  `~/.local/state/jonggrang/operator.ndjson` by default, one JSON object per line
   with `at` (Unix seconds) and `project` when one was named.
+
+## Tested
+
+`jonggrang e2e run operator-mcp` ([e2e/36-operator-mcp.yaml](../e2e/36-operator-mcp.yaml))
+drives the server with a real stdio MCP client
+([e2e/operator_mcp_client.py](../e2e/operator_mcp_client.py)) in a scratch candi session.
+It checks the tools per mode, `project_open`, the board and pane tools,
+the `events_wait` cursor, the file guards, the confirm prompt (allow once,
+deny, nobody attached), full mode, the allowlist and both logs.
 
 ## See also
 

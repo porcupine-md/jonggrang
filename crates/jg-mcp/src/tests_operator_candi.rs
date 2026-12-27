@@ -656,3 +656,47 @@ fn diff_is_the_working_tree_without_env_files() {
         ]
     );
 }
+
+#[test]
+fn candi_actions_are_logged_in_the_owning_projects_event_log() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let deny = |_: &Ask| Verdict::Denied;
+    let op = Operator::new(cfg(Mode::Control, vec![alpha.clone()]), &r)
+        .with_candi(&c)
+        .with_confirmer(&deny);
+    op.call("pane_read", &args(json!({"pane": "w1:p1"})))
+        .unwrap();
+    op.call("pane_send", &args(json!({"pane": "w1:p2", "text": "make"})))
+        .unwrap_err();
+    let l = jg_core::SqliteLedger::open(&alpha).unwrap();
+    let calls: Vec<Value> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == CALL_EVENT)
+        .map(|e| e.data)
+        .collect();
+    let seen: Vec<(String, String)> = calls
+        .iter()
+        .map(|d| {
+            (
+                d["tool"].as_str().unwrap().to_string(),
+                d["outcome"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("pane_read".to_string(), "ok".to_string()),
+            ("pane_send".to_string(), "denied".to_string())
+        ]
+    );
+}
