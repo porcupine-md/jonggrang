@@ -44,6 +44,7 @@ struct Session {
     stdin: ChildStdin,
     lines: Receiver<String>,
     stderr: std::sync::Arc<std::sync::Mutex<String>>,
+    stderr_reader: std::thread::JoinHandle<()>,
     deadline: Instant,
 }
 
@@ -51,10 +52,23 @@ impl Session {
     fn send(&mut self, msg: &Value) -> anyhow::Result<()> {
         let mut line = serde_json::to_vec(msg)?;
         line.push(b'\n');
-        self.stdin
+        if let Err(e) = self
+            .stdin
             .write_all(&line)
             .and_then(|()| self.stdin.flush())
-            .context("the MCP server closed its stdin")
+        {
+            // Usually the process already exited (a broken pipe): say so,
+            // with its status, like an exit seen while waiting for output.
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                if let Ok(Some(status)) = self.child.try_wait() {
+                    bail!("the MCP server exited ({status}) before reading its input");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Err(e).context("the MCP server closed its stdin");
+        }
+        Ok(())
     }
 
     /// The response to request `id`; other messages are skipped.
@@ -88,6 +102,11 @@ impl Session {
     }
 
     fn stderr_tail(&self) -> String {
+        // An exited process's last stderr bytes may still be in flight.
+        let until = Instant::now() + Duration::from_millis(500);
+        while !self.stderr_reader.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let s = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
         let lines: Vec<&str> = s.lines().collect();
         lines[lines.len().saturating_sub(10)..].join("\n")
@@ -123,7 +142,7 @@ pub fn probe(mut cmd: Command, timeout: Duration) -> anyhow::Result<Probe> {
     });
     let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let sink = stderr.clone();
-    std::thread::spawn(move || {
+    let stderr_reader = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n) = err.read(&mut buf) {
             if n == 0 {
@@ -141,6 +160,7 @@ pub fn probe(mut cmd: Command, timeout: Duration) -> anyhow::Result<Probe> {
         stdin,
         lines,
         stderr,
+        stderr_reader,
         deadline: Instant::now() + timeout,
     };
     let r = run(&mut s);

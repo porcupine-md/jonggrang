@@ -200,10 +200,35 @@ impl ToolFilter {
 
     /// A line from the agent's side. `Err(response)`: answer this instead
     /// of forwarding it.
+    ///
+    /// Only a single JSON object passes: a JSON-RPC batch (an array) would
+    /// carry `tools/call`s past the allowlist to servers that still accept
+    /// batches, and a line that is not JSON is never forwarded either.
     pub fn request(&mut self, line: &str) -> Result<(), String> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
-            return Ok(());
+            return Err(error_line(
+                &Value::Null,
+                -32700,
+                &format!(
+                    "parse error: local MCP {} takes one JSON-RPC object per line",
+                    self.server
+                ),
+            ));
         };
+        if v.is_array() {
+            return Err(error_line(
+                &Value::Null,
+                -32600,
+                "batch requests are not supported by local MCP",
+            ));
+        }
+        if !v.is_object() {
+            return Err(error_line(
+                &Value::Null,
+                -32600,
+                "invalid request: not a JSON-RPC object",
+            ));
+        }
         match v["method"].as_str() {
             Some("tools/list") if !v["id"].is_null() => {
                 self.lists.insert(id_key(&v["id"]));
@@ -229,16 +254,16 @@ impl ToolFilter {
     }
 
     /// A line from the MCP server's side, with tools outside the allowlist
-    /// dropped from a `tools/list` result.
-    pub fn response(&mut self, line: &str) -> String {
-        if self.allowed.is_empty() || self.lists.is_empty() {
-            return line.to_string();
+    /// dropped from a `tools/list` result. `None`: drop the line, because it
+    /// is not a single JSON object (a batch, or not JSON at all) and so
+    /// could not be filtered.
+    pub fn response(&mut self, line: &str) -> Option<String> {
+        let mut v = serde_json::from_str::<Value>(line).ok()?;
+        if !v.is_object() {
+            return None;
         }
-        let Ok(mut v) = serde_json::from_str::<Value>(line) else {
-            return line.to_string();
-        };
-        if !self.lists.remove(&id_key(&v["id"])) {
-            return line.to_string();
+        if self.allowed.is_empty() || !self.lists.remove(&id_key(&v["id"])) {
+            return Some(line.to_string());
         }
         let allowed = self.allowed.clone();
         if let Some(tools) = v["result"]["tools"].as_array_mut() {
@@ -248,7 +273,7 @@ impl ToolFilter {
                     .is_some_and(|n| allowed.iter().any(|a| a == n))
             });
         }
-        v.to_string()
+        Some(v.to_string())
     }
 }
 
@@ -318,11 +343,35 @@ mod tests {
         let out = f.response(
             r#"{"jsonrpc":"2.0","id":"l1","result":{"tools":[{"name":"echo"},{"name":"env"}]}}"#,
         );
+        let out = out.unwrap();
         assert!(out.contains("echo") && !out.contains("\"env\""), "{out}");
         // Only the tools/list response is touched.
         let other = r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"env"}]}}"#;
-        assert_eq!(f.response(other), other);
+        assert_eq!(f.response(other).as_deref(), Some(other));
         let mut all = ToolFilter::new("gh", &[]);
         assert!(all.request(&call("env")).is_ok());
+    }
+
+    #[test]
+    fn filter_refuses_batches_and_non_objects() {
+        let mut f = ToolFilter::new("gh", &["echo".to_string()]);
+        let batch = r#"[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"env"}}]"#;
+        let refused = f.request(batch).unwrap_err();
+        let v: Value = serde_json::from_str(refused.trim()).unwrap();
+        assert_eq!(v["id"], Value::Null);
+        assert_eq!(v["error"]["code"], -32600);
+        assert!(v["error"]["message"].as_str().unwrap().contains("batch"));
+        // Even with no allowlist a batch never passes.
+        let mut all = ToolFilter::new("gh", &[]);
+        assert!(all.request(batch).is_err());
+        assert!(all.request("not json").unwrap_err().contains("-32700"));
+        assert!(all.request("42").is_err());
+        // A batched or non-JSON answer is dropped, not passed unfiltered.
+        f.request(r#"{"jsonrpc":"2.0","id":"l1","method":"tools/list"}"#)
+            .unwrap();
+        let batched = r#"[{"jsonrpc":"2.0","id":"l1","result":{"tools":[{"name":"env"}]}}]"#;
+        assert_eq!(f.response(batched), None);
+        assert_eq!(all.response(batched), None);
+        assert_eq!(all.response("log noise"), None);
     }
 }

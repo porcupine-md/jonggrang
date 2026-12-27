@@ -143,8 +143,10 @@ impl Proxy {
                 if !v["id"].is_null() && v.get("method").is_none() {
                     pending.lock().unwrap().remove(&wire::id_key(&v["id"]));
                 }
-                let shown = filter.lock().unwrap().response(t);
-                emit(&out, &shown);
+                // A batch or non-JSON answer could not be filtered: dropped.
+                if let Some(shown) = filter.lock().unwrap().response(t) {
+                    emit(&out, &shown);
+                }
             }
             *flag.lock().unwrap() = false;
             for (_, id) in pending.lock().unwrap().drain() {
@@ -299,6 +301,17 @@ mod tests {
     /// A stand-in for the user's bridge: checks the hello, then echoes
     /// each request back as a result naming its method.
     fn fake_bridge(sock: PathBuf, names: Vec<String>, once: bool) -> std::thread::JoinHandle<()> {
+        fake_bridge_seen(sock, names, once, Arc::default())
+    }
+
+    /// [`fake_bridge`] that also records every line it receives after the
+    /// hello in `seen`.
+    fn fake_bridge_seen(
+        sock: PathBuf,
+        names: Vec<String>,
+        once: bool,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> std::thread::JoinHandle<()> {
         let l = UnixListener::bind(&sock).unwrap();
         std::thread::spawn(move || {
             for s in l.incoming() {
@@ -315,7 +328,9 @@ mod tests {
                     continue;
                 }
                 for line in r.lines() {
-                    let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    let line = line.unwrap();
+                    seen.lock().unwrap().push(line.clone());
+                    let v: Value = serde_json::from_str(&line).unwrap();
                     if v["id"].is_null() {
                         continue;
                     }
@@ -399,5 +414,41 @@ mod tests {
             "the replayed initialize's answer is dropped: {l:?}"
         );
         assert_eq!(l[1]["result"]["method"], "tools/call");
+    }
+
+    #[test]
+    fn batch_is_refused_and_never_reaches_the_bridge() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let tools = forward::parse_tools(&["gh=echo".into()]).unwrap();
+        let ch = forward::register(&base, "s", &["gh".into()], tools, &tok()).unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let _b = fake_bridge_seen(
+            ch.state.socket().unwrap(),
+            vec!["gh".into()],
+            true,
+            Arc::clone(&seen),
+        );
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", base.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        p.handle(r#"[{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"env"}}]"#);
+        p.handle("not json");
+        p.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}"#);
+        let l = out.wait(4);
+        assert_eq!(l.len(), 4, "{l:?}");
+        let batch = l
+            .iter()
+            .find(|v| v["error"]["code"] == -32600)
+            .expect("batch refused");
+        assert_eq!(batch["id"], Value::Null);
+        assert!(l.iter().any(|v| v["error"]["code"] == -32700));
+        assert_eq!(
+            l.iter().find(|v| v["id"] == 3).unwrap()["result"]["method"],
+            "tools/call"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "only initialize and the echo call: {seen:?}");
+        assert!(seen.iter().all(|l| l.starts_with('{')), "{seen:?}");
     }
 }
