@@ -330,6 +330,15 @@ pub struct Team {
         skip_serializing_if = "is_default_restart_fresh_above"
     )]
     pub restart_fresh_above: u8,
+    /// Tokens of prompt that count as 100 % context use for every context
+    /// rule and the board's bar: the agents' safe limit, even on models
+    /// with a bigger window. Default 200000 (left out); `JG_CONTEXT_WINDOW`
+    /// overrides it.
+    #[serde(
+        default = "default_context_budget",
+        skip_serializing_if = "is_default_context_budget"
+    )]
+    pub context_budget: u32,
     /// Minutes after which the board forgets a gone worker that holds no
     /// task (its name is free again). Default 30 (left out); 0 = never.
     #[serde(
@@ -433,6 +442,17 @@ fn default_restart_fresh_above() -> u8 {
 
 fn is_default_restart_fresh_above(n: &u8) -> bool {
     *n == DEFAULT_RESTART_FRESH_ABOVE
+}
+
+/// Default `context_budget` (tokens).
+pub const DEFAULT_CONTEXT_BUDGET: u32 = 200_000;
+
+fn default_context_budget() -> u32 {
+    DEFAULT_CONTEXT_BUDGET
+}
+
+fn is_default_context_budget(n: &u32) -> bool {
+    *n == DEFAULT_CONTEXT_BUDGET
 }
 
 /// Default `prune_gone_after` (minutes).
@@ -604,6 +624,11 @@ const EXAMPLE_TEMPLATE: &str = "\
 # restart_fresh_above: 70 (default): restarting a gone worker whose last
 #   context use was above 70 % starts it fresh: its task, if any, stays its
 #   own with a handoff note, and the lead is told why. 100 = never.
+#
+# context_budget: 200000 (default): the prompt tokens that count as 100 %
+#   context use for the watchdog, checkpoint, fresh-restart rules and the
+#   board's bar, even on models with a bigger window. JG_CONTEXT_WINDOW
+#   overrides it.
 #
 # prune_gone_after: 30 (default): the board forgets a gone worker that holds
 #   no task after 30 minutes, so its name is free again. 0 = never.
@@ -987,6 +1012,9 @@ impl Team {
                 .map(|n| format!(" line {}", n + 1))
                 .unwrap_or_default();
             bail!("{TEAM_FILE}{at}: restart_fresh_above: must be a percent from 0 to 100");
+        }
+        if self.context_budget == 0 {
+            bail!("{TEAM_FILE}: context_budget: must be a token count above 0");
         }
         if self.tabs.is_empty() {
             bail!("{TEAM_FILE}: tabs: at least one tab is needed");
@@ -1639,6 +1667,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((t.restart_fresh_above, t.prune_gone_after), (85, 0));
+        assert_eq!(t.context_budget, DEFAULT_CONTEXT_BUDGET);
+        let t = Team::parse(&format!("{EXAMPLE}context_budget: 300000\n")).unwrap();
+        assert_eq!(t.context_budget, 300_000);
+        assert!(Team::parse(&format!("{EXAMPLE}context_budget: 0\n")).is_err());
         let e = Team::parse(&format!("{EXAMPLE}restart_fresh_above: 101\n")).unwrap_err();
         assert!(format!("{e:#}").contains("restart_fresh_above"), "{e:#}");
     }

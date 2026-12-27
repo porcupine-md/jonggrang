@@ -51,6 +51,7 @@ watchdog:              # optional: on by default with these values
   stuck_minutes: 15    # minutes of work with no progress before an agent is stuck
   context_handoff: 90  # context use (percent) at which an agent is stuck
   context_checkpoint: 60 # context use (percent) at which it is asked for a checkpoint note; 0 = off
+context_budget: 200000 # tokens of prompt that count as 100 % context use (default)
 ```
 
 **Tab kinds.** `kind:` says what a tab shows:
@@ -489,6 +490,33 @@ The watchdog never discards edits. The lead is told about every restart.
 The agent's board row shows `stuck: <reason>` until it recovers. The event
 log records `agent.stuck` and `agent.recovered` (see `jonggrang events`).
 The hook records each failed tool call as a `tool.failed` event.
+
+### How context use is measured
+
+Every context percent (the board's bar, `status --json`'s `context_used`,
+`context_checkpoint`, `context_handoff`, `restart_fresh_above`,
+`fresh_after_task_min`) is the agent's current prompt size over the
+**context budget**:
+
+- The budget is `JG_CONTEXT_WINDOW` (tokens) when set, else `context_budget:`
+  in the team file, else 200,000. It is the agents' safe working limit, so it
+  stays 200k on models whose real window is bigger (1M): a 1M-window agent at
+  250k shows 100 %+, not 25 %.
+- Claude: the hook reads the session's transcript on each tool call, prompt
+  and stop. The prompt size is the last main-thread assistant turn's
+  `usage` (input + cache read + cache creation tokens): what that turn sent,
+  not a running total. Subagent (sidechain) and synthetic entries are
+  skipped. After a compaction (`/compact` or auto) it is the
+  compaction's `postTokens` until the next turn, and a new session (a fresh
+  restart, `/clear`) starts at 0, so a previous session's value never stays
+  on the row.
+- Pi reports its own `context_used` (a fraction of its real window).
+
+The board shows a Claude agent's tokens beside the bar (`▰▰▱▱ 21% 42k/200k`;
+in the TUI on a pane at least 96 columns wide). `status --json` adds
+`context_tokens` and `context_budget` to each Claude agent, and
+`context_window` when the model id names it (`…[1m]`: 1,000,000), as
+information only.
 
 **Checkpoint note.** Earlier, when an agent that holds a task reaches
 `context_checkpoint` % context (default 60; 0 turns it off), the board asks

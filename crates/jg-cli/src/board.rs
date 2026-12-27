@@ -69,6 +69,27 @@ pub struct Snapshot {
     pub summary: Option<(String, String)>,
     /// Stuck agents by id: the watchdog's reason (see `crate::watchdog`).
     pub stuck: HashMap<String, String>,
+    /// Tokens that count as 100 % context ([`jg_hook::context_budget`]).
+    pub context_budget: f32,
+}
+
+/// Prompt tokens a Claude agent's `context_used` stands for (its fraction of
+/// the budget). None for other harnesses: Pi reports a fraction of its own
+/// window, not of the budget.
+pub fn context_tokens(a: &AgentInfo, budget: f32) -> Option<u64> {
+    let c = a.context_used?;
+    (a.kind == "claude").then(|| (c.max(0.0) * budget).round() as u64)
+}
+
+/// `42k/200k` for a Claude agent, so the bar's percent can be checked.
+pub fn context_label(a: &AgentInfo, budget: f32) -> Option<String> {
+    context_tokens(a, budget).map(|t| {
+        format!(
+            "{}/{}",
+            jg_hook::fmt_tokens(t),
+            jg_hook::fmt_tokens(budget as u64)
+        )
+    })
 }
 
 /// The latest session summary, unless the board's `s` key dismissed it.
@@ -289,6 +310,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let summary = open_summary(l);
     let stuck = crate::watchdog::stuck_reasons(l);
     Ok(Snapshot {
+        context_budget: jg_hook::context_budget(&p.root),
         stuck,
         summary,
         usage,
@@ -400,6 +422,13 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
                 v["profile"] = json!(m.profile);
             }
             v["usage"] = json!(s.usage.get(&a.id));
+            if let Some(t) = context_tokens(a, s.context_budget) {
+                v["context_tokens"] = json!(t);
+                v["context_budget"] = json!(s.context_budget as u64);
+            }
+            if let Some(w) = s.models.get(&a.id).and_then(|m| jg_hook::model_window(m.model.as_deref()?)) {
+                v["context_window"] = json!(w);
+            }
             v
         }).collect::<Vec<_>>(),
         "leases": s.leases,
@@ -664,7 +693,13 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 pad(&muted(a.role.as_str()), 8),
                 pad(&agent_status(&st), 8),
                 pad(&task, 5),
-                pad(&meter(a.context_used, 10), 16),
+                pad(
+                    &match context_label(a, s.context_budget) {
+                        Some(l) => format!("{} {}", meter(a.context_used, 10), muted(&l)),
+                        None => meter(a.context_used, 10),
+                    },
+                    26
+                ),
                 pad(&muted(&usage_cell(s.usage.get(&a.id))), 12),
                 muted(&ago(a.last_seen))
             ));

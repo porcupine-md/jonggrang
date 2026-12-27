@@ -259,10 +259,12 @@ must have an id matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, `agent` in
   as the assignee, so a refused non-assignee keeps its inbox).
 
 Context use is reported, never enforced (decision 2026-12-22). Heartbeats
-carry `context_used`; for Claude it is estimated from the transcript: the
-last assistant `message.usage` over the model's window: 1,000,000 when
-`message.model` contains `[1m]` or usage already exceeds 200k, else 200,000;
-`JG_CONTEXT_WINDOW` (tokens) overrides. The board colors it red above
+carry `context_used`; for Claude it is the current prompt size from the
+transcript over the context budget ([teams](teams.md#how-context-use-is-measured)):
+the last main-thread assistant `message.usage` (input + cache read + cache
+creation), the `compact_boundary`'s `postTokens` after a compaction, and 0
+for a new session; the budget is `JG_CONTEXT_WINDOW`, else the team file's
+`context_budget`, else 200,000, whatever the model's real window. The board colors it red above
 `CONTEXT_WARN` (0.85), and that is all: compaction belongs to each agent's
 harness (Claude Code auto-compact, pi's own). An earlier 85% gate on `done`
 and on spawning deadlocked agents, which cannot compact themselves on demand.

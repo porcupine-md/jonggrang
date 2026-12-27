@@ -894,7 +894,7 @@ fn pull_batch(st: &mut St, agent: &str, policy: &str) -> Option<String> {
 }
 
 fn heartbeat(st: &mut St, agent: &str, status: &str) {
-    let used = context_used(st.input);
+    let used = context_used(st.input, &st.id.root);
     if let Err(e) = st.ledger.heartbeat(agent, Some(status), used) {
         st.note("report-state", e);
     }
@@ -1364,7 +1364,7 @@ fn session_start(st: &mut St) -> Block {
                     .ok()
                     .filter(|s| !s.is_empty()),
                 status: "idle".into(),
-                context_used: context_used(st.input),
+                context_used: context_used(st.input, &st.id.root),
                 last_seen: now(),
             };
             if let Err(e) = st.ledger.register_agent(info) {

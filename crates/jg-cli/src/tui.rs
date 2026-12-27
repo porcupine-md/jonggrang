@@ -69,6 +69,7 @@ impl Data {
                 usage: HashMap::new(),
                 summary: None,
                 stuck: HashMap::new(),
+                context_budget: jg_hook::DEFAULT_CONTEXT_BUDGET,
             },
             live: HashMap::new(),
             messages: Vec::new(),
@@ -867,6 +868,8 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     let show_kind = w >= 48;
     let show_seen = w >= 62;
     let show_usage = w >= 76;
+    // `42k/200k` after the context bar: room for it on a wide pane only.
+    let show_tokens = w >= 96;
     let cells = if w >= 80 { 10 } else { 6 };
     // The current task id: 5 columns, more on a narrow pane that drops the
     // kind column (a phone), always followed by a gap.
@@ -947,6 +950,10 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 ));
             }
             None => spans.push(Span::styled(padr("—", cells + 5), dim())),
+        }
+        if show_tokens {
+            let l = board::context_label(a, d.snap.context_budget).unwrap_or_default();
+            spans.push(Span::styled(format!(" {l:<9}"), dim()));
         }
         if show_usage {
             spans.push(Span::styled(
@@ -3337,6 +3344,7 @@ mod tests {
                 hidden: HashSet::new(),
                 summary: None,
                 stuck: HashMap::new(),
+                context_budget: jg_hook::DEFAULT_CONTEXT_BUDGET,
                 usage: HashMap::from([
                     (
                         "worker-1".to_string(),

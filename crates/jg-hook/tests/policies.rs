@@ -608,7 +608,7 @@ fn high_context_does_not_block_spawn() {
         .join("\n"),
     )
     .unwrap();
-    assert!((claude_transcript_usage(&t).unwrap() - 0.87505).abs() < 1e-4);
+    assert!((claude_transcript_usage(&t, 200_000.0).unwrap() - 0.87505).abs() < 1e-4);
     for tool in ["Task", "Agent"] {
         let raw = json!({"cwd": root, "transcript_path": t, "tool_name": tool, "tool_input": {"prompt": "do"}})
             .to_string();
@@ -1784,34 +1784,29 @@ fn d2_lead_symlink_out_of_jonggrang_blocked() {
     assert!(!is_block(&o));
 }
 
-/// D11: the context window follows the model.
+/// D11: context use is relative to the budget (200k by default), whatever
+/// the model's real window; JG_CONTEXT_WINDOW wins over the team file.
 #[test]
-fn d11_context_window_by_model() {
+fn d11_context_budget() {
+    assert_eq!(budget_from(None, None), DEFAULT_CONTEXT_BUDGET);
     assert_eq!(
-        claude_window(Some("claude-opus-4-1"), 170_000.0, None),
-        200_000.0
+        budget_from(Some("500000"), Some("context_budget: 300000\n")),
+        500_000.0
     );
+    assert_eq!(budget_from(Some("junk"), None), 200_000.0);
     assert_eq!(
-        claude_window(Some("claude-sonnet-4-5[1m]"), 170_000.0, None),
-        1_000_000.0
+        budget_from(None, Some("max_agents: 4\ncontext_budget: 300000 # safe\n")),
+        300_000.0
     );
-    assert_eq!(
-        claude_window(Some("claude-x"), 250_000.0, None),
-        1_000_000.0
-    );
-    assert_eq!(claude_window(None, 10.0, Some("500000")), 500_000.0);
-    assert_eq!(claude_window(None, 10.0, Some("junk")), 200_000.0);
     let (_d, root) = tmp();
     let t = root.join("t.jsonl");
     std::fs::write(
         &t,
-        json!({"type":"assistant","message":{"model":"claude-opus-4-1[1m]","usage":{"input_tokens":170000}}}).to_string(),
+        json!({"type":"assistant","message":{"model":"claude-opus-5-5[1m]","usage":{"input_tokens":170000}}}).to_string(),
     )
     .unwrap();
-    // 17% of a 1M window, not 85% of 200k (unless JG_CONTEXT_WINDOW is set).
-    if std::env::var("JG_CONTEXT_WINDOW").is_err() {
-        assert!((claude_transcript_usage(&t).unwrap() - 0.17).abs() < 1e-4);
-    }
+    // 85% of the 200k budget even on a 1M model.
+    assert!((claude_transcript_usage(&t, 200_000.0).unwrap() - 0.85).abs() < 1e-4);
 }
 
 /// D12: managed pre_tool heartbeats.
