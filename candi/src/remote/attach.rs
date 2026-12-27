@@ -73,6 +73,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         #[cfg(unix)]
         if let Some(code) = launcher_signals::exit_code() {
             let _ = std::fs::remove_file(&switch_file);
+            run_termination_hook();
             std::process::exit(code);
         }
         result?;
@@ -4107,7 +4108,9 @@ mod launcher_signals {
     fn handle(signal: i32) {
         let child = CHILD.load(Ordering::Acquire);
         if child <= 0 {
-            // No client to restore the terminal: behave as if uncaught.
+            // No client to restore the terminal: the host's cleanup, then
+            // behave as if uncaught.
+            super::run_termination_hook();
             let _ = signal_hook::low_level::emulate_default_handler(signal);
             return;
         }
@@ -4152,6 +4155,25 @@ mod launcher_signals {
     }
 }
 
+#[cfg(test)]
+mod termination_hook_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    fn hook() {
+        RAN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn the_termination_hook_runs_once() {
+        *super::TERMINATION_HOOK.lock().unwrap() = Some(hook);
+        super::run_termination_hook();
+        super::run_termination_hook();
+        assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod launcher_signal_tests {
     use super::launcher_signals;
@@ -4171,6 +4193,31 @@ mod launcher_signal_tests {
         assert_eq!(status.signal(), Some(libc::SIGTERM));
         assert_eq!(launcher_signals::received_for_test(), libc::SIGTERM);
         assert_eq!(launcher_signals::exit_code(), Some(143));
+    }
+}
+
+/// Cleanup the host binary runs before an `attach --remote` ended by
+/// SIGINT, SIGTERM or SIGHUP exits (jonggrang: the local MCP forwarding).
+/// `std::process::exit` skips the host's destructors, so this is its only
+/// chance. Runs at most once.
+static TERMINATION_HOOK: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
+/// See [`TERMINATION_HOOK`]. Also catches the termination signals from now
+/// on (not only while the client runs): with no client running, a signal
+/// runs the hook and then has its default effect.
+pub(crate) fn set_termination_hook(hook: fn()) {
+    *TERMINATION_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    #[cfg(unix)]
+    launcher_signals::install();
+}
+
+fn run_termination_hook() {
+    let hook = TERMINATION_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(hook) = hook {
+        hook();
     }
 }
 

@@ -19,7 +19,10 @@ use anyhow::{bail, Context};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// `jonggrang mcp-forward …` (internal: run by `attach --remote`).
 #[derive(Subcommand, Debug)]
@@ -78,9 +81,13 @@ impl State {
         self.dir.as_ref().map(|d| d.join("token"))
     }
 
-    /// The user is attached: registered and the forward's socket exists.
+    /// The user is attached: the forward's socket answers a handshake
+    /// ([`probe`]). A socket file nobody listens on is removed.
     pub fn connected(&self) -> bool {
-        self.socket().is_some_and(|s| s.exists())
+        match (self.socket(), self.token()) {
+            (Some(s), Some(t)) => probe(&s, &t, PROBE_FOR),
+            _ => false,
+        }
     }
 
     pub fn tools_of(&self, name: &str) -> Vec<String> {
@@ -92,6 +99,46 @@ impl State {
         let t = std::fs::read_to_string(self.token_file()?).ok()?;
         let t = t.trim().to_string();
         wire::valid_token(&t).then_some(t)
+    }
+}
+
+/// How long [`probe`] waits for the bridge's answer.
+pub const PROBE_FOR: Duration = Duration::from_secs(2);
+
+/// Whether the user's bridge answers on `socket`: connect and say hello
+/// with `token` and a name nobody forwards, which the bridge only refuses
+/// (no server starts). Any answer line counts. A refused connect means the
+/// ssh connection that made the socket is gone (sshd leaves the file): the
+/// file is removed ([`remove_dead_socket`]). An accepted connect with no
+/// answer (the ssh master lives on, the attach is gone) is just `false`.
+pub fn probe(socket: &Path, token: &str, timeout: Duration) -> bool {
+    let mut s = match UnixStream::connect(socket) {
+        Ok(s) => s,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                remove_dead_socket(socket);
+            }
+            return false;
+        }
+    };
+    if s.set_read_timeout(Some(timeout)).is_err()
+        || s.set_write_timeout(Some(timeout)).is_err()
+        || s.write_all(wire::hello_as(token, "", &wire::Caller::default()).as_bytes())
+            .is_err()
+    {
+        return false;
+    }
+    let mut r = BufReader::new(s);
+    wire::read_line_max(&mut r, wire::MAX_HANDSHAKE)
+        .is_some_and(|l| serde_json::from_str::<serde_json::Value>(&l).is_ok())
+}
+
+/// Remove `socket` if it is a socket file: one that refused a connect,
+/// left behind by an ssh connection that died.
+pub fn remove_dead_socket(socket: &Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket()) {
+        let _ = std::fs::remove_file(socket);
     }
 }
 
@@ -424,6 +471,41 @@ mod tests {
                 .unwrap()
                 .changed
         );
+    }
+
+    #[test]
+    fn connected_probes_the_socket() {
+        use std::os::unix::net::UnixListener;
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let st = register(&base, "proj", &["gh".into()], BTreeMap::new(), &tok())
+            .unwrap()
+            .state;
+        let sock = st.socket().unwrap();
+        // A socket file nobody listens on (the ssh connection died): not
+        // connected, and the file goes.
+        drop(UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        assert!(!st.connected());
+        assert!(!sock.exists(), "dead socket file removed");
+        // A listener that never answers (ssh master alive, attach gone).
+        let mute = UnixListener::bind(&sock).unwrap();
+        assert!(!probe(&sock, &tok(), Duration::from_millis(200)));
+        assert!(sock.exists(), "a live listener's file stays");
+        drop(mute);
+        let _ = std::fs::remove_file(&sock);
+        // A bridge-like listener: refuses the probe's name, which counts.
+        let l = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let line = wire::read_line_max(&mut r, wire::MAX_HANDSHAKE).unwrap();
+            let h = wire::check_hello(&line, &"0f".repeat(32), &["gh".to_string()]);
+            assert!(matches!(h, wire::Handshake::Refuse(_)), "{h:?}");
+            (&s).write_all(wire::reply(&h).unwrap().as_bytes()).unwrap();
+        });
+        assert!(st.connected());
+        t.join().unwrap();
     }
 
     #[test]

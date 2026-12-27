@@ -122,7 +122,9 @@ entries; with an empty registry attach is unchanged.
    machine label comes from `jonggrang machine list`, matched by target).
 2. It starts a **bridge** on your machine: a unix socket in a fresh 0700 dir
    under `$XDG_RUNTIME_DIR/jonggrang/mcp/` (else
-   `~/.local/state/jonggrang/mcp/`).
+   `~/.local/state/jonggrang/mcp/`). Everything one attach keeps on your
+   machine (the bridge, the confirm socket, the ssh control socket and an
+   `owner` file with its pid) is in that one dir.
 3. It opens its own ssh connection to the target (a control master, with
    agent and X11 forwarding off; it may ask for your password once), and runs
    `jonggrang mcp-forward register` there with the names, tool allowlists
@@ -152,11 +154,24 @@ MCP servers only at start, so the server restarts idle agents of the session
 onto the new set and tells the lead.
 
 **Lifetime.** On detach, attach unregisters (the token and socket go), closes
-its ssh connection and stops the bridge. Agents keep their `local-<name>`
+its ssh connection, stops the bridge and removes its dir. An attach ended by
+a signal does the same before it exits with 128+signal: SIGTERM (`pkill`),
+SIGHUP (the terminal window closed, or the ssh session dropped) and SIGINT.
+The unregister then waits at most 5 seconds and each ssh control command 3,
+so a dead network cannot hold the exit. A SIGKILL leaves the dir behind; the
+next attach removes every dir whose owner process is gone (and closes an ssh
+master still running there).
+
+Agents keep their `local-<name>`
 entries: while you are away their calls fail with "local MCP <name> is not
 connected: the user who registered it is not attached", and work again when
-you attach. Problems after candi has taken over the terminal are written to
-`attach.log` in the runtime dir above.
+you attach. "Connected" on the server means the socket answers, never just
+that its file exists: `mcp-forward status` connects and says hello with a
+name nobody forwards, which the bridge refuses (2-second limit), and
+`mcp-proxy` says hello for its own name before it forwards anything. A socket
+file nobody listens on (the ssh connection died, sshd leaves the file) is
+removed and counts as not connected. Problems after candi has taken
+over the terminal are written to `attach.log` in the runtime dir above.
 
 **What the server stores**, in its own 0700 runtime dir: per session a 0600
 JSON file with the names, tool allowlists and confirm names, and while you
@@ -229,7 +244,10 @@ event, that batches and disallowed calls sent straight to `mcp-proxy` are
 refused, that a second user dir with a wrong token cannot use the socket (dir
 0700, token 0600), confirm (one prompt; allow once, esc and the 60-second
 timeout), a live registry change (the lead is told, the idle worker restarts
-onto the new name), detach ("not connected") and re-attach, and that no
+onto the new name), detach ("not connected") and re-attach, SIGTERM and
+SIGHUP of the attach (no local dir or ssh master left, the host says not
+connected), a SIGKILL (the host's probe says not connected, the next attach
+sweeps the dead dir), and that no
 command, env key or value reaches the host's disk. The fake harness on the host
 reports itself idle to candi (`pane.report_agent`), as a real harness's state
 hooks do, so the board can restart it. Run with `--keep` and the screen

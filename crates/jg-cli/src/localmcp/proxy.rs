@@ -98,7 +98,17 @@ impl Proxy {
             return None;
         }
         let token = st.token()?;
-        let mut s = UnixStream::connect(st.socket()?).ok()?;
+        let socket = st.socket()?;
+        let mut s = match UnixStream::connect(&socket) {
+            Ok(s) => s,
+            Err(e) => {
+                // The ssh connection that made it is gone: sshd leaves the file.
+                if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                    forward::remove_dead_socket(&socket);
+                }
+                return None;
+            }
+        };
         s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
         s.write_all(wire::hello_as(&token, &self.name, &reported_caller()).as_bytes())
             .ok()?;

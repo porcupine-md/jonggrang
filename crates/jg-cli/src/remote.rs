@@ -143,7 +143,10 @@ pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Resul
     eprintln!("attaching to session {session} on {target} (over ssh)");
     let argv = attach_args(argv0(), target, &session)?;
     // Local MCP servers (docs/local-mcp.md): only with a non-empty local
-    // registry; dropped (unregister, close) when candi returns.
+    // registry; dropped (unregister, close) when candi returns, or undone
+    // by candi's termination hook before an attach ended by SIGINT,
+    // SIGTERM or SIGHUP exits (process::exit skips the drop).
+    candi::set_remote_termination_hook(localmcp::cleanup);
     let forwarding = localmcp::start(target, &session);
     // The local client shows the confirm prompts of the local bridge.
     candi::set_remote_client_env(

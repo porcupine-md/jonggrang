@@ -7,7 +7,15 @@
 //! register`, the token on stdin) and adds the reverse unix-socket forward
 //! (`-O forward -R <remote>:<local>`). A watcher re-reads the registry every
 //! second and re-registers when the forwarded set changes. On detach
-//! ([`Forwarding`]'s drop): unregister, close the master, stop the bridge.
+//! ([`Forwarding`]'s drop), and before an attach ended by SIGINT, SIGTERM
+//! or SIGHUP exits ([`cleanup`], candi's termination hook): unregister
+//! (bounded), close the master, stop the bridge, remove the attach's dir.
+//!
+//! Everything local lives in one private dir per attach,
+//! `<runtime dir>/<random>/`: the ssh control socket `c`, the bridge's and
+//! the confirm broker's dirs, and `owner` (pid, process start, target). A
+//! later attach removes the dirs whose owner is gone ([`sweep_stale`]): a
+//! SIGKILL leaves no other trace behind.
 //!
 //! Commands, env values, headers and the token never appear on an ssh argv:
 //! the server only ever sees names and tool names there.
@@ -124,7 +132,40 @@ pub trait Remote: Send {
     fn exit(&mut self);
 }
 
+/// How long a detach waits for `mcp-forward unregister` (the network may
+/// be gone).
+const UNREGISTER_FOR: Duration = Duration::from_secs(5);
+/// How long a detach waits for an `ssh -O` control command.
+const CONTROL_FOR: Duration = Duration::from_secs(3);
+/// How long a signal-time cleanup waits for the watcher to let go of the
+/// live state before it only closes the master.
+const LOCK_FOR: Duration = Duration::from_secs(2);
+
+/// Run `cmd` quietly; `None` when it fails to start or outlives `limit`
+/// (then it is killed).
+fn run_bounded(mut cmd: Command, limit: Duration) -> Option<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// [`Remote`] over the attach's own ssh master.
+#[derive(Clone)]
 pub struct Ssh {
     pub target: String,
     pub ctl: PathBuf,
@@ -149,13 +190,16 @@ impl Ssh {
         a
     }
 
-    /// `ssh -S ctl -T target <script>`.
+    /// `ssh -S ctl -T target <script>`. Never prompts: with the master
+    /// gone it fails instead of asking for a password.
     pub fn run_args(&self, script: &str) -> Vec<OsString> {
         vec![
             "-S".into(),
             self.ctl.clone().into(),
             "-o".into(),
             "ControlMaster=no".into(),
+            "-o".into(),
+            "BatchMode=yes".into(),
             "-T".into(),
             self.target.clone().into(),
             script.into(),
@@ -190,6 +234,13 @@ impl Ssh {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()?)
+    }
+
+    /// [`Self::quiet`], killed after `limit`.
+    fn bounded(&self, args: Vec<OsString>, limit: Duration) {
+        let mut cmd = Command::new("ssh");
+        cmd.args(args);
+        let _ = run_bounded(cmd, limit);
     }
 }
 
@@ -230,7 +281,7 @@ impl Remote for Ssh {
     }
 
     fn unregister(&mut self, session: &str) {
-        let _ = self.quiet(self.run_args(&unregister_script(session)));
+        self.bounded(self.run_args(&unregister_script(session)), UNREGISTER_FOR);
     }
 
     fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()> {
@@ -245,11 +296,16 @@ impl Remote for Ssh {
     }
 
     fn cancel(&mut self, remote: &str, local: &Path) {
-        let _ = self.quiet(self.control_args("cancel", Some((remote, local))));
+        self.bounded(
+            self.control_args("cancel", Some((remote, local))),
+            CONTROL_FOR,
+        );
     }
 
     fn exit(&mut self) {
-        let _ = self.quiet(self.control_args("exit", None));
+        if self.ctl.exists() {
+            self.bounded(self.control_args("exit", None), CONTROL_FOR);
+        }
     }
 }
 
@@ -435,12 +491,11 @@ impl Forwarding {
     }
 }
 
-/// Forwarding for one attach; dropping it detaches.
+/// Forwarding for one attach; dropping it detaches ([`cleanup`]).
 pub struct Forwarding {
     live: Arc<Mutex<Live<Ssh>>>,
     stop: Arc<AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
-    dir: PathBuf,
 }
 
 impl Drop for Forwarding {
@@ -449,9 +504,144 @@ impl Drop for Forwarding {
         if let Some(w) = self.watcher.take() {
             let _ = w.join();
         }
-        self.live.lock().unwrap().close();
+        cleanup();
+    }
+}
+
+/// What [`cleanup`] undoes: the attach's forwarding, as far as it got.
+struct Active<R: Remote> {
+    /// The attach's private dir (everything local is inside).
+    dir: PathBuf,
+    /// Closes the master when the live state is out of reach.
+    fallback: R,
+    live: Option<Arc<Mutex<Live<R>>>>,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl<R: Remote> Active<R> {
+    /// Unregister, cancel the forward, stop the bridge, close the master
+    /// (each bounded), then remove the dir.
+    fn undo(mut self, lock_for: Duration) {
+        if let Some(s) = &self.stop {
+            s.store(true, Ordering::SeqCst);
+        }
+        let mut closed = false;
+        if let Some(live) = &self.live {
+            let deadline = Instant::now() + lock_for;
+            loop {
+                match live.try_lock() {
+                    Ok(mut l) => {
+                        l.close();
+                        closed = true;
+                        break;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(p)) => {
+                        p.into_inner().close();
+                        closed = true;
+                        break;
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => break,
+                }
+            }
+        }
+        if !closed {
+            self.fallback.exit();
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// This process's attach (one per process).
+static ACTIVE: Mutex<Option<Active<Ssh>>> = Mutex::new(None);
+
+fn set_active(f: impl FnOnce(&mut Option<Active<Ssh>>)) {
+    f(&mut ACTIVE.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Detach the local MCP forwarding now, at most once per attach: from
+/// [`Forwarding`]'s drop, or from candi's termination hook before an
+/// attach ended by SIGINT, SIGTERM or SIGHUP exits (which skips the drop).
+pub fn cleanup() {
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(a) = active {
+        a.undo(LOCK_FOR);
+    }
+}
+
+/// The owner record of an attach's dir.
+const OWNER: &str = "owner";
+
+/// A process's start time (field 22 of its procfs `stat`), to tell a
+/// reused pid from the owner; `None` off Linux.
+fn start_time(pid: u32) -> Option<String> {
+    let stat =
+        std::fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("stat")).ok()?;
+    // The command may hold spaces and parentheses: fields after the last ')'.
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(19).map(str::to_string)
+}
+
+/// Write `dir/owner` for this process.
+fn write_owner(dir: &Path, target: &str) -> std::io::Result<()> {
+    let pid = std::process::id();
+    let v = serde_json::json!({"pid": pid, "start": start_time(pid), "target": target});
+    wire::write_private(&dir.join(OWNER), v.to_string().as_bytes())
+}
+
+/// Whether the process an owner record names still runs.
+fn owner_alive(owner: &serde_json::Value) -> bool {
+    let Some(pid) = owner["pid"].as_u64().and_then(|p| i32::try_from(p).ok()) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: kill with signal 0 only checks that the pid exists.
+    let exists = unsafe { libc::kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if !exists {
+        return false;
+    }
+    match (owner["start"].as_str(), start_time(pid as u32)) {
+        (Some(want), Some(now)) => want == now,
+        _ => true,
+    }
+}
+
+/// Remove the attach dirs under `base` whose owner process is gone (closing
+/// a master still running there first). Dirs without an owner record (the
+/// server side's registrations, when attaching from the host itself) are
+/// never touched. Returns how many went.
+pub fn sweep_stale(base: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let dir = e.path();
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join(OWNER)) else {
+            continue;
+        };
+        let owner: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        if owner_alive(&owner) {
+            continue;
+        }
+        let mut ssh = Ssh {
+            target: owner["target"].as_str().unwrap_or("localhost").to_string(),
+            ctl: dir.join("c"),
+        };
+        ssh.exit();
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The saved machines (`jonggrang machine list --json`), from this binary.
@@ -501,17 +691,41 @@ fn start_with(
     let base =
         wire::runtime_dir().ok_or_else(|| anyhow::anyhow!("no $XDG_RUNTIME_DIR or $HOME"))?;
     let machine = machine_list().and_then(|j| machine_label(&j, target));
+    let swept = sweep_stale(&base);
+    if swept > 0 {
+        log(&format!("local MCP: removed {swept} stale attach dir(s)"));
+    }
     let dir = base.join(wire::random_hex(8)?);
     wire::private_dir(&dir)?;
     let ssh = Ssh {
         target: target.to_string(),
         ctl: dir.join("c"),
     };
+    // From here a signal undoes what exists so far.
+    set_active(|a| {
+        *a = Some(Active {
+            dir: dir.clone(),
+            fallback: ssh.clone(),
+            live: None,
+            stop: None,
+        })
+    });
+    if let Err(e) = write_owner(&dir, target) {
+        cleanup();
+        return Err(e.into());
+    }
     if let Err(e) = ssh.start() {
-        let _ = std::fs::remove_dir_all(&dir);
+        cleanup();
         return Err(e.context("opening the ssh connection for local MCP"));
     }
-    let mut live = Live::new(ssh, base, session, machine, Some(path), reg)?;
+    // The bridge and the confirm broker live inside the attach's dir.
+    let mut live = match Live::new(ssh, dir.clone(), session, machine, Some(path), reg) {
+        Ok(l) => l,
+        Err(e) => {
+            cleanup();
+            return Err(e.into());
+        }
+    };
     match live.sync() {
         Ok(()) => {
             let n = live.registered.as_ref().map_or(0, |p| p.names.len());
@@ -530,6 +744,12 @@ fn start_with(
     }
     let live = Arc::new(Mutex::new(live));
     let stop = Arc::new(AtomicBool::new(false));
+    set_active(|a| {
+        if let Some(a) = a {
+            a.live = Some(Arc::clone(&live));
+            a.stop = Some(Arc::clone(&stop));
+        }
+    });
     let (l, s) = (Arc::clone(&live), Arc::clone(&stop));
     let watcher = std::thread::spawn(move || {
         while !s.load(Ordering::SeqCst) {
@@ -546,7 +766,6 @@ fn start_with(
         live,
         stop,
         watcher: Some(watcher),
-        dir,
     })
 }
 
@@ -907,6 +1126,123 @@ mod tests {
                 .is_some_and(|m| m.contains("not connected"))),
             "{l:?}"
         );
+    }
+
+    /// Set in the child of [`a_termination_signal_undoes_the_forwarding`]:
+    /// the attach's base dir.
+    const CHILD_VAR: &str = "JG_TEST_ATTACH_SIGNAL_CHILD";
+
+    /// The child half: an attach's forwarding (owner record, confirm
+    /// broker, bridge), candi's termination hook installed, then wait to
+    /// be killed.
+    #[test]
+    fn attach_signal_child() {
+        let Some(base) = std::env::var_os(CHILD_VAR).map(PathBuf::from) else {
+            return;
+        };
+        let dir = base.join("attach");
+        wire::private_dir(&dir).unwrap();
+        // No master: `exit` has no control socket to talk to, no ssh runs.
+        let ssh = Ssh {
+            target: "nowhere.invalid".into(),
+            ctl: dir.join("c"),
+        };
+        write_owner(&dir, &ssh.target).unwrap();
+        let mut live =
+            Live::new(ssh.clone(), dir.clone(), "proj", None, None, reg(vec![])).unwrap();
+        let broker = Arc::clone(&live.broker);
+        live.bridge =
+            Some(Bridge::start(&dir, &"ab".repeat(32), vec![entry("gh", &[])], broker).unwrap());
+        let live = Arc::new(Mutex::new(live));
+        let stop = Arc::new(AtomicBool::new(false));
+        set_active(|a| {
+            *a = Some(Active {
+                dir: dir.clone(),
+                fallback: ssh,
+                live: Some(live),
+                stop: Some(stop),
+            })
+        });
+        candi::set_remote_termination_hook(cleanup);
+        std::fs::write(base.join("ready"), "").unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+        panic!("not killed");
+    }
+
+    #[test]
+    fn a_termination_signal_undoes_the_forwarding() {
+        use std::os::unix::process::ExitStatusExt;
+        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            let d = tempfile::tempdir().unwrap();
+            let base = d.path().join("mcp");
+            wire::private_dir(&base).unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "remote::localmcp::tests::attach_signal_child",
+                    "--nocapture",
+                ])
+                .envs([(CHILD_VAR, &base)])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !base.join("ready").exists() {
+                assert!(Instant::now() < deadline, "child never got ready");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let dir = base.join("attach");
+            assert!(dir.join(OWNER).exists());
+            assert!(walk(&dir).len() >= 3, "owner, confirm and bridge sockets");
+            // SAFETY: our own child.
+            assert_eq!(unsafe { libc::kill(child.id() as i32, sig) }, 0);
+            let status = child.wait().unwrap();
+            assert_eq!(status.signal(), Some(sig), "default effect after the hook");
+            assert!(!dir.exists(), "signal {sig}: {:?}", walk(&base));
+        }
+    }
+
+    #[test]
+    fn a_later_attach_sweeps_dirs_whose_owner_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path();
+        let mk = |name: &str, owner: Option<String>| {
+            let dir = base.join(name);
+            wire::private_dir(&dir).unwrap();
+            std::fs::write(dir.join("b"), "").unwrap();
+            if let Some(o) = owner {
+                std::fs::write(dir.join(OWNER), o).unwrap();
+            }
+            dir
+        };
+        let mut gone = Command::new("true").spawn().unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        let dead = mk(
+            "dead",
+            Some(format!(r#"{{"pid":{gone_pid},"target":"h"}}"#)),
+        );
+        let reused = mk(
+            "reused",
+            Some(format!(
+                r#"{{"pid":{},"start":"not-my-start","target":"h"}}"#,
+                std::process::id()
+            )),
+        );
+        let mine = base.join("mine");
+        wire::private_dir(&mine).unwrap();
+        write_owner(&mine, "h").unwrap();
+        let server = mk("server", None);
+        let garbage = mk("garbage", Some("{".into()));
+        let n = sweep_stale(base);
+        assert!(!dead.exists() && !garbage.exists());
+        assert!(mine.exists(), "a running attach's dir stays");
+        assert!(server.exists(), "dirs without an owner record are not ours");
+        if start_time(std::process::id()).is_some() {
+            assert!(!reused.exists(), "a reused pid is told apart");
+            assert_eq!(n, 3);
+        }
     }
 
     fn walk(dir: &Path) -> Vec<PathBuf> {

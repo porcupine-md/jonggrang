@@ -26,12 +26,14 @@
 # `second` while attached re-registers and tells the lead; a confirm call
 # is held until the local prompt (once: the hook does not ask), allow once
 # works, esc and the 60 s timeout deny; detach makes the proxy answer "not
-# connected", re-attach works again; nothing on the server side holds the
+# connected", re-attach works again; SIGTERM and SIGHUP of the attach
+# leave no local dir, no ssh master and a not-connected registration, and
+# the attach after a SIGKILL sweeps the dead one's dir; nothing on the server side holds the
 # marker or the server's command.
 #
 # Screens worth a picture go to $E2E_SANDBOX/shots/*.ans (run with --keep).
 name: local-mcp
-description: local MCP servers forwarded to a team on an SSH host; allowlist, isolation, confirm, live reload, detach and re-attach
+description: local MCP servers forwarded to a team on an SSH host; allowlist, isolation, confirm, live reload, detach, kill and re-attach
 timeout: 900
 covers:
   - "crates/jg-cli/src/localmcp.rs"
@@ -240,6 +242,72 @@ steps:
     expect: '"connected":\s*true'
     timeout: 90
   - name: the call works again
+    run: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "(cat \"\$D/call.jsonl\"; sleep 4) | timeout 20 jonggrang mcp-proxy demo --session $S"
+    expect: '(?s)ping-${E2E_ID}.*${E2E_SANDBOX}'
+    timeout: 40
+
+  # ---- killed instead of detached: SIGTERM, SIGHUP, SIGKILL ---------------------------
+  # SIGTERM (pkill) and SIGHUP (the terminal closed, the ssh dropped) run the
+  # same cleanup as ctrl+b q. SIGKILL cannot: the next attach sweeps what it
+  # left. Each case ends attached again.
+  - name: one attach dir on this machine while attached
+    run: find "$XDG_RUNTIME_DIR/jonggrang/mcp" -mindepth 1 -maxdepth 1 -type d | wc -l
+    expect: '^1\s*$'
+  - name: SIGTERM the attach
+    run: pkill -TERM -f "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S\$"
+  - wait: $T capture-pane -p -t term
+    expect: 'TERM-DETACHED'
+    timeout: 30
+  - name: after SIGTERM no local dir and no ssh master is left
+    run: find "$XDG_RUNTIME_DIR/jonggrang/mcp" -mindepth 1 -maxdepth 1 -type d; pgrep -fa -- "[-]M -S $XDG_RUNTIME_DIR/"; echo CHECKED
+    expect: '^CHECKED\s*$'
+  - name: after SIGTERM the host's registration is not connected
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '(?s)"connected":\s*false.*"names":\s*\[\s*"conf",\s*"demo"\s*\]'
+    timeout: 30
+  - name: re-attach after SIGTERM
+    run: $T kill-server; $T new-session -d -s term -x 144 -y 38 "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"connected":\s*true'
+    timeout: 90
+  - name: SIGHUP the attach
+    run: pkill -HUP -f "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S\$"
+  - wait: $T capture-pane -p -t term
+    expect: 'TERM-DETACHED'
+    timeout: 30
+  - name: after SIGHUP no local dir and no ssh master is left
+    run: find "$XDG_RUNTIME_DIR/jonggrang/mcp" -mindepth 1 -maxdepth 1 -type d; pgrep -fa -- "[-]M -S $XDG_RUNTIME_DIR/"; echo CHECKED
+    expect: '^CHECKED\s*$'
+  - name: after SIGHUP the host's registration is not connected
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '(?s)"connected":\s*false.*"names":\s*\[\s*"conf",\s*"demo"\s*\]'
+    timeout: 30
+  - name: re-attach after SIGHUP
+    run: $T kill-server; $T new-session -d -s term -x 144 -y 38 "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"connected":\s*true'
+    timeout: 90
+  - name: SIGKILL the attach (no cleanup can run)
+    run: pkill -KILL -f "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S\$"
+  # Its client child lives on in the pane (re-attach kills the tmux server).
+  - wait: pgrep -f "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S\$" || echo ATTACH-GONE
+    expect: 'ATTACH-GONE'
+    timeout: 30
+  - name: after SIGKILL the host probes the socket and says not connected
+    wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"connected":\s*false'
+    timeout: 30
+  - name: re-attach after SIGKILL
+    run: $T kill-server; $T new-session -d -s term -x 144 -y 38 "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
+    expect: '"connected":\s*true'
+    timeout: 90
+  - name: the new attach swept the killed one's dir and ssh master
+    run: find "$XDG_RUNTIME_DIR/jonggrang/mcp" -mindepth 1 -maxdepth 1 -type d | wc -l; pgrep -f -- "[-]M -S $XDG_RUNTIME_DIR/" | wc -l
+    expect: '^1\s*\n1\s*$'
+  - name: the call works after the kills
     run: >-
       $R "${JG_E2E_REMOTE:-l4}"
       "(cat \"\$D/call.jsonl\"; sleep 4) | timeout 20 jonggrang mcp-proxy demo --session $S"

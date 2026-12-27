@@ -594,6 +594,14 @@ pub fn set_remote_client_env(vars: Vec<(String, String)>) {
     remote::set_remote_client_env(vars);
 }
 
+/// Cleanup to run before an `attach --remote` ended by SIGINT, SIGTERM or
+/// SIGHUP exits with 128+signal (jonggrang: drop its local MCP forwarding).
+/// From this call on the process catches those signals; with no client
+/// running, a signal runs `hook` and then has its default effect.
+pub fn set_remote_termination_hook(hook: fn()) {
+    remote::set_termination_hook(hook);
+}
+
 /// See [`set_launch_prefix`]; empty for the standalone `candi` binary.
 pub(crate) fn launch_prefix() -> &'static [String] {
     LAUNCH_PREFIX.get().map(Vec::as_slice).unwrap_or(&[])
