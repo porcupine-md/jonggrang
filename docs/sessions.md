@@ -428,6 +428,15 @@ starts exactly as for a stopped project (default team, this session). When
 the repository was already cloned in the clone folder (`existing`), nothing
 is cloned: a one-line notice says so and the clone is opened.
 
+| Clone from git… | Cloning |
+|---|---|
+| ![Clone from git: Repository URL or owner/repo, with file:///srv/git/hello.git typed and the dim line clones into ~/workspaces/hello on this machine; ↵ clone and open, esc back](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-clone.png) | ![A new space hello, focused, shows Cloning hello… with a spinner, the URL, and git's progress: Cloning into ~/workspaces/hello, Enumerating, Counting and Compressing objects](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-cloning.png) |
+
+The e2e scenario `project-picker` clones a `file://` repository this way
+into the sandbox's `projects.clone_dir`, opens the same URL again (the
+existing clone, no second folder) and checks that a refused URL
+(`ext::foo`) only shows the error.
+
 When the clone fails (a refused URL, an authentication failure on a private
 repository, the network), the loading space shows git's last lines and the
 hint (for a private repository: log in on the server, e.g. `gh auth

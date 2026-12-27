@@ -24,13 +24,17 @@
 # - A client marked remote (CANDI_REMOTE_PREFERENCES_IDENTITY, as
 #   `jonggrang attach --remote` sets it) still has Browse folder… and New
 #   project…, and New project creates the folder (with git) on the server.
+# - Clone from git… clones a file:// bare repo into the sandbox's
+#   projects.clone_dir (Cloning screen with git's progress, then the team);
+#   the same URL again opens the existing clone (no second folder); a
+#   refused URL (ext::foo) shows the error and esc closes.
 #
 # Each screen worth a picture is also saved as `capture-pane -e -p` in
 # $E2E_SANDBOX/shots/*.ans (keep the sandbox with --keep and render them
 # with scripts/demo/frames2cast.py --still; see docs/sessions.md).
 name: project-picker
-description: ctrl+b N opens the project picker; open a stopped project (loading, team), another session's (confirmation), New project, Empty shell; first run without projects.json; a remote client's Browse/New
-timeout: 720
+description: ctrl+b N opens the project picker; open a stopped project (loading, team), another session's (confirmation), New project, Empty shell; first run without projects.json; a remote client's Browse/New; Clone from git (clone, reuse, refused URL)
+timeout: 960
 covers:
   - "candi/src/client/shell/project_picker.rs"
   - "candi/src/client/shell/project_picker/**"
@@ -282,6 +286,112 @@ steps:
     wait: jonggrang e2e api workspace.list
     expect: '"label": "jonggrang:far"'
     timeout: 60
+
+  # Clone from git…: a bare repository in the sandbox (file:// URL, 40 MiB
+  # of random data so git's progress shows for a few seconds), cloned into
+  # the sandbox's clone folder: projects.clone_dir in the sandbox's global
+  # team file ($XDG_CONFIG_HOME is the sandbox's; never ~/workspaces). The
+  # global file is the repo's team plus the projects: block, because `up`
+  # in the clone (no jonggrang.yaml of its own) takes the global team.
+  - name: a bare repository with one commit, and the sandbox clone folder
+    run: |
+      set -e
+      mkdir -p "$E2E_SANDBOX/src/work"
+      cd "$E2E_SANDBOX/src/work"
+      git init -q -b main
+      for i in $(seq 1 40); do head -c 1M /dev/urandom >"f$i.bin"; done
+      echo hello >README
+      git add . && git -c user.name=e2e -c user.email=e2e@localhost commit -qm one
+      git clone -q --bare . "$E2E_SANDBOX/src/hello.git"
+      cd - >/dev/null
+      { cat jonggrang.yaml; printf 'projects:\n  clone_dir: %s/clones\n' "$E2E_SANDBOX"; } \
+        >"$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml"
+      jonggrang --json projects clone --dry-run "file://$E2E_SANDBOX/src/hello.git"
+    expect: '"path": *"[^"]*/clones/hello"'
+  - name: Clone from git… (two rows up from the top) asks a repository
+    run: $T send-keys -t term Escape && sleep 0.3 && $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*Empty shell'
+    timeout: 20
+  - run: $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Clone from git: Repository URL or owner/repo.*↵ clone and open  esc back'
+    timeout: 10
+  - name: type the file:// URL; the dim line says where it goes (the server's dry run)
+    run: $T send-keys -t term -l "file://$E2E_SANDBOX/src/hello.git"
+  - wait: $T capture-pane -p -t term
+    expect: 'clones into /\S*hello on this machine'
+    timeout: 15
+  - run: $SHOT >$E2E_SANDBOX/shots/clone.ans
+  - name: ↵ opens the loading space with Cloning hello… and git's progress
+    run: $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: 'Cloning hello…'
+    timeout: 10
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Cloning hello….*(Receiving|Counting|Compressing|Enumerating) objects'
+    timeout: 10
+  - run: $SHOT >$E2E_SANDBOX/shots/cloning.ans
+  - name: the clone is in the sandbox clone folder
+    wait: git -C "$E2E_SANDBOX/clones/hello" log --oneline
+    expect: 'one'
+    timeout: 60
+  - name: then up runs in it and its team space is focused
+    wait: $T capture-pane -p -t term
+    expect: '(?s)jonggrang:hello.*lead'
+    not_expect: 'Cloning hello|Initializing hello'
+    timeout: 150
+  - name: one hello space (the loading space was closed)
+    wait: "jonggrang e2e api workspace.list | grep -o '\"label\": *\"[^\"]*hello[^\"]*\"' | sort | uniq -c"
+    expect: '^\s*1 "label": *"jonggrang:hello"\s*$'
+    timeout: 20
+  - name: the clone is a recent project
+    run: jonggrang projects
+    expect: '/clones/hello\s'
+
+  - name: the same URL again says it is already cloned
+    run: $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*Empty shell'
+    timeout: 20
+  - run: >-
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter && sleep 0.5 &&
+      $T send-keys -t term -l "file://$E2E_SANDBOX/src/hello.git"
+  - wait: $T capture-pane -p -t term
+    expect: 'already cloned in \S*hello on this machine: ↵ opens it'
+    timeout: 15
+  - name: ↵ opens the existing clone, nothing is cloned again
+    run: $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: 'jonggrang:hello'
+    not_expect: 'Open project|Cloning hello'
+    timeout: 60
+  - name: no second folder, and one hello space once up is done (its loading space closes)
+    wait: >-
+      ls "$E2E_SANDBOX/clones";
+      jonggrang e2e api workspace.list | grep -o '"label": *"[^"]*hello[^"]*"' | sort | uniq -c
+    expect: '^hello\s+1 "label": *"jonggrang:hello"\s*$'
+    timeout: 150
+
+  - name: a refused URL (ext::foo) shows the error in the picker
+    run: $T send-keys -t term C-b N
+  - wait: $T capture-pane -p -t term
+    expect: '(?s)Recent\s.*Empty shell'
+    timeout: 20
+  - run: >-
+      $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Up && sleep 0.3 && $T send-keys -t term Enter && sleep 0.5 &&
+      $T send-keys -t term -l "ext::foo" && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $T capture-pane -p -t term
+    expect: 'not a git URL: use https://'
+    timeout: 10
+  - name: esc back, esc closes the picker; nothing was cloned
+    run: $T send-keys -t term Escape && sleep 0.3 && $T send-keys -t term Escape
+  - wait: $T capture-pane -p -t term
+    expect: 'jonggrang:'
+    not_expect: 'Open project|Clone from git|not a git URL'
+    timeout: 10
+  - run: ls "$E2E_SANDBOX/clones"
+    expect: '^hello\s*$'
 teardown:
   - run: $T kill-server ; true
   - run: jonggrang runtime session stop "$E2E_SESSION-b" ; true
