@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
+    /// "MCP servers…": local MCP servers for remote teams (`local_mcp.rs`).
+    LocalMcp,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -38,6 +40,7 @@ pub(super) fn global_menu_items(
         "sessions…",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Sessions),
     ));
+    items.push(("MCP servers…", ClientGlobalMenuAction::LocalMcp));
     items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
@@ -86,6 +89,7 @@ impl ClientShellState {
             ClientGlobalMenuAction::Binding(binding) => {
                 self.record_binding(crate::input::KeybindMatch::Action(binding), outcome)
             }
+            ClientGlobalMenuAction::LocalMcp => self.open_local_mcp(outcome),
         }
         outcome.repaint = true;
     }

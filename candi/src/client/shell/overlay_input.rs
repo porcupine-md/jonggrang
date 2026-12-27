@@ -3,6 +3,9 @@ use super::*;
 #[path = "project_picker.rs"]
 pub(in crate::client::shell) mod project_picker;
 
+#[path = "local_mcp.rs"]
+pub(in crate::client::shell) mod local_mcp;
+
 impl ClientShellState {
     pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
         if self.snapshot.is_none() {
@@ -293,6 +296,10 @@ impl ClientShellState {
                 picker.insert_text(text);
                 true
             }
+            Some(ClientShellOverlay::LocalMcp(mcp)) => {
+                mcp.insert_text(text);
+                true
+            }
             Some(ClientShellOverlay::Help(help)) if help.search_focused => {
                 if help.query.insert(text) {
                     help.scroll = 0;
@@ -319,6 +326,10 @@ impl ClientShellState {
 
         if matches!(self.overlay, Some(ClientShellOverlay::ProjectPicker(_))) {
             self.route_project_picker_key(key, outcome);
+            return;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::LocalMcp(_))) {
+            self.route_local_mcp_key(key, outcome);
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {

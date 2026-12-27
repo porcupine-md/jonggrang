@@ -50,6 +50,13 @@ impl ClientContextMenuOverlay {
                 label: "Move to session…".into(),
                 action: ClientContextMenuAction::MoveToSession,
             });
+            if crate::client::session_switch::remote_client() {
+                // A team on another machine: the MCP servers kept on this one.
+                items.push(ClientContextMenuItem {
+                    label: "MCP servers…".into(),
+                    action: ClientContextMenuAction::LocalMcp,
+                });
+            }
         }
         if matches!(self.target, ClientContextMenuTarget::Workspace { .. }) {
             // Every space menu reaches the session list.
@@ -401,6 +408,10 @@ impl ClientShellState {
         };
         if action == ClientContextMenuAction::OpenSessions {
             self.open_sessions_overlay(outcome);
+            return;
+        }
+        if action == ClientContextMenuAction::LocalMcp {
+            self.open_local_mcp(outcome);
             return;
         }
         if let (

@@ -88,6 +88,9 @@ session…** (type a name). The plan of `jonggrang session move <name>
 client to that session, `esc` cancels. See [Move a team to another
 session](sessions.md#move-a-team-to-another-session).
 
+**MCP servers…** (same menu, only for a team you reached with `jonggrang
+attach --remote`) opens the [local MCP servers](#local-mcp-servers) dialog.
+
 - **Hidden agents ▸** lists every parked agent of the project, on any pane
   (the board's too). Picking one brings it back to its home tab and re-applies
   that tab's layout. If the home tab is gone, it is recreated, or the agent
@@ -177,6 +180,35 @@ get the old behaviour back, set this in the candi config (`[ui]`, next to
 [ui]
 new_workspace_picker = false   # a new workspace is an empty shell right away
 ```
+
+## Local MCP servers
+
+**MCP servers…** in the global menu (the launcher), and in the space menu of a
+team reached with `jonggrang attach --remote`, opens a centered dialog of the
+MCP servers kept on **this** machine ([Local MCP servers](local-mcp.md)). It
+runs your local `jonggrang machine mcp`, also when attached remotely: the
+server never sees commands, env values or headers. Each row shows the
+transport, the scope, the tool allowlist and the server's status for this
+connection: `forwarded` (enabled and in scope here), `not in scope`,
+`disabled`, `error` (its last test failed), or `enabled` on a client that is
+not attached to a remote team.
+
+| Key | Action |
+|---|---|
+| `↑` `↓` (`k` `j`, `tab`) | move |
+| `↵` | on a server: its actions (Enable/Disable, Scope…, Tools…, Test, Remove…); on **Add…** / **Import from Claude Code…**: open it |
+| `space` / `e` | enable or disable the server |
+| `s` | Scope…: all machines and sessions, only this machine (its saved label), or only this session |
+| `t` | Tools…: starts the server here (`machine mcp test`), lists its tools with checkboxes (`space` toggles, `a` all/none, `↵` saves the allowlist) |
+| `r` | Test: start it, list its tools, stop it; a failure marks it `error` |
+| `d` / `x` / `Delete` | Remove… (asks first: `↵` or `y` removes) |
+| `a` | Add…: a name, then a command line (stdio; quotes work) or an `http(s)://` URL, then `KEY=VALUE` rows (env for a command, headers for a URL; values are masked as you type). `tab` moves between fields, `↵` adds |
+| `i` | Import from Claude Code…: your user-scope Claude Code servers with checkboxes (`space`), `↵` imports the checked ones, disabled |
+| `esc` | back, or close the dialog |
+
+Changes are written at once; while you are attached, your attach picks them
+up and re-registers with the server. These keys are fixed (the dialog is
+reached from the menus, it has no keybinding of its own).
 
 ## Rebind board and viewer keys
 

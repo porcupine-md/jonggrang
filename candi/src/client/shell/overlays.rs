@@ -75,6 +75,7 @@ pub(crate) fn render_client_overlay(
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
         ClientShellOverlay::ProjectPicker(v) => render_project_picker(b, v, p),
+        ClientShellOverlay::LocalMcp(v) => render_local_mcp(b, v, p),
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
 }
@@ -1610,4 +1611,312 @@ fn render_project_picker(
         cursor,
         ..OverlayRender::default()
     })
+}
+
+/// "MCP servers…" (`local_mcp.rs`): the local MCP servers and their status
+/// for this connection, or one of the dialog's sub-views.
+fn render_local_mcp(
+    b: &mut Buffer,
+    v: &crate::client::shell::overlay_input::local_mcp::LocalMcpOverlay,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    use crate::client::shell::overlay_input::local_mcp::{
+        mask_pair, McpRow, McpStatus, McpView, ENTRY_ACTIONS,
+    };
+    let title_style = Style::default()
+        .fg(p.text)
+        .bg(p.panel_bg)
+        .add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(p.text).bg(p.panel_bg);
+    let dim = Style::default().fg(p.overlay0).bg(p.panel_bg);
+    let input_style = Style::default().fg(p.text).bg(p.surface0);
+    let picked = Style::default()
+        .fg(p.accent_foreground())
+        .bg(p.accent)
+        .add_modifier(Modifier::BOLD);
+    let error_style = Style::default().fg(p.red).bg(p.panel_bg);
+    let ok_style = Style::default().fg(p.green).bg(p.panel_bg);
+
+    // (text, style, right-aligned status and its style)
+    type Line = (String, Style, Option<(String, Style)>);
+    let mut lines: Vec<Line> = Vec::new();
+    let check = |on: bool| if on { "[x]" } else { "[ ]" };
+    let pick = |selected: bool| if selected { picked } else { text };
+    let mut add_editors: Vec<(&str, &TextEditor, bool, bool)> = Vec::new();
+    match &v.view {
+        McpView::List => {
+            let connection = match (&v.connection.remote, &v.connection.machine) {
+                (Some((target, session)), Some(machine)) => {
+                    format!("attached to {session} on {machine} ({target})")
+                }
+                (Some((target, session)), None) => format!("attached to {session} on {target}"),
+                (None, _) => "not attached to a remote team: nothing is forwarded from here".into(),
+            };
+            lines.push((connection, dim, None));
+            lines.push((String::new(), dim, None));
+            if v.entries.is_none() {
+                lines.push(("loading…".into(), dim, None));
+            } else if v.entries().is_empty() {
+                lines.push((
+                    "No local MCP servers yet: Add… or Import…".into(),
+                    dim,
+                    None,
+                ));
+            }
+            for (index, row) in v.rows().iter().enumerate() {
+                let selected = index == v.selected;
+                match row {
+                    McpRow::Entry(at) => {
+                        let Some(entry) = v.entries().get(*at) else {
+                            continue;
+                        };
+                        let status = v.status_of(entry);
+                        let status_style = match status {
+                            McpStatus::Forwarded => ok_style,
+                            McpStatus::Error(_) => error_style,
+                            _ => dim,
+                        };
+                        let tools = if entry.tools.is_empty() {
+                            "all tools".to_owned()
+                        } else {
+                            format!("{} tool(s)", entry.tools.len())
+                        };
+                        lines.push((
+                            format!(
+                                "  {:<18} {:<5}  scope {}  {tools}",
+                                entry.name,
+                                entry.transport,
+                                entry.scope.describe()
+                            ),
+                            pick(selected),
+                            Some((
+                                status.label().to_owned(),
+                                if selected { picked } else { status_style },
+                            )),
+                        ));
+                        if selected {
+                            lines.push((format!("      {}", entry.target()), dim, None));
+                            if let Some(secrets) = entry.secrets() {
+                                lines.push((format!("      {secrets}"), dim, None));
+                            }
+                            if let McpStatus::Error(error) = status {
+                                lines.push((format!("      {error}"), error_style, None));
+                            }
+                        }
+                    }
+                    McpRow::Add | McpRow::Import => {
+                        if matches!(row, McpRow::Add) {
+                            lines.push((String::new(), dim, None));
+                        }
+                        let label = if matches!(row, McpRow::Add) {
+                            "  Add…"
+                        } else {
+                            "  Import from Claude Code…"
+                        };
+                        lines.push((label.into(), pick(selected), None));
+                    }
+                }
+            }
+        }
+        McpView::Actions { name, selected } => {
+            let enabled = v.entry(name).is_some_and(|e| e.enabled);
+            for (index, action) in ENTRY_ACTIONS.iter().enumerate() {
+                lines.push((
+                    format!("  {}", action.label(enabled)),
+                    pick(index == *selected),
+                    None,
+                ));
+            }
+        }
+        McpView::Add {
+            name,
+            target,
+            pairs,
+            focus,
+        } => {
+            add_editors.push(("name", name, *focus == 0, false));
+            add_editors.push(("run", target, *focus == 1, false));
+            for (index, pair) in pairs.iter().enumerate() {
+                add_editors.push(("K=V", pair, *focus == index + 2, true));
+            }
+            lines.push((
+                "run: a command line (stdio), or an http(s):// URL".into(),
+                dim,
+                None,
+            ));
+            lines.push((
+                "K=V: env for a command, headers for a URL; values stay on this machine".into(),
+                dim,
+                None,
+            ));
+        }
+        McpView::Import { rows, selected } => {
+            if rows.is_empty() {
+                lines.push(("looking…".into(), dim, None));
+            }
+            for (index, row) in rows.iter().enumerate() {
+                let style = pick(index == *selected);
+                match &row.name {
+                    Ok(name) => {
+                        let renamed = if *name == row.original {
+                            String::new()
+                        } else {
+                            format!(" (was {})", row.original)
+                        };
+                        lines.push((
+                            format!("{} {name}{renamed}  {}", check(row.checked), row.detail),
+                            style,
+                            None,
+                        ));
+                    }
+                    Err(why) => lines.push((
+                        format!("  - {}  skipped: {why}", row.original),
+                        if index == *selected { picked } else { dim },
+                        None,
+                    )),
+                }
+            }
+        }
+        McpView::Scope {
+            choices, selected, ..
+        } => {
+            for (index, choice) in choices.iter().enumerate() {
+                let on = index == *selected;
+                lines.push((
+                    format!("{} {}", if on { "(•)" } else { "( )" }, choice.label()),
+                    pick(on),
+                    None,
+                ));
+            }
+            if v.connection.remote.is_none() {
+                lines.push((
+                    "attach to a remote team to scope to its machine or session".into(),
+                    dim,
+                    None,
+                ));
+            }
+        }
+        McpView::Tools {
+            tools, selected, ..
+        } => {
+            if tools.is_empty() {
+                lines.push(("starting the server…".into(), dim, None));
+            }
+            for (index, (tool, on)) in tools.iter().enumerate() {
+                lines.push((
+                    format!("{} {tool}", check(*on)),
+                    pick(index == *selected),
+                    None,
+                ));
+            }
+        }
+        McpView::ConfirmRemove { name } => {
+            lines.push((
+                format!("Remove the local MCP server {name}? Agents lose local-{name}."),
+                text,
+                None,
+            ));
+        }
+    }
+
+    let (title, hint) = v.title_and_hint();
+    let body_cap: u16 = 16;
+    let body_rows = (lines.len() as u16).min(body_cap);
+    let field_rows = add_editors.len() as u16;
+    let note_rows = u16::from(v.message.is_some() || v.busy.is_some());
+    let hint_lines = wrap_hint(hint, 76);
+    let hint_rows = hint_lines.len() as u16;
+    let height =
+        2 + 2 + field_rows + u16::from(field_rows > 0) + body_rows + note_rows + hint_rows + 1;
+    let q = popup(b.area, 80, height)?;
+    let i = panel(b, q, p.accent, p.panel_bg)?;
+    put_text(b, i.x, i.y, i.width, &title, title_style);
+    let mut y = i.y + 2;
+    let mut cursor = None;
+    for (label, editor, focused, masked) in &add_editors {
+        let label_w = 6u16.min(i.width);
+        put_text(b, i.x, y, label_w, label, dim);
+        let area = Rect::new(i.x + label_w, y, i.width.saturating_sub(label_w), 1);
+        b.set_style(area, input_style);
+        let shown;
+        let editor: &TextEditor = if *masked {
+            // Values are masked one character for one, so the cursor stays right.
+            shown = {
+                let mut e = (*editor).clone();
+                let masked = mask_pair(editor.as_str());
+                if masked != editor.as_str() {
+                    e = TextEditor::new(&masked, false);
+                }
+                e
+            };
+            &shown
+        } else {
+            editor
+        };
+        let c = text_editor::render(
+            b,
+            Rect::new(area.x + 1, y, area.width.saturating_sub(1), 1),
+            editor,
+            input_style,
+        );
+        if *focused {
+            cursor = c;
+        }
+        y += 1;
+    }
+    if field_rows > 0 {
+        y += 1;
+    }
+    let selected_line = lines.iter().position(|line| line.1 == picked).unwrap_or(0);
+    let skip = selected_line.saturating_sub(usize::from(body_rows).saturating_sub(1));
+    for (line, style, status) in lines.iter().skip(skip).take(usize::from(body_rows)) {
+        b.set_style(Rect::new(i.x, y, i.width, 1), *style);
+        let status_w = status
+            .as_ref()
+            .map_or(0, |(s, _)| display_width(s).min(i.width));
+        let room = i.width.saturating_sub(status_w + u16::from(status_w > 0));
+        let shown = super::super::sessions::truncate_middle(line, usize::from(room));
+        put_text(b, i.x, y, room, &shown, *style);
+        if let Some((s, s_style)) = status {
+            put_text(b, i.right() - status_w, y, status_w, s, *s_style);
+        }
+        y += 1;
+    }
+    match (&v.message, &v.busy) {
+        (_, Some(busy)) => put_text(b, i.x, y, i.width, busy, dim),
+        (Some(Ok(message)), None) => {
+            let shown = super::super::sessions::truncate_middle(message, usize::from(i.width));
+            put_text(b, i.x, y, i.width, &shown, ok_style)
+        }
+        (Some(Err(error)), None) => {
+            let shown = super::super::sessions::truncate_middle(error, usize::from(i.width));
+            put_text(b, i.x, y, i.width, &shown, error_style)
+        }
+        (None, None) => {}
+    }
+    for (k, line) in hint_lines.iter().enumerate() {
+        let row = i.bottom() - hint_rows + k as u16;
+        put_text(b, i.x, row, i.width, line, dim);
+    }
+    Some(OverlayRender {
+        area: q,
+        cursor,
+        ..OverlayRender::default()
+    })
+}
+
+/// A key hint ("↵ open  esc close") in lines of at most `max` columns,
+/// broken between its "  "-separated parts.
+fn wrap_hint(hint: &str, max: u16) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in hint.split("  ") {
+        match lines.last_mut() {
+            Some(line) if display_width(line) + 2 + display_width(part) <= max => {
+                line.push_str("  ");
+                line.push_str(part);
+            }
+            _ => lines.push(part.to_owned()),
+        }
+    }
+    lines
 }

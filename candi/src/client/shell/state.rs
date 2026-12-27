@@ -288,6 +288,7 @@ pub(super) enum ClientShellOverlayKind {
     GlobalMenu,
     Settings,
     ProjectPicker,
+    LocalMcp,
 }
 
 #[derive(Debug)]
@@ -575,6 +576,8 @@ pub(super) enum ClientContextMenuAction {
     MovePaneToNewTab,
     /// Space menu "Sessions…": open the session list.
     OpenSessions,
+    /// Space menu "MCP servers…" (remote team spaces): local MCP servers.
+    LocalMcp,
     /// Index into `ClientContextMenuTarget::Sessions` rows: a click opens its actions.
     SessionRow(usize),
     /// The "○ N stopped…" row: show or hide the stopped sessions (also Tab).
@@ -731,6 +734,8 @@ pub(super) enum ClientShellOverlay {
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
     ProjectPicker(Box<super::overlay_input::project_picker::ProjectPickerOverlay>),
+    /// "MCP servers…": local MCP servers (`local_mcp.rs`).
+    LocalMcp(Box<super::overlay_input::local_mcp::LocalMcpOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -748,6 +753,7 @@ impl ClientShellOverlay {
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::ProjectPicker(_) => ClientShellOverlayKind::ProjectPicker,
+            Self::LocalMcp(_) => ClientShellOverlayKind::LocalMcp,
         }
     }
 }

@@ -420,7 +420,10 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
 
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 4,
+        highlighted: super::super::global_menu::global_menu_items(&snapshot())
+            .iter()
+            .position(|(label, _)| *label == "detach")
+            .expect("detach item"),
     }));
     let detach = state.handle_input_bytes(b"\r");
     assert!(detach.detach);
