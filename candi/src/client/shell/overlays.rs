@@ -76,6 +76,9 @@ pub(crate) fn render_client_overlay(
         }
         ClientShellOverlay::ProjectPicker(v) => render_project_picker(b, v, p),
         ClientShellOverlay::LocalMcp(v) => render_local_mcp(b, v, p),
+        ClientShellOverlay::LocalMcpConfirm(v) => {
+            render_local_mcp_confirm(b, v, std::time::Instant::now(), p)
+        }
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }
 }
@@ -1609,6 +1612,86 @@ fn render_project_picker(
     Some(OverlayRender {
         area: q,
         cursor,
+        ..OverlayRender::default()
+    })
+}
+
+/// A local MCP tool call waiting for the user (`local_mcp_confirm.rs`): the
+/// oldest request, who the server says asked, the argument summary, the
+/// countdown to the broker's own deny and how many more wait.
+fn render_local_mcp_confirm(
+    b: &mut Buffer,
+    v: &crate::client::shell::overlay_input::local_mcp_confirm::LocalMcpConfirmOverlay,
+    now: std::time::Instant,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    use crate::client::shell::overlay_input::local_mcp_confirm::CONFIRM_HINT;
+    let ask = v.pending.first()?;
+    let width = 72.min(b.area.width.saturating_sub(4));
+    let wrap = width.saturating_sub(4) as usize;
+    let text = Style::default().fg(p.text).bg(p.panel_bg);
+    let dim = Style::default().fg(p.overlay0).bg(p.panel_bg);
+    let mut lines: Vec<(String, Style)> = wrap_plain(&ask.requested_by(), wrap)
+        .into_iter()
+        .map(|l| (l, dim))
+        .collect();
+    let args = if ask.args.is_empty() {
+        "(no arguments)"
+    } else {
+        ask.args.as_str()
+    };
+    lines.extend(
+        args.lines()
+            .flat_map(|l| wrap_plain(l, wrap))
+            .take(6)
+            .map(|l| (l, text)),
+    );
+    lines.push((String::new(), text));
+    let secs = ask.secs_left(now);
+    let more = v.pending.len() - 1;
+    let status = if more > 0 {
+        format!("denied in {secs}s unless you answer · {more} more")
+    } else {
+        format!("denied in {secs}s unless you answer")
+    };
+    lines.push((status, Style::default().fg(p.peach).bg(p.panel_bg)));
+    let n = lines.len() as u16;
+    let q = popup(b.area, width, 4 + n)?;
+    let i = panel(b, q, p.peach, p.panel_bg)?;
+    put_text(
+        b,
+        i.x,
+        i.y,
+        i.width,
+        &format!(" {}", ask.title()),
+        Style::default()
+            .fg(p.peach)
+            .bg(p.panel_bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    for (k, (line, style)) in lines.iter().enumerate() {
+        put_text(
+            b,
+            i.x,
+            i.y + 1 + k as u16,
+            i.width,
+            &format!(" {line}"),
+            *style,
+        );
+    }
+    put_text(
+        b,
+        i.x,
+        i.y + 1 + n,
+        i.width,
+        &format!(" {CONFIRM_HINT}"),
+        Style::default()
+            .fg(p.text)
+            .bg(p.panel_bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    Some(OverlayRender {
+        area: q,
         ..OverlayRender::default()
     })
 }

@@ -603,6 +603,13 @@ impl ClientShellState {
             }
             return None;
         }
+        // A local MCP confirm takes the keyboard even from a popup terminal.
+        if matches!(self.overlay, Some(ClientShellOverlay::LocalMcpConfirm(_))) {
+            if key.kind == KeyEventKind::Press {
+                self.route_overlay_key(key, outcome);
+            }
+            return None;
+        }
         if let Some(target) = self.popup_input_target() {
             return Some(target);
         }

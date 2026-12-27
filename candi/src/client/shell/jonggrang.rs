@@ -1049,6 +1049,7 @@ impl ClientShellState {
         self.tick_project_up(now, outcome);
         self.tick_project_picker(now, outcome);
         self.tick_local_mcp(outcome);
+        self.tick_local_mcp_confirm(now, outcome);
         self.request_jonggrang_roots(outcome);
         for root in std::mem::take(&mut self.jonggrang_ledger_refresh) {
             self.start_jonggrang(

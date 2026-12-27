@@ -6,6 +6,9 @@ pub(in crate::client::shell) mod project_picker;
 #[path = "local_mcp.rs"]
 pub(in crate::client::shell) mod local_mcp;
 
+#[path = "local_mcp_confirm.rs"]
+pub(in crate::client::shell) mod local_mcp_confirm;
+
 impl ClientShellState {
     pub(super) fn complete_onboarding(&mut self, outcome: &mut ClientShellInput) {
         if self.snapshot.is_none() {
@@ -300,6 +303,8 @@ impl ClientShellState {
                 mcp.insert_text(text);
                 true
             }
+            // Typed or pasted text never answers a confirm: swallow it.
+            Some(ClientShellOverlay::LocalMcpConfirm(_)) => true,
             Some(ClientShellOverlay::Help(help)) if help.search_focused => {
                 if help.query.insert(text) {
                     help.scroll = 0;
@@ -324,6 +329,10 @@ impl ClientShellState {
     ) {
         use crossterm::event::KeyModifiers;
 
+        if matches!(self.overlay, Some(ClientShellOverlay::LocalMcpConfirm(_))) {
+            self.route_local_mcp_confirm_key(key, outcome);
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::ProjectPicker(_))) {
             self.route_project_picker_key(key, outcome);
             return;

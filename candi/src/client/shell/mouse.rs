@@ -1611,6 +1611,11 @@ impl ClientShellState {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                 return;
             }
+            // A local MCP confirm is answered by key only: a stray click
+            // neither allows nor dismisses it.
+            if matches!(self.overlay, Some(ClientShellOverlay::LocalMcpConfirm(_))) {
+                return;
+            }
             if super::contains(self.hits.overlay_primary, point) {
                 match self.overlay.as_ref() {
                     Some(ClientShellOverlay::Rename(_)) => self.save_rename_overlay(outcome),

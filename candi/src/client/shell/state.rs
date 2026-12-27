@@ -289,6 +289,7 @@ pub(super) enum ClientShellOverlayKind {
     Settings,
     ProjectPicker,
     LocalMcp,
+    LocalMcpConfirm,
 }
 
 #[derive(Debug)]
@@ -736,6 +737,8 @@ pub(super) enum ClientShellOverlay {
     ProjectPicker(Box<super::overlay_input::project_picker::ProjectPickerOverlay>),
     /// "MCP servers…": local MCP servers (`local_mcp.rs`).
     LocalMcp(Box<super::overlay_input::local_mcp::LocalMcpOverlay>),
+    /// A local MCP tool call waiting for the user (`local_mcp_confirm.rs`).
+    LocalMcpConfirm(Box<super::overlay_input::local_mcp_confirm::LocalMcpConfirmOverlay>),
 }
 
 impl ClientShellOverlay {
@@ -754,6 +757,7 @@ impl ClientShellOverlay {
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::ProjectPicker(_) => ClientShellOverlayKind::ProjectPicker,
             Self::LocalMcp(_) => ClientShellOverlayKind::LocalMcp,
+            Self::LocalMcpConfirm(_) => ClientShellOverlayKind::LocalMcpConfirm,
         }
     }
 }
@@ -1058,6 +1062,8 @@ pub(crate) struct ClientShellState {
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
+    /// Local MCP confirm requests from the attach broker (`local_mcp_confirm.rs`).
+    pub(super) local_mcp_confirm: super::overlay_input::local_mcp_confirm::LocalMcpConfirm,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
@@ -1247,6 +1253,7 @@ impl ClientShellState {
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
             overlay,
+            local_mcp_confirm: Default::default(),
             previous_pane_id: None,
             pane_mouse_gesture: None,
             link_hover: None,

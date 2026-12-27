@@ -210,6 +210,27 @@ Changes are written at once; while you are attached, your attach picks them
 up and re-registers with the server. These keys are fixed (the dialog is
 reached from the menus, it has no keybinding of its own).
 
+### Confirm a local MCP tool call
+
+For a local MCP server with confirm on ([Confirm](local-mcp.md#confirm)),
+each tool call an agent makes opens a centered prompt in the candi client of
+`jonggrang attach --remote`, over whatever else is open (even a popup
+terminal): the tool as agents see it (`local-chrome.navigate`), who asked
+(`requested by worker-2 (task foo, reported by server)`: the server's claim,
+never trusted for the decision), a short argument summary and a countdown.
+
+| Key | Action |
+|---|---|
+| `↵` | allow this call once |
+| `t` | allow this tool for 10 minutes |
+| `a` | allow this tool until you detach |
+| `esc` | deny |
+
+Other keys, typed or pasted text and mouse clicks do nothing. Several
+requests queue (the prompt shows `N more`); one decided or withdrawn
+elsewhere disappears. No answer before the countdown ends means deny. The
+dialog you had open comes back once the queue is empty. These keys are fixed.
+
 ## Rebind board and viewer keys
 
 Every key lives in one file, the candi config (`~/.config/candi/config.toml`,
