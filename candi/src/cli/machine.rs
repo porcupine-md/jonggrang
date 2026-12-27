@@ -7,22 +7,25 @@ use serde::Serialize;
 
 use crate::client::endpoint::{EndpointCatalog, ProfileId, MAX_LABEL_BYTES};
 
-const HELP: &str = "Usage:
+const HELP: &str = r#"Usage:
   jonggrang machine list [--json]
   jonggrang machine status [<label-or-id>] [--json]
-  jonggrang machine reconnect <label-or-id>
-  jonggrang machine add <ssh-target> [--label <label>] [--remote-session <name>]
-  jonggrang machine rename <profile-id> --label <label>
-  jonggrang machine remove <profile-id>
-  jonggrang machine enable <profile-id>
-  jonggrang machine disable <profile-id>
+  jonggrang machine reconnect <label-or-id> [--json]
+  jonggrang machine add <ssh-target> [--label <label>] [--remote-session <name>] [--json]
+  jonggrang machine rename <profile-id> --label <label> [--json]
+  jonggrang machine remove <profile-id> [--json]
+  jonggrang machine enable <profile-id> [--json]
+  jonggrang machine disable <profile-id> [--json]
+
+With --json every command prints one JSON document on stdout; an error
+prints {"error": "..."} on stdout and exits non-zero.
 
 Add prepares the remote Candi installation and starts its server before saving.
 Missing or incompatible installations require approval in an interactive terminal.
 Changes apply automatically to open local Candi clients.
 Removing or disabling a machine leaves its remote sessions running.
 Saved machines contain only a label, SSH target, explicit Candi session, and enabled state.
-SSH credentials and key material remain owned by OpenSSH.";
+SSH credentials and key material remain owned by OpenSSH."#;
 
 #[derive(Serialize)]
 struct MachineListRow<'a> {
@@ -34,37 +37,141 @@ struct MachineListRow<'a> {
     selected: bool,
 }
 
-pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
-    match args.first().map(String::as_str) {
-        Some("list") => list(&args[1..]),
-        Some("status") => status(&args[1..]),
-        Some("reconnect") => reconnect(&args[1..]),
-        Some("add") => add(&args[1..]),
-        Some("rename") => rename(&args[1..]),
-        Some("remove") => remove(&args[1..]),
-        Some("enable") => set_enabled(&args[1..], true),
-        Some("disable") => set_enabled(&args[1..], false),
-        Some("help" | "--help" | "-h") => {
-            println!("{HELP}");
-            Ok(0)
-        }
-        _ => {
-            eprintln!("{HELP}");
-            Ok(2)
+/// A finished machine command: its JSON document, its text and its exit code.
+#[derive(Debug)]
+struct Done {
+    doc: serde_json::Value,
+    text: String,
+    code: i32,
+}
+
+impl Done {
+    fn ok(doc: serde_json::Value, text: impl Into<String>) -> Self {
+        Self {
+            doc,
+            text: text.into(),
+            code: 0,
         }
     }
 }
 
-fn list(args: &[String]) -> std::io::Result<i32> {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
+/// A failed machine command. `prefixed` messages read `error: …` as text.
+#[derive(Debug, PartialEq, Eq)]
+struct Fail {
+    code: i32,
+    message: String,
+    prefixed: bool,
+}
+
+impl Fail {
+    /// Printed as is (usage lines, "not found"), exit `code`.
+    fn plain(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            prefixed: false,
+        }
+    }
+
+    fn usage(message: impl Into<String>) -> Self {
+        Self::plain(2, message)
+    }
+
+    /// Printed as `error: …` in text mode, exit `code`.
+    fn error(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            prefixed: true,
+        }
+    }
+
+    fn json(&self) -> String {
+        serde_json::json!({ "error": self.message }).to_string()
+    }
+}
+
+type Outcome = std::io::Result<Result<Done, Fail>>;
+
+/// Prints an outcome: text on stdout/stderr, or with `--json` one document
+/// (or `{"error": …}`) on stdout.
+fn report(json: bool, outcome: Result<Done, Fail>) -> std::io::Result<i32> {
+    match outcome {
+        Ok(done) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&done.doc).map_err(std::io::Error::other)?
+                );
+            } else {
+                println!("{}", done.text);
+            }
+            Ok(done.code)
+        }
+        Err(fail) => {
+            if json {
+                println!("{}", fail.json());
+            } else if fail.prefixed {
+                eprintln!("error: {}", fail.message);
+            } else {
+                eprintln!("{}", fail.message);
+            }
+            Ok(fail.code)
+        }
+    }
+}
+
+/// Takes every `--json` out of `args`: the machine commands accept it anywhere.
+fn split_json(args: &[String]) -> (bool, Vec<String>) {
+    let json = args.iter().any(|arg| arg == "--json");
+    let rest = args
+        .iter()
+        .filter(|arg| *arg != "--json")
+        .cloned()
+        .collect();
+    (json, rest)
+}
+
+pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
+    let (json, args) = split_json(args);
+    let rest = args.get(1..).unwrap_or_default();
+    let outcome = match args.first().map(String::as_str) {
+        Some("list") => list(rest),
+        Some("status") => status(rest),
+        Some("reconnect") => reconnect(rest),
+        Some("add") => add(rest),
+        Some("rename") => rename(rest),
+        Some("remove") => remove(rest),
+        Some("enable") => set_enabled(rest, true),
+        Some("disable") => set_enabled(rest, false),
+        Some("help" | "--help" | "-h") => {
+            println!("{HELP}");
+            return Ok(0);
+        }
+        other if json => Ok(Err(Fail::usage(match other {
+            Some(command) => format!("unknown machine command: {command}"),
+            None => "missing machine command: see jonggrang machine --help".to_owned(),
+        }))),
         _ => {
-            eprintln!("usage: jonggrang machine list [--json]");
+            eprintln!("{HELP}");
             return Ok(2);
         }
     };
-    let catalog = load_catalog()?;
+    match outcome {
+        Ok(outcome) => report(json, outcome),
+        Err(error) if json => report(json, Err(Fail::error(1, error.to_string()))),
+        Err(error) => Err(error),
+    }
+}
+
+fn list(args: &[String]) -> Outcome {
+    if !args.is_empty() {
+        return Ok(Err(Fail::usage("usage: jonggrang machine list [--json]")));
+    }
+    Ok(Ok(list_done(&load_catalog()?)))
+}
+
+fn list_done(catalog: &EndpointCatalog) -> Done {
     let rows = catalog
         .ssh
         .iter()
@@ -77,25 +184,21 @@ fn list(args: &[String]) -> std::io::Result<i32> {
             selected: catalog.selected_profile.as_ref() == Some(&profile.id),
         })
         .collect::<Vec<_>>();
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
-        return Ok(0);
-    }
-    if rows.is_empty() {
-        println!("No saved SSH machines.");
-        return Ok(0);
-    }
-    for row in rows {
-        let state = if row.enabled { "enabled" } else { "disabled" };
-        println!(
-            "{}\t{}\t{}\t{}\t{}",
-            row.id, row.label, row.target, row.session, state
-        );
-    }
-    Ok(0)
+    let text = if rows.is_empty() {
+        "No saved SSH machines.".to_owned()
+    } else {
+        rows.iter()
+            .map(|row| {
+                let state = if row.enabled { "enabled" } else { "disabled" };
+                format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    row.id, row.label, row.target, row.session, state
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Done::ok(serde_json::json!(rows), text)
 }
 
 #[derive(Serialize)]
@@ -106,27 +209,22 @@ struct MachineStatusRow<'a> {
     error: Option<String>,
 }
 
-fn status(args: &[String]) -> std::io::Result<i32> {
-    let mut json = false;
+fn status(args: &[String]) -> Outcome {
     let mut selector = None;
     for arg in args {
-        if arg == "--json" && !json {
-            json = true;
-        } else if !arg.starts_with('-') && selector.is_none() {
+        if !arg.starts_with('-') && selector.is_none() {
             selector = Some(arg.as_str());
         } else {
-            eprintln!("usage: jonggrang machine status [<label-or-id>] [--json]");
-            return Ok(2);
+            return Ok(Err(Fail::usage(
+                "usage: jonggrang machine status [<label-or-id>] [--json]",
+            )));
         }
     }
     let catalog = load_catalog()?;
     let profiles = match selector {
         Some(selector) => match super::target::resolve_machine(&catalog.ssh, selector) {
             Ok(profile) => vec![profile],
-            Err(error) => {
-                eprintln!("{error}");
-                return Ok(2);
-            }
+            Err(error) => return Ok(Err(Fail::plain(2, error))),
         },
         None => catalog.ssh.iter().collect(),
     };
@@ -157,54 +255,54 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             }
         })
         .collect::<Vec<_>>();
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
-        );
-    } else {
-        for row in &rows {
-            println!("{}\t{}\t{}", row.id, row.label, row.status);
-            if let Some(error) = &row.error {
-                println!("  {}", error.escape_debug());
-            }
-        }
-        if rows.is_empty() {
-            println!("No saved SSH machines.");
+    let mut lines = Vec::new();
+    for row in &rows {
+        lines.push(format!("{}\t{}\t{}", row.id, row.label, row.status));
+        if let Some(error) = &row.error {
+            lines.push(format!("  {}", error.escape_debug()));
         }
     }
-    Ok(i32::from(rows.iter().any(|row| row.error.is_some())))
+    if rows.is_empty() {
+        lines.push("No saved SSH machines.".to_owned());
+    }
+    Ok(Ok(Done {
+        doc: serde_json::json!(rows),
+        text: lines.join("\n"),
+        code: i32::from(rows.iter().any(|row| row.error.is_some())),
+    }))
 }
 
-fn reconnect(args: &[String]) -> std::io::Result<i32> {
+fn reconnect(args: &[String]) -> Outcome {
     use std::io::IsTerminal;
     let [selector] = args else {
-        eprintln!("usage: jonggrang machine reconnect <label-or-id>");
-        return Ok(2);
+        return Ok(Err(Fail::usage(
+            "usage: jonggrang machine reconnect <label-or-id> [--json]",
+        )));
     };
     let catalog = load_catalog()?;
     let profile = match super::target::resolve_machine(&catalog.ssh, selector) {
         Ok(profile) => profile,
-        Err(error) => {
-            eprintln!("{error}");
-            return Ok(2);
-        }
+        Err(error) => return Ok(Err(Fail::plain(2, error))),
     };
     if !std::io::stdin().is_terminal() {
-        eprintln!("reconnect requires an interactive terminal; use jonggrang machine status for noninteractive checks");
-        return Ok(2);
+        return Ok(Err(Fail::plain(2, "reconnect requires an interactive terminal; use jonggrang machine status for noninteractive checks")));
     }
     let mut authentication = crate::remote::ssh_authentication_command(&profile.target)?;
     if !authentication.command.status()?.success() {
-        eprintln!("SSH authentication failed; the saved machine was not changed.");
-        return Ok(1);
+        return Ok(Err(Fail::plain(
+            1,
+            "SSH authentication failed; the saved machine was not changed.",
+        )));
     }
     crate::remote::check_saved_ssh(&profile.target, &profile.session)?;
-    println!(
-        "Machine {} is reachable. Open Candi clients retry within 30 seconds.",
-        profile.id
-    );
-    Ok(0)
+    Ok(Ok(reconnect_done(profile.id.as_str(), &profile.label)))
+}
+
+fn reconnect_done(id: &str, label: &str) -> Done {
+    Done::ok(
+        serde_json::json!({ "id": id, "label": label, "status": "reachable" }),
+        format!("Machine {id} is reachable. Open Candi clients retry within 30 seconds."),
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -296,17 +394,14 @@ fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), Str
     Ok(())
 }
 
-fn add(args: &[String]) -> std::io::Result<i32> {
+fn add(args: &[String]) -> Outcome {
     let AddArgs {
         target,
         label,
         session,
     } = match parse_add_args(args) {
         Ok(args) => args,
-        Err(error) => {
-            eprintln!("{error}");
-            return Ok(2);
-        }
+        Err(error) => return Ok(Err(Fail::usage(error))),
     };
     let mut setup = None;
     let session =
@@ -321,9 +416,11 @@ fn add(args: &[String]) -> std::io::Result<i32> {
             match discovered {
                 Ok(session) => session,
                 Err(error) => {
-                    eprintln!("error: {error}; machine was not saved");
                     crate::remote::print_saved_ssh_error_hint(&error, &target);
-                    return Ok(1);
+                    return Ok(Err(Fail::error(
+                        1,
+                        format!("{error}; machine was not saved"),
+                    )));
                 }
             }
         } else {
@@ -334,16 +431,11 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     let mut catalog = load_catalog()?;
     if label_is_default {
         if let Err(error) = check_default_label(&catalog, &label) {
-            eprintln!("error: {error}");
-            return Ok(2);
+            return Ok(Err(Fail::error(2, error)));
         }
     }
-    match catalog.add_ssh(label.clone(), &target, session.clone()) {
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("error: {error}");
-            return Ok(2);
-        }
+    if let Err(error) = catalog.add_ssh(label.clone(), &target, session.clone()) {
+        return Ok(Err(Fail::error(2, error)));
     }
     let metadata = match setup
         .map(Ok)
@@ -352,9 +444,11 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     {
         Ok(metadata) => metadata,
         Err(error) => {
-            eprintln!("error: {error}; machine was not saved");
             crate::remote::print_saved_ssh_error_hint(&error, &target);
-            return Ok(1);
+            return Ok(Err(Fail::error(
+                1,
+                format!("{error}; machine was not saved"),
+            )));
         }
     };
     // Setup can wait for human approval. Do not overwrite catalog edits made meanwhile.
@@ -365,16 +459,15 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     })?;
     if label_is_default {
         if let Err(error) = check_default_label(&catalog, &label) {
-            eprintln!("error: {error}; machine was not saved");
-            return Ok(2);
+            return Ok(Err(Fail::error(
+                2,
+                format!("{error}; machine was not saved"),
+            )));
         }
     }
-    let id = match catalog.add_ssh(label, &target, &session) {
+    let id = match catalog.add_ssh(label.clone(), &target, &session) {
         Ok(id) => id,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return Ok(2);
-        }
+        Err(error) => return Ok(Err(Fail::error(2, error))),
     };
     store_catalog(&catalog).map_err(|error| {
         std::io::Error::other(format!(
@@ -385,9 +478,20 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         crate::client::endpoint::SshMetadataCache::new(id.as_str(), &target, &session)?
             .store(&metadata);
     }
-    println!("Saved SSH machine {id}. Remote server is ready.");
-    println!("Open Candi clients connect automatically.");
-    Ok(0)
+    Ok(Ok(add_done(id.as_str(), &label, &target, &session)))
+}
+
+fn add_done(id: &str, label: &str, target: &str, session: &str) -> Done {
+    Done::ok(
+        serde_json::json!({
+            "id": id,
+            "label": label,
+            "target": target,
+            "session": session,
+            "enabled": true,
+        }),
+        format!("Saved SSH machine {id}. Remote server is ready.\nOpen Candi clients connect automatically."),
+    )
 }
 
 fn select_remote_session(sessions: &[String], target: &str) -> std::io::Result<String> {
@@ -467,43 +571,55 @@ fn render_remote_session_picker(
     output.flush()
 }
 
-fn rename(args: &[String]) -> std::io::Result<i32> {
+const RENAME_USAGE: &str = "usage: jonggrang machine rename <profile-id> --label <label> [--json]";
+
+fn parse_rename_args(args: &[String]) -> Result<(ProfileId, String), Fail> {
     let args = super::expand_equals_args(args, &["--label"]);
     let [raw_id, flag, label] = args.as_slice() else {
-        eprintln!("usage: jonggrang machine rename <profile-id> --label <label>");
-        return Ok(2);
+        return Err(Fail::usage(RENAME_USAGE));
     };
     if flag != "--label" {
-        eprintln!("usage: jonggrang machine rename <profile-id> --label <label>");
-        return Ok(2);
+        return Err(Fail::usage(RENAME_USAGE));
     }
-    let id = match ProfileId::parse(raw_id.clone()) {
-        Ok(id) => id,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return Ok(2);
-        }
-    };
-    let mut catalog = load_catalog()?;
-    match catalog.rename_ssh(&id, label) {
-        Ok(true) => {}
-        Ok(false) => {
-            eprintln!("machine profile {id} was not found");
-            return Ok(1);
-        }
-        Err(error) => {
-            eprintln!("error: {error}");
-            return Ok(2);
-        }
-    }
-    store_catalog(&catalog)?;
-    println!("Renamed SSH machine {id}.");
-    Ok(0)
+    let id = ProfileId::parse(raw_id.clone()).map_err(|error| Fail::error(2, error))?;
+    Ok((id, label.clone()))
 }
 
-fn remove(args: &[String]) -> std::io::Result<i32> {
-    let Some(id) = one_profile_id(args, "usage: jonggrang machine remove <profile-id>")? else {
-        return Ok(2);
+fn rename(args: &[String]) -> Outcome {
+    let (id, label) = match parse_rename_args(args) {
+        Ok(parsed) => parsed,
+        Err(fail) => return Ok(Err(fail)),
+    };
+    let mut catalog = load_catalog()?;
+    let outcome = rename_in(&mut catalog, &id, &label);
+    if outcome.is_ok() {
+        store_catalog(&catalog)?;
+    }
+    Ok(outcome)
+}
+
+fn rename_in(catalog: &mut EndpointCatalog, id: &ProfileId, label: &str) -> Result<Done, Fail> {
+    match catalog.rename_ssh(id, label) {
+        Ok(true) => Ok(Done::ok(
+            serde_json::json!({ "id": id.as_str(), "label": label }),
+            format!("Renamed SSH machine {id}."),
+        )),
+        Ok(false) => Err(not_found(id)),
+        Err(error) => Err(Fail::error(2, error)),
+    }
+}
+
+fn not_found(id: &ProfileId) -> Fail {
+    Fail::plain(1, format!("machine profile {id} was not found"))
+}
+
+fn remove(args: &[String]) -> Outcome {
+    let id = match one_profile_id(
+        args,
+        "usage: jonggrang machine remove <profile-id> [--json]",
+    ) {
+        Ok(id) => id,
+        Err(fail) => return Ok(Err(fail)),
     };
     let mut catalog = load_catalog()?;
     let previous_selection = catalog.selected_profile.clone();
@@ -519,56 +635,70 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
             )
         })
         .transpose()?;
-    if !catalog.remove_ssh(&id) {
-        eprintln!("machine profile {id} was not found");
-        return Ok(1);
+    let outcome = remove_in(&mut catalog, &id);
+    if outcome.is_ok() {
+        store_catalog(&catalog)?;
+        if let Some(cache) = metadata_cache {
+            cache.invalidate();
+        }
+        if catalog.selected_profile != previous_selection {
+            catalog.store_selection().map_err(std::io::Error::other)?;
+        }
     }
-    store_catalog(&catalog)?;
-    if let Some(cache) = metadata_cache {
-        cache.invalidate();
-    }
-    if catalog.selected_profile != previous_selection {
-        catalog.store_selection().map_err(std::io::Error::other)?;
-    }
-    println!("Removed SSH machine {id}.");
-    Ok(0)
+    Ok(outcome)
 }
 
-fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
+fn remove_in(catalog: &mut EndpointCatalog, id: &ProfileId) -> Result<Done, Fail> {
+    if !catalog.remove_ssh(id) {
+        return Err(not_found(id));
+    }
+    Ok(Done::ok(
+        serde_json::json!({ "id": id.as_str(), "removed": true }),
+        format!("Removed SSH machine {id}."),
+    ))
+}
+
+fn set_enabled(args: &[String], enabled: bool) -> Outcome {
     let action = if enabled { "enable" } else { "disable" };
-    let usage = format!("usage: jonggrang machine {action} <profile-id>");
-    let Some(id) = one_profile_id(args, &usage)? else {
-        return Ok(2);
+    let usage = format!("usage: jonggrang machine {action} <profile-id> [--json]");
+    let id = match one_profile_id(args, &usage) {
+        Ok(id) => id,
+        Err(fail) => return Ok(Err(fail)),
     };
     let mut catalog = load_catalog()?;
     let previous_selection = catalog.selected_profile.clone();
-    if !catalog.set_enabled(&id, enabled) {
-        eprintln!("machine profile {id} was not found");
-        return Ok(1);
-    }
-    store_catalog(&catalog)?;
-    if catalog.selected_profile != previous_selection {
-        catalog.store_selection().map_err(std::io::Error::other)?;
-    }
-    println!(
-        "{} SSH machine {id}.",
-        if enabled { "Enabled" } else { "Disabled" }
-    );
-    Ok(0)
-}
-
-fn one_profile_id(args: &[String], usage: &str) -> std::io::Result<Option<ProfileId>> {
-    let [raw] = args else {
-        eprintln!("{usage}");
-        return Ok(None);
-    };
-    match ProfileId::parse(raw.clone()) {
-        Ok(id) => Ok(Some(id)),
-        Err(error) => {
-            eprintln!("error: {error}");
-            Ok(None)
+    let outcome = set_enabled_in(&mut catalog, &id, enabled);
+    if outcome.is_ok() {
+        store_catalog(&catalog)?;
+        if catalog.selected_profile != previous_selection {
+            catalog.store_selection().map_err(std::io::Error::other)?;
         }
     }
+    Ok(outcome)
+}
+
+fn set_enabled_in(
+    catalog: &mut EndpointCatalog,
+    id: &ProfileId,
+    enabled: bool,
+) -> Result<Done, Fail> {
+    if !catalog.set_enabled(id, enabled) {
+        return Err(not_found(id));
+    }
+    Ok(Done::ok(
+        serde_json::json!({ "id": id.as_str(), "enabled": enabled }),
+        format!(
+            "{} SSH machine {id}.",
+            if enabled { "Enabled" } else { "Disabled" }
+        ),
+    ))
+}
+
+fn one_profile_id(args: &[String], usage: &str) -> Result<ProfileId, Fail> {
+    let [raw] = args else {
+        return Err(Fail::usage(usage));
+    };
+    ProfileId::parse(raw.clone()).map_err(|error| Fail::error(2, error))
 }
 
 fn load_catalog() -> std::io::Result<EndpointCatalog> {
@@ -683,9 +813,175 @@ mod tests {
 
     #[test]
     fn profile_id_parser_rejects_target_text() {
-        assert!(one_profile_id(&["build.example".into()], "usage")
+        let fail = one_profile_id(&["build.example".into()], "usage").unwrap_err();
+        assert_eq!(fail.code, 2);
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn catalog_with_box() -> (EndpointCatalog, ProfileId) {
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog.add_ssh("box", "dev@box", "default").unwrap();
+        (catalog, id)
+    }
+
+    fn error_doc(fail: &Fail) -> serde_json::Value {
+        serde_json::from_str(&fail.json()).unwrap()
+    }
+
+    #[test]
+    fn json_flag_is_taken_from_any_position() {
+        let (json, rest) = split_json(&strings(&["remove", "--json", "abc"]));
+        assert!(json);
+        assert_eq!(rest, ["remove", "abc"]);
+        let (json, rest) = split_json(&strings(&["list"]));
+        assert!(!json);
+        assert_eq!(rest, ["list"]);
+    }
+
+    #[test]
+    fn error_json_is_one_error_object() {
+        let fail = Fail::error(2, "bad \"id\"");
+        assert!(!fail.json().contains('\n'));
+        assert_eq!(
+            error_doc(&fail),
+            serde_json::json!({ "error": "bad \"id\"" })
+        );
+    }
+
+    #[test]
+    fn list_json_and_usage_error() {
+        let (catalog, id) = catalog_with_box();
+        let done = list_done(&catalog);
+        assert_eq!(done.code, 0);
+        assert_eq!(done.doc[0]["id"], id.as_str());
+        assert_eq!(done.doc[0]["label"], "box");
+        assert_eq!(done.doc[0]["enabled"], true);
+        let empty = list_done(&EndpointCatalog::default());
+        assert_eq!(empty.doc, serde_json::json!([]));
+        assert_eq!(empty.text, "No saved SSH machines.");
+        let fail = list(&strings(&["extra"])).unwrap().unwrap_err();
+        assert_eq!(fail.code, 2);
+        assert!(error_doc(&fail)["error"]
+            .as_str()
             .unwrap()
-            .is_none());
+            .contains("usage"));
+    }
+
+    #[test]
+    fn status_usage_error_is_json_shaped() {
+        let fail = status(&strings(&["a", "b"])).unwrap().unwrap_err();
+        assert_eq!(fail.code, 2);
+        assert!(error_doc(&fail)["error"].is_string());
+    }
+
+    #[test]
+    fn reconnect_json_and_usage_error() {
+        let done = reconnect_done("abc", "box");
+        assert_eq!(
+            done.doc,
+            serde_json::json!({ "id": "abc", "label": "box", "status": "reachable" })
+        );
+        let fail = reconnect(&[]).unwrap().unwrap_err();
+        assert_eq!(fail.code, 2);
+        assert!(error_doc(&fail)["error"]
+            .as_str()
+            .unwrap()
+            .contains("reconnect"));
+    }
+
+    #[test]
+    fn add_json_and_usage_error() {
+        let done = add_done("abc", "box", "dev@box", "default");
+        assert_eq!(done.code, 0);
+        assert_eq!(
+            done.doc,
+            serde_json::json!({
+                "id": "abc", "label": "box", "target": "dev@box",
+                "session": "default", "enabled": true,
+            })
+        );
+        let fail = add(&strings(&["--bogus"])).unwrap().unwrap_err();
+        assert_eq!(fail.code, 2);
+        assert!(error_doc(&fail)["error"]
+            .as_str()
+            .unwrap()
+            .contains("--bogus"));
+    }
+
+    #[test]
+    fn rename_json_and_errors() {
+        let (mut catalog, id) = catalog_with_box();
+        let done = rename_in(&mut catalog, &id, "big").unwrap();
+        assert_eq!(
+            done.doc,
+            serde_json::json!({ "id": id.as_str(), "label": "big" })
+        );
+        assert_eq!(catalog.ssh[0].label, "big");
+
+        let other = ProfileId::generate();
+        let fail = rename_in(&mut catalog, &other, "x").unwrap_err();
+        assert_eq!(fail.code, 1);
+        assert!(error_doc(&fail)["error"]
+            .as_str()
+            .unwrap()
+            .contains("not found"));
+
+        assert_eq!(parse_rename_args(&strings(&["abc"])).unwrap_err().code, 2);
+        let bad_id = parse_rename_args(&strings(&["nope", "--label", "x"])).unwrap_err();
+        assert_eq!(bad_id.code, 2);
+        assert!(bad_id.prefixed);
+        let (parsed, label) = parse_rename_args(&strings(&[id.as_str(), "--label=new"])).unwrap();
+        assert_eq!((parsed, label.as_str()), (id, "new"));
+    }
+
+    #[test]
+    fn remove_json_and_errors() {
+        let (mut catalog, id) = catalog_with_box();
+        let done = remove_in(&mut catalog, &id).unwrap();
+        assert_eq!(
+            done.doc,
+            serde_json::json!({ "id": id.as_str(), "removed": true })
+        );
+        assert!(catalog.ssh.is_empty());
+        let fail = remove_in(&mut catalog, &id).unwrap_err();
+        assert_eq!(fail.code, 1);
+        assert!(error_doc(&fail)["error"]
+            .as_str()
+            .unwrap()
+            .contains("not found"));
+        // `jonggrang --json machine rm nope-xyz`: an invalid id, before any catalog read.
+        let fail = remove(&strings(&["nope-xyz"])).unwrap().unwrap_err();
+        assert_eq!(fail.code, 2);
+        assert!(error_doc(&fail)["error"].is_string());
+    }
+
+    #[test]
+    fn enable_disable_json_and_errors() {
+        let (mut catalog, id) = catalog_with_box();
+        let done = set_enabled_in(&mut catalog, &id, false).unwrap();
+        assert_eq!(
+            done.doc,
+            serde_json::json!({ "id": id.as_str(), "enabled": false })
+        );
+        assert!(!catalog.ssh[0].enabled);
+        let done = set_enabled_in(&mut catalog, &id, true).unwrap();
+        assert_eq!(done.doc["enabled"], true);
+        assert_eq!(done.text, format!("Enabled SSH machine {id}."));
+        let other = ProfileId::generate();
+        let fail = set_enabled_in(&mut catalog, &other, true).unwrap_err();
+        assert_eq!(fail.code, 1);
+        assert!(error_doc(&fail)["error"].is_string());
+        for enabled in [true, false] {
+            let fail = set_enabled(&[], enabled).unwrap().unwrap_err();
+            assert_eq!(fail.code, 2);
+            assert!(error_doc(&fail)["error"]
+                .as_str()
+                .unwrap()
+                .contains("usage"));
+        }
     }
 
     #[test]

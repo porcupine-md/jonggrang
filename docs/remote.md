@@ -17,6 +17,12 @@ jonggrang machine rm <profile-id>                       # also: status, reconnec
 jonggrang machine mcp list                              # MCP servers kept here for remote teams
 ```
 
+Every `machine` subcommand takes `--json` (or the global `jonggrang --json
+machine …`): one JSON document on stdout, or `{"error": "..."}` with a
+non-zero exit. For example `jonggrang --json machine add me@buildbox` prints
+`{id, label, target, session, enabled}`, and `machine rm` prints
+`{id, removed}`. See [Agent control](agent-control.md#the---json-contract).
+
 `jonggrang machine mcp` registers MCP servers on this machine for your remote
 teams' agents; their commands and tokens stay here. See
 [Local MCP servers](local-mcp.md).

@@ -157,7 +157,7 @@ works: `jonggrang agent --help`.
 | `skill` | ✓ | — | — | |
 | `e2e list` / `run` / `review` | ✓ | — | — | |
 | `machine list` / `status` | ✓ | — | — | |
-| `machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect` | — | — | — | text only: see Gaps |
+| `machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect` | ✓ | — | — | `reconnect` needs a terminal; `add` asks on a terminal before it installs candi remotely |
 | `machine mcp …` | ✓ | — | — | |
 
 ### Exempt: interactive screens and protocol commands
@@ -288,33 +288,36 @@ should refuse.
 
 What is not closed yet, for the lead to plan.
 
-1. **`machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect`
-   print text only.** They are candi's own machine commands (candi/), passed
-   through by `remote::machine`. Their errors are plain text too (for
-   example `jonggrang --json machine rm nope` prints `error: endpoint profile
-   id …` and exits 2). Fix in candi's machine CLI: honour `--json`, then
-   pass it through in `remote::machine_args` (today only for `list` and
-   `status`).
-2. **`runtime …` ignores jonggrang's `--json`.** It is candi's CLI and is
+1. **`runtime …` ignores jonggrang's `--json`.** It is candi's CLI and is
    routed before jonggrang parses anything; candi's own `--json` flags work.
    Intended: document only.
-3. **Review has no CLI.** `review_next`, `review_approve` and
+2. **Review has no CLI.** `review_next`, `review_approve` and
    `review_reject` exist only as team MCP tools. The operator MCP plans
    `review_approve` and `review_reject`; a `jonggrang review` command with
    `--json` would let scripts and the operator share one code path.
-4. **No MCP for the lead's planning commands.** `task import`, `task retry`,
+3. **No MCP for the lead's planning commands.** `task import`, `task retry`,
    `task revert`, `memory drop`, `branch`, `team set` / `apply`, `compact`,
    `board hide|show` and `layout` have a CLI with `--json` but no team MCP
    tool and no planned operator tool. A lead reaches them through Bash.
-5. **`events` and `watch` stream NDJSON, not one document.** Readers must
+4. **`events` and `watch` stream NDJSON, not one document.** Readers must
    parse line by line. `events --since N` without `--follow` ends, so a
    caller can poll; the planned `events_wait` covers candi's events, not the
    ledger's.
-6. **Operator MCP not built yet.** Every *Operator MCP* entry above is
+5. **Operator MCP not built yet.** Every *Operator MCP* entry above is
    planned. Where a planned tool and a CLI command overlap, the tool should
    return the CLI command's `--json` document so both stay one contract.
-7. **Partial output before an error.** A command that printed part of its
+6. **Partial output before an error.** A command that printed part of its
    output and then failed prints its `{"error": …}` line after it, so stdout
    holds two JSON documents. Rare (commands build their document before
    printing), but a strict parser should read the last line on a non-zero
    exit.
+
+### Closed
+
+- **`machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect`
+  honour `--json`.** candi's machine commands print one JSON document on
+  success (`add`: `{id, label, target, session, enabled}`; `rename`:
+  `{id, label}`; `rm`: `{id, removed}`; `enable` / `disable`: `{id,
+  enabled}`; `reconnect`: `{id, label, status}`) and `{"error": "..."}` on
+  stdout with a non-zero exit on failure. `remote::machine_args` passes the
+  global `--json` to every machine subcommand.

@@ -19,7 +19,8 @@ pub(super) fn command() -> Command {
         .subcommand(
             Command::new("reconnect")
                 .about("Authenticate a saved machine in this terminal and verify connectivity")
-                .arg(Arg::new("machine").value_name("LABEL_OR_ID").required(true)),
+                .arg(Arg::new("machine").value_name("LABEL_OR_ID").required(true))
+                .arg(json_flag()),
         )
         .subcommand(
             Command::new("add")
@@ -37,7 +38,8 @@ pub(super) fn command() -> Command {
                 .arg(
                     option("remote-session", "NAME")
                         .help("Select a session explicitly (default without an interactive terminal)"),
-                ),
+                )
+                .arg(json_flag()),
         )
         .subcommand(
             profile_command("rename", "Rename a saved SSH machine").arg(
@@ -52,9 +54,12 @@ pub(super) fn command() -> Command {
 }
 
 fn profile_command(name: &'static str, about: &'static str) -> Command {
-    Command::new(name).about(about).arg(
-        Arg::new("profile-id")
-            .value_name("PROFILE_ID")
-            .required(true),
-    )
+    Command::new(name)
+        .about(about)
+        .arg(
+            Arg::new("profile-id")
+                .value_name("PROFILE_ID")
+                .required(true),
+        )
+        .arg(json_flag())
 }

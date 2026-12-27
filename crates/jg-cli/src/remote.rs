@@ -19,9 +19,9 @@ use std::path::Path;
 /// `jonggrang machine <command>`: saved SSH machines (candi `machine`).
 #[derive(Args)]
 pub struct MachineArgs {
-    /// add <ssh-target> [--label L] [--remote-session S] | list [--json] |
-    /// rm <profile-id> | status [<label-or-id>] | reconnect | rename |
-    /// enable | disable | mcp … (local MCP servers: `machine mcp --help`)
+    /// add <ssh-target> [--label L] [--remote-session S] | list | rm <profile-id> |
+    /// status [<label-or-id>] | reconnect | rename | enable | disable (each takes
+    /// --json) | mcp … (local MCP servers: `machine mcp --help`)
     #[arg(
         trailing_var_arg = true,
         allow_hyphen_values = true,
@@ -161,7 +161,8 @@ pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Resul
 }
 
 /// candi argv for `machine <args>`: `rm` is candi's `remove`; the global
-/// `--json` goes to the commands that take it.
+/// `--json` goes to every machine subcommand (candi prints `{"error": …}`
+/// for a bad one).
 pub fn machine_args(argv0: OsString, args: &[String], json: bool) -> Vec<OsString> {
     let mut out = vec![argv0, "machine".into()];
     let mut words: Vec<String> = args.to_vec();
@@ -170,7 +171,10 @@ pub fn machine_args(argv0: OsString, args: &[String], json: bool) -> Vec<OsStrin
             *first = "remove".to_string();
         }
     }
-    let takes_json = matches!(words.first().map(String::as_str), Some("list" | "status"));
+    let takes_json = !matches!(
+        words.first().map(String::as_str),
+        Some("help" | "--help" | "-h")
+    );
     if json && takes_json && !words.iter().any(|w| w == "--json") {
         words.push("--json".to_string());
     }
@@ -329,7 +333,24 @@ mod tests {
             v(&["list", "--json"], true),
             ["jonggrang", "machine", "list", "--json"]
         );
-        assert_eq!(v(&["add", "h"], true), ["jonggrang", "machine", "add", "h"]);
+        assert_eq!(
+            v(&["add", "h"], true),
+            ["jonggrang", "machine", "add", "h", "--json"]
+        );
+        for cmd in ["status", "reconnect", "rename", "rm", "enable", "disable"] {
+            let out = v(&[cmd, "x"], true);
+            assert_eq!(out.last().map(String::as_str), Some("--json"), "{cmd}");
+            assert!(
+                !v(&[cmd, "x"], false).iter().any(|w| w == "--json"),
+                "{cmd}"
+            );
+        }
+        assert_eq!(
+            v(&["rm", "x"], true),
+            ["jonggrang", "machine", "remove", "x", "--json"]
+        );
+        assert_eq!(v(&[], true), ["jonggrang", "machine", "--json"]);
+        assert_eq!(v(&["--help"], true), ["jonggrang", "machine", "--help"]);
         assert_eq!(v(&[], false), ["jonggrang", "machine"]);
     }
 }
