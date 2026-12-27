@@ -34,6 +34,11 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - **Restart pane** on a files/git/changes/issues viewer of a team started
   before `pane.launch` was recorded rebuilds its command from the pane's
   name instead of saying it was not started by jonggrang.
+- **Restart pane** on a viewer that still runs no longer loses its tab:
+  the new viewer opens beside the old one and takes its place. A viewer
+  whose pane is gone comes back in a new tab. `layout reset` no longer
+  lists a viewer in a tab the team file does not name (such as `changes`)
+  as your shell.
 
 ## [0.42.0] - 2026-12-27
 

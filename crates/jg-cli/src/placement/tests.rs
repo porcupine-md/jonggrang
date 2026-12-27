@@ -765,6 +765,46 @@ fn layout_reset_plans_reopen_move_gather_and_keep() {
 }
 
 #[test]
+fn layout_reset_knows_viewer_panes_the_team_file_does_not_list() {
+    // A changes tab `jonggrang changes` opened (the file has none), an
+    // issues viewer `tab new` recorded in a tab renamed "mine", and a shell
+    // the user split off the changes viewer.
+    let d = tempfile::tempdir().unwrap();
+    let w = world(
+        d.path(),
+        &["team", "worker-2", "reviewer", "changes", "mine"],
+        &[
+            ("pl", "team"),
+            ("pb", "team"),
+            ("p1", "team"),
+            ("p2", "worker-2"),
+            ("p4", "reviewer"),
+            ("pc", "changes"),
+            ("ps", "changes"),
+            ("pi", "mine"),
+        ],
+    );
+    let p = project(d.path(), &w, "tab");
+    p.ledger
+        .set_meta(
+            "pane.launch:pi",
+            r#"{"kind":"viewer","command":"x","title":"issues"}"#,
+        )
+        .unwrap();
+    let r = agentcmd::running(&p).unwrap();
+    let team = team_of(&p);
+    let plan = reset::plan(&team, &reset::survey(&p, &r, &team).unwrap());
+    assert_eq!(
+        plan.keep
+            .iter()
+            .map(|u| u.pane.as_str())
+            .collect::<Vec<_>>(),
+        ["ps"],
+        "the viewers are jonggrang's, the split shell the user's"
+    );
+}
+
+#[test]
 fn layout_reset_dry_run_changes_nothing() {
     let d = tempfile::tempdir().unwrap();
     let (w, p) = messed_up(d.path());

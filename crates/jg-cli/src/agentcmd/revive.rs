@@ -53,6 +53,105 @@ pub(crate) fn decide(state: &PaneState, force: bool) -> Revive {
     }
 }
 
+/// How `--pane` brings a viewer (files, git, changes, issues) back. A
+/// viewer runs through `exec`: stopping it closes its pane, and its tab
+/// with it when that was the tab's only pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ViewerRestart {
+    /// It quit to a shell: run it there again.
+    Here,
+    /// It still runs (`--force`): open the new viewer beside it first, so
+    /// the tab stays, then stop the old one (its pane closes).
+    BesideThenStop,
+    /// The pane is gone: open the viewer in a new tab of its name.
+    NewTab,
+    /// It still runs: refuse without `--force`.
+    Refuse,
+}
+
+/// The viewer's [`ViewerRestart`] for `revive`, pure.
+pub(crate) fn viewer_restart(revive: &Revive) -> ViewerRestart {
+    match revive {
+        Revive::SamePane => ViewerRestart::Here,
+        Revive::StopThenSamePane => ViewerRestart::BesideThenStop,
+        Revive::NewPane => ViewerRestart::NewTab,
+        Revive::Refuse => ViewerRestart::Refuse,
+    }
+}
+
+/// The env a viewer pane gets: the board's (project root, candi socket and
+/// session), as `up` and `tab new` give it.
+fn viewer_spec(p: &Project, r: &Running) -> PaneSpec {
+    let rt: Value = std::fs::read_to_string(crate::link::runtime_file(&p.root))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    orchestrate::board_spec(p, rt["session"].as_str(), r.h.socket_path())
+}
+
+/// Start viewer `command` in the fresh pane `pane`: title, launch record.
+fn start_viewer(
+    p: &Project,
+    r: &Running,
+    pane: &str,
+    command: &str,
+    title: &str,
+) -> anyhow::Result<()> {
+    r.h.run_in_pane(pane, command)?;
+    let _ = r.h.set_title(pane, title);
+    record_pane_launch(&p.root, pane, command, title);
+    Ok(())
+}
+
+/// Restart the viewer in `pane` the [`ViewerRestart`] way; returns the pane
+/// it runs in afterwards.
+fn restart_viewer(
+    p: &Project,
+    r: &Running,
+    pane: &str,
+    how: ViewerRestart,
+    command: &str,
+    title: &str,
+) -> anyhow::Result<String> {
+    let title = if title.is_empty() { "viewer" } else { title };
+    match how {
+        ViewerRestart::Refuse => {
+            bail!("viewer {title} still runs in pane {pane}: add --force to restart it")
+        }
+        ViewerRestart::Here => {
+            r.h.run_in_pane(pane, command)?;
+            Ok(pane.to_string())
+        }
+        ViewerRestart::BesideThenStop => {
+            let new =
+                r.h.split_ratio(pane, "right", &viewer_spec(p, r), 0.5)
+                    .with_context(|| format!("open a pane beside {pane}"))?;
+            match stop_program(&r.h, pane) {
+                // Not run through `exec`: its shell stays; the new pane
+                // takes its place.
+                Ok(PaneState::Shell) => {
+                    let _ = r.h.close_pane(pane);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = r.h.close_pane(&new);
+                    return Err(e);
+                }
+            }
+            start_viewer(p, r, &new, command, title)?;
+            let _ = p.ledger.take_meta(&launch_key(pane));
+            let _ = r.h.focus_pane(&new);
+            Ok(new)
+        }
+        ViewerRestart::NewTab => {
+            let (_, new) = orchestrate::tab_with_env(&r.h, &r.ws, title, &viewer_spec(p, r))?;
+            start_viewer(p, r, &new, command, title)?;
+            let _ = p.ledger.take_meta(&launch_key(pane));
+            Ok(new)
+        }
+    }
+}
+
 /// The foreground processes of a pane as `(pid, name)`, or `None` when the
 /// pane is closed. An unavailable process list is an empty one.
 fn foreground(h: &Candi, pane: &str) -> Option<Vec<(u32, String)>> {
@@ -522,7 +621,7 @@ pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyho
     });
     let kind = pane_kind(pane, &agents, board.as_deref(), viewer.as_ref())
         .with_context(|| format!("pane {pane} was not started by jonggrang: nothing to restart"))?;
-    let (command, what) = match kind {
+    let (command, what, viewer_title) = match kind {
         PaneKind::Agent(name) => return restart_agent(p, &name, o, json),
         _ if o.resume => bail!("--resume is for claude agent panes; pane {pane} is not an agent"),
         PaneKind::Board => {
@@ -530,9 +629,10 @@ pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyho
             (
                 format!("exec {} board", orchestrate::sh_quote(&exe)),
                 "the board".to_string(),
+                None,
             )
         }
-        PaneKind::Viewer { command, title } => (command, format!("viewer {title}")),
+        PaneKind::Viewer { command, title } => (command, format!("viewer {title}"), Some(title)),
     };
     let r = running(p)?;
     let revive = decide(&pane_state(&r.h, pane), o.force);
@@ -540,22 +640,24 @@ pub(crate) fn restart_pane(p: &Project, pane: &str, o: One, json: bool) -> anyho
         print_plan(&what, &revive, json);
         return Ok(0);
     }
-    let state = match revive {
-        Revive::Refuse => bail!("{what} still runs in pane {pane}: add --force to restart it"),
-        Revive::StopThenSamePane => stop_program(&r.h, pane)?,
-        Revive::SamePane => PaneState::Shell,
-        Revive::NewPane => PaneState::Gone,
-    };
-    let placed = if state == PaneState::Shell {
-        r.h.run_in_pane(pane, &command)?;
-        pane.to_string()
-    } else if what == "the board" {
-        // `exec` had replaced the shell: the pane closed with it. Layout
-        // reset reopens the board where the team file places it.
-        crate::placement::reset::run(p, false, json)?;
-        crate::link::board_pane(&p.root).unwrap_or_default()
+    let placed = if let Some(title) = viewer_title {
+        restart_viewer(p, &r, pane, viewer_restart(&revive), &command, &title)?
     } else {
-        bail!("pane {pane} closed with {what}: open it again (`jonggrang files`, `jonggrang git`)")
+        let state = match revive {
+            Revive::Refuse => bail!("{what} still runs in pane {pane}: add --force to restart it"),
+            Revive::StopThenSamePane => stop_program(&r.h, pane)?,
+            Revive::SamePane => PaneState::Shell,
+            Revive::NewPane => PaneState::Gone,
+        };
+        if state == PaneState::Shell {
+            r.h.run_in_pane(pane, &command)?;
+            pane.to_string()
+        } else {
+            // `exec` had replaced the shell: the pane closed with it. Layout
+            // reset reopens the board where the team file places it.
+            crate::placement::reset::run(p, false, json)?;
+            crate::link::board_pane(&p.root).unwrap_or_default()
+        }
     };
     let _ = p.ledger.emit(
         "pane.restarted",

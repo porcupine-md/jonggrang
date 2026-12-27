@@ -143,3 +143,28 @@ fn an_untitled_viewer_is_known_by_its_tab_when_it_is_the_tabs_first_pane() {
     let team = tab_name_of_first_pane("w1:p1", &panes, &tabs).unwrap();
     assert!(viewer_fallback(&[team], exe, root).is_none());
 }
+
+#[test]
+fn a_viewer_is_reopened_not_lost() {
+    // Gone (exec closed its pane, or the tab): a new tab, not an error.
+    assert_eq!(
+        viewer_restart(&decide(&PaneState::Gone, true)),
+        ViewerRestart::NewTab
+    );
+    assert_eq!(
+        viewer_restart(&decide(&PaneState::Gone, false)),
+        ViewerRestart::NewTab
+    );
+    // Still running with --force: the new viewer opens beside it before the
+    // old one stops, so its tab never closes.
+    let run = PaneState::Running(vec![7]);
+    assert_eq!(
+        viewer_restart(&decide(&run, true)),
+        ViewerRestart::BesideThenStop
+    );
+    assert_eq!(viewer_restart(&decide(&run, false)), ViewerRestart::Refuse);
+    assert_eq!(
+        viewer_restart(&decide(&PaneState::Shell, false)),
+        ViewerRestart::Here
+    );
+}

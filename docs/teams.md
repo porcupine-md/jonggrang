@@ -108,7 +108,9 @@ with `placement: tab` only collapses the sidebar.
 
 It never stops an agent, closes a pane or touches tasks and leases. Your own
 shells that sit in a team tab are moved into one tab named `extra`; shells
-in tabs of your own stay where they are. `--dry-run` prints the plan
+in tabs of your own stay where they are. A viewer in a tab the file does
+not list (a `changes` tab opened later, a `tab new` viewer) is not taken
+for your shell. `--dry-run` prints the plan
 (`Compact: off`, `Reopen: …`, `Show: …`, `Move: …`, `Layout: …`,
 `Gather: …`, `Keep: …`) and changes nothing; with `--json` it is
 structured. candi's space menu (right-click a space in the sidebar) has
@@ -292,7 +294,10 @@ new launch.
   prompt.
 - `--pane PANE` restarts whatever jonggrang started in that pane: an agent
   (as above), the board, or a files / git / changes / issues viewer, whose
-  recorded command runs again. `--dry-run --json` prints the plan with
+  recorded command runs again. A viewer that still runs (`--force`) closes
+  its pane when it stops, so the new viewer opens beside it first and takes
+  its place in the same tab; a viewer whose pane is already gone comes back
+  in a new tab of its name. `--dry-run --json` prints the plan with
   `confirm: true` when something still runs there.
 - `jonggrang agent list` marks such an agent `exited`; its `--json` rows
   carry `harness_exited`.

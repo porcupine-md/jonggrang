@@ -58,6 +58,8 @@ pub(crate) struct Survey {
     pub agents: Vec<LiveAgent>,
     /// The live board pane, if any.
     pub board: Option<String>,
+    /// Viewer panes outside the team file's viewer tabs ([`viewer_panes`]).
+    pub viewers: Vec<String>,
     pub compact: bool,
     /// Team tabs with a running layout override (`layout <tab> <preset>`).
     pub overrides: Vec<String>,
@@ -272,7 +274,8 @@ pub(crate) fn plan(team: &Team, s: &Survey) -> Plan {
     for x in &s.panes {
         let jonggrang = is_agent(&x.id)
             || s.board.as_deref() == Some(x.id.as_str())
-            || viewers.iter().any(|(_, l)| *l == x.tab);
+            || viewers.iter().any(|(_, l)| *l == x.tab)
+            || s.viewers.contains(&x.id);
         if jonggrang {
             continue;
         }
@@ -314,6 +317,24 @@ fn live_panes(listed: &Value, labels: &std::collections::HashMap<String, String>
                     .map(str::to_string),
             })
         })
+        .collect()
+}
+
+/// Panes jonggrang started a viewer in that the team file may not list
+/// (`tab new`, `jonggrang changes`, a team file changed since `up`): a
+/// recorded launch (`launched`), or the first pane, in list order, of a tab
+/// named like a viewer tab (files, git, changes, issues). A shell split off
+/// a viewer later is not its tab's first pane, so it stays the user's.
+pub(crate) fn viewer_panes(panes: &[LivePane], launched: impl Fn(&str) -> bool) -> Vec<String> {
+    use crate::files::{CHANGES_TAB, FILES_TAB, GIT_TAB, ISSUES_TAB};
+    let viewer_tab = |t: &str| matches!(t, FILES_TAB | GIT_TAB | CHANGES_TAB | ISSUES_TAB);
+    panes
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| {
+            launched(&x.id) || (viewer_tab(&x.tab) && !panes[..*i].iter().any(|y| y.tab == x.tab))
+        })
+        .map(|(_, x)| x.id.clone())
         .collect()
 }
 
@@ -360,6 +381,13 @@ pub(crate) fn survey(p: &Project, r: &Running, team: &Team) -> anyhow::Result<Su
             })
             .map(|x| x.id.clone())
     });
+    // `pane.launch:<pane>`: the key `agent restart --pane` reads.
+    let viewers = viewer_panes(&panes, |id| {
+        matches!(p.ledger.get_meta(&format!("pane.launch:{id}")), Ok(Some(_)))
+    })
+    .into_iter()
+    .filter(|id| !agents.iter().any(|a| &a.pane == id) && board.as_ref() != Some(id))
+    .collect();
     let mut overrides = Vec::new();
     for t in &team.tabs {
         if p.ledger.get_meta(&live_key(&t.name))?.is_some() {
@@ -371,6 +399,7 @@ pub(crate) fn survey(p: &Project, r: &Running, team: &Team) -> anyhow::Result<Su
         panes,
         agents,
         board,
+        viewers,
         compact: crate::compact::is_on(p),
         overrides,
     })
