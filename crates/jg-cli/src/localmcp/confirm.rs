@@ -447,6 +447,9 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         // Wrong token: closed, sees nothing.
         let mut bad = UnixStream::connect(b.socket()).unwrap();
+        // Before the write: once the broker closes it, macOS refuses
+        // setsockopt on the socket (EINVAL).
+        bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         bad.write_all(format!("{}\n", json!({"token": "cd".repeat(32)})).as_bytes())
             .unwrap();
         // A request pending before the client connects is sent on connect.
@@ -479,7 +482,6 @@ mod tests {
         let v2: Value = serde_json::from_str(&l).unwrap();
         assert_eq!((v2["op"].as_str(), &v2["id"]), (Some("gone"), &v["id"]));
         let mut l = String::new();
-        bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!(BufReader::new(bad).read_line(&mut l).unwrap_or(0), 0);
     }
 }

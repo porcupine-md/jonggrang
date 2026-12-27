@@ -274,7 +274,9 @@ mod tests {
     #[test]
     fn new_without_a_parent_creates_in_the_projects_folder() {
         let t = tmp();
-        let base = t.path();
+        // new() canonicalizes: on macOS the temp dir under /var is really
+        // /private/var.
+        let base = &std::fs::canonicalize(t.path()).unwrap();
         let pd = base.join("ws/deeper");
         let doc = new(None, "app", base, &pd).unwrap();
         assert_eq!(doc["path"], pd.join("app").display().to_string());
