@@ -29,6 +29,7 @@ These pages hold the details.
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |
+| [Agent control](agent-control.md) | every command and candi API method an agent can read and drive: `--json` coverage, team MCP and planned operator MCP tools, the JSON error shape, the gaps |
 | [Updating](update.md) | `jonggrang update`: self-update from GitHub releases |
 
 ## Developing jonggrang

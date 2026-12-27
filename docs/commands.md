@@ -61,8 +61,10 @@
 
 Every command takes `--root DIR`. Without it the project root is `$JG_ROOT`,
 else the nearest ancestor with `.jonggrang/`, else the git toplevel, else
-the current directory. Most commands take `--json` for machine-readable
-output.
+the current directory. Every command that prints state takes `--json` for
+machine-readable output. With `--json`, an error is one `{"error": "..."}`
+line on stdout and a non-zero exit (2 for a usage error). The coverage
+matrix is [Agent control](agent-control.md).
 
 `jonggrang <command> --help` is the contract. If this file and `--help`
 disagree, trust `--help`.

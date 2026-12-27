@@ -2,7 +2,9 @@
 //! jg-hook (policies), jg-runtime (candi) and jg-mcp (agent tools).
 //!
 //! Every read/act command takes `--json` for machine output. Errors print
-//! `error: ...` on stderr and exit 1.
+//! `error: ...` on stderr and exit 1; with `--json` they print one
+//! `{"error": "..."}` object on stdout instead (exit 1, usage errors 2).
+//! The coverage matrix is docs/agent-control.md.
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -607,7 +609,19 @@ fn main() {
         }
         runtime::Route::Jonggrang => {}
     }
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+            match json_usage_error(&e, &args) {
+                Some(line) => {
+                    println!("{line}");
+                    std::process::exit(2);
+                }
+                None => e.exit(),
+            }
+        }
+    };
     // `hook` handles its own errors: it must never fail closed by accident.
     if let Cmd::Hook { event, kind } = &cli.cmd {
         std::process::exit(hook::run(event, kind));
@@ -615,14 +629,54 @@ fn main() {
     style::init(cli.json);
     // Board and viewer keys come from the candi config, read on first use.
     jg_view::keys::set_config_path(candi::config_path());
+    let json = cli.json;
     let code = match dispatch(cli) {
         Ok(c) => c,
+        Err(e) if json => {
+            println!("{}", json_error(&format!("{e:#}")));
+            1
+        }
         Err(e) => {
             eprintln!("{} {e:#}", style::red(&style::bold("error:")));
             1
         }
     };
     std::process::exit(code);
+}
+
+/// The one error shape of `--json` mode: `{"error": "..."}` on stdout.
+fn json_error(msg: &str) -> String {
+    serde_json::json!({ "error": msg }).to_string()
+}
+
+/// `--json` among the arguments (before a `--`, after which they belong to
+/// another program).
+fn wants_json(args: &[std::ffi::OsString]) -> bool {
+    args.iter()
+        .skip(1)
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--json")
+}
+
+/// A clap parse error as the `--json` error line, or `None` when it stays
+/// clap's own output: no `--json`, or `--help` / `--version` (not errors).
+fn json_usage_error(e: &clap::Error, args: &[std::ffi::OsString]) -> Option<String> {
+    use clap::error::ErrorKind;
+    if !wants_json(args) || matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        return None;
+    }
+    let msg = if e.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+        "a subcommand is required (see --help)".to_string()
+    } else {
+        let text = e.render().to_string();
+        let first = text.lines().next().unwrap_or_default();
+        first
+            .strip_prefix("error: ")
+            .unwrap_or(first)
+            .trim()
+            .to_string()
+    };
+    Some(json_error(&msg))
 }
 
 /// The commands that start or shape a team from the global config: before
@@ -854,6 +908,40 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod first_run_tests {
     use super::*;
+
+    fn os(args: &[&str]) -> Vec<std::ffi::OsString> {
+        args.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn json_errors_are_one_object() {
+        let v: serde_json::Value = serde_json::from_str(&json_error("not found: task t9")).unwrap();
+        assert_eq!(v, serde_json::json!({"error": "not found: task t9"}));
+    }
+
+    #[test]
+    fn json_usage_errors() {
+        let parse = |args: &[&str]| {
+            let e = Cli::try_parse_from(os(args)).err().expect("a parse error");
+            json_usage_error(&e, &os(args))
+        };
+        let line = parse(&["jonggrang", "--json", "task", "show"]).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("unrecognized subcommand"),
+            "{v}"
+        );
+        let line = parse(&["jonggrang", "session", "--json"]).unwrap();
+        assert!(line.contains("subcommand"), "{line}");
+        // Without --json, and for --help, clap keeps its own output.
+        assert_eq!(parse(&["jonggrang", "task", "show"]), None);
+        assert_eq!(parse(&["jonggrang", "--json", "task", "--help"]), None);
+        // A --json after `--` belongs to another program.
+        assert!(!wants_json(&os(&["jonggrang", "x", "--", "--json"])));
+    }
 
     #[test]
     fn first_run_hint_only_interactive_without_global_config() {

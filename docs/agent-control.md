@@ -1,0 +1,320 @@
+# Agent control: what an agent can read and drive
+
+This page lists every way jonggrang can be read and driven by a program.
+It covers every `jonggrang` command and every candi socket API method, and
+says for each one how an agent reaches it:
+
+- **`--json`**: the CLI prints machine-readable output with stable fields.
+- **Team MCP**: a tool of `jonggrang mcp`, the server every team agent gets
+  (crates/jg-mcp). Tool names are given without the `mcp__jonggrang__`
+  prefix.
+- **Operator MCP**: the tool planned for the operator MCP server, which
+  drives jonggrang from outside a team (projects, sessions, whole teams).
+  These tools are planned and do not exist yet. The planned tools are
+  `projects_list project_open project_clone project_new team_up team_down
+  session_list session_move team_status task_list task_get task_add
+  task_cancel agent_add agent_stop agent_restart agent_prompt review_approve
+  review_reject workspace_list workspace_focus workspace_close tab_list
+  tab_create tab_close tab_focus pane_list pane_read pane_send pane_keys
+  pane_split pane_close pane_focus pane_zoom layout_apply notify events_wait
+  diff files_read candi_call`.
+- **Not exposed**: left out on purpose, with the reason.
+
+`jonggrang <command> --help` is the contract. When this page and `--help`
+disagree, trust `--help`.
+
+## The `--json` contract
+
+- `--json` is a global flag: `jonggrang --json task list` and
+  `jonggrang task list --json` are the same.
+- A command prints one JSON document on stdout: an object or an array,
+  pretty-printed. `events` and `watch` print NDJSON instead (one event
+  object per line), because they stream.
+- **Errors** print one line, `{"error": "..."}`, on stdout, and exit
+  non-zero. Exit 1 is a failed command (for example `not found: task t9`).
+  Exit 2 is a usage error from argument parsing (an unknown subcommand, a
+  missing argument). Without `--json`, errors print `error: ...` on stderr
+  as before.
+- `--help` and `--version` print text even with `--json`. They are not
+  errors.
+- Some commands print a state document and still exit non-zero: `doctor`
+  when a check fails, `projects forget` when nothing was recorded, `update
+  --check` with exit 10 when a release exists, and `issues list` / `issues
+  show` when the forge CLI fails (their object then carries an `error`
+  field next to the normal ones).
+- Colour is always off with `--json`.
+
+## Commands
+
+Legend: ✓ yes, — no, *planned* means the tool is planned in the operator MCP.
+
+### Board, tasks and leases
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `status` | ✓ | — | `team_status` | `--watch` is a loop for people |
+| `task list` | ✓ | `task_list` | `task_list` | |
+| `task get` | ✓ | `task_get` | `task_get` | |
+| `task add` | ✓ | `task_add` (lead) | `task_add` | |
+| `task import` | ✓ | — | — | a plan file, or forge issues; see Gaps |
+| `task next` | ✓ | `task_next` | — | an agent's own loop |
+| `task current` | ✓ | `task_current` | — | an agent's own loop |
+| `task done` | ✓ | `task_done` | — | an agent's own loop |
+| `task block` | ✓ | `task_block` | — | an agent's own loop |
+| `task wait` | ✓ | `task_wait` | — | an agent's own loop |
+| `task retry` | ✓ | — | — | see Gaps |
+| `task cancel` | ✓ | `task_cancel` (lead) | `task_cancel` | |
+| `task revert` | ✓ | — | — | see Gaps |
+| (none) | | `task_split`, `task_handoff`, `task_note` | — | MCP only: an agent's own task |
+| `lease list` | ✓ | `lease_list` | — | |
+| `lease release` | ✓ | `lease_release` | — | |
+| (none) | | `lease_extend`, `lease_request`, `lease_requests` | — | MCP only: an agent's own leases |
+| `diff` | ✓ | — | `diff` | on a terminal without `--json` it opens the diff viewer |
+| `report` | ✓ | — | — | `--html FILE` writes a page |
+| `events` | NDJSON | — | `events_wait` (candi events) | `--follow` streams |
+
+### Agents and review
+
+`agent` is hidden from `jonggrang --help` (it is for scripts and tests) but
+works: `jonggrang agent --help`.
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `agent list` | ✓ | `link_list` | `team_status` | |
+| `agent register` | ✓ | — | — | done by `up` and the harness launch |
+| `agent add` | ✓ | `agent_add` (lead) | `agent_add` | |
+| `agent stop` | ✓ | `agent_stop` (lead) | `agent_stop` | |
+| `agent restart` | ✓ | `agent_restart` (lead) | `agent_restart` | |
+| `agent forget` / `agent prune` | ✓ | `agent_forget` (lead) | — | |
+| `agent hide` / `agent show` | ✓ | `agent_hide`, `agent_show` (lead) | — | |
+| `agent place` | ✓ | `agent_place` (lead) | — | |
+| `agent rename` | ✓ | `agent_rename` (lead) | — | |
+| `pane prompt` | ✓ | `agent_prompt` (lead) | `agent_prompt` | |
+| (none) | | `review_next`, `review_approve`, `review_reject` | `review_approve`, `review_reject` | no CLI: see Gaps |
+| (none) | | `heartbeat` | — | an agent reports its context use |
+
+### Messages and memory
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `link send` | ✓ | `link_send` | — | |
+| `link inbox` | ✓ | `link_inbox` | — | |
+| `link list` | ✓ | `link_list` | `team_status` | |
+| `link quote` | ✓ | — | — | the "Send to lead…" pane menu entry runs it |
+| `memory list` / `show` / `search` | ✓ | `mem_search`, `mem_get` | — | |
+| `memory add` | ✓ | `mem_add` | — | |
+| `memory drop` | ✓ | — | — | |
+| `memory doctor` | ✓ | — | — | |
+
+### Teams, sessions and layout
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `up` | ✓ | — | `team_up` | `--dry-run --json` prints the plan |
+| `down` | ✓ | — | `team_down` | asks first on a terminal; `--yes` |
+| `session move` | ✓ | — | `session_move` | |
+| `branch` / `branch list` / `branch close` | ✓ | — | — | see Gaps |
+| `team show` / `team set` / `team apply` | ✓ | — | — | |
+| `layout <tab> [preset]` | ✓ | — | `layout_apply` | |
+| `layout apply` / `layout reset` | ✓ | — | `layout_apply` | |
+| `compact on` / `off` / `status` | ✓ | — | — | |
+| `board hide` / `show` / `toggle` / `status` | ✓ | — | — | |
+| `projects list` | ✓ | — | `projects_list` | |
+| `projects add` / `forget` / `dir` / `ls` | ✓ | — | `projects_list` (`ls`, `dir`) | |
+| `projects new` | ✓ | — | `project_new` | |
+| `projects clone` | ✓ | — | `project_clone` | |
+| `attach` | — | — | `project_open` | interactive: takes over the terminal. Equivalent: `up` then `projects list` / `session_list` |
+
+### Panes (the team's own candi space)
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `pane list` | ✓ | `pane_list` | `pane_list` | |
+| `pane read` | ✓ | `pane_read` | `pane_read` | |
+| `pane wait` | ✓ | `pane_wait_output` | `events_wait` | |
+| `pane send` | ✓ | `pane_send` | `pane_send` | workers only into their own panes |
+| `pane keys` | ✓ | `pane_keys` | `pane_keys` | workers only into their own panes |
+| `pane split` | ✓ | `pane_split` (lead) | `pane_split` | |
+| `pane close` | ✓ | `pane_close` (lead) | `pane_close` | |
+| `pane move` | ✓ | `pane_move` (lead) | — | |
+| `pane focus` | ✓ | `pane_focus` (lead) | `pane_focus` | |
+| `pane run` | ✓ | `pane_run` (lead) | — | |
+| `pane tab-create` / `tab-close` / `tab-rename` | ✓ | `tab_create`, `tab_close`, `tab_rename` (lead) | `tab_create`, `tab_close` | |
+
+### Setup, checks and integrations
+
+| Command | `--json` | Team MCP | Operator MCP | Notes |
+|---|---|---|---|---|
+| `onboard` (alias `setup`) | ✓ with `--print` / `--yes` | — | — | the wizard is interactive; `--print` / `--yes` are its equivalent |
+| `doctor` | ✓ | — | — | `--report` prints a text block for bug reports |
+| `harness list` | ✓ | — | — | |
+| `notify show` / `notify test` | ✓ | — | `notify` (candi toast) | |
+| `security install` / `packet` / `gate` / `audit` | ✓ | — | — | the review lane runs them |
+| `ci status` / `ci watch` | ✓ | — | — | |
+| `issues list` / `show` / `pickup` / `pr` | ✓ | — | — | |
+| `bot run` / `status` / `login` | ✓ (`login` runs gh/glab interactively) | — | — | |
+| `update` | ✓ | — | — | replaces the binary: not for agents |
+| `skill` | ✓ | — | — | |
+| `e2e list` / `run` / `review` | ✓ | — | — | |
+| `machine list` / `status` | ✓ | — | — | |
+| `machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect` | — | — | — | text only: see Gaps |
+| `machine mcp …` | ✓ | — | — | |
+
+### Exempt: interactive screens and protocol commands
+
+| Command | Why | Non-interactive equivalent |
+|---|---|---|
+| `board` (no action) | full-screen TUI | `status --json`, `task list --json`, `events`, `watch --json` |
+| `watch` | orchestrator loop | `--json` prints NDJSON events; `status --json` for a snapshot |
+| `files` | full-screen viewer | `diff --json`, the planned `files_read` |
+| `git` | full-screen git UI | `git` itself |
+| `onboard` without flags | full-screen wizard | `onboard --print --json`, `team set`, `team show --json` |
+| `attach` | takes over the terminal | `projects list --json`, `runtime session list --json` |
+| `hook` | the hook protocol (harness JSON in, decision out) | none needed |
+| `mcp` | the MCP server itself (JSON-RPC over stdio) | none needed |
+| `runtime …` | candi's own CLI, passed through untouched | candi's own `--json` flags (`runtime session list --json`, `runtime api …`) |
+
+## candi socket API
+
+The candi socket API methods come from `candi/src/api/schema.rs`. "jonggrang
+uses" names the command or tool that calls the method today. Any method can
+be called by hand with `jonggrang runtime api …`. The operator MCP's
+`candi_call` is planned as the generic escape hatch for the methods with no
+tool of their own. The **Not exposed** column lists the methods that tool
+should refuse.
+
+### Server, session and client
+
+| Method | jonggrang uses | Operator MCP | Not exposed (why) |
+|---|---|---|---|
+| `ping` | runtime health checks | `candi_call` | |
+| `server.stop` | `down` (per-project session left empty) | — | dangerous: stops every team in the session |
+| `server.live_handoff` | — | — | dangerous: server binary swap |
+| `server.reload_config` | — | `candi_call` | |
+| `server.ssh_agent.register` | — | — | secrets: SSH agent forwarding |
+| `server.agent_manifests` / `server.reload_agent_manifests` | — | `candi_call` | |
+| `notification.show` | `notify` (toast) | `notify` | |
+| `command.invoke` | — | `candi_call` | |
+| `client.window_title.set` / `client.window_title.clear` | — | — | client UI only |
+| `client_shell.surface.set` | — | — | client UI only |
+| `session.snapshot` | — | `candi_call` | |
+| `session.list` | the candi session picker | `session_list` | |
+| `session.stop` | — | `team_down` | |
+| `session.delete` | — | — | dangerous: destroys a session and its panes |
+| `session.job.result` | `e2e run` | `candi_call` | |
+
+### Workspaces and worktrees
+
+| Method | jonggrang uses | Operator MCP | Not exposed (why) |
+|---|---|---|---|
+| `workspace.create` | `up` | `team_up` | |
+| `workspace.list` | `up`, `down`, `projects list` | `workspace_list` | |
+| `workspace.get` | `files`, `pane` | `workspace_list` | |
+| `workspace.focus` | `up`, `attach` | `workspace_focus` | |
+| `workspace.rename` / `workspace.move` / `workspace.move_block` | — | `candi_call` | |
+| `workspace.report_metadata` | `up`, `files` | — | written by jonggrang only |
+| `workspace.close` | `down`, `session move` | `workspace_close` | |
+| `worktree.list` / `worktree.create` / `worktree.open` / `worktree.remove` | — (`branch` makes its own worktrees) | `candi_call` | |
+
+### Tabs
+
+| Method | jonggrang uses | Team MCP | Operator MCP |
+|---|---|---|---|
+| `tab.create` | `up`, `pane tab-create` | `tab_create` | `tab_create` |
+| `tab.list` | `layout`, `files`, `pane` | (`pane_list`) | `tab_list` |
+| `tab.get` | — | — | `tab_list` |
+| `tab.focus` | `files`, `pane focus` | — | `tab_focus` |
+| `tab.rename` | `pane tab-rename`, `agent rename`, `up` | `tab_rename` | `candi_call` |
+| `tab.move` | `layout apply` | — | `layout_apply` |
+| `tab.close` | `pane tab-close`, `layout reset` | `tab_close` | `tab_close` |
+
+### Agents (candi's view of agent panes)
+
+| Method | jonggrang uses | Team MCP | Operator MCP |
+|---|---|---|---|
+| `agent.list` / `agent.get` | the runtime client (crates/jg-runtime) | — | `team_status` |
+| `agent.read` | — | (`pane_read`) | `pane_read` |
+| `agent.explain` | — | — | `candi_call` |
+| `agent.send_keys` | — | (`pane_keys`) | `pane_keys` |
+| `agent.rename` | `agent rename` | `agent_rename` | `candi_call` |
+| `agent.view.set` / `agent.view.clear` | — | — | `candi_call` |
+| `agent.focus` | — | — | `pane_focus` |
+| `agent.start` | the runtime client (crates/jg-runtime) | — | `agent_add` |
+| `agent.prompt` | `pane prompt` | `agent_prompt` | `agent_prompt` |
+| `agent.wait` | — | — | `events_wait` |
+
+### Panes and layout
+
+| Method | jonggrang uses | Team MCP | Operator MCP | Not exposed (why) |
+|---|---|---|---|---|
+| `pane.list` / `pane.get` / `pane.current` | `pane list` | `pane_list` | `pane_list` | |
+| `pane.read` | `pane read` | `pane_read` | `pane_read` | |
+| `pane.wait_for_output` | `pane wait` | `pane_wait_output` | `events_wait` | |
+| `pane.send_text` | `pane send` | `pane_send` | `pane_send` | |
+| `pane.send_keys` | `pane keys` | `pane_keys` | `pane_keys` | |
+| `pane.send_input` | `pane send`, the board (message delivery), `files` | — | `pane_send` | |
+| `pane.split` | `pane split`, `pane run`, `up` | `pane_split`, `pane_run` | `pane_split` | |
+| `pane.close` | `pane close`, `agent stop` | `pane_close` | `pane_close` | |
+| `pane.move` | `pane move`, `agent hide` / `show`, `compact` | `pane_move` | `candi_call` | |
+| `pane.focus` | `pane focus` | `pane_focus` | `pane_focus` | |
+| `pane.zoom` | — | — | `pane_zoom` | |
+| `pane.swap` / `pane.resize` / `pane.neighbor` / `pane.edges` / `pane.focus_direction` | — | — | `candi_call` | |
+| `pane.layout` / `layout.export` / `layout.apply` / `layout.set_split_ratio` | `board hide` / `show` (`layout.export`) | — | `layout_apply` | |
+| `pane.process_info` | the board and `watch` | — | `candi_call` | |
+| `pane.rename` | `agent rename` | — | `candi_call` | |
+| `pane.scroll` / `pane.clear` / `pane.selection.read` / `pane.copy_motion` / `pane.copy_search` / `pane.edit_scrollback` | — | — | `candi_call` | |
+| `pane.input.set` | — | — | — | client UI only |
+| `pane.link.activate` / `pane.link.resolve` | — | — | — | opens links on the user's machine |
+| `pane.report_agent` / `pane.report_agent_session` / `pane.report_metadata` | harness integrations, `files` (`pane.report_metadata`) | — | — | written by harness hooks only: a forged report would impersonate an agent |
+| `pane.clear_agent_authority` / `pane.release_agent` | — | — | — | identity: changes which agent owns a pane |
+| `popup.close` | — | — | `candi_call` | |
+
+### Events, integrations, plugins and jonggrang
+
+| Method | jonggrang uses | Operator MCP | Not exposed (why) |
+|---|---|---|---|
+| `events.subscribe` | — | — | a stream, not a call: `events_wait` covers it |
+| `events.wait` | — | `events_wait` | |
+| `integration.list` | — | `candi_call` | |
+| `integration.install` / `integration.uninstall` | — | — | writes harness config on the user's machine |
+| `plugin.list` / `plugin.action.list` / `plugin.log.list` | — | `candi_call` | |
+| `plugin.link` / `plugin.unlink` / `plugin.enable` / `plugin.disable` | — | — | installs or removes code that runs in candi |
+| `plugin.action.invoke` | — | — | runs plugin code |
+| `plugin.pane.open` / `plugin.pane.focus` / `plugin.pane.close` | — | `candi_call` | |
+| `jonggrang.exec` / `jonggrang.exec.result` | the candi pickers (Sessions…, New project…) | — | dangerous: runs a jonggrang command as the user; the operator MCP calls jonggrang directly |
+| `jonggrang.root` | the candi pickers | `candi_call` | |
+
+## Gaps
+
+What is not closed yet, for the lead to plan.
+
+1. **`machine add` / `rm` / `rename` / `enable` / `disable` / `reconnect`
+   print text only.** They are candi's own machine commands (candi/), passed
+   through by `remote::machine`. Their errors are plain text too (for
+   example `jonggrang --json machine rm nope` prints `error: endpoint profile
+   id …` and exits 2). Fix in candi's machine CLI: honour `--json`, then
+   pass it through in `remote::machine_args` (today only for `list` and
+   `status`).
+2. **`runtime …` ignores jonggrang's `--json`.** It is candi's CLI and is
+   routed before jonggrang parses anything; candi's own `--json` flags work.
+   Intended: document only.
+3. **Review has no CLI.** `review_next`, `review_approve` and
+   `review_reject` exist only as team MCP tools. The operator MCP plans
+   `review_approve` and `review_reject`; a `jonggrang review` command with
+   `--json` would let scripts and the operator share one code path.
+4. **No MCP for the lead's planning commands.** `task import`, `task retry`,
+   `task revert`, `memory drop`, `branch`, `team set` / `apply`, `compact`,
+   `board hide|show` and `layout` have a CLI with `--json` but no team MCP
+   tool and no planned operator tool. A lead reaches them through Bash.
+5. **`events` and `watch` stream NDJSON, not one document.** Readers must
+   parse line by line. `events --since N` without `--follow` ends, so a
+   caller can poll; the planned `events_wait` covers candi's events, not the
+   ledger's.
+6. **Operator MCP not built yet.** Every *Operator MCP* entry above is
+   planned. Where a planned tool and a CLI command overlap, the tool should
+   return the CLI command's `--json` document so both stay one contract.
+7. **Partial output before an error.** A command that printed part of its
+   output and then failed prints its `{"error": …}` line after it, so stdout
+   holds two JSON documents. Rare (commands build their document before
+   printing), but a strict parser should read the last line on a non-zero
+   exit.

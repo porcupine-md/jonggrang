@@ -140,6 +140,7 @@ All pages live in [docs/](docs/README.md).
 | [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |
+| [Agent control](docs/agent-control.md) | `--json` on every command, JSON errors, what agents and MCP tools can drive |
 | [Updating](docs/update.md) | `jonggrang update` |
 
 Developing jonggrang: [Architecture](docs/architecture.md),
