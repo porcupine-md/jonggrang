@@ -563,6 +563,10 @@ pub(super) enum ClientContextMenuAction {
     AddWorkerClaude,
     AddWorkerPi,
     HideAgent,
+    /// "Restart pane": `jonggrang agent restart --pane PANE --force`.
+    RestartPane,
+    /// "Restart pane (resume chat)": the same with `--resume`.
+    RestartPaneResume,
     /// "Send to lead…": the pane's selection (or last copy) to the lead.
     SendToLead,
     /// Opens the hidden-agents picker from the pane menu.
@@ -1139,7 +1143,7 @@ pub(crate) struct ClientShellState {
     /// The loading screen's spinner frame last drawn.
     pub(super) project_up_frame: usize,
     /// Hidden-agent ledger rows per project root, as the server last reported them.
-    pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerHidden>>,
+    pub(super) jonggrang_ledgers: HashMap<String, Vec<super::jonggrang::LedgerAgent>>,
     /// Project roots whose ledger `tick_jonggrang` should query.
     pub(super) jonggrang_ledger_refresh: Vec<String>,
     /// What each server reported about jonggrang projects (`jonggrang.root`).

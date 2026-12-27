@@ -166,6 +166,15 @@ impl ClientContextMenuOverlay {
                         }
                         None => items.push(item("Show board", Action::ShowBoard)),
                     }
+                    if let Some(restart) = jonggrang.restart {
+                        items.push(item("Restart pane", Action::RestartPane));
+                        if restart.resume {
+                            items.push(item(
+                                "Restart pane (resume chat)",
+                                Action::RestartPaneResume,
+                            ));
+                        }
+                    }
                     if jonggrang.agent.is_some() {
                         items.push(item("Rename agent…", Action::RenameAgent));
                         items.push(item("Stop agent", Action::StopAgent));
@@ -556,6 +565,8 @@ impl ClientShellState {
                             | ClientContextMenuAction::AddWorkerClaude
                             | ClientContextMenuAction::AddWorkerPi
                             | ClientContextMenuAction::HideAgent
+                            | ClientContextMenuAction::RestartPane
+                            | ClientContextMenuAction::RestartPaneResume
                             | ClientContextMenuAction::HiddenAgents
                             | ClientContextMenuAction::SendToLead
                     )
@@ -972,6 +983,17 @@ impl ClientShellState {
                         outcome,
                     );
                 }
+            }
+            ClientContextMenuAction::RestartPane | ClientContextMenuAction::RestartPaneResume => {
+                // The plan first: it runs at once when the program already
+                // quit to a shell, else a confirm says what is lost.
+                let resume = action == ClientContextMenuAction::RestartPaneResume;
+                let confirm = super::jonggrang::JonggrangConfirm::restart_pane(
+                    jonggrang.root,
+                    pane_id,
+                    resume,
+                );
+                self.preview_jonggrang(confirm, outcome);
             }
             ClientContextMenuAction::HiddenAgents => {
                 let (x, y) = self.pane_menu_origin(&pane_id);

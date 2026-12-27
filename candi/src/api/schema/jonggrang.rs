@@ -175,6 +175,10 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 /// - space menu "Restart agents…": `--json agent restart --idle|--all
 ///   --dry-run` (who restarts), then `agent restart --idle|--all` (never
 ///   `--include-lead`: the menu leaves the lead alone)
+/// - pane menu "Restart pane" / "Restart pane (resume chat)": `--json agent
+///   restart --pane PANE [--resume] --force --dry-run` (the plan: its
+///   `confirm` says whether something still runs there), then `agent
+///   restart --pane PANE [--resume] --force`
 /// - Settings "Team": `--json harness list`, `--json team show [--global]`,
 ///   `--json team set [--global] …` with only the wizard's flags, values
 ///   checked (SPEC = `KIND[:MODEL][@EFFORT]`)
@@ -224,6 +228,10 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
         | ["team", "apply", "--now"] => true,
         ["--json", "agent", "restart", "--idle" | "--all", "--dry-run"]
         | ["agent", "restart", "--idle" | "--all"] => true,
+        ["--json", "agent", "restart", "--pane", pane, "--force", "--dry-run"]
+        | ["--json", "agent", "restart", "--pane", pane, "--resume", "--force", "--dry-run"]
+        | ["agent", "restart", "--pane", pane, "--force"]
+        | ["agent", "restart", "--pane", pane, "--resume", "--force"] => operand(pane),
         ["--json", "harness", "list"] => true,
         ["--json", "projects"] => true,
         ["--json", "projects", "ls", dir] => server_path(dir),
@@ -399,6 +407,27 @@ mod tests {
             &["--json", "agent", "restart", "--all", "--dry-run"],
             &["agent", "restart", "--idle"],
             &["agent", "restart", "--all"],
+            &[
+                "--json",
+                "agent",
+                "restart",
+                "--pane",
+                "w1:p4",
+                "--force",
+                "--dry-run",
+            ],
+            &[
+                "--json",
+                "agent",
+                "restart",
+                "--pane",
+                "w1:p4",
+                "--resume",
+                "--force",
+                "--dry-run",
+            ],
+            &["agent", "restart", "--pane", "w1:p4", "--force"],
+            &["agent", "restart", "--pane", "w1:p4", "--resume", "--force"],
             &["--json", "team", "apply", "--dry-run"],
             &["team", "apply"],
             &["team", "apply", "--now"],
@@ -701,6 +730,18 @@ mod tests {
             &["--json", "layout", "reset"],
             &["agent", "restart", "worker-2"],
             &["agent", "restart", "--all", "--include-lead"],
+            &["agent", "restart", "--pane", "--force", "--force"],
+            &["agent", "restart", "--pane", "w1:p4"],
+            &[
+                "agent",
+                "restart",
+                "--pane",
+                "w1:p4",
+                "--force",
+                "--include-lead",
+            ],
+            &["agent", "restart", "--pane", "w1:p4", "--force", "--resume"],
+            &["--json", "agent", "restart", "--pane", "w1:p4", "--force"],
             &["team", "apply", "--dry-run"],
             &["team", "apply", "--only", "worker-2"],
             &["--json", "team", "apply"],

@@ -64,6 +64,57 @@ pub(super) struct JonggrangPane {
     /// The board of the pane's space: `Some(true)` hidden (`jonggrang
     /// board hide`), `Some(false)` shown, `None` no board pane there.
     pub(super) board_hidden: Option<bool>,
+    /// "Restart pane": what jonggrang started runs (or ran) here.
+    /// `None` on a plain shell.
+    pub(super) restart: Option<PaneRestart>,
+}
+
+/// A pane "Restart pane" can put back (`jonggrang agent restart --pane`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PaneRestart {
+    /// A claude agent: "Restart pane (resume chat)" (`--resume`) too.
+    pub(super) resume: bool,
+}
+
+/// Titles (and labels) of the viewer panes jonggrang opens (`jonggrang
+/// files`, `git`, `changes`, `issues`), whose command it records.
+const VIEWER_TITLES: [&str; 4] = ["files", "git", "changes", "issues"];
+
+fn is_viewer_pane(pane: &crate::protocol::ClientShellPane) -> bool {
+    [pane.label.as_deref(), pane.title.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|title| VIEWER_TITLES.contains(&title.trim()))
+}
+
+/// What "Restart pane" would restart in `pane`: an agent the ledger places
+/// there (the lead too, also after its harness quit to a shell, when candi
+/// no longer reports an agent), an agent candi names there, the board, or a
+/// viewer. `None`: a plain shell.
+pub(super) fn pane_restart(
+    snapshot: &ClientShellSnapshot,
+    pane: &crate::protocol::ClientShellPane,
+    ledger: &[LedgerAgent],
+) -> Option<PaneRestart> {
+    if let Some(row) = ledger
+        .iter()
+        .find(|row| !row.gone && row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
+    {
+        return Some(PaneRestart {
+            resume: row.kind.as_deref() == Some("claude"),
+        });
+    }
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.pane_id == pane.pane_id)
+        .filter(|agent| agent.name.as_deref().is_some_and(|name| !name.is_empty()));
+    if let Some(agent) = agent {
+        return Some(PaneRestart {
+            resume: agent.agent.as_deref() == Some("claude"),
+        });
+    }
+    (is_board_pane(pane) || is_viewer_pane(pane)).then_some(PaneRestart { resume: false })
 }
 
 fn in_hidden_tab(snapshot: &ClientShellSnapshot, tab_id: &str) -> bool {
@@ -73,11 +124,17 @@ fn in_hidden_tab(snapshot: &ClientShellSnapshot, tab_id: &str) -> bool {
         .any(|tab| tab.tab_id == tab_id && tab.label == HIDDEN_TAB_LABEL)
 }
 
-/// A hidden agent the ledger knows about (`jonggrang agent list`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LedgerHidden {
+/// An agent the ledger knows about (`jonggrang --json agent list`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct LedgerAgent {
     pub(super) name: String,
     pub(super) pane_id: Option<String>,
+    /// Parked in the `hidden` tab.
+    pub(super) hidden: bool,
+    /// Its harness (`claude`, `pi`, …).
+    pub(super) kind: Option<String>,
+    /// Stopped or its pane died: its pane id may be stale.
+    pub(super) gone: bool,
 }
 
 fn looks_like_agent_name(name: &str) -> bool {
@@ -125,7 +182,7 @@ fn hidden_pane_belongs(
     snapshot: &ClientShellSnapshot,
     pane: &crate::protocol::ClientShellPane,
     root: &str,
-    ledger: &[LedgerHidden],
+    ledger: &[LedgerAgent],
     roots: &Roots,
 ) -> bool {
     match pane_project_root(pane, roots) {
@@ -133,7 +190,7 @@ fn hidden_pane_belongs(
         None => {
             if ledger
                 .iter()
-                .any(|row| row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
+                .any(|row| row.hidden && row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
             {
                 return true;
             }
@@ -156,7 +213,7 @@ fn hidden_pane_belongs(
 fn hidden_pane_name(
     snapshot: &ClientShellSnapshot,
     pane: &crate::protocol::ClientShellPane,
-    ledger: &[LedgerHidden],
+    ledger: &[LedgerAgent],
 ) -> Option<String> {
     let agent = snapshot
         .agents
@@ -186,7 +243,7 @@ fn hidden_pane_name(
     }
     ledger
         .iter()
-        .find(|row| row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
+        .find(|row| row.hidden && row.pane_id.as_deref() == Some(pane.pane_id.as_str()))
         .map(|row| row.name.clone())
 }
 
@@ -198,7 +255,7 @@ fn hidden_pane_name(
 pub(super) fn hidden_agents(
     snapshot: &ClientShellSnapshot,
     root: &str,
-    ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+    ledgers: &std::collections::HashMap<String, Vec<LedgerAgent>>,
     roots: &Roots,
 ) -> Vec<String> {
     hidden_agents_with(
@@ -212,7 +269,7 @@ pub(super) fn hidden_agents(
 pub(super) fn hidden_agents_with(
     snapshot: &ClientShellSnapshot,
     root: &str,
-    ledger: &[LedgerHidden],
+    ledger: &[LedgerAgent],
     roots: &Roots,
 ) -> Vec<String> {
     let mut names = Vec::new();
@@ -228,29 +285,32 @@ pub(super) fn hidden_agents_with(
             push_name(&mut names, &mut seen, name);
         }
     }
-    for row in ledger {
+    for row in ledger.iter().filter(|row| row.hidden) {
         push_name(&mut names, &mut seen, row.name.clone());
     }
     names
 }
 
-/// Hidden rows of `jonggrang --json agent list` output.
-pub(super) fn parse_ledger_hidden(stdout: &str) -> Vec<LedgerHidden> {
+/// The rows of `jonggrang --json agent list` output.
+pub(super) fn parse_ledger_agents(stdout: &str) -> Vec<LedgerAgent> {
     let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(stdout) else {
         return Vec::new();
     };
     rows.into_iter()
-        .filter(|row| row["hidden"] == true)
         .filter_map(|row| {
-            Some(LedgerHidden {
+            Some(LedgerAgent {
                 name: row["name"].as_str()?.to_owned(),
                 pane_id: row["pane_id"].as_str().map(str::to_owned),
+                hidden: row["hidden"] == true,
+                kind: row["kind"].as_str().map(str::to_owned),
+                gone: row["status"] == "gone",
             })
         })
         .collect()
 }
 
-/// The ledger query `jonggrang.exec` runs for the hidden-agent list.
+/// The ledger query `jonggrang.exec` runs for the hidden-agent list and
+/// "Restart pane" (agent panes, harness kind).
 pub(super) fn ledger_args() -> Vec<String> {
     ["--json", "agent", "list"].map(str::to_owned).to_vec()
 }
@@ -258,7 +318,7 @@ pub(super) fn ledger_args() -> Vec<String> {
 pub(super) fn pane_context(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
-    ledgers: &std::collections::HashMap<String, Vec<LedgerHidden>>,
+    ledgers: &std::collections::HashMap<String, Vec<LedgerAgent>>,
     roots: &Roots,
 ) -> Option<JonggrangPane> {
     let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
@@ -270,8 +330,10 @@ pub(super) fn pane_context(
         .and_then(|agent| agent.name.clone())
         .filter(|name| !name.is_empty());
     let hidden_agents = hidden_agents(snapshot, &root, ledgers, roots);
+    let ledger = ledgers.get(&root).map(Vec::as_slice).unwrap_or_default();
     Some(JonggrangPane {
         hidden: in_hidden_tab(snapshot, &pane.tab_id),
+        restart: pane_restart(snapshot, pane, ledger),
         root,
         agent,
         hidden_agents,
@@ -538,6 +600,29 @@ impl JonggrangConfirm {
         }
     }
 
+    /// "Restart pane": `jonggrang agent restart --pane PANE [--resume]
+    /// --force`. `--force` because the menu asks first whenever the plan
+    /// says something still runs there (`confirm: true`).
+    pub(crate) fn restart_pane(root: String, pane_id: String, resume: bool) -> Self {
+        let mut args = vec!["agent".into(), "restart".into(), "--pane".into(), pane_id];
+        if resume {
+            args.push("--resume".into());
+        }
+        args.push("--force".into());
+        Self {
+            root,
+            args,
+            title: if resume {
+                "Restart pane (resume chat)?".into()
+            } else {
+                "Restart pane?".into()
+            },
+            button: " ↵ restart ",
+            now: None,
+            switch_to: None,
+        }
+    }
+
     /// The preview run first: `--json <args> --dry-run` (without `--yes`).
     pub(crate) fn preview_args(&self) -> Vec<String> {
         let mut v = vec!["--json".to_owned()];
@@ -562,6 +647,13 @@ pub(super) fn parse_preview(stdout: &str) -> Option<(bool, Vec<String>)> {
         .filter_map(|l| l.as_str().map(str::to_owned))
         .collect();
     Some((v.get("changes")?.as_bool()?, lines))
+}
+
+/// A plan that runs at once, without a confirmation: `confirm: false`
+/// ("Restart pane" on a pane whose program already quit to a shell).
+pub(super) fn preview_runs_at_once(stdout: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(stdout.trim())
+        .is_ok_and(|v| v.get("confirm") == Some(&serde_json::Value::Bool(false)))
 }
 
 /// The sessions a team can move to: every session but the one the client
@@ -1209,7 +1301,7 @@ impl ClientShellState {
                         }
                         if let JonggrangPurpose::Ledger { root } = &entry.purpose {
                             let rows = if outcome.success {
-                                parse_ledger_hidden(&outcome.stdout)
+                                parse_ledger_agents(&outcome.stdout)
                             } else {
                                 Vec::new()
                             };
@@ -1244,7 +1336,9 @@ impl ClientShellState {
         stdout: Option<String>,
     ) -> (bool, Vec<ClientShellAction>) {
         if let JonggrangPurpose::Preview { confirm } = purpose {
-            return (self.preview_finished(confirm, result, stdout), Vec::new());
+            let mut outcome = ClientShellInput::default();
+            let repaint = self.preview_finished(confirm, result, stdout, &mut outcome);
+            return (repaint || outcome.repaint, outcome.actions);
         }
         if let JonggrangPurpose::RestartChoice { root } = purpose {
             return (self.restart_choice_ready(root, result, stdout), Vec::new());
@@ -1356,7 +1450,7 @@ impl ClientShellState {
 
     /// Keep the server's ledger rows for `root` and update an open pane menu.
     /// Returns whether to repaint.
-    fn store_jonggrang_ledger(&mut self, root: &str, rows: Vec<LedgerHidden>) -> bool {
+    fn store_jonggrang_ledger(&mut self, root: &str, rows: Vec<LedgerAgent>) -> bool {
         self.jonggrang_ledgers.insert(root.to_owned(), rows);
         self.refresh_open_pane_menu()
     }
@@ -1746,6 +1840,7 @@ impl ClientShellState {
         confirm: &JonggrangConfirm,
         result: Result<String, String>,
         stdout: Option<String>,
+        outcome: &mut ClientShellInput,
     ) -> bool {
         let title = confirm.job_title();
         if let Err(body) = result {
@@ -1758,6 +1853,10 @@ impl ClientShellState {
             return true;
         }
         match stdout.as_deref().and_then(parse_preview) {
+            Some((true, _)) if stdout.as_deref().is_some_and(preview_runs_at_once) => {
+                // Nothing runs there any more: nothing to lose, no question.
+                self.run_jonggrang_confirm(confirm.clone(), outcome);
+            }
             Some((true, mut lines)) => {
                 let mut confirm = confirm.clone();
                 if stdout.as_deref().map_or(0, parse_deferred) == 0 {
@@ -2072,13 +2171,17 @@ mod tests {
 
         let roots = Roots::from([(root.clone(), Some(root.clone()))]);
         let ledger = vec![
-            LedgerHidden {
+            LedgerAgent {
                 name: "worker-4".into(),
                 pane_id: Some("p_ledger".into()),
+                hidden: true,
+                ..Default::default()
             },
-            LedgerHidden {
+            LedgerAgent {
                 name: "worker-5".into(),
                 pane_id: Some("p_missing".into()),
+                hidden: true,
+                ..Default::default()
             },
         ];
         assert_eq!(

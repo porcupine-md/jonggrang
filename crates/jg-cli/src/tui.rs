@@ -37,6 +37,9 @@ pub struct Data {
     pub snap: Snapshot,
     /// candi's status per agent (overrides the ledger's).
     pub live: HashMap<String, String>,
+    /// Agents whose harness quit to a shell: their pane only runs a shell
+    /// (`exited`; `agent restart` or candi's Restart pane brings them back).
+    pub exited: std::collections::HashSet<String>,
     pub messages: Vec<Message>,
     /// Engine actions (time, text), newest last.
     pub log: Vec<(i64, String)>,
@@ -72,6 +75,7 @@ impl Data {
                 context_budget: jg_hook::DEFAULT_CONTEXT_BUDGET,
             },
             live: HashMap::new(),
+            exited: Default::default(),
             messages: Vec::new(),
             log: Vec::new(),
             candi: true,
@@ -888,7 +892,10 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
     };
     for (i, a) in d.snap.agents.iter().enumerate() {
         let hidden = d.snap.hidden.contains(&a.id);
-        let st = if hidden {
+        let exited = d.exited.contains(&a.id);
+        let st = if exited {
+            "exited".into()
+        } else if hidden {
             "hidden".into()
         } else {
             d.live
@@ -896,7 +903,9 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 .cloned()
                 .unwrap_or_else(|| a.status.clone())
         };
-        let col = if hidden {
+        let col = if exited {
+            theme::error()
+        } else if hidden {
             theme::muted()
         } else {
             theme::agent(&st)
@@ -951,11 +960,11 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             }
             None => spans.push(Span::styled(padr("—", cells + 5), dim())),
         }
-        if show_tokens {
+        if !exited && show_tokens {
             let l = board::context_label(a, d.snap.context_budget).unwrap_or_default();
             spans.push(Span::styled(format!(" {l:<9}"), dim()));
         }
-        if show_usage {
+        if !exited && show_usage {
             spans.push(Span::styled(
                 format!(
                     "  {}",
@@ -964,10 +973,16 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
                 dim(),
             ));
         }
-        if show_seen {
+        if !exited && show_seen {
             spans.push(Span::styled(
                 format!("  {:>3}", ago(d.now, a.last_seen)),
                 dim(),
+            ));
+        }
+        if exited {
+            spans.push(Span::styled(
+                exited_hint(&a.name),
+                Style::new().fg(theme::error()),
             ));
         }
         if let Some(r) = d.snap.stuck.get(&a.id) {
@@ -1839,11 +1854,17 @@ fn gather(
         .and_then(|id| p.ledger.touched(&id).ok())
         .map(|v| v.into_iter().map(|t| t.path).collect())
         .unwrap_or_default();
+    let exited = if round.candi {
+        exited_agents(p, &snap.agents)
+    } else {
+        Default::default()
+    };
     Ok(Data {
         project: p.name(),
         root: p.root.display().to_string(),
         snap,
         live: round.live.clone(),
+        exited,
         messages: p.inbox.recent(100)?,
         log,
         candi: round.candi,
@@ -1851,6 +1872,42 @@ fn gather(
         touched,
         claims: p.ledger.review_claims()?,
     })
+}
+
+/// Agents whose pane only runs a shell: their harness quit (`exited`).
+/// Empty when candi is not reachable.
+fn exited_agents(p: &Project, agents: &[AgentInfo]) -> std::collections::HashSet<String> {
+    let Some(h) = crate::link::candi_at(&p.root) else {
+        return Default::default();
+    };
+    agents
+        .iter()
+        .filter(|a| a.status != "gone")
+        .filter_map(|a| {
+            let pane = a.pane_id.as_deref()?;
+            only_shell(&h, pane).then(|| a.id.clone())
+        })
+        .collect()
+}
+
+/// The pane's foreground processes are all shells (an unknown or empty
+/// list is not: nothing is claimed then).
+fn only_shell(h: &jg_runtime::Candi, pane: &str) -> bool {
+    let Ok(r) = h.call("pane.process_info", serde_json::json!({ "pane_id": pane })) else {
+        return false;
+    };
+    let names: Vec<&str> = r["process_info"]["foreground_processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["name"].as_str())
+        .collect();
+    !names.is_empty() && names.iter().all(|n| crate::orchestrate::is_shell(n))
+}
+
+/// The hint on an `exited` agent's row.
+fn exited_hint(name: &str) -> String {
+    format!("  right-click its pane, Restart pane, or `jonggrang agent restart {name}`")
 }
 
 enum Flow {
@@ -3368,6 +3425,7 @@ mod tests {
                 ]),
             },
             live: HashMap::from([("lead".to_string(), "idle".to_string())]),
+            exited: Default::default(),
             messages: vec![
                 msg(
                     1,
@@ -3675,6 +3733,29 @@ mod tests {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
         }
         assert!(!out.contains("(ready)"), "{out}");
+    }
+
+    #[test]
+    fn exited_agent_row_says_so_with_the_restart_hint() {
+        let mut d = data();
+        d.exited.insert("lead".into());
+        // Its tokens, usage and last seen make room for the hint.
+        let out = render(&d, &Ui::default(), 99, 40);
+        let row = out
+            .lines()
+            .find(|l| l.contains("lead") && l.contains("claude"))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(row.contains("exited"), "{row}");
+        assert!(
+            row.contains("right-click its pane, Restart pane, or"),
+            "{row}"
+        );
+        assert_eq!(
+            exited_hint("lead"),
+            "  right-click its pane, Restart pane, or `jonggrang agent restart lead`"
+        );
+        // Only the exited one.
+        assert_eq!(out.matches("exited").count(), 1, "{out}");
     }
 
     #[test]

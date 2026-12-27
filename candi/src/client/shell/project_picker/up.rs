@@ -201,11 +201,10 @@ pub(in crate::client::shell) fn render_project_up(
     let width = area.width.saturating_sub(4).min(100);
     let x = area.x + (area.width - width) / 2;
     let height = (lines.len() as u16).min(area.height);
-    let mut y = area.y + (area.height - height) / 2;
-    for (text, style) in lines.iter().take(usize::from(height)) {
+    let top = area.y + (area.height - height) / 2;
+    for (y, (text, style)) in (top..).zip(lines.iter().take(usize::from(height))) {
         let shown = crate::client::shell::sessions::truncate_middle(text, usize::from(width));
         put_text(b, x, y, width, &shown, *style);
-        y += 1;
     }
 }
 

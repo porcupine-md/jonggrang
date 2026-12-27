@@ -16,6 +16,12 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   --resume <its session id>`, never `--continue`), and `--pane PANE`
   restarts any pane jonggrang started: an agent, the board or a viewer.
   `agent list` marks such agents `exited` (`harness_exited` in `--json`).
+- candi's pane menu has **Restart pane** on every pane jonggrang started
+  (agents incl. the lead, also after the harness quit; the board; files,
+  git, changes and issues viewers) and **Restart pane (resume chat)** on
+  claude agent panes. It runs at once when the program already quit to a
+  shell, else asks first. The board marks such an agent `exited` with how
+  to restart it.
 
 ## [0.42.0] - 2026-12-27
 

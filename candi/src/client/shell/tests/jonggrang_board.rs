@@ -1162,3 +1162,271 @@ fn pane_and_space_menus_hide_or_show_the_board() {
     let labels = space_menu_labels(&mut state);
     assert!(!labels.iter().any(|l| l.ends_with(" board")), "{labels:?}");
 }
+
+// ───────────── Restart pane ─────────────
+
+fn ledger_row(name: &str, pane_id: &str, kind: &str) -> super::super::jonggrang::LedgerAgent {
+    super::super::jonggrang::LedgerAgent {
+        name: name.into(),
+        pane_id: Some(pane_id.into()),
+        kind: Some(kind.into()),
+        ..Default::default()
+    }
+}
+
+const RESTART: &str = "Restart pane";
+const RESUME: &str = "Restart pane (resume chat)";
+
+fn has(labels: &[String], label: &str) -> bool {
+    labels.iter().any(|candidate| candidate == label)
+}
+
+/// pane_1 agent worker-1 (claude), pane_2 a plain shell, pane_3 the board,
+/// pane_4 the lead whose harness quit (only the ledger places it), pane_5 a
+/// `git` viewer, pane_6 a pi worker, pane_7 a gone agent's old pane.
+fn restart_state(project: &Project) -> ClientShellState {
+    let mut snap = board_snapshot(project, "tab_1");
+    snap.panes.push(pane("pane_2", "tab_1", &project.root()));
+    snap.panes.push(pane("pane_4", "tab_1", &project.root()));
+    let mut viewer = pane("pane_5", "tab_1", &project.root());
+    viewer.title = Some("git".into());
+    snap.panes.push(viewer);
+    snap.panes.push(pane("pane_6", "tab_1", &project.root()));
+    snap.panes.push(pane("pane_7", "tab_1", &project.root()));
+    let mut pi = agent("pane_6", "worker-2");
+    pi.agent = Some("pi".into());
+    snap.agents.push(pi);
+    let mut state = state_with(snap);
+    let mut gone = ledger_row("worker-3", "pane_7", "claude");
+    gone.gone = true;
+    state.jonggrang_ledgers.insert(
+        project.root(),
+        vec![
+            ledger_row("worker-1", "pane_1", "claude"),
+            ledger_row("lead", "pane_4", "claude"),
+            ledger_row("worker-2", "pane_6", "pi"),
+            gone,
+        ],
+    );
+    state
+}
+
+#[test]
+fn restart_pane_items_show_on_jonggrang_panes_only() {
+    let project = Project::new("restart-items");
+    let mut state = restart_state(&project);
+
+    // An agent pane, and the lead after its harness quit to a shell.
+    for pane_id in ["pane_1", "pane_4"] {
+        let labels = menu_labels(&mut state, pane_id);
+        assert!(has(&labels, RESTART), "{pane_id}: {labels:?}");
+        assert!(has(&labels, RESUME), "{pane_id}: {labels:?}");
+    }
+    // A pi agent: no resume.
+    let labels = menu_labels(&mut state, "pane_6");
+    assert!(has(&labels, RESTART), "{labels:?}");
+    assert!(!has(&labels, RESUME), "{labels:?}");
+    // The board and a viewer: restart only.
+    for pane_id in ["pane_3", "pane_5"] {
+        let labels = menu_labels(&mut state, pane_id);
+        assert!(has(&labels, RESTART), "{pane_id}: {labels:?}");
+        assert!(!has(&labels, RESUME), "{pane_id}: {labels:?}");
+    }
+    // A plain shell, and a gone agent's stale pane id: neither.
+    for pane_id in ["pane_2", "pane_7"] {
+        let labels = menu_labels(&mut state, pane_id);
+        assert!(has(&labels, "Show board"), "{pane_id}: {labels:?}");
+        assert!(!has(&labels, RESTART), "{pane_id}: {labels:?}");
+        assert!(!has(&labels, RESUME), "{pane_id}: {labels:?}");
+    }
+}
+
+#[test]
+fn restart_pane_asks_for_the_plan_with_the_right_args() {
+    let project = Project::new("restart-args");
+    let mut state = restart_state(&project);
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+
+    let outcome = activate(&mut state, "pane_4", RESTART);
+    assert_eq!(
+        run_jonggrang(&outcome),
+        vec![(
+            project.root(),
+            args(&[
+                "--json",
+                "agent",
+                "restart",
+                "--pane",
+                "pane_4",
+                "--force",
+                "--dry-run"
+            ])
+        )]
+    );
+    let outcome = activate(&mut state, "pane_1", RESUME);
+    assert_eq!(
+        run_jonggrang(&outcome)[0].1,
+        args(&[
+            "--json",
+            "agent",
+            "restart",
+            "--pane",
+            "pane_1",
+            "--resume",
+            "--force",
+            "--dry-run"
+        ])
+    );
+    let outcome = activate(&mut state, "pane_3", RESTART);
+    assert_eq!(
+        run_jonggrang(&outcome)[0].1,
+        args(&[
+            "--json",
+            "agent",
+            "restart",
+            "--pane",
+            "pane_3",
+            "--force",
+            "--dry-run"
+        ])
+    );
+    // Every command the menu runs passes the server allowlist.
+    for (preview, run) in [("pane_4", false), ("pane_1", true)].map(|(pane_id, resume)| {
+        let confirm = super::super::jonggrang::JonggrangConfirm::restart_pane(
+            project.root(),
+            pane_id.into(),
+            resume,
+        );
+        (confirm.preview_args(), confirm.args)
+    }) {
+        assert!(
+            crate::api::schema::jonggrang_exec_allowed(&preview),
+            "{preview:?}"
+        );
+        assert!(crate::api::schema::jonggrang_exec_allowed(&run), "{run:?}");
+    }
+}
+
+/// Answer the preview job the menu started (in `outcome`) with `stdout`.
+/// Returns the actions the answer produced.
+fn answer_preview(
+    state: &mut ClientShellState,
+    outcome: &ClientShellInput,
+    stdout: &str,
+) -> ClientShellInput {
+    use crate::api::schema::{JonggrangExecOutcome, ResponseResult};
+    let id = outcome
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => {
+                matches!(request.method, Method::JonggrangExec(_)).then(|| request.id.clone())
+            }
+            _ => None,
+        })
+        .expect("preview request");
+    state.handle_endpoint_result(
+        "boot-1",
+        &id,
+        Ok(ResponseResult::JonggrangExecStarted { job: "jg-r".into() }),
+    );
+    let mut tick = ClientShellInput::default();
+    state.tick_jonggrang(
+        std::time::Instant::now() + std::time::Duration::from_secs(1),
+        &mut tick,
+    );
+    let poll_id = tick
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::JonggrangExecResult(params) if params.job == "jg-r" => {
+                    Some(request.id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("poll");
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &poll_id,
+        Ok(ResponseResult::JonggrangExecResult {
+            job: "jg-r".into(),
+            progress: None,
+            outcome: Some(JonggrangExecOutcome {
+                success: true,
+                exit_code: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+            }),
+        }),
+    );
+    ClientShellInput {
+        actions,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn restart_pane_runs_at_once_when_the_program_quit() {
+    let project = Project::new("restart-now");
+    let mut state = restart_state(&project);
+    let outcome = activate(&mut state, "pane_4", RESTART);
+    let answer = answer_preview(
+        &mut state,
+        &outcome,
+        r#"{"dry_run":true,"changes":true,"confirm":false,"what":"agent lead",
+            "lines":["Restart agent lead in its pane (it quit to a shell)"]}"#,
+    );
+    assert!(
+        !matches!(state.overlay, Some(ClientShellOverlay::ConfirmClose(_))),
+        "no confirmation"
+    );
+    assert_eq!(
+        run_jonggrang(&answer),
+        vec![(
+            project.root(),
+            ["agent", "restart", "--pane", "pane_4", "--force"]
+                .map(str::to_owned)
+                .to_vec()
+        )]
+    );
+}
+
+#[test]
+fn restart_pane_confirms_while_the_program_runs() {
+    let project = Project::new("restart-confirm");
+    let mut state = restart_state(&project);
+    let outcome = activate(&mut state, "pane_1", RESUME);
+    let answer = answer_preview(
+        &mut state,
+        &outcome,
+        r#"{"dry_run":true,"changes":true,"confirm":true,"what":"agent worker-1",
+            "lines":["Restart agent worker-1: it still runs and loses its current state (an agent keeps its task and leases)"]}"#,
+    );
+    assert!(run_jonggrang(&answer).is_empty(), "asks first");
+    match &state.overlay {
+        Some(ClientShellOverlay::ConfirmClose(ClientConfirmCloseOverlay {
+            title,
+            detail,
+            jonggrang_confirm: Some(_),
+            ..
+        })) => {
+            assert_eq!(title, "Restart pane (resume chat)?");
+            assert!(detail.contains("loses its current state"), "{detail}");
+            assert!(detail.contains("task and leases"), "{detail}");
+        }
+        other => panic!("confirmation expected: {other:?}"),
+    }
+    let confirm = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        run_jonggrang(&confirm),
+        vec![(
+            project.root(),
+            ["agent", "restart", "--pane", "pane_1", "--resume", "--force"]
+                .map(str::to_owned)
+                .to_vec()
+        )]
+    );
+}
