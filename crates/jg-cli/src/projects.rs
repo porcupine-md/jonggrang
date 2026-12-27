@@ -7,8 +7,9 @@
 //! (candi sessions' spaces, branch clones, the current directory:
 //! [`discover`]); `jonggrang projects add <path>` records one by hand and
 //! `jonggrang projects forget <path>` drops one. `projects ls <dir>` and
-//! `projects new <parent> <name>` ([`browse`]) are the picker's Browse
-//! folder… and New project…, and `projects clone <url>` ([`clone`]) its
+//! `projects new [parent] <name>` ([`browse`]) are the picker's Browse
+//! folder… and New project… (`projects dir` names the projects folder New
+//! project and clone default to), and `projects clone <url>` ([`clone`]) its
 //! git import, run on the server. The JSON
 //! shape is a contract (candi's picker reads it): docs/sessions.md
 //! "Recent projects".
@@ -54,16 +55,26 @@ pub enum ProjectsCmd {
         prefix: Option<String>,
     },
     /// Create a project folder `<parent>/<name>` and run `git init` in it;
-    /// prints its path. An existing non-empty folder is refused.
+    /// prints its path. Without a parent, in the projects folder (see
+    /// `projects dir`; created when missing). An existing non-empty folder
+    /// is refused.
+    #[command(override_usage = "jonggrang projects new [PARENT] <NAME>")]
     New {
-        /// An absolute directory, or `~`/`~/…`.
-        parent: String,
+        /// An absolute directory, or `~`/`~/…` (with NAME); alone: NAME.
+        #[arg(value_name = "PARENT")]
+        first: String,
         /// The folder name (one path component).
-        name: String,
+        #[arg(value_name = "NAME")]
+        second: Option<String>,
     },
-    /// Clone a git repository into the clone folder on this machine
-    /// (`--dir`, else `projects.clone_dir` in the global team file, else
-    /// ~/workspaces) as `<folder>/<repo name>`, and print its path. A clone
+    /// Print the projects folder on this machine, where `projects clone`
+    /// and `projects new` (without a parent) put projects:
+    /// `projects.dir` in the global team file, else `projects.clone_dir`,
+    /// else ~/workspaces (with --json also `home`, `host` and `exists`).
+    Dir,
+    /// Clone a git repository into the projects folder on this machine
+    /// (`--dir`, else `projects.dir` / `projects.clone_dir` in the global
+    /// team file, else ~/workspaces) as `<folder>/<repo name>`, and print its path. A clone
     /// of the same remote already there is reused. Takes https://, http://,
     /// ssh://, git@host:owner/repo, file://, an absolute path or owner/repo
     /// (GitHub). git never prompts for a password.
@@ -369,12 +380,18 @@ where
     json!({ "projects": rows })
 }
 
-/// `jonggrang projects [list|add <path>|forget <path>|ls <dir>|new <parent> <name>|clone <url>]`.
+/// `jonggrang projects [list|add <path>|forget <path>|ls <dir>|new [parent] <name>|dir|clone <url>]`.
 pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
     let cmd = cmd.unwrap_or(ProjectsCmd::List);
     match &cmd {
         ProjectsCmd::Ls { dir, prefix } => return browse::run_ls(dir, prefix.as_deref(), json),
-        ProjectsCmd::New { parent, name } => return browse::run_new(parent, name, json),
+        ProjectsCmd::New { first, second } => {
+            return match second {
+                Some(name) => browse::run_new(Some(first), name, json),
+                None => browse::run_new(None, first, json),
+            }
+        }
+        ProjectsCmd::Dir => return browse::run_dir(json),
         ProjectsCmd::Clone { url, dir, dry_run } => {
             return clone::run(url, dir.as_deref(), *dry_run, json)
         }
@@ -438,7 +455,10 @@ pub fn run(cmd: Option<ProjectsCmd>, json: bool) -> anyhow::Result<i32> {
             }
             Ok(if gone { 0 } else { 1 })
         }
-        ProjectsCmd::Ls { .. } | ProjectsCmd::New { .. } | ProjectsCmd::Clone { .. } => {
+        ProjectsCmd::Ls { .. }
+        | ProjectsCmd::New { .. }
+        | ProjectsCmd::Dir
+        | ProjectsCmd::Clone { .. } => {
             unreachable!("handled above")
         }
     }

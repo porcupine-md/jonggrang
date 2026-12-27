@@ -182,20 +182,32 @@ fn browse_helpers_split_reuse_and_build_args() {
     assert!(open_args("  ").is_err());
 
     assert_eq!(
-        new_args(" shop ", "~").unwrap(),
+        new_args(" shop ", Some("~")).unwrap(),
         ["--json", "projects", "new", "~", "shop"]
     );
-    for bad in ["", "  ", ".", "..", "a/b", "-x", "a\nb"] {
-        assert!(new_args(bad, "~").is_err(), "{bad:?}");
-    }
-    assert!(new_args("shop", "relative").is_err());
-    assert!(new_args("shop", "").is_err());
-
     assert_eq!(
-        default_parent(&[project("/srv/apps/shop", false, None)]),
-        "/srv/apps"
+        new_args(" shop ", None).unwrap(),
+        ["--json", "projects", "new", "shop"]
     );
-    assert_eq!(default_parent(&[]), "~");
+    for bad in ["", "  ", ".", "..", "a/b", "-x", "a\nb"] {
+        assert!(new_args(bad, Some("~")).is_err(), "{bad:?}");
+        assert!(new_args(bad, None).is_err(), "{bad:?}");
+    }
+    assert!(new_args("~x", None).is_err());
+    assert!(new_args("shop", Some("relative")).is_err());
+    assert!(new_args("shop", Some("")).is_err());
+
+    assert_eq!(projects_dir_args(), ["--json", "projects", "dir"]);
+    assert_eq!(
+        parse_projects_dir(r#"{"dir":"/h/ws","home":"/h","host":"box","exists":false}"#),
+        Some(ProjectsDirAnswer {
+            dir: "/h/ws".into(),
+            home: Some("/h".into()),
+            host: Some("box".into()),
+        })
+    );
+    assert_eq!(parse_projects_dir(r#"{"dir":""}"#), None);
+    assert_eq!(parse_projects_dir("error"), None);
 
     assert_eq!(
         parse_ls(
@@ -999,14 +1011,52 @@ fn new_project_is_created_on_the_server() {
     ]));
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down); // Recent, Browse folder…, New project…
-    press(&mut state, KeyCode::Enter);
-    let PickerView::New { parent, .. } = &picker(&state).view else {
-        panic!("new view");
+    let (id, args) = sent_exec(&press(&mut state, KeyCode::Enter));
+    assert_eq!(
+        args,
+        ["--json", "projects", "dir"],
+        "asks the projects folder"
+    );
+    let parent_of = |state: &ClientShellState| match &picker(state).view {
+        PickerView::New { parent, .. } => parent.as_str().to_owned(),
+        other => panic!("new view: {other:?}"),
     };
-    assert_eq!(parent.as_str(), "/srv/apps");
+    assert_eq!(parent_of(&state), "~/workspaces", "the guess");
+    assert!(
+        picker_text(&state).contains("creates ~/workspaces/<name> on this machine"),
+        "{}",
+        picker_text(&state)
+    );
+    answer_job(
+        &mut state,
+        Some(&id),
+        "dir-1",
+        Ok(exec_ok(
+            serde_json::json!({"dir": "/srv/ws", "home": "/srv", "host": "box", "exists": false}),
+        )),
+    );
+    assert_eq!(parent_of(&state), "~/ws", "the server's folder, ~ its home");
     assert!(methods(&press(&mut state, KeyCode::Enter)).is_empty());
     assert!(picker(&state).error.is_some(), "an empty name is refused");
     type_into(&mut state, "fresh");
+    assert!(
+        picker_text(&state).contains("creates ~/ws/fresh on this machine"),
+        "{}",
+        picker_text(&state)
+    );
+    // Untouched, the parent is left to the server (it creates the folder).
+    let (_, args) = sent_exec(&press(&mut state, KeyCode::Enter));
+    assert_eq!(args, ["--json", "projects", "new", "fresh"]);
+    // A typed parent is sent as typed.
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Enter);
+    type_into(&mut state, "fresh");
+    press(&mut state, KeyCode::Tab);
+    for _ in 0.."~/ws".len() {
+        press(&mut state, KeyCode::Backspace);
+    }
+    type_into(&mut state, "/srv/apps");
+    assert!(picker_text(&state).contains("creates /srv/apps/fresh on this machine"));
     let (id, args) = sent_exec(&press(&mut state, KeyCode::Enter));
     assert_eq!(args, ["--json", "projects", "new", "/srv/apps", "fresh"]);
     assert_eq!(picker(&state).busy, Some("Creating…"));

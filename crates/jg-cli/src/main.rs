@@ -294,9 +294,10 @@ enum Cmd {
     /// default), after adding the projects that exist already (candi
     /// sessions' spaces, `<repo>.clones/*`, the current directory); `add
     /// <path>` records one by hand, `forget <path>` drops one; `ls <dir>`
-    /// and `new <parent> <name>` browse and create folders here (the candi
+    /// and `new [parent] <name>` browse and create folders here (the candi
     /// picker's Browse folder… / New project…); `clone <url> [--dir D]`
-    /// clones a git repository into ~/workspaces here. Projects
+    /// clones a git repository into the projects folder here (`dir`
+    /// prints it: ~/workspaces unless set). Projects
     /// whose directory is gone are skipped. `--json`: the shape in
     /// docs/sessions.md.
     Projects {

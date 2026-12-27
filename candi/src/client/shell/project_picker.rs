@@ -14,8 +14,10 @@
 //! and a client of `jonggrang attach --remote` alike: Browse's completion
 //! asks `jonggrang --json projects ls <dir> [--prefix=…]` (debounced while
 //! typing, answers reused while the typed name only grows) and ↵ checks the
-//! folder the same way; New project runs `jonggrang --json projects new
-//! <parent> <name>`, which creates the folder and runs `git init`. Paths are
+//! folder the same way; New project asks `jonggrang --json projects dir`
+//! (the server's projects folder, ~/workspaces unless set: the parent it
+//! shows) and runs `jonggrang --json projects new [<parent>] <name>`, which
+//! creates the folder and runs `git init` (no parent: in that folder). Paths are
 //! typed as the server sees them (`~` is the server's home). Browse and New
 //! project are hidden only when the endpoint cannot run jonggrang (another
 //! machine picked in the sidebar, an old server, the Recent query failed).
@@ -248,6 +250,10 @@ pub(in crate::client::shell) enum PickerView {
         name: TextEditor,
         parent: TextEditor,
         focus: NewField,
+        /// The parent was typed in: ↵ sends it. Untouched, it shows the
+        /// server's projects folder and ↵ leaves it out (the server picks
+        /// that folder and creates it when missing).
+        parent_edited: bool,
     },
     /// "Clone from git…": the repository URL, and where the server says it
     /// would land (`projects clone --dry-run`, asked while typing).
@@ -302,6 +308,8 @@ pub(crate) enum FilesQuery {
     Create { seq: u64 },
     /// Clone from git: where would `url` land (`projects clone --dry-run`).
     ClonePlan { seq: u64, url: String },
+    /// New project: the server's projects folder (`projects dir`).
+    ProjectsDir { seq: u64 },
 }
 
 impl FilesQuery {
@@ -310,6 +318,7 @@ impl FilesQuery {
             FilesQuery::List { seq, .. }
             | FilesQuery::Open { seq }
             | FilesQuery::Create { seq }
+            | FilesQuery::ProjectsDir { seq }
             | FilesQuery::ClonePlan { seq, .. } => *seq,
         }
     }
@@ -340,7 +349,8 @@ pub(in crate::client::shell) struct ProjectPickerOverlay {
     pub(in crate::client::shell) pending: Option<FilesQuery>,
     /// "Opening…" / "Creating…" while ↵ waits for the server.
     pub(in crate::client::shell) busy: Option<&'static str>,
-    /// The server's clone folder, from the last `projects clone --dry-run`.
+    /// The server's projects folder (clone and New project), from the last
+    /// `projects dir` or `projects clone --dry-run`.
     pub(in crate::client::shell) clone_dir: Option<String>,
     /// The server's host name, from the same answer.
     pub(in crate::client::shell) host: Option<String>,
@@ -477,15 +487,77 @@ impl ProjectPickerOverlay {
         self.browse_changed(std::time::Duration::ZERO);
     }
 
+    /// "New project…": the parent shows the server's projects folder (the
+    /// last one known, else `~/workspaces`) and asks the server for it.
     fn open_new(&mut self) {
-        let parent = default_parent(self.recent_projects());
+        let parent = self.projects_dir_shown();
         self.view = PickerView::New {
             name: TextEditor::default(),
             parent: TextEditor::new(&parent, false),
             focus: NewField::Name,
+            parent_edited: false,
         };
         self.error = None;
         self.busy = None;
+        let query = FilesQuery::ProjectsDir { seq: self.seq() };
+        self.outbox = Some((query, projects_dir_args(), std::time::Instant::now()));
+    }
+
+    /// The server's projects folder, `~` for its home (`~/workspaces`
+    /// until the server names it).
+    fn projects_dir_shown(&self) -> String {
+        self.clone_dir
+            .as_deref()
+            .map(|dir| crate::client::shell::sessions::shorten_home(dir, &self.home))
+            .unwrap_or_else(|| "~/workspaces".to_owned())
+    }
+
+    /// `projects dir` answered: show the server's folder unless the parent
+    /// was typed in.
+    pub(in crate::client::shell) fn set_projects_dir(&mut self, answer: ProjectsDirAnswer) {
+        if let Some(home) = answer.home.filter(|h| !h.is_empty()) {
+            self.home = PathBuf::from(home);
+        }
+        if answer.host.is_some() {
+            self.host = answer.host;
+        }
+        self.clone_dir = Some(answer.dir);
+        let shown = self.projects_dir_shown();
+        if let PickerView::New {
+            parent,
+            parent_edited: false,
+            ..
+        } = &mut self.view
+        {
+            *parent = TextEditor::new(&shown, false);
+        }
+    }
+
+    /// Where the server is, for the dim lines: this machine, or (a client
+    /// of `attach --remote`) its host name.
+    fn place(&self) -> String {
+        match (self.remote_client, self.host.as_deref()) {
+            (false, _) => "this machine".to_owned(),
+            (true, Some(host)) if !host.is_empty() => host.to_owned(),
+            (true, _) => "the server".to_owned(),
+        }
+    }
+
+    /// New project's dim line: `creates ~/workspaces/<name> on this machine`.
+    pub(in crate::client::shell) fn new_hint(&self) -> String {
+        let PickerView::New { name, parent, .. } = &self.view else {
+            return String::new();
+        };
+        let name = match name.as_str().trim() {
+            "" => "<name>",
+            typed => typed,
+        };
+        let parent = parent.as_str().trim();
+        let parent = match parent.trim_end_matches('/') {
+            "" if parent.starts_with('/') => "",
+            trimmed => trimmed,
+        };
+        format!("creates {parent}/{name} on {}", self.place())
     }
 
     /// "Clone from git…": the URL input, prefilled with `url` (`e` edit
@@ -526,11 +598,7 @@ impl ProjectPickerOverlay {
             return String::new();
         };
         let short = |path: &str| crate::client::shell::sessions::shorten_home(path, &self.home);
-        let place = match (self.remote_client, self.host.as_deref()) {
-            (false, _) => "this machine".to_owned(),
-            (true, Some(host)) if !host.is_empty() => host.to_owned(),
-            (true, _) => "the server".to_owned(),
-        };
+        let place = self.place();
         let url = input.as_str().trim();
         if let Some(plan) = plan.as_ref().filter(|plan| plan.url == url) {
             if plan.existing {
@@ -541,11 +609,7 @@ impl ProjectPickerOverlay {
             }
             return format!("clones into {} on {place}", short(&plan.path));
         }
-        let dir = self
-            .clone_dir
-            .as_deref()
-            .map(short)
-            .unwrap_or_else(|| "~/workspaces".to_owned());
+        let dir = self.projects_dir_shown();
         let name = if url.is_empty() {
             "<name>".to_owned()
         } else {
@@ -815,6 +879,7 @@ impl ProjectPickerOverlay {
             name,
             parent,
             focus,
+            parent_edited,
         } = &mut self.view
         else {
             return KeyResult::Ignored;
@@ -836,7 +901,8 @@ impl ProjectPickerOverlay {
                 return KeyResult::Repaint;
             }
             KeyCode::Enter => {
-                match new_args(name.as_str(), parent.as_str()) {
+                let parent = parent_edited.then_some(parent.as_str());
+                match new_args(name.as_str(), parent) {
                     Ok(args) => {
                         let query = FilesQuery::Create { seq: self.seq() };
                         self.send_now(query, args, "Creating…");
@@ -853,6 +919,7 @@ impl ProjectPickerOverlay {
         };
         if field.handle_key(key) == Some(true) {
             self.error = None;
+            *parent_edited |= *focus == NewField::Parent;
         }
         KeyResult::Repaint
     }
@@ -877,10 +944,15 @@ impl ProjectPickerOverlay {
                 name,
                 parent,
                 focus,
+                parent_edited,
             } => {
                 match focus {
                     NewField::Name => name.insert(text),
-                    NewField::Parent => parent.insert(text),
+                    NewField::Parent => {
+                        let changed = parent.insert(text);
+                        *parent_edited |= changed;
+                        changed
+                    }
                 };
             }
             PickerView::Clone { input, .. } => {
@@ -1071,9 +1143,13 @@ pub(in crate::client::shell) fn open_args(typed: &str) -> Result<Vec<String>, St
     }
 }
 
-/// ↵ in New project: `--json projects new <parent> <name>`, the name and
+/// ↵ in New project: `--json projects new [<parent>] <name>`, the name and
 /// parent checked first (the server checks again and creates the folder).
-pub(in crate::client::shell) fn new_args(name: &str, parent: &str) -> Result<Vec<String>, String> {
+/// No parent: the server's projects folder.
+pub(in crate::client::shell) fn new_args(
+    name: &str,
+    parent: Option<&str>,
+) -> Result<Vec<String>, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("type a project name".to_owned());
@@ -1087,7 +1163,14 @@ pub(in crate::client::shell) fn new_args(name: &str, parent: &str) -> Result<Vec
     if name.chars().any(char::is_control) {
         return Err("a project name cannot hold control characters".to_owned());
     }
-    let parent = parent.trim();
+    if name.starts_with('~') && parent.is_none() {
+        return Err("a project name cannot start with `~`".to_owned());
+    }
+    let Some(parent) = parent.map(str::trim) else {
+        return Ok(["--json", "projects", "new", name]
+            .map(str::to_owned)
+            .to_vec());
+    };
     if parent.is_empty() {
         return Err("type the folder to create it in".to_owned());
     }
@@ -1194,15 +1277,31 @@ pub(in crate::client::shell) fn complete_dir(typed: &str, matches: &[String]) ->
     }
 }
 
-/// "New project…"'s default parent: the parent of the most recent project,
-/// else the server's home (`~`).
-pub(in crate::client::shell) fn default_parent(recent: &[RecentProject]) -> String {
-    recent
-        .first()
-        .and_then(|project| Path::new(&project.path).parent())
-        .filter(|parent| parent.is_absolute())
-        .map(|parent| parent.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "~".to_owned())
+/// `--json projects dir` (New project's default folder).
+pub(in crate::client::shell) fn projects_dir_args() -> Vec<String> {
+    ["--json", "projects", "dir"].map(str::to_owned).to_vec()
+}
+
+/// `projects dir`'s answer: `{dir, home, host, exists}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) struct ProjectsDirAnswer {
+    pub(in crate::client::shell) dir: String,
+    pub(in crate::client::shell) home: Option<String>,
+    pub(in crate::client::shell) host: Option<String>,
+}
+
+pub(in crate::client::shell) fn parse_projects_dir(stdout: &str) -> Option<ProjectsDirAnswer> {
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let dir = v.get("dir")?.as_str()?.to_owned();
+    if dir.is_empty() {
+        return None;
+    }
+    let text = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_owned);
+    Some(ProjectsDirAnswer {
+        dir,
+        home: text("home"),
+        host: text("host"),
+    })
 }
 
 impl ClientShellState {
@@ -1391,6 +1490,13 @@ impl ClientShellState {
                             existing: answer.existing,
                         });
                     }
+                }
+                return (true, Vec::new());
+            }
+            FilesQuery::ProjectsDir { .. } => {
+                // An old server or a failure keeps the guess (~/workspaces).
+                if let Some(answer) = stdout.as_deref().and_then(parse_projects_dir) {
+                    picker.set_projects_dir(answer);
                 }
                 return (true, Vec::new());
             }

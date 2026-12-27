@@ -78,6 +78,11 @@ fn server_path(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// A new project's folder name for `projects new`: one path component.
+fn folder_name(name: &str) -> bool {
+    operand(name) && !matches!(name, "." | "..") && !name.contains(['/', '\\'])
+}
+
 /// Longest URL `projects clone` takes.
 pub const MAX_CLONE_URL_BYTES: usize = 2048;
 
@@ -178,8 +183,9 @@ fn quote_value(arg: &str, prefix: &str) -> bool {
 ///   never a flag; at most [`MAX_QUOTE_BYTES`])
 /// - project picker: `--json projects` (the Recent list), `--json projects
 ///   ls PATH [--prefix=NAME]` (Browse folder… completion), `--json projects
-///   new PATH NAME` (New project…; PATH absolute or `~`/`~/…`, NAME one
-///   folder name), `--json projects clone URL [--dir PATH] [--dry-run]`
+///   new [PATH] NAME` (New project…; PATH absolute or `~`/`~/…`, NAME one
+///   folder name; without PATH the server's projects folder), `--json
+///   projects dir` (that folder, shown in New project…), `--json projects clone URL [--dir PATH] [--dry-run]`
 ///   (git import, or with `--dry-run` only its target folder, shown while
 ///   the URL is typed; URL checked by [`clone_url`]), and `up --session
 ///   SESSION --no-interactive` (start, or focus, the team of the picked
@@ -227,12 +233,11 @@ pub fn jonggrang_exec_allowed(args: &[String]) -> bool {
                     p.len() <= 255 && !p.contains('/') && !p.chars().any(char::is_control)
                 })
         }
-        ["--json", "projects", "new", parent, name] => {
-            server_path(parent)
-                && operand(name)
-                && !matches!(*name, "." | "..")
-                && !name.contains(['/', '\\'])
-        }
+        ["--json", "projects", "new", parent, name] => server_path(parent) && folder_name(name),
+        // No parent: the server's projects folder. A lone `~…` is a
+        // parent typed without a name, never a folder name.
+        ["--json", "projects", "new", name] => folder_name(name) && !name.starts_with('~'),
+        ["--json", "projects", "dir"] => true,
         ["--json", "projects", "clone", url] => clone_url(url),
         ["--json", "projects", "clone", url, "--dir", dir] => clone_url(url) && server_path(dir),
         ["--json", "projects", "clone", url, "--dry-run"] => clone_url(url),
@@ -547,6 +552,8 @@ mod tests {
             &["--json", "projects", "ls", "/srv", "--prefix=-x"],
             &["--json", "projects", "new", "~", "shop"],
             &["--json", "projects", "new", "/srv/apps", "my shop"],
+            &["--json", "projects", "new", "shop"],
+            &["--json", "projects", "dir"],
         ] {
             assert!(allowed(args), "{args:?}");
         }
@@ -572,6 +579,11 @@ mod tests {
             &["--json", "projects", "new", "~", ""],
             &["--json", "projects", "new", "~", "a\nb"],
             &["--json", "projects", "new", "~", "a", "b"],
+            &["--json", "projects", "new", "~/x"],
+            &["--json", "projects", "new", "-x"],
+            &["--json", "projects", "new", ".."],
+            &["--json", "projects", "new", "a/b"],
+            &["--json", "projects", "dir", "x"],
             &["--json", "projects", "add", "/srv"],
             &["--json", "projects", "forget", "/srv"],
         ] {

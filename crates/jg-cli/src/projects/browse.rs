@@ -1,4 +1,4 @@
-//! `jonggrang projects ls|new`: candi's "Open project" picker browses and
+//! `jonggrang projects ls|new|dir`: candi's "Open project" picker browses and
 //! creates folders on the server through these (run with `jonggrang.exec`),
 //! so a client of `jonggrang attach --remote` sees the server's filesystem,
 //! where the team runs. The JSON shapes are a contract with
@@ -95,11 +95,25 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
 }
 
 /// `new`: create `<parent>/<name>` (an existing empty folder is reused, a
-/// non-empty one refused) and run `git init` in it.
-pub fn new(parent: &str, name: &str, home: &Path) -> anyhow::Result<Value> {
+/// non-empty one refused) and run `git init` in it. `projects_dir` (the
+/// projects folder, see [`dir`]) is created when it is the parent and
+/// missing; `parent: None` means it.
+pub fn new(
+    parent: Option<&str>,
+    name: &str,
+    home: &Path,
+    projects_dir: &Path,
+) -> anyhow::Result<Value> {
     let name = name.trim();
     check_name(name)?;
-    let parent = folder(parent, home)?;
+    let wanted = match parent {
+        Some(typed) => expand(typed.trim(), home),
+        None => projects_dir.to_path_buf(),
+    };
+    if wanted == projects_dir {
+        super::clone::ensure_dir(projects_dir)?;
+    }
+    let parent = folder(&wanted.to_string_lossy(), home)?;
     let path = parent.join(name);
     if path.exists() {
         let empty = path.is_dir()
@@ -136,9 +150,33 @@ pub fn run_ls(dir: &str, prefix: Option<&str>, json: bool) -> anyhow::Result<i32
     Ok(0)
 }
 
-/// `jonggrang projects new <parent> <name>`.
-pub fn run_new(parent: &str, name: &str, json: bool) -> anyhow::Result<i32> {
-    let doc = new(parent, name, &home())?;
+/// `dir`: the projects folder (`{dir, home, host, exists}`).
+pub fn dir(projects_dir: &Path, home: &Path, host: &str) -> Value {
+    json!({
+        "dir": projects_dir,
+        "home": home,
+        "host": host,
+        "exists": projects_dir.is_dir(),
+    })
+}
+
+/// `jonggrang projects dir`.
+pub fn run_dir(json: bool) -> anyhow::Result<i32> {
+    let home = home();
+    let projects_dir = super::clone::projects_dir(&home)?;
+    if json {
+        crate::task::print_json(&dir(&projects_dir, &home, &super::clone::host_name()));
+    } else {
+        println!("{}", projects_dir.display());
+    }
+    Ok(0)
+}
+
+/// `jonggrang projects new [<parent>] <name>`.
+pub fn run_new(parent: Option<&str>, name: &str, json: bool) -> anyhow::Result<i32> {
+    let home = home();
+    let projects_dir = super::clone::projects_dir(&home)?;
+    let doc = new(parent, name, &home, &projects_dir)?;
     if json {
         crate::task::print_json(&doc);
     } else {
@@ -211,6 +249,8 @@ mod tests {
     fn new_creates_inits_and_refuses_a_full_folder() {
         let t = tmp();
         let base = t.path();
+        let pd = base.join("workspaces");
+        let new = |parent: &str, name: &str, home: &Path| new(Some(parent), name, home, &pd);
         let doc = new("~", "shop", base).unwrap();
         let path = PathBuf::from(doc["path"].as_str().unwrap());
         assert!(path.is_dir());
@@ -228,5 +268,25 @@ mod tests {
         }
         assert!(new("relative", "p", base).is_err());
         assert!(new("/nonexistent-parent-dir-x", "p", base).is_err());
+        assert!(!pd.exists(), "only the projects folder is created");
+    }
+
+    #[test]
+    fn new_without_a_parent_creates_in_the_projects_folder() {
+        let t = tmp();
+        let base = t.path();
+        let pd = base.join("ws/deeper");
+        let doc = new(None, "app", base, &pd).unwrap();
+        assert_eq!(doc["path"], pd.join("app").display().to_string());
+        assert!(pd.join("app").is_dir());
+        // The projects folder typed out is created as well.
+        let other = base.join("w2");
+        let typed = other.display().to_string();
+        assert!(new(Some(&typed), "b", base, &other).is_ok());
+        let doc = dir(&pd, base, "box");
+        assert_eq!(doc["dir"], pd.display().to_string());
+        assert_eq!(doc["host"], "box");
+        assert_eq!(doc["exists"], true);
+        assert_eq!(dir(&base.join("nope"), base, "")["exists"], false);
     }
 }

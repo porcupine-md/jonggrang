@@ -1510,7 +1510,10 @@ fn render_project_picker(
                 Some(("path", input)),
             )
         }
-        PickerView::New { .. } => ("New project", "tab next field  ↵ create  esc back", None),
+        PickerView::New { .. } => {
+            lines.push(line(format!("  {}", v.new_hint()), dim));
+            ("New project", "tab next field  ↵ create  esc back", None)
+        }
         PickerView::Clone { input, .. } => {
             lines.push(line(format!("  {}", v.clone_hint()), dim));
             (
@@ -1557,6 +1560,7 @@ fn render_project_picker(
                 name,
                 parent,
                 focus,
+                ..
             },
             None,
         ) => {

@@ -1,8 +1,10 @@
 //! `jonggrang projects clone <url> [--dir <path>]`: the Open project
 //! picker's git import, run on the server (through `jonggrang.exec`, so a
 //! client of `attach --remote` clones on the host where the team runs).
-//! The repository lands in `<clone dir>/<repo name>`: `--dir`, else
-//! `projects.clone_dir` in the global team file, else `~/workspaces`. git
+//! The repository lands in `<projects dir>/<repo name>`: `--dir`, else
+//! `projects.dir` (or the older `projects.clone_dir`) in the global team
+//! file, else `~/workspaces`; `projects new` without a parent uses the same
+//! folder. git
 //! never waits for a password (no terminal prompt, no askpass, ssh in batch
 //! mode) and is killed after [`TIMEOUT`]. Docs: docs/sessions.md "Clone a
 //! repository".
@@ -199,16 +201,27 @@ pub fn target(git: &Path, base: &Path, name: &str, url: &str) -> anyhow::Result<
     )
 }
 
-/// `projects.clone_dir` from the team file `file` (lenient: an unreadable
-/// file or one without the key gives `None`).
+/// The projects folder from the team file `file`: `projects.dir`, else
+/// the older `projects.clone_dir` (lenient: an unreadable file or one
+/// without either key gives `None`).
 pub fn configured_dir(file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
     let v: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-    v.get("projects")?
-        .get("clone_dir")?
-        .as_str()
-        .map(str::to_string)
-        .filter(|s| !s.trim().is_empty())
+    let projects = v.get("projects")?;
+    ["dir", "clone_dir"].iter().find_map(|key| {
+        projects
+            .get(key)?
+            .as_str()
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
+    })
+}
+
+/// The projects folder on this machine with no `--dir`: the global team
+/// file's setting, else [`DEFAULT_DIR`] (`~` expanded with `home`).
+pub fn projects_dir(home: &Path) -> anyhow::Result<PathBuf> {
+    let config = crate::team::global_path().and_then(|f| configured_dir(&f));
+    clone_dir(None, config, home)
 }
 
 /// The clone folder: `flag`, else `config`, else [`DEFAULT_DIR`], with `~`
@@ -230,7 +243,7 @@ pub fn clone_dir(
 }
 
 /// Create `dir` (and its parents) with mode 0755 when missing.
-fn ensure_dir(dir: &Path) -> anyhow::Result<()> {
+pub fn ensure_dir(dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     if dir.is_dir() {
         return Ok(());
@@ -686,6 +699,10 @@ mod tests {
         let f = t.path().join("jonggrang.yaml");
         std::fs::write(&f, "# mine\nprojects:\n  clone_dir: ~/code # here\n").unwrap();
         assert_eq!(configured_dir(&f).as_deref(), Some("~/code"));
+        std::fs::write(&f, "projects:\n  clone_dir: ~/old\n  dir: ~/new\n").unwrap();
+        assert_eq!(configured_dir(&f).as_deref(), Some("~/new"), "dir wins");
+        std::fs::write(&f, "projects:\n  dir: ''\n  clone_dir: ~/old\n").unwrap();
+        assert_eq!(configured_dir(&f).as_deref(), Some("~/old"));
         std::fs::write(&f, "max_agents: 3\n").unwrap();
         assert_eq!(configured_dir(&f), None);
         assert_eq!(configured_dir(&t.path().join("missing.yaml")), None);

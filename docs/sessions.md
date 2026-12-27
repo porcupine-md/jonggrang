@@ -241,7 +241,8 @@ jonggrang projects --json          # the shape below
 jonggrang projects add <path>      # record a project (a folder with .jonggrang/) by hand
 jonggrang projects forget <path>   # drop one (its files are not touched)
 jonggrang projects ls <dir> [--prefix P]   # sub-folders of dir (the picker's Browse)
-jonggrang projects new <parent> <name>     # create a project folder + git init (New project)
+jonggrang projects new [<parent>] <name>   # create a project folder + git init (New project)
+jonggrang projects dir                     # the projects folder (~/workspaces unless set)
 jonggrang projects clone <url> [--dir D] [--dry-run]   # git clone into ~/workspaces/<repo> (git import)
 ```
 
@@ -251,8 +252,19 @@ starts with `.`. With `--json`: `{"home", "dir" (canonical), "entries":
 [{"name", "project" (holds .jonggrang/), "git" (holds .git)}], "truncated"}`.
 `projects new` checks the name (one folder name, no leading `-`), creates
 the folder (an empty existing one is reused, a non-empty one refused), runs
-`git init` and prints the path (`--json`: `{"path", "git"}`). candi's picker
-runs both on the server through `jonggrang.exec`.
+`git init` and prints the path (`--json`: `{"path", "git"}`). Without
+`<parent>` it creates the project in the projects folder.
+
+The **projects folder** is where both `projects new` (without a parent) and
+`projects clone` put projects: `projects.dir` in the global team file
+(`~/.config/jonggrang/jonggrang.yaml`, see
+[teams.md](teams.md#global-team-config)), else the older key
+`projects.clone_dir` (still read), else `~/workspaces`. It is created (mode
+0755) when a project goes into it and it is missing. `projects dir` prints
+it (`--json`: `{"dir", "home", "host", "exists"}`).
+
+candi's picker runs `ls`, `new` and `dir` on the server through
+`jonggrang.exec`.
 
 `projects` works anywhere: it needs no project and ignores `--root`. With
 no list file yet it prints `{"projects": []}` and exits 0.
@@ -304,10 +316,10 @@ jonggrang --json projects clone https://gitlab.com/me/app
 # {"path": "/home/me/workspaces/app", "name": "app", "existing": false, "url": "https://gitlab.com/me/app"}
 ```
 
-- **Where**: `<clone folder>/<repo name>`. The clone folder is `--dir`,
-  else `projects.clone_dir` in the global team file
-  (`~/.config/jonggrang/jonggrang.yaml`, see [teams.md](teams.md#global-team-config)),
-  else `~/workspaces`; it is created (mode 0755) when missing. The repo
+- **Where**: `<folder>/<repo name>`. The folder is `--dir`, else the
+  projects folder (`projects.dir`, else `projects.clone_dir`, in the global
+  team file; else `~/workspaces`, see [Recent projects](#recent-projects));
+  it is created (mode 0755) when missing. The repo
   name is the URL's last path segment without `.git`, other characters
   than `A-Z a-z 0-9 . _ -` turned into `-`.
 - **Already there**: when that folder is a clone of the same remote
@@ -331,7 +343,7 @@ jonggrang --json projects clone https://gitlab.com/me/app
   given to git, the shorthand expanded).
 - `--dry-run` clones and creates nothing: it prints the folder a clone
   would get (or the existing clone, with `"existing": true`). With `--json`
-  it adds `"clone_dir"` (the clone folder, `~` expanded), `"host"` (this
+  it adds `"clone_dir"` (the folder it clones into, `~` expanded), `"host"` (this
   machine's host name) and `"dry_run": true`. candi's picker asks it while
   you type a URL.
 
@@ -350,9 +362,15 @@ layout's **+ new workspace**) opens the **Open project** picker:
   `No recent projects yet: Browse folder… or New project…`.
 - **Browse folder…** starts at the server's home folder (`~/`): `tab`
   completes, `↑` `↓` pick, `↵` opens.
-- **New project…** asks a name and a folder (default: the folder of your
-  most recent project, else `~`), creates it on the server and runs
-  `git init`. An existing empty folder is used; a non-empty one is refused.
+- **New project…** asks a name and a folder: the server's projects folder
+  (`~/workspaces` unless `projects.dir` says otherwise, from `jonggrang
+  --json projects dir`), which you can edit. A dim line says where it goes,
+  `creates ~/workspaces/<name> on this machine` (on a client of `attach
+  --remote`: the server's host name). `↵` creates the folder on the server
+  (the projects folder too, when missing) and runs `git init`. An existing
+  empty folder is used; a non-empty one is refused.
+
+  ![New project: name fresh, in ~/workspaces, and the dim line creates ~/workspaces/fresh on this machine; tab next field, ↵ create, esc back](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-new-project.png)
 - **Clone from git…** asks for a repository (`https://…`, `git@host:owner/repo`,
   `owner/repo` …, the forms of [Clone a repository](#clone-a-repository)).
   A dim line under it says where it goes, `clones into
@@ -425,7 +443,7 @@ live progress lines (`Receiving objects: 42% …`), while the server runs
 `jonggrang --json projects clone <url>`. When the clone is done the same
 space goes on with "Initializing <name>… (jonggrang up)" and the team
 starts exactly as for a stopped project (default team, this session). When
-the repository was already cloned in the clone folder (`existing`), nothing
+the repository was already cloned in the projects folder (`existing`), nothing
 is cloned: a one-line notice says so and the clone is opened.
 
 | Clone from git… | Cloning |
@@ -433,7 +451,7 @@ is cloned: a one-line notice says so and the clone is opened.
 | ![Clone from git: Repository URL or owner/repo, with file:///srv/git/hello.git typed and the dim line clones into ~/workspaces/hello on this machine; ↵ clone and open, esc back](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-clone.png) | ![A new space hello, focused, shows Cloning hello… with a spinner, the URL, and git's progress: Cloning into ~/workspaces/hello, Enumerating, Counting and Compressing objects](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/project-picker-cloning.png) |
 
 The e2e scenario `project-picker` clones a `file://` repository this way
-into the sandbox's `projects.clone_dir`, opens the same URL again (the
+into the sandbox's projects folder (`projects.dir`), opens the same URL again (the
 existing clone, no second folder) and checks that a refused URL
 (`ext::foo`) only shows the error.
 
@@ -453,10 +471,10 @@ login`), with three keys:
 Everything the picker does runs on the candi server, where the team runs:
 Recent, the space's folder, `up`, and also **Browse folder…** and **New
 project…**, which ask the server's jonggrang (`jonggrang --json projects
-ls <dir>` while you type, `jonggrang --json projects new <parent> <name>` to
-create), and **Clone from git…** (`jonggrang --json projects clone <url>
+ls <dir>` while you type, `jonggrang --json projects dir` for the default
+folder, `jonggrang --json projects new [<parent>] <name>` to create), and **Clone from git…** (`jonggrang --json projects clone <url>
 [--dry-run]`, see [Clone a repository](#clone-a-repository)), which clones
-into the host's clone folder. So a client of `jonggrang attach --remote` (say a Mac attached to a
+into the host's projects folder. So a client of `jonggrang attach --remote` (say a Mac attached to a
 Linux host) browses and creates folders on the remote host, and paths are
 typed as the host sees them (`~` is the host's home). With another machine
 picked in the sidebar the picker shows no Recent, Browse, New project or Clone from git…
