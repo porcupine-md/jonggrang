@@ -1625,7 +1625,9 @@ fn render_local_mcp_confirm(
     now: std::time::Instant,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    use crate::client::shell::overlay_input::local_mcp_confirm::CONFIRM_HINT;
+    use crate::client::shell::overlay_input::local_mcp_confirm::{
+        CONFIRM_HINT_ALLOW, CONFIRM_HINT_DENY,
+    };
     let ask = v.pending.first()?;
     let width = 72.min(b.area.width.saturating_sub(4));
     let wrap = width.saturating_sub(4) as usize;
@@ -1679,16 +1681,29 @@ fn render_local_mcp_confirm(
             *style,
         );
     }
+    // The allow keys are dead (and drawn dim) until the request is armed.
+    let live = Style::default()
+        .fg(p.text)
+        .bg(p.panel_bg)
+        .add_modifier(Modifier::BOLD);
+    let armed = v.armed_at.is_some_and(|at| now >= at);
+    let allow = format!(" {CONFIRM_HINT_ALLOW}   ");
     put_text(
         b,
         i.x,
         i.y + 1 + n,
         i.width,
-        &format!(" {CONFIRM_HINT}"),
-        Style::default()
-            .fg(p.text)
-            .bg(p.panel_bg)
-            .add_modifier(Modifier::BOLD),
+        &allow,
+        if armed { live } else { dim },
+    );
+    let skip = (allow.chars().count() as u16).min(i.width);
+    put_text(
+        b,
+        i.x + skip,
+        i.y + 1 + n,
+        i.width - skip,
+        CONFIRM_HINT_DENY,
+        live,
     );
     Some(OverlayRender {
         area: q,

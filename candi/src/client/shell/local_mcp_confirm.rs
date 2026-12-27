@@ -38,6 +38,11 @@ pub(in crate::client::shell) const TOKEN_ENV: &str = "JG_LOCAL_MCP_CONFIRM_TOKEN
 const RECONNECT: Duration = Duration::from_secs(3);
 /// What `secs` means when the broker leaves it out.
 const DEFAULT_SECS: u64 = 60;
+/// How long the allow keys (Enter, t, a) stay dead after a request becomes
+/// the one shown. The prompt opens asynchronously, maybe mid-typing: a key
+/// meant for a pane must not approve a call the user never saw. Esc (deny)
+/// is live at once.
+pub(in crate::client::shell) const ARM_DELAY: Duration = Duration::from_millis(700);
 
 /// One held tool call, as the broker described it. `agent` and `task` are
 /// what the server reported: shown, never trusted.
@@ -116,6 +121,11 @@ impl ConfirmAnswer {
             KeyCode::Esc => Some(Self::Deny),
             _ => None,
         }
+    }
+
+    /// True for the answers that allow the call (held back until armed).
+    pub(in crate::client::shell) fn allows(self) -> bool {
+        !matches!(self, Self::Deny)
     }
 }
 
@@ -271,6 +281,10 @@ pub(in crate::client::shell) struct LocalMcpConfirm {
     pending: Vec<ConfirmAsk>,
     /// The countdown last drawn, to repaint once a second.
     shown_secs: Option<u64>,
+    /// The request shown and when its allow keys arm.
+    front: Option<(u64, Instant)>,
+    /// Whether the hint was last drawn armed, to repaint when it arms.
+    shown_armed: bool,
 }
 
 impl LocalMcpConfirm {
@@ -314,6 +328,25 @@ impl LocalMcpConfirm {
         }
     }
 
+    /// Note a new request at the front: its allow keys arm after
+    /// [`ARM_DELAY`] from `now`.
+    pub(in crate::client::shell) fn refresh_front(&mut self, now: Instant) {
+        let id = self.pending.first().map(|p| p.id);
+        if self.front.map(|(f, _)| f) != id {
+            self.front = id.map(|id| (id, now + ARM_DELAY));
+        }
+    }
+
+    /// When the front request's allow keys arm.
+    pub(in crate::client::shell) fn armed_at(&self) -> Option<Instant> {
+        self.front.map(|(_, at)| at)
+    }
+
+    /// Whether the front request's allow keys are live at `now`.
+    pub(in crate::client::shell) fn armed(&self, now: Instant) -> bool {
+        self.armed_at().is_some_and(|at| now >= at)
+    }
+
     /// Drop requests past their deadline (the broker has denied them);
     /// true when the queue changed.
     pub(in crate::client::shell) fn expire(&mut self, now: Instant) -> bool {
@@ -340,11 +373,15 @@ impl LocalMcpConfirm {
 pub(in crate::client::shell) struct LocalMcpConfirmOverlay {
     pub(in crate::client::shell) pending: Vec<ConfirmAsk>,
     pub(in crate::client::shell) covered: Option<Box<ClientShellOverlay>>,
+    /// When the allow keys arm (drawn dimmed until then).
+    pub(in crate::client::shell) armed_at: Option<Instant>,
 }
 
-/// The overlay's key hints.
-pub(in crate::client::shell) const CONFIRM_HINT: &str =
-    "↵ allow once   t this tool 10 min   a until detach   esc deny";
+/// The overlay's allow-key hints, dimmed until armed.
+pub(in crate::client::shell) const CONFIRM_HINT_ALLOW: &str =
+    "↵ allow once   t this tool 10 min   a until detach";
+/// The overlay's deny-key hint, always live.
+pub(in crate::client::shell) const CONFIRM_HINT_DENY: &str = "esc deny";
 
 impl ClientShellState {
     /// Timer tick: connect on first use, take the broker's events, expire
@@ -369,6 +406,12 @@ impl ClientShellState {
             changed |= confirm.apply(event);
         }
         changed |= confirm.expire(now);
+        confirm.refresh_front(now);
+        let armed = confirm.armed(now);
+        if armed != confirm.shown_armed {
+            confirm.shown_armed = armed;
+            outcome.repaint = true;
+        }
         let secs = confirm.pending.first().map(|p| p.secs_left(now));
         if secs != confirm.shown_secs {
             confirm.shown_secs = secs;
@@ -385,32 +428,56 @@ impl ClientShellState {
     /// the queue is empty.
     fn sync_local_mcp_confirm(&mut self) {
         let pending = self.local_mcp_confirm.pending.clone();
+        let armed_at = self.local_mcp_confirm.armed_at();
         match self.overlay.as_mut() {
             Some(ClientShellOverlay::LocalMcpConfirm(o)) if pending.is_empty() => {
                 let covered = o.covered.take();
                 self.overlay = covered.map(|c| *c);
             }
-            Some(ClientShellOverlay::LocalMcpConfirm(o)) => o.pending = pending,
+            Some(ClientShellOverlay::LocalMcpConfirm(o)) => {
+                o.pending = pending;
+                o.armed_at = armed_at;
+            }
             _ if pending.is_empty() => {}
             _ => {
                 let covered = self.overlay.take().map(Box::new);
                 self.overlay = Some(ClientShellOverlay::LocalMcpConfirm(Box::new(
-                    LocalMcpConfirmOverlay { pending, covered },
+                    LocalMcpConfirmOverlay {
+                        pending,
+                        covered,
+                        armed_at,
+                    },
                 )));
             }
         }
     }
 
-    /// A key while the confirm overlay is open: answer or ignore it.
+    /// A key while the confirm overlay is open: answer or swallow it.
     pub(in crate::client::shell) fn route_local_mcp_confirm_key(
         &mut self,
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
+        self.route_local_mcp_confirm_key_at(key, Instant::now(), outcome);
+    }
+
+    /// [`Self::route_local_mcp_confirm_key`] at `now`: an allow key before
+    /// the front request is armed is swallowed, not answered.
+    pub(in crate::client::shell) fn route_local_mcp_confirm_key_at(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        now: Instant,
+        outcome: &mut ClientShellInput,
+    ) {
         let Some(answer) = ConfirmAnswer::from_key(key) else {
             return;
         };
-        if self.local_mcp_confirm.answer(answer).is_some() {
+        let confirm = &mut self.local_mcp_confirm;
+        if answer.allows() && !confirm.armed(now) {
+            return;
+        }
+        if confirm.answer(answer).is_some() {
+            confirm.refresh_front(now);
             self.sync_local_mcp_confirm();
             outcome.repaint = true;
         }
@@ -471,9 +538,74 @@ mod tests {
         outcome
     }
 
+    /// Press a key once the front request is armed.
     fn press(state: &mut ClientShellState, code: KeyCode) {
+        state.local_mcp_confirm.front = state
+            .local_mcp_confirm
+            .front
+            .map(|(id, at)| (id, at - ARM_DELAY));
+        press_now(state, code);
+    }
+
+    /// Press a key at once, through the overlay's key routing.
+    fn press_now(state: &mut ClientShellState, code: KeyCode) {
         let mut outcome = ClientShellInput::default();
         state.route_overlay_key(&TerminalKey::new(code, KeyModifiers::NONE), &mut outcome);
+    }
+
+    #[test]
+    fn allow_keys_wait_for_the_arming_delay() {
+        let (mut state, tx, sink) = state();
+        let now = Instant::now();
+        tx.send(ask(1, "a")).unwrap();
+        tx.send(ask(2, "b")).unwrap();
+        let mut outcome = ClientShellInput::default();
+        state.tick_local_mcp_confirm(now, &mut outcome);
+        let key = |c| TerminalKey::new(c, KeyModifiers::NONE);
+        let mut outcome = ClientShellInput::default();
+        // Typed right after the prompt opened: swallowed, no answer.
+        for code in [KeyCode::Enter, KeyCode::Char('t'), KeyCode::Char('a')] {
+            state.route_local_mcp_confirm_key_at(&key(code), now, &mut outcome);
+            state.route_local_mcp_confirm_key_at(
+                &key(code),
+                now + ARM_DELAY - Duration::from_millis(1),
+                &mut outcome,
+            );
+        }
+        assert!(sink.lines().is_empty());
+        assert_eq!(shown(&state), vec![1, 2]);
+        // The tick repaints once it arms.
+        let mut outcome = ClientShellInput::default();
+        state.tick_local_mcp_confirm(now + ARM_DELAY, &mut outcome);
+        assert!(outcome.repaint);
+        // The same key after the delay answers.
+        let t1 = now + ARM_DELAY;
+        state.route_local_mcp_confirm_key_at(&key(KeyCode::Enter), t1, &mut outcome);
+        assert_eq!(sink.lines().len(), 1);
+        assert_eq!(sink.lines()[0]["id"], 1);
+        assert_eq!(sink.lines()[0]["answer"], "once");
+        // The next request moved to the front: disarmed again.
+        state.route_local_mcp_confirm_key_at(&key(KeyCode::Char('a')), t1, &mut outcome);
+        assert_eq!(sink.lines().len(), 1);
+        assert_eq!(shown(&state), vec![2]);
+        state.route_local_mcp_confirm_key_at(
+            &key(KeyCode::Char('a')),
+            t1 + ARM_DELAY,
+            &mut outcome,
+        );
+        assert_eq!(sink.lines().len(), 2);
+        assert_eq!(sink.lines()[1]["answer"], "detach");
+        assert!(state.overlay.is_none());
+    }
+
+    #[test]
+    fn deny_is_live_at_once() {
+        let (mut state, tx, sink) = state();
+        tx.send(ask(1, "a")).unwrap();
+        tick(&mut state);
+        press_now(&mut state, KeyCode::Esc);
+        assert_eq!(sink.lines()[0]["answer"], "deny");
+        assert!(state.overlay.is_none());
     }
 
     fn shown(state: &ClientShellState) -> Vec<u64> {

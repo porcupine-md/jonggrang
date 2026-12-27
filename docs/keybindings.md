@@ -226,6 +226,12 @@ never trusted for the decision), a short argument summary and a countdown.
 | `a` | allow this tool until you detach |
 | `esc` | deny |
 
+The prompt can open while you are typing in a pane, so the allow keys (`↵`,
+`t`, `a`) arm only 0.7 s after a request is shown, and again each time the
+next queued request moves up. Until then their hints are dimmed and
+pressing them does nothing; the key is swallowed, not passed to the pane.
+`esc` (deny) works at once.
+
 Other keys, typed or pasted text and mouse clicks do nothing. Several
 requests queue (the prompt shows `N more`); one decided or withdrawn
 elsewhere disappears. No answer before the countdown ends means deny. The
