@@ -4,6 +4,7 @@
 //! The registry lives only on the user's own machine ([`store`]). A later
 //! attach forwards the enabled, in-scope entries to the remote team over a
 //! reverse SSH socket; the server only learns names and allowed tool names.
+pub mod bridge;
 pub mod fake;
 pub mod forward;
 pub mod import;

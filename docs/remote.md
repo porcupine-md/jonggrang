@@ -211,3 +211,11 @@ is open, an `ask` write is dropped.
 
 Copying with the mouse or copy mode is your own action and is never asked
 about.
+
+**Local MCP servers.** With servers registered in `jonggrang machine mcp`,
+attach also opens a reverse unix-socket forward to a local bridge, on its own
+ssh connection (agent and X11 forwarding off). The server learns only names
+and allowed tool names; every stream must present a random token kept in a
+0600 file in a 0700 dir, and your bridge enforces the tools allowlist itself.
+With no servers registered, attach does none of this. Details:
+[Local MCP servers](local-mcp.md#how-forwarding-works).

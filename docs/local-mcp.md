@@ -6,11 +6,6 @@ that machine. `jonggrang machine mcp` keeps a list of MCP servers on **your
 own machine**, meant for your remote teams' agents while you are attached.
 Nobody else on the server can use them.
 
-> **Status.** The registry and the commands on this page work today.
-> Forwarding the servers to a remote team's agents on attach (the reverse
-> SSH socket, `local-<name>` in the agents' MCP config) is still being built:
-> until it lands, attach forwards nothing.
-
 ```bash
 jonggrang machine mcp add github --env GITHUB_TOKEN=ghp_… -- npx -y @modelcontextprotocol/server-github
 jonggrang machine mcp add docs --url https://example.com/mcp --header "Authorization=Bearer …"
@@ -81,9 +76,63 @@ its stderr are shown.
   60 seconds, or not attached, means deny. A server with confirm on is
   marked `confirm: on` in `list`.
 
-> The prompt on your machine needs the attach-side bridge, which is still
-> being built (see the Status note above). Until it answers, every call of a
-> confirm server is denied.
+> The prompt on your machine is not built yet: until it is, your bridge
+> answers every confirm request with deny, so a confirm server's calls are
+> refused.
+- **Your bridge has the last word.** It applies the tools allowlist and
+  refuses JSON-RPC batches and lines that are not one JSON object itself, so
+  an agent that runs `jonggrang mcp-proxy` from its shell gets no more than
+  the hook allows.
+
+## How forwarding works
+
+`jonggrang attach --remote <target>` does this only when your registry has
+entries; with an empty registry attach is unchanged.
+
+1. It picks the servers that are enabled and in scope for the session (the
+   machine label comes from `jonggrang machine list`, matched by target).
+2. It starts a **bridge** on your machine: a unix socket in a fresh 0700 dir
+   under `$XDG_RUNTIME_DIR/jonggrang/mcp/` (else
+   `~/.local/state/jonggrang/mcp/`).
+3. It opens its own ssh connection to the target (a control master, with
+   agent and X11 forwarding off; it may ask for your password once), and runs
+   `jonggrang mcp-forward register` there with the names, tool allowlists
+   and confirm names on the command line and a fresh random token on stdin.
+   When the binary is not on the host yet (candi installs it), it retries in
+   the background for two minutes.
+4. It adds a reverse forward from the server's socket to the bridge
+   (`ssh -O forward -R`).
+
+Each agent launched in that session gets one MCP server per name,
+`local-<name>`, which runs `jonggrang mcp-proxy <name>` on the server. Every
+connection presents the token; a wrong token is closed without a word and a
+name that is not forwarded is refused. For each connection the bridge starts
+the server here: a fresh process for a stdio server (its command, args, env
+and cwd), or, for an http server, one `curl` POST per message with the URL
+and headers in a 0600 config file, never on a command line (`Mcp-Session-Id`
+is kept between posts).
+
+`mcp-forward` and `mcp-proxy` are internal commands, hidden from `--help`.
+
+**Live changes.** While you are attached, attach re-reads the registry every
+second (the candi `MCP servers…` menu and `jonggrang machine mcp` edit it).
+When the forwarded names or allowlists change it registers again with the
+same token; a changed command, env or header reaches the bridge only. Open
+connections of a removed, disabled or changed server are closed. Agents load
+MCP servers only at start, so the server restarts idle agents of the session
+onto the new set and tells the lead.
+
+**Lifetime.** On detach, attach unregisters (the token and socket go), closes
+its ssh connection and stops the bridge. Agents keep their `local-<name>`
+entries: while you are away their calls fail with "local MCP <name> is not
+connected: the user who registered it is not attached", and work again when
+you attach. Problems after candi has taken over the terminal are written to
+`attach.log` in the runtime dir above.
+
+**What the server stores**, in its own 0700 runtime dir: per session a 0600
+JSON file with the names, tool allowlists and confirm names, and while you
+are attached a 0700 dir with the 0600 token file and the socket. Never a
+command, an env value, a URL or a header.
 
 ## Importing from Claude Code
 

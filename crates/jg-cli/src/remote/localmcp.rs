@@ -1,0 +1,905 @@
+//! Local MCP forwarding for `jonggrang attach --remote` (docs/local-mcp.md).
+//!
+//! Only when the local registry ([`store::default_path`]) has entries: the
+//! attach starts the [`Bridge`] for the entries forwarded to this machine
+//! and session, opens its own ssh master (`-M -S <dir>/c`), registers the
+//! names and tool allowlists on the server (`jonggrang mcp-forward
+//! register`, the token on stdin) and adds the reverse unix-socket forward
+//! (`-O forward -R <remote>:<local>`). A watcher re-reads the registry every
+//! second and re-registers when the forwarded set changes. On detach
+//! ([`Forwarding`]'s drop): unregister, close the master, stop the bridge.
+//!
+//! Commands, env values, headers and the token never appear on an ssh argv:
+//! the server only ever sees names and tool names there.
+use crate::localmcp::bridge::Bridge;
+use crate::localmcp::store::{self, Entry, Registry};
+use crate::localmcp::wire;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a failed register (the remote binary not installed yet) is
+/// retried in the background.
+const RETRY_FOR: Duration = Duration::from_secs(120);
+
+/// What one registration forwards.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    /// Sorted.
+    pub names: Vec<String>,
+    /// Non-empty allowlists only.
+    pub tools: BTreeMap<String, Vec<String>>,
+    pub confirm: Vec<String>,
+    /// The full entries, for the local bridge only.
+    pub entries: Vec<Entry>,
+}
+
+/// The entries of `reg` forwarded to `session` on the machine labelled
+/// `machine`.
+pub fn plan(reg: &Registry, machine: Option<&str>, session: &str) -> Plan {
+    let mut entries: Vec<Entry> = reg.forwarded(machine, session).cloned().collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Plan {
+        names: entries.iter().map(|e| e.name.clone()).collect(),
+        tools: entries
+            .iter()
+            .filter(|e| !e.tools.is_empty())
+            .map(|e| (e.name.clone(), e.tools.clone()))
+            .collect(),
+        confirm: entries
+            .iter()
+            .filter(|e| e.confirm)
+            .map(|e| e.name.clone())
+            .collect(),
+        entries,
+    }
+}
+
+/// The label of the saved machine whose target is `target`, from
+/// `jonggrang machine list --json` output.
+pub fn machine_label(list_json: &str, target: &str) -> Option<String> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(list_json).ok()?;
+    rows.iter()
+        .find(|r| r["target"].as_str() == Some(target))
+        .and_then(|r| r["label"].as_str())
+        .map(str::to_string)
+}
+
+/// The remote shell command for `mcp-forward register`: the installed
+/// `~/.local/bin/jonggrang`, else the one on PATH. Names and tool names
+/// only.
+pub fn register_script(session: &str, plan: &Plan) -> String {
+    let q = crate::files::sh_quote;
+    let mut s = String::from(
+        "J=$HOME/.local/bin/jonggrang; [ -x \"$J\" ] || J=jonggrang; exec \"$J\" mcp-forward register",
+    );
+    s.push_str(&format!(" --session {}", q(session)));
+    if !plan.names.is_empty() {
+        s.push_str(&format!(" --names {}", q(&plan.names.join(","))));
+    }
+    for (n, t) in &plan.tools {
+        s.push_str(&format!(" --tools {}", q(&format!("{n}={}", t.join(",")))));
+    }
+    if !plan.confirm.is_empty() {
+        s.push_str(&format!(" --confirm {}", q(&plan.confirm.join(","))));
+    }
+    s
+}
+
+/// The remote shell command for `mcp-forward unregister`.
+pub fn unregister_script(session: &str) -> String {
+    format!(
+        "J=$HOME/.local/bin/jonggrang; [ -x \"$J\" ] || J=jonggrang; exec \"$J\" mcp-forward unregister --session {}",
+        crate::files::sh_quote(session)
+    )
+}
+
+/// Why a register failed.
+#[derive(Debug)]
+pub enum RegisterError {
+    /// No jonggrang on the server yet (exit 127): candi installs it.
+    NotInstalled,
+    Other(String),
+}
+
+/// The server side, over ssh (a fake in tests).
+pub trait Remote: Send {
+    /// Register `plan` for `session`; `Ok(socket)`: the server's socket
+    /// path (`None` when nothing is forwarded).
+    fn register(
+        &mut self,
+        session: &str,
+        plan: &Plan,
+        token: &str,
+    ) -> Result<Option<String>, RegisterError>;
+    fn unregister(&mut self, session: &str);
+    fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()>;
+    fn cancel(&mut self, remote: &str, local: &Path);
+    fn exit(&mut self);
+}
+
+/// [`Remote`] over the attach's own ssh master.
+pub struct Ssh {
+    pub target: String,
+    pub ctl: PathBuf,
+}
+
+impl Ssh {
+    /// `ssh -f -N -M`: the master the rest goes through. May prompt.
+    pub fn master_args(&self) -> Vec<OsString> {
+        let mut a: Vec<OsString> = vec!["-f".into(), "-N".into(), "-M".into(), "-S".into()];
+        a.push(self.ctl.clone().into());
+        for o in [
+            "ControlPersist=no",
+            "StreamLocalBindUnlink=yes",
+            "ExitOnForwardFailure=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+        ] {
+            a.push("-o".into());
+            a.push(o.into());
+        }
+        a.push(self.target.clone().into());
+        a
+    }
+
+    /// `ssh -S ctl -T target <script>`.
+    pub fn run_args(&self, script: &str) -> Vec<OsString> {
+        vec![
+            "-S".into(),
+            self.ctl.clone().into(),
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-T".into(),
+            self.target.clone().into(),
+            script.into(),
+        ]
+    }
+
+    /// `ssh -S ctl -O <op> [-R remote:local] target`.
+    pub fn control_args(&self, op: &str, forward: Option<(&str, &Path)>) -> Vec<OsString> {
+        let mut a: Vec<OsString> =
+            vec!["-S".into(), self.ctl.clone().into(), "-O".into(), op.into()];
+        if let Some((remote, local)) = forward {
+            a.push("-R".into());
+            a.push(format!("{remote}:{}", local.display()).into());
+        }
+        a.push(self.target.clone().into());
+        a
+    }
+
+    /// Start the master.
+    pub fn start(&self) -> anyhow::Result<()> {
+        let st = Command::new("ssh").args(self.master_args()).status()?;
+        if !st.success() {
+            anyhow::bail!("ssh exited with {st}");
+        }
+        Ok(())
+    }
+
+    fn quiet(&self, args: Vec<OsString>) -> anyhow::Result<std::process::Output> {
+        Ok(Command::new("ssh")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()?)
+    }
+}
+
+impl Remote for Ssh {
+    fn register(
+        &mut self,
+        session: &str,
+        plan: &Plan,
+        token: &str,
+    ) -> Result<Option<String>, RegisterError> {
+        let other = |e: std::io::Error| RegisterError::Other(e.to_string());
+        let mut child = Command::new("ssh")
+            .args(self.run_args(&register_script(session, plan)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(other)?;
+        if let Some(mut i) = child.stdin.take() {
+            i.write_all(format!("{token}\n").as_bytes())
+                .map_err(other)?;
+        }
+        let out = child.wait_with_output().map_err(other)?;
+        if out.status.code() == Some(127) {
+            return Err(RegisterError::NotInstalled);
+        }
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            return Err(RegisterError::Other(format!(
+                "mcp-forward register failed ({}): {err}",
+                out.status
+            )));
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| RegisterError::Other(format!("bad register answer: {e}")))?;
+        Ok(v["socket"].as_str().map(str::to_string))
+    }
+
+    fn unregister(&mut self, session: &str) {
+        let _ = self.quiet(self.run_args(&unregister_script(session)));
+    }
+
+    fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()> {
+        let out = self.quiet(self.control_args("forward", Some((remote, local))))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "ssh -O forward failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self, remote: &str, local: &Path) {
+        let _ = self.quiet(self.control_args("cancel", Some((remote, local))));
+    }
+
+    fn exit(&mut self) {
+        let _ = self.quiet(self.control_args("exit", None));
+    }
+}
+
+/// A one-line note to the attach's log (the terminal belongs to candi
+/// once it runs): `<runtime dir>/attach.log`.
+fn log(msg: &str) {
+    let Some(dir) = wire::runtime_dir() else {
+        return;
+    };
+    if wire::private_dir(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("attach.log"))
+    {
+        let _ = writeln!(f, "{} {msg}", crate::style::now());
+    }
+}
+
+/// The live state: what is registered and forwarded now.
+pub struct Live<R: Remote> {
+    remote: R,
+    base: PathBuf,
+    session: String,
+    machine: Option<String>,
+    token: String,
+    registry: Option<PathBuf>,
+    /// The registry as last read.
+    last: Registry,
+    /// The plan last registered (`None`: not yet).
+    registered: Option<Plan>,
+    bridge: Option<Bridge>,
+    /// The server socket forwarded now, and the local socket it points at.
+    forwarded: Option<(String, PathBuf)>,
+    retry_until: Option<Instant>,
+    pending: bool,
+}
+
+impl<R: Remote> Live<R> {
+    pub fn new(
+        remote: R,
+        base: PathBuf,
+        session: &str,
+        machine: Option<String>,
+        registry: Option<PathBuf>,
+        reg: Registry,
+    ) -> std::io::Result<Self> {
+        Ok(Live {
+            remote,
+            base,
+            session: session.to_string(),
+            machine,
+            token: wire::new_token()?,
+            registry,
+            last: reg,
+            registered: None,
+            bridge: None,
+            forwarded: None,
+            retry_until: None,
+            pending: true,
+        })
+    }
+
+    fn plan(&self) -> Plan {
+        plan(&self.last, self.machine.as_deref(), &self.session)
+    }
+
+    /// The bridge's socket, while there is one.
+    #[cfg(test)]
+    pub fn bridge_socket(&self) -> Option<&Path> {
+        self.bridge.as_ref().map(Bridge::socket)
+    }
+
+    /// The server socket forwarded now.
+    #[cfg(test)]
+    pub fn forwarded(&self) -> Option<&str> {
+        self.forwarded.as_ref().map(|(r, _)| r.as_str())
+    }
+
+    /// Bring bridge, registration and forward in line with the registry.
+    /// `Err`: the register failed (kept pending for a retry).
+    pub fn sync(&mut self) -> Result<(), RegisterError> {
+        let plan = self.plan();
+        // The local side first: removed entries are refused at once.
+        if plan.names.is_empty() {
+            self.bridge = None;
+        } else if let Some(b) = &self.bridge {
+            b.set_entries(plan.entries.clone());
+        } else {
+            let b = Bridge::start(&self.base, &self.token, plan.entries.clone())
+                .map_err(|e| RegisterError::Other(format!("local bridge: {e}")))?;
+            self.bridge = Some(b);
+        }
+        let same_server_view = self.registered.as_ref().is_some_and(|r| {
+            r.names == plan.names && r.tools == plan.tools && r.confirm == plan.confirm
+        });
+        if same_server_view && self.forwarded.is_some() == !plan.names.is_empty() {
+            self.pending = false;
+            return Ok(());
+        }
+        let socket = self.remote.register(&self.session, &plan, &self.token)?;
+        self.registered = Some(plan.clone());
+        self.pending = false;
+        let local = self.bridge.as_ref().map(|b| b.socket().to_path_buf());
+        let want = socket.zip(local);
+        if want != self.forwarded {
+            if let Some((r, l)) = self.forwarded.take() {
+                self.remote.cancel(&r, &l);
+            }
+            if let Some((r, l)) = want {
+                self.remote
+                    .forward(&r, &l)
+                    .map_err(|e| RegisterError::Other(format!("{e:#}")))?;
+                self.forwarded = Some((r, l));
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-read the registry; sync when it changed or a register is
+    /// pending.
+    pub fn poll(&mut self) {
+        if let Some(path) = &self.registry {
+            if let Ok(reg) = Registry::load(path) {
+                if reg != self.last {
+                    self.last = reg;
+                    self.pending = true;
+                }
+            }
+        }
+        if !self.pending {
+            return;
+        }
+        if let Some(until) = self.retry_until {
+            if Instant::now() > until {
+                return;
+            }
+        }
+        match self.sync() {
+            Ok(()) => self.retry_until = None,
+            Err(e) => {
+                self.pending = true;
+                if self.retry_until.is_none() {
+                    self.retry_until = Some(Instant::now() + RETRY_FOR);
+                }
+                if let RegisterError::Other(m) = e {
+                    log(&format!("local MCP: {m}"));
+                }
+            }
+        }
+    }
+
+    /// Detach: unregister, drop the forward and the bridge, close ssh.
+    pub fn close(&mut self) {
+        if self.registered.is_some() {
+            self.remote.unregister(&self.session);
+        }
+        if let Some((r, l)) = self.forwarded.take() {
+            self.remote.cancel(&r, &l);
+        }
+        self.bridge = None;
+        self.remote.exit();
+    }
+}
+
+/// Forwarding for one attach; dropping it detaches.
+pub struct Forwarding {
+    live: Arc<Mutex<Live<Ssh>>>,
+    stop: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+    dir: PathBuf,
+}
+
+impl Drop for Forwarding {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.watcher.take() {
+            let _ = w.join();
+        }
+        self.live.lock().unwrap().close();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The saved machines (`jonggrang machine list --json`), from this binary.
+fn machine_list() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let out = Command::new(exe)
+        .args(["machine", "list", "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Start forwarding for an attach to `session` on `target`. `None` (and
+/// nothing done) when the registry is empty or missing; errors are told
+/// on stderr and leave the attach as it is.
+pub fn start(target: &str, session: &str) -> Option<Forwarding> {
+    let path = store::default_path()?;
+    let reg = match Registry::load(&path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("local MCP: not forwarding ({e:#})");
+            return None;
+        }
+    };
+    if reg.servers.is_empty() {
+        return None;
+    }
+    match start_with(target, session, path, reg) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!("local MCP: not forwarding ({e:#})");
+            None
+        }
+    }
+}
+
+fn start_with(
+    target: &str,
+    session: &str,
+    path: PathBuf,
+    reg: Registry,
+) -> anyhow::Result<Forwarding> {
+    let base =
+        wire::runtime_dir().ok_or_else(|| anyhow::anyhow!("no $XDG_RUNTIME_DIR or $HOME"))?;
+    let machine = machine_list().and_then(|j| machine_label(&j, target));
+    let dir = base.join(wire::random_hex(8)?);
+    wire::private_dir(&dir)?;
+    let ssh = Ssh {
+        target: target.to_string(),
+        ctl: dir.join("c"),
+    };
+    if let Err(e) = ssh.start() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e.context("opening the ssh connection for local MCP"));
+    }
+    let mut live = Live::new(ssh, base, session, machine, Some(path), reg)?;
+    match live.sync() {
+        Ok(()) => {
+            let n = live.registered.as_ref().map_or(0, |p| p.names.len());
+            if n > 0 {
+                eprintln!("local MCP: forwarding {n} server(s) to session {session}");
+            }
+        }
+        // candi installs the binary: the watcher retries.
+        Err(RegisterError::NotInstalled) => {
+            live.retry_until = Some(Instant::now() + RETRY_FOR);
+        }
+        Err(RegisterError::Other(m)) => {
+            eprintln!("local MCP: {m} (retrying in the background)");
+            live.retry_until = Some(Instant::now() + RETRY_FOR);
+        }
+    }
+    let live = Arc::new(Mutex::new(live));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (l, s) = (Arc::clone(&live), Arc::clone(&stop));
+    let watcher = std::thread::spawn(move || {
+        while !s.load(Ordering::SeqCst) {
+            for _ in 0..10 {
+                if s.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            l.lock().unwrap().poll();
+        }
+    });
+    Ok(Forwarding {
+        live,
+        stop,
+        watcher: Some(watcher),
+        dir,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::localmcp::store::{Scope, Transport};
+
+    fn entry(name: &str, tools: &[&str]) -> Entry {
+        let mut env = BTreeMap::new();
+        env.insert("SECRET_TOKEN".to_string(), "s3cr3t-value".to_string());
+        Entry {
+            name: name.into(),
+            enabled: true,
+            confirm: false,
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+            scope: Scope::everywhere(),
+            transport: Transport::Stdio {
+                command: "secret-cmd".into(),
+                args: vec!["--key=hidden-arg".into()],
+                cwd: None,
+                env,
+            },
+        }
+    }
+
+    fn reg(entries: Vec<Entry>) -> Registry {
+        Registry { servers: entries }
+    }
+
+    #[test]
+    fn plan_takes_enabled_in_scope_entries() {
+        let mut off = entry("off", &[]);
+        off.enabled = false;
+        let mut other = entry("other", &[]);
+        other.scope = Scope {
+            all: false,
+            machines: vec!["box".into()],
+            sessions: vec![],
+        };
+        let mut c = entry("chrome", &["navigate"]);
+        c.confirm = true;
+        let r = reg(vec![entry("gh", &[]), off, other, c]);
+        let p = plan(&r, None, "proj");
+        assert_eq!(p.names, ["chrome", "gh"]);
+        assert_eq!(p.tools.len(), 1);
+        assert_eq!(p.confirm, ["chrome"]);
+        assert_eq!(
+            plan(&r, Some("box"), "proj").names,
+            ["chrome", "gh", "other"]
+        );
+    }
+
+    #[test]
+    fn machine_label_matches_the_target() {
+        let j = r#"[{"id":"1","label":"box","target":"me@box","session":"default","enabled":true,"selected":false}]"#;
+        assert_eq!(machine_label(j, "me@box").as_deref(), Some("box"));
+        assert_eq!(machine_label(j, "other"), None);
+        assert_eq!(machine_label("garbage", "me@box"), None);
+    }
+
+    #[test]
+    fn ssh_argv_carries_no_secret() {
+        let ssh = Ssh {
+            target: "me@box".into(),
+            ctl: PathBuf::from("/rt/abcd/c"),
+        };
+        let mut c = entry("chrome", &["navigate", "click"]);
+        c.confirm = true;
+        let p = plan(&reg(vec![entry("gh", &[]), c]), None, "proj");
+        let script = register_script("proj", &p);
+        assert!(
+            script.contains("mcp-forward register --session proj --names 'chrome,gh'"),
+            "{script}"
+        );
+        assert!(
+            script.contains("--tools 'chrome=navigate,click'"),
+            "{script}"
+        );
+        assert!(script.contains("--confirm chrome"));
+        let token = "ab".repeat(32);
+        let all: Vec<Vec<OsString>> = vec![
+            ssh.master_args(),
+            ssh.run_args(&script),
+            ssh.run_args(&unregister_script("proj")),
+            ssh.control_args("forward", Some(("/srv/x/s", Path::new("/rt/y/b")))),
+            ssh.control_args("exit", None),
+        ];
+        for argv in &all {
+            for a in argv {
+                let a = a.to_string_lossy();
+                for secret in ["secret-cmd", "hidden-arg", "SECRET_TOKEN", "s3cr3t", &token] {
+                    assert!(!a.contains(secret), "{secret} in {a}");
+                }
+            }
+        }
+        let m: Vec<String> = ssh
+            .master_args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for o in [
+            "StreamLocalBindUnlink=yes",
+            "ForwardAgent=no",
+            "ControlPersist=no",
+        ] {
+            assert!(m.iter().any(|a| a == o), "{o}");
+        }
+        assert_eq!(
+            ssh.control_args("forward", Some(("/srv/x/s", Path::new("/rt/y/b"))))[5],
+            OsString::from("/srv/x/s:/rt/y/b")
+        );
+    }
+
+    #[derive(Default)]
+    struct Calls(Vec<String>);
+
+    struct Fake {
+        calls: Arc<Mutex<Calls>>,
+        n: usize,
+        missing: usize,
+    }
+
+    impl Remote for Fake {
+        fn register(
+            &mut self,
+            session: &str,
+            plan: &Plan,
+            token: &str,
+        ) -> Result<Option<String>, RegisterError> {
+            assert!(wire::valid_token(token));
+            if self.missing > 0 {
+                self.missing -= 1;
+                return Err(RegisterError::NotInstalled);
+            }
+            self.n += 1;
+            self.calls.lock().unwrap().0.push(format!(
+                "register {session} {} {:?}",
+                plan.names.join(","),
+                plan.tools
+            ));
+            Ok((!plan.names.is_empty()).then(|| format!("/srv/{}/s", self.n)))
+        }
+        fn unregister(&mut self, session: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .0
+                .push(format!("unregister {session}"));
+        }
+        fn forward(&mut self, remote: &str, _: &Path) -> anyhow::Result<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .0
+                .push(format!("forward {remote}"));
+            Ok(())
+        }
+        fn cancel(&mut self, remote: &str, _: &Path) {
+            self.calls
+                .lock()
+                .unwrap()
+                .0
+                .push(format!("cancel {remote}"));
+        }
+        fn exit(&mut self) {
+            self.calls.lock().unwrap().0.push("exit".into());
+        }
+    }
+
+    fn take(c: &Arc<Mutex<Calls>>) -> Vec<String> {
+        std::mem::take(&mut c.lock().unwrap().0)
+    }
+
+    #[test]
+    fn live_reload_follows_the_registry() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("cfg").join("local-mcp.toml");
+        let mut gh_off = entry("gh", &[]);
+        gh_off.enabled = false;
+        reg(vec![gh_off.clone()]).save(&path).unwrap();
+        let calls = Arc::new(Mutex::new(Calls::default()));
+        let fake = Fake {
+            calls: Arc::clone(&calls),
+            n: 0,
+            missing: 1,
+        };
+        let base = d.path().join("rt");
+        let r0 = Registry::load(&path).unwrap();
+        let mut live = Live::new(fake, base, "proj", None, Some(path.clone()), r0).unwrap();
+        // Not installed yet: retried on the next poll.
+        assert!(matches!(live.sync(), Err(RegisterError::NotInstalled)));
+        live.poll();
+        // Nothing in scope: registered empty (clears the server), no bridge.
+        assert_eq!(take(&calls), ["register proj  {}"]);
+        assert!(live.bridge_socket().is_none() && live.forwarded().is_none());
+        live.poll();
+        assert!(take(&calls).is_empty(), "unchanged registry: nothing runs");
+        // Empty to non-empty: bridge, register, forward.
+        reg(vec![entry("gh", &[])]).save(&path).unwrap();
+        live.poll();
+        assert_eq!(take(&calls), ["register proj gh {}", "forward /srv/2/s"]);
+        let sock = live.bridge_socket().unwrap().to_path_buf();
+        assert!(sock.exists());
+        // An allowlist change re-registers; the new server socket is
+        // forwarded and the old one cancelled.
+        reg(vec![entry("gh", &["echo"])]).save(&path).unwrap();
+        live.poll();
+        assert_eq!(
+            take(&calls),
+            [
+                "register proj gh {\"gh\": [\"echo\"]}",
+                "cancel /srv/2/s",
+                "forward /srv/3/s"
+            ]
+        );
+        assert_eq!(live.bridge_socket(), Some(sock.as_path()), "same bridge");
+        // A local-only change (the command) reaches the bridge, not the server.
+        let mut moved = entry("gh", &["echo"]);
+        if let Transport::Stdio { command, .. } = &mut moved.transport {
+            *command = "other-cmd".into();
+        }
+        reg(vec![moved]).save(&path).unwrap();
+        live.poll();
+        assert!(take(&calls).is_empty());
+        // Disabled: registered empty, forward and bridge gone.
+        reg(vec![gh_off]).save(&path).unwrap();
+        live.poll();
+        assert_eq!(take(&calls), ["register proj  {}", "cancel /srv/3/s"]);
+        assert!(live.bridge_socket().is_none());
+        assert!(!sock.exists());
+        live.close();
+        assert_eq!(take(&calls), ["unregister proj", "exit"]);
+    }
+
+    /// The server side for real (`mcp-forward` state in a temp dir), with
+    /// a symlink standing in for ssh's reverse forward.
+    struct Chain {
+        server: PathBuf,
+    }
+
+    impl Remote for Chain {
+        fn register(
+            &mut self,
+            session: &str,
+            plan: &Plan,
+            token: &str,
+        ) -> Result<Option<String>, RegisterError> {
+            let ch = crate::localmcp::forward::register_with(
+                &self.server,
+                session,
+                &plan.names,
+                plan.tools.clone(),
+                &plan.confirm,
+                token,
+            )
+            .map_err(|e| RegisterError::Other(e.to_string()))?;
+            Ok(ch.state.socket().map(|p| p.display().to_string()))
+        }
+        fn unregister(&mut self, session: &str) {
+            crate::localmcp::forward::unregister(&self.server, session).unwrap();
+        }
+        fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()> {
+            std::os::unix::fs::symlink(local, remote)?;
+            Ok(())
+        }
+        fn cancel(&mut self, remote: &str, _: &Path) {
+            let _ = std::fs::remove_file(remote);
+        }
+        fn exit(&mut self) {}
+    }
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Buf {
+        fn wait(&self, n: usize) -> Vec<serde_json::Value> {
+            let lines = || -> Vec<serde_json::Value> {
+                String::from_utf8(self.0.lock().unwrap().clone())
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect()
+            };
+            for _ in 0..500 {
+                if lines().len() >= n {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            lines()
+        }
+    }
+
+    #[test]
+    fn proxy_reaches_the_local_process_through_the_bridge() {
+        let d = tempfile::tempdir().unwrap();
+        let server = d.path().join("srv");
+        wire::private_dir(&server).unwrap();
+        let script = r#"while IFS= read -r l; do case "$l" in *'"id":'*) printf '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$GREETING";; esac; done"#;
+        let mut env = BTreeMap::new();
+        env.insert("GREETING".to_string(), "hi-from-local".to_string());
+        let gh = Entry {
+            tools: vec!["echo".into()],
+            transport: Transport::Stdio {
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cwd: None,
+                env,
+            },
+            ..entry("gh", &[])
+        };
+        let mut live = Live::new(
+            Chain {
+                server: server.clone(),
+            },
+            d.path().join("rt"),
+            "proj",
+            None,
+            None,
+            reg(vec![gh]),
+        )
+        .unwrap();
+        live.sync().unwrap();
+        // Nothing the server stores names the command or the env value.
+        for f in walk(&server) {
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                assert!(
+                    !text.contains("GREETING") && !text.contains("hi-from"),
+                    "{f:?}"
+                );
+            }
+        }
+        let out = Buf::default();
+        let mut p =
+            crate::localmcp::proxy::Proxy::new("gh", "proj", server.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#);
+        let l = out.wait(1);
+        assert_eq!(
+            l[0]["result"]["content"][0]["text"], "hi-from-local",
+            "{l:?}"
+        );
+        // Detached: the proxy says not connected.
+        live.close();
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#);
+        let l = out.wait(2);
+        assert!(
+            l.iter().any(|v| v["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not connected"))),
+            "{l:?}"
+        );
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+}

@@ -7,6 +7,7 @@
 //! program's name plus its launch prefix), installed as
 //! `~/.local/bin/jonggrang` from this very binary when missing; nothing is
 //! downloaded and nothing named `candi` or `herdr` is needed there.
+pub mod localmcp;
 pub mod picker;
 
 use crate::runtime::{run_candi, session_slug};
@@ -140,7 +141,13 @@ pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Resul
         return Ok(0);
     };
     eprintln!("attaching to session {session} on {target} (over ssh)");
-    Ok(run_candi(attach_args(argv0(), target, &session)?))
+    let argv = attach_args(argv0(), target, &session)?;
+    // Local MCP servers (docs/local-mcp.md): only with a non-empty local
+    // registry; dropped (unregister, close) when candi returns.
+    let forwarding = localmcp::start(target, &session);
+    let code = run_candi(argv);
+    drop(forwarding);
+    Ok(code)
 }
 
 /// candi argv for `machine <args>`: `rm` is candi's `remove`; the global
