@@ -1,0 +1,704 @@
+//! The operator's candi tools (docs/operator-mcp.md): workspaces, tabs,
+//! panes, layout, notifications and the raw `candi_call` escape hatch,
+//! limited to the operator's session and to the workspaces of the projects
+//! in scope (with an empty allowlist: every workspace of the session, plain
+//! shell workspaces included).
+//!
+//! Risky actions go through [`candi_confirm`] (the single classification)
+//! and [`Operator::confirm`] (the hook: control mode refuses for now, full
+//! mode allows).
+use crate::operator::{Operator, ToolSpec};
+use crate::operator_tools::{projects_in_scope, resolve};
+use crate::{opt_str, pretty, req_str, str_list, tool, ToolOut};
+use jg_proto::Ledger;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Calls one candi socket API method (tests replace it).
+pub type CandiFn<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
+
+/// Lines `pane_read` returns by default, and at most.
+pub const READ_LINES: u32 = 200;
+pub const READ_LINES_MAX: u32 = 2000;
+
+/// What a pane is, for the confirm rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneKind {
+    /// An agent's pane (a team agent, or one candi detected).
+    Agent,
+    /// The project's board.
+    Board,
+    /// A plain shell (or any other program).
+    Shell,
+}
+
+/// The target of a candi action, for [`candi_confirm`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Pane(PaneKind),
+    /// A tab; `holds_other`: it holds a non-agent pane or the board.
+    Tab {
+        holds_other: bool,
+    },
+    Workspace,
+    Other,
+}
+
+/// Does this candi action need the user's confirm? `Some(why)` when it does.
+pub fn candi_confirm(tool: &str, target: Target) -> Option<&'static str> {
+    match (tool, target) {
+        ("workspace_close", _) => Some("closes a whole workspace and every pane in it"),
+        ("tab_close", Target::Tab { holds_other: true }) => {
+            Some("the tab holds a shell pane or the board")
+        }
+        ("pane_send" | "pane_keys", Target::Pane(k)) if k != PaneKind::Agent => {
+            Some("input to a pane that is not an agent's")
+        }
+        ("pane_close", Target::Pane(k)) if k != PaneKind::Agent => {
+            Some("closes a pane that is not an agent's")
+        }
+        _ => None,
+    }
+}
+
+/// candi API methods `candi_call` never runs (docs/agent-control.md, "Not
+/// exposed"): dangerous, secret, identity or client-only.
+pub const CANDI_CALL_DENIED: &[&str] = &[
+    "server.stop",
+    "server.live_handoff",
+    "server.ssh_agent.register",
+    "client.",
+    "client_shell.",
+    "session.delete",
+    "workspace.report_metadata",
+    "pane.input.set",
+    "pane.link.",
+    "pane.report_",
+    "pane.clear_agent_authority",
+    "pane.release_agent",
+    "events.subscribe",
+    "integration.install",
+    "integration.uninstall",
+    "plugin.link",
+    "plugin.unlink",
+    "plugin.enable",
+    "plugin.disable",
+    "plugin.action.invoke",
+    "jonggrang.exec",
+];
+
+/// Why `candi_call` refuses `method`, if it does.
+pub fn candi_call_refusal(method: &str) -> Option<String> {
+    CANDI_CALL_DENIED
+        .iter()
+        .find(|d| {
+            if d.ends_with('.') || d.ends_with('_') {
+                method.starts_with(*d)
+            } else {
+                method == **d || method.starts_with(&format!("{d}."))
+            }
+        })
+        .map(|d| {
+            format!("candi_call refuses {method}: `{d}` is never exposed (docs/agent-control.md)")
+        })
+}
+
+/// A project's `.jonggrang/runtime.json`: (session, workspace, board pane).
+fn runtime_of(root: &Path) -> Option<(String, String, Option<String>)> {
+    let text = std::fs::read_to_string(root.join(".jonggrang").join("runtime.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let session = v
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_string();
+    let ws = v.get("workspace").and_then(Value::as_str)?.to_string();
+    let board = v
+        .get("board_pane")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((session, ws, board))
+}
+
+fn list(v: &Value, key: &str) -> Vec<Value> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn s<'v>(v: &'v Value, key: &str) -> &'v str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The part of the candi session the operator may see, loaded per call.
+pub(crate) struct Space {
+    /// In-scope workspaces (candi `WorkspaceInfo`).
+    pub(crate) workspaces: Vec<Value>,
+    /// Workspace id → project root.
+    pub(crate) project_of: HashMap<String, PathBuf>,
+    pub(crate) boards: HashSet<String>,
+    /// Pane id → the team agent in it.
+    pub(crate) agents: HashMap<String, Value>,
+}
+
+impl Space {
+    pub(crate) fn load(op: &Operator) -> Result<Space, String> {
+        let all = list(&op.candi("workspace.list", json!({}))?, "workspaces");
+        let roots: Vec<PathBuf> = if op.cfg.projects.is_empty() {
+            projects_in_scope(op)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| p.get("path").and_then(Value::as_str).map(PathBuf::from))
+                .collect()
+        } else {
+            op.cfg.projects.clone()
+        };
+        let mut project_of = HashMap::new();
+        let mut boards = HashSet::new();
+        let mut agents = HashMap::new();
+        for root in roots {
+            let Some((session, ws, board)) = runtime_of(&root) else {
+                continue;
+            };
+            if session != op.cfg.session {
+                continue;
+            }
+            boards.extend(board);
+            if let Ok(l) = jg_core::SqliteLedger::open(&root) {
+                for a in l.list_agents().unwrap_or_default() {
+                    if let Some(p) = &a.pane_id {
+                        agents.insert(
+                            p.clone(),
+                            json!({"name": a.name, "role": a.role.as_str(), "status": a.status,
+                                   "project": root.display().to_string()}),
+                        );
+                    }
+                }
+            }
+            project_of.insert(ws, root);
+        }
+        let open = op.cfg.projects.is_empty();
+        let workspaces = all
+            .into_iter()
+            .filter(|w| open || project_of.contains_key(s(w, "workspace_id")))
+            .collect();
+        Ok(Space {
+            workspaces,
+            project_of,
+            boards,
+            agents,
+        })
+    }
+
+    pub(crate) fn ws_ids(&self) -> Vec<String> {
+        self.workspaces
+            .iter()
+            .map(|w| s(w, "workspace_id").to_string())
+            .collect()
+    }
+
+    /// A workspace by id or label, in scope. None given: the only one.
+    pub(crate) fn workspace(&self, want: Option<&str>) -> Result<String, String> {
+        let want = want.map(str::trim).filter(|w| !w.is_empty());
+        let hits: Vec<&Value> = self
+            .workspaces
+            .iter()
+            .filter(|w| match want {
+                Some(x) => s(w, "workspace_id") == x || s(w, "label") == x,
+                None => true,
+            })
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(s(one, "workspace_id").to_string()),
+            [] => Err(match want {
+                Some(x) => {
+                    format!("no workspace {x} in this operator's scope (see workspace_list)")
+                }
+                None => "no workspace in this operator's scope".into(),
+            }),
+            _ => Err("pass workspace: more than one matches (see workspace_list)".into()),
+        }
+    }
+
+    pub(crate) fn tabs(&self, op: &Operator) -> Result<Vec<Value>, String> {
+        let mut out = vec![];
+        for ws in self.ws_ids() {
+            out.extend(list(
+                &op.candi("tab.list", json!({"workspace_id": ws}))?,
+                "tabs",
+            ));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn panes(&self, op: &Operator) -> Result<Vec<Value>, String> {
+        let mut out = vec![];
+        for ws in self.ws_ids() {
+            out.extend(list(
+                &op.candi("pane.list", json!({"workspace_id": ws}))?,
+                "panes",
+            ));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn kind(&self, pane: &Value) -> PaneKind {
+        let id = s(pane, "pane_id");
+        if self.boards.contains(id) {
+            PaneKind::Board
+        } else if self.agents.contains_key(id) || !s(pane, "agent").is_empty() {
+            PaneKind::Agent
+        } else {
+            PaneKind::Shell
+        }
+    }
+
+    /// A tab by id or label, in scope.
+    pub(crate) fn tab(&self, op: &Operator, want: &str) -> Result<Value, String> {
+        let tabs = self.tabs(op)?;
+        let hits: Vec<&Value> = tabs
+            .iter()
+            .filter(|t| s(t, "tab_id") == want || s(t, "label") == want)
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(format!(
+                "no tab {want} in this operator's scope (see tab_list)"
+            )),
+            _ => Err(format!("more than one tab is labelled {want}: pass its id")),
+        }
+    }
+
+    /// A pane by id, in scope.
+    pub(crate) fn pane(&self, op: &Operator, id: &str) -> Result<Value, String> {
+        self.panes(op)?
+            .into_iter()
+            .find(|p| s(p, "pane_id") == id)
+            .ok_or_else(|| format!("no pane {id} in this operator's scope (see pane_list)"))
+    }
+
+    /// One pane as `pane_list` shows it.
+    pub(crate) fn pane_view(&self, p: &Value) -> Value {
+        let id = s(p, "pane_id");
+        let title = [
+            s(p, "label"),
+            s(p, "title"),
+            s(p, "terminal_title_stripped"),
+        ]
+        .into_iter()
+        .find(|t| !t.is_empty())
+        .unwrap_or("");
+        let mut v = json!({
+            "id": id,
+            "workspace": s(p, "workspace_id"),
+            "tab": s(p, "tab_id"),
+            "title": title,
+            "focused": p.get("focused").and_then(Value::as_bool).unwrap_or(false),
+            "kind": match self.kind(p) { PaneKind::Agent => "agent", PaneKind::Board => "board", PaneKind::Shell => "shell" },
+        });
+        if let Some(cwd) = p.get("cwd").filter(|c| !c.is_null()) {
+            v["cwd"] = cwd.clone();
+        }
+        if let Some(a) = self.agents.get(id) {
+            v["agent"] = a.clone();
+        } else if !s(p, "agent").is_empty() {
+            v["agent"] = json!({"name": s(p, "agent"), "status": s(p, "agent_status")});
+        }
+        if let Some(root) = self.project_of.get(s(p, "workspace_id")) {
+            v["project"] = json!(root.display().to_string());
+        }
+        v
+    }
+}
+
+fn prop(d: &str) -> Value {
+    json!({"type": "string", "description": d})
+}
+
+fn spec(name: &'static str, read_only: bool, def: Value) -> ToolSpec {
+    ToolSpec {
+        name,
+        read_only,
+        def,
+    }
+}
+
+/// The candi tool schemas.
+pub fn defs() -> Vec<ToolSpec> {
+    let ws =
+        prop("Workspace id or label (see workspace_list). Optional when only one is in scope.");
+    let tab = prop("Tab id or label (see tab_list).");
+    let pane = prop("Pane id (see pane_list).");
+    vec![
+        spec("workspace_list", true, tool(
+            "workspace_list",
+            "Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.",
+            json!({}), &[])),
+        spec("workspace_focus", false, tool(
+            "workspace_focus", "Focus a workspace.",
+            json!({"workspace": ws}), &["workspace"])),
+        spec("workspace_close", false, tool(
+            "workspace_close",
+            "Close a workspace and every pane in it (a team's agents included; use team_down to stop a team cleanly). Needs the user's confirm in control mode.",
+            json!({"workspace": ws}), &["workspace"])),
+        spec("tab_list", true, tool(
+            "tab_list", "Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane count.",
+            json!({"workspace": ws}), &[])),
+        spec("tab_create", false, tool(
+            "tab_create", "Create a tab (with one shell pane) in a workspace.",
+            json!({"workspace": ws, "label": prop("Tab label."), "cwd": prop("Working directory of its shell."),
+                   "focus": {"type": "boolean", "description": "Focus the new tab. Default false."}}), &[])),
+        spec("tab_close", false, tool(
+            "tab_close",
+            "Close a tab and its panes. Needs the user's confirm in control mode when it holds a shell pane or the board.",
+            json!({"tab": tab}), &["tab"])),
+        spec("tab_focus", false, tool(
+            "tab_focus", "Focus a tab.", json!({"tab": tab}), &["tab"])),
+        spec("pane_list", true, tool(
+            "pane_list",
+            "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, and its project.",
+            json!({"workspace": ws}), &[])),
+        spec("pane_read", true, tool(
+            "pane_read",
+            "Read a pane: its recent output with scrollback (default) or only the screen.",
+            json!({"pane": pane,
+                   "lines": {"type": "integer", "description": "Last N lines. Default 200, at most 2000."},
+                   "screen": {"type": "boolean", "description": "Only the visible screen. Default false."}}), &["pane"])),
+        spec("pane_send", false, tool(
+            "pane_send",
+            "Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.",
+            json!({"pane": pane, "text": prop("Text to type."),
+                   "enter": {"type": "boolean", "description": "Press Enter after the text. Default true."}}), &["pane", "text"])),
+        spec("pane_keys", false, tool(
+            "pane_keys",
+            "Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.",
+            json!({"pane": pane, "keys": {"type": "array", "items": {"type": "string"}, "description": "Keys in order, e.g. [\"ctrl+c\"]."}}), &["pane", "keys"])),
+        spec("pane_split", false, tool(
+            "pane_split", "Split a pane: a new shell beside it.",
+            json!({"pane": pane, "direction": {"type": "string", "enum": ["right", "down"], "description": "Default right."},
+                   "cwd": prop("Working directory of the new shell.")}), &["pane"])),
+        spec("pane_close", false, tool(
+            "pane_close",
+            "Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.",
+            json!({"pane": pane}), &["pane"])),
+        spec("pane_focus", false, tool(
+            "pane_focus", "Focus a pane.", json!({"pane": pane}), &["pane"])),
+        spec("pane_zoom", false, tool(
+            "pane_zoom", "Zoom a pane to fill its tab, or unzoom it.",
+            json!({"pane": pane, "mode": {"type": "string", "enum": ["toggle", "on", "off"], "description": "Default toggle."}}), &["pane"])),
+        spec("layout_apply", false, tool(
+            "layout_apply",
+            "Lay out a project's team tab in a preset (like `jonggrang layout <tab> <preset>`), or tab `apply` (agents to their placement tabs) or `reset` (the workspace back to what jonggrang.yaml builds).",
+            json!({"project": prop("Project name or root path. Optional when only one project is in scope."),
+                   "tab": prop("A team tab, `apply` or `reset`."),
+                   "preset": {"type": "string", "enum": ["rows", "columns", "grid", "main-top", "main-left"], "description": "Omit to print the tab's current preset."},
+                   "board": {"type": "string", "enum": ["right", "bottom", "none"], "description": "Where the board goes."}}), &["tab"])),
+        spec("notify", false, tool(
+            "notify", "Show a candi notification (toast) to the user.",
+            json!({"title": prop("Title."), "body": prop("Body text.")}), &["title"])),
+        spec("events_wait", true, crate::operator_events::def()),
+        spec("diff", true, tool(
+            "diff",
+            "A project's working-tree diff against HEAD, or with task the diff of everything that task touched. Size-limited.",
+            json!({"project": prop("Project name or root path. Optional when only one project is in scope."),
+                   "task": prop("Task id: its changeset instead of the working tree."),
+                   "max_bytes": {"type": "integer", "description": "Cut the diff here. Default 65536, at most 524288."}}), &[])),
+        spec("files_read", true, tool(
+            "files_read",
+            "Read a text file inside a project in scope. Size-limited. Env files, credentials, the bot store and local-mcp.toml are refused.",
+            json!({"project": prop("Project name or root path. Optional when only one project is in scope."),
+                   "path": prop("File path relative to the project root."),
+                   "max_bytes": {"type": "integer", "description": "Read at most this much. Default 65536, at most 524288."}}), &["path"])),
+        spec("candi_call", false, tool(
+            "candi_call",
+            "Raw candi socket API call (escape hatch for methods with no tool of their own). Only with operator.candi_call: true and full mode. Dangerous, secret and identity methods are refused, and ids in params must be in scope.",
+            json!({"method": prop("candi API method, e.g. \"pane.scroll\"."),
+                   "params": {"type": "object", "description": "Its params object."}}), &["method"])),
+    ]
+}
+
+/// Run candi tool `name` if this module owns it (already gated).
+pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Option<ToolOut> {
+    Some(match name {
+        "workspace_list" => workspace_list(op),
+        "workspace_focus" | "workspace_close" => (|| {
+            let sp = Space::load(op)?;
+            let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
+            let method = if name == "workspace_close" {
+                op.confirm(name, candi_confirm(name, Target::Workspace))?;
+                "workspace.close"
+            } else {
+                "workspace.focus"
+            };
+            done(op.candi(method, json!({"workspace_id": ws}))?)
+        })(),
+        "tab_list" => (|| {
+            let sp = Space::load(op)?;
+            let want = opt_str(args, "workspace")?.filter(|w| !w.trim().is_empty());
+            let only = match want {
+                Some(w) => Some(sp.workspace(Some(&w))?),
+                None => None,
+            };
+            let tabs: Vec<Value> = sp
+                .tabs(op)?
+                .iter()
+                .filter(|t| only.as_deref().is_none_or(|w| s(t, "workspace_id") == w))
+                .map(|t| json!({"id": s(t, "tab_id"), "workspace": s(t, "workspace_id"), "label": s(t, "label"),
+                                "focused": t.get("focused"), "panes": t.get("pane_count")}))
+                .collect();
+            Ok(pretty(&json!({"tabs": tabs})))
+        })(),
+        "tab_create" => (|| {
+            let sp = Space::load(op)?;
+            let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
+            let mut p = json!({"workspace_id": ws, "focus": args.get("focus").and_then(Value::as_bool).unwrap_or(false)});
+            for k in ["label", "cwd"] {
+                if let Some(v) = opt_str(args, k)?.filter(|v| !v.trim().is_empty()) {
+                    p[k] = json!(v);
+                }
+            }
+            done(op.candi("tab.create", p)?)
+        })(),
+        "tab_close" | "tab_focus" => (|| {
+            let sp = Space::load(op)?;
+            let t = sp.tab(op, &req_str(args, "tab")?)?;
+            let id = s(&t, "tab_id").to_string();
+            let method = if name == "tab_close" {
+                let holds_other = sp
+                    .panes(op)?
+                    .iter()
+                    .filter(|p| s(p, "tab_id") == id)
+                    .any(|p| sp.kind(p) != PaneKind::Agent);
+                op.confirm(name, candi_confirm(name, Target::Tab { holds_other }))?;
+                "tab.close"
+            } else {
+                "tab.focus"
+            };
+            done(op.candi(method, json!({"tab_id": id}))?)
+        })(),
+        "pane_list" => (|| {
+            let sp = Space::load(op)?;
+            let want = opt_str(args, "workspace")?.filter(|w| !w.trim().is_empty());
+            let only = match want {
+                Some(w) => Some(sp.workspace(Some(&w))?),
+                None => None,
+            };
+            let panes: Vec<Value> = sp
+                .panes(op)?
+                .iter()
+                .filter(|p| only.as_deref().is_none_or(|w| s(p, "workspace_id") == w))
+                .map(|p| sp.pane_view(p))
+                .collect();
+            Ok(pretty(&json!({"panes": panes})))
+        })(),
+        "pane_read" => pane_read(op, args),
+        "pane_send" | "pane_keys" | "pane_split" | "pane_close" | "pane_focus" | "pane_zoom" => {
+            pane_action(op, name, args)
+        }
+        "layout_apply" => (|| {
+            let root = resolve(op, args, false)?;
+            let tab = req_str(args, "tab")?;
+            let mut argv = vec![
+                "--root".to_string(),
+                root.display().to_string(),
+                "layout".into(),
+                "--json".into(),
+            ];
+            if let Some(b) = opt_str(args, "board")?.filter(|b| !b.is_empty()) {
+                argv.extend(["--board".into(), b]);
+            }
+            argv.extend(["--".into(), tab]);
+            if let Some(p) = opt_str(args, "preset")?.filter(|p| !p.is_empty()) {
+                argv.push(p);
+            }
+            (op.cli)(&argv)
+        })(),
+        "notify" => (|| {
+            let mut p = json!({"title": req_str(args, "title")?});
+            if let Some(b) = opt_str(args, "body")?.filter(|b| !b.is_empty()) {
+                p["body"] = json!(b);
+            }
+            done(op.candi("notification.show", p)?)
+        })(),
+        "events_wait" => crate::operator_events::wait(op, args),
+        "diff" => crate::operator_files::diff(op, args),
+        "files_read" => crate::operator_files::read(op, args),
+        "candi_call" => candi_call(op, args),
+        _ => return None,
+    })
+}
+
+fn done(v: Value) -> ToolOut {
+    Ok(
+        if v.is_null() || v == json!({}) || v == json!({"type": "ok"}) {
+            "(ok)".into()
+        } else {
+            pretty(&v)
+        },
+    )
+}
+
+fn workspace_list(op: &Operator) -> ToolOut {
+    let sp = Space::load(op)?;
+    let ws: Vec<Value> = sp
+        .workspaces
+        .iter()
+        .map(|w| {
+            let mut v = json!({"id": s(w, "workspace_id"), "number": w.get("number"), "label": s(w, "label"),
+                               "focused": w.get("focused"), "tabs": w.get("tab_count"), "panes": w.get("pane_count")});
+            if let Some(root) = sp.project_of.get(s(w, "workspace_id")) {
+                v["project"] = json!(root.display().to_string());
+            }
+            v
+        })
+        .collect();
+    Ok(pretty(
+        &json!({"session": op.cfg.session, "workspaces": ws}),
+    ))
+}
+
+fn pane_read(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let sp = Space::load(op)?;
+    let id = req_str(args, "pane")?;
+    sp.pane(op, &id)?;
+    let lines = match args.get("lines") {
+        None | Some(Value::Null) => READ_LINES,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("lines must be a positive whole number")?
+            .min(READ_LINES_MAX as u64) as u32,
+    };
+    let screen = args.get("screen").and_then(Value::as_bool).unwrap_or(false);
+    let r = op.candi(
+        "pane.read",
+        json!({"pane_id": id, "source": if screen { "visible" } else { "recent" }, "lines": lines}),
+    )?;
+    let text = r
+        .pointer("/read/text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(crate::tail(text, lines as usize, 256 * 1024))
+}
+
+fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
+    let sp = Space::load(op)?;
+    let id = req_str(args, "pane")?;
+    let p = sp.pane(op, &id)?;
+    op.confirm(name, candi_confirm(name, Target::Pane(sp.kind(&p))))?;
+    let (method, params) = match name {
+        "pane_send" => {
+            let text = opt_str(args, "text")?.ok_or("missing required argument `text`")?;
+            if args.get("enter").and_then(Value::as_bool).unwrap_or(true) {
+                (
+                    "pane.send_input",
+                    json!({"pane_id": id, "text": text, "keys": ["Enter"]}),
+                )
+            } else {
+                ("pane.send_text", json!({"pane_id": id, "text": text}))
+            }
+        }
+        "pane_keys" => {
+            let keys = str_list(args, "keys")?;
+            if keys.is_empty() {
+                return Err("missing required argument `keys`".into());
+            }
+            ("pane.send_keys", json!({"pane_id": id, "keys": keys}))
+        }
+        "pane_split" => {
+            let dir = opt_str(args, "direction")?.unwrap_or_else(|| "right".into());
+            if dir != "right" && dir != "down" {
+                return Err("direction must be right or down".into());
+            }
+            let mut p = json!({"target_pane_id": id, "workspace_id": s(&p, "workspace_id"),
+                               "direction": dir, "focus": false});
+            if let Some(cwd) = opt_str(args, "cwd")?.filter(|c| !c.trim().is_empty()) {
+                p["cwd"] = json!(cwd);
+            }
+            ("pane.split", p)
+        }
+        "pane_close" => ("pane.close", json!({"pane_id": id})),
+        "pane_focus" => ("pane.focus", json!({"pane_id": id})),
+        _ => {
+            let mode = opt_str(args, "mode")?.unwrap_or_else(|| "toggle".into());
+            if !["toggle", "on", "off"].contains(&mode.as_str()) {
+                return Err("mode must be toggle, on or off".into());
+            }
+            ("pane.zoom", json!({"pane_id": id, "mode": mode}))
+        }
+    };
+    done(op.candi(method, params)?)
+}
+
+/// Every string in `params` under a key ending in `pane_id`, `tab_id` or
+/// `workspace_id`, with that suffix.
+fn ids_in(v: &Value, out: &mut Vec<(&'static str, String)>) {
+    match v {
+        Value::Object(o) => {
+            for (k, v) in o {
+                let suffix = ["pane_id", "tab_id", "workspace_id"]
+                    .into_iter()
+                    .find(|x| k.ends_with(x));
+                match (suffix, v) {
+                    (Some(x), Value::String(id)) => out.push((x, id.clone())),
+                    _ => ids_in(v, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| ids_in(v, out)),
+        _ => {}
+    }
+}
+
+fn candi_call(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let method = req_str(args, "method")?;
+    if let Some(why) = candi_call_refusal(&method) {
+        return Err(why);
+    }
+    let params = match args.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => return Err("params must be an object".into()),
+    };
+    let mut ids = vec![];
+    ids_in(&params, &mut ids);
+    if !ids.is_empty() {
+        let sp = Space::load(op)?;
+        let ws = sp.ws_ids();
+        let (mut tabs, mut panes) = (None, None);
+        for (kind, id) in ids {
+            let ok = match kind {
+                "workspace_id" => ws.contains(&id),
+                "tab_id" => {
+                    let t = match &tabs {
+                        Some(t) => t,
+                        None => tabs.insert(sp.tabs(op)?),
+                    };
+                    t.iter().any(|t: &Value| s(t, "tab_id") == id)
+                }
+                _ => {
+                    let p = match &panes {
+                        Some(p) => p,
+                        None => panes.insert(sp.panes(op)?),
+                    };
+                    p.iter().any(|p: &Value| s(p, "pane_id") == id)
+                }
+            };
+            if !ok {
+                return Err(format!(
+                    "candi_call refused: {kind} {id} is outside this operator's scope"
+                ));
+            }
+        }
+    }
+    done(op.candi(&method, params)?)
+}
+
+/// The live candi of `session` (never another session's socket).
+pub fn live(session: &str, method: &str, params: Value) -> Result<Value, String> {
+    jg_runtime::Candi::for_session(session)
+        .and_then(|c| c.call(method, params))
+        .map_err(|e| e.to_string())
+}

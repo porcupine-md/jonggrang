@@ -8,9 +8,10 @@ says for each one how an agent reaches it:
 - **Team MCP**: a tool of `jonggrang mcp`, the server every team agent gets
   (crates/jg-mcp). Tool names are given without the `mcp__jonggrang__`
   prefix.
-- **Operator MCP**: the tool planned for the operator MCP server, which
-  drives jonggrang from outside a team (projects, sessions, whole teams).
-  These tools are planned and do not exist yet. The planned tools are
+- **Operator MCP**: the tool of the operator MCP server
+  ([operator-mcp.md](operator-mcp.md)), which drives jonggrang from outside
+  a team (projects, sessions, whole teams, the candi session). Its tools
+  are
   `projects_list project_open project_clone project_new team_up team_down
   session_list session_move team_status task_list task_get task_add
   task_cancel agent_add agent_stop agent_restart agent_prompt review_approve
@@ -46,7 +47,7 @@ disagree, trust `--help`.
 
 ## Commands
 
-Legend: ✓ yes, — no, *planned* means the tool is planned in the operator MCP.
+Legend: ✓ yes, — no.
 
 ### Board, tasks and leases
 
@@ -166,7 +167,7 @@ works: `jonggrang agent --help`.
 |---|---|---|
 | `board` (no action) | full-screen TUI | `status --json`, `task list --json`, `events`, `watch --json` |
 | `watch` | orchestrator loop | `--json` prints NDJSON events; `status --json` for a snapshot |
-| `files` | full-screen viewer | `diff --json`, the planned `files_read` |
+| `files` | full-screen viewer | `diff --json`, the operator's `files_read` |
 | `git` | full-screen git UI | `git` itself |
 | `onboard` without flags | full-screen wizard | `onboard --print --json`, `team set`, `team show --json` |
 | `attach` | takes over the terminal | `projects list --json`, `runtime session list --json` |
@@ -179,9 +180,9 @@ works: `jonggrang agent --help`.
 The candi socket API methods come from `candi/src/api/schema.rs`. "jonggrang
 uses" names the command or tool that calls the method today. Any method can
 be called by hand with `jonggrang runtime api …`. The operator MCP's
-`candi_call` is planned as the generic escape hatch for the methods with no
-tool of their own. The **Not exposed** column lists the methods that tool
-should refuse.
+`candi_call` (config `candi_call: true`, full mode) is the generic escape
+hatch for the methods with no tool of their own. The **Not exposed** column
+lists the methods that tool refuses.
 
 ### Server, session and client
 
@@ -292,7 +293,7 @@ What is not closed yet, for the lead to plan.
    routed before jonggrang parses anything; candi's own `--json` flags work.
    Intended: document only.
 2. **Review has no CLI.** `review_next`, `review_approve` and
-   `review_reject` exist only as team MCP tools. The operator MCP plans
+   `review_reject` exist only as team MCP tools. The operator MCP has
    `review_approve` and `review_reject`; a `jonggrang review` command with
    `--json` would let scripts and the operator share one code path.
 3. **No MCP for the lead's planning commands.** `task import`, `task retry`,
@@ -301,11 +302,10 @@ What is not closed yet, for the lead to plan.
    tool and no planned operator tool. A lead reaches them through Bash.
 4. **`events` and `watch` stream NDJSON, not one document.** Readers must
    parse line by line. `events --since N` without `--follow` ends, so a
-   caller can poll; the planned `events_wait` covers candi's events, not the
-   ledger's.
-5. **Operator MCP not built yet.** Every *Operator MCP* entry above is
-   planned. Where a planned tool and a CLI command overlap, the tool should
-   return the CLI command's `--json` document so both stay one contract.
+   caller can poll; the operator's `events_wait` long-polls candi's events
+   and the ledgers' `task.*`, `review.*` and `agent.*` events.
+5. **Operator MCP confirm prompt.** The operator's confirm actions are
+   refused in control mode until the candi confirm prompt ships.
 6. **Partial output before an error.** A command that printed part of its
    output and then failed prints its `{"error": …}` line after it, so stdout
    holds two JSON documents. Rare (commands build their document before

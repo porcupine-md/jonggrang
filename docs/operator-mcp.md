@@ -41,16 +41,16 @@ operator:
   projects:            # allowlist; empty or missing = every project
     - ~/code/app
     - ~/code/api
-  candi_call: false    # reserved for a raw candi tool (not available yet)
+  candi_call: false    # true: list the raw candi_call tool (full mode only)
 ```
 
 ## Modes
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get` | not listed, and refused if called |
-| `control` (default) | all | need your confirm in candi: `team_down`, `session_move`. Until that prompt ships they are refused with "needs confirm (coming)" |
-| `full` | all | run without a confirm |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read` | not listed, and refused if called |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. Until that prompt ships they are refused with "needs confirm (coming)" |
+| `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
 tokens, the bot credential store or the local MCP registry
@@ -80,6 +80,61 @@ allowlisted project, else the only one running in the operator's session.
 | | `agent_prompt` | `agent`, `text`: send an agent a prompt |
 | reviews | `review_approve` | a task in `approval` becomes done, with your authority (every lane counts as approved) |
 | | `review_reject` | `reason`: back to its assignee, who is told |
+| candi | `workspace_list`, `workspace_focus` | workspaces in scope (id, label, counts, project); focus one |
+| | `workspace_close` | close a workspace and its panes; **confirm** in control mode |
+| | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
+| | `tab_close` | **confirm** when it holds a shell pane or the board |
+| | `pane_list` | panes in scope: id, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), the agent's name, role and status |
+| | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200, at most 2000), or `screen: true` |
+| | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm** |
+| | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane; focus; zoom `toggle`/`on`/`off` |
+| | `pane_close` | an agent's pane closes; any other pane needs a **confirm** |
+| | `layout_apply` | `tab` and `preset` (like `jonggrang layout`), or tab `apply` / `reset` |
+| | `notify` | `title`, `body`: a candi toast |
+| watching | `events_wait` | see [Watching](#watching) |
+| files | `diff` | the working-tree diff against HEAD, or `task`: that task's changeset; `max_bytes` (default 64 KiB, at most 512 KiB) |
+| | `files_read` | `path` inside the project; `max_bytes` as above. Env files, credentials, the bot store and `local-mcp.toml` are refused, also through a symlink |
+| raw | `candi_call` | `method`, `params`: any candi API method without a tool of its own; see [candi_call](#candi_call) |
+
+The candi tools see only the operator's session, and in it only the
+workspaces of the projects in scope (from each project's
+`.jonggrang/runtime.json`). With an empty allowlist they see every
+workspace of the session, plain shell workspaces included.
+
+## Watching
+
+`events_wait` is a long-poll. It returns `{cursor, events}`; pass the
+cursor to the next call to get what changed since. Without a cursor it
+starts now.
+
+- `timeout`: seconds to wait for an event (default 30, at most 60; 0
+  answers at once).
+- candi events: `workspace.created` / `closed` / `focused` / `renamed`,
+  `tab.created` / `closed` / `focused` / `renamed`, `pane.created` /
+  `closed` / `focused`, `pane.agent_status_changed`.
+- Board events of the projects in scope: the ledger's `task.*`,
+  `review.*` and `agent.*` events (state changes, approvals, agents
+  joining and leaving).
+- Filters: `project`, `kinds` (kinds or prefixes, e.g. `["task",
+  "pane.agent_status_changed"]`), `pane`, and `output` (a regular
+  expression; needs `pane`): waits until that pane's output matches
+  (`pane.output_matched`, through candi's `pane.wait_for_output`).
+
+The server compares snapshots of the session and the ledgers, and keeps
+the last 32 cursors in memory. A cursor it does not know (another server
+process, or too old) starts over, and the answer carries `reset: true`. A
+pane that appears and disappears between two looks (every half second) is
+not reported.
+
+## candi_call
+
+`candi_call` is the escape hatch for candi API methods without a tool of
+their own. It is listed and callable only when the config sets
+`candi_call: true` and the server runs in full mode. It still refuses the
+methods [agent control](agent-control.md#candi-socket-api) marks as never
+exposed (`server.stop`, `session.delete`, `jonggrang.exec`, harness reports,
+plugin installs, …), and every `workspace_id`, `tab_id` or `pane_id` in
+`params` must be in scope.
 
 ## The log
 

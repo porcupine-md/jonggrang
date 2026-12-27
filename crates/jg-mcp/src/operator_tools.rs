@@ -239,7 +239,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
                 t.status.as_str()
             ))
         }),
-        _ => Err(format!("unknown tool: {name}")),
+        _ => crate::operator_candi::call(op, name, args)
+            .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
     }
 }
 
@@ -277,7 +278,7 @@ fn json_out(text: &str) -> Result<Value, String> {
 }
 
 /// `jonggrang projects --json`, only the projects in scope.
-fn projects_in_scope(op: &Operator) -> Result<Vec<Value>, String> {
+pub(crate) fn projects_in_scope(op: &Operator) -> Result<Vec<Value>, String> {
     let v = json_out(&(op.cli)(&["projects".into(), "--json".into()])?)?;
     Ok(v.get("projects")
         .and_then(Value::as_array)

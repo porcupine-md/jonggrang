@@ -17,7 +17,15 @@ use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-pub use crate::operator_tools::defs as tool_defs_all;
+pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, Target};
+pub use crate::operator_events::EventsState;
+
+/// Every operator tool: the project and board tools, then the candi tools.
+pub fn tool_defs_all() -> Vec<ToolSpec> {
+    let mut v = crate::operator_tools::defs();
+    v.extend(crate::operator_candi::defs());
+    v
+}
 
 /// The pseudo-agent operator actions are recorded under.
 pub const OPERATOR: &str = "operator";
@@ -208,22 +216,61 @@ pub fn gate(mode: Mode, tool: &str, args: &Map<String, Value>) -> Result<(), Str
         ));
     }
     if mode == Mode::Control && needs_confirm(tool, args) {
-        return Err(format!(
-            "{tool} needs confirm (coming): in control mode this action waits for the user's \
-             confirm in candi, which is not available yet. Ask the user to run it, or to start \
-             the operator server with --mode full."
-        ));
+        return Err(confirm_refusal(tool, None));
     }
     Ok(())
 }
 
-/// The tools/list reply for `mode`.
+/// [`gate`], plus `candi_call` exists only with `operator.candi_call: true`
+/// in full mode.
+pub fn gate_cfg(cfg: &OperatorConfig, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
+    if tool == "candi_call" && !candi_call_on(cfg) {
+        return Err(
+            "candi_call refused: it needs `candi_call: true` in the operator config and --mode full"
+                .into(),
+        );
+    }
+    gate(cfg.mode, tool, args)
+}
+
+fn candi_call_on(cfg: &OperatorConfig) -> bool {
+    cfg.candi_call && cfg.mode == Mode::Full
+}
+
+/// The refusal of a confirm action in control mode (until the candi prompt
+/// ships).
+pub fn confirm_refusal(tool: &str, why: Option<&str>) -> String {
+    let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+    format!(
+        "{tool} needs confirm (coming){why}: in control mode this action waits for the user's \
+         confirm in candi, which is not available yet. Ask the user to run it, or to start \
+         the operator server with --mode full."
+    )
+}
+
+/// The tools/list reply for `mode` (without `candi_call`).
 pub fn list_tools(mode: Mode) -> Vec<Value> {
     tool_defs_all()
         .into_iter()
+        .filter(|t| t.name != "candi_call")
         .filter(|t| mode != Mode::ReadOnly || t.read_only)
         .map(|t| t.def)
         .collect()
+}
+
+/// The tools/list reply for `cfg`: [`list_tools`], plus `candi_call` when
+/// the config turns it on and the mode is full.
+pub fn list_tools_for(cfg: &OperatorConfig) -> Vec<Value> {
+    let mut v = list_tools(cfg.mode);
+    if candi_call_on(cfg) {
+        v.extend(
+            tool_defs_all()
+                .into_iter()
+                .filter(|t| t.name == "candi_call")
+                .map(|t| t.def),
+        );
+    }
+    v
 }
 
 /// Keys whose values are never logged.
@@ -312,8 +359,14 @@ pub type Cli<'a> = &'a dyn Fn(&[String]) -> ToolOut;
 pub struct Operator<'a> {
     pub cfg: OperatorConfig,
     pub cli: Cli<'a>,
+    /// candi's socket API; `None`: the live session [`OperatorConfig::session`].
+    pub candi: Option<CandiFn<'a>>,
+    /// How often `events_wait` looks again.
+    pub poll: std::time::Duration,
     /// The project the current call resolved, for the log.
     pub(crate) touched: RefCell<Option<PathBuf>>,
+    /// `events_wait` cursors.
+    pub(crate) events: RefCell<EventsState>,
 }
 
 impl<'a> Operator<'a> {
@@ -321,7 +374,34 @@ impl<'a> Operator<'a> {
         Operator {
             cfg,
             cli,
+            candi: None,
+            poll: std::time::Duration::from_millis(500),
             touched: RefCell::new(None),
+            events: RefCell::new(EventsState::default()),
+        }
+    }
+
+    /// Use `candi` instead of the live session (tests).
+    pub fn with_candi(mut self, candi: CandiFn<'a>) -> Self {
+        self.candi = Some(candi);
+        self
+    }
+
+    /// One candi socket API call, in the operator's session only.
+    pub fn candi(&self, method: &str, params: Value) -> Result<Value, String> {
+        match self.candi {
+            Some(f) => f(method, params),
+            None => crate::operator_candi::live(&self.cfg.session, method, params),
+        }
+    }
+
+    /// The confirm hook: `why` is `Some` when the action needs the user's
+    /// confirm ([`needs_confirm`], [`candi_confirm`]). control refuses it for
+    /// now; full allows it.
+    pub fn confirm(&self, tool: &str, why: Option<&str>) -> Result<(), String> {
+        match (why, self.cfg.mode) {
+            (Some(w), Mode::Control | Mode::ReadOnly) => Err(confirm_refusal(tool, Some(w))),
+            _ => Ok(()),
         }
     }
 
@@ -344,12 +424,19 @@ impl<'a> Operator<'a> {
              stop and switch project teams; plan and steer their work), not as a team member. \
              Scope: candi session `{session}` and {scope}; other projects are invisible and \
              refused. Mode: {mode}. Modes: read-only lists only read tools; control allows \
-             everything, but risky actions (team_down, session_move) need the user's confirm \
+             everything, but risky actions (team_down, session_move and the candi ones below) need the user's confirm \
              in candi; full needs no confirm. Tool groups: projects (projects_list, \
              project_open, project_clone, project_new, team_up, team_down), sessions \
              (session_list, session_move), the board of one project (team_status, task_list, \
              task_get, task_add, task_cancel), its agents (agent_add, agent_stop, agent_restart, \
-             agent_prompt) and reviews (review_approve, review_reject). Team tools take \
+             agent_prompt), reviews (review_approve, review_reject), the candi session \
+             (workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, \
+             tab_focus, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, \
+             pane_focus, pane_zoom, layout_apply, notify), watching (events_wait: pass the \
+             cursor each call returns to the next) and files (diff, files_read). Typing into an \
+             agent's pane is allowed; typing into a shell pane, closing a non-agent pane or a \
+             tab holding one, and workspace_close need the user's confirm in control mode. \
+             Team tools take \
              `project` (name or path), optional when only one project is in scope. You act \
              with the lead's authority over each team; let the team's lead plan the detail. \
              Every call is recorded in the project's event log. Secrets (env, tokens, the bot \
@@ -362,7 +449,7 @@ impl<'a> Operator<'a> {
     /// Gate, run, redact and log one tool call.
     pub fn call(&self, name: &str, args: &Map<String, Value>) -> ToolOut {
         self.touched.replace(None);
-        let out = gate(self.cfg.mode, name, args)
+        let out = gate_cfg(&self.cfg, name, args)
             .and_then(|()| secret_guard(args))
             .and_then(|()| crate::operator_tools::call(self, name, args));
         let out = match out {
@@ -455,7 +542,7 @@ impl<'a> Operator<'a> {
                 )
             }
             "ping" => ok_reply(rpc_id, json!({})),
-            "tools/list" => ok_reply(rpc_id, json!({ "tools": list_tools(self.cfg.mode) })),
+            "tools/list" => ok_reply(rpc_id, json!({ "tools": list_tools_for(&self.cfg) })),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Some(error_reply(
