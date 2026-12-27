@@ -345,6 +345,55 @@ impl Gate {
     }
 }
 
+/// The request id [`list_tools`] gives its `tools/list`.
+pub const LIST_ID: &str = "jg-tools";
+
+/// `tools/list` of the forwarded server `name`, asked through the bridge
+/// on `socket` like an agent would (so the bridge's allowlist and transport
+/// apply): `initialize`, `notifications/initialized`, `tools/list`, within
+/// `timeout` in all. `None`: no answer (the server failed to start, timed
+/// out or answered an error). The tools are as the server sent them: the
+/// caller cuts them down with [`wire::cacheable_tools`].
+pub fn list_tools(socket: &Path, token: &str, name: &str, timeout: Duration) -> Option<Vec<Value>> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut s = UnixStream::connect(socket).ok()?;
+    s.set_write_timeout(Some(timeout)).ok()?;
+    s.set_read_timeout(Some(timeout)).ok()?;
+    s.write_all(wire::hello_as(token, name, &wire::Caller::default()).as_bytes())
+        .ok()?;
+    let mut r = BufReader::new(s.try_clone().ok()?);
+    let ok: Value =
+        serde_json::from_str(&wire::read_line_max(&mut r, wire::MAX_HANDSHAKE)?).ok()?;
+    if ok["ok"] != serde_json::json!(true) {
+        return None;
+    }
+    let wait_for = |id: &str, r: &mut BufReader<UnixStream>| -> Option<Value> {
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            r.get_ref().set_read_timeout(Some(left)).ok()?;
+            let line = wire::read_line_max(r, MAX_LINE)?;
+            let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if v["id"] == id && v.get("method").is_none() {
+                return Some(v);
+            }
+        }
+    };
+    let init = serde_json::json!({"jsonrpc": "2.0", "id": "jg-init", "method": "initialize",
+        "params": {"protocolVersion": super::probe::PROTOCOL, "capabilities": {},
+                   "clientInfo": {"name": "jonggrang", "version": env!("CARGO_PKG_VERSION")}}});
+    s.write_all(format!("{init}\n").as_bytes()).ok()?;
+    wait_for("jg-init", &mut r)?.get("result")?;
+    let done = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let list = serde_json::json!({"jsonrpc": "2.0", "id": LIST_ID, "method": "tools/list"});
+    s.write_all(format!("{done}\n{list}\n").as_bytes()).ok()?;
+    let v = wait_for(LIST_ID, &mut r)?;
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    v["result"]["tools"].as_array().cloned()
+}
+
 fn send(mut w: &UnixStream, line: &str) -> bool {
     let line = line.trim_end_matches('\n');
     w.write_all(format!("{line}\n").as_bytes()).is_ok()
@@ -660,6 +709,34 @@ mod tests {
     fn line(r: &mut BufReader<UnixStream>) -> Option<Value> {
         let l = wire::read_line_max(r, MAX_LINE)?;
         Some(serde_json::from_str(&l).unwrap())
+    }
+
+    /// Answers initialize and tools/list by the ids `list_tools` uses.
+    const LISTER: &str = r#"while IFS= read -r l; do case "$l" in *jg-init*) printf '%s\n' '{"jsonrpc":"2.0","id":"jg-init","result":{"capabilities":{}}}';; *tools/list*) printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/message"}' '{"jsonrpc":"2.0","id":"jg-tools","result":{"tools":[{"name":"echo","description":"d"},{"name":"env"}]}}';; esac; done"#;
+
+    #[test]
+    fn list_tools_asks_through_the_bridge_with_its_allowlist() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Bridge::start(
+            d.path(),
+            &tok(),
+            vec![
+                sh_entry("gh", LISTER, &["echo"]),
+                sh_entry("dead", "exit 3", &[]),
+            ],
+            broker(&d),
+        )
+        .unwrap();
+        let t = list_tools(b.socket(), &tok(), "gh", Duration::from_secs(10)).unwrap();
+        assert_eq!(t, vec![json!({"name":"echo","description":"d"})]);
+        assert_eq!(
+            list_tools(b.socket(), &tok(), "dead", Duration::from_secs(5)),
+            None
+        );
+        assert_eq!(
+            list_tools(b.socket(), &tok(), "nope", Duration::from_secs(5)),
+            None
+        );
     }
 
     #[test]

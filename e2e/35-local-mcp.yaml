@@ -236,11 +236,29 @@ steps:
       "(cat \"\$D/call.jsonl\"; sleep 3) | timeout 20 jonggrang mcp-proxy demo --session $S"
     expect: '(?s)"id":\s*1,?.*"result".*local MCP demo is not connected: the user who registered it is not attached'
     timeout: 40
+  # An agent whose harness starts while the user is away: its local-demo
+  # proxy lists the tools cached at register time (allowlisted only), and
+  # once the user is back it is told the list changed and its call works.
+  - name: an agent started while detached (its proxy stays up)
+    spawn: >-
+      $R "${JG_E2E_REMOTE:-l4}"
+      "rm -f \"\$D/go\"; { head -2 \"\$D/call.jsonl\"; echo '{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/list\"}';
+      while [ ! -f \"\$D/go\" ]; do sleep 1; done; sleep 2; echo '{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"word\":\"late-${E2E_ID}\"}}}'; sleep 5; }
+      | JG_AGENT=$WID timeout 200 jonggrang mcp-proxy demo --session $S > \"\$D/late.out\" 2>&1"
+  - name: its tools/list comes from the cache while detached (listChanged advertised)
+    wait: $R "${JG_E2E_REMOTE:-l4}" 'cat "$D/late.out"'
+    expect: '(?s)"listChanged":\s*true.*"id":\s*40[^\n]*"tools":\s*\[[^\n]*"echo"[^\n]*"env"'
+    not_expect: 'forbidden'
+    timeout: 30
   - name: re-attach
     run: $T kill-server; $T new-session -d -s term -x 144 -y 38 "jonggrang attach --remote ${JG_E2E_REMOTE:-l4} --session $S; echo TERM-DETACHED; sleep 900" \; set -g status off
   - wait: $R "${JG_E2E_REMOTE:-l4}" "jonggrang mcp-forward status --session $S"
     expect: '"connected":\s*true'
     timeout: 90
+  - name: the agent started while detached was told the list changed, and its call works
+    run: $R "${JG_E2E_REMOTE:-l4}" 'touch "$D/go"; sleep 6; cat "$D/late.out"'
+    expect: '(?s)notifications/tools/list_changed.*late-${E2E_ID}'
+    timeout: 40
   - name: the call works again
     run: >-
       $R "${JG_E2E_REMOTE:-l4}"

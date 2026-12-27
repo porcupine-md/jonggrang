@@ -46,6 +46,10 @@ pub struct Plan {
     pub confirm: Vec<String>,
     /// The full entries, for the local bridge only.
     pub entries: Vec<Entry>,
+    /// Each name's tool list, asked through the bridge at register time
+    /// ([`list_all`]) and cut down by [`wire::cacheable_tools`]; sent on
+    /// register's stdin (never argv) for the server to cache.
+    pub listed: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 /// The entries of `reg` forwarded to `session` on the machine labelled
@@ -66,7 +70,33 @@ pub fn plan(reg: &Registry, machine: Option<&str>, session: &str) -> Plan {
             .map(|e| e.name.clone())
             .collect(),
         entries,
+        listed: BTreeMap::new(),
     }
+}
+
+/// How long listing one server's tools at register time may take.
+const LIST_FOR: Duration = Duration::from_secs(5);
+
+/// The tool lists of `plan`'s servers, asked through the bridge on
+/// `socket` at once (each within [`LIST_FOR`]). A server that does not
+/// answer is left out: the server keeps its earlier list.
+fn list_all(socket: &Path, token: &str, plan: &Plan) -> BTreeMap<String, Vec<serde_json::Value>> {
+    let threads: Vec<_> = plan
+        .entries
+        .iter()
+        .map(|e| {
+            let (socket, token, name) = (socket.to_path_buf(), token.to_string(), e.name.clone());
+            let tools = e.tools.clone();
+            std::thread::spawn(move || {
+                let l = crate::localmcp::bridge::list_tools(&socket, &token, &name, LIST_FOR)?;
+                Some((name, wire::cacheable_tools(&l, &tools)))
+            })
+        })
+        .collect();
+    threads
+        .into_iter()
+        .filter_map(|t| t.join().ok().flatten())
+        .collect()
 }
 
 /// The label of the saved machine whose target is `target`, from
@@ -262,6 +292,9 @@ impl Remote for Ssh {
         if let Some(mut i) = child.stdin.take() {
             i.write_all(format!("{token}\n").as_bytes())
                 .map_err(other)?;
+            // An older server reads only the token line: ignore its EPIPE.
+            let listed = serde_json::to_string(&plan.listed).unwrap_or_default();
+            let _ = i.write_all(format!("{listed}\n").as_bytes());
         }
         let out = child.wait_with_output().map_err(other)?;
         if out.status.code() == Some(127) {
@@ -417,6 +450,10 @@ impl<R: Remote> Live<R> {
         if same_server_view && self.forwarded.is_some() == !plan.names.is_empty() {
             self.pending = false;
             return Ok(());
+        }
+        let mut plan = plan;
+        if let Some(b) = &self.bridge {
+            plan.listed = list_all(b.socket(), &self.token, &plan);
         }
         let socket = self.remote.register(&self.session, &plan, &self.token)?;
         self.registered = Some(plan.clone());
@@ -1020,6 +1057,7 @@ mod tests {
                 &plan.names,
                 plan.tools.clone(),
                 &plan.confirm,
+                plan.listed.clone(),
                 token,
             )
             .map_err(|e| RegisterError::Other(e.to_string()))?;
@@ -1073,7 +1111,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let server = d.path().join("srv");
         wire::private_dir(&server).unwrap();
-        let script = r#"while IFS= read -r l; do case "$l" in *'"id":'*) printf '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$GREETING";; esac; done"#;
+        let script = r#"while IFS= read -r l; do case "$l" in *jg-init*) printf '%s\n' '{"jsonrpc":"2.0","id":"jg-init","result":{}}';; *tools/list*) printf '%s\n' '{"jsonrpc":"2.0","id":"jg-tools","result":{"tools":[{"name":"echo","description":"echoes"},{"name":"other"}]}}';; *'"id":'*) printf '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$GREETING";; esac; done"#;
         let mut env = BTreeMap::new();
         env.insert("GREETING".to_string(), "hi-from-local".to_string());
         let gh = Entry {
@@ -1116,10 +1154,17 @@ mod tests {
             l[0]["result"]["content"][0]["text"], "hi-from-local",
             "{l:?}"
         );
-        // Detached: the proxy says not connected.
+        // Detached: calls are not connected, the list comes from the cache
+        // the register stored (allowlisted tools only).
         live.close();
         p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#);
-        let l = out.wait(2);
+        p.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+        let l = out.wait(3);
+        assert_eq!(
+            l.iter().find(|v| v["id"] == 3).unwrap()["result"]["tools"],
+            serde_json::json!([{"name":"echo","description":"echoes","inputSchema":{"type":"object"}}]),
+            "{l:?}"
+        );
         assert!(
             l.iter().any(|v| v["error"]["message"]
                 .as_str()

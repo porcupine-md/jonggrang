@@ -198,6 +198,56 @@ pub fn not_connected(name: &str) -> String {
     format!("local MCP {name} is not connected: the user who registered it is not attached")
 }
 
+/// Most tools kept in one server's cached tool list.
+pub const MAX_CACHED_TOOLS: usize = 256;
+/// Longest serialized cached tool list for one server (bytes).
+pub const MAX_CACHED_BYTES: usize = 256 << 10;
+/// Longest cached tool description (characters).
+const MAX_DESCRIPTION: usize = 4096;
+/// Longest serialized `inputSchema` kept for one cached tool (bytes).
+const MAX_SCHEMA: usize = 32 << 10;
+
+/// A `tools/list` result cut down to what may be cached on the server
+/// while the user is detached: the allowlisted tools only (`allowed`
+/// empty: all), each with `name`, `description` and `inputSchema` and
+/// nothing else, in bounded size ([`MAX_CACHED_TOOLS`],
+/// [`MAX_CACHED_BYTES`]; an oversized schema becomes `{"type":"object"}`).
+pub fn cacheable_tools(tools: &[Value], allowed: &[String]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut size = 2;
+    for t in tools {
+        let Some(name) = t["name"]
+            .as_str()
+            .filter(|n| !n.is_empty() && n.len() <= 128)
+        else {
+            continue;
+        };
+        if !allowed.is_empty() && !allowed.iter().any(|a| a == name) {
+            continue;
+        }
+        if out.iter().any(|o: &Value| o["name"] == name) {
+            continue;
+        }
+        let mut tool = json!({"name": name});
+        if let Some(d) = t["description"].as_str() {
+            tool["description"] = json!(d.chars().take(MAX_DESCRIPTION).collect::<String>());
+        }
+        let schema = t
+            .get("inputSchema")
+            .filter(|s| s.is_object() && s.to_string().len() <= MAX_SCHEMA)
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object"}));
+        tool["inputSchema"] = schema;
+        let len = tool.to_string().len() + 1;
+        if out.len() >= MAX_CACHED_TOOLS || size + len > MAX_CACHED_BYTES {
+            break;
+        }
+        size += len;
+        out.push(tool);
+    }
+    out
+}
+
 /// A JSON-RPC id as a map key.
 pub fn id_key(id: &Value) -> String {
     id.to_string()
@@ -418,5 +468,35 @@ mod tests {
         assert_eq!(f.response(batched), None);
         assert_eq!(all.response(batched), None);
         assert_eq!(all.response("log noise"), None);
+    }
+
+    #[test]
+    fn cacheable_tools_keep_only_allowlisted_fields_and_tools() {
+        let tools = vec![
+            json!({"name":"echo","description":"says","inputSchema":{"type":"object"},
+                   "annotations":{"x":1},"_meta":{"cmd":"secret-cmd"}}),
+            json!({"name":"env","description":"reads env"}),
+            json!({"name":"echo","description":"dup"}),
+            json!({"description":"no name"}),
+        ];
+        let c = cacheable_tools(&tools, &["echo".to_string()]);
+        assert_eq!(
+            c,
+            vec![json!({"name":"echo","description":"says","inputSchema":{"type":"object"}})]
+        );
+        let all = cacheable_tools(&tools, &[]);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1]["inputSchema"], json!({"type":"object"}));
+        // Bounded: many tools are cut at the cap.
+        let many: Vec<Value> = (0..1000)
+            .map(|i| json!({"name": format!("t{i}")}))
+            .collect();
+        assert_eq!(cacheable_tools(&many, &[]).len(), MAX_CACHED_TOOLS);
+        let big = "x".repeat(MAX_CACHED_BYTES);
+        let huge: Vec<Value> = (0..100)
+            .map(|i| json!({"name": format!("t{i}"), "description": big}))
+            .collect();
+        let cut = cacheable_tools(&huge, &[]);
+        assert!(serde_json::to_string(&cut).unwrap().len() <= MAX_CACHED_BYTES);
     }
 }

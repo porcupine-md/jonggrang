@@ -131,7 +131,11 @@ entries; with an empty registry attach is unchanged.
 3. It opens its own ssh connection to the target (a control master, with
    agent and X11 forwarding off; it may ask for your password once), and runs
    `jonggrang mcp-forward register` there with the names, tool allowlists
-   and confirm names (for display only) on the command line and a fresh random token on stdin.
+   and confirm names (for display only) on the command line, and on stdin a
+   fresh random token and each server's tool list. The tool lists are asked
+   through the bridge first (`initialize` + `tools/list`, 5 seconds per
+   server) and cut down to the allowlisted tools with only their `name`,
+   `description` and `inputSchema`, at most 256 tools and 256 KiB per server.
    When the binary is not on the host yet (candi installs it), it retries in
    the background for two minutes.
 4. It adds a reverse forward from the server's socket to the bridge
@@ -150,11 +154,14 @@ is kept between posts).
 
 **Live changes.** While you are attached, attach re-reads the registry every
 second (the candi `MCP servers…` menu and `jonggrang machine mcp` edit it).
-When the forwarded names or allowlists change it registers again with the
-same token; a changed command, env or header reaches the bridge only. Open
-connections of a removed, disabled or changed server are closed. Agents load
-MCP servers only at start, so the server restarts idle agents of the session
-onto the new set and tells the lead.
+When the forwarded names, allowlists or confirm settings change it registers
+again with the same token (and fresh tool lists); a changed command, env or
+header reaches the bridge only. Open connections of a removed, disabled or
+changed server are closed. Agents load MCP servers only at start, so when
+names are added or removed the server restarts idle agents of the session
+onto the new set and tells the lead. A new allowlist or tool list restarts
+nobody: each agent's `mcp-proxy` sees the registration change and sends
+`notifications/tools/list_changed`.
 
 **Lifetime.** On detach, attach unregisters (the token and socket go), closes
 its ssh connection, stops the bridge and removes its dir. An attach ended by
@@ -168,7 +175,15 @@ master still running there).
 Agents keep their `local-<name>`
 entries: while you are away their calls fail with "local MCP <name> is not
 connected: the user who registered it is not attached", and work again when
-you attach. "Connected" on the server means the socket answers, never just
+you attach. `tools/list` still answers while you are away, from the tool
+list your last attach registered, so an agent whose harness starts while you
+are detached (a worker restarted after its task, an overnight detach) still
+has the `local-<name>` tools. `mcp-proxy` advertises
+`capabilities.tools.listChanged` and sends `notifications/tools/list_changed`
+when it connects after having answered offline and when the session's
+registration changes for its name (it checks the state file's mtime every
+second), so the harness re-lists the live tools. Re-attaching with the same
+names restarts no agent. "Connected" on the server means the socket answers, never just
 that its file exists: `mcp-forward status` connects and says hello with a
 name nobody forwards, which the bridge refuses (2-second limit), and
 `mcp-proxy` says hello for its own name before it forwards anything. A socket
@@ -177,9 +192,10 @@ removed and counts as not connected. Problems after candi has taken
 over the terminal are written to `attach.log` in the runtime dir above.
 
 **What the server stores**, in its own 0700 runtime dir: per session a 0600
-JSON file with the names, tool allowlists and confirm names, and while you
-are attached a 0700 dir with the 0600 token file and the socket. Never a
-command, an env value, a URL or a header.
+JSON file with the names, tool allowlists, confirm names and the cached tool
+lists (allowlisted tools; name, description and input schema only, cut down
+again on the server), and while you are attached a 0700 dir with the 0600
+token file and the socket. Never a command, an env value, a URL or a header.
 
 ## From candi: MCP servers…
 
@@ -247,7 +263,9 @@ event, that batches and disallowed calls sent straight to `mcp-proxy` are
 refused, that a second user dir with a wrong token cannot use the socket (dir
 0700, token 0600), confirm (one prompt; allow once, esc and the 60-second
 timeout), a live registry change (the lead is told, the idle worker restarts
-onto the new name), detach ("not connected") and re-attach, SIGTERM and
+onto the new name), detach ("not connected"; an agent started while
+detached gets `tools/list` from the cache and, after re-attach,
+`tools/list_changed` and a working call) and re-attach, SIGTERM and
 SIGHUP of the attach (no local dir or ssh master left, the host says not
 connected), a SIGKILL (the host's probe says not connected, the next attach
 sweeps the dead dir), and that no

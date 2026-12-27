@@ -70,6 +70,12 @@ pub struct State {
     /// unregistered.
     #[serde(default)]
     pub dir: Option<PathBuf>,
+    /// Each name's tool list as the user's machine last listed it, cut down
+    /// by [`wire::cacheable_tools`] (allowlisted tools; name, description
+    /// and inputSchema only). `mcp-proxy` answers `tools/list` from it while
+    /// the user is not attached. Kept by unregister.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub listed: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 impl State {
@@ -92,6 +98,11 @@ impl State {
 
     pub fn tools_of(&self, name: &str) -> Vec<String> {
         self.tools.get(name).cloned().unwrap_or_default()
+    }
+
+    /// The cached tool list of `name` (`None`: never listed).
+    pub fn listed_of(&self, name: &str) -> Option<&Vec<serde_json::Value>> {
+        self.listed.get(name)
     }
 
     /// The token, read from its 0600 file.
@@ -156,7 +167,11 @@ pub fn check_session(s: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn state_path(base: &Path, session: &str) -> PathBuf {
+/// Most bytes of the tool-list line read on `register`'s stdin.
+const MAX_LISTED_LINE: usize = 4 << 20;
+
+/// The registration file of `session`: `mcp-proxy` watches its mtime.
+pub fn state_path(base: &Path, session: &str) -> PathBuf {
     base.join("sessions").join(format!("{session}.json"))
 }
 
@@ -208,7 +223,9 @@ pub fn parse_tools(items: &[String]) -> anyhow::Result<BTreeMap<String, Vec<Stri
 #[derive(Debug, PartialEq)]
 pub struct Change {
     pub state: State,
-    /// Names or allowlists differ from before: agents need a restart.
+    /// Names were added or removed: agents need a restart. A new
+    /// allowlist or tool list does not restart them: their `mcp-proxy`
+    /// sees the registration change and sends `tools/list_changed`.
     pub changed: bool,
 }
 
@@ -224,16 +241,20 @@ pub fn register(
     tools: BTreeMap<String, Vec<String>>,
     token: &str,
 ) -> anyhow::Result<Change> {
-    register_with(base, session, names, tools, &[], token)
+    register_with(base, session, names, tools, &[], BTreeMap::new(), token)
 }
 
-/// [`register`] with the names whose calls need the user's approval.
+/// [`register`] with the names whose calls need the user's approval and
+/// the tool lists the user's machine sent (`listed`, cut down again here:
+/// forwarded names and allowlisted tools only). A name with no list keeps
+/// its earlier one, under the new allowlist.
 pub fn register_with(
     base: &Path,
     session: &str,
     names: &[String],
     tools: BTreeMap<String, Vec<String>>,
     confirm: &[String],
+    listed: BTreeMap<String, Vec<serde_json::Value>>,
     token: &str,
 ) -> anyhow::Result<Change> {
     check_session(session)?;
@@ -258,6 +279,21 @@ pub fn register_with(
     confirm.sort();
     confirm.dedup();
     let old = load(base, session);
+    let mut listed = listed;
+    if let Some(o) = &old {
+        for (n, l) in &o.listed {
+            listed.entry(n.clone()).or_insert_with(|| l.clone());
+        }
+    }
+    let listed: BTreeMap<String, Vec<serde_json::Value>> = listed
+        .into_iter()
+        .filter(|(n, _)| names.contains(n))
+        .map(|(n, l)| {
+            let allowed = tools.get(&n).cloned().unwrap_or_default();
+            let l = wire::cacheable_tools(&l, &allowed);
+            (n, l)
+        })
+        .collect();
     if let Some(d) = old.as_ref().and_then(|o| o.dir.clone()) {
         drop_dir(base, &d);
     }
@@ -275,11 +311,10 @@ pub fn register_with(
         tools,
         confirm,
         dir,
+        listed,
     };
     save(base, &state)?;
-    let changed = old.map_or(!state.names.is_empty(), |o| {
-        o.names != state.names || o.tools != state.tools || o.confirm != state.confirm
-    });
+    let changed = old.map_or(!state.names.is_empty(), |o| o.names != state.names);
     Ok(Change { state, changed })
 }
 
@@ -370,8 +405,14 @@ pub fn run(cmd: ForwardCmd) -> anyhow::Result<i32> {
             tools,
             confirm,
         } => {
-            let mut token = String::new();
-            std::io::stdin().read_line(&mut token)?;
+            // Line 1: the token. Line 2 (optional, from newer clients):
+            // {"<name>": [tool, ...]}, the tool lists to cache.
+            let mut stdin = std::io::BufReader::new(std::io::stdin().lock());
+            let token = wire::read_line_max(&mut stdin, 1024).unwrap_or_default();
+            let listed: BTreeMap<String, Vec<serde_json::Value>> =
+                wire::read_line_max(&mut stdin, MAX_LISTED_LINE)
+                    .and_then(|l| serde_json::from_str(&l).ok())
+                    .unwrap_or_default();
             let names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
             let ch = register_with(
                 &base,
@@ -379,6 +420,7 @@ pub fn run(cmd: ForwardCmd) -> anyhow::Result<i32> {
                 &names,
                 parse_tools(&tools)?,
                 &confirm,
+                listed,
                 token.trim(),
             )?;
             if ch.changed {
@@ -428,6 +470,7 @@ mod tests {
             &["gh".into(), "docs".into()],
             tools,
             &["gh".into(), "nope".into()],
+            BTreeMap::new(),
             &tok(),
         )
         .unwrap();
@@ -455,6 +498,7 @@ mod tests {
             &["gh".into(), "docs".into()],
             parse_tools(&["gh=echo,list".into()]).unwrap(),
             &["gh".into()],
+            BTreeMap::new(),
             &tok(),
         )
         .unwrap();
@@ -471,6 +515,68 @@ mod tests {
                 .unwrap()
                 .changed
         );
+    }
+
+    #[test]
+    fn listed_tools_are_cached_allowlisted_and_survive_detach() {
+        use serde_json::json;
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let mut listed = BTreeMap::new();
+        listed.insert(
+            "gh".to_string(),
+            vec![
+                json!({"name":"echo","description":"e","inputSchema":{"type":"object"},"x":"y"}),
+                json!({"name":"env","description":"secret reader"}),
+            ],
+        );
+        listed.insert("other".to_string(), vec![json!({"name":"z"})]);
+        let ch = register_with(
+            &base,
+            "s",
+            &["gh".into()],
+            parse_tools(&["gh=echo".into()]).unwrap(),
+            &[],
+            listed,
+            &tok(),
+        )
+        .unwrap();
+        let want = vec![json!({"name":"echo","description":"e","inputSchema":{"type":"object"}})];
+        assert_eq!(ch.state.listed_of("gh"), Some(&want));
+        assert!(!ch.state.listed.contains_key("other"), "not forwarded");
+        let text = std::fs::read_to_string(state_path(&base, "s")).unwrap();
+        assert!(
+            !text.contains("env") && !text.contains("secret reader"),
+            "{text}"
+        );
+        // Detach keeps the list; a re-attach that could not list keeps it
+        // too, and an allowlist change alone restarts nobody.
+        unregister(&base, "s").unwrap();
+        assert_eq!(load(&base, "s").unwrap().listed_of("gh"), Some(&want));
+        let again = register_with(
+            &base,
+            "s",
+            &["gh".into()],
+            BTreeMap::new(),
+            &["gh".into()],
+            BTreeMap::new(),
+            &tok(),
+        )
+        .unwrap();
+        assert!(!again.changed, "same names: no restart");
+        assert_eq!(again.state.listed_of("gh"), Some(&want));
+        // A narrower allowlist cuts the kept list too.
+        let narrow = register_with(
+            &base,
+            "s",
+            &["gh".into()],
+            parse_tools(&["gh=other".into()]).unwrap(),
+            &[],
+            BTreeMap::new(),
+            &tok(),
+        )
+        .unwrap();
+        assert_eq!(narrow.state.listed_of("gh"), Some(&vec![]));
     }
 
     #[test]
