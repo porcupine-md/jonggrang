@@ -21,6 +21,8 @@ pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 // `call()` (tried after the core tools), so features do not share this file.
 mod stale;
 pub use stale::build_commit_label;
+pub mod operator;
+mod operator_tools;
 mod tools_agent;
 mod tools_cancel;
 mod tools_handoff;
@@ -1460,6 +1462,8 @@ mod tests_handoff;
 mod tests_lease;
 #[cfg(test)]
 mod tests_note;
+#[cfg(test)]
+mod tests_operator;
 #[cfg(test)]
 mod tests_pane;
 #[cfg(test)]

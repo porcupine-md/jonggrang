@@ -1,0 +1,572 @@
+//! The operator's curated tools (docs/operator-mcp.md). Project and session
+//! tools run the jonggrang CLI as the user (`--root <project>`, no `JG_*`
+//! identity); board tools reuse the agent server's code in-process with the
+//! lead's authority.
+use crate::operator::{Operator, ToolSpec, OPERATOR};
+use crate::{fmt_err, opt_str, pretty, req_str, tool, Server, ToolOut};
+use jg_proto::{AgentNames, Identity, Inbox, Ledger, Role, TaskStatus};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+fn project_prop() -> Value {
+    json!({"type": "string", "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope."})
+}
+
+/// `props` with `project` added.
+fn with_project(props: Value) -> Value {
+    let mut p = props;
+    if let Value::Object(o) = &mut p {
+        o.insert("project".into(), project_prop());
+    }
+    p
+}
+
+fn spec(name: &'static str, read_only: bool, def: Value) -> ToolSpec {
+    ToolSpec {
+        name,
+        read_only,
+        def,
+    }
+}
+
+/// Every operator tool, read-only ones marked.
+pub fn defs() -> Vec<ToolSpec> {
+    let s = |p: &str| json!({"type": "string", "description": p});
+    vec![
+        spec("projects_list", true, tool(
+            "projects_list",
+            "Projects in scope, newest first: name, path, running/stopped, session and workspace (like `jonggrang projects --json`).",
+            json!({}), &[])),
+        spec("project_open", false, tool(
+            "project_open",
+            "Open a project in the operator's candi session: starts its team (`jonggrang up`), or focuses its workspace when it already runs, as the candi picker does.",
+            json!({"project": s("Project name or root path (a directory).")}), &["project"])),
+        spec("project_clone", false, tool(
+            "project_clone",
+            "Clone a git repository into the projects folder (like `jonggrang projects clone`) and print its path. A clone of the same remote already there is reused.",
+            json!({"url": s("https://…, ssh://…, git@host:owner/repo or owner/repo (GitHub).")}), &["url"])),
+        spec("project_new", false, tool(
+            "project_new",
+            "Create a project folder `<projects folder>/<name>` with `git init` (like `jonggrang projects new <name>`) and print its path.",
+            json!({"name": s("Folder name (one path component).")}), &["name"])),
+        spec("team_up", false, tool(
+            "team_up",
+            "Start a project's team in the operator's candi session (focuses it when it already runs).",
+            with_project(json!({})), &[])),
+        spec("team_down", false, tool(
+            "team_down",
+            "Stop a project's team: close its space (agents, board, viewers); tasks and leases are kept. Needs the user's confirm in control mode.",
+            with_project(json!({})), &[])),
+        spec("session_list", true, tool(
+            "session_list",
+            "candi sessions on this machine (name, running, default) and the one in the operator's scope.",
+            json!({}), &[])),
+        spec("session_move", false, tool(
+            "session_move",
+            "Move a project's team to another candi session (its space closes here and starts there; tasks and leases are kept). Needs the user's confirm in control mode.",
+            with_project(json!({"target": s("The session to move to (`default` is the shared one).")})), &["target"])),
+        spec("team_status", true, tool(
+            "team_status",
+            "A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.",
+            with_project(json!({})), &[])),
+        spec("task_list", true, tool(
+            "task_list",
+            "A project's tasks (id, title, status, assignee, deps).",
+            with_project(json!({"status": s("Only this status: queued, claimed, running, waiting, review, blocked, approval or done.")})), &[])),
+        spec("task_get", true, tool(
+            "task_get",
+            "One task of a project, in full.",
+            with_project(json!({"id": s("Task id.")})), &["id"])),
+        spec("task_add", false, tool(
+            "task_add",
+            "Add a task to a project's board (as its lead would): a short kebab-case id, disjoint paths, a real gate in accept, deps for order.",
+            with_project(json!({
+                "id": s("Short kebab-case id, e.g. \"sidebar-menu\"."),
+                "title": s("One line."),
+                "goal": s("What done looks like."),
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Globs the task leases."},
+                "deps": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must be done first."},
+                "accept": s("Gate command run by task_done."),
+                "role": s("worker (default), reviewer or lead."),
+                "agent": s("Reserve it for this agent."),
+                "profile": s("Harness profile."),
+                "reviews": {"type": "array", "items": {"type": "string"}, "description": "Review lanes it needs (default: the configured ones)."}
+            })), &["title"])),
+        spec("task_cancel", false, tool(
+            "task_cancel",
+            "Drop a task that is no longer needed: its leases are released, its agent goes idle and is told.",
+            with_project(json!({
+                "task": s("Task id."),
+                "reason": s("Why (the agent is told)."),
+                "replaced_by": s("The task that replaces it, if any.")
+            })), &["task", "reason"])),
+        spec("agent_add", false, tool(
+            "agent_add",
+            "Add an agent to a project's running team.",
+            with_project(json!({
+                "role": s("worker (default) or reviewer."),
+                "harness": s("Agent harness, e.g. claude, pi, codex."),
+                "name": s("Display name."),
+                "model": s("Model."),
+                "effort": s("Effort.")
+            })), &[])),
+        spec("agent_stop", false, tool(
+            "agent_stop",
+            "Stop an agent of a project: its pane closes, its task goes back to the queue.",
+            with_project(json!({"agent": s("Agent name or id.")})), &["agent"])),
+        spec("agent_restart", false, tool(
+            "agent_restart",
+            "Re-spawn a gone agent with the same id, name, harness and role; a task it holds stays its own.",
+            with_project(json!({"agent": s("Agent name or id.")})), &["agent"])),
+        spec("agent_prompt", false, tool(
+            "agent_prompt",
+            "Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).",
+            with_project(json!({
+                "agent": s("Agent name or id."),
+                "text": s("The prompt."),
+                "wait": {"type": "integer", "description": "Seconds to wait for a starting agent. Default 20."}
+            })), &["agent", "text"])),
+        spec("review_approve", false, tool(
+            "review_approve",
+            "Approve a task awaiting approval: it becomes done (every lane counted approved), with the user's authority.",
+            with_project(json!({"task": s("Task id."), "note": s("Optional note.")})), &["task"])),
+        spec("review_reject", false, tool(
+            "review_reject",
+            "Reject a task awaiting approval: it is queued again for its assignee (commit kept), who is told the reason.",
+            with_project(json!({"task": s("Task id."), "reason": s("What to fix.")})), &["task", "reason"])),
+    ]
+}
+
+/// Run tool `name` (already gated).
+pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
+    match name {
+        "projects_list" => Ok(pretty(&json!({
+            "session": op.cfg.session,
+            "projects": projects_in_scope(op)?,
+        }))),
+        "session_list" => session_list(op),
+        "project_open" => {
+            let root = resolve(op, args, true)?;
+            up(op, &root)
+        }
+        "team_up" => {
+            let root = resolve(op, args, false)?;
+            up(op, &root)
+        }
+        "team_down" => {
+            let root = resolve(op, args, false)?;
+            cli_at(op, &root, &["down", "--yes", "--json"])
+        }
+        "session_move" => {
+            let root = resolve(op, args, false)?;
+            let target = req_str(args, "target")?;
+            cli_at(
+                op,
+                &root,
+                &["session", "move", "--yes", "--json", "--", target.as_str()],
+            )
+        }
+        "project_clone" => project_clone(op, args),
+        "project_new" => project_new(op, args),
+        "agent_add" => agent_add(op, args),
+        "agent_stop" | "agent_restart" => {
+            let root = resolve(op, args, false)?;
+            let agent = req_str(args, "agent")?;
+            let cmd = name.trim_start_matches("agent_");
+            cli_at(op, &root, &["agent", cmd, "--json", "--", agent.as_str()])
+        }
+        "agent_prompt" => {
+            let root = resolve(op, args, false)?;
+            let agent = req_str(args, "agent")?;
+            let text = req_str(args, "text")?;
+            let wait = match args.get("wait") {
+                None | Some(Value::Null) => 20,
+                Some(v) => v.as_u64().ok_or("wait must be a whole number of seconds")?,
+            };
+            let wait = wait.to_string();
+            cli_at(
+                op,
+                &root,
+                &[
+                    "pane",
+                    "prompt",
+                    "--json",
+                    "--wait",
+                    wait.as_str(),
+                    "--",
+                    agent.as_str(),
+                    text.as_str(),
+                ],
+            )
+        }
+        "team_status" => board(op, args, |p| team_status(&p.ledger)),
+        "task_list" | "task_get" | "task_add" | "task_cancel" => {
+            board(op, args, |p| p.with_server(|srv| reuse(srv, name, args)))
+        }
+        "review_approve" => board(op, args, |p| {
+            let id = req_str(args, "task")?;
+            let note = opt_str(args, "note")?.filter(|n| !n.trim().is_empty());
+            let t = p
+                .ledger
+                .operator_approve(&id, OPERATOR, note.as_deref())
+                .map_err(fmt_err)?;
+            Ok(format!(
+                "approved: task {} is now {}",
+                t.id,
+                t.status.as_str()
+            ))
+        }),
+        "review_reject" => board(op, args, |p| {
+            let id = req_str(args, "task")?;
+            let reason = req_str(args, "reason")?;
+            let t = p
+                .ledger
+                .operator_reject(&id, OPERATOR, &reason)
+                .map_err(fmt_err)?;
+            let told = match &t.assignee {
+                Some(a) => {
+                    let body = crate::tools_review::reject_message(&t, &reason);
+                    match p.inbox.send(OPERATOR, a, &body) {
+                        Ok(_) => format!(" {} was told.", AgentNames::of(&p.ledger).name(a)),
+                        Err(e) => format!(" Telling its assignee failed: {e}."),
+                    }
+                }
+                None => String::new(),
+            };
+            Ok(format!(
+                "rejected: task {} is {} again.{told}",
+                t.id,
+                t.status.as_str()
+            ))
+        }),
+        _ => Err(format!("unknown tool: {name}")),
+    }
+}
+
+/// The agent server's own tool code, run as the team's lead.
+fn reuse(srv: &Server, name: &str, args: &Map<String, Value>) -> ToolOut {
+    let mut a = args.clone();
+    a.remove("project");
+    srv.call(name, &a)
+        .unwrap_or_else(|| Err(format!("unknown tool: {name}")))
+}
+
+/// `jonggrang --root <root> args…`.
+fn cli_at(op: &Operator, root: &Path, args: &[&str]) -> ToolOut {
+    let mut argv = vec!["--root".to_string(), root.display().to_string()];
+    argv.extend(args.iter().map(|s| s.to_string()));
+    (op.cli)(&argv)
+}
+
+fn up(op: &Operator, root: &Path) -> ToolOut {
+    cli_at(
+        op,
+        root,
+        &[
+            "up",
+            "--session",
+            op.cfg.session.as_str(),
+            "--no-interactive",
+            "--json",
+        ],
+    )
+}
+
+fn json_out(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| format!("unexpected output from jonggrang: {e}"))
+}
+
+/// `jonggrang projects --json`, only the projects in scope.
+fn projects_in_scope(op: &Operator) -> Result<Vec<Value>, String> {
+    let v = json_out(&(op.cli)(&["projects".into(), "--json".into()])?)?;
+    Ok(v.get("projects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            p.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| op.cfg.allows(Path::new(path)))
+        })
+        .collect())
+}
+
+fn session_list(op: &Operator) -> ToolOut {
+    let argv: Vec<String> = ["runtime", "session", "list", "--json"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let v = json_out(&(op.cli)(&argv)?)?;
+    // Only what an operator needs: no socket or config paths.
+    let sessions: Vec<Value> = v
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.get("name"),
+                "running": s.get("running"),
+                "default": s.get("default"),
+            })
+        })
+        .collect();
+    Ok(pretty(
+        &json!({"scope": op.cfg.session, "sessions": sessions}),
+    ))
+}
+
+/// The project a call names (`project`: name or path), in scope. Without
+/// one: the only allowlisted project, else the only in-scope project
+/// running in the operator's session. `any_dir`: a path need not be a
+/// recorded project (project_open).
+pub(crate) fn resolve(
+    op: &Operator,
+    args: &Map<String, Value>,
+    any_dir: bool,
+) -> Result<PathBuf, String> {
+    let root = match opt_str(args, "project")?.filter(|s| !s.trim().is_empty()) {
+        Some(p) if p.contains('/') || p.starts_with('~') => {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let path = match (p.strip_prefix("~/"), home) {
+                (Some(rest), Some(h)) => h.join(rest),
+                _ => PathBuf::from(&p),
+            };
+            let path = std::fs::canonicalize(&path).map_err(|_| refuse_unknown(&p))?;
+            if !path.is_dir() {
+                return Err(format!("{p} is not a directory"));
+            }
+            if !any_dir && !path.join(".jonggrang").is_dir() && !op.cfg.allows(&path) {
+                return Err(refuse_unknown(&p));
+            }
+            path
+        }
+        Some(name) => {
+            let hits: Vec<PathBuf> = projects_in_scope(op)?
+                .iter()
+                .filter(|v| v.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                .filter_map(|v| v.get("path").and_then(Value::as_str).map(PathBuf::from))
+                .collect();
+            match hits.as_slice() {
+                [one] => one.clone(),
+                [] => return Err(refuse_unknown(&name)),
+                _ => {
+                    return Err(format!(
+                        "more than one project is named {name}: pass its path ({})",
+                        hits.iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                }
+            }
+        }
+        None => default_project(op)?,
+    };
+    if !op.cfg.allows(&root) {
+        return Err(refuse_unknown(&root.display().to_string()));
+    }
+    op.touched.replace(Some(root.clone()));
+    Ok(root)
+}
+
+fn refuse_unknown(what: &str) -> String {
+    format!("no project {what} in this operator's scope (see projects_list)")
+}
+
+fn default_project(op: &Operator) -> Result<PathBuf, String> {
+    if let [one] = op.cfg.projects.as_slice() {
+        return Ok(one.clone());
+    }
+    let running: Vec<PathBuf> = projects_in_scope(op)?
+        .iter()
+        .filter(|v| v.get("session").and_then(Value::as_str) == Some(op.cfg.session.as_str()))
+        .filter(|v| v.get("running").and_then(Value::as_bool) == Some(true))
+        .filter_map(|v| v.get("path").and_then(Value::as_str).map(PathBuf::from))
+        .collect();
+    match running.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err("pass project: more than one project (or none) is in scope".into()),
+    }
+}
+
+/// One project's ledger and inbox.
+pub(crate) struct Board {
+    pub(crate) root: PathBuf,
+    pub(crate) ledger: jg_core::SqliteLedger,
+    pub(crate) inbox: jg_link::SqliteInbox,
+}
+
+impl Board {
+    pub(crate) fn open(root: &Path) -> Result<Board, String> {
+        if !root.join(".jonggrang").is_dir() {
+            return Err(format!(
+                "{} has no jonggrang board yet: team_up / project_open sets it up",
+                root.display()
+            ));
+        }
+        Ok(Board {
+            root: root.to_path_buf(),
+            ledger: jg_core::SqliteLedger::open(root).map_err(fmt_err)?,
+            inbox: jg_link::SqliteInbox::open(root).map_err(fmt_err)?,
+        })
+    }
+
+    /// The agent server over this board, as the team's lead.
+    pub(crate) fn with_server<T>(&self, f: impl FnOnce(&Server) -> T) -> T {
+        let id = Identity {
+            agent: Some(OPERATOR.into()),
+            role: Some(Role::Lead),
+            root: self.root.clone(),
+        };
+        let srv = Server {
+            id: &id,
+            ledger: &self.ledger,
+            inbox: &self.inbox,
+            deliver: None,
+            probe: None,
+            watch: crate::stale::ExeWatch::current(),
+        };
+        f(&srv)
+    }
+}
+
+fn board(op: &Operator, args: &Map<String, Value>, f: impl FnOnce(&Board) -> ToolOut) -> ToolOut {
+    let root = resolve(op, args, false)?;
+    f(&Board::open(&root)?)
+}
+
+/// The board as JSON: tasks, agents, leases, approvals.
+pub(crate) fn team_status(l: &dyn Ledger) -> ToolOut {
+    let names = AgentNames::of(l);
+    let tasks = l.list_tasks(None).map_err(fmt_err)?;
+    let agents: Vec<Value> = l
+        .list_agents()
+        .map_err(fmt_err)?
+        .iter()
+        .map(|a| {
+            json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
+                   "status": a.status, "context_used": a.context_used})
+        })
+        .collect();
+    let leases: Vec<Value> = l
+        .leases()
+        .map_err(fmt_err)?
+        .iter()
+        .map(|x| json!({"glob": x.glob, "task": x.task_id, "holder": names.name(&x.holder)}))
+        .collect();
+    let approvals: Vec<Value> = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Approval)
+        .map(|t| {
+            let lanes: Vec<Value> = l
+                .review_lanes(&t.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|s| {
+                    json!({"lane": s.lane, "approved": s.approved,
+                               "reviewer": s.reviewer.as_deref().map(|r| names.name(r))})
+                })
+                .collect();
+            json!({"task": t.id, "title": t.title, "lanes": lanes})
+        })
+        .collect();
+    let tasks: Vec<Value> = tasks
+        .iter()
+        .map(|t| {
+            let mut v = json!({"id": t.id, "title": t.title, "status": t.status.as_str()});
+            if let Some(a) = &t.assignee {
+                v["assignee"] = json!(names.name(a));
+            }
+            if !t.deps.is_empty() {
+                v["deps"] = json!(t.deps);
+            }
+            v
+        })
+        .collect();
+    Ok(pretty(&json!({
+        "project": l.root().display().to_string(),
+        "tasks": tasks,
+        "agents": agents,
+        "leases": leases,
+        "approvals": approvals,
+    })))
+}
+
+/// Refuse a destination outside the allowlist.
+fn check_dest(op: &Operator, dest: &Path) -> Result<(), String> {
+    if op.cfg.projects.is_empty() || op.cfg.projects.iter().any(|p| p == dest) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refused: {} is outside this operator's project allowlist",
+            dest.display()
+        ))
+    }
+}
+
+fn project_clone(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let url = req_str(args, "url")?;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    if !op.cfg.projects.is_empty() {
+        let plan = json_out(&(op.cli)(&s(&[
+            "projects",
+            "clone",
+            "--dry-run",
+            "--json",
+            "--",
+            &url,
+        ]))?)?;
+        let dest = plan
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("unexpected output from jonggrang: no path")?;
+        check_dest(op, Path::new(dest))?;
+    }
+    (op.cli)(&s(&["projects", "clone", "--json", "--", &url]))
+}
+
+fn project_new(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let name = req_str(args, "name")?;
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." || name.starts_with('-')
+    {
+        return Err("name must be one folder name".into());
+    }
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    if !op.cfg.projects.is_empty() {
+        let dir = json_out(&(op.cli)(&s(&["projects", "dir", "--json"]))?)?;
+        let dir = dir
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or("unexpected output from jonggrang: no dir")?;
+        check_dest(op, &Path::new(dir).join(&name))?;
+    }
+    (op.cli)(&s(&["projects", "new", "--json", "--", &name]))
+}
+
+fn agent_add(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let root = resolve(op, args, false)?;
+    let role = opt_str(args, "role")?.unwrap_or_else(|| "worker".into());
+    if role != "worker" && role != "reviewer" {
+        return Err("role must be worker or reviewer".into());
+    }
+    let mut argv: Vec<String> = vec!["agent".into(), "add".into(), "--role".into(), role];
+    if let Some(h) = opt_str(args, "harness")?.filter(|s| !s.trim().is_empty()) {
+        if !jg_hook::harness::KINDS.contains(&h.as_str()) {
+            return Err(format!("harness must be {}", jg_hook::harness::or_list()));
+        }
+        argv.push("--harness".into());
+        argv.push(h);
+    }
+    for key in ["name", "model", "effort"] {
+        if let Some(v) = opt_str(args, key)?.filter(|s| !s.trim().is_empty()) {
+            argv.push(format!("--{key}"));
+            argv.push(v);
+        }
+    }
+    argv.push("--json".into());
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    cli_at(op, &root, &refs)
+}

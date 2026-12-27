@@ -127,6 +127,7 @@ All pages live in [docs/](docs/README.md).
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
 | [Local MCP servers](docs/local-mcp.md) | MCP servers kept on your machine for your remote teams' agents |
+| [Operator MCP](docs/operator-mcp.md) | `jonggrang mcp --operator`: let an outside agent drive your projects and teams as you would |
 | [From a phone](docs/phone.md) | SSH in from a phone, attach, compact mode, the keys that matter |
 | [Files and git](docs/files-and-git.md) | the file viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI |
 | [How agents are guarded](docs/guards.md) | hooks, leases, gates, review lanes, secrets, messages |

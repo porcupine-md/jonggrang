@@ -87,6 +87,50 @@ pub struct AgentArg {
     pub agent: Option<String>,
 }
 
+/// `jonggrang mcp --operator` flags (docs/operator-mcp.md); they override
+/// the `operator:` block of the global team file.
+#[derive(Args, Clone, Default)]
+pub struct OperatorArgs {
+    /// Serve the operator tools (projects, sessions, team boards) for an
+    /// outside agent acting as the user, instead of a team member's tools.
+    #[arg(long)]
+    pub operator: bool,
+    /// Authority: read-only (only read tools), control (risky actions need
+    /// the user's confirm; the default) or full (no confirm).
+    #[arg(long, value_name = "MODE", requires = "operator")]
+    pub mode: Option<String>,
+    /// The candi session in scope (default: $CANDI_SESSION, else the
+    /// shared `default` session).
+    #[arg(long, value_name = "SESSION", requires = "operator")]
+    pub session: Option<String>,
+    /// Allow only this project root (repeatable); others are invisible.
+    /// Default: `operator.projects` in the global team file, else all.
+    #[arg(long = "project", value_name = "PATH", requires = "operator")]
+    pub projects: Vec<String>,
+}
+
+/// Serve `jonggrang mcp --operator` on stdin/stdout.
+fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
+    let block = team::global_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+        .and_then(|v| v.get("operator").cloned())
+        .and_then(|v| serde_json::to_value(v).ok());
+    let session = std::env::var("CANDI_SESSION")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| runtime::SHARED_SESSION.to_string());
+    let flags = jg_mcp::operator::OperatorFlags {
+        mode: a.mode,
+        session: a.session,
+        projects: a.projects,
+    };
+    let cfg = jg_mcp::operator::OperatorConfig::resolve(block.as_ref(), &flags, &session)
+        .map_err(|e| anyhow::anyhow!("operator: {e}"))?;
+    jg_mcp::operator::serve_stdio(cfg)?;
+    Ok(0)
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Guided setup, re-runnable (alias: setup). On a terminal a full-screen
@@ -156,9 +200,13 @@ enum Cmd {
         kind: String,
     },
     /// MCP server on stdin/stdout (task_*, lease_*, link_* tools).
+    /// `--operator`: the operator server instead, for an outside agent that
+    /// drives jonggrang and candi as the user (docs/operator-mcp.md).
     Mcp {
         #[command(flatten)]
         who: AgentArg,
+        #[command(flatten)]
+        op: OperatorArgs,
     },
     /// Start the team in a candi workspace (tabs and agents from
     /// jonggrang.yaml, else the default team).
@@ -724,6 +772,11 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     if let Cmd::FakeMcp { tools } = cli.cmd {
         return localmcp::fake::run(tools);
     }
+    if let Cmd::Mcp { op, .. } = &cli.cmd {
+        if op.operator {
+            return operator_mcp(op.clone());
+        }
+    }
     if let Cmd::McpProxy { name, session } = &cli.cmd {
         return localmcp::proxy::run(name, session);
     }
@@ -790,7 +843,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
         Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
-        Cmd::Mcp { who } => link::mcp(&root, who.agent),
+        Cmd::Mcp { who, .. } => link::mcp(&root, who.agent),
         Cmd::Up(a) => {
             if cli.root.is_none() {
                 project::check_env_root_matches_cwd()?;

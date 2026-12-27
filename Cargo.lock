@@ -1192,6 +1192,7 @@ version = "0.41.0"
 dependencies = [
  "jg-core",
  "jg-hook",
+ "jg-link",
  "jg-proto",
  "jg-runtime",
  "serde",

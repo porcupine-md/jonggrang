@@ -9,6 +9,7 @@ jg-proto.workspace = true
 jg-core.workspace = true
 jg-hook.workspace = true
 jg-runtime.workspace = true
+jg-link.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

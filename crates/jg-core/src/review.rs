@@ -18,6 +18,8 @@ use crate::{
 };
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+mod operator;
 use serde_json::json;
 
 /// `meta` key of the team's `review:` block (JSON [`ReviewConfig`]).
