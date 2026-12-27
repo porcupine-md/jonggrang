@@ -5,7 +5,8 @@
 //! - Scope: one candi session ([`OperatorConfig::session`]) and an optional
 //!   project allowlist; projects outside it are invisible and refused.
 //! - Authority: [`Mode`]. read-only lists only the read tools; control
-//!   lists everything but risky actions need a confirm ([`needs_confirm`]);
+//!   lists everything but risky actions wait for the user's confirm in candi
+//!   ([`needs_confirm`], [`candi_confirm`], crate::operator_confirm);
 //!   full needs none.
 //! - Every call is logged as an operator action: in the project's event
 //!   log, else in a session-level log ([`OperatorConfig::log_file`]).
@@ -18,6 +19,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, Target};
+pub use crate::operator_confirm::{Ask, Broker, ConfirmFn, Verdict};
 pub use crate::operator_events::EventsState;
 
 /// Every operator tool: the project and board tools, then the candi tools.
@@ -77,6 +79,9 @@ pub struct OperatorConfig {
     pub candi_call: bool,
     /// Where project-less calls are logged (NDJSON).
     pub log_file: Option<PathBuf>,
+    /// How long a confirm waits for the user (`operator.confirm_timeout`,
+    /// seconds; default 120).
+    pub confirm_timeout: std::time::Duration,
 }
 
 /// Command-line overrides for [`OperatorConfig::resolve`].
@@ -168,12 +173,24 @@ impl OperatorConfig {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("operator.candi_call must be true or false".into()),
         };
+        let confirm_timeout = match get("confirm_timeout") {
+            None | Some(Value::Null) => crate::operator_confirm::DEFAULT_TIMEOUT,
+            Some(v) => match v.as_u64() {
+                Some(n) if n > 0 => std::time::Duration::from_secs(n),
+                _ => {
+                    return Err(
+                        "operator.confirm_timeout must be a whole number of seconds > 0".into(),
+                    )
+                }
+            },
+        };
         Ok(OperatorConfig {
             mode,
             session,
             projects,
             candi_call,
             log_file: default_log_file(),
+            confirm_timeout,
         })
     }
 
@@ -195,18 +212,29 @@ pub struct ToolSpec {
     pub def: Value,
 }
 
-/// Tools that need a confirm in control mode.
-const CONFIRM_TOOLS: &[&str] = &["team_down", "session_move"];
+/// Tools that always need a confirm in control mode, and why.
+const CONFIRM_TOOLS: &[(&str, &str)] = &[
+    ("team_down", "stops a project's team"),
+    ("session_move", "moves a team to another candi session"),
+];
 
-/// The single decision "does this action need the user's confirm?".
-/// Part 3 adds the candi prompt; the arguments are passed so it can
-/// decide per target later.
-pub fn needs_confirm(tool: &str, _args: &Map<String, Value>) -> bool {
-    CONFIRM_TOOLS.contains(&tool)
+/// Why `tool` always needs the user's confirm in control mode, if it does
+/// (the candi tools decide per target: [`candi_confirm`]).
+pub fn confirm_reason(tool: &str, _args: &Map<String, Value>) -> Option<&'static str> {
+    CONFIRM_TOOLS
+        .iter()
+        .find(|(t, _)| *t == tool)
+        .map(|(_, why)| *why)
 }
 
-/// Whether `tool` may run in `mode` now: Err is the refusal shown.
-pub fn gate(mode: Mode, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
+/// Does this action always need the user's confirm in control mode?
+pub fn needs_confirm(tool: &str, args: &Map<String, Value>) -> bool {
+    confirm_reason(tool, args).is_some()
+}
+
+/// Whether `tool` may run in `mode` at all: Err is the refusal shown. The
+/// confirm of a risky action comes later ([`Operator::confirm`]).
+pub fn gate(mode: Mode, tool: &str, _args: &Map<String, Value>) -> Result<(), String> {
     let Some(spec) = tool_defs_all().into_iter().find(|t| t.name == tool) else {
         return Err(format!("unknown tool: {tool}"));
     };
@@ -214,9 +242,6 @@ pub fn gate(mode: Mode, tool: &str, args: &Map<String, Value>) -> Result<(), Str
         return Err(format!(
             "{tool} refused: this operator server runs in read-only mode"
         ));
-    }
-    if mode == Mode::Control && needs_confirm(tool, args) {
-        return Err(confirm_refusal(tool, None));
     }
     Ok(())
 }
@@ -237,15 +262,29 @@ fn candi_call_on(cfg: &OperatorConfig) -> bool {
     cfg.candi_call && cfg.mode == Mode::Full
 }
 
-/// The refusal of a confirm action in control mode (until the candi prompt
-/// ships).
-pub fn confirm_refusal(tool: &str, why: Option<&str>) -> String {
-    let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
-    format!(
-        "{tool} needs confirm (coming){why}: in control mode this action waits for the user's \
-         confirm in candi, which is not available yet. Ask the user to run it, or to start \
-         the operator server with --mode full."
-    )
+/// The prompt's argument summary: one `key: value` line per argument,
+/// redacted and shortened.
+pub fn confirm_args(args: &Map<String, Value>) -> String {
+    const MAX: usize = 120;
+    let Value::Object(red) = redact_args(args) else {
+        return String::new();
+    };
+    red.iter()
+        .map(|(k, v)| {
+            let v = match v {
+                Value::String(s) => s.replace('\n', "⏎"),
+                other => other.to_string(),
+            };
+            let n = v.chars().count();
+            let v = if n > MAX {
+                format!("{}…", v.chars().take(MAX).collect::<String>())
+            } else {
+                v
+            };
+            format!("{k}: {v}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The tools/list reply for `mode` (without `candi_call`).
@@ -367,6 +406,16 @@ pub struct Operator<'a> {
     pub(crate) touched: RefCell<Option<PathBuf>>,
     /// `events_wait` cursors.
     pub(crate) events: RefCell<EventsState>,
+    /// Asks the user in candi; `None`: nobody can answer (denied).
+    pub confirmer: Option<ConfirmFn<'a>>,
+    /// The MCP client's name (`initialize` clientInfo), shown in prompts.
+    pub(crate) client: RefCell<String>,
+    /// Kinds the user allowed for this connection ("this kind").
+    pub(crate) granted: RefCell<std::collections::HashSet<String>>,
+    /// The current call's arguments and confirm outcome, for the prompt
+    /// and the log.
+    pub(crate) current: RefCell<Map<String, Value>>,
+    pub(crate) verdict: RefCell<Option<Verdict>>,
 }
 
 impl<'a> Operator<'a> {
@@ -378,6 +427,25 @@ impl<'a> Operator<'a> {
             poll: std::time::Duration::from_millis(500),
             touched: RefCell::new(None),
             events: RefCell::new(EventsState::default()),
+            confirmer: None,
+            client: RefCell::new("an MCP client".into()),
+            granted: RefCell::new(Default::default()),
+            current: RefCell::new(Map::new()),
+            verdict: RefCell::new(None),
+        }
+    }
+
+    /// Ask the user through `f` (the live broker, or a test's answers).
+    pub fn with_confirmer(mut self, f: ConfirmFn<'a>) -> Self {
+        self.confirmer = Some(f);
+        self
+    }
+
+    /// The operator client's name, as `initialize` reported it.
+    pub fn set_client(&self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() {
+            self.client.replace(name.chars().take(64).collect());
         }
     }
 
@@ -396,12 +464,39 @@ impl<'a> Operator<'a> {
     }
 
     /// The confirm hook: `why` is `Some` when the action needs the user's
-    /// confirm ([`needs_confirm`], [`candi_confirm`]). control refuses it for
-    /// now; full allows it.
+    /// confirm ([`needs_confirm`], [`candi_confirm`]). full allows it;
+    /// control asks the user in candi (unless they allowed this kind for
+    /// this connection) and refuses on deny, timeout or nobody attached.
     pub fn confirm(&self, tool: &str, why: Option<&str>) -> Result<(), String> {
-        match (why, self.cfg.mode) {
-            (Some(w), Mode::Control | Mode::ReadOnly) => Err(confirm_refusal(tool, Some(w))),
-            _ => Ok(()),
+        let Some(why) = why else {
+            return Ok(());
+        };
+        if self.cfg.mode == Mode::Full {
+            return Ok(());
+        }
+        let kind = format!("{tool}: {why}");
+        if self.granted.borrow().contains(&kind) {
+            self.verdict.replace(Some(Verdict::Kind));
+            return Ok(());
+        }
+        let ask = Ask {
+            client: self.client.borrow().clone(),
+            tool: tool.to_string(),
+            why: why.to_string(),
+            args: confirm_args(&self.current.borrow()),
+        };
+        let verdict = match self.confirmer {
+            Some(f) if self.cfg.mode == Mode::Control => f(&ask),
+            _ => Verdict::Nobody,
+        };
+        self.verdict.replace(Some(verdict));
+        if verdict == Verdict::Kind {
+            self.granted.borrow_mut().insert(kind);
+        }
+        if verdict.allows() {
+            Ok(())
+        } else {
+            Err(verdict.refusal(tool, self.cfg.confirm_timeout))
         }
     }
 
@@ -424,8 +519,10 @@ impl<'a> Operator<'a> {
              stop and switch project teams; plan and steer their work), not as a team member. \
              Scope: candi session `{session}` and {scope}; other projects are invisible and \
              refused. Mode: {mode}. Modes: read-only lists only read tools; control allows \
-             everything, but risky actions (team_down, session_move and the candi ones below) need the user's confirm \
-             in candi; full needs no confirm. Tool groups: projects (projects_list, \
+             everything, but risky actions (team_down, session_move and the candi ones below) \
+             wait for the user's confirm in candi (up to {secs}s): the call returns only once \
+             they answer, and a result saying denied, timed out or nobody attached to confirm \
+             means it did not run (don't retry at once; ask the user); full needs no confirm. Tool groups: projects (projects_list, \
              project_open, project_clone, project_new, team_up, team_down), sessions \
              (session_list, session_move), the board of one project (team_status, task_list, \
              task_get, task_add, task_cancel), its agents (agent_add, agent_stop, agent_restart, \
@@ -443,12 +540,15 @@ impl<'a> Operator<'a> {
              credentials, the local MCP registry) are never returned.",
             session = self.cfg.session,
             mode = self.cfg.mode.as_str(),
+            secs = self.cfg.confirm_timeout.as_secs(),
         )
     }
 
     /// Gate, run, redact and log one tool call.
     pub fn call(&self, name: &str, args: &Map<String, Value>) -> ToolOut {
         self.touched.replace(None);
+        self.verdict.replace(None);
+        self.current.replace(args.clone());
         let out = gate_cfg(&self.cfg, name, args)
             .and_then(|()| secret_guard(args))
             .and_then(|()| crate::operator_tools::call(self, name, args));
@@ -466,8 +566,16 @@ impl<'a> Operator<'a> {
             "tool": name,
             "mode": self.cfg.mode.as_str(),
             "session": self.cfg.session,
+            "client": self.client.borrow().clone(),
             "args": redact_args(args),
             "ok": out.is_ok(),
+        });
+        let verdict = *self.verdict.borrow();
+        e["outcome"] = json!(match (verdict, out.is_ok()) {
+            (Some(v), _) if !v.allows() => v.as_str(),
+            (Some(v), true) => v.as_str(),
+            (_, true) => "ok",
+            (_, false) => "error",
         });
         if let Err(why) = out {
             let short: String = why.chars().take(LOG_TEXT_CHARS).collect();
@@ -527,6 +635,13 @@ impl<'a> Operator<'a> {
         let params = obj.get("params").cloned().unwrap_or(Value::Null);
         Some(match method {
             "initialize" => {
+                if let Some(n) = params
+                    .get("clientInfo")
+                    .and_then(|c| c.get("name"))
+                    .and_then(Value::as_str)
+                {
+                    self.set_client(n);
+                }
                 let requested = params.get("protocolVersion").and_then(Value::as_str);
                 let version = requested
                     .filter(|v| crate::PROTOCOL_VERSIONS.contains(v))
@@ -628,8 +743,20 @@ pub fn run_cli(args: &[String]) -> ToolOut {
 }
 
 /// `jonggrang mcp --operator` on stdin/stdout.
+///
+/// In control mode a confirm broker runs in the session's data dir for the
+/// candi clients attached to it; when it cannot start, every confirm is
+/// denied as "nobody attached to confirm".
 pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
-    let op = Operator::new(cfg, &run_cli);
+    let broker = (cfg.mode == Mode::Control)
+        .then(|| crate::operator_confirm::session_dir(&cfg.session))
+        .flatten()
+        .and_then(|d| Broker::start(&d, cfg.confirm_timeout).ok());
+    let ask = |a: &Ask| match &broker {
+        Some(b) => b.ask(a),
+        None => Verdict::Nobody,
+    };
+    let op = Operator::new(cfg, &run_cli).with_confirmer(&ask);
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut output = std::io::stdout();

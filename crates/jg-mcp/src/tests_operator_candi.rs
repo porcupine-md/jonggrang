@@ -18,6 +18,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>) -> OperatorConfig {
         projects,
         candi_call: false,
         log_file: None,
+        confirm_timeout: std::time::Duration::from_secs(120),
     }
 }
 
@@ -293,11 +294,38 @@ fn control_refuses_risky_candi_actions_full_allows() {
         ("tab_close", json!({"tab": "shell"})),
         ("workspace_close", json!({"workspace": "w1"})),
     ];
+    // Nobody to confirm: refused, nothing reaches candi.
     for (tool, a) in &risky {
         let e = op.call(tool, &args(a.clone())).unwrap_err();
-        assert!(e.contains("needs confirm (coming)"), "{tool}: {e}");
+        assert!(e.contains("nobody attached to confirm"), "{tool}: {e}");
     }
     assert!(fake.methods().is_empty(), "{:?}", fake.methods());
+    // The user denies each: still nothing; the prompt names tool and why.
+    let asked: RefCell<Vec<Ask>> = RefCell::new(vec![]);
+    let deny = |a: &Ask| {
+        asked.borrow_mut().push(a.clone());
+        Verdict::Denied
+    };
+    let op2 = Operator::new(cfg(Mode::Control, vec![alpha.clone()]), &r)
+        .with_candi(&c)
+        .with_confirmer(&deny);
+    for (tool, a) in &risky {
+        let e = op2.call(tool, &args(a.clone())).unwrap_err();
+        assert!(e.contains("denied by the user"), "{tool}: {e}");
+    }
+    assert!(fake.methods().is_empty(), "{:?}", fake.methods());
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), risky.len());
+    assert_eq!(asked[0].tool, "pane_send");
+    assert!(
+        asked[0].args.contains("text: rm -rf build"),
+        "{:?}",
+        asked[0]
+    );
+    assert_eq!(
+        asked[6].why,
+        "closes a whole workspace and every pane in it"
+    );
     // Safe in control mode.
     op.call(
         "pane_send",

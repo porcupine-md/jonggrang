@@ -1638,7 +1638,7 @@ fn render_local_mcp_confirm(
     p: &Palette,
 ) -> Option<OverlayRender> {
     use crate::client::shell::overlay_input::local_mcp_confirm::{
-        CONFIRM_HINT_ALLOW, CONFIRM_HINT_DENY,
+        CONFIRM_HINT_ALLOW, CONFIRM_HINT_ALLOW_OPERATOR, CONFIRM_HINT_DENY,
     };
     let ask = v.pending.first()?;
     let width = 72.min(b.area.width.saturating_sub(4));
@@ -1699,7 +1699,11 @@ fn render_local_mcp_confirm(
         .bg(p.panel_bg)
         .add_modifier(Modifier::BOLD);
     let armed = v.armed_at.is_some_and(|at| now >= at);
-    let allow = format!(" {CONFIRM_HINT_ALLOW}   ");
+    let allow = if ask.operator {
+        format!(" {CONFIRM_HINT_ALLOW_OPERATOR}   ")
+    } else {
+        format!(" {CONFIRM_HINT_ALLOW}   ")
+    };
     put_text(
         b,
         i.x,

@@ -155,10 +155,12 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
         }
         "team_down" => {
             let root = resolve(op, args, false)?;
+            op.confirm(name, crate::operator::confirm_reason(name, args))?;
             cli_at(op, &root, &["down", "--yes", "--json"])
         }
         "session_move" => {
             let root = resolve(op, args, false)?;
+            op.confirm(name, crate::operator::confirm_reason(name, args))?;
             let target = req_str(args, "target")?;
             cli_at(
                 op,

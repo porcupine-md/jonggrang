@@ -14,6 +14,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>, log: Option<PathBuf>) -> OperatorConf
         projects,
         candi_call: false,
         log_file: log,
+        confirm_timeout: std::time::Duration::from_secs(120),
     }
 }
 
@@ -125,14 +126,14 @@ fn read_only_refuses_write_calls() {
 }
 
 #[test]
-fn confirm_hook_refuses_in_control_and_allows_in_full() {
+fn confirm_gate_lets_risky_through_and_full_runs_them() {
     let a = args(json!({"target": "elsewhere"}));
     assert!(needs_confirm("team_down", &a));
     assert!(needs_confirm("session_move", &a));
     assert!(!needs_confirm("task_add", &a));
-    let e = gate(Mode::Control, "team_down", &a).unwrap_err();
-    assert!(e.contains("needs confirm (coming)"), "{e}");
-    assert!(gate(Mode::Control, "session_move", &a).is_err());
+    // The gate lets it through; the confirm comes after.
+    assert!(gate(Mode::Control, "team_down", &a).is_ok());
+    assert!(gate(Mode::ReadOnly, "team_down", &a).is_err());
     assert!(gate(Mode::Control, "task_add", &a).is_ok());
     assert!(gate(Mode::Full, "team_down", &a).is_ok());
     assert!(gate(Mode::Full, "session_move", &a).is_ok());
@@ -357,4 +358,165 @@ fn serve_answers_initialize_and_tools_list() {
     );
     assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
     assert_eq!(lines[2]["result"]["isError"], true);
+}
+
+/// Control mode: every answer path of the confirm, the per-connection
+/// "this kind" grant and the outcome in the event log.
+#[test]
+fn control_asks_the_user_and_logs_the_outcome() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let fake = FakeCli {
+        projects: vec![p.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |a: &[String]| fake.run(a);
+    let downs = || {
+        fake.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.iter().any(|x| x == "down"))
+            .count()
+    };
+    // No confirmer (no broker): nobody attached, nothing runs.
+    let op = Operator::new(cfg(Mode::Control, vec![p.clone()], None), &run);
+    let e = op.call("team_down", &Map::new()).unwrap_err();
+    assert!(e.contains("nobody attached to confirm"), "{e}");
+    assert_eq!(downs(), 0);
+    // Scripted answers.
+    let answers = RefCell::new(vec![
+        Verdict::Denied,
+        Verdict::TimedOut,
+        Verdict::Nobody,
+        Verdict::Once,
+        Verdict::Kind,
+    ]);
+    let asked: RefCell<Vec<Ask>> = RefCell::new(vec![]);
+    let confirm = |a: &Ask| {
+        asked.borrow_mut().push(a.clone());
+        answers.borrow_mut().remove(0)
+    };
+    let op =
+        Operator::new(cfg(Mode::Control, vec![p.clone()], None), &run).with_confirmer(&confirm);
+    op.set_client("hermes");
+    let a = args(json!({"project": "alpha"}));
+    let e = op.call("team_down", &a).unwrap_err();
+    assert!(e.contains("denied by the user"), "{e}");
+    let e = op.call("team_down", &a).unwrap_err();
+    assert!(e.contains("timed out after 120s"), "{e}");
+    let e = op.call("team_down", &a).unwrap_err();
+    assert!(e.contains("nobody attached to confirm"), "{e}");
+    assert_eq!(downs(), 0, "refused calls never run");
+    op.call("team_down", &a).unwrap();
+    assert_eq!(downs(), 1);
+    op.call("team_down", &a).unwrap();
+    assert_eq!(downs(), 2);
+    // "This kind": not asked again on this connection.
+    op.call("team_down", &a).unwrap();
+    assert_eq!(downs(), 3);
+    assert_eq!(asked.borrow().len(), 5);
+    let first = asked.borrow()[0].clone();
+    assert_eq!(first.client, "hermes");
+    assert_eq!(first.tool, "team_down");
+    assert_eq!(first.why, "stops a project's team");
+    assert_eq!(first.args, "project: alpha");
+    // A safe action is never asked.
+    op.call("task_list", &a).unwrap();
+    assert_eq!(asked.borrow().len(), 5);
+    // A new connection (server) starts without grants.
+    let again = RefCell::new(vec![Verdict::Denied]);
+    let confirm2 = |_: &Ask| again.borrow_mut().remove(0);
+    let op2 =
+        Operator::new(cfg(Mode::Control, vec![p.clone()], None), &run).with_confirmer(&confirm2);
+    assert!(op2.call("team_down", &a).is_err());
+
+    let l = jg_core::SqliteLedger::open(&p).unwrap();
+    let outcomes: Vec<String> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == CALL_EVENT && e.data["tool"] == "team_down")
+        .map(|e| {
+            assert_eq!(e.data["mode"], "control");
+            e.data["outcome"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "no_confirmer",
+            "denied",
+            "timed_out",
+            "no_confirmer",
+            "confirmed",
+            "confirmed_kind",
+            "confirmed_kind",
+            "denied"
+        ]
+    );
+}
+
+#[test]
+fn confirm_timeout_config() {
+    let block = json!({"confirm_timeout": 30});
+    let c = OperatorConfig::resolve(Some(&block), &OperatorFlags::default(), "s").unwrap();
+    assert_eq!(c.confirm_timeout, std::time::Duration::from_secs(30));
+    let c = OperatorConfig::resolve(None, &OperatorFlags::default(), "s").unwrap();
+    assert_eq!(c.confirm_timeout, std::time::Duration::from_secs(120));
+    for bad in [
+        json!({"confirm_timeout": 0}),
+        json!({"confirm_timeout": "x"}),
+    ] {
+        assert!(OperatorConfig::resolve(Some(&bad), &OperatorFlags::default(), "s").is_err());
+    }
+}
+
+/// The live broker end to end: an operator call in control mode waits for
+/// a candi client stand-in that answers through the broker socket.
+#[test]
+fn live_broker_round_trip() {
+    use std::io::{BufRead, BufReader, Write};
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let fake = FakeCli {
+        projects: vec![p.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |a: &[String]| fake.run(a);
+    let broker = Broker::start(
+        &d.path().join("operator-confirm"),
+        std::time::Duration::from_secs(10),
+    )
+    .unwrap();
+    let ask = |a: &Ask| broker.ask(a);
+    let op = Operator::new(cfg(Mode::Control, vec![p.clone()], None), &run).with_confirmer(&ask);
+    let token = std::fs::read_to_string(broker.dir().join("token")).unwrap();
+    let c = std::os::unix::net::UnixStream::connect(broker.dir().join("c")).unwrap();
+    (&c).write_all(format!("{}\n", json!({"token": token.trim()})).as_bytes())
+        .unwrap();
+    let client = std::thread::spawn(move || {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        let v: Value = serde_json::from_str(&l).unwrap();
+        let a = json!({"op": "answer", "id": v["id"], "answer": "deny"});
+        (&c).write_all(format!("{a}\n").as_bytes()).unwrap();
+        v
+    });
+    for _ in 0..300 {
+        if broker.clients() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let e = op.call("team_down", &Map::new()).unwrap_err();
+    assert!(e.contains("denied by the user"), "{e}");
+    let v = client.join().unwrap();
+    assert_eq!(v["kind"], "operator");
+    assert_eq!(v["tool"], "team_down");
+    assert!(fake
+        .calls
+        .borrow()
+        .iter()
+        .all(|c| !c.iter().any(|x| x == "down")));
 }

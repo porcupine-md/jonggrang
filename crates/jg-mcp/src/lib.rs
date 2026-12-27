@@ -23,6 +23,7 @@ mod stale;
 pub use stale::build_commit_label;
 pub mod operator;
 mod operator_candi;
+pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
 mod operator_tools;

@@ -20,6 +20,16 @@
 //! the first one is shown in a centered overlay
 //! ([`ClientShellOverlay::LocalMcpConfirm`]) that sets aside whatever overlay
 //! was open and restores it once the queue is empty.
+//!
+//! Operator MCP confirm (docs/operator-mcp.md, "Confirm"): a
+//! `jonggrang mcp --operator` server in control mode runs a broker of the
+//! same protocol in a private dir under the session's data dir
+//! (`<dir of candi.sock>/operator-confirm/<id>/`, socket `c`, token file
+//! `token`, both 0600 in 0700 dirs). This client scans that dir every
+//! second and keeps one link per broker. Its asks carry `"kind":"operator"`,
+//! the operator client's name as `agent` and the reason as `why`; their
+//! answers are once, `detach` (this kind for the operator connection) or
+//! deny (no 10-minute grant).
 
 use super::*;
 use serde_json::{json, Value};
@@ -38,6 +48,10 @@ pub(in crate::client::shell) const TOKEN_ENV: &str = "JG_LOCAL_MCP_CONFIRM_TOKEN
 const RECONNECT: Duration = Duration::from_secs(3);
 /// What `secs` means when the broker leaves it out.
 const DEFAULT_SECS: u64 = 60;
+/// The operator brokers' dir, next to the session's API socket.
+pub(in crate::client::shell) const OPERATOR_DIR: &str = "operator-confirm";
+/// How often the operator brokers' dir is scanned.
+const OPERATOR_SCAN: Duration = Duration::from_secs(1);
 /// How long the allow keys (Enter, t, a) stay dead after a request becomes
 /// the one shown. The prompt opens asynchronously, maybe mid-typing: a key
 /// meant for a pane must not approve a call the user never saw. Esc (deny)
@@ -57,16 +71,32 @@ pub(in crate::client::shell) struct ConfirmAsk {
     pub(in crate::client::shell) args: String,
     /// When the broker denies it by itself.
     pub(in crate::client::shell) deadline: Instant,
+    /// Which broker link it came on (0: the attach broker).
+    pub(in crate::client::shell) link: u64,
+    /// An operator MCP action (`"kind":"operator"`), not a local MCP call.
+    pub(in crate::client::shell) operator: bool,
+    /// Why it needs a confirm (operator asks).
+    pub(in crate::client::shell) why: Option<String>,
 }
 
 impl ConfirmAsk {
     /// The overlay's title: `local-<server>.<tool>`, as agents see the tool.
     pub(in crate::client::shell) fn title(&self) -> String {
+        if self.operator {
+            return format!("operator: {}", self.tool);
+        }
         format!("local-{}.{}", self.server, self.tool)
     }
 
     /// Who asked, labelled as the server's claim.
     pub(in crate::client::shell) fn requested_by(&self) -> String {
+        if self.operator {
+            let who = self.agent.as_deref().unwrap_or("an unknown MCP client");
+            return match &self.why {
+                Some(why) => format!("requested by {who} (operator MCP): {why}"),
+                None => format!("requested by {who} (operator MCP)"),
+            };
+        }
         let agent = self.agent.as_deref().unwrap_or("an unknown agent");
         let task = match &self.task {
             Some(task) => format!("task {task}"),
@@ -159,6 +189,9 @@ pub(in crate::client::shell) fn parse_line(line: &str, now: Instant) -> Option<C
             agent: text("agent").filter(|s| !s.is_empty()),
             task: text("task").filter(|s| !s.is_empty()),
             args: text("args").unwrap_or_default(),
+            link: 0,
+            operator: v.get("kind").and_then(Value::as_str) == Some("operator"),
+            why: text("why").filter(|s| !s.is_empty()),
             deadline: now
                 + Duration::from_secs(
                     v.get("secs")
@@ -177,6 +210,8 @@ type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 pub(in crate::client::shell) struct ConfirmLink {
     rx: Receiver<ConfirmEvent>,
     out: Writer,
+    /// The reader thread ended (an operator broker went away).
+    ended: bool,
 }
 
 impl ConfirmLink {
@@ -195,8 +230,35 @@ impl ConfirmLink {
         let writer = Arc::clone(&out);
         let _ = std::thread::Builder::new()
             .name("local-mcp-confirm".into())
-            .spawn(move || reader_loop(path, token, tx, writer));
-        Self { rx, out }
+            .spawn(move || reader_loop(path, token, tx, writer, true));
+        Self {
+            rx,
+            out,
+            ended: false,
+        }
+    }
+
+    /// A link to the operator broker in `dir` (socket `c`, token file
+    /// `token`), or `None` when its token cannot be read. It never
+    /// reconnects: a broker that went away does not come back.
+    pub(in crate::client::shell) fn connect_operator(dir: &std::path::Path) -> Option<Self> {
+        let token = std::fs::read_to_string(dir.join("token")).ok()?;
+        let token = token.trim().to_owned();
+        if token.is_empty() {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        let out: Writer = Arc::default();
+        let writer = Arc::clone(&out);
+        let path = dir.join("c");
+        let _ = std::thread::Builder::new()
+            .name("operator-confirm".into())
+            .spawn(move || reader_loop(path, token, tx, writer, false));
+        Some(Self {
+            rx,
+            out,
+            ended: false,
+        })
     }
 
     /// A link fed by `tx` whose answers go to `out` (tests).
@@ -208,19 +270,23 @@ impl ConfirmLink {
         let link = Self {
             rx,
             out: Arc::new(Mutex::new(Some(out))),
+            ended: false,
         };
         (tx, link)
     }
 
     /// Every event that arrived since the last call.
-    fn drain(&self) -> Vec<ConfirmEvent> {
+    fn drain(&mut self) -> Vec<ConfirmEvent> {
         let mut events = Vec::new();
         loop {
             match self.rx.try_recv() {
                 Ok(event) => events.push(event),
                 Err(TryRecvError::Empty) => break,
                 // The thread is gone: nothing more will come.
-                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    break;
+                }
             }
         }
         events
@@ -242,8 +308,15 @@ impl ConfirmLink {
     }
 }
 
-/// Keep a connection to the broker for the client's lifetime.
-fn reader_loop(path: PathBuf, token: String, tx: mpsc::Sender<ConfirmEvent>, out: Writer) {
+/// Keep a connection to the broker for the client's lifetime
+/// (`reconnect`), or for one connection (an operator broker).
+fn reader_loop(
+    path: PathBuf,
+    token: String,
+    tx: mpsc::Sender<ConfirmEvent>,
+    out: Writer,
+    reconnect: bool,
+) {
     loop {
         if let Ok(stream) = UnixStream::connect(&path) {
             if let Ok(mut w) = stream.try_clone() {
@@ -268,6 +341,9 @@ fn reader_loop(path: PathBuf, token: String, tx: mpsc::Sender<ConfirmEvent>, out
                 }
             }
         }
+        if !reconnect {
+            return;
+        }
         std::thread::sleep(RECONNECT);
     }
 }
@@ -278,11 +354,19 @@ fn reader_loop(path: PathBuf, token: String, tx: mpsc::Sender<ConfirmEvent>, out
 pub(in crate::client::shell) struct LocalMcpConfirm {
     started: bool,
     link: Option<ConfirmLink>,
+    /// Where operator brokers appear (`None`: not scanned).
+    operator_dir: Option<PathBuf>,
+    last_scan: Option<Instant>,
+    /// Operator broker links: (dir name, link id, link).
+    operators: Vec<(String, u64, ConfirmLink)>,
+    /// Broker dirs whose link ended or could not start: not retried.
+    dead: std::collections::HashSet<String>,
+    next_link: u64,
     pending: Vec<ConfirmAsk>,
     /// The countdown last drawn, to repaint once a second.
     shown_secs: Option<u64>,
     /// The request shown and when its allow keys arm.
-    front: Option<(u64, Instant)>,
+    front: Option<((u64, u64), Instant)>,
     /// Whether the hint was last drawn armed, to repaint when it arms.
     shown_armed: bool,
 }
@@ -303,11 +387,22 @@ impl LocalMcpConfirm {
         &self.pending
     }
 
-    /// Apply one event; true when the queue changed.
+    /// Apply one event of the attach broker; true when the queue changed.
+    #[cfg(test)]
     pub(in crate::client::shell) fn apply(&mut self, event: ConfirmEvent) -> bool {
+        self.apply_from(0, event)
+    }
+
+    /// Apply one event that came on `link`; true when the queue changed.
+    pub(in crate::client::shell) fn apply_from(&mut self, link: u64, event: ConfirmEvent) -> bool {
         match event {
-            ConfirmEvent::Ask(ask) => {
-                if let Some(at) = self.pending.iter().position(|p| p.id == ask.id) {
+            ConfirmEvent::Ask(mut ask) => {
+                ask.link = link;
+                if let Some(at) = self
+                    .pending
+                    .iter()
+                    .position(|p| p.link == link && p.id == ask.id)
+                {
                     // Resent after a reconnect: keep its place.
                     self.pending[at] = ask;
                 } else {
@@ -317,13 +412,70 @@ impl LocalMcpConfirm {
             }
             ConfirmEvent::Gone(id) => {
                 let before = self.pending.len();
-                self.pending.retain(|p| p.id != id);
+                self.pending.retain(|p| !(p.link == link && p.id == id));
                 self.pending.len() != before
             }
             ConfirmEvent::Disconnected => {
-                let changed = !self.pending.is_empty();
-                self.pending.clear();
-                changed
+                let before = self.pending.len();
+                self.pending.retain(|p| p.link != link);
+                self.pending.len() != before
+            }
+        }
+    }
+
+    /// Every event since the last call, from every link, with its link
+    /// id. Operator links whose broker went away are dropped.
+    fn drain_all(&mut self) -> Vec<(u64, ConfirmEvent)> {
+        let mut out: Vec<(u64, ConfirmEvent)> = self
+            .link
+            .as_mut()
+            .map(ConfirmLink::drain)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (0, e))
+            .collect();
+        for (_, id, link) in &mut self.operators {
+            out.extend(link.drain().into_iter().map(|e| (*id, e)));
+        }
+        let dead = &mut self.dead;
+        self.operators.retain(|(name, id, link)| {
+            if link.ended {
+                dead.insert(name.clone());
+                out.push((*id, ConfirmEvent::Disconnected));
+            }
+            !link.ended
+        });
+        out
+    }
+
+    /// Look for new operator brokers (at most every [`OPERATOR_SCAN`]).
+    fn scan_operators(&mut self, now: Instant) {
+        let Some(dir) = self.operator_dir.clone() else {
+            return;
+        };
+        if self
+            .last_scan
+            .is_some_and(|at| now.saturating_duration_since(at) < OPERATOR_SCAN)
+        {
+            return;
+        }
+        self.last_scan = Some(now);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if self.dead.contains(&name) || self.operators.iter().any(|(n, _, _)| *n == name) {
+                continue;
+            }
+            match ConfirmLink::connect_operator(&entry.path()) {
+                Some(link) => {
+                    self.next_link += 1;
+                    self.operators.push((name, self.next_link, link));
+                }
+                None => {
+                    self.dead.insert(name);
+                }
             }
         }
     }
@@ -331,7 +483,7 @@ impl LocalMcpConfirm {
     /// Note a new request at the front: its allow keys arm after
     /// [`ARM_DELAY`] from `now`.
     pub(in crate::client::shell) fn refresh_front(&mut self, now: Instant) {
-        let id = self.pending.first().map(|p| p.id);
+        let id = self.pending.first().map(|p| (p.link, p.id));
         if self.front.map(|(f, _)| f) != id {
             self.front = id.map(|id| (id, now + ARM_DELAY));
         }
@@ -361,7 +513,16 @@ impl LocalMcpConfirm {
             return None;
         }
         let ask = self.pending.remove(0);
-        if let Some(link) = &self.link {
+        // An operator ask has no 10-minute grant: `t` is not offered.
+        let link = if ask.link == 0 {
+            self.link.as_ref()
+        } else {
+            self.operators
+                .iter()
+                .find(|(_, id, _)| *id == ask.link)
+                .map(|(_, _, l)| l)
+        };
+        if let Some(link) = link {
             link.send(ask.id, answer);
         }
         Some(ask.id)
@@ -380,6 +541,9 @@ pub(in crate::client::shell) struct LocalMcpConfirmOverlay {
 /// The overlay's allow-key hints, dimmed until armed.
 pub(in crate::client::shell) const CONFIRM_HINT_ALLOW: &str =
     "↵ allow once   t this tool 10 min   a until detach";
+/// The allow-key hints of an operator ask (no 10-minute grant).
+pub(in crate::client::shell) const CONFIRM_HINT_ALLOW_OPERATOR: &str =
+    "↵ allow once   a this kind for this connection";
 /// The overlay's deny-key hint, always live.
 pub(in crate::client::shell) const CONFIRM_HINT_DENY: &str = "esc deny";
 
@@ -395,15 +559,14 @@ impl ClientShellState {
         if !confirm.started {
             confirm.started = true;
             confirm.link = ConfirmLink::from_env();
+            confirm.operator_dir = crate::session::active_api_socket_path()
+                .parent()
+                .map(|d| d.join(OPERATOR_DIR));
         }
-        let events = confirm
-            .link
-            .as_ref()
-            .map(ConfirmLink::drain)
-            .unwrap_or_default();
+        confirm.scan_operators(now);
         let mut changed = false;
-        for event in events {
-            changed |= confirm.apply(event);
+        for (link, event) in confirm.drain_all() {
+            changed |= confirm.apply_from(link, event);
         }
         changed |= confirm.expire(now);
         confirm.refresh_front(now);
@@ -474,6 +637,10 @@ impl ClientShellState {
         };
         let confirm = &mut self.local_mcp_confirm;
         if answer.allows() && !confirm.armed(now) {
+            return;
+        }
+        let operator = confirm.pending.first().is_some_and(|p| p.operator);
+        if operator && answer == ConfirmAnswer::Tool10m {
             return;
         }
         if confirm.answer(answer).is_some() {
@@ -846,5 +1013,129 @@ mod tests {
             (Some(9), Some("tool10m"))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn operator_ask_json(id: u64, tool: &str) -> String {
+        json!({"op": "ask", "id": id, "kind": "operator", "server": "operator",
+               "tool": tool, "agent": "hermes", "task": null,
+               "why": "input to a pane that is not an agent's",
+               "args": "pane=w1:p2 text=ls", "secs": 120})
+        .to_string()
+    }
+
+    #[test]
+    fn operator_asks_render_and_refuse_the_10_minute_grant() {
+        let now = Instant::now();
+        let Some(ConfirmEvent::Ask(a)) = parse_line(&operator_ask_json(1, "pane_send"), now) else {
+            panic!("not an ask");
+        };
+        assert!(a.operator);
+        assert_eq!(a.title(), "operator: pane_send");
+        assert_eq!(
+            a.requested_by(),
+            "requested by hermes (operator MCP): input to a pane that is not an agent's"
+        );
+        let (mut state, tx, sink) = state();
+        tx.send(ConfirmEvent::Ask(a)).unwrap();
+        tick(&mut state);
+        let overlay = state.overlay.as_ref().unwrap();
+        let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 100, 30));
+        crate::client::shell::render::render_client_overlay(
+            &mut buffer,
+            overlay,
+            &crate::client::shell::tests::snapshot(),
+            &state.endpoints,
+            &state.active_endpoint_id,
+            &state.config.keybinds,
+            state.config.tab_badges,
+            &state.config.palette,
+        );
+        let text: String = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(text.contains("operator: pane_send"), "{text}");
+        assert!(text.contains("this kind for this connection"), "{text}");
+        assert!(!text.contains("10 min"), "{text}");
+        press(&mut state, KeyCode::Char('t'));
+        assert!(sink.lines().is_empty(), "t is no answer to an operator ask");
+        press(&mut state, KeyCode::Char('a'));
+        assert_eq!(sink.lines()[0]["answer"], "detach");
+    }
+
+    #[test]
+    fn links_keep_their_ids_apart() {
+        let mut confirm = LocalMcpConfirm::default();
+        let now = Instant::now();
+        let ev = |id| parse_line(&ask_json(id, "a"), now).unwrap();
+        assert!(confirm.apply_from(0, ev(1)));
+        assert!(confirm.apply_from(4, ev(1)));
+        assert_eq!(confirm.pending().len(), 2);
+        assert!(confirm.apply_from(4, ConfirmEvent::Gone(1)));
+        assert_eq!(confirm.pending()[0].link, 0);
+        assert!(confirm.apply_from(4, ev(2)));
+        assert!(confirm.apply_from(4, ConfirmEvent::Disconnected));
+        assert_eq!(confirm.pending().len(), 1);
+        assert_eq!(confirm.pending()[0].link, 0);
+    }
+
+    #[test]
+    fn finds_operator_brokers_and_drops_gone_ones() {
+        use std::os::unix::net::UnixListener;
+        let base = std::env::temp_dir().join(format!("candi-op-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("1234-ab");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("token"), "optok\n").unwrap();
+        let listener = UnixListener::bind(dir.join("c")).unwrap();
+        // A dir without a token is ignored for good.
+        std::fs::create_dir_all(base.join("junk")).unwrap();
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.local_mcp_confirm.started = true;
+        state.local_mcp_confirm.operator_dir = Some(base.clone());
+        tick(&mut state);
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&hello).unwrap()["token"],
+            "optok"
+        );
+        let mut w = stream;
+        writeln!(w, "{}", operator_ask_json(1, "team_down")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shown(&state).is_empty() && Instant::now() < deadline {
+            tick(&mut state);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(shown(&state), vec![1]);
+        assert!(state.local_mcp_confirm.dead.contains("junk"));
+        press(&mut state, KeyCode::Enter);
+        let mut answer = String::new();
+        reader.read_line(&mut answer).unwrap();
+        let v: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            (v["id"].as_u64(), v["answer"].as_str()),
+            (Some(1), Some("once"))
+        );
+        // The broker goes away: its link is dropped and not retried.
+        writeln!(w, "{}", operator_ask_json(2, "team_down")).unwrap();
+        drop(w);
+        drop(reader);
+        drop(listener);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !state.local_mcp_confirm.operators.is_empty() && Instant::now() < deadline {
+            tick(&mut state);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state.local_mcp_confirm.operators.is_empty());
+        assert!(state.local_mcp_confirm.dead.contains("1234-ab"));
+        assert!(state.local_mcp_confirm.pending().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

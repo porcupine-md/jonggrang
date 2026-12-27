@@ -42,6 +42,7 @@ operator:
     - ~/code/app
     - ~/code/api
   candi_call: false    # true: list the raw candi_call tool (full mode only)
+  confirm_timeout: 120 # seconds a confirm waits for your answer, then denies
 ```
 
 ## Modes
@@ -49,7 +50,7 @@ operator:
 | Mode | Tools listed | Risky actions |
 |---|---|---|
 | `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. Until that prompt ships they are refused with "needs confirm (coming)" |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -136,16 +137,78 @@ exposed (`server.stop`, `session.delete`, `jonggrang.exec`, harness reports,
 plugin installs, …), and every `workspace_id`, `tab_id` or `pane_id` in
 `params` must be in scope.
 
+## Confirm
+
+In control mode a risky action waits for your answer in candi. The call
+blocks until you answer; nothing runs before that.
+
+- **Where**: every candi client attached to the operator's session (the
+  `--session` / `operator.session` one) shows the prompt, the same overlay
+  [local MCP confirm](local-mcp.md#confirm) uses. Its title is
+  `operator: <tool>`. Below it: who asks (the MCP client's name from its
+  `initialize` call, as the client reports it), why the action needs a
+  confirm, and the arguments, one `key: value` line each (secrets redacted,
+  long text shortened), plus the countdown.
+- **Answers**:
+
+  | Key | Answer |
+  |---|---|
+  | `Enter` | allow this call once |
+  | `a` | allow this kind of action (same tool, same reason) for the rest of this operator connection. Kept in memory only: a new `jonggrang mcp --operator` process asks again |
+  | `Esc` | deny |
+
+  As with local MCP, the allow keys stay dead for a moment after the prompt
+  opens, so a key you meant for a pane cannot approve it. `Esc` works at
+  once.
+- **Timeout**: no answer within `operator.confirm_timeout` seconds
+  (default 120) denies.
+- **Nobody attached**: no candi client attached to the session to answer
+  denies at once. A server that just started waits about 2 seconds for
+  attached clients to find it first.
+- **What the outside agent sees**: an error result, `<tool> denied by the
+  user in candi`, `<tool> denied: timed out after 120s waiting for the
+  user's confirm in candi` or `<tool> denied: nobody attached to confirm
+  (…)`. A refused action never ran.
+
+How the prompt reaches candi: the operator server runs a small broker in a
+private dir next to the session's socket,
+`<candi config>/sessions/<session>/operator-confirm/<pid>-<random>/`
+(`~/.config/candi/operator-confirm/…` for the `default` session), with its
+socket `c` and the token file `token`, both readable by you only. candi
+clients scan that dir every second and connect. The dir goes away when the
+server exits; dirs of servers that died are swept by the next one. A
+client started with `CANDI_SOCKET_PATH` (not a session name) looks next to
+that socket instead.
+
+In full mode nothing is asked. In read-only mode the risky tools do not
+exist.
+
 ## The log
 
 Every call is recorded as an operator action, with the tool, the mode, the
-session, the arguments (secret-named keys hidden, long text shortened) and
-whether it succeeded:
+session, the MCP client's name, the arguments (secret-named keys hidden,
+long text shortened), whether it succeeded (`ok`, and `error` with the
+first 200 characters of a refusal) and its `outcome`:
 
-- in the project's event log (`jonggrang events`, kind `operator.call`,
-  agent `operator`) when the call resolved a project with a board;
+| `outcome` | Meaning |
+|---|---|
+| `ok` / `error` | no confirm needed; the call succeeded / failed |
+| `confirmed` | you allowed it once |
+| `confirmed_kind` | allowed by your "this kind" answer (asked now or earlier on this connection) |
+| `denied` | you denied it |
+| `timed_out` | no answer within the timeout |
+| `no_confirmer` | nobody attached to confirm |
+
+Where it goes:
+
+- in the project's event log, kind `operator.call`, agent `operator`, when
+  the call resolved a project with a board. Read it with `jonggrang events`
+  in the project (NDJSON; `-f` to follow, `--since N` for newer than event
+  N), for example
+  `jonggrang events | grep '"operator.call"'`;
 - else in `$XDG_STATE_HOME/jonggrang/operator.ndjson`
-  (`~/.local/state/jonggrang/operator.ndjson`).
+  (`~/.local/state/jonggrang/operator.ndjson`), one JSON object per line
+  with `at` (Unix seconds) and `project` when one was named.
 
 ## See also
 
