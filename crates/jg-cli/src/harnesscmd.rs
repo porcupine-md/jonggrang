@@ -158,10 +158,20 @@ mod tests {
         );
         let claude = rows.iter().find(|r| r.kind == "claude").unwrap();
         assert!(!claude.installed && claude.path.is_none() && claude.version.is_none());
-        // A stub found on PATH under its own command name.
+        // Found on PATH under its own command name (`agy`); its hooks and
+        // MCP servers go into the project's `.agents/` at each launch.
         let ag = rows.iter().find(|r| r.kind == "antigravity").unwrap();
-        assert!(!ag.available && ag.installed);
-        assert_eq!(ag.integration, "none (not supported yet)");
+        assert!(ag.available && ag.installed);
+        assert!(
+            ag.integration
+                .starts_with("project files, written at each launch"),
+            "{}",
+            ag.integration
+        );
+        // A stub stays "not supported yet".
+        let grok = rows.iter().find(|r| r.kind == "grok").unwrap();
+        assert!(!grok.available);
+        assert_eq!(grok.integration, "none (not supported yet)");
         let v = serde_json::to_value(&rows).unwrap();
         assert_eq!(v[0]["kind"], "claude");
         assert!(v[0].get("available").is_some() && v[0].get("integration").is_some());

@@ -60,18 +60,29 @@ fn every_available_harness_takes_hooks_at_launch() {
         assert!(
             matches!(
                 s.strategies.first(),
-                Some(Strategy::Flags(_) | Strategy::Env(_))
+                Some(Strategy::Flags(_) | Strategy::Env(_) | Strategy::ProjectLaunch(_))
             ),
-            "{k}: launch flags or env come first"
+            "{k}: launch flags, env or launch-time project files come first"
         );
     }
+}
+
+/// A harness whose launch writes project files ([`Strategy::ProjectLaunch`]).
+fn writes_project(k: &str) -> bool {
+    harness::get(k).is_some_and(|s| {
+        s.strategies
+            .iter()
+            .any(|x| matches!(x, Strategy::ProjectLaunch(_)))
+    })
 }
 
 #[test]
 fn launch_writes_only_to_the_config_dir_and_dot_jonggrang() {
     let (_d, root) = project();
     let root = root.as_path();
-    for k in harness::KINDS {
+    // antigravity loads hooks and MCP only from `.agents/` (tested in
+    // adapters_b.rs).
+    for k in harness::KINDS.iter().filter(|k| !writes_project(k)) {
         let l = launch(k, root);
         for f in &l.files {
             assert!(

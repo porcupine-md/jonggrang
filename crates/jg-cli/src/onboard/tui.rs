@@ -327,8 +327,9 @@ fn checks_lines(o: &Onboard, w: usize) -> Vec<Line<'static>> {
         let mut spans = vec![
             Span::styled(if sel { "› " } else { "  " }, Style::default().fg(ACCENT)),
             Span::styled(mark, Style::default().fg(color)),
+            // One space after a name longer than the column (antigravity).
             Span::styled(
-                format!(" {:<9}", h.kind),
+                format!(" {:<8} ", h.kind),
                 row_style(sel && o.focus.is_none()),
             ),
         ];

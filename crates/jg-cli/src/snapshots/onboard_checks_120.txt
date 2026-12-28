@@ -18,11 +18,11 @@
 │  · crush    missing     npm i -g @charmland/crush                                                                    │
 │  · omp      missing     bun install -g @oh-my-pi/pi-coding-agent                                                     │
 │  · kilo     missing     npm i -g @kilocode/cli                                                                       │
+│  · antigravity missing     curl -fsSL https://antigravity.google/cli/install.sh | bash                               │
 │  · qodercli missing     curl -fsSL https://qoder.com/install | bash                                                  │
 │                                                                                                                      │
 │  team file  none yet (/home/u/.config/jonggrang/jonggrang.yaml)                                                      │
 │  on PATH    /bin/jonggrang                                                                                           │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

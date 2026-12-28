@@ -1,5 +1,5 @@
-//! Harness adapters B: qodercli, crush, kilo (real adapters) and the
-//! stubs judged not viable (cursor, devin, hermes, mastracode, antigravity,
+//! Harness adapters B: qodercli, crush, kilo, antigravity (real adapters)
+//! and the stubs judged not viable (cursor, devin, hermes, mastracode,
 //! grok, letta, amp, goose).
 //!
 //! The binaries are not installed where these tests run: every payload is a
@@ -81,7 +81,7 @@ fn model(kind: &str, m: Option<&str>, e: Option<harness::Effort>) -> Result<harn
 
 #[test]
 fn viable_adapters_are_available_and_stubs_are_not() {
-    for k in ["qodercli", "crush", "kilo"] {
+    for k in ["qodercli", "crush", "kilo", "antigravity"] {
         assert!(harness::KINDS.contains(&k), "{k}");
         assert!(harness::require(k).is_ok(), "{k}");
     }
@@ -90,7 +90,6 @@ fn viable_adapters_are_available_and_stubs_are_not() {
         "devin",
         "hermes",
         "mastracode",
-        "antigravity",
         "grok",
         "letta",
         "amp",
@@ -422,4 +421,315 @@ fn kilo_model_flag_and_no_effort() {
     );
     assert!(model("kilo", Some("sonnet"), None).is_err());
     assert!(model("kilo", None, Some(harness::Effort::High)).is_err());
+}
+
+// ───────────────────────────── antigravity ─────────────────────────────
+
+#[test]
+fn agy_normalizes_camel_case_payloads() {
+    let i = norm(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"conversationId":"c1","cwd":"/p","hookEventName":"PreToolUse","stepIdx":3,
+               "toolCall":{"id":"x","name":"run_command",
+                           "args":{"CommandLine":"cargo test","WaitMsBeforeAsync":500}}}),
+    );
+    assert_eq!(i.tool, Some(Tool::Bash));
+    assert_eq!(i.command.as_deref(), Some("cargo test"));
+    assert_eq!(i.session_id.as_deref(), Some("c1"));
+    assert_eq!(i.cwd.as_deref(), Some("/p"));
+    for (name, args, tool) in [
+        (
+            "write_file",
+            json!({"Path":"/p/a.rs","Content":"x"}),
+            Tool::Write,
+        ),
+        (
+            "edit_file",
+            json!({"Path":"/p/a.rs","Target":"a","Replacement":"b"}),
+            Tool::Edit,
+        ),
+        ("read_file", json!({"Path":"/p/a.rs"}), Tool::Read),
+        (
+            "replace_file_content",
+            json!({"TargetFile":"/p/a.rs"}),
+            Tool::Edit,
+        ),
+    ] {
+        let i = norm(
+            "antigravity",
+            HookEvent::PreTool,
+            json!({"hookEventName":"PreToolUse","toolCall":{"id":"x","name":name,"args":args}}),
+        );
+        assert_eq!(i.tool, Some(tool), "{name}");
+        assert_eq!(i.file_path.as_deref(), Some("/p/a.rs"), "{name}");
+    }
+    // MCP calls read as `mcp__<server>__<tool>` (lazy and eager forms).
+    let i = norm(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"toolCall":{"id":"x","name":"call_mcp_tool",
+               "args":{"ServerName":"local-gh","ToolName":"echo","Arguments":{}}}}),
+    );
+    assert_eq!(i.tool, Some(Tool::Other("mcp__local-gh__echo".into())));
+    let i = norm(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"toolCall":{"id":"x","name":"mcp_jonggrang_task_next","args":{}}}),
+    );
+    assert_eq!(
+        i.tool,
+        Some(Tool::Other("mcp__jonggrang__task_next".into()))
+    );
+    let i = norm(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"toolCall":{"id":"x","name":"read_resource",
+               "args":{"ServerName":"local-gh","Uri":"x://y"}}}),
+    );
+    assert_eq!(
+        i.tool,
+        Some(Tool::Other("mcp__local-gh__read_resource".into()))
+    );
+    // Post tool: result and error are the output.
+    let i = norm(
+        "antigravity",
+        HookEvent::PostTool,
+        json!({"hookEventName":"PostToolUse","toolCall":{"id":"x","name":"run_command",
+               "args":{"CommandLine":"ls"}},"result":"a\nb","error":""}),
+    );
+    assert_eq!(i.output.as_deref(), Some("a\nb"));
+    // PreInvocation: the prompt only on the turn's first invocation.
+    let i = norm(
+        "antigravity",
+        HookEvent::PromptSubmit,
+        json!({"hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"go"}),
+    );
+    assert_eq!(i.prompt.as_deref(), Some("go"));
+    let i = norm(
+        "antigravity",
+        HookEvent::PromptSubmit,
+        json!({"hookEventName":"PreInvocation","invocationNum":2,"lastUserInput":"go"}),
+    );
+    assert_eq!(i.prompt, None);
+}
+
+#[test]
+fn agy_denies_a_leased_write_with_decision_deny() {
+    let (_d, root) = tmp();
+    let o = run_hook(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"hookEventName":"PreToolUse","cwd":root.display().to_string(),
+               "toolCall":{"id":"x","name":"write_file",
+                           "args":{"Path":root.join("src/theirs/a.rs").display().to_string(),
+                                   "Content":"x"}}}),
+        &root,
+    );
+    assert_eq!(o.exit_code, 0);
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["decision"], "deny", "{}", o.stdout);
+    assert!(v["reason"].as_str().unwrap().contains("t9"), "{}", o.stdout);
+    // An own path passes: an empty object.
+    let o = run_hook(
+        "antigravity",
+        HookEvent::PreTool,
+        json!({"hookEventName":"PreToolUse","cwd":root.display().to_string(),
+               "toolCall":{"id":"x","name":"write_file",
+                           "args":{"Path":root.join("src/mine/a.rs").display().to_string(),
+                                   "Content":"x"}}}),
+        &root,
+    );
+    assert_eq!(o.stdout, "{}");
+}
+
+#[test]
+fn agy_renders_context_stop_and_post_tool_answers() {
+    let ctx = HookDecision::Allow {
+        context: Some("hello".into()),
+    };
+    let block = HookDecision::Block {
+        reason: "finish t1".into(),
+    };
+    let v = |o: HookOutput| serde_json::from_str::<Value>(&o.stdout).unwrap();
+    let inject = json!({"injectSteps":[{"systemMessage":{"systemMessage":"hello"}}]});
+    assert_eq!(
+        v(harness::render(
+            "antigravity",
+            HookEvent::SessionStart,
+            &ctx
+        )),
+        inject
+    );
+    assert_eq!(
+        v(harness::render(
+            "antigravity",
+            HookEvent::PromptSubmit,
+            &ctx
+        )),
+        inject
+    );
+    assert_eq!(
+        v(harness::render("antigravity", HookEvent::Stop, &block)),
+        json!({"decision":"continue","reason":"finish t1"})
+    );
+    // Post tool: the context joins the tool's result.
+    let mut o = harness::render("antigravity", HookEvent::PostTool, &ctx);
+    harness::retarget(
+        "antigravity",
+        &mut o,
+        &json!({"hookEventName":"PostToolUse","result":"out"}),
+    );
+    assert_eq!(v(o), json!({"overwriteResult":"out\n\nhello"}));
+    // A stop that already continued once is let through.
+    let mut o = harness::render("antigravity", HookEvent::Stop, &block);
+    harness::retarget(
+        "antigravity",
+        &mut o,
+        &json!({"hookEventName":"Stop","continuationActive":true}),
+    );
+    assert_eq!(o.stdout, "{}");
+    let allow = HookDecision::Allow { context: None };
+    for e in [HookEvent::PreTool, HookEvent::PostTool, HookEvent::Stop] {
+        assert_eq!(harness::render("antigravity", e, &allow).stdout, "{}");
+    }
+}
+
+#[test]
+fn agy_launch_writes_dot_agents_and_keeps_user_entries() {
+    let (_d, root) = tmp();
+    let agents = root.join(".agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("hooks.json"),
+        r#"{"my-linter":{"PostToolUse":[{"matcher":"run_command","hooks":[{"command":"node lint.js"}]}]},
+            "jonggrang":{"enabled":true,"Stop":[{"command":"/old/jonggrang hook stop --agent antigravity"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        agents.join("mcp_config.json"),
+        r#"{"mcpServers":{"mine":{"command":"my-server"},"local-stale":{"command":"x"}}}"#,
+    )
+    .unwrap();
+    let (l, _) = launch("antigravity", &root);
+    assert_eq!(l.args, Vec::<String>::new());
+    assert_eq!(
+        l.files,
+        [agents.join("hooks.json"), agents.join("mcp_config.json")]
+    );
+    let h = json_file(&agents.join("hooks.json"));
+    assert_eq!(h["my-linter"]["PostToolUse"][0]["matcher"], "run_command");
+    let ours = &h["jonggrang"];
+    assert_eq!(ours["enabled"], true);
+    assert_eq!(
+        ours["PreToolUse"][0]["hooks"][0]["command"],
+        format!("{BIN} hook pre_tool --agent antigravity")
+    );
+    assert_eq!(ours["PreToolUse"][0]["matcher"], ".*");
+    assert_eq!(
+        ours["Stop"][0]["command"],
+        format!("{BIN} hook stop --agent antigravity")
+    );
+    assert_eq!(
+        ours["PreInvocation"][0]["command"],
+        format!("{BIN} hook prompt_submit --agent antigravity")
+    );
+    assert_eq!(
+        ours["SessionStart"][0]["command"],
+        format!("{BIN} hook session_start --agent antigravity")
+    );
+    let m = json_file(&agents.join("mcp_config.json"));
+    assert_eq!(m["mcpServers"]["mine"]["command"], "my-server");
+    assert_eq!(m["mcpServers"]["jonggrang"]["command"], BIN);
+    assert_eq!(m["mcpServers"]["jonggrang"]["args"], json!(["mcp"]));
+    // Forwarded local servers: exactly the current set.
+    let names = vec!["gh".to_string()];
+    let lm = harness::LocalMcp {
+        names: &names,
+        session: "s1",
+        bin: Path::new(BIN),
+    };
+    harness::sync_project_local_mcp("antigravity", &root, Some(&lm)).unwrap();
+    let m = json_file(&agents.join("mcp_config.json"));
+    assert!(m["mcpServers"].get("local-stale").is_none());
+    assert_eq!(
+        m["mcpServers"]["local-gh"]["args"],
+        json!(["mcp-proxy", "gh", "--session", "s1"])
+    );
+    harness::sync_project_local_mcp("antigravity", &root, None).unwrap();
+    let m = json_file(&agents.join("mcp_config.json"));
+    assert!(m["mcpServers"].get("local-gh").is_none());
+    assert!(m["mcpServers"]["jonggrang"].is_object());
+    // Other kinds: nothing in the project.
+    assert!(harness::sync_project_local_mcp("claude", &root, Some(&lm))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn agy_files_are_not_written_at_init_nor_migrated_away() {
+    assert!(!harness::needs_project_files("antigravity"));
+    let (_d, root) = tmp();
+    launch("antigravity", &root);
+    assert!(harness::migrate(&root).unwrap().is_empty());
+    assert!(root.join(".agents/hooks.json").exists());
+    assert!(harness::integration("antigravity", &root).starts_with("project files"));
+}
+
+#[test]
+fn agy_launch_creates_dot_agents_from_nothing() {
+    let (_d, root) = tmp();
+    launch("antigravity", &root);
+    let m = json_file(&root.join(".agents/mcp_config.json"));
+    assert_eq!(m["mcpServers"].as_object().unwrap().len(), 1);
+    let h = json_file(&root.join(".agents/hooks.json"));
+    assert_eq!(h.as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn agy_model_effort_and_trust() {
+    let l = model(
+        "antigravity",
+        Some("gemini-helium"),
+        Some(harness::Effort::High),
+    )
+    .unwrap();
+    assert_eq!(l.args, ["--model", "gemini-helium", "--effort", "high"]);
+    assert!(model("antigravity", None, Some(harness::Effort::Off)).is_err());
+    let s = harness::get("antigravity").unwrap();
+    assert_eq!((s.launch_args)(true), ["--dangerously-skip-permissions"]);
+    assert!((s.launch_args)(false).is_empty());
+    let t = (s.trust_args.unwrap())(Path::new("/p/x"));
+    assert_eq!(t[0], "--settings");
+    let v: Value = serde_json::from_str(&t[1]).unwrap();
+    assert_eq!(v, json!({"trustedWorkspaces": ["/p/x"]}));
+}
+
+#[test]
+fn agy_uninstall_takes_out_only_our_entries() {
+    let (_d, root) = tmp();
+    let uninstall = harness::get("antigravity").unwrap().uninstall;
+    // Only ours: files and `.agents/` go.
+    launch("antigravity", &root);
+    assert_eq!(uninstall(&root).unwrap().len(), 2);
+    assert!(!root.join(".agents").exists());
+    // Beside the user's: theirs stay.
+    let agents = root.join(".agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("hooks.json"), r#"{"mine":{"Stop":[]}}"#).unwrap();
+    std::fs::write(
+        agents.join("mcp_config.json"),
+        r#"{"mcpServers":{"mine":{"command":"m"}}}"#,
+    )
+    .unwrap();
+    launch("antigravity", &root);
+    uninstall(&root).unwrap();
+    assert_eq!(
+        json_file(&agents.join("hooks.json")),
+        json!({"mine":{"Stop":[]}})
+    );
+    assert_eq!(
+        json_file(&agents.join("mcp_config.json")),
+        json!({"mcpServers":{"mine":{"command":"m"}}})
+    );
 }

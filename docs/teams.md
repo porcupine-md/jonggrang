@@ -641,7 +641,9 @@ files are migrated, and its launch flags. Adding a harness does not touch the CL
 or the hook dispatcher.
 
 Shared launch files live in `~/.config/jonggrang/harness/<harness>/<bin-hash>/`
-(`$XDG_CONFIG_HOME`); nothing is written into the project. Model and effort
+(`$XDG_CONFIG_HOME`); nothing is written into the project, except for
+antigravity, which loads hooks and MCP only from the project's `.agents/`
+([below](#antigravity-cli-agy)). Model and effort
 come from `--model` / `--effort` (or the team file); a level a harness cannot
 express is refused with the levels it takes. "Docs only" means the adapter
 was built from the CLI's docs and source and has not been run against the
@@ -661,6 +663,7 @@ real CLI yet.
 | `qodercli` | `--settings settings.json --mcp-config mcp.json` (`qoder` binary) | `--model`; `--reasoning-effort` off, low..max | MCP `mcp__jonggrang__*` | docs only |
 | `crush` | `CRUSH_GLOBAL_CONFIG=<shared>`: a `crushrc` that sources the user's own, then adds our hooks and MCP server | refused (the interactive `crush` takes no model flag) | MCP `mcp__jonggrang__*` | docs only |
 | `kilo` | `KILO_CONFIG_DIR=<shared>` (plugin), `KILO_CONFIG=kilo.json` (MCP) | `-m provider/model`; effort refused | MCP `jonggrang_*` | docs only |
+| `antigravity` | project files written at each launch: entry `jonggrang` in `.agents/hooks.json`, servers `jonggrang` and `local-<name>` in `.agents/mcp_config.json` (see below); `--dangerously-skip-permissions`; trust as a session setting (`--settings '{"trustedWorkspaces":[…]}'`) | `--model`; `--effort` low..max (the model decides which) | MCP server `jonggrang` (`call_mcp_tool`, or `mcp_jonggrang_*` when eager) | docs only |
 
 Not supported (stub slots, `available: false`: `up` and `agent add` refuse
 them), each because jonggrang's hooks or tools cannot reach it at launch
@@ -676,20 +679,57 @@ doc comment in `crates/jg-hook/src/harness/` has the sources.
 | `devin` | Hooks and MCP only from `.devin/` or `~/.config/devin/`; `--config` is undocumented |
 | `hermes` | Only `HERMES_HOME`, which replaces the whole home (credentials and sessions too) |
 | `mastracode` | No flag or env for extra hooks/MCP; needs a custom `runTui` launcher instead of the binary |
-| `antigravity` | Hooks/MCP only from `~/.gemini/config/` or `.agents/`; plugins only via `agy plugin install` |
 | `grok` | For the TUI only `GROK_HOME` (a full home swap); `--plugin-dir` is for `grok agent stdio` |
 | `letta` | Hooks deprecated for mods, which load from `~/.letta/mods/` only (per the docs) |
 
 `jonggrang harness list [--json]` shows every harness: whether jonggrang
 supports it, whether its CLI is on PATH (and where), its `--version`, and
-where its integration lives (launch flags or launch env).
+where its integration lives (launch flags, launch env, or project files
+written at each launch).
 
 Each harness lists how its config can be handed over, in order of
 preference: launch flags, then an env variable pointing at an extra config,
-then project files (a last resort for a harness that takes neither; none of
-the supported ones needs it). The launch uses the first that works. Project
-files left by an older jonggrang win over all of them until `up` removes
-them.
+then project files (a last resort for a harness that takes neither). The
+launch uses the first that works. Project files left by an older jonggrang
+win over all of them until `up` removes them.
+
+### Antigravity CLI (`agy`)
+
+Antigravity loads hooks and MCP servers only from `~/.gemini/config/` and
+from the workspace's `.agents/`; `--settings` holds neither. jonggrang
+never touches `~/.gemini`, so every launch of an antigravity agent writes
+jonggrang's entries into the project:
+
+- `.agents/hooks.json`: the named entry `jonggrang`, which runs
+  `jonggrang hook <event> --agent antigravity` on `SessionStart`,
+  `PreToolUse`, `PostToolUse`, `PreInvocation` (before each model call:
+  messages from other agents arrive here) and `Stop`.
+- `.agents/mcp_config.json`: the server `jonggrang` (`jonggrang mcp`) and
+  one `local-<name>` server per forwarded
+  [local MCP server](local-mcp.md#which-agents-get-them).
+
+Your own entries in both files stay; ours are rewritten at each launch (a
+new binary path, a new set of forwarded servers; stale `local-*` entries
+go). `init` writes nothing there and `up` does not migrate the files away.
+The files are shared by every antigravity agent of the project: each one's
+identity comes from its pane variables (`JG_AGENT`, `JG_ROLE`, `JG_KIND`,
+`JG_ROOT`), which the hook and the MCP server inherit from `agy`. A human
+running `agy` in the project gets the hooks too (as an unmanaged session) and
+the jonggrang tools. Add `.agents/hooks.json` and `.agents/mcp_config.json`
+to `.gitignore` unless you commit your own entries there: ours carry this
+machine's binary path.
+
+Tool calls: a denied call gets `{"decision":"deny","reason":…}`; context
+after a tool is appended to its result (`overwriteResult`); session-start
+and inbox context arrive as injected system steps; the stop gate answers
+`{"decision":"continue"}` once (`continuationActive` lets the next stop
+through). Without `--ask` agents start with `--dangerously-skip-permissions`
+and with the project in the session's `trustedWorkspaces`, so the startup
+trust prompt does not stop them. The adapter follows the docs
+(<https://antigravity.google/docs/hooks?tab=cli>,
+<https://antigravity.google/docs/mcp>,
+<https://antigravity.google/docs/cli/reference>) and has not been run with
+the real CLI yet.
 
 Codex loads a project's own `.codex/` config only in a
 trusted directory, and it would normally ask about that once per directory.

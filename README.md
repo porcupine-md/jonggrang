@@ -109,6 +109,7 @@ Something looks wrong? Run `jonggrang doctor`.
 | Pi | used daily |
 | Codex | built from its docs and tested on recorded payloads, not yet run with the real CLI |
 | opencode | built from its docs and tested on recorded payloads, not yet run with the real CLI |
+| Antigravity CLI (`agy`) | built from its docs; its hooks and MCP servers go into the project's `.agents/` at launch; not yet run with the real CLI |
 
 Details: [Harnesses](docs/teams.md#harnesses).
 

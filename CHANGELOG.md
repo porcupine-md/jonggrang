@@ -22,6 +22,16 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   `.pi/mcp.json` is written. The hook's allowlist and `localmcp.call`
   events understand Pi's `mcp__local_<name>__<tool>` tool names. See
   [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+- The Antigravity CLI (`agy`) is a supported harness (`harness:
+  antigravity`). It loads hooks and MCP servers only from `~/.gemini/config/`
+  or the workspace, so each launch writes jonggrang's entries into the
+  project's `.agents/hooks.json` (hook entry `jonggrang`) and
+  `.agents/mcp_config.json` (servers `jonggrang` and the forwarded
+  `local-<name>`), keeping your own entries; `~/.gemini` is never touched.
+  Agents start with `--dangerously-skip-permissions` (not with `--ask`) and
+  take `--model` / `--effort`. Built from the docs, not yet run with the
+  real CLI. See [Harnesses](docs/teams.md#antigravity-cli-agy) and
+  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
 
 ## [0.43.0] - 2026-12-28
 

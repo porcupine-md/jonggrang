@@ -174,11 +174,12 @@ is kept between posts).
 | `codex` | `-c mcp_servers.local-<name>={command=…,args=[…]}` | `mcp__local-<name>__<tool>` | yes |
 | `opencode` | a `local` MCP server in the pane's `OPENCODE_CONFIG_CONTENT` (an inline config opencode merges over its other configs) | `local-<name>_<tool>` | yes |
 | `pi` (1.8 or later) | jonggrang's Pi extension registers it for the session (`pi.registerMcpServer`) from the pane's `JG_PI_LOCAL_MCP` | `mcp__local_<name>__<tool>` | yes |
-| `antigravity` | | | not yet |
+| `antigravity` | a `local-<name>` server in the project's `.agents/mcp_config.json`, rewritten at each launch to the current set (the only place it reads workspace MCP servers from; your own servers there stay) | `call_mcp_tool` with ServerName `local-<name>` (the hook reads it as `mcp__local-<name>__<tool>`), or `mcp_local-<name>_<tool>` when eager | yes |
 | other kinds | | | no |
 
-The entries are built for each launch and never written to a file, so a
-restart onto a new set has exactly the new names, and your own
+For every agent but antigravity the entries are built for each launch and
+never written to a file, so a restart onto a new set has exactly the new
+names, and your own
 `opencode.json` and `.opencode/` are left alone. For opencode the hook reads
 `local-<name>_<tool>` (server name, one `_`, then the tool) and matches
 the allowlist after opencode's renaming of tool names (characters other than

@@ -83,6 +83,10 @@ pub const INSTALL_HINTS: &[(&str, &str)] = &[
     ("kilo", "npm i -g @kilocode/cli"),
     ("letta", "npm i -g @letta-ai/letta-code"),
     ("qodercli", "curl -fsSL https://qoder.com/install | bash"),
+    (
+        "antigravity",
+        "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    ),
 ];
 
 /// Install hints for the tools (not harnesses).
@@ -720,8 +724,19 @@ mod tests {
             assert!(hint(k).is_some(), "{k} has no install hint");
         }
         for want in [
-            "claude", "pi", "codex", "opencode", "gemini", "qwen", "copilot", "kimi", "crush",
-            "omp", "kilo", "qodercli",
+            "claude",
+            "pi",
+            "codex",
+            "opencode",
+            "gemini",
+            "qwen",
+            "copilot",
+            "kimi",
+            "crush",
+            "omp",
+            "kilo",
+            "qodercli",
+            "antigravity",
         ] {
             assert!(hint(want).is_some(), "{want}");
         }

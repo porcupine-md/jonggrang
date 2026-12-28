@@ -279,6 +279,11 @@ pub enum Strategy {
     /// The project files [`Spec::install`] writes (`jonggrang init`). Fallback
     /// for a harness that takes neither.
     ProjectFiles,
+    /// Project files written at every launch of the harness (never at
+    /// `jonggrang init`, and left alone by [`migrate`]): for a harness that
+    /// loads hooks and MCP only from its workspace (antigravity's
+    /// `.agents/`). Only jonggrang's entries are rewritten.
+    ProjectLaunch(fn(&LaunchCtx) -> Result<Launch>),
 }
 
 /// One agent harness. Function pointers so the registry is a const table.
@@ -471,8 +476,10 @@ pub fn render(kind: &str, event: HookEvent, d: &HookDecision) -> crate::HookOutp
 /// Harness-specific touch-up of a rendered output that depends on the raw
 /// payload (Claude: the `PostToolUseFailure` event name).
 pub fn retarget(kind: &str, out: &mut crate::HookOutput, raw: &serde_json::Value) {
-    if kind == "claude" {
-        claude::retarget(out, raw);
+    match kind {
+        "claude" => claude::retarget(out, raw),
+        "antigravity" => antigravity::retarget(out, raw),
+        _ => {}
     }
 }
 
@@ -530,7 +537,7 @@ pub fn launch_in(kind: &str, root: &Path, bin: &Path, home: &Path) -> Result<Lau
     let mut last = None;
     for s in spec.strategies {
         let r = match s {
-            Strategy::Flags(f) | Strategy::Env(f) => f(&ctx),
+            Strategy::Flags(f) | Strategy::Env(f) | Strategy::ProjectLaunch(f) => f(&ctx),
             Strategy::ProjectFiles => (spec.install)(root, bin).map(|files| Launch {
                 files,
                 ..Launch::default()
@@ -574,7 +581,9 @@ impl LocalMcp<'_> {
 /// opencode an `OPENCODE_CONFIG_CONTENT` overlay, pi a `JG_PI_LOCAL_MCP`
 /// pane variable its jonggrang extension registers. Nothing is written to
 /// disk, so a restart with a new set never sees stale entries. Returns
-/// false for a kind that gets none yet (or nothing to add).
+/// false for a kind that gets none this way (or nothing to add);
+/// antigravity takes them in its project files
+/// ([`sync_project_local_mcp`]).
 pub fn add_local_mcp(
     kind: &str,
     args: &mut Vec<String>,
@@ -625,6 +634,22 @@ pub fn add_local_mcp(
     true
 }
 
+/// Make the `local-<name>` servers in the project files of a harness that
+/// reads MCP servers only from its workspace (antigravity's
+/// `.agents/mcp_config.json`) exactly `m`'s; `None` removes them all. The
+/// user's own servers stay. Nothing for the other kinds, which take them
+/// at launch ([`add_local_mcp`]). Returns the files changed.
+pub fn sync_project_local_mcp(
+    kind: &str,
+    root: &Path,
+    m: Option<&LocalMcp>,
+) -> Result<Vec<PathBuf>> {
+    match kind {
+        "antigravity" => antigravity::sync_local_mcp(root, m),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// Where harness `kind`'s jonggrang integration (hooks + tools) lives for
 /// project `root`: the project files from `jonggrang init` when present,
 /// else the first launch strategy (`jonggrang harness list`).
@@ -643,6 +668,9 @@ pub fn integration(kind: &str, root: &Path) -> String {
         Some(Strategy::Flags(_)) => format!("launch flags (shared files: {})", shared.display()),
         Some(Strategy::Env(_)) => format!("launch env (shared files: {})", shared.display()),
         Some(Strategy::ProjectFiles) => "project files (no launch injection)".into(),
+        Some(Strategy::ProjectLaunch(_)) => {
+            "project files, written at each launch (no launch flags or env)".into()
+        }
         None => "none".into(),
     }
 }
@@ -653,22 +681,28 @@ pub fn integration(kind: &str, root: &Path) -> String {
 /// removed or changed.
 pub fn migrate(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    for s in ALL
-        .iter()
-        .filter(|s| s.available && !needs_project_files(s.name))
-    {
+    for s in ALL.iter().filter(|s| {
+        s.available
+            && s.strategies
+                .iter()
+                .any(|x| matches!(x, Strategy::Flags(_) | Strategy::Env(_)))
+    }) {
         out.extend((s.uninstall)(root)?);
     }
     Ok(out)
 }
 
-/// Whether `kind` needs project files (its only strategy is
-/// [`Strategy::ProjectFiles`]); false for an unknown kind.
+/// Whether `kind` needs project files from `jonggrang init` (its only
+/// strategy is [`Strategy::ProjectFiles`]; a [`Strategy::ProjectLaunch`]
+/// harness writes its own at launch); false for an unknown kind.
 pub fn needs_project_files(kind: &str) -> bool {
     get(kind).is_some_and(|s| {
-        !s.strategies
-            .iter()
-            .any(|x| matches!(x, Strategy::Flags(_) | Strategy::Env(_)))
+        !s.strategies.iter().any(|x| {
+            matches!(
+                x,
+                Strategy::Flags(_) | Strategy::Env(_) | Strategy::ProjectLaunch(_)
+            )
+        })
     })
 }
 

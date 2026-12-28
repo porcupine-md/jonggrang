@@ -258,11 +258,22 @@ pub fn agent_launch_in(
     let home = jg_hook::harness::config_dir(root);
     let mut l = agent_launch_with(kind, model, yolo, root, &bin, &home)?;
     let session = session.unwrap_or("default");
-    if let Some(st) = crate::localmcp::wire::runtime_dir()
-        .and_then(|base| crate::localmcp::forward::load(&base, session))
-    {
+    let st = crate::localmcp::wire::runtime_dir()
+        .and_then(|base| crate::localmcp::forward::load(&base, session));
+    if let Some(st) = &st {
         add_local_mcp(kind, &mut l.args, &mut l.env, &st.names, session, &bin);
     }
+    // A harness that reads MCP servers only from its workspace files
+    // (antigravity): the project's `local-<name>` entries become this set,
+    // stale ones removed.
+    let m = st.as_ref().map(|st| jg_hook::harness::LocalMcp {
+        names: &st.names,
+        session,
+        bin: &bin,
+    });
+    jg_hook::harness::sync_project_local_mcp(kind, root, m.as_ref())
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .with_context(|| format!("write {kind} local MCP servers"))?;
     // The harness's own launch variables are never removed.
     let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
     l.scrub = scrub_env(kind, passthrough, &own);
@@ -2430,10 +2441,28 @@ mod tests {
             x[1],
             r#"mcp_servers.local-docs={command="/opt/jg/jonggrang",args=["mcp-proxy","docs","--session","proj"]}"#
         );
-        assert!(
-            launch_with_vars("antigravity", "proj").1.is_empty(),
-            "not yet"
+        // antigravity: nothing at launch; its project file gets them.
+        let (a, vars) = launch_with_vars("antigravity", "proj");
+        assert_eq!(a.len(), 4);
+        assert!(vars.is_empty());
+        let root = d.path().join("p");
+        let st = crate::localmcp::forward::load(&base, "proj").unwrap();
+        let m = jg_hook::harness::LocalMcp {
+            names: &st.names,
+            session: "proj",
+            bin,
+        };
+        jg_hook::harness::sync_project_local_mcp("antigravity", &root, Some(&m)).unwrap();
+        let cfg: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join(".agents/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg["mcpServers"]["local-gh"],
+            json!({"command": "/opt/jg/jonggrang",
+                   "args": ["mcp-proxy", "gh", "--session", "proj"]})
         );
+        assert!(cfg["mcpServers"]["local-docs"].is_object());
     }
 
     #[test]
@@ -2501,7 +2530,8 @@ mod tests {
 
     /// What `up` prepares before any pane exists (init for a fresh project,
     /// then every member's launch): nothing lands outside `.jonggrang/` but
-    /// init's own `.gitignore` and team file; no harness config anywhere.
+    /// init's own `.gitignore` and team file, and antigravity's `.agents/`
+    /// entries (the only place it loads hooks and MCP from).
     #[test]
     fn up_prepares_nothing_outside_jonggrang_dir() {
         fn walk(base: &std::path::Path, d: &std::path::Path, out: &mut Vec<String>) {
@@ -2532,15 +2562,27 @@ mod tests {
             .iter()
             .filter(|f| !f.starts_with(".jonggrang/"))
             .collect();
+        // antigravity loads hooks and MCP only from the workspace: its
+        // launch writes our entries into `.agents/`.
         assert_eq!(
             outside,
-            [".gitignore", crate::team::TEAM_FILE],
-            "only init's own files outside .jonggrang/: {all:?}"
+            [
+                ".agents/hooks.json",
+                ".agents/mcp_config.json",
+                ".gitignore",
+                crate::team::TEAM_FILE
+            ],
+            "only init's own files and antigravity's .agents/ outside .jonggrang/: {all:?}"
         );
-        // Shared harness files went to the config dir (codex takes inline flags).
+        // Shared harness files went to the config dir (codex takes inline
+        // flags, antigravity project files).
         for k in jg_hook::harness::KINDS {
             let g = jg_hook::harness::global_dir(&home, k, bin);
-            assert!(g.is_dir() || *k == "codex", "{k}: {}", g.display());
+            assert!(
+                g.is_dir() || *k == "codex" || *k == "antigravity",
+                "{k}: {}",
+                g.display()
+            );
         }
     }
 
