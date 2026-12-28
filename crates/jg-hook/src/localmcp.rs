@@ -103,20 +103,24 @@ pub fn load(base: &Path, session: &str) -> Option<Registration> {
 /// `(server name, tool)` of a local MCP tool call, from the harness's tool
 /// name: `mcp__local-<name>__<tool>` (Claude Code, Codex and the other
 /// `mcp__<server>__<tool>` harnesses), or `local-<name>__<tool>` /
-/// `local-<name>.<tool>` for harnesses that drop the `mcp__` prefix.
-/// Server names are `[a-z0-9-]`, so the first `__` (or `.`) ends it.
+/// `local-<name>.<tool>` for harnesses that drop the `mcp__` prefix, or
+/// opencode's `local-<name>_<tool>` (server name, one `_`, tool). Server
+/// names are `[a-z0-9-]`, so the first separator that leaves a valid name
+/// ends it (`__`, then `.`, then, without `mcp__`, a single `_`).
 pub fn parse_tool(name: &str) -> Option<(String, String)> {
-    let rest = name
-        .strip_prefix("mcp__local-")
-        .or_else(|| name.strip_prefix("local-"))?;
-    let (server, tool) = rest
-        .split_once("__")
-        .or_else(|| rest.split_once('.'))
-        .filter(|(s, t)| !s.is_empty() && !t.is_empty())?;
-    server
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        .then(|| (server.to_string(), tool.to_string()))
+    let (rest, seps): (&str, &[&str]) = match name.strip_prefix("mcp__local-") {
+        Some(r) => (r, &["__", "."]),
+        None => (name.strip_prefix("local-")?, &["__", ".", "_"]),
+    };
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    seps.iter()
+        .filter_map(|sep| rest.split_once(sep))
+        .find(|(s, t)| valid(s) && !t.is_empty())
+        .map(|(s, t)| (s.to_string(), t.to_string()))
 }
 
 const SECRET_WORDS: &[&str] = &[
@@ -215,7 +219,24 @@ pub fn check(tool_name: &str, args: &Value, reg: Option<&Registration>, call: &C
     };
     let allowed = reg.tools.get(&server).filter(|t| !t.is_empty());
     if let Some(allowed) = allowed {
-        if !allowed.contains(&tool) {
+        // opencode turns every character outside `[A-Za-z0-9_-]` of a tool
+        // name into `_`, so `a.b` arrives as `a_b`. The bridge still checks
+        // the real name opencode sends it.
+        let opencode_name = |a: &String| -> String {
+            a.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        };
+        if !allowed
+            .iter()
+            .any(|a| *a == tool || opencode_name(a) == tool)
+        {
             return Verdict::Deny(format!(
                 "LOCAL MCP: tool `{tool}` of local MCP server `{server}` is not in its allowlist \
                  (allowed: {}). The user who registered it decides this on their machine \
@@ -264,6 +285,49 @@ mod tests {
         assert_eq!(p("mcp__local-gh"), None);
         assert_eq!(p("mcp__local-GH__x"), None);
         assert_eq!(p("Bash"), None);
+        // opencode: `<server>_<tool>`, the tool may hold `_` itself.
+        assert_eq!(p("local-gh_echo"), Some(("gh".into(), "echo".into())));
+        assert_eq!(
+            p("local-my-srv_list_items"),
+            Some(("my-srv".into(), "list_items".into()))
+        );
+        assert_eq!(
+            p("local-gh_get__x"),
+            Some(("gh".into(), "get__x".into())),
+            "an invalid server before `__` falls through to `_`"
+        );
+        assert_eq!(p("local-gh_"), None);
+        assert_eq!(p("local-_x"), None);
+        assert_eq!(p("mcp__local-gh_echo"), None, "`_` only without mcp__");
+    }
+
+    #[test]
+    fn opencode_calls_go_through_the_allowlist() {
+        let r = reg(None);
+        let args = json!({});
+        assert!(matches!(
+            check("local-gh_echo", &args, Some(&r), &call()),
+            Verdict::Allow { .. }
+        ));
+        assert!(matches!(
+            check("local-gh_delete_repo", &args, Some(&r), &call()),
+            Verdict::Deny(_)
+        ));
+        assert!(matches!(
+            check("local-docs_x", &args, Some(&r), &call()),
+            Verdict::Deny(_)
+        ));
+        // An allowlisted `browser.open` reaches the hook as `browser_open`.
+        let mut r = reg(None);
+        r.tools.insert("chrome".into(), vec!["browser.open".into()]);
+        assert!(matches!(
+            check("local-chrome_browser_open", &args, Some(&r), &call()),
+            Verdict::Allow { .. }
+        ));
+        assert!(matches!(
+            check("local-chrome_browser_close", &args, Some(&r), &call()),
+            Verdict::Deny(_)
+        ));
     }
 
     #[test]

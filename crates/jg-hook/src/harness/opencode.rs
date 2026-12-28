@@ -11,6 +11,10 @@
 //! block prompts the session to continue. The jonggrang tools come from the
 //! `jonggrang` MCP server in that directory's `opencode.json` (`jonggrang_<tool>`).
 //!
+//! Forwarded local MCP servers (docs/local-mcp.md) come per agent through
+//! `OPENCODE_CONFIG_CONTENT` ([`add_local_mcp`]), never through that
+//! directory: it is shared by every project the same binary runs.
+//!
 //! Launch: opencode has no permission flags; its base policy allows every
 //! tool (only `.env` reads ask, and the hooks deny those for managed agents),
 //! so both launch modes pass nothing. The skill pointer reaches the model
@@ -204,6 +208,44 @@ fn render(_event: HookEvent, d: &HookDecision) -> crate::HookOutput {
     render_json(d)
 }
 
+// ───────────────────────────── local MCP ─────────────────────────────
+
+/// Variable opencode reads an inline config from, merged over its other
+/// config files and directories (user, project, `OPENCODE_CONFIG`,
+/// `OPENCODE_CONFIG_DIR`).
+pub const CONFIG_CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The forwarded servers as `local-<name>` local MCP servers in the
+/// agent's own `OPENCODE_CONFIG_CONTENT` (pane env, set per launch): no
+/// file in the launch directory, which every project of this binary
+/// shares, and no stale entry after a restart onto a new set. Adds to an
+/// overlay already in `env` (keeping its other keys and servers) and
+/// replaces only its `local-*` servers. opencode names their tools
+/// `local-<name>_<tool>` (see `crate::localmcp::parse_tool`).
+pub fn add_local_mcp(env: &mut Vec<(String, String)>, m: &super::LocalMcp) {
+    let at = env.iter().position(|(k, _)| k == CONFIG_CONTENT);
+    let mut cfg: serde_json::Map<String, Value> = at
+        .and_then(|i| serde_json::from_str(&env[i].1).ok())
+        .unwrap_or_default();
+    cfg.entry("$schema")
+        .or_insert_with(|| json!("https://opencode.ai/config.json"));
+    let servers = obj(&mut cfg, "mcp");
+    servers.retain(|k, _| !k.starts_with("local-"));
+    for n in m.names {
+        let mut command = vec![m.command()];
+        command.extend(m.args(n));
+        servers.insert(
+            format!("local-{n}"),
+            json!({ "type": "local", "command": command, "enabled": true }),
+        );
+    }
+    let v = Value::Object(cfg).to_string();
+    match at {
+        Some(i) => env[i].1 = v,
+        None => env.push((CONFIG_CONTENT.into(), v)),
+    }
+}
+
 // ───────────────────────────── install ─────────────────────────────
 
 /// Env the MCP server needs, passed with opencode's `{env:NAME}` substitution.
@@ -317,4 +359,87 @@ fn write_config_dir(dir: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     write_json(&pkg_p, pkg)?;
 
     Ok(vec![plugin_p, cfg_p, pkg_p])
+}
+
+#[cfg(test)]
+mod local_mcp_tests {
+    use super::super::{add_local_mcp, LocalMcp};
+    use super::*;
+
+    fn add(env: &mut Vec<(String, String)>, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        let m = LocalMcp {
+            names: &names,
+            session: "proj",
+            bin: Path::new("/opt/jg/jonggrang"),
+        };
+        let mut args = vec!["--model".to_string(), "a/b".into()];
+        assert!(add_local_mcp("opencode", &mut args, env, &m));
+        assert_eq!(args, ["--model", "a/b"], "args untouched");
+    }
+
+    fn content(env: &[(String, String)]) -> Value {
+        let v = env.iter().find(|(k, _)| k == CONFIG_CONTENT).unwrap();
+        serde_json::from_str(&v.1).unwrap()
+    }
+
+    #[test]
+    fn servers_go_into_the_inline_config() {
+        let mut env = vec![("OPENCODE_CONFIG_DIR".to_string(), "/g".to_string())];
+        add(&mut env, &["gh", "my-docs"]);
+        assert_eq!(env[0], ("OPENCODE_CONFIG_DIR".into(), "/g".into()));
+        let c = content(&env);
+        assert_eq!(
+            c["mcp"]["local-gh"],
+            json!({"type": "local", "enabled": true, "command":
+                ["/opt/jg/jonggrang", "mcp-proxy", "gh", "--session", "proj"]})
+        );
+        assert_eq!(c["mcp"]["local-my-docs"]["command"][2], json!("my-docs"));
+        assert_eq!(c["mcp"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_new_set_replaces_local_entries_and_keeps_the_rest() {
+        let mut env = vec![(
+            CONFIG_CONTENT.to_string(),
+            json!({"model": "a/b", "mcp": {
+                "mine": {"type": "local", "command": ["x"]},
+                "local-old": {"type": "local", "command": ["y"]}
+            }})
+            .to_string(),
+        )];
+        add(&mut env, &["gh"]);
+        add(&mut env, &["docs"]);
+        assert_eq!(env.len(), 1);
+        let c = content(&env);
+        assert_eq!(c["model"], json!("a/b"));
+        assert_eq!(c["mcp"]["mine"]["command"], json!(["x"]));
+        let names: Vec<&String> = c["mcp"].as_object().unwrap().keys().collect();
+        assert_eq!(names, ["local-docs", "mine"], "stale local-* entries gone");
+    }
+
+    #[test]
+    fn no_names_adds_nothing() {
+        let mut env = vec![];
+        let m = LocalMcp {
+            names: &[],
+            session: "proj",
+            bin: Path::new("/b"),
+        };
+        assert!(!add_local_mcp("opencode", &mut vec![], &mut env, &m));
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn the_launch_dir_is_never_written() {
+        let d = tempfile::tempdir().unwrap();
+        let names = vec!["gh".to_string()];
+        let m = LocalMcp {
+            names: &names,
+            session: "proj",
+            bin: &d.path().join("jonggrang"),
+        };
+        add_local_mcp("opencode", &mut vec![], &mut vec![], &m);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+    }
 }

@@ -547,6 +547,82 @@ pub fn launch_in(kind: &str, root: &Path, bin: &Path, home: &Path) -> Result<Lau
     }
 }
 
+/// The local MCP servers an attached user forwards to a session
+/// (docs/local-mcp.md), for one agent launch. Each becomes an MCP server
+/// `local-<name>` running `<bin> mcp-proxy <name> --session <session>`.
+pub struct LocalMcp<'a> {
+    pub names: &'a [String],
+    pub session: &'a str,
+    pub bin: &'a Path,
+}
+
+impl LocalMcp<'_> {
+    /// The proxy's args for server `name`.
+    pub fn args(&self, name: &str) -> [String; 4] {
+        ["mcp-proxy", name, "--session", self.session].map(String::from)
+    }
+
+    /// The proxy's command (the jonggrang binary).
+    pub fn command(&self) -> String {
+        self.bin.display().to_string()
+    }
+}
+
+/// Hand `m`'s servers to an agent of harness `kind` through its launch
+/// `args` and pane `env`. The one place a harness plugs in: claude takes one
+/// more `--mcp-config` value, codex `-c mcp_servers.local-<name>=…`,
+/// opencode an `OPENCODE_CONFIG_CONTENT` overlay. Nothing is written to
+/// disk, so a restart with a new set never sees stale entries. Returns
+/// false for a kind that gets none yet (or nothing to add).
+pub fn add_local_mcp(
+    kind: &str,
+    args: &mut Vec<String>,
+    env: &mut Vec<(String, String)>,
+    m: &LocalMcp,
+) -> bool {
+    if m.names.is_empty() {
+        return false;
+    }
+    match kind {
+        "claude" => {
+            let servers: serde_json::Map<String, Value> = m
+                .names
+                .iter()
+                .map(|n| {
+                    let entry = serde_json::json!({
+                        "type": "stdio", "command": m.command(), "args": m.args(n)
+                    });
+                    (format!("local-{n}"), entry)
+                })
+                .collect();
+            let cfg = serde_json::json!({ "mcpServers": servers }).to_string();
+            match args.iter().position(|a| a == "--mcp-config") {
+                Some(i) if i + 1 < args.len() => args.insert(i + 2, cfg),
+                _ => args
+                    .splice(0..0, ["--mcp-config".to_string(), cfg])
+                    .for_each(drop),
+            }
+        }
+        "codex" => {
+            let q = |s: &str| Value::String(s.to_string()).to_string();
+            let mut extra = Vec::new();
+            for n in m.names {
+                let a: Vec<String> = m.args(n).iter().map(|s| q(s)).collect();
+                extra.push("-c".to_string());
+                extra.push(format!(
+                    "mcp_servers.local-{n}={{command={},args=[{}]}}",
+                    q(&m.command()),
+                    a.join(",")
+                ));
+            }
+            args.splice(0..0, extra).for_each(drop);
+        }
+        "opencode" => opencode::add_local_mcp(env, m),
+        _ => return false,
+    }
+    true
+}
+
 /// Where harness `kind`'s jonggrang integration (hooks + tools) lives for
 /// project `root`: the project files from `jonggrang init` when present,
 /// else the first launch strategy (`jonggrang harness list`).

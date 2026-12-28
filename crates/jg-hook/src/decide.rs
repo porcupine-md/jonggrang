@@ -404,6 +404,7 @@ fn local_mcp(st: &mut St) -> Option<(&'static str, String)> {
     let args = raw
         .get("tool_input")
         .or_else(|| raw.get("arguments"))
+        .or_else(|| raw.get("input")) // opencode
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     let agent = st.id.agent.clone();

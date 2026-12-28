@@ -261,7 +261,7 @@ pub fn agent_launch_in(
     if let Some(st) = crate::localmcp::wire::runtime_dir()
         .and_then(|base| crate::localmcp::forward::load(&base, session))
     {
-        add_local_mcp(kind, &mut l.args, &st.names, session, &bin);
+        add_local_mcp(kind, &mut l.args, &mut l.env, &st.names, session, &bin);
     }
     // The harness's own launch variables are never removed.
     let own: Vec<String> = l.env.iter().map(|(k, _)| k.clone()).collect();
@@ -357,56 +357,22 @@ pub fn scrub_env(kind: &str, passthrough: &[String], own: &[String]) -> jg_runti
 /// Give an agent one `local-<name>` MCP server per local MCP server an
 /// attached user forwards to `session` (docs/local-mcp.md): the command is
 /// `<bin> mcp-proxy <name> --session <session>`; nothing else of the entry
-/// is known here. Claude: one more value of its `--mcp-config` (it takes
-/// several); codex: a `-c mcp_servers.local-<name>=…` override. Other
-/// harnesses: not yet.
+/// is known here. How each harness takes them (launch args or pane env) is
+/// [`jg_hook::harness::add_local_mcp`]; a kind it does not know gets none.
 pub fn add_local_mcp(
     kind: &str,
     args: &mut Vec<String>,
+    env: &mut Vec<(String, String)>,
     names: &[String],
     session: &str,
     bin: &std::path::Path,
 ) {
-    if names.is_empty() {
-        return;
-    }
-    let command = bin.display().to_string();
-    let argv = |n: &str| ["mcp-proxy", n, "--session", session].map(String::from);
-    match kind {
-        "claude" => {
-            let servers: serde_json::Map<String, serde_json::Value> = names
-                .iter()
-                .map(|n| {
-                    (
-                        format!("local-{n}"),
-                        json!({"type": "stdio", "command": command, "args": argv(n)}),
-                    )
-                })
-                .collect();
-            let cfg = json!({ "mcpServers": servers }).to_string();
-            match args.iter().position(|a| a == "--mcp-config") {
-                Some(i) if i + 1 < args.len() => args.insert(i + 2, cfg),
-                _ => args
-                    .splice(0..0, ["--mcp-config".to_string(), cfg])
-                    .for_each(drop),
-            }
-        }
-        "codex" => {
-            let q = |s: &str| serde_json::Value::String(s.to_string()).to_string();
-            let mut extra = Vec::new();
-            for n in names {
-                let a: Vec<String> = argv(n).iter().map(|s| q(s)).collect();
-                extra.push("-c".to_string());
-                extra.push(format!(
-                    "mcp_servers.local-{n}={{command={},args=[{}]}}",
-                    q(&command),
-                    a.join(",")
-                ));
-            }
-            args.splice(0..0, extra).for_each(drop);
-        }
-        _ => {}
-    }
+    let m = jg_hook::harness::LocalMcp {
+        names,
+        session,
+        bin,
+    };
+    jg_hook::harness::add_local_mcp(kind, args, env, &m);
 }
 
 /// [`agent_launch`] for hook binary `bin` and jonggrang config dir `home`
@@ -2399,18 +2365,38 @@ mod tests {
         )
         .unwrap();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
-        let launch = |kind: &str, session: &str| {
+        let launch_with_vars = |kind: &str, session: &str| {
             let mut args = vec![
                 "--mcp-config".to_string(),
                 "/h/mcp.json".into(),
                 "--append-system-prompt".into(),
                 "x".into(),
             ];
+            let mut vars = Vec::new();
             if let Some(st) = crate::localmcp::forward::load(&base, session) {
-                add_local_mcp(kind, &mut args, &st.names, session, bin);
+                add_local_mcp(kind, &mut args, &mut vars, &st.names, session, bin);
             }
-            args
+            (args, vars)
         };
+        let launch = |kind: &str, session: &str| launch_with_vars(kind, session).0;
+        // opencode: the pane's OPENCODE_CONFIG_CONTENT, args untouched.
+        let (o, vars) = launch_with_vars("opencode", "proj");
+        assert_eq!(o.len(), 4);
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].0, "OPENCODE_CONFIG_CONTENT");
+        let cfg: serde_json::Value = serde_json::from_str(&vars[0].1).unwrap();
+        assert_eq!(
+            cfg["mcp"]["local-docs"]["command"],
+            json!([
+                "/opt/jg/jonggrang",
+                "mcp-proxy",
+                "docs",
+                "--session",
+                "proj"
+            ])
+        );
+        assert!(cfg["mcp"]["local-gh"].is_object());
+        assert!(launch_with_vars("opencode", "other").1.is_empty());
         let c = launch("claude", "proj");
         assert_eq!(c[0..2], ["--mcp-config", "/h/mcp.json"]);
         let cfg: serde_json::Value = serde_json::from_str(&c[2]).unwrap();

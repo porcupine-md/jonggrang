@@ -42,7 +42,9 @@ a remote team only learns a server's name and its allowed tool names.
 | `test <name> [--timeout SECS]` | start a stdio server here, run `initialize` and `tools/list`, print the tool names, stop it. Tools outside the allowlist are marked `(not allowed)` |
 
 `--json` works on every command. Names use `a-z`, `0-9` and `-` (at most 48
-characters); agents will see a server's tools as `mcp__local-<name>__<tool>`.
+characters); agents will see a server's tools as `mcp__local-<name>__<tool>`
+(opencode: `local-<name>_<tool>`; see
+[Which agents get them](#which-agents-get-them)).
 `add` refuses a name that exists; `--force` replaces it, `--disabled` adds it
 switched off.
 
@@ -163,6 +165,24 @@ and headers in a 0600 config file, never on a command line (`Mcp-Session-Id`
 is kept between posts).
 
 `mcp-forward` and `mcp-proxy` are internal commands, hidden from `--help`.
+
+### Which agents get them
+
+| Agent | How it gets `local-<name>` | Tool names | Forwarded |
+|---|---|---|---|
+| `claude` | one more `--mcp-config` value | `mcp__local-<name>__<tool>` | yes |
+| `codex` | `-c mcp_servers.local-<name>={command=…,args=[…]}` | `mcp__local-<name>__<tool>` | yes |
+| `opencode` | a `local` MCP server in the pane's `OPENCODE_CONFIG_CONTENT` (an inline config opencode merges over its other configs) | `local-<name>_<tool>` | yes |
+| `pi`, `antigravity` | | | not yet |
+| other kinds | | | no |
+
+The entries are built for each launch and never written to a file, so a
+restart onto a new set has exactly the new names, and your own
+`opencode.json` and `.opencode/` are left alone. For opencode the hook reads
+`local-<name>_<tool>` (server name, one `_`, then the tool) and matches
+the allowlist after opencode's renaming of tool names (characters other than
+letters, digits, `_` and `-` become `_`, so an allowed `browser.open` is
+`local-chrome_browser_open`); the bridge checks the real name again.
 
 **Live changes.** While you are attached, attach re-reads the registry every
 second (the candi `MCP servers…` menu and `jonggrang machine mcp` edit it).

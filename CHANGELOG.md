@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+
+- opencode agents get the local MCP servers an attached user forwards
+  (`local-<name>`), as claude and codex agents do: a per-launch
+  `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk. The hook's
+  allowlist and `localmcp.call` events understand opencode's
+  `local-<name>_<tool>` tool names. See
+  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+
 ## [0.43.0] - 2026-12-28
 
 ### Added
