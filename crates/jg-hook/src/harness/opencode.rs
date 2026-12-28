@@ -215,13 +215,17 @@ fn render(_event: HookEvent, d: &HookDecision) -> crate::HookOutput {
 /// `OPENCODE_CONFIG_DIR`).
 pub const CONFIG_CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
 
-/// The forwarded servers as `local-<name>` local MCP servers in the
+/// The forwarded servers as `local-<name>` local MCP servers (V2 shape:
+/// `mcp.servers.<name>`; `mcp.<name>` is deprecated) in the
 /// agent's own `OPENCODE_CONFIG_CONTENT` (pane env, set per launch): no
 /// file in the launch directory, which every project of this binary
 /// shares, and no stale entry after a restart onto a new set. Adds to an
 /// overlay already in `env` (keeping its other keys and servers) and
 /// replaces only its `local-*` servers. opencode names their tools
-/// `local-<name>_<tool>` (see `crate::localmcp::parse_tool`).
+/// `local-<name>_<tool>` (see `crate::localmcp::parse_tool`). `codemode:
+/// false` keeps every tool a direct call: under V2's default Code Mode the
+/// model reaches them through generated code, out of the hook's per-tool
+/// guard.
 pub fn add_local_mcp(env: &mut Vec<(String, String)>, m: &super::LocalMcp) {
     let at = env.iter().position(|(k, _)| k == CONFIG_CONTENT);
     let mut cfg: serde_json::Map<String, Value> = at
@@ -229,14 +233,14 @@ pub fn add_local_mcp(env: &mut Vec<(String, String)>, m: &super::LocalMcp) {
         .unwrap_or_default();
     cfg.entry("$schema")
         .or_insert_with(|| json!("https://opencode.ai/config.json"));
-    let servers = obj(&mut cfg, "mcp");
+    let servers = obj(obj(&mut cfg, "mcp"), "servers");
     servers.retain(|k, _| !k.starts_with("local-"));
     for n in m.names {
         let mut command = vec![m.command()];
         command.extend(m.args(n));
         servers.insert(
             format!("local-{n}"),
-            json!({ "type": "local", "command": command, "enabled": true }),
+            json!({ "type": "local", "command": command, "codemode": false }),
         );
     }
     let v = Value::Object(cfg).to_string();
@@ -345,6 +349,7 @@ fn write_config_dir(dir: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
             "type": "local",
             "command": [bin.display().to_string(), "mcp"],
             "environment": env,
+            "codemode": false,
         }),
     );
     write_json(&cfg_p, cfg)?;
@@ -390,22 +395,30 @@ mod local_mcp_tests {
         assert_eq!(env[0], ("OPENCODE_CONFIG_DIR".into(), "/g".into()));
         let c = content(&env);
         assert_eq!(
-            c["mcp"]["local-gh"],
-            json!({"type": "local", "enabled": true, "command":
+            c["mcp"]["servers"]["local-gh"],
+            json!({"type": "local", "codemode": false, "command":
                 ["/opt/jg/jonggrang", "mcp-proxy", "gh", "--session", "proj"]})
         );
-        assert_eq!(c["mcp"]["local-my-docs"]["command"][2], json!("my-docs"));
-        assert_eq!(c["mcp"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            c["mcp"]["servers"]["local-my-docs"]["command"][2],
+            json!("my-docs")
+        );
+        assert_eq!(c["mcp"]["servers"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            c["mcp"].as_object().unwrap().len(),
+            1,
+            "no deprecated mcp.<name>"
+        );
     }
 
     #[test]
     fn a_new_set_replaces_local_entries_and_keeps_the_rest() {
         let mut env = vec![(
             CONFIG_CONTENT.to_string(),
-            json!({"model": "a/b", "mcp": {
+            json!({"model": "a/b", "mcp": {"servers": {
                 "mine": {"type": "local", "command": ["x"]},
                 "local-old": {"type": "local", "command": ["y"]}
-            }})
+            }}})
             .to_string(),
         )];
         add(&mut env, &["gh"]);
@@ -413,8 +426,8 @@ mod local_mcp_tests {
         assert_eq!(env.len(), 1);
         let c = content(&env);
         assert_eq!(c["model"], json!("a/b"));
-        assert_eq!(c["mcp"]["mine"]["command"], json!(["x"]));
-        let names: Vec<&String> = c["mcp"].as_object().unwrap().keys().collect();
+        assert_eq!(c["mcp"]["servers"]["mine"]["command"], json!(["x"]));
+        let names: Vec<&String> = c["mcp"]["servers"].as_object().unwrap().keys().collect();
         assert_eq!(names, ["local-docs", "mine"], "stale local-* entries gone");
     }
 

@@ -2397,7 +2397,7 @@ mod tests {
         assert_eq!(vars[0].0, "OPENCODE_CONFIG_CONTENT");
         let cfg: serde_json::Value = serde_json::from_str(&vars[0].1).unwrap();
         assert_eq!(
-            cfg["mcp"]["local-docs"]["command"],
+            cfg["mcp"]["servers"]["local-docs"]["command"],
             json!([
                 "/opt/jg/jonggrang",
                 "mcp-proxy",
@@ -2406,7 +2406,7 @@ mod tests {
                 "proj"
             ])
         );
-        assert!(cfg["mcp"]["local-gh"].is_object());
+        assert!(cfg["mcp"]["servers"]["local-gh"].is_object());
         assert!(launch_with_vars("opencode", "other").1.is_empty());
         // pi: the pane's JG_PI_LOCAL_MCP (its extension registers them).
         let (p, vars) = launch_with_vars("pi", "proj");

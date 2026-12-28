@@ -172,7 +172,7 @@ is kept between posts).
 |---|---|---|---|
 | `claude` | one more `--mcp-config` value | `mcp__local-<name>__<tool>` | yes |
 | `codex` | `-c mcp_servers.local-<name>={command=…,args=[…]}` | `mcp__local-<name>__<tool>` | yes |
-| `opencode` | a `local` MCP server in the pane's `OPENCODE_CONFIG_CONTENT` (an inline config opencode merges over its other configs) | `local-<name>_<tool>` | yes |
+| `opencode` | a `local` MCP server under `mcp.servers` (opencode V2's shape, with `codemode: false` so every tool call reaches the hook) in the pane's `OPENCODE_CONFIG_CONTENT` (an inline config opencode merges over its other configs) | `local-<name>_<tool>` | yes |
 | `pi` (1.8 or later) | jonggrang's Pi extension registers it for the session (`pi.registerMcpServer`) from the pane's `JG_PI_LOCAL_MCP` | `mcp__local_<name>__<tool>` | yes |
 | `antigravity` | a `local-<name>` server in the project's `.agents/mcp_config.json`, rewritten at each launch to the current set (the only place it reads workspace MCP servers from; your own servers there stay) | `call_mcp_tool` with ServerName `local-<name>` (the hook reads it as `mcp__local-<name>__<tool>`), or `mcp_local-<name>_<tool>` when eager | yes |
 | other kinds | | | no |

@@ -11,7 +11,8 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 - opencode agents get the local MCP servers an attached user forwards
   (`local-<name>`), as claude and codex agents do: a per-launch
-  `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk. The hook's
+  `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk, in
+  opencode V2's `mcp.servers.<name>` shape with Code Mode off. The hook's
   allowlist and `localmcp.call` events understand opencode's
   `local-<name>_<tool>` tool names. See
   [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
@@ -32,6 +33,15 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   take `--model` / `--effort`. Built from the docs, not yet run with the
   real CLI. See [Harnesses](docs/teams.md#antigravity-cli-agy) and
   [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+
+### Fixed
+
+- opencode agents call the `jonggrang` MCP server's tools directly
+  (`jonggrang_<tool>`): its entry now sets `codemode: false`, so opencode
+  V2's default Code Mode no longer wraps them in generated code that the
+  hooks and the skill's tool names do not see. Checked with opencode 2.6.7,
+  which loads both `jonggrang` and the forwarded `local-<name>` servers
+  from `mcp.servers`.
 
 ## [0.43.0] - 2026-12-28
 

@@ -84,6 +84,7 @@ fn opencode_install_writes_plugin_config_and_package() {
     let ours = &cfg["mcp"]["servers"]["jonggrang"];
     assert_eq!(ours["type"], "local");
     assert_eq!(ours["command"], json!(["/opt/jg bin/jonggrang", "mcp"]));
+    assert_eq!(ours["codemode"], false, "direct tool calls reach the hooks");
     for k in ["JG_AGENT", "JG_ROLE", "JG_KIND", "JG_ROOT"] {
         assert_eq!(ours["environment"][k], format!("{{env:{k}}}"), "{k}");
     }
