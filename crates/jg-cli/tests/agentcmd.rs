@@ -94,6 +94,20 @@ impl Fake {
                         r["pane"]["tab_id"] = json!("t1");
                         json!({"id": req["id"], "result": r})
                     }
+                    // As candi: an unknown pane is an error; a live one runs
+                    // its harness (never a real pid: refused without --force).
+                    m @ ("pane.process_info" | "pane.get") => {
+                        let id = p["pane_id"].as_str().unwrap_or("");
+                        if !live.lock().unwrap().panes.iter().any(|(x, _)| x == id) {
+                            json!({"id": req["id"], "error": {"code": "pane_not_found", "message": "no"}})
+                        } else if m == "pane.get" {
+                            json!({"id": req["id"], "result": {"type": "ok"}})
+                        } else {
+                            json!({"id": req["id"], "result": {"process_info": {
+                                "foreground_processes": [{"pid": 999_999_999u64, "name": "claude"}]
+                            }}})
+                        }
+                    }
                     "pane.close" => {
                         let id = p["pane_id"].as_str().unwrap_or("").to_string();
                         live.lock().unwrap().panes.retain(|(x, _)| *x != id);
@@ -731,10 +745,10 @@ fn add_reuses_a_gone_worker_unless_fresh_or_off() {
 #[test]
 fn restart_forget_and_prune_gone_agents() {
     let p = team();
-    // Alive: restart refuses, forget refuses.
+    // Harness still runs: restart refuses (without --force), forget refuses.
     let o = p.run(None, &["agent", "restart", "worker-1"]);
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("is alive"),
+        String::from_utf8_lossy(&o.stderr).contains("harness still runs"),
         "{o:?}"
     );
     let o = p.run(None, &["agent", "forget", "worker-1"]);

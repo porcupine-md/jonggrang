@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-28
+
 ### Added
 
 - `jonggrang agent restart NAME` restarts an agent whose harness quit to a
@@ -39,6 +41,14 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   whose pane is gone comes back in a new tab. `layout reset` no longer
   lists a viewer in a tab the team file does not name (such as `changes`)
   as your shell.
+- Two jg-cli tests failed on macOS: a unix socket read timeout set after
+  the peer had closed it (EINVAL) and a `/var` vs `/private/var` path
+  compare.
+
+### Docs
+
+- docs/teams.md (restarting agents and panes, the New tab choice),
+  docs/keybindings.md and docs/commands.md updated.
 
 ## [0.42.0] - 2026-12-27
 
@@ -1058,6 +1068,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.43.0]: https://github.com/porcupine-md/jonggrang/compare/v0.42.0...v0.43.0
 [0.42.0]: https://github.com/porcupine-md/jonggrang/compare/v0.41.0...v0.42.0
 [0.41.0]: https://github.com/porcupine-md/jonggrang/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/porcupine-md/jonggrang/compare/v0.39.1...v0.40.0
