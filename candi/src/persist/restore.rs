@@ -2086,10 +2086,25 @@ mod tests {
 
     #[cfg(unix)]
     fn read_counter(path: &std::path::Path) -> u64 {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(0)
+        // The writers run `echo $i > file`: the shell truncates the file
+        // before writing, so a read can race into an empty or partly written
+        // file. Only a newline-terminated number is a complete value; retry
+        // until one is seen (or the file does not exist yet: 0).
+        for _ in 0..1000 {
+            match std::fs::read_to_string(path) {
+                Err(_) => return 0,
+                Ok(text) => {
+                    if let Some(n) = text
+                        .strip_suffix('\n')
+                        .and_then(|line| line.trim().parse().ok())
+                    {
+                        return n;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no complete counter value in {}", path.display());
     }
 
     #[cfg(unix)]
@@ -2235,7 +2250,7 @@ mod tests {
             || {
                 let before = read_counter(&flood_counter);
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                read_counter(&flood_counter) - before < 5
+                read_counter(&flood_counter).saturating_sub(before) < 5
             },
         );
         let last_before = numbered_lines(
