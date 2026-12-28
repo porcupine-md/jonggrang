@@ -4,7 +4,9 @@
 //! `<kind>` binary on PATH. Checks the argv and env the agent is started
 //! with (hook/tool launch args, model and effort), that the shared launch
 //! files land in jonggrang's config dir, and that the project tree never
-//! gets a harness file. The wizard's detection sees every kind on PATH.
+//! gets a harness file, except a ProjectLaunch harness's workspace files
+//! (antigravity's `.agents/`), checked for our entries with the user's
+//! kept. The wizard's detection sees every kind on PATH.
 use jg_hook::harness::{self, Effort};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -304,6 +306,16 @@ fn e2e(kind: &str) {
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(err.contains(kind), "{kind}: {err}");
     }
+    // A harness that loads hooks and MCP only from its workspace writes
+    // them there at launch: the user's own entries must survive it.
+    let project_launch = harness::get(kind)
+        .unwrap()
+        .strategies
+        .iter()
+        .any(|s| matches!(s, harness::Strategy::ProjectLaunch(_)));
+    if project_launch {
+        seed_user_entries(&w);
+    }
     let mut args = vec!["agent", "add", "--harness", kind, "--fresh"];
     if let Some(m) = model {
         args.extend(["--model", m]);
@@ -312,6 +324,20 @@ fn e2e(kind: &str) {
         args.extend(["--effort", e.as_str()]);
     }
     w.ok(&args);
+
+    // What `agent add` itself wrote into the project (checked before
+    // `launch_in` below rewrites the same files).
+    if project_launch {
+        let bin = std::fs::canonicalize(BIN).unwrap();
+        check_project_launch(&w, kind, &bin);
+        expect.extend(PROJECT_LAUNCH_FILES.iter().map(|f| f.to_string()));
+        expect.sort();
+    }
+    assert_eq!(
+        w.project_files(),
+        expect,
+        "{kind}: agent add wrote into the project"
+    );
 
     let start = w.fake.last("agent.start");
     let split = w.fake.last("pane.split");
@@ -351,20 +377,98 @@ fn e2e(kind: &str) {
         "{env}"
     );
 
-    // Shared files went to the config dir (codex takes inline flags only).
+    // The startup trust prompt is answered for the project.
+    if let Some(trust) = harness::get(kind).unwrap().trust_args {
+        let t = trust(&w.root);
+        assert!(contains_run(&argv, &t), "{kind}: {t:?} not in {argv:?}");
+    }
+
+    // Shared files went to the config dir (codex takes inline flags only);
+    // a ProjectLaunch harness's go to exactly its workspace files.
     for f in &launch.files {
+        let in_project = project_launch
+            && PROJECT_LAUNCH_FILES
+                .iter()
+                .any(|p| f.as_path() == w.root.join(p));
         assert!(
-            f.starts_with(w.config_dir().join("harness").join(kind))
+            in_project
+                || f.starts_with(w.config_dir().join("harness").join(kind))
                 || f.starts_with(w.root.join(".jonggrang")),
             "{kind}: {}",
             f.display()
         );
     }
-    // Still no harness file in the project (agent add --save not given).
+    // No other harness file in the project (agent add --save not given).
     assert_eq!(
         w.project_files(),
         expect,
         "{kind}: agent add wrote into the project"
+    );
+}
+
+/// The workspace files a [`harness::Strategy::ProjectLaunch`] harness
+/// (antigravity) writes at launch.
+const PROJECT_LAUNCH_FILES: &[&str] = &[".agents/hooks.json", ".agents/mcp_config.json"];
+
+/// The user's own `.agents/` entries, which a launch must keep.
+fn seed_user_entries(w: &World) {
+    let dir = w.root.join(".agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("hooks.json"),
+        json!({"mine": {"enabled": true, "Stop": [{"type": "command", "command": "true"}]}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mcp_config.json"),
+        json!({"mcpServers": {"user-srv": {"command": "user-mcp", "args": []}}}).to_string(),
+    )
+    .unwrap();
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// The launch wrote our hook entry and the jonggrang MCP server into the
+/// workspace files and kept the user's entries.
+fn check_project_launch(w: &World, kind: &str, bin: &Path) {
+    let hooks = read_json(&w.root.join(PROJECT_LAUNCH_FILES[0]));
+    assert_eq!(
+        hooks["mine"]["enabled"], true,
+        "{kind}: user hook lost: {hooks}"
+    );
+    let ours = &hooks["jonggrang"];
+    assert_eq!(ours["enabled"], true, "{kind}: {hooks}");
+    let pre = ours["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{kind}: no PreToolUse hook: {hooks}"));
+    assert!(
+        pre.contains(&bin.display().to_string())
+            && pre.ends_with(&format!("hook pre_tool --agent {kind}")),
+        "{kind}: {pre}"
+    );
+    for event in ["SessionStart", "PostToolUse", "PreInvocation", "Stop"] {
+        assert!(!ours[event].is_null(), "{kind}: no {event} hook: {hooks}");
+    }
+
+    let mcp = read_json(&w.root.join(PROJECT_LAUNCH_FILES[1]));
+    let servers = &mcp["mcpServers"];
+    assert_eq!(
+        servers["user-srv"]["command"], "user-mcp",
+        "{kind}: user server lost: {mcp}"
+    );
+    assert_eq!(
+        servers["jonggrang"]["command"],
+        bin.display().to_string(),
+        "{kind}: {mcp}"
+    );
+    assert_eq!(
+        servers["jonggrang"]["args"],
+        json!(["mcp"]),
+        "{kind}: {mcp}"
     );
 }
 
@@ -397,6 +501,7 @@ e2e_tests! {
     e2e_qodercli: "qodercli",
     e2e_crush: "crush",
     e2e_kilo: "kilo",
+    e2e_antigravity: "antigravity",
 }
 
 /// The wizard's detection (and `harness list`) sees every available kind
