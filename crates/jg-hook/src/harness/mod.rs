@@ -571,7 +571,8 @@ impl LocalMcp<'_> {
 /// Hand `m`'s servers to an agent of harness `kind` through its launch
 /// `args` and pane `env`. The one place a harness plugs in: claude takes one
 /// more `--mcp-config` value, codex `-c mcp_servers.local-<name>=…`,
-/// opencode an `OPENCODE_CONFIG_CONTENT` overlay. Nothing is written to
+/// opencode an `OPENCODE_CONFIG_CONTENT` overlay, pi a `JG_PI_LOCAL_MCP`
+/// pane variable its jonggrang extension registers. Nothing is written to
 /// disk, so a restart with a new set never sees stale entries. Returns
 /// false for a kind that gets none yet (or nothing to add).
 pub fn add_local_mcp(
@@ -618,6 +619,7 @@ pub fn add_local_mcp(
             args.splice(0..0, extra).for_each(drop);
         }
         "opencode" => opencode::add_local_mcp(env, m),
+        "pi" => pi::add_local_mcp(env, m),
         _ => return false,
     }
     true

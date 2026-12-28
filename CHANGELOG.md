@@ -15,6 +15,13 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   allowlist and `localmcp.call` events understand opencode's
   `local-<name>_<tool>` tool names. See
   [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+- Pi agents get the forwarded local MCP servers too (Pi 1.8 or later):
+  jonggrang's Pi extension registers each `local-<name>` for the session
+  (`pi.registerMcpServer`) from a per-launch `JG_PI_LOCAL_MCP` pane
+  variable, so neither `~/.pi/agent/mcp.json` nor the project's
+  `.pi/mcp.json` is written. The hook's allowlist and `localmcp.call`
+  events understand Pi's `mcp__local_<name>__<tool>` tool names. See
+  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
 
 ## [0.43.0] - 2026-12-28
 

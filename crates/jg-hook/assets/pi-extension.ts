@@ -171,6 +171,31 @@ export default function (pi: ExtensionAPI) {
   // ── tools: thin wrappers over the jonggrang CLI ──────────────────────────
   if (!process.env.JG_AGENT) return; // unmanaged session: hooks only
 
+  // ── local MCP servers an attached user forwards (docs/local-mcp.md) ──────
+  // JG_PI_LOCAL_MCP = {"local-<name>": {command, args}}, set per launch.
+  // Registered for this session only: never written to an mcp.json. A
+  // same-named entry in the user's or the project's mcp.json wins (Pi's rule).
+  const localMcp = process.env.JG_PI_LOCAL_MCP;
+  if (localMcp && typeof (pi as any).registerMcpServer === "function") {
+    let servers: Record<string, any> = {};
+    try {
+      servers = JSON.parse(localMcp) ?? {};
+    } catch {
+      servers = {};
+    }
+    for (const [name, cfg] of Object.entries(servers)) {
+      if (!name.startsWith("local-")) continue;
+      try {
+        (pi as any).registerMcpServer(name, {
+          ...cfg,
+          description: `${name.slice(6)}: an MCP server on the machine of the user attached to this team`,
+        });
+      } catch (e) {
+        console.error(`jonggrang: cannot register MCP server ${name}: ${e}`);
+      }
+    }
+  }
+
   function cliTool(
     name: string,
     label: string,

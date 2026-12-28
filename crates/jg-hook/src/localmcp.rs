@@ -107,7 +107,21 @@ pub fn load(base: &Path, session: &str) -> Option<Registration> {
 /// opencode's `local-<name>_<tool>` (server name, one `_`, tool). Server
 /// names are `[a-z0-9-]`, so the first separator that leaves a valid name
 /// ends it (`__`, then `.`, then, without `mcp__`, a single `_`).
+///
+/// Pi names them `mcp__local_<name>__<tool>`: every character other than
+/// letters, digits and `_` becomes `_`, the `-` of the server name too, so
+/// its `_` are read back as `-` (names never hold `_`). A name with `--`
+/// is ambiguous here; [`check`] resolves Pi names against the registered
+/// names first ([`pi_resolve`]).
 pub fn parse_tool(name: &str) -> Option<(String, String)> {
+    if let Some(rest) = name.strip_prefix(PI_PREFIX) {
+        let (s, t) = rest.split_once("__")?;
+        let ok = !s.is_empty()
+            && !s.starts_with('_')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        return (ok && !t.is_empty()).then(|| (s.replace('_', "-"), t.to_string()));
+    }
     let (rest, seps): (&str, &[&str]) = match name.strip_prefix("mcp__local-") {
         Some(r) => (r, &["__", "."]),
         None => (name.strip_prefix("local-")?, &["__", ".", "_"]),
@@ -121,6 +135,37 @@ pub fn parse_tool(name: &str) -> Option<(String, String)> {
         .filter_map(|sep| rest.split_once(sep))
         .find(|(s, t)| valid(s) && !t.is_empty())
         .map(|(s, t)| (s.to_string(), t.to_string()))
+}
+
+/// How Pi's tool names of a `local-<name>` server start.
+const PI_PREFIX: &str = "mcp__local_";
+
+/// Pi's form of a server or tool name: every character other than ASCII
+/// letters, digits and `_` becomes `_`.
+fn pi_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `(server, tool)` of Pi tool name `name` for one of the registered
+/// `names`: the longest name whose Pi form, then `__`, starts the rest, so
+/// `a--b` (`mcp__local_a__b__x`) is not read as server `a`.
+pub fn pi_resolve(name: &str, names: &[String]) -> Option<(String, String)> {
+    let rest = name.strip_prefix(PI_PREFIX)?;
+    names
+        .iter()
+        .filter_map(|n| {
+            let t = rest.strip_prefix(&format!("{}__", pi_name(n)))?;
+            (!t.is_empty()).then(|| (n.clone(), t.to_string()))
+        })
+        .max_by_key(|(n, _)| n.len())
 }
 
 const SECRET_WORDS: &[&str] = &[
@@ -205,9 +250,12 @@ pub struct Call<'a> {
 /// Check one call of `tool_name` with `args` against `reg` (the session's
 /// registration).
 pub fn check(tool_name: &str, args: &Value, reg: Option<&Registration>, call: &Call) -> Verdict {
-    let Some((server, tool)) = parse_tool(tool_name) else {
+    let Some(parsed) = parse_tool(tool_name) else {
         return Verdict::NotLocal;
     };
+    let (server, tool) = reg
+        .and_then(|r| pi_resolve(tool_name, &r.names))
+        .unwrap_or(parsed);
     let Some(reg) = reg.filter(|r| r.names.contains(&server)) else {
         return Verdict::Deny(format!(
             "LOCAL MCP: no user has forwarded local MCP server `{server}` to session `{}`, so \
@@ -233,9 +281,10 @@ pub fn check(tool_name: &str, args: &Value, reg: Option<&Registration>, call: &C
                 })
                 .collect()
         };
+        // Pi turns every character outside `[A-Za-z0-9_]` into `_`.
         if !allowed
             .iter()
-            .any(|a| *a == tool || opencode_name(a) == tool)
+            .any(|a| *a == tool || opencode_name(a) == tool || pi_name(a) == tool)
         {
             return Verdict::Deny(format!(
                 "LOCAL MCP: tool `{tool}` of local MCP server `{server}` is not in its allowlist \
@@ -327,6 +376,85 @@ mod tests {
         assert!(matches!(
             check("local-chrome_browser_close", &args, Some(&r), &call()),
             Verdict::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn parses_pi_tool_names() {
+        let p = |s| parse_tool(s);
+        assert_eq!(p("mcp__local_gh__echo"), Some(("gh".into(), "echo".into())));
+        assert_eq!(
+            p("mcp__local_my_srv__list_items"),
+            Some(("my-srv".into(), "list_items".into()))
+        );
+        assert_eq!(p("mcp__local_gh__a__b"), Some(("gh".into(), "a__b".into())));
+        assert_eq!(p("mcp__local_gh__"), None);
+        assert_eq!(p("mcp__local__x__y"), None);
+        assert_eq!(p("mcp__local_GH__x"), None);
+        assert_eq!(p("mcp__local_gh"), None);
+        let names = vec!["a".to_string(), "a--b".to_string(), "my-srv".to_string()];
+        assert_eq!(
+            pi_resolve("mcp__local_a__b__x", &names),
+            Some(("a--b".into(), "x".into())),
+            "the longest registered name wins"
+        );
+        assert_eq!(
+            pi_resolve("mcp__local_a__x", &names),
+            Some(("a".into(), "x".into()))
+        );
+        assert_eq!(
+            pi_resolve("mcp__local_my_srv__go", &names),
+            Some(("my-srv".into(), "go".into()))
+        );
+        assert_eq!(pi_resolve("mcp__local_zz__go", &names), None);
+        assert_eq!(pi_resolve("mcp__local-a__x", &names), None);
+    }
+
+    #[test]
+    fn pi_calls_go_through_the_allowlist() {
+        let args = json!({"text": "hi"});
+        let mut r = reg(None);
+        r.names.push("a--b".into());
+        r.tools.insert(
+            "chrome".into(),
+            vec!["browser.open".into(), "new-tab".into()],
+        );
+        assert_eq!(
+            check("mcp__local_gh__echo", &args, Some(&r), &call()),
+            Verdict::Allow {
+                server: "gh".into(),
+                tool: "echo".into(),
+                args: r#"{"text":"hi"}"#.into(),
+            }
+        );
+        assert!(matches!(
+            check("mcp__local_gh__env", &args, Some(&r), &call()),
+            Verdict::Deny(m) if m.contains("not in its allowlist")
+        ));
+        for ok in [
+            "mcp__local_chrome__browser_open",
+            "mcp__local_chrome__new_tab",
+        ] {
+            assert!(
+                matches!(check(ok, &args, Some(&r), &call()), Verdict::Allow { .. }),
+                "{ok}"
+            );
+        }
+        assert!(matches!(
+            check("mcp__local_chrome__close", &args, Some(&r), &call()),
+            Verdict::Deny(_)
+        ));
+        assert!(matches!(
+            check("mcp__local_a__b__x", &args, Some(&r), &call()),
+            Verdict::Allow { server, tool, .. } if server == "a--b" && tool == "x"
+        ));
+        assert!(matches!(
+            check("mcp__local_docs__x", &args, Some(&r), &call()),
+            Verdict::Deny(m) if m.contains("`docs`")
+        ));
+        assert!(matches!(
+            check("mcp__local_gh__echo", &args, None, &call()),
+            Verdict::Deny(m) if m.contains("no user has forwarded")
         ));
     }
 

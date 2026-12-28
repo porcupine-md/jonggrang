@@ -2397,6 +2397,20 @@ mod tests {
         );
         assert!(cfg["mcp"]["local-gh"].is_object());
         assert!(launch_with_vars("opencode", "other").1.is_empty());
+        // pi: the pane's JG_PI_LOCAL_MCP (its extension registers them).
+        let (p, vars) = launch_with_vars("pi", "proj");
+        assert_eq!(p.len(), 4, "args untouched");
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].0, "JG_PI_LOCAL_MCP");
+        let cfg: serde_json::Value = serde_json::from_str(&vars[0].1).unwrap();
+        assert_eq!(
+            cfg["local-gh"],
+            json!({"command": "/opt/jg/jonggrang",
+                   "args": ["mcp-proxy", "gh", "--session", "proj"]})
+        );
+        assert!(cfg["local-docs"].is_object());
+        assert!(!vars[0].1.contains(&token), "never the token");
+        assert!(launch_with_vars("pi", "other").1.is_empty());
         let c = launch("claude", "proj");
         assert_eq!(c[0..2], ["--mcp-config", "/h/mcp.json"]);
         let cfg: serde_json::Value = serde_json::from_str(&c[2]).unwrap();
@@ -2416,7 +2430,10 @@ mod tests {
             x[1],
             r#"mcp_servers.local-docs={command="/opt/jg/jonggrang",args=["mcp-proxy","docs","--session","proj"]}"#
         );
-        assert_eq!(launch("pi", "proj").len(), 4, "pi: not yet");
+        assert!(
+            launch_with_vars("antigravity", "proj").1.is_empty(),
+            "not yet"
+        );
     }
 
     #[test]

@@ -43,7 +43,7 @@ a remote team only learns a server's name and its allowed tool names.
 
 `--json` works on every command. Names use `a-z`, `0-9` and `-` (at most 48
 characters); agents will see a server's tools as `mcp__local-<name>__<tool>`
-(opencode: `local-<name>_<tool>`; see
+(opencode: `local-<name>_<tool>`, Pi: `mcp__local_<name>__<tool>`; see
 [Which agents get them](#which-agents-get-them)).
 `add` refuses a name that exists; `--force` replaces it, `--disabled` adds it
 switched off.
@@ -173,7 +173,8 @@ is kept between posts).
 | `claude` | one more `--mcp-config` value | `mcp__local-<name>__<tool>` | yes |
 | `codex` | `-c mcp_servers.local-<name>={command=…,args=[…]}` | `mcp__local-<name>__<tool>` | yes |
 | `opencode` | a `local` MCP server in the pane's `OPENCODE_CONFIG_CONTENT` (an inline config opencode merges over its other configs) | `local-<name>_<tool>` | yes |
-| `pi`, `antigravity` | | | not yet |
+| `pi` (1.8 or later) | jonggrang's Pi extension registers it for the session (`pi.registerMcpServer`) from the pane's `JG_PI_LOCAL_MCP` | `mcp__local_<name>__<tool>` | yes |
+| `antigravity` | | | not yet |
 | other kinds | | | no |
 
 The entries are built for each launch and never written to a file, so a
@@ -183,6 +184,25 @@ restart onto a new set has exactly the new names, and your own
 the allowlist after opencode's renaming of tool names (characters other than
 letters, digits, `_` and `-` become `_`, so an allowed `browser.open` is
 `local-chrome_browser_open`); the bridge checks the real name again.
+
+Pi uses its built-in MCP support (no file and no proxy tool): the
+extension jonggrang loads into every Pi agent (`--extension`) reads
+`JG_PI_LOCAL_MCP`, a JSON object of `local-<name>` entries set in the pane
+for that launch, and registers each one. Registrations live only in that
+Pi session, so `~/.pi/agent/mcp.json` and the project's `.pi/mcp.json` are
+never written. A same-named `local-<name>` entry in one of those files
+takes precedence over the registration (Pi's rule): leave the `local-`
+names to jonggrang. Pi reaches the tools from `codemode` scripts (its
+default exposure; see `/mcp` in the agent). Pi names them
+`mcp__local_<name>__<tool>`, turning every character other than letters,
+digits and `_` into `_`, the server name's `-` too (`local-my-docs` becomes
+`mcp__local_my_docs__…`). The hook reads the name back against the names
+registered for the session (the longest match wins, so `a--b` is not
+read as `a`) and matches the allowlist after the same renaming; each call
+inside a codemode script reaches the hook as its own tool call. Pi adds a
+hash suffix to tools whose renamed names collide; with an allowlist the
+hook refuses those names. A pi older
+than 1.8 has no `registerMcpServer`: its agents start without them.
 
 **Live changes.** While you are attached, attach re-reads the registry every
 second (the candi `MCP servers…` menu and `jonggrang machine mcp` edit it).

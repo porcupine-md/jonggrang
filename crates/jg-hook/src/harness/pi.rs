@@ -146,3 +146,102 @@ fn install(root: &Path, bin: &Path) -> Result<Vec<PathBuf>> {
     write(&p, &pi_extension_source(bin))?;
     Ok(vec![p])
 }
+
+// ───────────────────────────── local MCP ─────────────────────────────
+
+/// Pane variable the Pi extension reads the forwarded servers from: a JSON
+/// object `{"local-<name>": {"command": …, "args": […]}}`, each registered
+/// with `pi.registerMcpServer` for that session only.
+pub const LOCAL_MCP_VAR: &str = "JG_PI_LOCAL_MCP";
+
+/// The forwarded servers as `local-<name>` MCP servers the jonggrang Pi
+/// extension registers at load (`pi.registerMcpServer`, Pi ≥ 1.8): set in
+/// the pane per launch, so nothing is written to `~/.pi/agent/mcp.json` or
+/// the project's `.pi/mcp.json`, and a restart onto a new set has exactly
+/// the new names (the whole variable is replaced). Pi names their tools
+/// `mcp__local_<name>__<tool>` (see `crate::localmcp::parse_tool`).
+pub fn add_local_mcp(env: &mut Vec<(String, String)>, m: &super::LocalMcp) {
+    let servers: serde_json::Map<String, Value> = m
+        .names
+        .iter()
+        .map(|n| {
+            let entry = serde_json::json!({ "command": m.command(), "args": m.args(n) });
+            (format!("local-{n}"), entry)
+        })
+        .collect();
+    let v = Value::Object(servers).to_string();
+    match env.iter().position(|(k, _)| k == LOCAL_MCP_VAR) {
+        Some(i) => env[i].1 = v,
+        None => env.push((LOCAL_MCP_VAR.into(), v)),
+    }
+}
+
+#[cfg(test)]
+mod local_mcp_tests {
+    use super::super::{add_local_mcp, LocalMcp};
+    use super::*;
+
+    fn add(env: &mut Vec<(String, String)>, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        let m = LocalMcp {
+            names: &names,
+            session: "proj",
+            bin: Path::new("/opt/jg/jonggrang"),
+        };
+        let mut args = vec!["--approve".to_string()];
+        assert!(add_local_mcp("pi", &mut args, env, &m));
+        assert_eq!(args, ["--approve"], "args untouched");
+    }
+
+    fn servers(env: &[(String, String)]) -> Value {
+        let v = env.iter().find(|(k, _)| k == LOCAL_MCP_VAR).unwrap();
+        serde_json::from_str(&v.1).unwrap()
+    }
+
+    #[test]
+    fn servers_go_into_the_pane_variable() {
+        let mut env = vec![("JG_AGENT".to_string(), "a1".to_string())];
+        add(&mut env, &["gh", "my-docs"]);
+        assert_eq!(env[0], ("JG_AGENT".into(), "a1".into()));
+        let s = servers(&env);
+        assert_eq!(
+            s["local-gh"],
+            serde_json::json!({"command": "/opt/jg/jonggrang",
+                "args": ["mcp-proxy", "gh", "--session", "proj"]})
+        );
+        assert_eq!(s["local-my-docs"]["args"][1], "my-docs");
+        assert_eq!(s.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_new_set_replaces_the_old_one() {
+        let mut env = vec![];
+        add(&mut env, &["gh", "old"]);
+        add(&mut env, &["docs"]);
+        assert_eq!(env.len(), 1);
+        let s = servers(&env);
+        let names: Vec<&String> = s.as_object().unwrap().keys().collect();
+        assert_eq!(names, ["local-docs"], "stale local-* entries gone");
+    }
+
+    #[test]
+    fn no_names_adds_nothing_and_no_file_is_written() {
+        let d = tempfile::tempdir().unwrap();
+        let mut env = vec![];
+        let m = LocalMcp {
+            names: &[],
+            session: "proj",
+            bin: &d.path().join("jonggrang"),
+        };
+        assert!(!add_local_mcp("pi", &mut vec![], &mut env, &m));
+        assert!(env.is_empty());
+        let names = vec!["gh".to_string()];
+        let m = LocalMcp {
+            names: &names,
+            session: "proj",
+            bin: &d.path().join("jonggrang"),
+        };
+        add_local_mcp("pi", &mut vec![], &mut env, &m);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+}
