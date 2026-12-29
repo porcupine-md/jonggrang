@@ -12,7 +12,7 @@ device, drive projects, boards, reviews and candi through the
 | Rust: [`jonggrang-sdk`](../crates/jonggrang-sdk) | available |
 | Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; the host serves it with `tunnel up --lite`) |
 | C for ESP32 (ESP-IDF, Arduino) and POSIX: [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | available (lite transport: pairing and operator calls) |
-| TypeScript (browser and Node, over iroh's wasm build) | planned |
+| TypeScript for browsers, Node, Bun and Deno: [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | available (lite over TCP or WebSocket: pairing and operator calls; iroh in wasm planned) |
 | Python | planned |
 
 ![SDK family: Rust jonggrang-sdk, TypeScript, Python and ESP32 iroh over iroh; the C SDK, the Rust lite client and RISC-V boards over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
@@ -21,7 +21,7 @@ To write an SDK in another language, follow [Build a client](build-a-client.md).
 Every operator tool, with its parameters and result, is in the
 [API reference](api.md). Its machine-readable twin,
 [docs/api/jonggrang-api.json](api/jonggrang-api.json), is the source for
-the generated typed methods: the Rust and C SDKs cover every tool in it
+the generated typed methods: the Rust, C and TypeScript SDKs cover every tool in it
 ([API coverage](#api-coverage)).
 
 ## Rust quick start
@@ -431,6 +431,45 @@ build the requests the spec names (`tests/test_api.c`), and runs
 `crates/jg-cli/tests/sdk_c.rs`; `jg-posix tour` in each mode, with an
 operator server that follows the spec: `crates/jonggrang-sdk/tests/c_api.rs`). CI builds only the POSIX
 side; the ESP examples build where their toolchain is installed.
+
+## TypeScript SDK
+
+[`sdk/ts`](../sdk/ts) is the npm package `jonggrang-sdk` (not published
+yet). It is ESM with type declarations and runs in browsers, Node >= 20,
+Bun and Deno. Its only dependencies are `@noble/curves`, `@noble/ciphers`
+and `@noble/hashes`. It talks to a host started with
+`jonggrang tunnel up --lite` ([Tunnel: lite devices](tunnel.md#lite-devices))
+over TCP (`HOST:PORT`, through `node:net`) or a WebSocket
+(`ws://HOST:PORT/jonggrang-lite/1`, which works in browsers too).
+
+```ts
+import { Client } from "jonggrang-sdk";
+import { FileStore } from "jonggrang-sdk/node"; // browsers: IndexedDbStore, LocalStorageStore
+
+const store = new FileStore("./jonggrang-device");
+const client = new Client(await store.loadOrCreateKey());
+await store.saveMachine(await client.pairLite(addr, hostId, code, "laptop")); // once
+const op = await (await client.connect(await store.machine("laptop"))).operator();
+console.log(await op.teamStatus({ project: "app" }));
+for await (const ev of op.events({ kinds: ["task"] })) console.log(ev);
+```
+
+Every spec tool has a typed method (`task_add` becomes `taskAdd`),
+generated into `src/tools.gen.ts` by `npm run gen`. `npm run build`
+fails while that file is out of date with the spec. Errors are
+`JonggrangError` values whose `kind` mirrors the Rust SDK's variants.
+`client.connectWith(transport, hostId)` accepts any `ClientTransport`,
+which is where iroh in wasm will plug in. The package's
+[README](../sdk/ts/README.md) covers the stores, events and the examples
+(a Node status script and a browser page).
+
+Tests: run `npm test` in `sdk/ts`, after `cargo build -p jg-cli`. It
+checks the handshake against `sdk/c/tests/lite_vectors.txt` and the spec
+coverage. It also starts a real host in a temporary HOME and XDG sandbox:
+the tunnel daemon from `crates/jg-tunnel/examples/lite_host.rs` and a
+private candi server. Against it, it pairs over TCP and WebSocket and
+checks `team_status`, `task_add`, the read-only refusal, a mode change and
+a revoke.
 
 ## Versioning
 
