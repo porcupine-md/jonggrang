@@ -1,0 +1,492 @@
+//! The operator API as data (docs/api.md, docs/api/jonggrang-api.json):
+//! for every operator tool what `tools/list` does not say — its group, the
+//! shape of its result, the modes that allow it, its confirm rule in
+//! control mode and the errors it returns. [`tools_spec`] joins this table
+//! with the live tool definitions; `jonggrang mcp --operator --dump-spec`
+//! writes the whole spec and a jg-cli test fails when the committed copy
+//! drifts. A tool without an entry here fails this crate's tests.
+use crate::operator::{tool_defs_all, ToolSpec};
+use serde_json::{json, Value};
+
+/// When a tool needs the user's confirm in control mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// Never.
+    Never,
+    /// Every call; the reason shown in the prompt.
+    Always(&'static str),
+    /// Only some calls: when.
+    When(&'static str),
+}
+
+/// What one tool returns and how it fails, beyond its input schema.
+pub struct ToolDoc {
+    pub name: &'static str,
+    /// projects, sessions, board, agents, reviews, planning, candi,
+    /// watching, files or raw.
+    pub group: &'static str,
+    /// `json`: the text is one JSON document; `text`: plain text.
+    pub format: &'static str,
+    /// What the result holds.
+    pub returns: &'static str,
+    /// An example result text (JSON when `format` is json), trimmed;
+    /// empty: none (the result is the named command's `--json` document).
+    pub example: &'static str,
+    pub confirm: Confirm,
+    /// Errors this tool adds to the common ones ([`COMMON_ERRORS`]).
+    pub errors: &'static [&'static str],
+}
+
+/// Tool groups, in the order the docs show them.
+pub const GROUPS: &[(&str, &str)] = &[
+    ("projects", "Projects in scope: list, open, clone, create, start and stop their teams."),
+    ("sessions", "candi sessions on the host and moving a team between them."),
+    ("board", "One project's board: tasks, with the lead's authority."),
+    ("agents", "One project's agents: size the team and prompt agents."),
+    ("reviews", "Tasks awaiting approval: approve or reject with the user's authority."),
+    ("planning", "The lead's planning commands; each returns the matching `jonggrang <command> --json` document unchanged."),
+    ("candi", "The operator's candi session: workspaces, tabs and panes of the projects in scope."),
+    ("watching", "Long-poll for what changed."),
+    ("files", "Diffs and files of a project in scope, size-limited."),
+    ("raw", "The raw candi API escape hatch (off by default)."),
+];
+
+/// Errors any tool call can return, as `isError: true` results (never as
+/// JSON-RPC errors). `<tool>` stands for the tool's name.
+pub const COMMON_ERRORS: &[(&str, &str)] = &[
+    ("unknown tool: <tool>", "No such tool (or not listed in this mode)."),
+    ("<tool> refused: this operator server runs in read-only mode", "A write tool called in read-only mode."),
+    ("no project <name> in this operator's scope (see projects_list)", "The project is outside the allowlist or unknown."),
+    ("pass project: more than one project (or none) is in scope", "`project` omitted while it is ambiguous."),
+    ("more than one project is named <name>: pass its path (…)", "Two projects share a name."),
+    ("<path> has no jonggrang board yet: team_up / project_open sets it up", "A board tool on a folder without `.jonggrang/`."),
+    ("argument `<key>` must be a string", "An argument of the wrong type; other tools say e.g. `wait must be a whole number of seconds`."),
+    ("missing required argument `<key>`", "A required argument is absent."),
+    ("refused: <why>", "An argument names a protected store (env files, credentials, the bot store, local-mcp.toml), or the target is outside the allowlist."),
+    ("<tool> denied by the user in candi", "Control mode: the user pressed Esc on the confirm prompt. The action did not run."),
+    ("<tool> denied: timed out after <N>s waiting for the user's confirm in candi", "Control mode: no answer within `operator.confirm_timeout`. The action did not run."),
+    ("<tool> denied: nobody attached to confirm (…)", "Control mode: no candi client is attached to the session. The action did not run."),
+    ("unexpected output from jonggrang: …", "The underlying `jonggrang` command printed something that is not its JSON document."),
+];
+
+/// The table. Order does not matter; [`tools_spec`] follows tools/list.
+pub fn docs() -> Vec<ToolDoc> {
+    use Confirm::*;
+    let d = |name, group, format, returns, example, confirm, errors| ToolDoc {
+        name,
+        group,
+        format,
+        returns,
+        example,
+        confirm,
+        errors,
+    };
+    vec![
+        // projects
+        d("projects_list", "projects", "json",
+          "`{session, projects: [...]}`: the projects in scope, newest first, each as `jonggrang projects --json` prints it (name, path, running, status, session, workspace, last_used, last_session).",
+          r#"{"session": "default", "projects": [{"name": "app", "path": "/home/me/code/app", "running": true, "status": "running", "session": "default", "workspace": "w1", "last_used": 1798532197, "last_session": "default"}]}"#,
+          Never, &[]),
+        d("project_open", "projects", "json",
+          "The `jonggrang up --json` document: the team that started, or the workspace focused when it already ran. Returns once every new agent is ready (about 90 s per agent at worst).",
+          "",
+          Never, &["<path> is not a directory"]),
+        d("project_clone", "projects", "json",
+          "The `jonggrang projects clone --json` document: the clone's path (an existing clone of the same remote is reused).",
+          "",
+          Never, &["refused: <path> is outside this operator's project allowlist"]),
+        d("project_new", "projects", "json",
+          "The `jonggrang projects new --json` document: the new folder's path.",
+          "",
+          Never, &["name must be one folder name", "refused: <path> is outside this operator's project allowlist"]),
+        d("team_up", "projects", "json",
+          "The `jonggrang up --json` document, as project_open.",
+          "",
+          Never, &[]),
+        d("team_down", "projects", "json",
+          "The `jonggrang down --json` document: what closed. Tasks and leases are kept.",
+          "",
+          Always("stops a project's team"), &[]),
+        // sessions
+        d("session_list", "sessions", "json",
+          "`{scope, sessions: [{name, running, default}]}`: candi sessions on the host and the one in the operator's scope.",
+          r#"{"scope": "default", "sessions": [{"name": "default", "running": true, "default": true}, {"name": "work", "running": false, "default": false}]}"#,
+          Never, &[]),
+        d("session_move", "sessions", "json",
+          "The `jonggrang session move --json` document: `moved`, `from`, `to`, `workspace`, `up_exit`.",
+          r#"{"moved": true, "from": "default", "to": "work", "workspace": "w1", "up_exit": 0}"#,
+          Always("moves a team to another candi session"), &[]),
+        // board
+        d("team_status", "board", "json",
+          "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind, status, context_used 0..1), leases (glob, task, holder) and tasks awaiting approval with their review lanes.",
+          r#"{"project": "/home/me/code/app", "tasks": [{"id": "login-form", "title": "Login form", "status": "running", "assignee": "worker-1"}], "agents": [{"id": "a2", "name": "worker-1", "role": "worker", "kind": "claude", "status": "working", "context_used": 0.38}], "leases": [{"glob": "src/login/**", "task": "login-form", "holder": "worker-1"}], "approvals": []}"#,
+          Never, &[]),
+        d("task_list", "board", "json",
+          "An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given).",
+          r#"[{"id": "login-form", "title": "Login form", "status": "claimed", "assignee": "worker-1"}]"#,
+          Never, &[]),
+        d("task_get", "board", "json",
+          "One task in full: id, title, goal, paths, deps, accept, role, status, assignee, note, ...",
+          r#"{"id": "login-form", "title": "Login form", "goal": "A login form with validation.", "paths": ["src/login/**"], "accept": "npm test", "role": "worker", "status": "done", "assignee": "worker-1"}"#,
+          Never, &["no task <id>"]),
+        d("task_add", "board", "text",
+          "`added task <id>` and the task as JSON on the following lines.",
+          "added task login-form\n{\n  \"id\": \"login-form\",\n  \"title\": \"Login form\",\n  \"status\": \"queued\"\n}",
+          Never, &["invalid role `<r>`; use lead, worker or reviewer"]),
+        d("task_cancel", "board", "text",
+          "One line: what was cancelled and how many leases were released.",
+          "⊘ login-form cancelled (was running); 1 lease(s) released.",
+          Never, &[]),
+        // agents
+        d("agent_add", "agents", "json",
+          "The `jonggrang agent add --json` document: the new agent (id, name, role, harness, model, effort, profile, tab, pane_id, ...).",
+          r#"{"id": "a7", "name": "worker-3", "role": "worker", "harness": "claude", "model": null, "effort": null, "profile": null, "focus": null, "tab": "worker-3", "pane_id": "w1:p9", "saved": false, "reused": false}"#,
+          Never, &["role must be worker or reviewer", "harness must be …"]),
+        d("agent_stop", "agents", "json",
+          "The `jonggrang agent stop --json` document: id, name and the tasks put back in the queue (`requeued`).",
+          r#"{"id": "a7", "name": "worker-3", "requeued": ["login-form"]}"#,
+          Never, &[]),
+        d("agent_restart", "agents", "json",
+          "The `jonggrang agent restart --json` document: id, name, role, harness, tab, pane_id, task.",
+          "",
+          Never, &[]),
+        d("agent_prompt", "agents", "json",
+          "The `jonggrang pane prompt --json` document: the pane and how the prompt was delivered.",
+          r#"{"pane_id": "w1:p3", "prompted": true, "via": "typed"}"#,
+          Never, &["wait must be a whole number of seconds"]),
+        // reviews
+        d("review_approve", "reviews", "text",
+          "One line: the task's new status (and lanes still open, if any).",
+          "approved (every lane): task login-form is now done.",
+          Never, &[]),
+        d("review_reject", "reviews", "text",
+          "One line: the task is queued again and whether its assignee was told.",
+          "rejected: task login-form is queued again. worker-1 was told.",
+          Never, &[]),
+        // planning
+        d("task_retry", "planning", "json",
+          "The `jonggrang task retry --json` document.",
+          "",
+          Never, &[]),
+        d("task_revert", "planning", "json",
+          "The `jonggrang task revert --json` document: the commits and files reverted (or that would be, with dry_run).",
+          "",
+          When("unless dry_run is true (reverts a done task's commit)"), &[]),
+        d("task_import", "planning", "json",
+          "The `jonggrang task import --json` document: the tasks added (or that would be, with dry_run).",
+          "",
+          Never, &["no plan file <plan>", "refused: the plan file must be inside the project (<root>)"]),
+        d("memory_search", "planning", "json",
+          "The `jonggrang memory search --json` document: an array of `{node}` matches (id, kind, title, body, about, links, supersedes, by, created).",
+          r#"[{"node": {"id": "01MB08ZCTN9EQT78H3Y3WMKNKS", "kind": "gotcha", "title": "Tests must use a temp TODO_FILE", "about": ["tests/**"], "links": [], "supersedes": [], "by": {"agent": "a3", "task": "store-tests", "branch": "main"}, "created": "2026-12-29T06:49:32Z", "body": "Otherwise tests clobber ./todo.json."}}]"#,
+          Never, &["pass query and/or path"]),
+        d("memory_get", "planning", "json",
+          "The `jonggrang memory show --json` document: `node` (id, kind, title, about, links, supersedes, by, created, body), `head` (whether it is current), `superseded_by`, `chain` (older versions) and `links` (the linked nodes).",
+          r#"{"node": {"id": "01MB0DYTQ648FEGQB2YP48XBS4", "kind": "gotcha", "title": "Store writes the JSON file on every call", "about": ["todo/store.py"], "links": [], "supersedes": [], "by": "worker-1", "created": 1798500000, "body": "Tests must use a temp TODO_FILE."}, "head": true, "superseded_by": [], "chain": [], "links": []}"#,
+          Never, &[]),
+        d("team_get", "planning", "json",
+          "The `jonggrang team show --json` document: path, scope, exists, the resolved `team` and the wizard `answers`.",
+          r#"{"path": "/home/me/code/app/jonggrang.yaml", "scope": "project", "exists": true, "team": {"agents": [{"harness": "claude", "name": "lead", "role": "lead", "tab": "team"}], "max_agents": 6}, "answers": {"lead": "claude", "workers": [], "reviewer": null, "max_agents": 6, "layout": "main-top"}}"#,
+          Never, &[]),
+        d("team_set", "planning", "json",
+          "The `jonggrang team set --json` document: the file written and what changed.",
+          "",
+          Always("changes the team config"), &[]),
+        d("layout", "planning", "json",
+          "The `jonggrang layout --json` document.",
+          "",
+          Never, &["tab must be a team tab (layout_apply does apply and reset)"]),
+        d("board_hide", "planning", "json",
+          "The `jonggrang board hide --json` document.",
+          "",
+          Never, &[]),
+        d("board_show", "planning", "json",
+          "The `jonggrang board show --json` document.",
+          "",
+          Never, &[]),
+        d("compact", "planning", "json",
+          "The `jonggrang compact --json` document: `compact` (on/off), `changed`, and the panes hidden or shown.",
+          r#"{"compact": false, "changed": false, "hid": []}"#,
+          Never, &["action must be on, off or status"]),
+        d("branch", "planning", "json",
+          "The `jonggrang branch … --json` document: list (an array of branch teams), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).",
+          "[]",
+          When("action is close (closes a branch team and deletes its worktree)"),
+          &["action must be list, show, create or close", "branch <action> needs name", "branch <action> refused: this operator server runs in read-only mode (list and show only)"]),
+        d("report", "planning", "json",
+          "The `jonggrang report --json` document since the last `up` (or `since`, or `all`): `session` (the span), `tasks` (per task: times, gate runs and failures, waits, handoffs, commit), `agents` (tasks done, busy time), `totals` and `usage` (tokens and cost per agent and task).",
+          "",
+          Never, &[]),
+        // candi
+        d("workspace_list", "candi", "json",
+          "`{session, workspaces: [{id, number, label, focused, tabs, panes, project}]}`.",
+          r#"{"session": "default", "workspaces": [{"id": "w1", "number": 1, "label": "jonggrang:app", "focused": true, "tabs": 4, "panes": 6, "project": "/home/me/code/app"}]}"#,
+          Never, &[]),
+        d("workspace_focus", "candi", "text", "`(ok)`.", "(ok)", Never,
+          &["no workspace <x> in this operator's scope (see workspace_list)"]),
+        d("workspace_close", "candi", "text", "`(ok)`.", "(ok)",
+          Always("closes a whole workspace and every pane in it"),
+          &["no workspace <x> in this operator's scope (see workspace_list)"]),
+        d("tab_list", "candi", "json",
+          "`{tabs: [{id, workspace, label, focused, panes}]}`.",
+          r#"{"tabs": [{"id": "w1:t1", "workspace": "w1", "label": "team", "focused": true, "panes": 2}]}"#,
+          Never, &[]),
+        d("tab_create", "candi", "json",
+          "candi's `tab.create` result: the new tab (and its shell pane).",
+          "",
+          Never, &[]),
+        d("tab_close", "candi", "text", "`(ok)`.", "(ok)",
+          When("the tab holds a shell pane or the board"),
+          &["no tab <x> in this operator's scope (see tab_list)"]),
+        d("tab_focus", "candi", "text", "`(ok)`.", "(ok)", Never,
+          &["no tab <x> in this operator's scope (see tab_list)"]),
+        d("pane_list", "candi", "json",
+          "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project.",
+          r#"{"panes": [{"id": "w1:p1", "workspace": "w1", "tab": "w1:t1", "title": "lead · claude", "cwd": "/home/me/code/app", "focused": true, "kind": "agent", "project": "/home/me/code/app", "agent": {"name": "lead", "role": "lead", "status": "idle", "project": "/home/me/code/app"}}]}"#,
+          Never, &[]),
+        d("pane_read", "candi", "text",
+          "The pane's last `lines` lines of output with scrollback (or only the visible screen with `screen: true`), plain text, at most 256 KiB.",
+          "$ cargo test\n   Compiling app v0.1.0\ntest result: ok. 12 passed",
+          Never, &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_send", "candi", "text", "`(ok)`.", "(ok)",
+          When("the pane is not an agent's (input to a shell pane or the board)"),
+          &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_keys", "candi", "text", "`(ok)`.", "(ok)",
+          When("the pane is not an agent's (input to a shell pane or the board)"),
+          &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_split", "candi", "json",
+          "candi's `pane.split` result: the new pane.",
+          "",
+          Never, &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_close", "candi", "text", "`(ok)`.", "(ok)",
+          When("the pane is not an agent's (closes a shell pane or the board)"),
+          &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_focus", "candi", "text", "`(ok)`.", "(ok)", Never,
+          &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("pane_zoom", "candi", "text", "`(ok)`.", "(ok)", Never,
+          &["no pane <id> in this operator's scope (see pane_list)"]),
+        d("layout_apply", "candi", "json",
+          "The `jonggrang layout --json` document (without preset: the tab's current preset).",
+          "",
+          Never, &[]),
+        d("notify", "candi", "text", "`(ok)`.", "(ok)", Never, &[]),
+        // watching
+        d("events_wait", "watching", "json",
+          "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`. candi events (workspace.*, tab.*, pane.*, pane.agent_status_changed, pane.output_matched) carry `workspace`, `project` and the ids involved; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
+          r#"{"cursor": "c2", "events": [{"kind": "pane.agent_status_changed", "workspace": "w1", "project": "/home/me/code/app", "pane": "w1:p3", "tab": "w1:t1", "from": "working", "agent_status": "idle"}, {"kind": "task.done", "project": "/home/me/code/app", "seq": 412, "at": "2026-12-29T06:49:32Z", "task": "login-form", "agent": "a2"}]}"#,
+          Never, &["output needs pane: the pane whose output to match"]),
+        // files
+        d("diff", "files", "text",
+          "A unified diff (working tree against HEAD, or the task's changeset), cut at `max_bytes`; `(no changes against HEAD)` when clean.",
+          "diff --git a/src/login/form.ts b/src/login/form.ts\n--- a/src/login/form.ts\n+++ b/src/login/form.ts\n@@ -1 +1,2 @@\n+export const MIN = 8;",
+          Never, &["max_bytes must be a positive whole number", "cannot run git: …"]),
+        d("files_read", "files", "text",
+          "The file's text, cut at `max_bytes`.",
+          "[toolchain]\nchannel = \"1.100.1\"",
+          Never, &["refused: <why> (a protected file, also through a symlink)", "refused: <path> is outside the project", "path must be relative to the project root", "no file <path> in <root>", "<path> is a directory", "<path> is not a text file", "max_bytes must be a positive whole number"]),
+        // raw
+        d("candi_call", "raw", "json",
+          "candi's own result for `method` (docs/agent-control.md), or `(ok)`.",
+          "",
+          Never,
+          &["candi_call refused: it needs `candi_call: true` in the operator config and --mode full", "candi_call refuses <method>: `<prefix>` is never exposed (docs/agent-control.md)"]),
+    ]
+}
+
+fn modes(t: &ToolSpec) -> Value {
+    if t.name == "candi_call" {
+        json!(["full"])
+    } else if t.read_only {
+        json!(["read-only", "control", "full"])
+    } else {
+        json!(["control", "full"])
+    }
+}
+
+fn confirm_json(c: Confirm) -> Value {
+    match c {
+        Confirm::Never => json!({"control": "never"}),
+        Confirm::Always(why) => json!({"control": "always", "reason": why}),
+        Confirm::When(when) => json!({"control": "conditional", "when": when}),
+    }
+}
+
+fn example_value(d: &ToolDoc) -> Value {
+    if d.example.is_empty() {
+        Value::Null
+    } else if d.format == "json" {
+        serde_json::from_str(d.example).unwrap_or_else(|e| {
+            panic!("example of {} is not JSON: {e}", d.name);
+        })
+    } else {
+        json!(d.example)
+    }
+}
+
+/// Every operator tool, in tools/list order, as the spec's `tools` array.
+pub fn tools_spec() -> Vec<Value> {
+    let docs = docs();
+    tool_defs_all()
+        .iter()
+        .map(|t| {
+            let d = docs
+                .iter()
+                .find(|d| d.name == t.name)
+                .unwrap_or_else(|| panic!("operator tool {} has no ToolDoc", t.name));
+            let mut v = json!({
+                "name": t.name,
+                "group": d.group,
+                "description": t.def["description"],
+                "inputSchema": t.def["inputSchema"],
+                "modes": modes(t),
+                "confirm": confirm_json(d.confirm),
+                "result": {
+                    "content": d.format,
+                    "description": d.returns,
+                    "example": example_value(d),
+                },
+                "errors": d.errors,
+            });
+            if t.name == "branch" {
+                v["read_only_note"] = json!("read-only mode allows only action list and show");
+            }
+            if t.name == "candi_call" {
+                v["listed_when"] = json!("operator.candi_call: true and mode full");
+            }
+            v
+        })
+        .collect()
+}
+
+/// The groups and common errors, as spec JSON.
+pub fn groups_spec() -> Value {
+    Value::Array(
+        GROUPS
+            .iter()
+            .map(|(n, d)| json!({"name": n, "description": d}))
+            .collect(),
+    )
+}
+
+/// The JSON-RPC side of the operator server: methods, MCP versions, error
+/// codes and the server's name.
+pub fn rpc_spec() -> Value {
+    json!({
+        "framing": "one JSON-RPC 2.0 message per line (newline-delimited JSON), both directions, as MCP's stdio transport",
+        "protocolVersions": crate::PROTOCOL_VERSIONS,
+        "serverName": "jonggrang-operator",
+        "methods": [
+            {"method": "initialize", "params": "{protocolVersion, capabilities, clientInfo: {name, version}}",
+             "result": "{protocolVersion, capabilities: {tools: {}}, serverInfo: {name, version}, instructions}",
+             "notes": "An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged."},
+            {"method": "notifications/initialized", "params": "none", "result": "none (a notification: no reply)",
+             "notes": "Send it after initialize, as MCP clients do; the server ignores notifications."},
+            {"method": "ping", "params": "none", "result": "{}", "notes": ""},
+            {"method": "tools/list", "params": "none", "result": "{tools: [{name, description, inputSchema}]}",
+             "notes": "Only the tools the server's mode allows."},
+            {"method": "tools/call", "params": "{name, arguments}",
+             "result": "{content: [{type: \"text\", text}], isError}",
+             "notes": "A refusal or failure is isError: true with the reason in text, never a JSON-RPC error."}
+        ],
+        "errors": [
+            {"code": PARSE_ERROR_CODE, "message": "parse error: …", "when": "a line that is not JSON (id null)"},
+            {"code": INVALID_REQUEST_CODE, "message": "invalid request: expected a JSON object", "when": "a JSON line that is not an object"},
+            {"code": METHOD_NOT_FOUND_CODE, "message": "method not found: <method>", "when": "an unknown method"},
+            {"code": INVALID_PARAMS_CODE, "message": "tools/call: missing tool name", "when": "tools/call without params.name"}
+        ]
+    })
+}
+
+const PARSE_ERROR_CODE: i64 = crate::PARSE_ERROR;
+const INVALID_REQUEST_CODE: i64 = crate::INVALID_REQUEST;
+const METHOD_NOT_FOUND_CODE: i64 = crate::METHOD_NOT_FOUND;
+const INVALID_PARAMS_CODE: i64 = crate::INVALID_PARAMS;
+
+pub fn common_errors_spec() -> Value {
+    Value::Array(
+        COMMON_ERRORS
+            .iter()
+            .map(|(t, m)| json!({"text": t, "meaning": m}))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+
+    #[test]
+    fn every_tool_has_exactly_one_doc_and_a_known_group() {
+        let docs = docs();
+        let tools = tool_defs_all();
+        for t in &tools {
+            let n = docs.iter().filter(|d| d.name == t.name).count();
+            assert_eq!(n, 1, "{}: {n} ToolDoc entries", t.name);
+        }
+        for d in &docs {
+            assert!(
+                tools.iter().any(|t| t.name == d.name),
+                "ToolDoc for unknown tool {}",
+                d.name
+            );
+            assert!(GROUPS.iter().any(|(g, _)| *g == d.group), "{}: group {}", d.name, d.group);
+            assert!(d.format == "json" || d.format == "text", "{}", d.name);
+            let _ = example_value(d);
+        }
+        assert_eq!(tools_spec().len(), tools.len());
+    }
+
+    #[test]
+    fn confirm_rules_match_the_server() {
+        let empty = Map::new();
+        for d in docs() {
+            use crate::operator::{candi_confirm, PaneKind, Target};
+            // candi tools decide per target: the riskiest one counts.
+            let server = crate::operator::confirm_reason(d.name, &empty)
+                .or_else(|| candi_confirm(d.name, Target::Workspace))
+                .or_else(|| candi_confirm(d.name, Target::Tab { holds_other: true }))
+                .or_else(|| candi_confirm(d.name, Target::Pane(PaneKind::Shell)));
+            let agent_only = candi_confirm(d.name, Target::Tab { holds_other: false })
+                .or_else(|| candi_confirm(d.name, Target::Pane(PaneKind::Agent)));
+            if d.name == "workspace_close" {
+                assert!(agent_only.is_some());
+            } else if let Confirm::When(_) = d.confirm {
+                assert!(agent_only.is_none(), "{}: conditional, yet always asks", d.name);
+            }
+            match d.confirm {
+                Confirm::Always(why) => assert_eq!(server, Some(why), "{}", d.name),
+                // conditional ones depend on args or the target pane.
+                Confirm::When(_) => {}
+                Confirm::Never => assert_eq!(server, None, "{} needs a confirm", d.name),
+            }
+        }
+        let mut dry = Map::new();
+        dry.insert("dry_run".into(), json!(true));
+        assert!(crate::operator::confirm_reason("task_revert", &dry).is_none());
+        assert!(crate::operator::confirm_reason("task_revert", &empty).is_some());
+        let mut close = Map::new();
+        close.insert("action".into(), json!("close"));
+        assert!(crate::operator::confirm_reason("branch", &close).is_some());
+        for t in ["workspace_close", "tab_close", "pane_send", "pane_keys", "pane_close"] {
+            let d = docs().into_iter().find(|d| d.name == t).unwrap();
+            assert_ne!(d.confirm, Confirm::Never, "{t}");
+        }
+    }
+
+    #[test]
+    fn modes_follow_read_only_flags() {
+        for t in tool_defs_all() {
+            let m = modes(&t);
+            let listed = crate::operator::list_tools(crate::operator::Mode::ReadOnly)
+                .iter()
+                .any(|d| d["name"] == t.name);
+            assert_eq!(
+                m.as_array().unwrap().contains(&json!("read-only")),
+                listed,
+                "{}",
+                t.name
+            );
+        }
+    }
+}

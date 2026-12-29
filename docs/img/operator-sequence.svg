@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 864" width="960" height="864" role="img" aria-labelledby="t d">
+  <title id="t">Operator stream (jonggrang/operator/1)</title>
+  <desc id="d">The client dials with ALPN jonggrang/operator/1, opens a bidirectional stream and writes JGT\x01. Then JSON-RPC lines: initialize and its result, notifications/initialized, tools/list, tools/call with a result whose text is JSON, and events_wait long-polls that return events and the next cursor.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .s{font-size:12px;fill:#475569}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#0f172a}
+      .life{stroke:#94a3b8;stroke-width:1.2;stroke-dasharray:5 4}
+      .msg{stroke:#334155;stroke-width:1.5;fill:none}
+      .ret{stroke:#334155;stroke-width:1.5;fill:none;stroke-dasharray:6 4}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="960" height="864" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="24" y="34" class="h">Operator stream (jonggrang/operator/1)</text>
+  <rect x="55" y="50" width="190" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="150" y="72" class="h" text-anchor="middle">Client SDK</text>
+  <text x="150" y="90" class="s" text-anchor="middle">device key</text>
+  <line class="life" x1="150" y1="100" x2="150" y2="850"/>
+  <rect x="385" y="50" width="190" height="48" rx="9" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="480" y="72" class="h" text-anchor="middle">Tunnel daemon</text>
+  <text x="480" y="90" class="s" text-anchor="middle">jonggrang tunnel up</text>
+  <line class="life" x1="480" y1="100" x2="480" y2="850"/>
+  <rect x="715" y="50" width="190" height="48" rx="9" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="810" y="72" class="h" text-anchor="middle">Operator server</text>
+  <text x="810" y="90" class="s" text-anchor="middle">mcp --operator, per stream</text>
+  <line class="life" x1="810" y1="100" x2="810" y2="850"/>
+  <rect x="16" y="118" width="928" height="22" rx="5" fill="#e2e8f0"/>
+  <text x="28" y="134" class="s" font-weight="700">Connect</text>
+  <path class="msg" d="M154 166H474" marker-end="url(#a)"/>
+  <text x="315.0" y="160" class="m" text-anchor="middle">dial ticket, ALPN jonggrang/operator/1</text>
+  <text x="315.0" y="182" class="s" text-anchor="middle">iroh, or lite: Noise IK then data records</text>
+  <rect x="474" y="198" width="12" height="30" fill="#cbd5e1" stroke="#64748b"/>
+  <text x="496" y="210" class="m" text-anchor="start">check allowlist and mode</text>
+  <text x="496" y="226" class="s" text-anchor="start">not paired: close code 1</text>
+  <path class="msg" d="M154 258H474" marker-end="url(#a)"/>
+  <text x="315.0" y="252" class="m" text-anchor="middle">open bi stream, write JGT\x01</text>
+  <path class="msg" d="M484 292H804" marker-end="url(#a)"/>
+  <text x="645.0" y="286" class="m" text-anchor="middle">spawn with --mode &lt;device mode&gt;</text>
+  <text x="645.0" y="308" class="s" text-anchor="middle">scope = tunnel up --project allowlist</text>
+  <rect x="16" y="328" width="928" height="22" rx="5" fill="#e2e8f0"/>
+  <text x="28" y="344" class="s" font-weight="700">JSON-RPC 2.0, one message per line, both directions</text>
+  <path class="msg" d="M154 376H804" marker-end="url(#a)"/>
+  <text x="480.0" y="370" class="m" text-anchor="middle">{"method":"initialize","params":{"protocolVersion":"2025-06-18",…}}</text>
+  <path class="ret" d="M806 410H156" marker-end="url(#a)"/>
+  <text x="480.0" y="404" class="m" text-anchor="middle">{"result":{"protocolVersion","serverInfo","instructions"}}</text>
+  <path class="msg" d="M154 444H804" marker-end="url(#a)"/>
+  <text x="480.0" y="438" class="m" text-anchor="middle">{"method":"notifications/initialized"}</text>
+  <text x="480.0" y="460" class="s" text-anchor="middle">a notification: no reply</text>
+  <path class="msg" d="M154 490H804" marker-end="url(#a)"/>
+  <text x="480.0" y="484" class="m" text-anchor="middle">{"method":"tools/list"}</text>
+  <path class="ret" d="M806 524H156" marker-end="url(#a)"/>
+  <text x="480.0" y="518" class="m" text-anchor="middle">{"result":{"tools":[{name, description, inputSchema}…]}}</text>
+  <text x="480.0" y="540" class="s" text-anchor="middle">only the tools this mode lists</text>
+  <path class="msg" d="M154 570H804" marker-end="url(#a)"/>
+  <text x="480.0" y="564" class="m" text-anchor="middle">{"method":"tools/call","params":{"name":"team_status","arguments":{…}}}</text>
+  <rect x="804" y="590" width="12" height="30" fill="#cbd5e1" stroke="#64748b"/>
+  <text x="794" y="602" class="m" text-anchor="end">control mode, risky tool:</text>
+  <text x="794" y="618" class="s" text-anchor="end">confirm prompt in candi</text>
+  <path class="ret" d="M806 650H156" marker-end="url(#a)"/>
+  <text x="480.0" y="644" class="m" text-anchor="middle">{"result":{"content":[{"type":"text","text":"{…}"}],"isError":false}}</text>
+  <text x="480.0" y="666" class="s" text-anchor="middle">refusals are isError: true, not JSON-RPC errors</text>
+  <rect x="16" y="686" width="928" height="22" rx="5" fill="#e2e8f0"/>
+  <text x="28" y="702" class="s" font-weight="700">Watching: long-poll</text>
+  <path class="msg" d="M154 734H804" marker-end="url(#a)"/>
+  <text x="480.0" y="728" class="m" text-anchor="middle">tools/call events_wait {"timeout":30}</text>
+  <path class="ret" d="M806 768H156" marker-end="url(#a)"/>
+  <text x="480.0" y="762" class="m" text-anchor="middle">{"cursor":"c2","events":[…]}</text>
+  <text x="480.0" y="784" class="s" text-anchor="middle">at once when events are pending, else after timeout s</text>
+  <path class="msg" d="M154 814H804" marker-end="url(#a)"/>
+  <text x="480.0" y="808" class="m" text-anchor="middle">tools/call events_wait {"cursor":"c2","timeout":30}  … repeat</text>
+</svg>

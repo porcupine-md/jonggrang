@@ -8,6 +8,11 @@ tasks, reviews and candi. **term** gives the full candi UI in a terminal.
 The protocol adds no new API: the operator stream is the
 [operator MCP](operator-mcp.md) server. To skip the wire details, use an
 [SDK](sdk.md): the Rust crate `jonggrang-sdk` implements all of this page.
+To write an SDK yourself, follow [Build a client](build-a-client.md). Every
+operator tool is in the [API reference](api.md), and every constant on this
+page is also in [docs/api/jonggrang-api.json](api/jonggrang-api.json).
+
+![Architecture: a client SDK reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise); the daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
 
 ## Transport
 
@@ -29,6 +34,8 @@ The protocol adds no new API: the operator stream is the
   by the opener.
 
 ## Pairing
+
+![Pairing: the host user runs jonggrang tunnel pair and gets a ticket and a one-time code; the client dials with ALPN jonggrang/pair/1 and sends the code and a name; the host user approves; the daemon adds the device id to devices.json and replies with ok, mode and expiry.](img/pairing-sequence.svg)
 
 1. On the host, someone runs `jonggrang tunnel pair [--mode M] [--expires D]`.
    It prints a ticket and a one-time code `ABCD-EFGH` (10 minutes, one use;
@@ -55,6 +62,8 @@ attempts are rate-limited (5 per key and 20 in all per 10 minutes).
 
 ## operator stream
 
+![Operator stream: open a stream with ALPN jonggrang/operator/1, write JGT\x01, send initialize and notifications/initialized, then tools/list and tools/call; events_wait long-polls with a cursor.](img/operator-sequence.svg)
+
 After the header there is no request line. Each line is one JSON-RPC 2.0
 message in both directions, as in MCP's stdio transport. Each stream gets
 its own operator server (`jonggrang mcp --operator`):
@@ -77,7 +86,7 @@ such as a write tool in read-only mode, a denied confirm or a project
 outside the scope, comes back as `isError: true` with the reason in the
 text, not as a JSON-RPC error. The tools, their input schemas (in
 `tools/list`) and which tools each mode lists are documented in
-[Operator MCP: Tools](operator-mcp.md#tools) and
+the [API reference](api.md), [Operator MCP: Tools](operator-mcp.md#tools) and
 [Modes](operator-mcp.md#modes). To watch for changes, call `events_wait`
 with a cursor.
 
@@ -134,6 +143,8 @@ iroh. The host takes the device
 id from the Hello and its host id is the iroh endpoint id the device got
 at pairing (`tunnel pair --lite` prints it). The handshake and the first
 data record must arrive within 30 s.
+
+![Lite transport: the device sends the Noise IK Hello (e, es, s, ss) with version, device id, max record and ALPN; the host checks the device id and the allowlist and answers with the Reply (e, ee, se) carrying a code, its max record and a reason; then every message is one encrypted record, type 0 data or type 1 close.](img/lite-handshake.svg)
 
 **Handshake**: `Noise_IK_25519_ChaChaPoly_SHA256` (Noise revision 34,
 standard: the tests check it byte for byte against the `snow` crate) with
@@ -232,6 +243,8 @@ Show the reason text to the user.
 
 ## See also
 
+- [Build a client](build-a-client.md): a new SDK step by step, with a conformance checklist.
+- [API reference](api.md): every operator tool and protocol constant, generated from the server.
 - [SDKs](sdk.md): the Rust SDK and the planned TypeScript and Python ones.
 - [Tunnel](tunnel.md): the daemon, pairing, modes and the security model.
 - [Operator MCP](operator-mcp.md): tools, modes, confirm and the log.

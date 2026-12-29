@@ -33,6 +33,7 @@ mod identity;
 mod issues; // the `issues` tab and `jonggrang issues`: docs/issues.md
 mod lease;
 mod link;
+mod mcpspec; // the client API spec: docs/api.md
 mod localmcp; // `jonggrang machine mcp`: docs/local-mcp.md
 mod memory;
 mod newtab; // `jonggrang tab kinds|new`: candi's New tab chooser
@@ -110,10 +111,17 @@ pub struct OperatorArgs {
     /// Default: `operator.projects` in the global team file, else all.
     #[arg(long = "project", value_name = "PATH", requires = "operator")]
     pub projects: Vec<String>,
+    /// Print the client API spec (`json`, docs/api/jonggrang-api.json) or
+    /// its reference (`md`, docs/api.md) and exit.
+    #[arg(long, value_name = "FORMAT", requires = "operator", hide = true)]
+    pub dump_spec: Option<String>,
 }
 
 /// Serve `jonggrang mcp --operator` on stdin/stdout.
 fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
+    if let Some(what) = &a.dump_spec {
+        return mcpspec::dump(what);
+    }
     let block = team::global_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())

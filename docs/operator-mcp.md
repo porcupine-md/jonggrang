@@ -237,6 +237,11 @@ Which mode to pick:
 
 ## Tools
 
+The full reference, one section per tool with parameters, result
+examples, modes and confirm rules, is the [API reference](api.md),
+generated from the server ([docs/api/jonggrang-api.json](api/jonggrang-api.json)
+for code generators). This section is the overview.
+
 Team tools take `project`, a name as `projects_list` shows it or a root
 path. You can leave it out when only one project is in scope: the only
 allowlisted project, else the only one running in the operator's session.
@@ -428,6 +433,7 @@ deny, nobody attached), full mode, the allowlist and both logs.
 
 ## See also
 
+- [API reference](api.md): every tool in detail; [Build a client](build-a-client.md): an SDK over the tunnel.
 - [Remote teams](remote.md): `ssh host …` setups.
 - [Sessions](sessions.md): candi sessions and `projects --json`.
 - [Local MCP servers](local-mcp.md): MCP servers for your team's agents (the other direction).

@@ -27,6 +27,7 @@ pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
 mod operator_plan;
+pub mod operator_spec;
 mod operator_tools;
 mod tools_agent;
 mod tools_cancel;
