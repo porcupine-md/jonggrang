@@ -13,7 +13,7 @@ device, drive projects, boards, reviews and candi through the
 | Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; the host serves it with `tunnel up --lite`) |
 | C for ESP32 (ESP-IDF, Arduino) and POSIX: [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | available (lite transport: pairing and operator calls) |
 | TypeScript for browsers, Node, Bun and Deno: [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | available (lite over TCP or WebSocket: pairing and operator calls; iroh in wasm planned) |
-| Python | planned |
+| Python (asyncio and sync): [`sdk/python`](../sdk/python) ([below](#python-sdk)) | available (lite over TCP or WebSocket: pairing and operator calls) |
 
 ![SDK family: Rust jonggrang-sdk, TypeScript, Python and ESP32 iroh over iroh; the C SDK, the Rust lite client and RISC-V boards over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
 
@@ -21,7 +21,7 @@ To write an SDK in another language, follow [Build a client](build-a-client.md).
 Every operator tool, with its parameters and result, is in the
 [API reference](api.md). Its machine-readable twin,
 [docs/api/jonggrang-api.json](api/jonggrang-api.json), is the source for
-the generated typed methods: the Rust, C and TypeScript SDKs cover every tool in it
+the generated typed methods: the Rust, C, TypeScript and Python SDKs cover every tool in it
 ([API coverage](#api-coverage)).
 
 ## Rust quick start
@@ -491,6 +491,71 @@ the tunnel daemon from `crates/jg-tunnel/examples/lite_host.rs` and a
 private candi server. Against it, it pairs over TCP and WebSocket and
 checks `team_status`, `task_add`, the read-only refusal, a mode change and
 a revoke.
+
+## Python SDK
+
+[`sdk/python`](../sdk/python) is the package `jonggrang-sdk`, imported as
+`jonggrang_sdk` (not on PyPI yet). It needs Python 3.9 or newer and one
+dependency, `cryptography`. It has an `asyncio` API (`Client`, `Operator`)
+and a blocking one (`SyncClient`, `SyncOperator`). It talks to a host
+started with `jonggrang tunnel up --lite`
+([Tunnel: lite devices](tunnel.md#lite-devices)) over TCP (`HOST:PORT`)
+or a WebSocket (`ws://HOST:PORT`, path `/jonggrang-lite/1`).
+
+```bash
+pip install -e sdk/python
+```
+
+```python
+import asyncio
+from jonggrang_sdk import Client
+
+async def main():
+    c = Client.from_dir("~/.config/my-app/jonggrang")   # device.key + machines.json
+    m = await c.pair_lite("192.168.1.5:7394", HOST_ID, "ABCD-EFGH", "my script")  # once
+    async with await c.operator(m.name, project="app") as op:
+        print(await op.team_status())
+        async for ev in op.events(kinds=["task", "review"]):   # long-polls events_wait
+            print(ev["kind"], ev.get("task"))
+
+asyncio.run(main())
+```
+
+The same call, blocking:
+
+```python
+from jonggrang_sdk import SyncClient
+
+with SyncClient.from_dir("~/.config/my-app/jonggrang") as c:
+    op = c.operator(HOST_ID, project="app")
+    print(op.team_status())
+    op.close()
+```
+
+Every spec tool has a typed method with a `TypedDict` of its parameters
+and the spec's text as its docstring, generated into
+`src/jonggrang_sdk/_tools.py` by `python3 scripts/gen.py`; `call(name,
+arguments)` reaches tools newer than the SDK. `events()` keeps
+`op.cursor` for resuming after a reconnect and yields `{"kind": "reset"}`
+when the host forgot it. `FileStore(dir)` keeps `device.key` (the ed25519
+seed as hex) and `machines.json`, both 0600, in the Rust SDK's layout, and
+refuses a key file that others can read; `MemoryStore()` keeps them in
+memory. Errors are `JonggrangError` subclasses (`NotPaired`, `Revoked`,
+`ModeTooLow`, `ModeChanged`, `HostStopped`, `PairRefused`, `ToolError`,
+`RpcError`, `Unreachable`, `Closed`, …) that mirror the Rust SDK's
+variants, and `with_backoff(fn)` retries the retryable ones. The package's
+[README](../sdk/python/README.md) covers the stores, the transport
+interface and the full error table.
+
+Tests: after `cargo build -p jg-cli`, run
+`python3 -m venv .venv && .venv/bin/pip install -e ".[test]" && .venv/bin/python -m pytest -q`
+in `sdk/python`. They check the handshake against
+`sdk/c/tests/lite_vectors.txt`, the constants against the spec, and that
+every spec tool has a typed async and sync method (stale `_tools.py`
+fails). They also start a real host, `crates/jg-tunnel/examples/lite_host.rs`,
+in a temporary HOME and XDG sandbox, and pair over TCP and WebSocket to
+check `team_status`, `task_add`, concurrent calls, the read-only refusal,
+a mode change and a revoke.
 
 ## Versioning
 
