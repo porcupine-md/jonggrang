@@ -9,6 +9,15 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- e2e scenario `sdk` (`e2e/38-sdk.yaml`): the SDKs against a real
+  `tunnel up --no-relay --lite 127.0.0.1:<port>` in the sandbox. The
+  `jonggrang-sdk` examples pair over iroh and lite with approval, run
+  `status`, `watch` and `term`. The C SDK's POSIX example, built into the
+  sandbox, reads the board and approves a task that waits in approval,
+  and the event log records that device. A read-only device is refused a
+  write over both transports, revoke cuts a live watch (iroh) and a
+  long-poll (lite), and `tunnel down` leaves nothing behind
+  ([e2e](docs/e2e.md)).
 - Lite transport in the Rust SDK (`jonggrang-sdk`): `Client::pair_lite`,
   `Client::connect_lite` and `LiteAddr` (TCP or WebSocket); `Client::connect`
   dials a `Machine` with `transport: "lite"`, and `Operator` works over either
