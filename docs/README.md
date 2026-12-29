@@ -39,6 +39,7 @@ These pages hold the details.
 |---|---|
 | [Architecture](architecture.md) | the ledger, hooks, link bus, MCP server and candi runtime |
 | [Roadmap](roadmap.md) | milestones and their status |
+| [Tunnel (design)](tunnel.md) | in progress: `jonggrang tunnel` on iroh, remote access without sshd; stream kinds, the ssh-shim, pairing and modes, relays, browser (wasm) and embedded clients, binary size |
 | [End-to-end tests](e2e.md) | `jonggrang e2e run`, the sandbox, the fake harness, scenario files |
 | [README demo](guide.md#regenerating-the-readme-demo) | `scripts/demo/record.sh` records the Quickstart GIF. `scripts/demo/publish-blobs.sh` uploads images to porcupine-md/blobs |
 | [Releasing](release.md) | cutting a release, the asset contract, runners and toolchain |

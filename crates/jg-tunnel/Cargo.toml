@@ -1,0 +1,16 @@
+[package]
+name = "jg-tunnel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "jonggrang tunnel: iroh (QUIC p2p) endpoint, tickets and stream kinds"
+
+[dependencies]
+iroh = "1.7"
+anyhow.workspace = true
+serde_json.workspace = true
+data-encoding = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tempfile.workspace = true

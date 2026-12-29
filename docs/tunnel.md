@@ -1,0 +1,253 @@
+# Tunnel (design, in progress)
+
+**Status: in progress.** This page is the design for `jonggrang tunnel`:
+remote access to a host's teams without depending on sshd. Step 1 (this
+page and the `crates/jg-tunnel` prototype) is done; the daemon and the CLI
+do not exist yet, so none of the commands below can be run today. Plain SSH
+attach ([Remote teams](remote.md)) stays exactly as it is.
+
+## The idea
+
+One daemon on the host, `jonggrang tunnel`, owns an
+[iroh](https://github.com/n0-computer/iroh) endpoint: QUIC between two
+public keys, with hole punching and a relay fallback, encrypted end to end
+(relays forward ciphertext only). A laptop dials the host by its endpoint id
+(an ed25519 public key) and opens streams of several kinds over that one
+connection:
+
+| Kind | ALPN | What it carries |
+|---|---|---|
+| candi | `jonggrang/candi/1` | candi attach traffic, the protocol candi speaks over `ssh … <remote command>` stdio today |
+| exec | `jonggrang/exec/1` | run a command as the daemon's user: stdin, stdout, stderr and the exit status |
+| fwd | `jonggrang/fwd/1` | a forwarded unix socket or port (the `-R` reverse forwards [local MCP](local-mcp.md) uses) |
+| ssh | `jonggrang/ssh/1` | raw bytes to the host's `localhost:22`, for `ssh -o ProxyCommand=…` (optional, off by default) |
+| pair | `jonggrang/pair/1` | a new device asks to be paired (see [Pairing](#pairing-and-auth)) |
+
+Each kind is its own ALPN, so the host refuses a kind a device may not use at
+the QUIC handshake, before any byte of it is read. Every stream starts with
+the 4-byte header `JGT\x01` written by the side that opened it: a QUIC peer
+only sees a new stream once bytes arrive on it, and the header makes
+`accept` return even when the opener waits for the other side to speak first.
+
+## The crate: `crates/jg-tunnel`
+
+| Module | What | Depends on iroh |
+|---|---|---|
+| `proto` | `StreamKind` (name, ALPN), `STREAM_HEADER` | no |
+| `keys` | load or create the ed25519 key file (hex, `0600`, its dir `0700`; refuses a file others can read) | no |
+| crate root | `Tunnel` (an iroh `Endpoint`): `bind(key, Config)`, `open(addr, kind)`, `open_on(conn, kind)`, `accept()`, `accept_on(conn, kind)`, `ticket()`; `Relay` (`Default` / `Custom(urls)` / `Disabled`); `Ticket` | yes |
+
+A ticket is what a client needs to dial: the endpoint id plus a relay URL
+and/or direct addresses. Text form: `jgt1` followed by lowercase base32 of
+iroh's `EndpointAddr` as JSON. With `Config::address_lookup` on, the endpoint
+also publishes its addresses through n0's DNS (pkarr), so a bare endpoint id
+is enough to dial.
+
+The protocol layer (`proto`, `keys`, and later the pairing messages and the
+exec/fwd framing) stays separate from the iroh transport, so a lightweight
+transport for embedded clients can carry the same streams (see
+[Embedded clients](#embedded-clients)).
+
+The test `two_endpoints_pipe_bytes_both_ways` runs two endpoints in one
+process with relays and address lookup off (direct `127.0.0.1` addresses),
+pipes bytes both ways over two streams on one connection, and checks that a
+kind the host does not accept fails at the handshake on both sides.
+
+### iroh version
+
+`iroh = "1.7"` (1.7.0, the latest on crates.io when written; MIT OR
+Apache-2.0, MSRV 1.91, our toolchain is 1.100). iroh is past 1.0, so the
+API is semver-stable; it changed a lot before 1.0 (`NodeId` → `EndpointId`,
+`NodeAddr` → `EndpointAddr`, discovery → `address_lookup`, quinn → n0's
+fork `noq`), so examples from 0.x blog posts do not compile. Its default TLS
+backend is ring (`tls-ring-ml-kem`), no aws-lc/cmake build step. Endpoints
+are built from presets: `presets::N0` (n0 relays plus pkarr/DNS address
+lookup) or `presets::Minimal` (crypto only; we add the relay mode).
+
+### Gotchas found
+
+- `RecvStream::read_to_end(limit)` and `write_all` are inherent methods and
+  shadow the tokio `AsyncReadExt`/`AsyncWriteExt` ones of the same name.
+- A connection on an ALPN the host does not list waits in the accept queue
+  until the host calls `accept()`; only then is it refused. A host must keep
+  an accept loop running or clients hang until the 30 s handshake timeout.
+
+## Binary size and build time
+
+Measured on Linux x86_64, toolchain 1.100.1, `cargo build --release -p
+jg-cli` with jg-tunnel linked and called from `main` (so nothing is
+dead-stripped):
+
+| Build | `jonggrang` size | stripped | clean release build (32 cores) |
+|---|---|---|---|
+| before (v0.43.0) | 54.2 MB | 42.6 MB | 176 s |
+| with jg-tunnel, iroh default features | 73.8 MB (+19.6) | 56.5 MB (+13.9, +33 %) | 186 s (+10 s) |
+| with jg-tunnel, `default-features = false, features = ["tls-ring"]` | 71.4 MB | 54.9 MB (+12.3) | — |
+
+The build time barely moves because iroh's tree compiles in parallel with
+candi; on fewer cores expect more. The lean feature set (no metrics,
+portmapper, post-quantum key exchange) saves only 1.6 MB and loses UPnP/
+NAT-PMP port mapping, which helps direct connections, so jg-tunnel keeps
+iroh's defaults.
+
++14 MB stripped is a large share of the binary. Proposal: link jg-tunnel
+into jg-cli behind a cargo feature `tunnel`, on by default (release builds
+and `cargo install` get it), so `cargo build -p jg-cli --no-default-features`
+stays small for development and for anyone who does not want it. The
+release workflow builds with default features and needs no change.
+
+## How remote attach uses ssh today
+
+Every ssh feature the remote code uses, and what a tunnel needs for it:
+
+| Where | ssh use | Tunnel mapping |
+|---|---|---|
+| `candi/src/remote/attach.rs` `bridge_connection` | `ssh -C [-F cfg] [-S ctl -o ControlMaster=auto -o ControlPersist=600] -o ForwardAgent=no -o ForwardX11=no [noninteractive -o …] -T host <remote command>`, stdio piped: the attach bridge | exec stream (or candi stream) |
+| attach.rs `sh_output` | `ssh … -T host '/bin/sh -s'` with a script on stdin | exec |
+| attach.rs `framed_user_shell_output` | `ssh … -T host -n <command>` (probe, paths, version) | exec, stdin closed |
+| attach.rs `authentication_command_with_config` | `ssh -o BatchMode=no -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=3 -T host exit` with `SSH_ASKPASS_REQUIRE=never`: the interactive login before the bridge | no-op: the device key is the login |
+| attach.rs `prepare_shared_transport` | `ssh -G host` (read `controlpath`), `ssh -S ctl -o ControlMaster=no -o ProxyCommand=false -T host exit` (mux probe), `ssh -S ctl -O stop host` | `-G`: print a fixed config; probe: exec `exit`; `-O stop`: no-op |
+| attach.rs `apply_noninteractive_ssh_options` | `-o BatchMode=yes NumberOfPasswordPrompts=0 StrictHostKeyChecking=yes ConnectTimeout=10 ConnectionAttempts=1 ServerAliveInterval=15 ServerAliveCountMax=4` | accepted and ignored (QUIC keep-alive and idle timeout instead) |
+| attach.rs `write_managed_ssh_config` | a generated `-F` config that `Include`s `~/.ssh/config` | ignored |
+| attach.rs `scp_command` / `copy_windows_file` | `scp -C -F cfg -o ControlPath=… src host:path` (Windows install only) | out of scope: Windows hosts keep ssh |
+| attach.rs `upload_file` (and `drop_upload.rs`, through `RemoteSsh`) | `ssh … -T host "umask 077 && cat > '<path>'"` with the file on stdin | exec |
+| `crates/jg-cli/src/remote/localmcp.rs` `Ssh::master_args` | `ssh -f -N -M -S ctl -o ControlPersist=no -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes -o ForwardAgent=no -o ForwardX11=no host`: the master | open the iroh connection, keep it in the shim's control process |
+| localmcp.rs `run_args` | `ssh -S ctl -o ControlMaster=no -o BatchMode=yes -T host <script>` (token on stdin) | exec on the master's connection |
+| localmcp.rs `control_args` | `ssh -S ctl -O forward -R <remote sock>:<local sock> host`, `-O cancel -R …`, `-O exit` | fwd: the host listens on the remote unix socket (unlinking a stale one) and opens a fwd stream per accepted client back to the laptop, which connects it to the local socket |
+
+All of it is `Command::new("ssh")` (and one `Command::new("scp")`), never a
+configurable program.
+
+## The ssh-compatible shim
+
+Plan: `jonggrang tunnel ssh-shim` is an ssh-compatible program that accepts
+exactly the argv subset above and maps it to iroh streams, so `attach.rs`
+and `localmcp.rs` keep building the same argv:
+
+- `[-C] [-F f] [-S ctl] [-o K=V]… [-T] [-n] host [command]`: exec stream
+  running `command` through the user's login shell on the host, stdin,
+  stdout, stderr and the exit status relayed (exit code 255 for a transport
+  failure, like ssh). `host` is a saved tunnel machine (its ticket or
+  endpoint id), not a DNS name.
+- `-f -N -M -S ctl …`: a control process that owns the connection and
+  listens on `ctl`; later invocations with the same `-S ctl` reuse it.
+- `-O forward|cancel -R remote:local`: fwd streams; `-O exit|stop|check`:
+  end or probe the control process.
+- `-G host`: print `controlpath <ctl>` so `prepare_shared_transport` finds it.
+- `-o` options in the list above are accepted and ignored; any other flag
+  is refused with a clear error, so a new ssh use in candi shows up in tests
+  instead of being silently dropped.
+
+Hook point: candi needs one place that picks the ssh program instead of the
+literal `"ssh"`. Proposal: a `fn ssh_program(target) -> Command` in
+`candi/src/remote/attach.rs` (used by `base_command`, `bridge_connection`,
+`authentication_command_with_config`, `shared_control_command`) and in
+`localmcp.rs`'s `Ssh`, returning `jonggrang tunnel ssh-shim` (the current
+exe) for a machine whose profile says `transport: tunnel`, else `ssh`.
+Both crates live in this repo, so this is a small, testable change; the
+alternative of putting a fake `ssh` first on `PATH` would also hit the
+user's own ssh use and is rejected.
+
+The shim keeps step 2 small, but it carries ssh's quirks (shell quoting of
+the remote command, `-T`). Once the tunnel works, the candi stream can
+replace the exec bridge for attach itself.
+
+## Pairing and auth
+
+- **Device keys.** Every client device has its own ed25519 key (the iroh
+  endpoint key). The host authorizes endpoint ids, never passwords.
+- **Allowlist.** `tunnel/devices.json` on the host: endpoint id, label,
+  mode, added and expiry time. The daemon re-reads it on change; a peer not
+  on it can open only the `pair` kind.
+- **Pairing.** `jonggrang tunnel pair` on the host prints a ticket plus a
+  short one-time code (expires in 10 minutes). The device dials with the
+  ticket, opens a `pair` stream and sends the code, its label and the mode
+  it asks for. The host shows the request (CLI prompt, candi toast) and the
+  user approves it; only then is the device added. No code, wrong code or no
+  approval: refused, and too many tries close pairing.
+- **Modes.** The same words as the [operator MCP](operator-mcp.md#modes):
+  `read-only` (candi stream with input dropped, no exec, no fwd), `control`
+  (candi with input, exec of jonggrang commands only, fwd for local MCP),
+  `full` (every kind, any exec, `ssh` if enabled). The host checks the mode
+  per stream kind at the ALPN and again per exec request.
+- **Revoke and expiry.** `jonggrang tunnel devices` lists, `revoke <id>`
+  removes and closes that device's open connections; an optional
+  `--expires 30d` on pairing.
+- **Key files.** A `tunnel/` dir in the jonggrang config dir
+  (`~/.config/jonggrang/tunnel/`, `0700`): `host.key` (the daemon's key),
+  `device.key` (this machine as a client), `devices.json`, `machines.json`
+  (saved hosts and their tickets); files `0600`. The key loader refuses a
+  key file group or others can read.
+
+## Relays
+
+Default: n0's public relays (`RelayMode::Default`), so it works behind NAT
+with no setup; relays see only encrypted traffic, endpoint ids and timing.
+`--relay URL` (repeatable) switches to self-hosted
+[iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
+servers (`Relay::Custom`); `--no-relay` for LAN or direct-only. Pkarr address
+lookup through n0's DNS is on with the default relays and off with
+`--relay`, so a self-hosted setup does not talk to n0 at all (the ticket
+carries the relay URL instead).
+
+## Browser client (wasm)
+
+iroh builds for `wasm32-unknown-unknown` (the `wasm_browser` cfg in its
+build script). In the browser there are no UDP sockets, so:
+
+- **Relay only.** The IP transports are compiled out; every byte goes
+  through a relay. No hole punching, so a browser session is as fast as its
+  relay.
+- **Relay protocol: WebSocket.** The relay protocol runs over a WebSocket
+  (the `Sec-WebSocket-Protocol` header names `iroh-relay-v1|v2|v3`); the
+  browser opens it with the WebSocket API. Auth tokens go in a `token` query
+  parameter because browsers cannot set headers. A self-hosted relay needs
+  TLS on a name the browser trusts.
+- **Address lookup.** Pkarr works over HTTPS; the DNS lookup is compiled out.
+  A browser client dials with a ticket.
+- **Keys.** The device key would live in browser storage (IndexedDB), so a
+  browser device should be paired as `read-only` or `control` by default,
+  with a short expiry.
+
+The QUIC session is still end to end between the browser and the host
+daemon: the relay does not terminate it. This needs a check in step 6 with a
+real wasm build (bundle size, crypto provider in wasm).
+
+## Embedded clients
+
+Goal: a client SDK for ESP32-class devices. iroh cannot run there: it needs
+`std`, tokio and rustls with ring, it has no `no_std` support, and its
+working set (QUIC state, the relay actor, net-report, buffers) is in the
+megabytes, against 320-520 KB of SRAM on an ESP32 (8 MB PSRAM on some
+boards). ESP-IDF offers a `std` Rust target, but tokio's networking and
+iroh's UDP/netlink code are not supported there; treat it as not viable.
+
+Plan: a lightweight transport that carries the same `proto` layer:
+
+- plain TCP or WebSocket (through a relay-like rendezvous on the host or a
+  server the host also dials) with a Noise handshake (`Noise_IK` or
+  `Noise_XX` on the same ed25519 device keys, converted to X25519) or TLS 1.3
+  with raw public keys;
+- one stream at a time or a tiny mux (stream id + length frames), each
+  stream opened with the kind's ALPN string as its first frame followed by
+  `STREAM_HEADER`;
+- the same pairing messages and allowlist; such devices would mostly get
+  `read-only`.
+
+A rough budget for the device side: Noise with ChaCha20-Poly1305 plus a TLS
+WebSocket client fits in tens of KB of RAM. The host-side listener for this
+transport is a later step (after step 6). iroh 1.7 also has an
+`unstable-custom-transports` feature (`Builder::add_custom_transport`) that
+might let the host accept these clients inside the same endpoint; worth a
+look when that step starts.
+
+## Plan
+
+| Step | What |
+|---|---|
+| 1 | research, `crates/jg-tunnel` prototype, this page (done) |
+| 2 | the daemon (`jonggrang tunnel up` / `status`) with the host key, allowlist and accept loop; exec and candi streams; `jonggrang tunnel ticket` |
+| 3 | pairing (`tunnel pair`, approval on the host, `devices`, `revoke`, expiry) and the modes |
+| 4 | `jonggrang tunnel ssh-shim` and the ssh-program hook in candi and `localmcp.rs`; `machine add --tunnel <ticket>`; attach over the tunnel end to end (e2e scenario) |
+| 5 | fwd streams for local MCP; the optional `ssh` stream (`ssh -o ProxyCommand='jonggrang tunnel connect %h ssh'`); `--relay` and docs for a self-hosted iroh-relay |
+| 6 | browser client spike (iroh in wasm, relay only) and the phone path |

@@ -1,0 +1,378 @@
+//! jonggrang tunnel: the layer under `jonggrang tunnel` (design:
+//! `docs/tunnel.md`).
+//!
+//! - [`proto`]: stream kinds and framing, independent of the transport.
+//! - [`keys`]: the ed25519 key file (0600) shared by every transport.
+//! - this module: the iroh transport. One iroh [`Endpoint`] per host (and per
+//!   client device) carries every stream kind, each its own ALPN.
+//!
+//! Step 1 is a prototype: keys, tickets, open/accept a stream of a kind.
+//! The daemon, pairing and the CLI come in later steps.
+
+pub mod keys;
+pub mod proto;
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::str::FromStr;
+
+use anyhow::{anyhow, bail, Context, Result};
+use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
+
+pub use iroh;
+pub use proto::{StreamKind, STREAM_HEADER};
+
+/// Prefix of an encoded [`Ticket`].
+pub const TICKET_PREFIX: &str = "jgt1";
+
+/// Loads the endpoint key from `path` or creates it (see [`keys`]).
+pub fn load_or_create_secret_key(path: &Path) -> Result<SecretKey> {
+    Ok(SecretKey::from_bytes(&keys::load_or_create_key_bytes(
+        path,
+    )?))
+}
+
+/// Which relays an endpoint uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Relay {
+    /// n0's public relays (the default).
+    #[default]
+    Default,
+    /// Self-hosted iroh-relay servers (`--relay URL`).
+    Custom(Vec<RelayUrl>),
+    /// No relay: direct addresses only (tests, LAN).
+    Disabled,
+}
+
+impl Relay {
+    fn mode(&self) -> RelayMode {
+        match self {
+            Relay::Default => RelayMode::Default,
+            Relay::Custom(urls) => RelayMode::custom(urls.iter().cloned()),
+            Relay::Disabled => RelayMode::Disabled,
+        }
+    }
+}
+
+/// How to bind a [`Tunnel`].
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    pub relay: Relay,
+    /// Stream kinds this endpoint accepts. Empty: dial only.
+    pub accept: Vec<StreamKind>,
+    /// Publish/resolve addresses through n0's DNS (pkarr). Off: peers need
+    /// a ticket with a relay URL or direct addresses.
+    pub address_lookup: bool,
+    /// Bind the IP socket here instead of all interfaces (tests: 127.0.0.1:0).
+    pub bind_addr: Option<SocketAddr>,
+}
+
+/// What a client needs to dial a host: its endpoint id plus a relay URL
+/// and/or direct addresses. Text form: `jgt1` + base32 of the JSON form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ticket {
+    pub addr: EndpointAddr,
+}
+
+impl Ticket {
+    pub fn new(addr: EndpointAddr) -> Self {
+        Ticket { addr }
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.addr.id
+    }
+
+    pub fn encode(&self) -> String {
+        let json = serde_json::to_vec(&self.addr).expect("EndpointAddr serializes");
+        format!(
+            "{TICKET_PREFIX}{}",
+            data_encoding::BASE32_NOPAD
+                .encode(&json)
+                .to_ascii_lowercase()
+        )
+    }
+
+    pub fn decode(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let body = text
+            .strip_prefix(TICKET_PREFIX)
+            .ok_or_else(|| anyhow!("not a jonggrang tunnel ticket (want {TICKET_PREFIX}…)"))?;
+        let json = data_encoding::BASE32_NOPAD
+            .decode(body.to_ascii_uppercase().as_bytes())
+            .map_err(|e| anyhow!("bad ticket encoding: {e}"))?;
+        let addr: EndpointAddr = serde_json::from_slice(&json).context("bad ticket contents")?;
+        Ok(Ticket { addr })
+    }
+}
+
+impl fmt::Display for Ticket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.encode())
+    }
+}
+
+impl FromStr for Ticket {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ticket::decode(s)
+    }
+}
+
+/// A bidirectional stream of one kind, on an open connection.
+#[derive(Debug)]
+pub struct Stream {
+    pub kind: StreamKind,
+    /// The authenticated endpoint id of the other side.
+    pub peer: EndpointId,
+    pub conn: Connection,
+    pub send: SendStream,
+    pub recv: RecvStream,
+}
+
+/// An iroh endpoint wrapped for jonggrang.
+#[derive(Debug, Clone)]
+pub struct Tunnel {
+    ep: Endpoint,
+}
+
+impl Tunnel {
+    /// Binds an endpoint with `key` (see [`load_or_create_secret_key`]).
+    pub async fn bind(key: SecretKey, config: Config) -> Result<Self> {
+        let mut b = if config.address_lookup {
+            Endpoint::builder(presets::N0)
+        } else {
+            Endpoint::builder(presets::Minimal)
+        };
+        b = b
+            .secret_key(key)
+            .relay_mode(config.relay.mode())
+            .alpns(config.accept.iter().map(|k| k.alpn().to_vec()).collect());
+        if let Some(addr) = config.bind_addr {
+            b = b
+                .clear_ip_transports()
+                .bind_addr(addr)
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        let ep = b
+            .bind()
+            .await
+            .map_err(|e| anyhow!("binding iroh endpoint: {e}"))?;
+        Ok(Tunnel { ep })
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.ep.id()
+    }
+
+    /// A ticket for this endpoint as currently known (call after
+    /// [`Tunnel::online`] when relays are on, so it carries the home relay).
+    pub fn ticket(&self) -> Ticket {
+        Ticket::new(self.ep.addr())
+    }
+
+    /// Waits until the endpoint has a home relay (relays on) or addresses.
+    pub async fn online(&self) {
+        self.ep.online().await
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.ep
+    }
+
+    /// Dials `to` on `kind`'s ALPN and opens one bidirectional stream.
+    pub async fn open(&self, to: impl Into<EndpointAddr>, kind: StreamKind) -> Result<Stream> {
+        let conn = self
+            .ep
+            .connect(to, kind.alpn())
+            .await
+            .map_err(|e| anyhow!("connecting ({kind}): {e}"))?;
+        Self::open_on(conn, kind).await
+    }
+
+    /// Opens another stream on an existing connection.
+    pub async fn open_on(conn: Connection, kind: StreamKind) -> Result<Stream> {
+        let (mut send, recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| anyhow!("opening {kind} stream: {e}"))?;
+        send.write_all(STREAM_HEADER).await?;
+        Ok(Stream {
+            kind,
+            peer: conn.remote_id(),
+            conn,
+            send,
+            recv,
+        })
+    }
+
+    /// Accepts the next connection and its first stream. `None` once the
+    /// endpoint is closed. The caller decides whether `peer` may use `kind`.
+    pub async fn accept(&self) -> Result<Option<Stream>> {
+        let Some(incoming) = self.ep.accept().await else {
+            return Ok(None);
+        };
+        let conn = incoming
+            .accept()
+            .map_err(|e| anyhow!("accepting connection: {e}"))?
+            .await
+            .map_err(|e| anyhow!("handshake: {e}"))?;
+        let kind = StreamKind::from_alpn(conn.alpn())
+            .ok_or_else(|| anyhow!("unknown ALPN {:?}", String::from_utf8_lossy(conn.alpn())))?;
+        Self::accept_on(conn, kind).await.map(Some)
+    }
+
+    /// Accepts the next stream the peer opens on `conn`.
+    pub async fn accept_on(conn: Connection, kind: StreamKind) -> Result<Stream> {
+        let (send, mut recv) = conn
+            .accept_bi()
+            .await
+            .map_err(|e| anyhow!("accepting {kind} stream: {e}"))?;
+        let mut header = [0u8; 4];
+        recv.read_exact(&mut header)
+            .await
+            .map_err(|e| anyhow!("reading stream header: {e}"))?;
+        if &header != STREAM_HEADER {
+            bail!("bad stream header {header:?}");
+        }
+        Ok(Stream {
+            kind,
+            peer: conn.remote_id(),
+            conn,
+            send,
+            recv,
+        })
+    }
+
+    pub async fn close(&self) {
+        self.ep.close().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpn_round_trip() {
+        for k in StreamKind::ALL {
+            assert_eq!(StreamKind::from_alpn(k.alpn()), Some(k));
+            assert!(k.alpn().starts_with(b"jonggrang/"));
+        }
+        assert_eq!(StreamKind::from_alpn(b"h3"), None);
+    }
+
+    #[test]
+    fn key_created_private_and_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tunnel").join("node.key");
+        let a = load_or_create_secret_key(&path).unwrap();
+        let b = load_or_create_secret_key(&path).unwrap();
+        assert_eq!(a.public(), b.public());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(load_or_create_secret_key(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn ticket_round_trip() {
+        let key = SecretKey::generate();
+        let addr = EndpointAddr::new(key.public())
+            .with_relay_url("https://relay.example.org./".parse().unwrap())
+            .with_ip_addr("192.0.2.7:4433".parse().unwrap());
+        let t = Ticket::new(addr);
+        let text = t.encode();
+        assert!(text.starts_with(TICKET_PREFIX));
+        assert_eq!(Ticket::decode(&text).unwrap(), t);
+        assert_eq!(text.parse::<Ticket>().unwrap().id(), key.public());
+        assert!(Ticket::decode("nope").is_err());
+        assert!(Ticket::decode("jgt1!!").is_err());
+    }
+
+    fn local() -> Config {
+        Config {
+            relay: Relay::Disabled,
+            accept: vec![],
+            address_lookup: false,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        }
+    }
+
+    #[tokio::test]
+    async fn two_endpoints_pipe_bytes_both_ways() {
+        let host = Tunnel::bind(
+            SecretKey::generate(),
+            Config {
+                accept: vec![StreamKind::Exec, StreamKind::Candi],
+                ..local()
+            },
+        )
+        .await
+        .unwrap();
+        let client = Tunnel::bind(SecretKey::generate(), local()).await.unwrap();
+        let ticket = Ticket::decode(&host.ticket().encode()).unwrap();
+        assert!(
+            ticket.addr.ip_addrs().next().is_some(),
+            "ticket has direct addrs"
+        );
+        let client_id = client.id();
+
+        let server = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                let mut s = host.accept().await.unwrap().unwrap();
+                assert_eq!(s.kind, StreamKind::Exec);
+                assert_eq!(s.peer, client_id);
+                // Echo upper-cased, then a second stream on the same connection.
+                let buf = s.recv.read_to_end(1 << 20).await.unwrap();
+                s.send.write_all(&buf.to_ascii_uppercase()).await.unwrap();
+                s.send.finish().unwrap();
+                let mut s2 = Tunnel::accept_on(s.conn.clone(), StreamKind::Exec)
+                    .await
+                    .unwrap();
+                s2.send.write_all(b"server speaks first").await.unwrap();
+                s2.send.finish().unwrap();
+                let buf = s2.recv.read_to_end(1 << 20).await.unwrap();
+                assert_eq!(buf, b"ok");
+                s.conn.closed().await;
+            })
+        };
+
+        let mut s = client
+            .open(ticket.addr.clone(), StreamKind::Exec)
+            .await
+            .unwrap();
+        s.send.write_all(b"hello tunnel").await.unwrap();
+        s.send.finish().unwrap();
+        let got = s.recv.read_to_end(1 << 20).await.unwrap();
+        assert_eq!(got, b"HELLO TUNNEL");
+
+        // Header lets the host see the stream although the client waits to read first.
+        let mut s2 = Tunnel::open_on(s.conn.clone(), StreamKind::Exec)
+            .await
+            .unwrap();
+        let got = s2.recv.read_to_end(1 << 20).await.unwrap();
+        assert_eq!(got, b"server speaks first");
+        s2.send.write_all(b"ok").await.unwrap();
+        s2.send.finish().unwrap();
+        s2.send.stopped().await.ok();
+        s.conn.close(0u32.into(), b"done");
+        server.await.unwrap();
+
+        // A kind the host does not accept fails at the handshake (on both sides).
+        let h = host.clone();
+        let refused = tokio::spawn(async move { h.accept().await.map(|_| ()) });
+        assert!(client.open(ticket.addr, StreamKind::Ssh).await.is_err());
+        assert!(refused.await.unwrap().is_err());
+        client.close().await;
+        host.close().await;
+    }
+}
