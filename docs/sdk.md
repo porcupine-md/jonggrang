@@ -15,6 +15,14 @@ device, drive projects, boards, reviews and candi through the
 | TypeScript (browser and Node, over iroh's wasm build) | planned |
 | Python | planned |
 
+![SDK family: Rust jonggrang-sdk, TypeScript, Python and ESP32 iroh over iroh; the C SDK, the Rust lite client and RISC-V boards over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
+
+To write an SDK in another language, follow [Build a client](build-a-client.md).
+Every operator tool, with its parameters and result, is in the
+[API reference](api.md). Its machine-readable twin,
+[docs/api/jonggrang-api.json](api/jonggrang-api.json), is the source for
+generated typed methods.
+
 ## Rust quick start
 
 Add the crate. Until it is on crates.io, use a git dependency:
