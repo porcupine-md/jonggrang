@@ -10,8 +10,8 @@ device, drive projects, boards, reviews and candi through the
 | SDK | Status |
 |---|---|
 | Rust: [`jonggrang-sdk`](../crates/jonggrang-sdk) | available |
-| Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; no host listener yet) |
-| C (ESP-IDF, Arduino) | planned |
+| Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; the host serves it with `tunnel up --lite`) |
+| C for ESP32 (ESP-IDF, Arduino) and POSIX: [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | available (lite transport: pairing and operator calls) |
 | TypeScript (browser and Node, over iroh's wasm build) | planned |
 | Python | planned |
 
@@ -174,9 +174,70 @@ rustup target add thumbv7em-none-eabihf
 cargo build -p jonggrang-sdk-core --target thumbv7em-none-eabihf
 ```
 
-CI runs this. The C SDK (ESP-IDF, Arduino) and the host's lite listener
-are the next steps; until then the lite handshake is tested on the PC, both
-sides in one process and against the `snow` Noise implementation.
+CI runs this. The lite handshake is tested both sides in one process,
+against the `snow` Noise implementation, and against the C SDK through
+shared vectors (`sdk/c/tests/lite_vectors.txt`).
+
+## C SDK (ESP32 and POSIX)
+
+[`sdk/c`](../sdk/c) (MIT) is a jonggrang client in portable C99 for
+devices that cannot run iroh: an ESP32 with ESP-IDF or the Arduino core,
+or any POSIX machine. It speaks the
+[lite transport](protocol.md#lite-transport-embedded-clients) to a host
+started with `jonggrang tunnel up --lite` ([Tunnel: lite devices](tunnel.md#lite-devices)):
+pairing, then operator calls. Full API and build notes:
+[sdk/c/README.md](../sdk/c/README.md).
+
+- **No malloc.** You pass a receive buffer (the largest record plus 2,
+  at least 1026 bytes), a send buffer and a line buffer (the largest
+  JSON-RPC answer you accept); an answer that does not fit is skipped
+  with `JG_ETOOBIG`.
+- **Your socket.** A `jg_transport` is four callbacks (connect, send,
+  recv with a timeout, close), so the same code runs on lwIP sockets, an
+  Arduino `WiFiClient` or POSIX sockets. A `jg_random_fn` supplies the
+  handshake's ephemeral key: use the hardware RNG (`esp_fill_random`).
+- **Crypto.** The vendored [Monocypher](https://monocypher.org) 4.0.2
+  (CC0 or BSD-2) for X25519, ChaCha20-Poly1305, SHA-512 and the ed25519
+  base point, and a small SHA-256. All of it sits behind `src/jg_crypto.h`:
+  build with `-DJG_CRYPTO_CUSTOM` to use mbedTLS or an accelerator instead.
+- **Calls.** `jg_pair`, `jg_operator_open`, `jg_call` (any tool) and the
+  typed `jg_team_status`, `jg_task_list`, `jg_reviews`,
+  `jg_review_approve`, `jg_review_reject` and `jg_events_wait`; a minimal
+  JSON writer and path reader (`jg_json_get(text, len, "0.id", &v)`) for
+  the results.
+
+```c
+jg_client_init(&c, &io, rng, NULL, seed, host_id, rx, sizeof rx, tx, sizeof tx, line, sizeof line);
+jg_pair(&c, "192.168.1.10", 7394, "ABCD-EFGH", "esp32", mode, sizeof mode, NULL); /* once */
+jg_operator_open(&c, "192.168.1.10", 7394, "esp32-status");
+jg_reviews(&c, NULL, &text, &len);
+jg_close(&c);
+```
+
+**Footprint** (measured with `-Os`, gc-sections, on x86-64; Xtensa is of
+the same order): about 46 KB of code and 6 KB of constants, of which
+Monocypher is 33 KB. RAM: `jg_client` is 496 bytes plus your buffers
+(the ESP32 examples use 2 KiB + 1 KiB + 6 KiB), no heap, and about 2 KB of
+stack at the deepest call (the handshake). `make -C sdk/c size` prints
+the size of the POSIX example.
+
+**Wiring an ESP32**: nothing but power over USB. The examples use the
+BOOT button (GPIO 0 to ground when pressed, internal pull-up) to approve
+the oldest review; for an external button, wire it between any free GPIO
+and GND and set that GPIO (`CONFIG_JG_BUTTON_GPIO` or `BUTTON`). The
+serial console (115200 baud) shows the status.
+
+| Example | What |
+|---|---|
+| [`examples/posix`](../sdk/c/examples/posix) | `jg-posix`: pair, status, reviews, approve, reject, events, any tool, from a PC; the integration test drives it |
+| [`examples/esp-idf`](../sdk/c/examples/esp-idf) | ESP-IDF 5.x: Wi-Fi, pairs on first boot, prints the board every 30 s, the button approves the oldest review (`idf.py menuconfig` → jonggrang) |
+| [`examples/arduino`](../sdk/c/examples/arduino/jonggrang_status) | the same on the Arduino core; `sdk/c` is an Arduino library (`library.properties`) |
+
+Tests: `make -C sdk/c test` builds with `-std=c99 -Wall -Wextra -Werror`,
+checks the handshake against the vectors shared with `jonggrang-sdk-core`,
+and runs `jg-posix` against a real lite listener in a sandbox (pair,
+calls, revoke; `crates/jg-cli/tests/sdk_c.rs`). CI builds only the POSIX
+side; the ESP examples build where their toolchain is installed.
 
 ## Versioning
 

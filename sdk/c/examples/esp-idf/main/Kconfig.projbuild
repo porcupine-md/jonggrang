@@ -1,0 +1,39 @@
+menu "jonggrang"
+
+config JG_WIFI_SSID
+    string "Wi-Fi SSID"
+    default ""
+
+config JG_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+
+config JG_HOST
+    string "Host address (the lite address from tunnel pair --lite)"
+    default "192.168.1.10"
+
+config JG_PORT
+    int "Lite port"
+    default 7394
+
+config JG_HOST_ID
+    string "Host id (64 hex digits, from tunnel pair --lite)"
+    default ""
+
+config JG_PAIR_CODE
+    string "One-time pairing code (first boot only; empty once paired)"
+    default ""
+
+config JG_DEVICE_NAME
+    string "Device name shown on the host"
+    default "esp32"
+
+config JG_BUTTON_GPIO
+    int "Button GPIO (approves the oldest review; 0 = the BOOT button)"
+    default 0
+
+config JG_POLL_SECONDS
+    int "Seconds between status updates"
+    default 30
+
+endmenu

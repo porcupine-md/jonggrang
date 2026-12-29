@@ -1,0 +1,3 @@
+# The handshake and a 6 KiB line buffer are static; the main task needs
+# room for the X25519 and SHA-512 stack frames.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

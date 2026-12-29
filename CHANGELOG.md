@@ -9,6 +9,11 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- C SDK for embedded clients (`sdk/c`, MIT): portable C99, no malloc, the lite
+  handshake on Monocypher behind a crypto interface, pairing and operator
+  calls with a minimal JSON writer and reader; examples for POSIX, ESP-IDF and
+  Arduino; handshake vectors shared with `jonggrang-sdk-core`
+  ([SDKs: C SDK](docs/sdk.md#c-sdk-esp32-and-posix)).
 - Lite transport on the tunnel daemon
   ([docs/tunnel.md](docs/tunnel.md#lite-devices)): `jonggrang tunnel up
   --lite [ADDR[:PORT]]` serves embedded devices on the LAN or a VPN over
