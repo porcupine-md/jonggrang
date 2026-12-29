@@ -3,11 +3,12 @@
 //! the modes live in `jg_tunnel`; this module is the CLI around them:
 //!
 //! - host: `up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P]
-//!   [--service]`, `down
+//!   [--service] [--project P]…`, `down
 //!   [--service]`, `status`, `pair [--mode M] [--expires D]`, `devices`,
 //!   `revoke <device>`, `mode <device> <mode>`, `log`;
 //! - client: `join <ticket> [--code C] [--name N] [--ssh-config]`,
-//!   `machines`, `connect <machine> --ssh` (an ssh ProxyCommand),
+//!   `machines`, `connect <machine> --ssh|--operator` (an ssh
+//!   ProxyCommand, or MCP JSON-RPC on stdio to the host's operator server),
 //!   `ssh-shim` (the ssh-compatible program candi's attach runs for a
 //!   tunnel machine).
 //!
@@ -18,6 +19,8 @@
 pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
+#[cfg(all(test, unix))]
+mod sdk_test;
 pub mod service;
 pub mod ssh_config;
 
@@ -65,6 +68,10 @@ pub enum TunnelCmd {
         /// Install and start the daemon as a user service instead.
         #[arg(long)]
         service: bool,
+        /// A project operator streams may see (repeatable). Default:
+        /// `operator.projects` in the global team file, else every project.
+        #[arg(long = "project", value_name = "PATH")]
+        project: Vec<String>,
     },
     /// Stop the daemon; with --service also stop and remove the user service.
     Down {
@@ -117,9 +124,14 @@ pub enum TunnelCmd {
     Connect {
         /// The machine: name, host id (or a unique prefix) or ticket.
         machine: String,
-        /// The ssh stream (the only one so far).
-        #[arg(long)]
+        /// The ssh stream.
+        #[arg(long, conflicts_with = "operator")]
         ssh: bool,
+        /// The operator stream: stdin/stdout speak MCP JSON-RPC to the
+        /// host's operator server in this device's mode, so any MCP client
+        /// can drive the remote host (docs/protocol.md).
+        #[arg(long)]
+        operator: bool,
     },
     /// The hosts this machine joined (client side).
     Machines,
@@ -198,13 +210,15 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             no_ssh,
             ssh_port,
             service: svc,
+            project,
         } => {
             refuse_agent("up")?;
             let ssh = (!no_ssh).then_some(ssh_port);
+            let projects = project_paths(&project)?;
             if svc {
-                return service::install(&up_args(&relay, no_relay, ssh), json);
+                return service::install(&up_args(&relay, no_relay, ssh, &projects), json);
             }
-            up(relay, no_relay, ssh, json)
+            up(relay, no_relay, ssh, projects, json)
         }
         TunnelCmd::Down { service: svc } => {
             refuse_agent("down")?;
@@ -229,11 +243,19 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             refuse_agent("join")?;
             join(&ticket, code, name, device_name, ssh_config, json)
         }
-        TunnelCmd::Connect { machine, ssh } => {
-            if !ssh {
-                bail!("give the stream to connect to: `jonggrang tunnel connect {machine} --ssh` (the only one so far)");
-            }
-            Ok(jg_tunnel::connect_ssh_blocking(&dir()?, &machine))
+        TunnelCmd::Connect {
+            machine,
+            ssh,
+            operator,
+        } => {
+            let kind = match (ssh, operator) {
+                (true, _) => jg_tunnel::StreamKind::Ssh,
+                (_, true) => jg_tunnel::StreamKind::Operator,
+                _ => bail!(
+                    "give the stream to connect to: `jonggrang tunnel connect {machine} --ssh` or `--operator`"
+                ),
+            };
+            Ok(jg_tunnel::connect_blocking(&dir()?, &machine, kind))
         }
         TunnelCmd::Machines => machines(json),
         TunnelCmd::Devices => devices(json),
@@ -252,7 +274,12 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
 
 /// The `tunnel up` flags a service runs with (`ssh`: the sshd port, `None`
 /// for `--no-ssh`).
-pub fn up_args(relay: &[String], no_relay: bool, ssh: Option<u16>) -> Vec<String> {
+pub fn up_args(
+    relay: &[String],
+    no_relay: bool,
+    ssh: Option<u16>,
+    projects: &[String],
+) -> Vec<String> {
     let mut v = vec!["tunnel".to_string(), "up".to_string()];
     for r in relay {
         v.push("--relay".into());
@@ -269,7 +296,23 @@ pub fn up_args(relay: &[String], no_relay: bool, ssh: Option<u16>) -> Vec<String
             v.push(p.to_string());
         }
     }
+    for p in projects {
+        v.push("--project".into());
+        v.push(p.clone());
+    }
     v
+}
+
+/// `--project` paths made absolute (a service runs from another dir).
+fn project_paths(listed: &[String]) -> Result<Vec<String>> {
+    listed
+        .iter()
+        .map(|p| {
+            std::fs::canonicalize(p)
+                .map(|c| c.display().to_string())
+                .with_context(|| format!("--project {p}"))
+        })
+        .collect()
 }
 
 fn relay_of(relay: &[String], no_relay: bool) -> Result<Relay> {
@@ -289,8 +332,15 @@ fn relay_of(relay: &[String], no_relay: bool) -> Result<Relay> {
     Ok(Relay::Custom(urls))
 }
 
-fn up(relay: Vec<String>, no_relay: bool, ssh: Option<u16>, json: bool) -> Result<i32> {
+fn up(
+    relay: Vec<String>,
+    no_relay: bool,
+    ssh: Option<u16>,
+    projects: Vec<String>,
+    json: bool,
+) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
+    cfg.operator_projects = projects.into_iter().map(Into::into).collect();
     cfg.relay = relay_of(&relay, no_relay)?;
     // n0's DNS lookup only with n0's relays: a self-hosted setup does not
     // talk to n0 at all.
@@ -754,14 +804,22 @@ mod tests {
 
     #[test]
     fn tunnel_up_args_round_trip_for_the_service() {
-        assert_eq!(up_args(&[], false, Some(22)), ["tunnel", "up"]);
+        assert_eq!(up_args(&[], false, Some(22), &[]), ["tunnel", "up"]);
         assert_eq!(
-            up_args(&["https://r.example/".into()], false, None),
+            up_args(&["https://r.example/".into()], false, None, &[]),
             ["tunnel", "up", "--relay", "https://r.example/", "--no-ssh"]
         );
         assert_eq!(
-            up_args(&[], true, Some(2222)),
-            ["tunnel", "up", "--no-relay", "--ssh-port", "2222"]
+            up_args(&[], true, Some(2222), &["/p".into()]),
+            [
+                "tunnel",
+                "up",
+                "--no-relay",
+                "--ssh-port",
+                "2222",
+                "--project",
+                "/p"
+            ]
         );
         assert_eq!(relay_of(&[], true).unwrap(), Relay::Disabled);
         assert_eq!(relay_of(&[], false).unwrap(), Relay::Default);
@@ -832,7 +890,21 @@ mod tests {
         assert!(matches!(t.c, TunnelCmd::Up { no_ssh: false, .. }));
         assert!(T::try_parse_from(["t", "up", "--no-ssh", "--ssh-port", "2"]).is_err());
         let t = T::try_parse_from(["t", "connect", "box", "--ssh"]).unwrap();
-        assert!(matches!(t.c, TunnelCmd::Connect { ref machine, ssh: true } if machine == "box"));
+        assert!(
+            matches!(t.c, TunnelCmd::Connect { ref machine, ssh: true, .. } if machine == "box")
+        );
+        let t = T::try_parse_from(["t", "connect", "box", "--operator"]).unwrap();
+        assert!(matches!(
+            t.c,
+            TunnelCmd::Connect {
+                operator: true,
+                ssh: false,
+                ..
+            }
+        ));
+        assert!(T::try_parse_from(["t", "connect", "box", "--ssh", "--operator"]).is_err());
+        let t = T::try_parse_from(["t", "up", "--project", "/a", "--project", "/b"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { ref project, .. } if project.len() == 2));
         let t = T::try_parse_from(["t", "join", "jgt1x", "--ssh-config"]).unwrap();
         assert!(matches!(
             t.c,

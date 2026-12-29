@@ -408,6 +408,7 @@ Where it goes:
   in the project (NDJSON; `-f` to follow, `--since N` for newer than event
   N), for example
   `jonggrang events | grep '"operator.call"'`;
+- calls that come in over a tunnel operator stream ([Client protocol](protocol.md)) also carry `device`: the tunnel device's name and id prefix, set by the host;
 - else in `$XDG_STATE_HOME/jonggrang/operator.ndjson`: calls about no
   one project (`projects_list`, `session_list`, `pane_list`,
   `workspace_list`, `events_wait`) and calls refused before they named one

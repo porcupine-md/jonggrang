@@ -7,7 +7,14 @@
 //!   [`TAG_STDOUT`], [`TAG_STDERR`], then [`TAG_EXIT`] (i32 BE) or
 //!   [`TAG_ERROR`] (a refusal, UTF-8); the client's stdin follows its
 //!   request line as raw bytes until it finishes the stream;
-//! - candi and ssh streams are raw bytes both ways after the request line.
+//! - candi and ssh streams are raw bytes both ways after the request line;
+//! - an operator stream has no request line: newline-delimited JSON-RPC
+//!   (MCP's stdio framing) both ways;
+//! - a term stream starts with a [`TermRequest`] line, then frames both
+//!   ways: the client sends [`TAG_DATA`] (keyboard bytes) and
+//!   [`TAG_RESIZE`] (cols u16 BE, rows u16 BE); the host sends
+//!   [`TAG_DATA`] (screen bytes), then [`TAG_EXIT`] (i32 BE) or
+//!   [`TAG_ERROR`] (a refusal, UTF-8). Full spec: docs/protocol.md.
 //!
 //! Transport-agnostic: works on any tokio reader/writer.
 
@@ -23,6 +30,10 @@ pub const TAG_STDOUT: u8 = 1;
 pub const TAG_STDERR: u8 = 2;
 pub const TAG_EXIT: u8 = 3;
 pub const TAG_ERROR: u8 = 4;
+/// Term streams: terminal bytes, both ways (same value as [`TAG_STDOUT`]).
+pub const TAG_DATA: u8 = 1;
+/// Term streams, client to host: the new size, cols u16 BE then rows u16 BE.
+pub const TAG_RESIZE: u8 = 5;
 
 /// Longest request line.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -66,6 +77,38 @@ impl PairReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandiRequest {
     pub args: Vec<String>,
+}
+
+/// What a term stream runs on the host: `jonggrang attach [--session S]`
+/// in a pty of this size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermRequest {
+    pub cols: u16,
+    pub rows: u16,
+    /// The candi session to attach to (default: the one `attach` picks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// `$TERM` for the pty (default `xterm-256color`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
+}
+
+/// A [`TAG_RESIZE`] payload.
+pub fn resize_payload(cols: u16, rows: u16) -> [u8; 4] {
+    let mut p = [0u8; 4];
+    p[..2].copy_from_slice(&cols.to_be_bytes());
+    p[2..].copy_from_slice(&rows.to_be_bytes());
+    p
+}
+
+/// Parses a [`TAG_RESIZE`] payload: `(cols, rows)`.
+pub fn parse_resize(p: &[u8]) -> Option<(u16, u16)> {
+    (p.len() == 4).then(|| {
+        (
+            u16::from_be_bytes([p[0], p[1]]),
+            u16::from_be_bytes([p[2], p[3]]),
+        )
+    })
 }
 
 /// Reads one `\n`-terminated JSON line (at most [`MAX_LINE`] bytes).
@@ -179,5 +222,9 @@ mod tests {
         let long = vec![b'x'; MAX_LINE + 10];
         let mut r = tokio::io::BufReader::new(&long[..]);
         assert!(read_json::<CandiRequest, _>(&mut r).await.is_err());
+        assert_eq!(parse_resize(&resize_payload(120, 40)), Some((120, 40)));
+        assert_eq!(parse_resize(b"abc"), None);
+        let t: TermRequest = serde_json::from_str(r#"{"cols":80,"rows":24}"#).unwrap();
+        assert_eq!((t.cols, t.rows, t.session, t.term), (80, 24, None, None));
     }
 }

@@ -39,12 +39,12 @@ everything for now ([Modes](#modes-in-practice)).
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--project P]… [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, connected devices |
 | `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry |
 | `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)) |
-| `jonggrang tunnel connect <machine> --ssh` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)). Exit 255 for a transport failure or refusal |
+| `jonggrang tunnel connect <machine> --ssh\|--operator` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)); `--operator`: to its operator server instead (MCP JSON-RPC in this device's mode, [Client protocol](protocol.md)). Exit 255 for a transport failure or refusal |
 | `jonggrang tunnel machines` | the hosts this machine joined (client side) |
 | `jonggrang tunnel devices` | the devices paired with this host |
 | `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
@@ -93,14 +93,16 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
   its stdin and stdout piped raw over the stream.
 - **ssh**: no request line; raw bytes to the host's `127.0.0.1:22` (or
   `--ssh-port`).
+- **operator** and **term**: the streams for your own clients, specified
+  in [Client protocol](protocol.md).
 
 ### Modes in practice
 
-| Mode | candi | exec | ssh | fwd |
-|---|---|---|---|---|
-| `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused |
-| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form), and file drops | refused | yes (local MCP's reverse socket) |
-| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) |
+| Mode | candi | exec | ssh | fwd | operator | term |
+|---|---|---|---|---|---|---|
+| `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused | read tools only | refused |
+| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form), and file drops | refused | yes (local MCP's reverse socket) | yes, risky tools confirmed in candi | yes |
+| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) | yes | yes |
 
 The kind is checked when the stream opens, and each exec request again.
 
@@ -385,6 +387,8 @@ connection:
 | fwd | `jonggrang/fwd/1` | a forwarded unix socket or port (the `-R` reverse forwards [local MCP](local-mcp.md) uses) |
 | ssh | `jonggrang/ssh/1` | raw bytes to the host's `localhost:22`, for `ssh -o ProxyCommand=…` (mode `full`; `up --no-ssh` turns it off) |
 | pair | `jonggrang/pair/1` | a new device asks to be paired (see [Pairing](#pairing-and-auth)) |
+| operator | `jonggrang/operator/1` | the [operator MCP](operator-mcp.md) as JSON-RPC lines, one server per stream in the device's mode ([Client protocol](protocol.md)) |
+| term | `jonggrang/term/1` | `jonggrang attach` in a pty, with resize and exit frames (control or full; [Client protocol](protocol.md)) |
 
 Each kind is its own ALPN, so the host refuses a kind a device may not use at
 the QUIC handshake, before any byte of it is read. Every stream starts with

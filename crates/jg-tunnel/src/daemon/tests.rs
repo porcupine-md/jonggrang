@@ -601,3 +601,143 @@ async fn drop_upload_through_the_daemon_for_control_devices() {
     }
     h.d.shutdown().await;
 }
+
+/// A fake `jonggrang` for operator streams: prints its argv and the
+/// device variable, then echoes stdin (one JSON-RPC line in, one out).
+#[cfg(unix)]
+fn fake_operator(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("fake-jonggrang");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\necho \"$*\"\necho \"device=$JG_TUNNEL_DEVICE\"\nexec cat\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn operator_stream_runs_the_operator_server_in_the_device_mode() {
+    use tokio::io::AsyncBufReadExt;
+    let bin = tempfile::tempdir().unwrap();
+    let exe = fake_operator(bin.path());
+    let h = host_with(Duration::from_secs(10), |cfg| {
+        cfg.exe = exe;
+        cfg.operator_projects = vec!["/srv/p".into()];
+    })
+    .await;
+    let ticket = h.d.ticket();
+    for mode in [Mode::ReadOnly, Mode::Control, Mode::Full] {
+        let c = paired(&h, mode).await;
+        let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Operator)
+            .await
+            .unwrap();
+        let mut s = Tunnel::open_on(conn.clone(), StreamKind::Operator)
+            .await
+            .unwrap();
+        s.send
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let mut r = BufReader::new(s.recv);
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+            let mut l = String::new();
+            tokio::time::timeout(Duration::from_secs(10), r.read_line(&mut l))
+                .await
+                .unwrap()
+                .unwrap();
+            lines.push(l);
+        }
+        assert_eq!(
+            lines[0].trim(),
+            format!("mcp --operator --mode {mode} --project /srv/p")
+        );
+        let short = &c.id().to_string()[..10];
+        assert_eq!(lines[1].trim(), format!("device=dev ({short})"));
+        assert!(lines[2].contains("\"ping\""), "{lines:?}");
+        s.send.finish().unwrap();
+        conn.close(CLOSE_DONE.into(), b"done");
+    }
+    let ops = events(&h, "operator");
+    assert_eq!(ops.len(), 3);
+    assert_eq!(ops[0].mode.as_deref(), Some("read-only"));
+    h.d.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn term_stream_needs_control_and_runs_in_a_pty() {
+    use tokio::io::AsyncWriteExt;
+    let h = host_with(Duration::from_secs(10), |cfg| {
+        cfg.term_cmd = Some(vec![
+            "sh".into(),
+            "-c".into(),
+            "stty size; read x; echo \"in:$x\"; exit 7".into(),
+        ]);
+    })
+    .await;
+    let ticket = h.d.ticket();
+
+    // Read-only: refused at the connection, with the reason.
+    let c = paired(&h, Mode::ReadOnly).await;
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Term)
+        .await
+        .unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(10), conn.closed())
+        .await
+        .unwrap();
+    assert!(
+        crate::client::describe_close(&reason).contains("needs mode control"),
+        "{reason}"
+    );
+
+    // Control: a pty of the asked size, input, output and the exit status.
+    let c = paired(&h, Mode::Control).await;
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Term)
+        .await
+        .unwrap();
+    let mut s = Tunnel::open_on(conn.clone(), StreamKind::Term)
+        .await
+        .unwrap();
+    wire::write_json(
+        &mut s.send,
+        &TermRequest {
+            cols: 90,
+            rows: 33,
+            session: None,
+            term: None,
+        },
+    )
+    .await
+    .unwrap();
+    wire::write_frame(&mut s.send, wire::TAG_DATA, b"abc\n")
+        .await
+        .unwrap();
+    s.send.flush().await.unwrap();
+    let mut text = Vec::new();
+    let mut code = None;
+    loop {
+        let f = tokio::time::timeout(Duration::from_secs(10), wire::read_frame(&mut s.recv))
+            .await
+            .unwrap()
+            .unwrap();
+        match f {
+            Some((wire::TAG_DATA, d)) => text.extend_from_slice(&d),
+            Some((wire::TAG_EXIT, d)) => {
+                code = Some(i32::from_be_bytes([d[0], d[1], d[2], d[3]]));
+            }
+            Some((t, d)) => panic!("frame {t}: {}", String::from_utf8_lossy(&d)),
+            None => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&text);
+    assert_eq!(code, Some(7), "{text}");
+    assert!(text.contains("33 90"), "{text}");
+    assert!(text.contains("in:abc"), "{text}");
+    assert_eq!(events(&h, "term").len(), 1);
+    conn.close(CLOSE_DONE.into(), b"done");
+    h.d.shutdown().await;
+}

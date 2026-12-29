@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
 use crate::store::{log_event, now, Device, Devices, Event, TunnelDir};
-use crate::wire::{self, CandiRequest, PairReply, PairRequest};
+use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
 use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
 
 /// Connection close codes the host uses (the reason text says the rest).
@@ -66,6 +66,12 @@ pub struct DaemonConfig {
     /// Where the drop dir `jonggrang-drop-<uid>` goes; `None`:
     /// `$XDG_RUNTIME_DIR`, else `/tmp` (as over ssh).
     pub drop_base: Option<PathBuf>,
+    /// The projects operator streams may see (`--project` of `jonggrang
+    /// mcp --operator`); empty: the operator's own config decides.
+    pub operator_projects: Vec<PathBuf>,
+    /// What a term stream runs instead of `jonggrang attach [--session S]`
+    /// (tests); the request's session is then ignored.
+    pub term_cmd: Option<Vec<std::ffi::OsString>>,
 }
 
 impl DaemonConfig {
@@ -81,6 +87,8 @@ impl DaemonConfig {
             exe: std::env::current_exe().unwrap_or_else(|_| "jonggrang".into()),
             fwd_root: None,
             drop_base: None,
+            operator_projects: Vec::new(),
+            term_cmd: None,
         }
     }
 }
@@ -706,8 +714,106 @@ async fn handle_stream(
         StreamKind::Fwd => crate::fwd::serve(conn, d.inner.cfg.fwd_root.clone(), send, r).await,
         #[cfg(not(unix))]
         StreamKind::Fwd => Ok(()),
+        StreamKind::Operator => {
+            // The mode now, not at connect time.
+            let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
+                return Ok(());
+            };
+            let mut cmd = tokio::process::Command::new(&d.inner.cfg.exe);
+            cmd.args(operator_args(&d.inner.cfg, mode));
+            cmd.env(DEVICE_ENV, format!("{} ({})", dev.name, short_id(&dev.id)));
+            for k in ["JG_AGENT", "JG_ROLE", "JG_ROOT", "JG_KIND"] {
+                cmd.env_remove(k);
+            }
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .context("starting the operator server")?;
+            d.log(
+                Event::new("operator")
+                    .device(&dev.id)
+                    .name(&dev.name)
+                    .kind(kind)
+                    .mode(mode),
+            );
+            let mut stdin = child.stdin.take().context("stdin")?;
+            let mut stdout = child.stdout.take().context("stdout")?;
+            let up = async {
+                let _ = tokio::io::copy(&mut r, &mut stdin).await;
+                drop(stdin);
+            };
+            let down = async {
+                let _ = tokio::io::copy(&mut stdout, &mut send).await;
+                let _ = send.finish();
+            };
+            tokio::join!(up, down);
+            let _ = child.wait().await;
+            Ok(())
+        }
+        #[cfg(unix)]
+        StreamKind::Term => {
+            let req: TermRequest =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            d.log(
+                Event::new("term")
+                    .device(&dev.id)
+                    .name(&dev.name)
+                    .kind(kind)
+                    .mode(dev.mode),
+            );
+            let argv = term_argv(&d.inner.cfg, &req);
+            crate::term::serve(argv, req, r, &mut send).await?;
+            let _ = send.finish();
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        StreamKind::Term => {
+            let msg = "the term stream is not supported on this host";
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            Ok(())
+        }
         StreamKind::Pair => Ok(()),
     }
+}
+
+/// The variable an operator stream's server finds the device in, for its
+/// event log and confirm prompts (`name (id prefix)`).
+pub const DEVICE_ENV: &str = "JG_TUNNEL_DEVICE";
+
+fn short_id(id: &str) -> &str {
+    id.get(..10).unwrap_or(id)
+}
+
+/// `jonggrang mcp --operator …` for a device in `mode`.
+pub fn operator_args(cfg: &DaemonConfig, mode: Mode) -> Vec<String> {
+    let mut v = vec![
+        "mcp".to_string(),
+        "--operator".to_string(),
+        "--mode".to_string(),
+        mode.as_str().to_string(),
+    ];
+    for p in &cfg.operator_projects {
+        v.push("--project".into());
+        v.push(p.display().to_string());
+    }
+    v
+}
+
+/// What a term stream runs: `jonggrang attach [--session S]`.
+pub fn term_argv(cfg: &DaemonConfig, req: &TermRequest) -> Vec<std::ffi::OsString> {
+    if let Some(c) = &cfg.term_cmd {
+        return c.clone();
+    }
+    let mut v: Vec<std::ffi::OsString> = vec![cfg.exe.clone().into(), "attach".into()];
+    if let Some(s) = &req.session {
+        v.push("--session".into());
+        v.push(s.into());
+    }
+    v
 }
 
 /// Largest dropped file the host takes (as candi's client limit).
@@ -919,7 +1025,7 @@ async fn run_exec(
     Ok(())
 }
 
-fn exit_code(s: std::process::ExitStatus) -> i32 {
+pub(crate) fn exit_code(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;

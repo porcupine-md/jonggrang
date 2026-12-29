@@ -15,7 +15,8 @@ use crate::proto::StreamKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
-    /// Look only. No exec, no forwards. candi attach needs a read-only
+    /// Look only: the operator stream with only its read tools. No exec, no
+    /// forwards, no terminal. candi attach needs a read-only
     /// attach in candi's protocol, which it has not yet: refused for now.
     ReadOnly,
     /// candi attach and the allowlisted jonggrang commands ([`CONTROL_COMMANDS`]).
@@ -73,7 +74,9 @@ pub fn check_kind(mode: Option<Mode>, kind: StreamKind, ssh: bool) -> Result<(),
         };
     };
     match (kind, mode) {
-        (Pair, _) => Ok(()),
+        (Pair | Operator, _) => Ok(()),
+        (Term, Mode::ReadOnly) => Err("the term stream needs mode control or full".into()),
+        (Term, Mode::Control | Mode::Full) => Ok(()),
         (Candi, Mode::ReadOnly) => {
             Err("read-only devices cannot attach yet (candi has no read-only attach)".into())
         }
@@ -145,6 +148,14 @@ mod tests {
             (None, Exec, true, false),
             (None, Fwd, true, false),
             (None, Ssh, true, false),
+            (None, Operator, true, false),
+            (None, Term, true, false),
+            (Some(Mode::ReadOnly), Operator, false, true),
+            (Some(Mode::ReadOnly), Term, false, false),
+            (Some(Mode::Control), Operator, false, true),
+            (Some(Mode::Control), Term, false, true),
+            (Some(Mode::Full), Operator, false, true),
+            (Some(Mode::Full), Term, false, true),
             (Some(Mode::ReadOnly), Pair, false, true),
             (Some(Mode::ReadOnly), Candi, true, false),
             (Some(Mode::ReadOnly), Exec, true, false),

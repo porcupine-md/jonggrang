@@ -9,6 +9,16 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- Client protocol 1 ([docs/protocol.md](docs/protocol.md)), the first SDK
+  step: the tunnel daemon serves two new stream kinds for your own
+  clients. **operator** (`jonggrang/operator/1`) is the operator MCP as
+  JSON-RPC lines, one server per stream, in the device's tunnel mode and
+  scoped by the new `tunnel up --project`; calls are logged with the
+  device. **term** (`jonggrang/term/1`) runs `jonggrang attach` in a pty,
+  with resize and exit frames (control or full only).
+  `jonggrang tunnel connect <machine> --operator` gives any stdio MCP
+  client a remote host.
+
 - `jonggrang tunnel` is done (step 6 of 6): remote access to a host's teams
   over iroh with no sshd and no open port. New e2e scenario `tunnel`
   (`jonggrang e2e run tunnel`, about 10 s, relays off, all on one machine

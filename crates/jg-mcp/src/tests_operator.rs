@@ -14,6 +14,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>, log: Option<PathBuf>) -> OperatorConf
         projects,
         candi_call: false,
         log_file: log,
+        device: None,
         confirm_timeout: std::time::Duration::from_secs(120),
     }
 }
@@ -269,6 +270,32 @@ fn project_less_calls_go_to_the_session_log() {
     assert_eq!(lines[0]["tool"], "projects_list");
     assert_eq!(lines[1]["ok"], false);
     assert_eq!(lines[1]["session"], "scratch-op");
+    assert!(lines[0].get("device").is_none());
+}
+
+#[test]
+fn tunnel_device_is_logged_and_named_in_prompts() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("operator.ndjson");
+    let fake = FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |x: &[String]| fake.run(x);
+    let mut c = cfg(Mode::ReadOnly, vec![], Some(log.clone()));
+    c.device = Some("phone (abcdef0123)".into());
+    let op = Operator::new(c, &run);
+    assert_eq!(*op.client.borrow(), "tunnel device phone (abcdef0123)");
+    // The client cannot hide the device behind its own name.
+    op.set_client("hermes");
+    assert_eq!(
+        *op.client.borrow(),
+        "hermes (tunnel device phone (abcdef0123))"
+    );
+    op.call("projects_list", &Map::new()).unwrap();
+    let line: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+    assert_eq!(line["device"], "phone (abcdef0123)");
+    assert_eq!(line["client"], "hermes (tunnel device phone (abcdef0123))");
 }
 
 #[test]

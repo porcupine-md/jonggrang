@@ -28,15 +28,23 @@ pub enum StreamKind {
     Ssh,
     /// Device pairing: a new device presents a pairing code to be approved.
     Pair,
+    /// The operator API: newline-delimited MCP JSON-RPC to one operator
+    /// server (`jonggrang mcp --operator`) per stream, in the device's mode.
+    Operator,
+    /// A terminal: `jonggrang attach` in a pty on the host, with resize and
+    /// exit frames (docs/protocol.md).
+    Term,
 }
 
 impl StreamKind {
-    pub const ALL: [StreamKind; 5] = [
+    pub const ALL: [StreamKind; 7] = [
         StreamKind::Candi,
         StreamKind::Exec,
         StreamKind::Fwd,
         StreamKind::Ssh,
         StreamKind::Pair,
+        StreamKind::Operator,
+        StreamKind::Term,
     ];
 
     /// The ALPN for this kind, e.g. `jonggrang/candi/1`.
@@ -47,6 +55,8 @@ impl StreamKind {
             StreamKind::Fwd => b"jonggrang/fwd/1",
             StreamKind::Ssh => b"jonggrang/ssh/1",
             StreamKind::Pair => b"jonggrang/pair/1",
+            StreamKind::Operator => b"jonggrang/operator/1",
+            StreamKind::Term => b"jonggrang/term/1",
         }
     }
 
@@ -61,6 +71,8 @@ impl StreamKind {
             StreamKind::Fwd => "fwd",
             StreamKind::Ssh => "ssh",
             StreamKind::Pair => "pair",
+            StreamKind::Operator => "operator",
+            StreamKind::Term => "term",
         }
     }
 }

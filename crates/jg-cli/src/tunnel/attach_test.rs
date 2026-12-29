@@ -16,7 +16,7 @@ use jg_tunnel::Relay;
 
 /// The `jonggrang` binary next to this test binary (`cargo build -p
 /// jg-cli` makes it; the gate builds first).
-fn built_binary() -> Option<PathBuf> {
+pub(super) fn built_binary() -> Option<PathBuf> {
     // `target/debug/deps/…` or `target/debug/build/jg-cli/<hash>/out/…`.
     let exe = std::env::current_exe().ok()?;
     exe.ancestors()
@@ -26,7 +26,7 @@ fn built_binary() -> Option<PathBuf> {
 }
 
 /// Variables that would point a child at the user's own team or session.
-fn scrub(c: &mut Command) {
+pub(super) fn scrub(c: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy().into_owned();
         if k.starts_with("CANDI_")
@@ -39,16 +39,19 @@ fn scrub(c: &mut Command) {
     }
 }
 
-struct Sandbox {
-    base: PathBuf,
-    bin: PathBuf,
-    session: String,
+pub(super) struct Sandbox {
+    pub(super) base: PathBuf,
+    pub(super) bin: PathBuf,
+    pub(super) session: String,
 }
 
 impl Sandbox {
-    fn new(bin: PathBuf) -> Sandbox {
+    pub(super) fn new(bin: PathBuf) -> Sandbox {
+        // Tests in this binary run in parallel: a counter keeps them apart.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let id = format!(
-            "{:08x}",
+            "{:08x}{n}",
             std::process::id() ^ (jg_tunnel::store::now() as u32)
         );
         let base = PathBuf::from("/tmp").join(format!("jg-tun-{id}"));
@@ -70,7 +73,7 @@ impl Sandbox {
     }
 
     /// The host's `jonggrang`: the built binary in the sandbox dirs.
-    fn host_exe(&self) -> PathBuf {
+    pub(super) fn host_exe(&self) -> PathBuf {
         let p = self.base.join("host-jonggrang");
         let script = format!(
             "#!/bin/sh\nXDG_CONFIG_HOME='{c}' XDG_STATE_HOME='{s}' exec '{b}' \"$@\"\n",
@@ -84,7 +87,7 @@ impl Sandbox {
         p
     }
 
-    fn client_dir(&self) -> TunnelDir {
+    pub(super) fn client_dir(&self) -> TunnelDir {
         TunnelDir::new(self.base.join("client").join("jonggrang").join("tunnel"))
     }
 
@@ -100,13 +103,13 @@ impl Sandbox {
     }
 
     /// A host-side command, run directly (not through the tunnel).
-    fn host(&self, args: &[&str]) -> std::process::Output {
+    pub(super) fn host(&self, args: &[&str]) -> std::process::Output {
         let mut c = Command::new(self.host_exe());
         scrub(&mut c);
         c.args(args).stdin(Stdio::null()).output().unwrap()
     }
 
-    fn session_running(&self) -> bool {
+    pub(super) fn session_running(&self) -> bool {
         let out = self.host(&["runtime", "session", "list", "--json"]);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         v["sessions"].as_array().is_some_and(|a| {
@@ -123,7 +126,7 @@ impl Drop for Sandbox {
     }
 }
 
-fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
+pub(super) fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(start.elapsed() < limit, "timed out waiting for {what}");
@@ -131,11 +134,11 @@ fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
-fn text(b: &[u8]) -> String {
+pub(super) fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn pair(host: &TunnelDir, client: &TunnelDir, d: &Daemon, mode: Mode) {
+pub(super) fn pair(host: &TunnelDir, client: &TunnelDir, d: &Daemon, mode: Mode) {
     client.ensure().unwrap();
     let key = jg_tunnel::load_or_create_secret_key(&client.device_key()).unwrap();
     let mut ds = Devices::default();

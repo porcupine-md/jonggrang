@@ -400,8 +400,19 @@ pub async fn exec(
 /// `conn` and pipes `input` up and the host's sshd bytes down to `output`
 /// until both sides end. A refusal (mode not `full`, ssh off on the host)
 /// comes back as an error naming the reason.
-pub async fn proxy<R, W>(
+pub async fn proxy<R, W>(conn: iroh::endpoint::Connection, input: R, output: W) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    proxy_kind(conn, StreamKind::Ssh, input, output).await
+}
+
+/// [`proxy`] for any raw-bytes stream kind: `ssh`, or `operator`
+/// (`tunnel connect --operator`: newline-delimited JSON-RPC).
+pub async fn proxy_kind<R, W>(
     conn: iroh::endpoint::Connection,
+    kind: StreamKind,
     mut input: R,
     mut output: W,
 ) -> Result<()>
@@ -413,9 +424,7 @@ where
         Some(c) => anyhow!("{}", describe_close(&c)),
         None => e,
     };
-    let s = Tunnel::open_on(conn.clone(), StreamKind::Ssh)
-        .await
-        .map_err(closed)?;
+    let s = Tunnel::open_on(conn.clone(), kind).await.map_err(closed)?;
     let mut send = s.send;
     let up = tokio::spawn(async move {
         let mut buf = vec![0u8; 32 * 1024];
@@ -440,7 +449,7 @@ where
             Ok(Some(n)) => {
                 got_any = true;
                 if let Err(e) = output.write_all(&buf[..n]).await {
-                    break Err(anyhow!("writing to the ssh client: {e}"));
+                    break Err(anyhow!("writing to the {kind} client: {e}"));
                 }
                 let _ = output.flush().await;
             }
@@ -448,8 +457,8 @@ where
             Err(e) => {
                 break Err(match conn.close_reason() {
                     Some(c) => anyhow!("{}", describe_close(&c)),
-                    None if got_any => anyhow!("the ssh stream broke: {e}"),
-                    None => anyhow!("the host closed the ssh stream: {e}"),
+                    None if got_any => anyhow!("the {kind} stream broke: {e}"),
+                    None => anyhow!("the host closed the {kind} stream: {e}"),
                 })
             }
         }

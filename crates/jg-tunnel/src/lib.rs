@@ -22,6 +22,8 @@ pub mod keys;
 pub mod mode;
 pub mod proto;
 pub mod store;
+#[cfg(unix)]
+pub mod term;
 pub mod wire;
 
 use std::fmt;
@@ -368,6 +370,13 @@ pub fn ssh_shim_blocking(dir: &store::TunnelDir, args: &[String]) -> i32 {
 /// over the ssh stream. Returns the exit status (255 and a message on
 /// stderr for a transport failure or refusal, as ssh's proxy does).
 pub fn connect_ssh_blocking(dir: &store::TunnelDir, host: &str) -> i32 {
+    connect_blocking(dir, host, StreamKind::Ssh)
+}
+
+/// `tunnel connect <machine> --ssh|--operator`, blocking: pipes stdin and
+/// stdout to the host's `kind` stream (a raw-bytes kind: ssh or
+/// operator). Exit status as [`connect_ssh_blocking`].
+pub fn connect_blocking(dir: &store::TunnelDir, host: &str, kind: StreamKind) -> i32 {
     let run = || -> Result<()> {
         let machines = store::Machines::load(&dir.machines())?;
         let (_, ticket) = client::resolve_machine(&machines, host)?;
@@ -381,8 +390,9 @@ pub fn connect_ssh_blocking(dir: &store::TunnelDir, host: &str) -> i32 {
             .build()?;
         let r = rt.block_on(async {
             let t = Tunnel::bind(key, client_config(&ticket)).await?;
-            let conn = client::dial_kind(&t, &ticket, StreamKind::Ssh).await?;
-            let r = client::proxy(conn.clone(), tokio::io::stdin(), tokio::io::stdout()).await;
+            let conn = client::dial_kind(&t, &ticket, kind).await?;
+            let r = client::proxy_kind(conn.clone(), kind, tokio::io::stdin(), tokio::io::stdout())
+                .await;
             conn.close(daemon::CLOSE_DONE.into(), b"done");
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), t.close()).await;
             r
