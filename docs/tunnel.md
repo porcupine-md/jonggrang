@@ -600,6 +600,12 @@ Plan: a lightweight transport that carries the same `proto` layer:
 - the same pairing messages and allowlist; such devices would mostly get
   `read-only`.
 
+Step 1 is done: `jonggrang-sdk-core` (`no_std`) carries the protocol
+types and the lite handshake, `Noise_IK_25519_ChaChaPoly_SHA256` over plain
+TCP on the LAN or a VPN, no relay ([Lite transport](protocol.md#lite-transport-embedded-clients),
+[SDKs: core crate](sdk.md#core-crate-no_std)). Next: the C SDK and the
+host-side listener.
+
 A rough budget for the device side: Noise with ChaCha20-Poly1305 plus a TLS
 WebSocket client fits in tens of KB of RAM. The host-side listener for this
 transport is a later step. iroh 1.7 also has an

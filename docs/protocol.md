@@ -20,6 +20,9 @@ The protocol adds no new API: the operator stream is the
 - **Device key**: each client has its own ed25519 key, and its endpoint
   id is the device id. Keep it private and reuse it: the host allowlists
   ids, not passwords.
+- **Lite transport**: devices that cannot run iroh use plain TCP with a
+  Noise handshake on the same device key
+  ([Lite transport](#lite-transport-embedded-clients)).
 - **One ALPN per connection**: the connection's ALPN is its stream kind
   (table below). A client may open several bidirectional streams on one
   connection; each one starts with the 4-byte header `JGT\x01`, written
@@ -101,6 +104,75 @@ in a pty of that size. Both directions then carry frames of the form
 To detach, finish the send side or close the connection. The host sends
 SIGHUP to the attach (SIGKILL 3 s later); the candi session keeps running.
 
+## Lite transport (embedded clients)
+
+iroh cannot run on ESP32-class devices, so they use the lite transport:
+plain TCP to the host over the LAN or a VPN (no relay), one stream per
+connection, authenticated with the same ed25519 device key. The host-side
+listener is a later step; the handshake and records below are final for
+protocol 1 and implemented by `jonggrang-sdk-core`
+([SDKs: core crate](sdk.md#core-crate-no_std)).
+
+**Handshake**: `Noise_IK_25519_ChaChaPoly_SHA256` (Noise revision 34,
+standard: the tests check it byte for byte against the `snow` crate) with
+the prologue `jonggrang-lite/1`.
+
+- **Keys**: both static keys are the ed25519 keys converted to X25519. The
+  private scalar is the clamped first 32 bytes of SHA-512(seed), the same
+  scalar ed25519 signs with; the public key is the Edwards point in
+  Montgomery form. The device knows the host's static key from the host
+  id in its ticket, so the handshake is one round trip.
+- **Framing**: every message, in the handshake and after it, travels as
+  `[len u16 BE][message]`, at most 65535 bytes.
+
+```text
+<- s                          host static (from the ticket)
+-> e, es, s, ss   Hello       device -> host
+<- e, ee, se      Reply       host -> device
+```
+
+**Hello** (the first message's payload, encrypted):
+`[version u8 = 1][device id: ed25519 public key, 32][max record u16 BE][alpn len u8][alpn]`.
+The ALPN names the stream kind (`jonggrang/operator/1`, ...; table
+above). The host checks that the device id converts to the X25519 static
+key the handshake proved; a mismatch fails the handshake. Then it applies
+the allowlist and modes as for iroh (`pair` is open to unpaired devices).
+`max record` is the largest transport message the device accepts, 1024 to
+65535: size the receive buffer by it.
+
+**Reply** (the second message's payload, encrypted):
+`[code u32 BE][max record u16 BE][reason UTF-8]`. Code 0 accepts the
+stream. Any other code is a close code from [Errors](#errors) with its
+reason; the host then closes the connection.
+
+**Records**: after the handshake each message is one ChaCha20-Poly1305
+record (Noise transport keys, nonces counting up from 0 in each
+direction). Its plaintext is `[type u8][body]`:
+
+| Type | Body |
+|---|---|
+| 0 data | stream bytes |
+| 1 close | `[code u32 BE][reason UTF-8]`: the connection ends (the close codes of [Errors](#errors)) |
+
+Never send a record longer than the peer's `max record`. The stream
+inside the data records is exactly the iroh stream: the opener writes
+`JGT\x01`, then the kind's protocol from this page (operator JSON-RPC
+lines, the pair request, the term request and frames).
+
+**Security notes**: the device must take its ephemeral key from a real
+random source (the ESP32 hardware RNG) and never reuse it. As in any
+Noise IK handshake, the first message can be replayed and its payload
+(device id, ALPN) lacks forward secrecy against a later theft of the
+host key; a replay cannot finish the handshake, so the host acts only
+after the Reply, on the first data record. An ed25519 id and its negation
+share one X25519 key; only the holder of the private key can claim
+either, so this grants nothing.
+
+**Memory on the device**: the handshake state is a few hundred bytes, an
+established transport under 100 bytes plus one receive buffer of
+`max record` bytes (1 KiB is enough for operator calls with small
+results; announce more for large tool results).
+
 ## Errors
 
 The host refuses a stream kind by closing the whole connection with an
@@ -119,7 +191,8 @@ Show the reason text to the user.
 ## Versions and compatibility
 
 - **Protocol 1** is the set of `/1` ALPNs above, the stream header
-  `JGT\x01`, and the framing on this page.
+  `JGT\x01`, the framing on this page and the lite handshake
+  (prologue `jonggrang-lite/1`, Hello version 1).
 - **Within 1**, changes are additive only. New optional request fields,
   new frame tags, new operator tools and new optional tool arguments may
   appear. Clients must ignore frame tags and JSON fields they do not know.

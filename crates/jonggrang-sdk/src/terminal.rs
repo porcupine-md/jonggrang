@@ -2,68 +2,29 @@
 //! with input, output, resize and the exit status.
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use serde::Serialize;
 
 use crate::client::conn_error;
 use crate::error::{close, Error, Result};
 use crate::wire;
 
-/// What to open with [`crate::Session::terminal_with`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TermOptions {
-    /// Columns, at least 1.
-    pub cols: u16,
-    /// Rows, at least 1.
-    pub rows: u16,
-    /// A candi session name (letters, digits, `-`, `_`, `.`); `None`:
-    /// the one `attach` picks.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    /// `$TERM` for the pty (default `xterm-256color`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub term: Option<String>,
-}
+/// What to open with [`crate::Session::terminal_with`]: size, candi
+/// session and `$TERM` (`TermOptions::new(cols, rows).session(..).term(..)`).
+pub use jonggrang_sdk_core::TermRequest as TermOptions;
 
-impl TermOptions {
-    /// `cols` × `rows`, default session and `$TERM`.
-    pub fn new(cols: u16, rows: u16) -> Self {
-        TermOptions {
-            cols,
-            rows,
-            session: None,
-            term: None,
+/// Checks the size and session name before dialing.
+pub(crate) fn check(opts: &TermOptions) -> Result<()> {
+    if opts.cols == 0 || opts.rows == 0 {
+        return Err(Error::Invalid(format!(
+            "terminal size {}x{} (both must be at least 1)",
+            opts.cols, opts.rows
+        )));
+    }
+    if let Some(s) = &opts.session {
+        if !TermOptions::valid_session(s) {
+            return Err(Error::Invalid(format!("candi session name {s:?}")));
         }
     }
-
-    /// Attach to this candi session.
-    pub fn session(mut self, name: impl Into<String>) -> Self {
-        self.session = Some(name.into());
-        self
-    }
-
-    /// Use this `$TERM`.
-    pub fn term(mut self, term: impl Into<String>) -> Self {
-        self.term = Some(term.into());
-        self
-    }
-
-    pub(crate) fn check(&self) -> Result<()> {
-        if self.cols == 0 || self.rows == 0 {
-            return Err(Error::Invalid(format!(
-                "terminal size {}x{} (both must be at least 1)",
-                self.cols, self.rows
-            )));
-        }
-        if let Some(s) = &self.session {
-            let ok = !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            if !ok {
-                return Err(Error::Invalid(format!("candi session name {s:?}")));
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// What the host sent on a terminal.
@@ -228,13 +189,10 @@ mod tests {
 
     #[test]
     fn options_are_checked_and_serialised() {
-        assert!(TermOptions::new(0, 10).check().is_err());
-        assert!(TermOptions::new(80, 24)
-            .session("bad name")
-            .check()
-            .is_err());
+        assert!(check(&TermOptions::new(0, 10)).is_err());
+        assert!(check(&TermOptions::new(80, 24).session("bad name")).is_err());
         let o = TermOptions::new(80, 24).session("work-1").term("xterm");
-        o.check().unwrap();
+        check(&o).unwrap();
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
             serde_json::json!({"cols": 80, "rows": 24, "session": "work-1", "term": "xterm"})

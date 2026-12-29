@@ -24,91 +24,20 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
 };
 
-use crate::mode::Mode;
-
-pub const TAG_STDOUT: u8 = 1;
-pub const TAG_STDERR: u8 = 2;
-pub const TAG_EXIT: u8 = 3;
-pub const TAG_ERROR: u8 = 4;
-/// Term streams: terminal bytes, both ways (same value as [`TAG_STDOUT`]).
-pub const TAG_DATA: u8 = 1;
-/// Term streams, client to host: the new size, cols u16 BE then rows u16 BE.
-pub const TAG_RESIZE: u8 = 5;
+pub use jonggrang_sdk_core::frame::{
+    parse_resize, resize_payload, MAX_FRAME, TAG_DATA, TAG_ERROR, TAG_EXIT, TAG_RESIZE, TAG_STDERR,
+    TAG_STDOUT,
+};
+pub use jonggrang_sdk_core::{PairReply, PairRequest, TermRequest};
 
 /// Longest request line.
-pub const MAX_LINE: usize = 64 * 1024;
-/// Longest frame payload.
-pub const MAX_FRAME: usize = 1 << 20;
-
-/// A new device asks to be paired.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairRequest {
-    /// The one-time code `tunnel pair` printed on the host.
-    pub code: String,
-    /// The device's name, shown to whoever approves.
-    pub name: String,
-}
-
-/// The host's answer to a [`PairRequest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairReply {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl PairReply {
-    pub fn refused(why: impl Into<String>) -> Self {
-        PairReply {
-            ok: false,
-            mode: None,
-            expires: None,
-            error: Some(why.into()),
-        }
-    }
-}
+pub const MAX_LINE: usize = jonggrang_sdk_core::frame::MAX_REQUEST_LINE;
 
 /// What a candi stream runs on the host: `jonggrang runtime <args…>`,
 /// its stdin and stdout piped raw over the stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandiRequest {
     pub args: Vec<String>,
-}
-
-/// What a term stream runs on the host: `jonggrang attach [--session S]`
-/// in a pty of this size.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TermRequest {
-    pub cols: u16,
-    pub rows: u16,
-    /// The candi session to attach to (default: the one `attach` picks).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    /// `$TERM` for the pty (default `xterm-256color`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub term: Option<String>,
-}
-
-/// A [`TAG_RESIZE`] payload.
-pub fn resize_payload(cols: u16, rows: u16) -> [u8; 4] {
-    let mut p = [0u8; 4];
-    p[..2].copy_from_slice(&cols.to_be_bytes());
-    p[2..].copy_from_slice(&rows.to_be_bytes());
-    p
-}
-
-/// Parses a [`TAG_RESIZE`] payload: `(cols, rows)`.
-pub fn parse_resize(p: &[u8]) -> Option<(u16, u16)> {
-    (p.len() == 4).then(|| {
-        (
-            u16::from_be_bytes([p[0], p[1]]),
-            u16::from_be_bytes([p[2], p[3]]),
-        )
-    })
 }
 
 /// Reads one `\n`-terminated JSON line (at most [`MAX_LINE`] bytes).

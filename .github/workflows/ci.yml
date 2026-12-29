@@ -98,6 +98,12 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace
 
+      # jonggrang-sdk-core is no_std: it must build for a bare-metal target.
+      - name: SDK core builds no_std
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo build --locked -p jonggrang-sdk-core --target thumbv7em-none-eabihf
+
       - name: candi library tests
         working-directory: candi
         run: cargo test --locked --lib

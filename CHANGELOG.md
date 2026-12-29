@@ -9,6 +9,16 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- `jonggrang-sdk-core` ([docs/sdk.md](docs/sdk.md#core-crate-no_std)),
+  the first embedded SDK step: a `no_std` + `alloc` crate with the
+  protocol's stream kinds, frames, pairing and term messages, operator
+  JSON-RPC types, and the lite transport's handshake
+  (`Noise_IK_25519_ChaChaPoly_SHA256` on the ed25519 device key, specified
+  in [docs/protocol.md](docs/protocol.md#lite-transport-embedded-clients))
+  for devices such as the ESP32 that cannot run iroh. `jonggrang-sdk` and
+  the tunnel daemon now share these types (no behaviour change over iroh).
+  CI builds it for `thumbv7em-none-eabihf`.
+
 - Rust SDK `jonggrang-sdk` ([docs/sdk.md](docs/sdk.md)), the second SDK
   step: a publishable crate that pairs a device (`Client::pair`), connects
   (`Client::connect`), calls the operator tools as typed methods (board,

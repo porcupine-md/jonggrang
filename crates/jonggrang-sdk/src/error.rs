@@ -3,18 +3,7 @@
 use iroh::endpoint::ConnectionError;
 
 /// The close codes a host uses (docs/protocol.md, Errors).
-pub mod close {
-    /// Closed normally.
-    pub const DONE: u32 = 0;
-    /// Refused: not paired, pairing expired, mode too low, kind off, unknown ALPN.
-    pub const REFUSED: u32 = 1;
-    /// Revoked by the host, or the pairing expired while connected.
-    pub const REVOKED: u32 = 2;
-    /// The host changed this device's mode: reconnect.
-    pub const MODE_CHANGED: u32 = 3;
-    /// The host daemon stopped.
-    pub const SHUTDOWN: u32 = 4;
-}
+pub use jonggrang_sdk_core::close;
 
 /// A `Result` with this crate's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;

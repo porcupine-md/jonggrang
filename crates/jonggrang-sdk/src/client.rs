@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, RelayMode, RelayUrl};
-use serde::{Deserialize, Serialize};
 use tokio::io::BufReader;
 
-use crate::device::{now, DeviceKey, Machine, Mode, Ticket};
+use crate::device::{now, DeviceKey, Machine, Ticket};
 use crate::error::{close, dial_error, Error, Result};
 use crate::operator::Operator;
 use crate::terminal::{TermOptions, Terminal};
@@ -58,23 +57,9 @@ pub struct Client {
     name: String,
 }
 
-/// The result of a successful pairing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairReply {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PairRequest<'a> {
-    code: &'a str,
-    name: &'a str,
-}
+/// The host's answer to a pairing request.
+pub use jonggrang_sdk_core::PairReply;
+use jonggrang_sdk_core::PairRequest;
 
 impl Client {
     /// A client with this device key (see [`crate::FileStore`]).
@@ -168,8 +153,8 @@ impl Client {
         let conn = dial(ep, ticket, ALPN_PAIR).await?;
         let (mut send, recv) = open(&conn).await?;
         let req = PairRequest {
-            code,
-            name: device_name,
+            code: code.into(),
+            name: device_name.into(),
         };
         if let Err(e) = wire::write_json(&mut send, &req).await {
             return Err(conn_error(&conn, Error::Closed(e.to_string())).await);
@@ -254,7 +239,7 @@ impl Session {
 
     /// As [`Session::terminal`], with a candi session name and `$TERM`.
     pub async fn terminal_with(&self, opts: TermOptions) -> Result<Terminal> {
-        opts.check()?;
+        crate::terminal::check(&opts)?;
         let conn = dial(&self.ep, &self.ticket, ALPN_TERM).await?;
         let (send, recv) = open(&conn).await?;
         Terminal::start(conn, send, recv, &opts).await

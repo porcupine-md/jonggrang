@@ -10,12 +10,14 @@ homepage = "https://github.com/porcupine-md/jonggrang/blob/main/docs/sdk.md"
 documentation = "https://docs.rs/jonggrang-sdk"
 keywords = ["jonggrang", "iroh", "mcp", "agents", "sdk"]
 categories = ["api-bindings", "network-programming", "asynchronous"]
-# Only what a client needs: the crate speaks the wire protocol
-# (docs/protocol.md) itself and depends on no unpublished jonggrang crate.
+# Only what a client needs: the wire protocol (docs/protocol.md) comes
+# from jonggrang-sdk-core; no unpublished jonggrang crate is needed.
 # tests/ stays out: it needs the unpublished host daemon (jg-tunnel).
 include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
 
 [dependencies]
+# The no_std protocol core (types and framing), published alongside.
+jonggrang-sdk-core.workspace = true
 iroh = "1.7"
 tokio = { version = "1", features = ["rt", "sync", "time", "io-util", "macros"] }
 serde = { version = "1", features = ["derive"] }

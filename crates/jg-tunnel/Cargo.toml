@@ -6,6 +6,7 @@ license.workspace = true
 description = "jonggrang tunnel: iroh (QUIC p2p) endpoint, tickets, stream kinds, the daemon, pairing and devices"
 
 [dependencies]
+jonggrang-sdk-core.workspace = true
 iroh = "1.7"
 anyhow.workspace = true
 serde.workspace = true

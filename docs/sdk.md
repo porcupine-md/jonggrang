@@ -10,6 +10,8 @@ device, drive projects, boards, reviews and candi through the
 | SDK | Status |
 |---|---|
 | Rust: [`jonggrang-sdk`](../crates/jonggrang-sdk) | available |
+| Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; no host listener yet) |
+| C (ESP-IDF, Arduino) | planned |
 | TypeScript (browser and Node, over iroh's wasm build) | planned |
 | Python | planned |
 
@@ -125,6 +127,57 @@ cargo run -p jonggrang-sdk --example watch -- <machine> task review  # stream ev
 cargo run -p jonggrang-sdk --example term -- <machine> [session]     # the candi UI
 ```
 
+## Core crate (no_std)
+
+[`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) is the
+transport-independent part of the protocol, `#![no_std]` with `alloc`, for
+embedded devices (ESP32 and similar) that reach the host over the LAN or a
+VPN. `jonggrang-sdk` and the host use the same types. It is sans-I/O: it
+turns messages into bytes and back, and your code moves them over its own
+TCP socket.
+
+| Module | What |
+|---|---|
+| `proto` | `StreamKind` and its ALPNs, `STREAM_HEADER`, the `close` codes |
+| `frame` | `[tag][len][payload]` frames (`encode`, `decode`), resize and exit payloads, JSON lines |
+| `mode`, `pair`, `term` | `Mode`, `PairRequest` / `PairReply`, `TermRequest` |
+| `rpc` | operator JSON-RPC: `Request` (`initialize`, `tool_call`, ...), `Message`, `ToolResult`, the `tools` names, `MCP_VERSIONS` |
+| `lite` | the lite handshake (`Initiator` on the device, `Responder` on the host) and the encrypted `Transport` records ([Lite transport](protocol.md#lite-transport-embedded-clients)) |
+
+A device's side of the lite handshake:
+
+```rust
+use jonggrang_sdk_core::lite::{take_message, frame_message, Initiator, Record};
+use jonggrang_sdk_core::{rpc::Request, frame::to_line, StreamKind, STREAM_HEADER};
+
+let mut hs = Initiator::new(&device_seed, &host_id, random_32_bytes())?;
+let mut out = Vec::new();
+frame_message(&hs.hello(StreamKind::Operator, 2048)?, &mut out)?;
+// send `out`, read one length-prefixed message `msg` back
+let mut t = hs.finish(&msg)?;            // Err(Refused { code, reason }) when refused
+let mut out = Vec::new();
+t.seal_data(STREAM_HEADER, &mut out)?;
+t.seal_data(&to_line(&Request::initialize(1, "esp32", "0.1"))?, &mut out)?;
+// send `out`; for each message `take_message` finds: t.open(&mut buf[s..e])? -> Record
+```
+
+The device seed is the 32-byte ed25519 secret, the same bytes as
+`DeviceKey::to_bytes` and jonggrang's `device.key`; the host id is the
+ticket's endpoint id. Memory: a handshake is a few hundred bytes of
+state, a `Transport` under 100 bytes plus one receive buffer of the
+`max record` you announce (1 KiB to 64 KiB).
+
+To check that it still builds without std:
+
+```bash
+rustup target add thumbv7em-none-eabihf
+cargo build -p jonggrang-sdk-core --target thumbv7em-none-eabihf
+```
+
+CI runs this. The C SDK (ESP-IDF, Arduino) and the host's lite listener
+are the next steps; until then the lite handshake is tested on the PC, both
+sides in one process and against the `snow` Noise implementation.
+
 ## Versioning
 
 - The crate version follows jonggrang's version. It speaks client
@@ -142,11 +195,13 @@ cargo run -p jonggrang-sdk --example term -- <machine> [session]     # the candi
 ## Publishing
 
 `jonggrang-sdk` depends only on published crates: iroh, tokio, serde,
-serde_json, data-encoding, thiserror and futures-core. It implements the
-wire protocol itself. The tests use the host daemon from the
-unpublished `jg-tunnel` crate as a path dev-dependency, which
+serde_json, data-encoding, thiserror, futures-core and
+`jonggrang-sdk-core`, which holds the wire protocol's types and framing.
+The tests use the host daemon from the unpublished `jg-tunnel` crate as a
+path dev-dependency, which
 `cargo publish` drops. Run `cargo publish -p jonggrang-sdk` from the
-workspace root.
+workspace root, after `cargo publish -p jonggrang-sdk-core` (same
+version).
 
 ## Tests
 

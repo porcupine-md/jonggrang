@@ -3,57 +3,12 @@
 //! connection arrives ([`check_kind`]) and again per exec request
 //! ([`check_exec`]). Transport-agnostic.
 
-use std::fmt;
-use std::str::FromStr;
-
-use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::proto::StreamKind;
 
-/// What a paired device may do on this host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Mode {
-    /// Look only: the operator stream with only its read tools. No exec, no
-    /// forwards, no terminal. candi attach needs a read-only
-    /// attach in candi's protocol, which it has not yet: refused for now.
-    ReadOnly,
-    /// candi attach and the allowlisted jonggrang commands ([`CONTROL_COMMANDS`]).
-    Control,
-    /// Everything: any exec, and the ssh stream when the daemon enables it.
-    Full,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::ReadOnly, Mode::Control, Mode::Full];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mode::ReadOnly => "read-only",
-            Mode::Control => "control",
-            Mode::Full => "full",
-        }
-    }
-}
-
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Mode {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self> {
-        match s.trim() {
-            "read-only" | "readonly" | "ro" => Ok(Mode::ReadOnly),
-            "control" => Ok(Mode::Control),
-            "full" => Ok(Mode::Full),
-            other => bail!("unknown mode {other:?} (read-only, control or full)"),
-        }
-    }
-}
+/// What a paired device may do on this host (from `jonggrang-sdk-core`).
+pub use jonggrang_sdk_core::Mode;
 
 /// The `jonggrang` subcommands a `control` device may exec (argv[1]).
 /// `runtime`/`candi` carry candi's remote protocol, `mcp-forward` local

@@ -114,34 +114,9 @@ impl fmt::Debug for DeviceKey {
     }
 }
 
-/// What a paired device may do on a host (the operator MCP's words).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Mode {
-    /// The operator API's read tools only; no terminal.
-    ReadOnly,
-    /// The operator API (risky tools need a confirm on the host) and the terminal.
-    Control,
-    /// Everything.
-    Full,
-}
-
-impl Mode {
-    /// `read-only`, `control` or `full`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mode::ReadOnly => "read-only",
-            Mode::Control => "control",
-            Mode::Full => "full",
-        }
-    }
-}
-
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+/// What a paired device may do on a host (the operator MCP's words):
+/// `read-only`, `control` or `full`.
+pub use jonggrang_sdk_core::Mode;
 
 /// A host this device is paired with: how to dial it and what it granted.
 /// Serialises like an entry of jonggrang's own `machines.json`, so a
@@ -387,6 +362,17 @@ pub(crate) fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lite transport derives the device id from the same seed bytes.
+    #[test]
+    fn lite_keys_match_iroh_ids() {
+        let seed = [9u8; 32];
+        let key = SecretKey::from_bytes(&seed);
+        assert_eq!(
+            &jonggrang_sdk_core::lite::ed25519_public(&seed),
+            key.public().as_bytes()
+        );
+    }
 
     #[test]
     fn ticket_round_trip() {

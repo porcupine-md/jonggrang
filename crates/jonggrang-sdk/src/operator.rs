@@ -19,7 +19,8 @@ use crate::error::{close, tool_error, Error, Result};
 use crate::wire;
 
 /// MCP protocol versions this SDK speaks, newest first.
-pub const MCP_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+pub use jonggrang_sdk_core::rpc::MCP_VERSIONS;
+use jonggrang_sdk_core::rpc::{self, tools, ToolResult};
 
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
 
@@ -218,20 +219,12 @@ impl Operator {
     /// is not JSON); a refusal is an error.
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value> {
         let r = self.call_raw(tool, arguments).await?;
-        let text = r
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|c| {
-                c.iter()
-                    .filter_map(|p| p.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        if r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            return Err(tool_error(tool, text));
+        let r: ToolResult = serde_json::from_value(r)
+            .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
+        if r.is_error {
+            return Err(tool_error(tool, r.text()));
         }
-        Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        Ok(r.json())
     }
 
     /// Calls a project-scoped tool, adding the default project.
@@ -260,19 +253,19 @@ impl Operator {
 
     /// `projects_list`: projects in scope, newest first.
     pub async fn projects(&self) -> Result<Value> {
-        self.call("projects_list", json!({})).await
+        self.call(tools::PROJECTS_LIST, json!({})).await
     }
 
     /// `session_list`: candi sessions and the one in scope.
     pub async fn sessions(&self) -> Result<Value> {
-        self.call("session_list", json!({})).await
+        self.call(tools::SESSION_LIST, json!({})).await
     }
 
     // --- the board ---
 
     /// `team_status`: tasks, agents, leases and tasks awaiting approval.
     pub async fn team_status(&self) -> Result<Value> {
-        self.scoped("team_status", Map::new()).await
+        self.scoped(tools::TEAM_STATUS, Map::new()).await
     }
 
     /// `task_list`, optionally only tasks in `status` (`queued`, `claimed`,
@@ -282,24 +275,27 @@ impl Operator {
         if let Some(s) = status {
             a.insert("status".into(), json!(s));
         }
-        self.scoped("task_list", a).await
+        self.scoped(tools::TASK_LIST, a).await
     }
 
     /// `task_get`: one task in full.
     pub async fn task(&self, id: &str) -> Result<Value> {
-        self.scoped("task_get", obj(json!({"id": id}))).await
+        self.scoped(tools::TASK_GET, obj(json!({"id": id}))).await
     }
 
     /// `task_add`: add a task as the project's lead would.
     pub async fn task_add(&self, task: &NewTask) -> Result<Value> {
         let v = serde_json::to_value(task).map_err(|e| Error::Invalid(e.to_string()))?;
-        self.scoped("task_add", obj(v)).await
+        self.scoped(tools::TASK_ADD, obj(v)).await
     }
 
     /// `task_cancel`: drop a task; its agent is told `reason`.
     pub async fn task_cancel(&self, task: &str, reason: &str) -> Result<Value> {
-        self.scoped("task_cancel", obj(json!({"task": task, "reason": reason})))
-            .await
+        self.scoped(
+            tools::TASK_CANCEL,
+            obj(json!({"task": task, "reason": reason})),
+        )
+        .await
     }
 
     // --- reviews ---
@@ -315,13 +311,13 @@ impl Operator {
         if let Some(n) = note {
             a.insert("note".into(), json!(n));
         }
-        self.scoped("review_approve", a).await
+        self.scoped(tools::REVIEW_APPROVE, a).await
     }
 
     /// `review_reject`: back to its assignee with `reason`.
     pub async fn review_reject(&self, task: &str, reason: &str) -> Result<Value> {
         self.scoped(
-            "review_reject",
+            tools::REVIEW_REJECT,
             obj(json!({"task": task, "reason": reason})),
         )
         .await
@@ -331,17 +327,19 @@ impl Operator {
 
     /// `workspace_list`: workspaces in scope.
     pub async fn workspaces(&self) -> Result<Value> {
-        self.call("workspace_list", json!({})).await
+        self.call(tools::WORKSPACE_LIST, json!({})).await
     }
 
     /// `tab_list`: tabs in scope, or of one workspace.
     pub async fn tabs(&self, workspace: Option<&str>) -> Result<Value> {
-        self.call("tab_list", opt("workspace", workspace)).await
+        self.call(tools::TAB_LIST, opt("workspace", workspace))
+            .await
     }
 
     /// `pane_list`: panes in scope, or of one workspace.
     pub async fn panes(&self, workspace: Option<&str>) -> Result<Value> {
-        self.call("pane_list", opt("workspace", workspace)).await
+        self.call(tools::PANE_LIST, opt("workspace", workspace))
+            .await
     }
 
     /// `pane_read`: the last `lines` lines with scrollback (default 200),
@@ -351,13 +349,13 @@ impl Operator {
         if let Some(n) = lines {
             a.insert("lines".into(), json!(n));
         }
-        self.call("pane_read", Value::Object(a)).await
+        self.call(tools::PANE_READ, Value::Object(a)).await
     }
 
     /// `pane_send`: type `text` into a pane, then Enter when `enter`.
     pub async fn pane_send(&self, pane: &str, text: &str, enter: bool) -> Result<Value> {
         self.call(
-            "pane_send",
+            tools::PANE_SEND,
             json!({"pane": pane, "text": text, "enter": enter}),
         )
         .await
@@ -365,7 +363,7 @@ impl Operator {
 
     /// `pane_keys`: key names in order, e.g. `["ctrl+c"]`.
     pub async fn pane_keys(&self, pane: &str, keys: &[&str]) -> Result<Value> {
-        self.call("pane_keys", json!({"pane": pane, "keys": keys}))
+        self.call(tools::PANE_KEYS, json!({"pane": pane, "keys": keys}))
             .await
     }
 
@@ -377,12 +375,13 @@ impl Operator {
         if let Some(t) = task {
             a.insert("task".into(), json!(t));
         }
-        self.scoped("diff", a).await
+        self.scoped(tools::DIFF, a).await
     }
 
     /// `files_read`: a text file inside the project.
     pub async fn files_read(&self, path: &str) -> Result<Value> {
-        self.scoped("files_read", obj(json!({"path": path}))).await
+        self.scoped(tools::FILES_READ, obj(json!({"path": path})))
+            .await
     }
 
     // --- watching ---
@@ -400,7 +399,7 @@ impl Operator {
         if let (None, Some(p)) = (&filter.project, &self.project) {
             a.insert("project".into(), json!(p));
         }
-        let v = self.call("events_wait", Value::Object(a)).await?;
+        let v = self.call(tools::EVENTS_WAIT, Value::Object(a)).await?;
         serde_json::from_value(v).map_err(|e| Error::Protocol(format!("events_wait: {e}")))
     }
 
@@ -484,7 +483,7 @@ fn opt(key: &str, v: Option<&str>) -> Value {
     Value::Object(m)
 }
 
-async fn write_line(inner: &Inner, msg: &Value) -> Result<()> {
+async fn write_line(inner: &Inner, msg: &rpc::Request) -> Result<()> {
     let mut s = inner.send.lock().await;
     if let Err(e) = wire::write_json(&mut *s, msg).await {
         drop(s);
@@ -494,11 +493,7 @@ async fn write_line(inner: &Inner, msg: &Value) -> Result<()> {
 }
 
 async fn notify_on(inner: &Inner, method: &str, params: Value) -> Result<()> {
-    write_line(
-        inner,
-        &json!({"jsonrpc": "2.0", "method": method, "params": params}),
-    )
-    .await
+    write_line(inner, &rpc::Request::notification(method, params)).await
 }
 
 async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value> {
@@ -514,7 +509,7 @@ async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value>
     if !open {
         return Err(conn_error(&inner.conn, Error::Closed("operator stream ended".into())).await);
     }
-    let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let msg = rpc::Request::new(id, method, params);
     if let Err(e) = write_line(inner, &msg).await {
         if let Some(map) = inner.pending.lock().unwrap().as_mut() {
             map.remove(&id);
@@ -532,29 +527,19 @@ async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value>
 async fn read_loop(conn: Connection, recv: RecvStream, pending: Pending) {
     let mut r = BufReader::new(recv);
     let end = loop {
-        let msg: Value = match wire::read_json(&mut r).await {
+        let msg: rpc::Message = match wire::read_json(&mut r).await {
             Ok(Some(v)) => v,
             Ok(None) => break "the host ended the operator stream".to_string(),
             Err(e) => break e.to_string(),
         };
         // Requests and notifications from the server: none in protocol 1.
-        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+        let Some(id) = msg.response_id() else {
             continue;
         };
-        if msg.get("method").is_some() {
-            continue;
-        }
-        let result = match msg.get("error") {
-            Some(e) => Err(Error::Rpc {
-                code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
-                message: e
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            }),
-            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
-        };
+        let result = msg.into_result().map_err(|e| Error::Rpc {
+            code: e.code,
+            message: e.message,
+        });
         let tx = pending.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
         if let Some(tx) = tx {
             let _ = tx.send(result);

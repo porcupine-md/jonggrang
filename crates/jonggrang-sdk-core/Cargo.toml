@@ -1,0 +1,28 @@
+[package]
+name = "jonggrang-sdk-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "no_std + alloc core of jonggrang's client protocol: stream kinds, framing, pairing, operator JSON-RPC types and the lite Noise_IK handshake for embedded clients"
+readme = "README.md"
+repository = "https://github.com/porcupine-md/jonggrang"
+homepage = "https://github.com/porcupine-md/jonggrang/blob/main/docs/sdk.md"
+documentation = "https://docs.rs/jonggrang-sdk-core"
+keywords = ["jonggrang", "no_std", "embedded", "noise", "sdk"]
+categories = ["no-std", "embedded", "network-programming", "cryptography"]
+include = ["src/**", "README.md", "Cargo.toml"]
+
+# Every dependency without std: the crate builds for bare-metal targets
+# (`cargo build -p jonggrang-sdk-core --target thumbv7em-none-eabihf`).
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+curve25519-dalek = { version = "5", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1", default-features = false }
+
+[dev-dependencies]
+# The reference Noise implementation (std): interop checks both ways.
+snow = "0.10"

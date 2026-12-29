@@ -26,11 +26,11 @@ use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
 use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
 
 /// Connection close codes the host uses (the reason text says the rest).
-pub const CLOSE_REFUSED: u32 = 1;
-pub const CLOSE_REVOKED: u32 = 2;
-pub const CLOSE_MODE_CHANGED: u32 = 3;
-pub const CLOSE_SHUTDOWN: u32 = 4;
-pub const CLOSE_DONE: u32 = 0;
+pub const CLOSE_REFUSED: u32 = jonggrang_sdk_core::close::REFUSED;
+pub const CLOSE_REVOKED: u32 = jonggrang_sdk_core::close::REVOKED;
+pub const CLOSE_MODE_CHANGED: u32 = jonggrang_sdk_core::close::MODE_CHANGED;
+pub const CLOSE_SHUTDOWN: u32 = jonggrang_sdk_core::close::SHUTDOWN;
+pub const CLOSE_DONE: u32 = jonggrang_sdk_core::close::DONE;
 
 /// Failed pair attempts allowed per device key, and in all, per window.
 const PAIR_FAILS_PER_PEER: usize = 5;
