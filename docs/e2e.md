@@ -159,6 +159,16 @@ SIGTERM, SIGHUP and SIGINT to `attach --remote` there (its local twin is
 pty log after the signal, that the launcher's children are gone and that
 the host's bridge for that client exited.
 
+**Tunnel.** `tunnel` needs no remote host: both sides of `jonggrang tunnel`
+run in the sandbox with relays off. The host uses the sandbox's XDG dirs
+(plus `XDG_RUNTIME_DIR=$E2E_SANDBOX/run`) and its session; the client runs
+every command under `env $C`, which points `XDG_CONFIG_HOME` and
+`XDG_RUNTIME_DIR` at `$E2E_SANDBOX/client` and `/crun`. `e2e/tunnel_echo.py`
+is a TCP echo server standing in for sshd (`tunnel up --ssh-port`).
+`tunnel pair` runs in a pty (`script`, fed from a fifo) so the approval is
+typed at its terminal; `attach --remote` runs in a private tmux whose
+screen the checks read. Details: [Tunnel](tunnel.md#testing).
+
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
 

@@ -4,7 +4,10 @@
 
 `attach --remote` from a laptop: the session picker, then the team running on the host.
 
-A team can run on another machine and you attach to it from here over SSH.
+A team can run on another machine and you attach to it from here over SSH,
+or over the [tunnel](tunnel.md) when the host has no sshd or no open port
+(`jonggrang tunnel up` there, pair this device, then the same `attach
+--remote`; see [Transport](#transport-ssh-or-the-tunnel)).
 Start the team there with `jonggrang up`, then:
 
 ```bash
@@ -75,12 +78,16 @@ work as over ssh. The differences:
   jonggrang itself and serves the attach. A version mismatch is reported
   (update jonggrang on the host); it never blocks the attach;
 - the host must run `jonggrang tunnel up`, and this device must be paired
-  with mode `control` or `full`;
+  with mode `control` or `full` ([Quick start](tunnel.md#quick-start));
 - [local MCP forwarding](local-mcp.md#over-the-tunnel), dropped files,
   pasted images and the clipboard work too, carried by tunnel streams
   instead of ssh ([Side channels](tunnel.md#side-channels-over-the-tunnel));
 - errors name the cause: the daemon not running, the device not paired or
-  revoked, its mode too low, the relay unreachable.
+  revoked, its mode too low, the relay unreachable
+  ([Troubleshooting](tunnel.md#troubleshooting)). Revoking the device or
+  changing its mode on the host ends a live attach at once;
+- plain `ssh`, `scp` and `git` reach the host through the tunnel too, for
+  devices with mode `full` ([SSH through the tunnel](tunnel.md#ssh-through-the-tunnel)).
 
 From a phone there is no local jonggrang: SSH in with a phone terminal app
 and run `jonggrang attach` on the host. [Using jonggrang from a phone](phone.md)

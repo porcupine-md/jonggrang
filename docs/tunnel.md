@@ -1,16 +1,39 @@
-# Tunnel (in progress)
+# Tunnel: remote access without sshd
 
-**Status: in progress.** `jonggrang tunnel` gives remote access to a host's
-teams without depending on sshd. Steps 1 to 5 are done: the
-`crates/jg-tunnel` crate, the daemon, pairing, the device allowlist, the
-modes ([Commands](#commands)), `jonggrang attach --remote <machine>` over
-the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)) with its side
-channels (dropped files, pasted images, clipboard, local MCP; see
-[Side channels](#side-channels-over-the-tunnel)) and plain ssh through it
-([SSH through the tunnel](#ssh-through-the-tunnel)). Not built yet:
-`jonggrang machine` for tunnel machines and the browser client; see
-[Plan](#plan). Plain SSH attach
-([Remote teams](remote.md)) stays exactly as it is.
+**Status: done.** `jonggrang tunnel` lets a laptop reach the teams on
+another machine (the host) with no sshd, no open port and no public
+address on the host. It runs over [iroh](https://github.com/n0-computer/iroh):
+QUIC between two public keys, hole punching, and a relay fallback that
+sees only ciphertext. On top of it you get `jonggrang attach --remote
+<machine>` ([Attach](#attach-over-the-tunnel)) with dropped files, pasted
+images, the clipboard and local MCP ([Side channels](#side-channels-over-the-tunnel)),
+and plain `ssh`, `scp`, `rsync` and `git` through it
+([SSH](#ssh-through-the-tunnel)). Plain SSH attach ([Remote teams](remote.md))
+stays exactly as it is. Not built yet: tunnel machines in `jonggrang
+machine`, and browser or embedded clients ([Plan](#plan)).
+
+## Quick start
+
+```bash
+# on the host (the machine that runs the team)
+jonggrang tunnel up              # foreground; or `tunnel up --service` to keep it running
+jonggrang tunnel pair            # in another terminal: prints a ticket and a code, then asks y/n
+
+# on the laptop
+jonggrang tunnel join <ticket> --code ABCD-EFGH --name buildbox
+jonggrang attach --remote buildbox            # pick a session, attach over iroh
+ssh buildbox                                  # after adding the printed ~/.ssh/config block (mode full)
+
+# later, on the host
+jonggrang tunnel devices         # who is paired, and connected
+jonggrang tunnel revoke laptop   # cut a device off at once
+jonggrang tunnel down
+```
+
+Pairing grants mode `control` by default: attach, drive the session, local
+MCP and drops, but no shell and no ssh. `tunnel pair --mode full` (or
+later `tunnel mode laptop full`) adds those; `read-only` is refused
+everything for now ([Modes](#modes-in-practice)).
 
 ## Commands
 
@@ -109,8 +132,8 @@ stops at logout. On macOS it installs a launchd agent
 `join` saves hosts in `tunnel/machines.json` (transport `"iroh"`), not in
 candi's machine catalog. That catalog is read with `deny_unknown_fields` and
 its connect paths are ssh-only, so adding a transport field there would
-break older binaries reading the same file. Step 4 merges the two into
-`jonggrang machine`.
+break older binaries reading the same file. A later step merges the two
+into `jonggrang machine`.
 
 ## Attach over the tunnel
 
@@ -251,6 +274,100 @@ The tests `ssh_proxy_reaches_the_local_sshd_for_full_devices_only` and
 `ssh_proxy_refused_when_the_host_has_ssh_off` (jg-tunnel, relays off) run
 the proxy against a TCP echo server standing in for sshd;
 `tunnel_ssh_*` (jg-cli) cover the config block and the Include handling.
+
+## Security model
+
+- **Who can connect.** Only devices on the host's allowlist
+  (`tunnel/devices.json`), identified by their ed25519 key (the iroh
+  endpoint id). There are no passwords and no accounts. A key not on the
+  list may open only the `pair` stream, and pairing needs a one-time code
+  and a yes from someone at the host ([Pairing](#pairing-in-practice)).
+- **What they can do.** The device's mode, checked at the QUIC handshake
+  (one ALPN per stream kind) and again per exec request
+  ([Modes](#modes-in-practice)). `control` cannot run a shell: exec is
+  limited to plain `jonggrang runtime|candi|mcp-forward|status|--version`
+  argv. `full` is a shell as the daemon's user, and the ssh stream (sshd
+  still asks for your ssh login on top).
+- **Agents.** `tunnel up`, `down`, `pair`, `join`, `revoke` and `mode`
+  refuse to run when `$JG_AGENT` is set, and the `tunnel/` dir is a
+  [credential store](guards.md#credential-stores) agents cannot read: an
+  agent cannot open the host or pair a device. `status`, `devices`,
+  `machines` and `log` only read.
+- **The wire.** QUIC with TLS 1.3 end to end between the two keys; a relay
+  forwards ciphertext and learns endpoint ids, IP addresses and timing,
+  nothing else ([Relays](#relays)).
+- **Keys at rest.** `host.key` and `device.key` are `0600` in a `0700` dir;
+  the loader refuses a key file group or others can read. Anyone who copies
+  `device.key` is that device: revoke it on the host if a laptop is lost.
+- **Cutting off.** `revoke`, `mode` and an expired pairing (`pair --expires
+  30d`) close the device's live connections at once. `tunnel log` keeps the
+  pair, connect, refuse, revoke and mode events.
+- **Not covered.** A `full` device is as powerful as an ssh login without
+  the password; give it only to your own machines. There is no per-session
+  scope: a `control` device may attach to every candi session of the
+  host's user.
+
+## Relays
+
+Default: n0's public relays, so the tunnel works behind NAT with no setup;
+relays see only encrypted traffic, endpoint ids and timing, and most
+connections move to a direct path after hole punching. Pkarr address
+lookup through n0's DNS is on with the default relays, so a bare node id is
+enough to dial.
+
+- `tunnel up --relay https://relay.example.com` (repeatable) uses your own
+  [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
+  servers instead, and turns off n0's DNS lookup, so a self-hosted setup
+  does not talk to n0 at all: the ticket carries the relay URL. Run
+  `iroh-relay` (from the iroh repository, `cargo install iroh-relay`) on a
+  server with a public name and TLS; both ends must reach it over HTTPS.
+  A service keeps the flags: `tunnel up --service --relay URL`.
+- `tunnel up --no-relay` allows direct connections only: same LAN, VPN, or
+  a reachable address. The ticket then lists the host's direct addresses
+  (the e2e scenario runs this way on one machine).
+- `tunnel status` shows the relay in use (`off` with `--no-relay`).
+
+Pair again (a new ticket) after changing relays: an old ticket names the
+old relay.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `the host did not answer: is its tunnel daemon running` | start it on the host (`tunnel up`, or `tunnel up --service`); `tunnel status` there says whether it runs |
+| `the relay is unreachable from this machine` | the ticket has only a relay and this machine cannot reach it: check the network or the self-hosted relay; with `--no-relay` both ends need a direct path |
+| `pairing refused: …` | wrong or expired code (10 minutes, one use), denied or nobody answered at the host (`tunnel pair` must run in a terminal, or a candi client must be attached), or too many attempts: run `tunnel pair` again |
+| `the host refused this device: this device is not paired` | it was revoked or never paired on this host (or the host's `host.key` changed): pair again |
+| `the host refused the command (this device's mode is too low …)` | a shell or ssh needs mode `full`: `tunnel mode <device> full` on the host |
+| `the ssh stream needs mode full` / `the ssh stream is off on this host` | raise the mode, or restart the daemon without `--no-ssh` |
+| `"<machine>" is not a saved tunnel machine` | `tunnel machines` lists the joined names; join first, or use `--transport ssh` for an ssh host |
+| the attach ends with `this device's mode changed` / `was revoked` | the host changed or removed the device; reattach (mode change) or pair again (revoke) |
+| `tunnel up --service` stops at logout (Linux) | enable lingering: `loginctl enable-linger $USER` |
+| `fwd streams are off on this host` | the host has no local MCP runtime dir (`XDG_RUNTIME_DIR` unset and no `~/.local/state`); local MCP is not forwarded, the attach still works |
+
+`tunnel log` on the host shows each refusal with its reason; `tunnel
+status` lists the connected devices.
+
+## Testing
+
+`jonggrang e2e run tunnel` ([e2e/37-tunnel.yaml](../e2e/37-tunnel.yaml),
+about 10 s) runs the whole flow on one machine, relays off, both sides in
+the sandbox: `tunnel up` with a TCP echo server standing in for sshd,
+`pair` in a pty with the approval typed at its terminal, `join`, the
+session driven through `ssh-shim` as a `control` device (workspace create,
+pane run, pane read), a shell and the ssh stream refused for `control`,
+`attach --remote` over iroh in a private tmux with a local MCP server
+called from the host through the fwd stream, a mode change closing that
+attach, `full` reaching the stand-in sshd, `read-only` refused, revoke
+closing a live attach, and `tunnel down` leaving no daemon or control
+socket while `~/.ssh` and the real `~/.config/jonggrang/tunnel` stay
+untouched. Unit and integration tests in `crates/jg-tunnel` and
+`crates/jg-cli/src/tunnel/` cover the pieces (named in the sections above).
+
+## Design
+
+The rest of this page is the design and its notes: how the streams work,
+the ssh mapping, the crate, binary size, and what comes next.
 
 ## The idea
 
@@ -435,17 +552,6 @@ replace the exec bridge for attach itself.
   (saved hosts and their tickets); files `0600`. The key loader refuses a
   key file group or others can read.
 
-## Relays
-
-Default: n0's public relays (`RelayMode::Default`), so it works behind NAT
-with no setup; relays see only encrypted traffic, endpoint ids and timing.
-`--relay URL` (repeatable) switches to self-hosted
-[iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay)
-servers (`Relay::Custom`); `--no-relay` for LAN or direct-only. Pkarr address
-lookup through n0's DNS is on with the default relays and off with
-`--relay`, so a self-hosted setup does not talk to n0 at all (the ticket
-carries the relay URL instead).
-
 ## Browser client (wasm)
 
 iroh builds for `wasm32-unknown-unknown` (the `wasm_browser` cfg in its
@@ -466,7 +572,7 @@ build script). In the browser there are no UDP sockets, so:
   with a short expiry.
 
 The QUIC session is still end to end between the browser and the host
-daemon: the relay does not terminate it. This needs a check in step 6 with a
+daemon: the relay does not terminate it. This needs a check, in a later step, with a
 real wasm build (bundle size, crypto provider in wasm).
 
 ## Embedded clients
@@ -492,7 +598,7 @@ Plan: a lightweight transport that carries the same `proto` layer:
 
 A rough budget for the device side: Noise with ChaCha20-Poly1305 plus a TLS
 WebSocket client fits in tens of KB of RAM. The host-side listener for this
-transport is a later step (after step 6). iroh 1.7 also has an
+transport is a later step. iroh 1.7 also has an
 `unstable-custom-transports` feature (`Builder::add_custom_transport`) that
 might let the host accept these clients inside the same endpoint; worth a
 look when that step starts.
@@ -504,6 +610,7 @@ look when that step starts.
 | 1 | research, `crates/jg-tunnel` prototype, this page (done) |
 | 2 | the daemon (`tunnel up` / `down` / `status`, `--service`) with the host key, allowlist and accept loop; exec, candi and ssh streams; pairing (`tunnel pair` / `join`, approval on the host, `devices`, `revoke`, `mode`, expiry, `machines`, `log`) and the modes (done) |
 | 3 | merged into step 2 |
-| 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); the ssh stream as a ProxyCommand (`tunnel connect --ssh`), the ssh config block from `tunnel join` and `attach --transport ssh` through it (done, as task step 4); still to do: the hook in `localmcp.rs`, `machine add --tunnel <ticket>`, an e2e scenario |
-| 5 | fwd streams for local MCP, file drops over the tunnel (done); still to do: `--relay` docs for a self-hosted iroh-relay |
-| 6 | browser client spike (iroh in wasm, relay only) and the phone path |
+| 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); the ssh stream as a ProxyCommand (`tunnel connect --ssh`), the ssh config block from `tunnel join` and `attach --transport ssh` through it (done, as task step 4) |
+| 5 | fwd streams for local MCP (the in-process link in `localmcp.rs`), file drops over the tunnel (done) |
+| 6 | the e2e scenario `tunnel`, this page as the user page, [Relays](#relays) with a self-hosted iroh-relay (done) |
+| later | tunnel machines in `jonggrang machine` (`machine add --tunnel <ticket>`); a read-only candi attach for `read-only` devices; the browser client (iroh in wasm, relay only, see above) and a phone path; embedded clients; a `tunnel` cargo feature ([Binary size](#binary-size-and-build-time)) |

@@ -9,6 +9,19 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- `jonggrang tunnel` is done (step 6 of 6): remote access to a host's teams
+  over iroh with no sshd and no open port. New e2e scenario `tunnel`
+  (`jonggrang e2e run tunnel`, about 10 s, relays off, all on one machine
+  in the sandbox): pair and join with approval at the host terminal,
+  driving the host session over iroh as a `control` device, `attach
+  --remote` with local MCP, mode enforcement (`control`, `full`,
+  `read-only`), the ssh stream to a stand-in sshd, revoke closing a live
+  attach, and `tunnel down` leaving nothing behind. [Tunnel](docs/tunnel.md)
+  is now the user page (quick start, commands, security model, relays
+  with a self-hosted iroh-relay, user service, troubleshooting), linked
+  from the README, [Remote teams](docs/remote.md) and
+  [From a phone](docs/phone.md); the roadmap lists it as M11.
+
 - Side channels of `attach --remote` over the tunnel (step 5 of 6): local
   MCP forwarding (`jonggrang machine mcp`) now works for a joined tunnel
   machine: `mcp-forward` runs as an exec request and the reverse socket is

@@ -43,6 +43,7 @@ Jonggrang owns four things:
 | `jg-hook` | The harness registry (`src/harness/`: claude, pi, codex, opencode): normalises each agent's hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format, installs each harness's hooks and MCP config. |
 | `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
 | `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*`, `mem_*` tools for agents. |
+| `jg-tunnel` | `jonggrang tunnel`: the iroh endpoint, the host daemon (allowlist, modes, exec/candi/ssh/fwd/pair streams), its control socket, the client side (`join`, `ssh-shim`, `connect --ssh`, the fwd link). See "Tunnel" below. |
 | `jg-cli` | The `jonggrang` binary. Wires everything. |
 | `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. Built as a library into `jonggrang` (see "One binary"); `candi/` stays its own cargo workspace and still builds a standalone `candi` for development. |
 
@@ -856,9 +857,41 @@ the Pi extension registers (parsed from its source), so it cannot drift.
   `hooks.md` no longer exists in the hook code, or when the text would trip
   `sanitize-output`.
 
+## Tunnel
+
+`jonggrang tunnel` ([Tunnel](tunnel.md)) is remote access over iroh, no
+sshd. The pieces:
+
+- `crates/jg-tunnel`: `proto` (stream kinds, one ALPN each, the `JGT\x01`
+  header), `keys`, `store` (the `tunnel/` dir in the jonggrang config dir:
+  `host.key`, `device.key`, `devices.json`, `machines.json`, `tunnel.log`),
+  `mode` (what `read-only`/`control`/`full` may open and exec), `wire`
+  (request lines and exec framing), `daemon` (accept loop, per-connection mode checks,
+  pairing offers, closing a device's connections on revoke/mode/expiry),
+  `ctl` (the daemon's unix control socket: `status`, `pair`, `reload`,
+  `stop`), `client` (the ssh-compatible `ssh-shim`, the ssh `ProxyCommand`;
+  `join` is in `daemon`), `fwd` (reverse unix sockets for local MCP). `proto`,
+  `keys` and the framing do not use iroh, for a later embedded transport.
+- `crates/jg-cli/src/tunnel.rs` (+ `tunnel/`): the CLI; `approve.rs` asks
+  the `tunnel pair` terminal and an attached candi client (the operator
+  confirm broker) at once; `service.rs` writes the systemd user unit or
+  launchd agent; `ssh_config.rs` owns `~/.ssh/jonggrang.conf`. The
+  access-granting commands refuse `$JG_AGENT`.
+- `attach --remote <machine>` (`jg-cli/src/remote.rs`) picks iroh for a
+  joined machine and calls `candi::set_remote_tunnel_program([<exe>,
+  "tunnel", "ssh-shim"])`; candi's `remote/attach/tunnel.rs` then runs only
+  plain `jonggrang runtime …` commands through that program (no seeding, no
+  managed ssh config). Local MCP opens its own in-process iroh link
+  (`remote/localmcp.rs`, `localmcp::Tunnel`) for `mcp-forward` exec
+  requests and fwd streams; drops are `jonggrang-drop dir|put` exec
+  requests the daemon answers itself.
+- Tested by the jg-tunnel tests (relays off, in-process daemons),
+  `jg-cli/src/tunnel/attach_test.rs` (the built shim against a sandbox
+  candi session) and the e2e scenario `tunnel` ([e2e/37-tunnel.yaml](../e2e/37-tunnel.yaml)).
+
 ## Not in scope yet
 
-Device tunnels, web dashboard. Codex and opencode run end to end against the
+Web dashboard; browser and embedded tunnel clients. Codex and opencode run end to end against the
 real CLIs (the adapters and their launch wiring exist but have only been
 tested with recorded payloads and generated command lines). Remote (SSH)
 attach end to end: the remote command lines are unit-tested, but no real SSH
