@@ -472,29 +472,31 @@ int jg_operator_open(jg_client *c, const char *host, uint16_t port, const char *
     return r;
 }
 
-int jg_call(jg_client *c, const char *tool, const char *args_json, const char **text,
-            size_t *len)
+int jg_call_begin(jg_client *c, jg_jw *w, const char *tool)
 {
-    jg_jw w;
-    jg_span res, v;
+    c->call_id = c->next_id++;
+    jg_jw_init(w, c->line, c->line_cap);
+    jg_jw_open(w, '{');
+    jg_jw_kstr(w, "jsonrpc", "2.0");
+    jg_jw_kint(w, "id", c->call_id);
+    jg_jw_kstr(w, "method", "tools/call");
+    jg_jw_key(w, "params");
+    jg_jw_open(w, '{');
+    jg_jw_kstr(w, "name", tool ? tool : "");
+    jg_jw_key(w, "arguments");
+    return w->overflow ? JG_ETOOBIG : JG_OK;
+}
+
+/* The tools/call answer to id: its text into c->line. */
+static int call_answer(jg_client *c, long long id, const char **text, size_t *len)
+{
+    jg_span msg, res, v;
     int r, n, is_error = 0;
-    /* params = {"name": tool, "arguments": args} on the stack: c->line
-     * holds the request envelope that send_request builds around it. */
-    char params[512];
-    jg_jw_init(&w, params, sizeof params);
-    jg_jw_open(&w, '{');
-    jg_jw_kstr(&w, "name", tool);
-    jg_jw_key(&w, "arguments");
-    jg_jw_raw(&w, args_json && *args_json ? args_json : "{}");
-    w.need_comma = 1;
-    jg_jw_close(&w, '}');
-    if (jg_jw_finish(&w) != JG_OK) {
-        return JG_ETOOBIG;
+    r = read_answer(c, id, &msg);
+    if (r != JG_OK) {
+        return r;
     }
-    *text = "";
-    *len = 0;
-    r = jg_rpc(c, "tools/call", params, &res);
-    if (r == JG_ERPC) {
+    if (jg_json_get(msg.p, msg.n, "error", &res)) {
         if (jg_json_get(res.p, res.n, "message", &v) &&
             (n = jg_json_str(v, c->line, c->line_cap)) >= 0) {
             *text = c->line;
@@ -502,8 +504,8 @@ int jg_call(jg_client *c, const char *tool, const char *args_json, const char **
         }
         return JG_ERPC;
     }
-    if (r != JG_OK) {
-        return r;
+    if (!jg_json_get(msg.p, msg.n, "result", &res)) {
+        return JG_EPROTO;
     }
     if (jg_json_get(res.p, res.n, "isError", &v)) {
         (void)jg_json_bool(v, &is_error);
@@ -520,37 +522,58 @@ int jg_call(jg_client *c, const char *tool, const char *args_json, const char **
     return is_error ? JG_ETOOL : JG_OK;
 }
 
-static int call_args(jg_client *c, const char *tool, const char *project, const char *k1,
-                     const char *v1, const char *k2, const char *v2, const char **text,
-                     size_t *len)
+int jg_call_end(jg_client *c, jg_jw *w, uint32_t timeout_ms, const char **text, size_t *len)
 {
-    char args[448];
-    jg_jw w;
-    jg_jw_init(&w, args, sizeof args);
-    jg_jw_open(&w, '{');
-    jg_jw_kstr(&w, "project", project);
-    if (k1) {
-        jg_jw_kstr(&w, k1, v1);
+    uint32_t saved = c->timeout_ms;
+    int r;
+    if (!text || !len) {
+        return JG_EARG;
     }
-    if (k2) {
-        jg_jw_kstr(&w, k2, v2);
+    *text = "";
+    *len = 0;
+    w->need_comma = 1;
+    jg_jw_close(w, '}');
+    jg_jw_close(w, '}');
+    jg_jw_raw(w, "\n");
+    if ((r = jg_jw_finish(w)) != JG_OK) {
+        return r;
     }
-    jg_jw_close(&w, '}');
-    if (jg_jw_finish(&w) != JG_OK) {
-        return JG_ETOOBIG;
+    if ((r = jg_write(c, c->line, w->len)) != JG_OK) {
+        return r;
     }
-    return jg_call(c, tool, args, text, len);
+    if (timeout_ms > c->timeout_ms) {
+        c->timeout_ms = timeout_ms;
+    }
+    r = call_answer(c, c->call_id, text, len);
+    c->timeout_ms = saved;
+    return r;
 }
+
+int jg_call(jg_client *c, const char *tool, const char *args_json, const char **text,
+            size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, tool);
+    jg_jw_raw(&w, args_json && *args_json ? args_json : "{}");
+    return jg_call_end(c, &w, 0, text, len);
+}
+
+/* The typed calls of earlier releases, on the generated wrappers. */
 
 int jg_team_status(jg_client *c, const char *project, const char **text, size_t *len)
 {
-    return call_args(c, "team_status", project, NULL, NULL, NULL, NULL, text, len);
+    jg_team_status_args a = {0};
+    a.project = project;
+    return jg_op_team_status(c, &a, text, len);
 }
 
 int jg_task_list(jg_client *c, const char *project, const char *status, const char **text,
                  size_t *len)
 {
-    return call_args(c, "task_list", project, "status", status, NULL, NULL, text, len);
+    jg_task_list_args a = {0};
+    a.project = project;
+    a.status = status;
+    return jg_op_task_list(c, &a, text, len);
 }
 
 int jg_reviews(jg_client *c, const char *project, const char **text, size_t *len)
@@ -561,49 +584,37 @@ int jg_reviews(jg_client *c, const char *project, const char **text, size_t *len
 int jg_review_approve(jg_client *c, const char *project, const char *task, const char *note,
                       const char **text, size_t *len)
 {
-    if (!task) {
-        return JG_EARG;
-    }
-    return call_args(c, "review_approve", project, "task", task, "note", note, text, len);
+    jg_review_approve_args a = {0};
+    a.project = project;
+    a.task = task;
+    a.note = note;
+    return jg_op_review_approve(c, &a, text, len);
 }
 
 int jg_review_reject(jg_client *c, const char *project, const char *task, const char *reason,
                      const char **text, size_t *len)
 {
-    if (!task || !reason) {
-        return JG_EARG;
-    }
-    return call_args(c, "review_reject", project, "task", task, "reason", reason, text, len);
+    jg_review_reject_args a = {0};
+    a.project = project;
+    a.task = task;
+    a.reason = reason;
+    return jg_op_review_reject(c, &a, text, len);
 }
 
 int jg_events_wait(jg_client *c, const char *project, const char *cursor, int timeout_s,
                    const char **text, size_t *len)
 {
-    char args[320];
-    jg_jw w;
-    uint32_t saved = c->timeout_ms;
-    int r;
+    jg_events_wait_args a = {0};
     if (timeout_s < 1) {
         timeout_s = 1;
     }
     if (timeout_s > 60) {
         timeout_s = 60;
     }
-    jg_jw_init(&w, args, sizeof args);
-    jg_jw_open(&w, '{');
-    jg_jw_kstr(&w, "project", project);
-    jg_jw_kstr(&w, "cursor", cursor);
-    jg_jw_kint(&w, "timeout", timeout_s);
-    jg_jw_close(&w, '}');
-    if (jg_jw_finish(&w) != JG_OK) {
-        return JG_ETOOBIG;
-    }
-    if (c->timeout_ms < (uint32_t)timeout_s * 1000u + 15000u) {
-        c->timeout_ms = (uint32_t)timeout_s * 1000u + 15000u;
-    }
-    r = jg_call(c, "events_wait", args, text, len);
-    c->timeout_ms = saved;
-    return r;
+    a.project = project;
+    a.cursor = cursor;
+    a.timeout = timeout_s;
+    return jg_op_events_wait(c, &a, text, len);
 }
 
 /* --- helpers --- */

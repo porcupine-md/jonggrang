@@ -1,0 +1,500 @@
+//! Typed coverage of every operator tool, generated from the API spec
+//! (`docs/api/jonggrang-api.json`, reference in `docs/api.md`).
+//!
+//! [`Operator::api`] returns [`Tools`]: one method per tool, named after the
+//! tool. Required arguments are the method's parameters; optional ones are
+//! setters on the returned [`Call`], which runs when awaited:
+//!
+//! ```no_run
+//! # async fn demo(op: jonggrang_sdk::Operator) -> jonggrang_sdk::Result<()> {
+//! use jonggrang_sdk::api::Preset;
+//!
+//! let board = op.api().team_status().await?;            // typed: BoardStatus
+//! for t in &board.tasks {
+//!     println!("{} {:?}", t.id, t.status);
+//! }
+//! let reply = op.api().agent_prompt("worker-1", "run the tests").wait(30).await?;
+//! op.api().layout(Preset::Grid, "w1:t1").save(true).await?;
+//! # Ok(()) }
+//! ```
+//!
+//! Each tool also has an argument struct (`<Tool>Args`, e.g.
+//! [`AgentPromptArgs`]) implementing [`Tool`]; [`Operator::run`] calls one
+//! directly. A tool's result is a typed struct where the spec gives its
+//! shape ([`BoardStatus`], [`TaskDetail`], [`PaneList`], ...), a `String`
+//! for tools that answer plain text (`pane_read`, `diff`, `(ok)`, ...), and
+//! a [`Value`] otherwise. [`TOOLS`] lists every tool with its group, modes
+//! and argument names.
+//!
+//! Regenerate after the spec changes: `python3 crates/jonggrang-sdk/gen/gen_api.py`
+//! (also writes the C SDK's `sdk/c/src/jg_api.[ch]`).
+
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::error::{Error, Result};
+use crate::operator::Operator;
+
+mod generated;
+
+pub use crate::operator::EventsPage;
+pub use generated::*;
+
+/// One operator tool: its argument struct names it and decodes its result.
+/// Implemented for every `<Tool>Args` struct in this module.
+pub trait Tool: Serialize + Send + Sync {
+    /// The tool's name, e.g. `team_status`.
+    const NAME: &'static str;
+    /// What the tool returns.
+    type Output: Send;
+    /// The `project` argument, for tools scoped to one project.
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        None
+    }
+    /// Decodes the tool's result text.
+    fn decode(text: String) -> Result<Self::Output>;
+}
+
+/// What the spec says about one tool ([`TOOLS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolInfo {
+    /// The tool's name.
+    pub name: &'static str,
+    /// Its group (`projects`, `sessions`, `board`, `agents`, `reviews`,
+    /// `planning`, `candi`, `watching`, `files`, `raw`).
+    pub group: &'static str,
+    /// The modes that list it (`read-only`, `control`, `full`).
+    pub modes: &'static [&'static str],
+    /// Whether control mode asks the host user to confirm it: `never`,
+    /// `always` or `conditional`.
+    pub confirm: &'static str,
+    /// Every argument name.
+    pub args: &'static [&'static str],
+    /// The required ones.
+    pub required: &'static [&'static str],
+    /// The Rust type of its result.
+    pub output: &'static str,
+}
+
+impl ToolInfo {
+    /// The tool by name.
+    pub fn get(name: &str) -> Option<&'static ToolInfo> {
+        TOOLS.iter().find(|t| t.name == name)
+    }
+
+    /// Whether read-only mode lists it (false: a write tool).
+    pub fn read_only(&self) -> bool {
+        self.modes.contains(&"read-only")
+    }
+}
+
+/// The typed tool methods of one [`Operator`] ([`Operator::api`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Tools<'a> {
+    pub(crate) op: &'a Operator,
+}
+
+/// One tool call with its arguments, run by awaiting it. Setters for the
+/// tool's optional arguments are generated per tool.
+#[must_use = "a Call does nothing until it is awaited"]
+#[derive(Debug, Clone)]
+pub struct Call<'a, P> {
+    op: &'a Operator,
+    params: P,
+}
+
+impl<'a, P: Tool> Call<'a, P> {
+    pub(crate) fn new(op: &'a Operator, params: P) -> Self {
+        Call { op, params }
+    }
+
+    /// The arguments so far.
+    pub fn args(&self) -> &P {
+        &self.params
+    }
+
+    /// Changes the arguments with `f`.
+    pub fn map(mut self, f: impl FnOnce(P) -> P) -> Self {
+        self.params = f(self.params);
+        self
+    }
+
+    /// The arguments, without calling.
+    pub fn into_args(self) -> P {
+        self.params
+    }
+}
+
+impl<'a, P: Tool + 'a> IntoFuture for Call<'a, P> {
+    type Output = Result<P::Output>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<P::Output>> + Send + 'a>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.op.run(self.params))
+    }
+}
+
+/// A result that is the tool's text unchanged.
+pub(crate) fn decode_text(text: String) -> Result<String> {
+    Ok(text)
+}
+
+/// A JSON result without a typed shape: the text parsed as JSON, or a JSON
+/// string when it is not JSON (as [`Operator::call`]).
+pub(crate) fn decode_value(text: String) -> Result<Value> {
+    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+/// A JSON result with a typed shape.
+pub(crate) fn decode_json<T: DeserializeOwned>(tool: &str, text: String) -> Result<T> {
+    serde_json::from_str(&text).map_err(|e| Error::Protocol(format!("{tool} result: {e}: {text}")))
+}
+
+// --- typed results (the shapes docs/api.md gives) ---
+
+/// `projects_list`: the projects in scope, newest first.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProjectList {
+    /// The operator's candi session.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// The projects.
+    #[serde(default)]
+    pub projects: Vec<ProjectInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One project of [`ProjectList`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProjectInfo {
+    /// Its name.
+    #[serde(default)]
+    pub name: String,
+    /// Its root.
+    #[serde(default)]
+    pub path: String,
+    /// Whether its team runs.
+    #[serde(default)]
+    pub running: bool,
+    /// `running` or `stopped`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The candi session it runs in.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// Its workspace there.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Unix seconds it was last used.
+    #[serde(default)]
+    pub last_used: Option<i64>,
+    /// The session it last ran in.
+    #[serde(default)]
+    pub last_session: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `session_list`: candi sessions and the one in scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionList {
+    /// The session in the operator's scope.
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// The sessions.
+    #[serde(default)]
+    pub sessions: Vec<SessionInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One session of [`SessionList`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionInfo {
+    /// Its name.
+    #[serde(default)]
+    pub name: String,
+    /// Whether its server runs.
+    #[serde(default)]
+    pub running: bool,
+    /// Whether it is the default session.
+    #[serde(default)]
+    pub default: bool,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `team_status`: one project's board.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BoardStatus {
+    /// The project's root.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Its tasks.
+    #[serde(default)]
+    pub tasks: Vec<TaskSummary>,
+    /// Its agents.
+    #[serde(default)]
+    pub agents: Vec<AgentSummary>,
+    /// The leases held.
+    #[serde(default)]
+    pub leases: Vec<LeaseInfo>,
+    /// Tasks awaiting approval.
+    #[serde(default)]
+    pub approvals: Vec<Value>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A task as `task_list` and `team_status` show it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskSummary {
+    /// Its id.
+    #[serde(default)]
+    pub id: String,
+    /// One line.
+    #[serde(default)]
+    pub title: String,
+    /// `queued`, `claimed`, `running`, `waiting`, `review`, `blocked`,
+    /// `approval` or `done`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The agent working on it.
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// Task ids that must be done first.
+    #[serde(default)]
+    pub deps: Option<Vec<String>>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `task_get`: one task in full.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskDetail {
+    /// Its id.
+    #[serde(default)]
+    pub id: String,
+    /// One line.
+    #[serde(default)]
+    pub title: String,
+    /// What done looks like.
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// The globs it leases.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    /// Task ids that must be done first.
+    #[serde(default)]
+    pub deps: Option<Vec<String>>,
+    /// The gate command.
+    #[serde(default)]
+    pub accept: Option<String>,
+    /// `worker`, `reviewer` or `lead`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Its status (as [`TaskSummary::status`]).
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The agent working on it.
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// The latest checkpoint note.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An agent as `team_status` shows it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentSummary {
+    /// Its stable id, e.g. `a2`.
+    #[serde(default)]
+    pub id: String,
+    /// Its display name, e.g. `worker-1`.
+    #[serde(default)]
+    pub name: String,
+    /// `lead`, `worker` or `reviewer`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The harness, e.g. `claude` or `pi`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// `working`, `idle`, ...
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Context window used, 0..1.
+    #[serde(default)]
+    pub context_used: Option<f64>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A lease as `team_status` shows it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseInfo {
+    /// The glob.
+    #[serde(default)]
+    pub glob: String,
+    /// The agent holding it.
+    #[serde(default)]
+    pub holder: Option<String>,
+    /// The task it belongs to.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `workspace_list`: candi workspaces in scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkspaceList {
+    /// The operator's candi session.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// The workspaces.
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One workspace of [`WorkspaceList`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkspaceInfo {
+    /// Its id, e.g. `w1`.
+    #[serde(default)]
+    pub id: String,
+    /// Its number in candi.
+    #[serde(default)]
+    pub number: Option<u64>,
+    /// Its label.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether it has focus.
+    #[serde(default)]
+    pub focused: bool,
+    /// How many tabs.
+    #[serde(default)]
+    pub tabs: Option<u64>,
+    /// How many panes.
+    #[serde(default)]
+    pub panes: Option<u64>,
+    /// The project root it shows.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `tab_list`: candi tabs in scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TabList {
+    /// The tabs.
+    #[serde(default)]
+    pub tabs: Vec<TabInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One tab of [`TabList`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TabInfo {
+    /// Its id, e.g. `w1:t1`.
+    #[serde(default)]
+    pub id: String,
+    /// Its workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Its label.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether it has focus.
+    #[serde(default)]
+    pub focused: bool,
+    /// How many panes.
+    #[serde(default)]
+    pub panes: Option<u64>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `pane_list`: candi panes in scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneList {
+    /// The panes.
+    #[serde(default)]
+    pub panes: Vec<PaneInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One pane of [`PaneList`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneInfo {
+    /// Its id, e.g. `w1:p1`.
+    #[serde(default)]
+    pub id: String,
+    /// Its workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Its tab.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// Its title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Its working directory.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Whether it has focus.
+    #[serde(default)]
+    pub focused: bool,
+    /// `agent`, `board` or `shell`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The project root it belongs to.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The agent in it (`name`, `role`, `status`, `project`), for kind `agent`.
+    #[serde(default)]
+    pub agent: Option<Value>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

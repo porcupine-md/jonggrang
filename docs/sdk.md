@@ -21,7 +21,8 @@ To write an SDK in another language, follow [Build a client](build-a-client.md).
 Every operator tool, with its parameters and result, is in the
 [API reference](api.md). Its machine-readable twin,
 [docs/api/jonggrang-api.json](api/jonggrang-api.json), is the source for
-generated typed methods.
+the generated typed methods: the Rust and C SDKs cover every tool in it
+([API coverage](#api-coverage)).
 
 ## Rust quick start
 
@@ -80,8 +81,9 @@ while let Some(ev) = events.next().await {
   `Session`.
 - **`Session::operator()`** returns an `Operator`, the
   [operator MCP](operator-mcp.md) server for this stream, running in the
-  device's mode. Its typed methods return each tool's JSON document
-  unchanged:
+  device's mode. **`op.api()`** has a typed method for every operator tool
+  ([API coverage](#api-coverage)). The shortcuts of earlier releases stay
+  and return each tool's JSON document unchanged:
 
   | Area | Methods |
   |---|---|
@@ -162,6 +164,102 @@ Every call returns `jonggrang_sdk::Error`. Show its text to the user.
 
 `Error::is_retryable()` is true for `ModeChanged`, `Closed` and
 `Unreachable`.
+
+## API coverage
+
+Both SDKs have a typed call for **every tool** in the
+[API reference](api.md), generated from
+[docs/api/jonggrang-api.json](api/jonggrang-api.json) by
+`python3 crates/jonggrang-sdk/gen/gen_api.py` (`make -C sdk/c api` runs
+it too; `--check` exits 1 when the generated files are stale). The
+generated files are checked in: `crates/jonggrang-sdk/src/api/generated.rs`,
+`sdk/c/src/jg_api.h` and `sdk/c/src/jg_api.c`.
+
+| Group | Tools |
+|---|---|
+| projects | `projects_list`, `project_open`, `project_clone`, `project_new`, `team_up`, `team_down` |
+| sessions | `session_list`, `session_move` |
+| board | `team_status`, `task_list`, `task_get`, `task_add`, `task_cancel` |
+| agents | `agent_add`, `agent_stop`, `agent_restart`, `agent_prompt` |
+| reviews | `review_approve`, `review_reject` |
+| planning | `task_retry`, `task_revert`, `task_import`, `memory_search`, `memory_get`, `team_get`, `team_set`, `layout`, `board_hide`, `board_show`, `compact`, `branch`, `report` |
+| candi | `workspace_list`, `workspace_focus`, `workspace_close`, `tab_list`, `tab_create`, `tab_close`, `tab_focus`, `pane_list`, `pane_read`, `pane_send`, `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `layout_apply`, `notify` |
+| watching | `events_wait` |
+| files | `diff`, `files_read` |
+| raw | `candi_call` (full mode, when the host enables it) |
+
+**Rust.** `op.api().<tool>(required…)` returns a `Call`. Optional
+arguments are setters on it, and awaiting it runs the call:
+
+```rust
+use jonggrang_sdk::api::{Preset, TaskCancelArgs};
+
+let board = op.api().team_status().await?;               // BoardStatus
+let tasks = op.api().task_list().status("review").await?; // Vec<TaskSummary>
+op.api().agent_prompt("worker-1", "run the tests").wait(30).await?;
+op.api().layout(Preset::Grid, "w1:t1").save(true).await?;
+let diff: String = op.api().diff().task("login-form").max_bytes(65536).await?;
+// The argument structs work on their own too:
+op.run(TaskCancelArgs::new("duplicate", "t7").replaced_by("t3")).await?;
+```
+
+- Every tool has an argument struct `<Tool>Args` (`new` takes the required
+  arguments, setters the optional ones) that implements `api::Tool`;
+  `op.run(args)` calls it. `with_project(p)` fills `project` when it is
+  not set.
+- Enumerated arguments are enums: `Preset`, `BoardPlacement`,
+  `SplitDirection`, `ZoomMode`, `CompactAction`, `BranchAction`.
+- Results: a typed struct where the spec gives the shape (`ProjectList`,
+  `SessionList`, `BoardStatus`, `Vec<TaskSummary>`, `TaskDetail`,
+  `WorkspaceList`, `TabList`, `PaneList`, `EventsPage`; fields the SDK
+  does not know yet land in `extra`), `String` for tools that answer plain
+  text (`task_add`, reviews, `pane_read`, `diff`, `files_read`, the
+  `(ok)` tools), and `serde_json::Value` for the rest.
+- `api::TOOLS` lists every tool with its group, modes, confirm rule and
+  arguments (`ToolInfo::get("team_down")`).
+- Refusals are errors: `Error::ModeTooLow` for a write tool on a
+  read-only device, `Error::Tool` for the rest, such as
+  `team_down denied: nobody attached to confirm (…)` when a control-mode
+  confirm has nobody to answer it.
+
+**C.** `jg_op_<tool>(c, &args, &text, &len)` for every tool (in
+`jg_api.h`, included by `jonggrang.h`), with an args struct
+`jg_<tool>_args` (tools without arguments take none). Zero the struct
+first: NULL strings and zero fields are not sent.
+
+```c
+jg_agent_prompt_args a = {0};
+a.agent = "worker-1";
+a.text = "run the tests";
+a.wait = 30;                  /* integers: sent when nonzero or has_wait is set */
+r = jg_op_agent_prompt(&c, &a, &text, &len);
+
+static const char *const keys[] = {"ctrl+c", NULL};   /* string arrays: NULL-terminated */
+jg_pane_keys_args k = {0};
+k.pane = "w1:p2";
+k.keys = keys;
+r = jg_op_pane_keys(&c, &k, &text, &len);
+```
+
+- Booleans are `JG_TRUE` / `JG_FALSE` (0 is not sent); enumerated
+  arguments are strings (the allowed values are in the header comment);
+  `candi_call`'s `params_json` is raw JSON.
+- A required field left NULL gives `JG_EARG`; a refusal gives `JG_ETOOL`
+  with the reason in `text`.
+- The request is built in the line buffer, so `line_cap` bounds both the
+  request and the answer. Still no malloc.
+- Long calls raise the receive timeout for that call: `events_wait` and
+  `agent_prompt` by their wait, tools that start teams or agents up to
+  600 s, and confirm tools to 150 s (the host's `operator.confirm_timeout`
+  is 120 s by default).
+- `jg_call_begin` / `jg_call_end` build a call with the `jg_jw_*` writer
+  for a tool of your own; `jg_op_tool_names` lists every tool.
+
+**Coverage tests.** `crates/jonggrang-sdk/tests/api_coverage.rs` and
+`sdk/c/tests/test_api.c` fail when the spec has a tool (or, in Rust, an
+argument, mode or confirm rule) the SDK lacks. The Rust test also decodes
+every result example in the spec as its typed result and checks that the
+generated files match the generator.
 
 ## Examples
 
@@ -291,8 +389,9 @@ pairing, then operator calls. Full API and build notes:
   (CC0 or BSD-2) for X25519, ChaCha20-Poly1305, SHA-512 and the ed25519
   base point, and a small SHA-256. All of it sits behind `src/jg_crypto.h`:
   build with `-DJG_CRYPTO_CUSTOM` to use mbedTLS or an accelerator instead.
-- **Calls.** `jg_pair`, `jg_operator_open`, `jg_call` (any tool) and the
-  typed `jg_team_status`, `jg_task_list`, `jg_reviews`,
+- **Calls.** `jg_pair`, `jg_operator_open`, `jg_op_<tool>` for every
+  operator tool ([API coverage](#api-coverage)), `jg_call` (any tool by
+  name) and the shortcuts `jg_team_status`, `jg_task_list`, `jg_reviews`,
   `jg_review_approve`, `jg_review_reject` and `jg_events_wait`; a minimal
   JSON writer and path reader (`jg_json_get(text, len, "0.id", &v)`) for
   the results.
@@ -320,14 +419,17 @@ serial console (115200 baud) shows the status.
 
 | Example | What |
 |---|---|
-| [`examples/posix`](../sdk/c/examples/posix) | `jg-posix`: pair, status, reviews, approve, reject, events, any tool, from a PC; the integration test drives it |
+| [`examples/posix`](../sdk/c/examples/posix) | `jg-posix`: pair, status, reviews, approve, reject, events, any tool, and `tour` (one `jg_op_*` call per API group), from a PC; the integration tests drive it |
 | [`examples/esp-idf`](../sdk/c/examples/esp-idf) | ESP-IDF 5.x: Wi-Fi, pairs on first boot, prints the board every 30 s, the button approves the oldest review (`idf.py menuconfig` → jonggrang) |
 | [`examples/arduino`](../sdk/c/examples/arduino/jonggrang_status) | the same on the Arduino core; `sdk/c` is an Arduino library (`library.properties`) |
 
 Tests: `make -C sdk/c test` builds with `-std=c99 -Wall -Wextra -Werror`,
 checks the handshake against the vectors shared with `jonggrang-sdk-core`,
-and runs `jg-posix` against a real lite listener in a sandbox (pair,
-calls, revoke; `crates/jg-cli/tests/sdk_c.rs`). CI builds only the POSIX
+checks that every tool in the API spec has a wrapper and that the wrappers
+build the requests the spec names (`tests/test_api.c`), and runs
+`jg-posix` against a real lite listener in a sandbox (pair, calls, revoke;
+`crates/jg-cli/tests/sdk_c.rs`; `jg-posix tour` in each mode, with an
+operator server that follows the spec: `crates/jonggrang-sdk/tests/c_api.rs`). CI builds only the POSIX
 side; the ESP examples build where their toolchain is installed.
 
 ## Versioning
@@ -362,4 +464,8 @@ relays off. A small stand-in operator server (python3) answers the
 operator stream, and a shell answers the term stream. The tests cover
 pairing, the store, every typed method's arguments, concurrent calls, the
 event stream, read-only refusals, unpaired and revoked devices, and the
-terminal's input, output, resize and exit.
+terminal's input, output, resize and exit. `tests/api_host.rs` runs the
+generated API against an operator server that follows the API spec: at
+least one call per group, the arguments the host sees, typed results, the
+read-only refusals and the control-mode confirm denial;
+`tests/api_coverage.rs` is the [coverage test](#api-coverage).

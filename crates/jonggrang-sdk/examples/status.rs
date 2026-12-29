@@ -38,11 +38,17 @@ async fn run() -> jonggrang_sdk::Result<()> {
             if let Some(p) = args.get(1) {
                 op = op.with_project(p);
             }
-            let board = op.team_status().await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&board).unwrap_or_default()
-            );
+            // The typed API (one method per operator tool): a BoardStatus.
+            let board = op.api().team_status().await?;
+            for t in &board.tasks {
+                let status = t.status.as_deref().unwrap_or("?");
+                let who = t.assignee.as_deref().unwrap_or("-");
+                println!("{:<24} {:<9} {:<12} {}", t.id, status, who, t.title);
+            }
+            for a in &board.agents {
+                let status = a.status.as_deref().unwrap_or("?");
+                println!("agent {:<12} {}", a.name, status);
+            }
             op.close().await;
             session.close().await;
         }

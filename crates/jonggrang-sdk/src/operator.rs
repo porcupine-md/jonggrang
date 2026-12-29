@@ -13,6 +13,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::api::{Tool, Tools};
 use crate::client::{Conn, StreamRead, StreamWrite};
 use crate::error::{close, tool_error, Error, Result};
 use crate::wire;
@@ -224,6 +225,39 @@ impl Operator {
             return Err(tool_error(tool, r.text()));
         }
         Ok(r.json())
+    }
+
+    /// Calls any operator tool and returns its result text unchanged (no
+    /// JSON parsing); a refusal is an error.
+    pub async fn call_text(&self, tool: &str, arguments: Value) -> Result<String> {
+        let r = self.call_raw(tool, arguments).await?;
+        let r: ToolResult = serde_json::from_value(r)
+            .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
+        if r.is_error {
+            return Err(tool_error(tool, r.text()));
+        }
+        Ok(r.text())
+    }
+
+    /// Typed methods for every operator tool, generated from the API spec
+    /// (see [`crate::api`]): `op.api().agent_prompt("worker-1", "hi").wait(30).await`.
+    pub fn api(&self) -> Tools<'_> {
+        Tools { op: self }
+    }
+
+    /// Runs one tool from its argument struct (e.g.
+    /// [`crate::api::TaskCancelArgs`]) and decodes its result. A
+    /// project-scoped tool without `project` gets the one set with
+    /// [`Operator::with_project`].
+    pub async fn run<P: Tool>(&self, mut args: P) -> Result<P::Output> {
+        if let (Some(slot), Some(p)) = (args.project_slot(), &self.project) {
+            if slot.is_none() {
+                *slot = Some(p.clone());
+            }
+        }
+        let v = serde_json::to_value(&args).map_err(|e| Error::Invalid(e.to_string()))?;
+        let text = self.call_text(P::NAME, v).await?;
+        P::decode(text)
     }
 
     /// Calls a project-scoped tool, adding the default project.

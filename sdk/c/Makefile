@@ -3,8 +3,10 @@
 #
 #   make            library + POSIX example (build/)
 #   make test       unit tests (shared vectors) + the POSIX example against
-#                   a real lite daemon (cargo test -p jg-cli --test sdk_c)
-#   make unit       unit tests only
+#                   a real lite daemon (cargo test -p jg-cli --test sdk_c,
+#                   cargo test -p jonggrang-sdk --test c_api)
+#   make unit       unit tests only (incl. the API coverage against the spec)
+#   make api        regenerate src/jg_api.[ch] from docs/api/jonggrang-api.json
 #   make size       code size of the library (footprint)
 
 CC      ?= cc
@@ -13,7 +15,7 @@ WARN    := -std=c99 -Wall -Wextra -Werror -pedantic
 ALLCFLAGS := $(WARN) $(CFLAGS) -Isrc
 B       := build
 
-LIB_SRC := src/jg_client.c src/jg_lite.c src/jg_json.c src/jg_crypto.c src/jg_sha256.c \
+LIB_SRC := src/jg_client.c src/jg_api.c src/jg_lite.c src/jg_json.c src/jg_crypto.c src/jg_sha256.c \
            src/monocypher/monocypher.c src/monocypher/monocypher-ed25519.c
 LIB_OBJ := $(patsubst src/%.c,$(B)/%.o,$(LIB_SRC))
 HDRS    := $(wildcard src/*.h src/monocypher/*.h)
@@ -21,7 +23,7 @@ HDRS    := $(wildcard src/*.h src/monocypher/*.h)
 ROOT    := $(abspath ../..)
 CARGO   ?= cargo
 
-.PHONY: all unit test size clean
+.PHONY: all unit test size clean api
 
 all: $(B)/libjonggrang.a $(B)/jg-posix
 
@@ -40,11 +42,20 @@ $(B)/jg-posix: examples/posix/main.c examples/posix/posix_transport.c examples/p
 $(B)/test_lite: tests/test_lite.c $(B)/libjonggrang.a
 	$(CC) $(ALLCFLAGS) -o $@ tests/test_lite.c $(B)/libjonggrang.a
 
-unit: $(B)/test_lite
+$(B)/test_api: tests/test_api.c $(B)/libjonggrang.a
+	$(CC) $(ALLCFLAGS) -o $@ tests/test_api.c $(B)/libjonggrang.a
+
+unit: $(B)/test_lite $(B)/test_api
 	$(B)/test_lite tests/lite_vectors.txt
+	$(B)/test_api $(ROOT)/docs/api/jonggrang-api.json
 
 test: unit $(B)/jg-posix
 	cd $(ROOT) && JG_SDK_C_POSIX=$(abspath $(B)/jg-posix) $(CARGO) test -q -p jg-cli --test sdk_c
+	cd $(ROOT) && JG_SDK_C_POSIX=$(abspath $(B)/jg-posix) $(CARGO) test -q -p jonggrang-sdk --test c_api
+
+# Regenerate src/jg_api.[ch] (and the Rust SDK's api) from the API spec.
+api:
+	python3 $(ROOT)/crates/jonggrang-sdk/gen/gen_api.py
 
 # Footprint: the library as linked into a program that uses every call
 # (gc-sections drops the Monocypher parts the SDK does not use).

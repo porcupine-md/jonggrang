@@ -30,8 +30,9 @@
 //!   [`Client::pair_lite`] for hosts on the lite transport (plain TCP or
 //!   WebSocket on a LAN or VPN, no iroh: [`LiteAddr`]).
 //! - [`Session`]: one host; [`Session::operator`] and [`Session::terminal`].
-//! - [`Operator`]: typed methods for the operator tools, [`Operator::call`]
-//!   for any other, [`Operator::events`] as an async stream.
+//! - [`Operator`]: [`Operator::api`] has a typed method for every operator
+//!   tool (generated from the API spec: [`api`]), [`Operator::call`] calls
+//!   any tool by name, [`Operator::events`] is an async stream.
 //! - [`Terminal`]: write input, read output, resize.
 //! - [`FileStore`]: the device key and paired hosts in private files.
 //! - [`Error`]: typed (not paired, revoked, mode too low, version mismatch, ...).
@@ -53,6 +54,7 @@
 //!   [`Client::with_crypto_provider`].
 //! - No feature: the lite transport only, no iroh at all.
 
+pub mod api;
 mod client;
 mod device;
 mod error;

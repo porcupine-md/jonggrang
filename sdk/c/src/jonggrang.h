@@ -84,6 +84,7 @@ typedef struct {
     size_t line_len; /* bytes of a partial received line */
     int line_skip;   /* discarding a line that did not fit */
     long long next_id;
+    long long call_id; /* the tools/call in flight (jg_call_begin) */
     /* why the host refused or closed (JG_EREFUSED / JG_ECLOSED) */
     uint32_t close_code;
     char close_reason[128];
@@ -135,7 +136,16 @@ int jg_rpc(jg_client *c, const char *method, const char *params_json, jg_span *r
 int jg_call(jg_client *c, const char *tool, const char *args_json, const char **text,
             size_t *len);
 
-/* Typed tools. project: a project name or root, or NULL for the host's
+/* Builds a tools/call request in c->line, for wrappers of your own (the
+ * generated jg_op_* in jg_api.h use it): after jg_call_begin, write the
+ * arguments value (an object) with the jg_jw_* writer on w, then
+ * jg_call_end sends it and reads the answer as jg_call does. timeout_ms:
+ * the receive timeout this call needs at least (0: c->timeout_ms). */
+int jg_call_begin(jg_client *c, jg_jw *w, const char *tool);
+int jg_call_end(jg_client *c, jg_jw *w, uint32_t timeout_ms, const char **text, size_t *len);
+
+/* Typed tools: every operator tool has jg_op_<tool>() in jg_api.h
+ * (included below). These shortcuts stay. project: a project name or root, or NULL for the host's
  * default. */
 int jg_team_status(jg_client *c, const char *project, const char **text, size_t *len);
 int jg_task_list(jg_client *c, const char *project, const char *status, const char **text,
@@ -165,5 +175,8 @@ const char *jg_strerror(int err);
 #ifdef __cplusplus
 }
 #endif
+
+/* A wrapper for every operator tool (generated from the API spec). */
+#include "jg_api.h"
 
 #endif

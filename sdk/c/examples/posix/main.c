@@ -5,7 +5,10 @@
  *
  * Commands: id | pair CODE [NAME] | status | tasks [STATUS] | reviews |
  * approve TASK | approve-oldest | reject TASK REASON | events [CURSOR] |
- * call TOOL [ARGS_JSON]
+ * call TOOL [ARGS_JSON] | tour
+ *
+ * tour: one generated jg_op_* call per API group (the SDK's integration test
+ * checks what the host saw); prints "TOOL: ok|error: first line" per call.
  *
  * Exit: 0 ok, 1 the tool or JSON-RPC refused, 2 usage, 3 the host refused
  * or closed (code and reason on stderr), 4 any other failure. */
@@ -27,7 +30,7 @@ static int usage(void)
             "usage: jg-posix --addr HOST:PORT --host-id HEX [--key FILE] [--project P] COMMAND\n"
             "commands: id | pair CODE [NAME] | status | tasks [STATUS] | reviews |\n"
             "          approve TASK | approve-oldest | reject TASK REASON |\n"
-            "          events [CURSOR] | call TOOL [ARGS_JSON]\n");
+            "          events [CURSOR] | call TOOL [ARGS_JSON] | tour\n");
     return 2;
 }
 
@@ -80,6 +83,119 @@ static int first_task(const char *text, size_t len, char *id, size_t cap)
         return -1;
     }
     return jg_json_str(v, id, cap) > 0 ? 0 : -1;
+}
+
+static void show(const char *tool, int r, const char *text)
+{
+    size_t n = strcspn(text, "\n");
+    printf("%s: %s: %.*s\n", tool, r == JG_OK ? "ok" : jg_strerror(r), (int)(n > 160 ? 160 : n),
+           text);
+}
+
+/* One call per group of the operator API, with the generated wrappers. */
+static void tour(jg_client *c, const char *project)
+{
+    static const char *const paths[] = {"src/login/**", NULL};
+    static const char *const keys[] = {"ctrl+c", NULL};
+    static const char *const kinds[] = {"task", NULL};
+    const char *text = "";
+    size_t len;
+    int r;
+
+    r = jg_op_projects_list(c, &text, &len);
+    show("projects_list", r, text);
+    {
+        jg_session_move_args a = {0};
+        a.target = "work";
+        r = jg_op_session_move(c, &a, &text, &len);
+        show("session_move", r, text);
+    }
+    {
+        jg_team_status_args a = {0};
+        a.project = project;
+        r = jg_op_team_status(c, &a, &text, &len);
+        show("team_status", r, text);
+    }
+    {
+        jg_task_add_args a = {0};
+        a.title = "Login form";
+        a.id = "login-form";
+        a.paths = paths;
+        a.project = project;
+        r = jg_op_task_add(c, &a, &text, &len);
+        show("task_add", r, text);
+    }
+    {
+        jg_agent_prompt_args a = {0};
+        a.agent = "worker-1";
+        a.text = "run the tests";
+        a.wait = 5;
+        a.project = project;
+        r = jg_op_agent_prompt(c, &a, &text, &len);
+        show("agent_prompt", r, text);
+    }
+    {
+        jg_review_approve_args a = {0};
+        a.task = "login-form";
+        a.note = "ok";
+        a.project = project;
+        r = jg_op_review_approve(c, &a, &text, &len);
+        show("review_approve", r, text);
+    }
+    {
+        jg_memory_search_args a = {0};
+        a.query = "login";
+        a.limit = 3;
+        a.project = project;
+        r = jg_op_memory_search(c, &a, &text, &len);
+        show("memory_search", r, text);
+    }
+    {
+        jg_team_set_args a = {0};
+        a.workers = 0;
+        a.has_workers = 1;
+        a.project = project;
+        r = jg_op_team_set(c, &a, &text, &len);
+        show("team_set", r, text);
+    }
+    {
+        jg_pane_keys_args a = {0};
+        a.keys = keys;
+        a.pane = "w1:p1";
+        r = jg_op_pane_keys(c, &a, &text, &len);
+        show("pane_keys", r, text);
+    }
+    {
+        jg_layout_args a = {0};
+        a.preset = "grid";
+        a.tab = "w1:t1";
+        a.save = JG_FALSE;
+        r = jg_op_layout(c, &a, &text, &len);
+        show("layout", r, text);
+    }
+    {
+        jg_events_wait_args a = {0};
+        a.kinds = kinds;
+        a.timeout = 1;
+        a.project = project;
+        r = jg_op_events_wait(c, &a, &text, &len);
+        show("events_wait", r, text);
+    }
+    {
+        jg_files_read_args a = {0};
+        a.path = "README.md";
+        a.max_bytes = 100;
+        a.project = project;
+        r = jg_op_files_read(c, &a, &text, &len);
+        show("files_read", r, text);
+    }
+    {
+        jg_candi_call_args a = {0};
+        a.method = "pane.list";
+        a.params_json = "{\"workspace\":\"w1\"}";
+        r = jg_op_candi_call(c, &a, &text, &len);
+        show("candi_call", r, text);
+    }
 }
 
 int main(int argc, char **argv)
@@ -172,6 +288,11 @@ int main(int argc, char **argv)
     r = jg_operator_open(&c, host, (uint16_t)port, "jg-posix");
     if (r != JG_OK) {
         return fail(&c, "connect", r, NULL);
+    }
+    if (strcmp(cmd, "tour") == 0) {
+        tour(&c, project);
+        jg_close(&c);
+        return 0;
     }
     if (strcmp(cmd, "status") == 0) {
         r = jg_team_status(&c, project, &text, &len);
