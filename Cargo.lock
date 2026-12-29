@@ -2329,6 +2329,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jonggrang-sdk"
+version = "0.43.0"
+dependencies = [
+ "crossterm",
+ "data-encoding",
+ "futures-core",
+ "iroh",
+ "jg-tunnel",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -9,6 +9,15 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- Rust SDK `jonggrang-sdk` ([docs/sdk.md](docs/sdk.md)), the second SDK
+  step: a publishable crate that pairs a device (`Client::pair`), connects
+  (`Client::connect`), calls the operator tools as typed methods (board,
+  tasks, reviews, candi panes, diff, files) or raw (`call`), streams
+  events, and opens the candi UI as a terminal (`Session::terminal`), with
+  typed errors (not paired, revoked, mode too low, version mismatch).
+  `FileStore` shares the device key and machines of `jonggrang tunnel
+  join`. Examples: `status`, `watch`, `term`.
+
 - Client protocol 1 ([docs/protocol.md](docs/protocol.md)), the first SDK
   step: the tunnel daemon serves two new stream kinds for your own
   clients. **operator** (`jonggrang/operator/1`) is the operator MCP as

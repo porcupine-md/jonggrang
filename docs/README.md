@@ -19,6 +19,7 @@ These pages hold the details.
 | [Tunnel](tunnel.md) | `jonggrang tunnel`: remote access over iroh without sshd; quick start, `up`/`pair`/`join`/`revoke`/`mode`, the security model, ssh through the tunnel, relays (self-hosted), user service, troubleshooting; then the design (stream kinds, the ssh-shim, browser and embedded clients, binary size) |
 | [Local MCP servers](local-mcp.md) | `jonggrang machine mcp`: MCP servers kept on your machine for your remote teams' agents; add, list, import from Claude Code, test |
 | [Client protocol](protocol.md) | client protocol 1 for your own jonggrang clients (SDK): connect with a ticket, pairing, the operator stream (operator MCP JSON-RPC over the tunnel) and the term stream (candi UI in a pty), errors, versioning |
+| [SDKs](sdk.md) | the Rust SDK `jonggrang-sdk`: pair, the operator API as typed methods and an event stream, the terminal, typed errors, examples, versioning; planned TypeScript and Python SDKs |
 | [Operator MCP](operator-mcp.md) | `jonggrang mcp --operator`: an outside agent (any MCP client) drives projects, sessions and team boards as the user; quick start, Hermes Agent and OpenClaw setup (local and over ssh), modes, confirm, log, security |
 | [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes |
 | [Files and git](files-and-git.md) | the read-only viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI, the embedded candi CLI |

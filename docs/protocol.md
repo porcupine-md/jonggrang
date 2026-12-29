@@ -6,7 +6,8 @@ client, a phone app or a bot. A client reaches a host's tunnel daemon
 kinds. **operator** is a permissioned JSON-RPC API over projects, teams,
 tasks, reviews and candi. **term** gives the full candi UI in a terminal.
 The protocol adds no new API: the operator stream is the
-[operator MCP](operator-mcp.md) server.
+[operator MCP](operator-mcp.md) server. To skip the wire details, use an
+[SDK](sdk.md): the Rust crate `jonggrang-sdk` implements all of this page.
 
 ## Transport
 
@@ -132,6 +133,7 @@ Show the reason text to the user.
 
 ## See also
 
+- [SDKs](sdk.md): the Rust SDK and the planned TypeScript and Python ones.
 - [Tunnel](tunnel.md): the daemon, pairing, modes and the security model.
 - [Operator MCP](operator-mcp.md): tools, modes, confirm and the log.
 - [Agent control](agent-control.md): what every command and API method

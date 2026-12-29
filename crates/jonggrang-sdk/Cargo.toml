@@ -1,0 +1,36 @@
+[package]
+name = "jonggrang-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust SDK for jonggrang clients: pair a device with a host's tunnel daemon, drive its teams over the operator API and open its terminal UI, over iroh"
+readme = "README.md"
+repository = "https://github.com/porcupine-md/jonggrang"
+homepage = "https://github.com/porcupine-md/jonggrang/blob/main/docs/sdk.md"
+documentation = "https://docs.rs/jonggrang-sdk"
+keywords = ["jonggrang", "iroh", "mcp", "agents", "sdk"]
+categories = ["api-bindings", "network-programming", "asynchronous"]
+# Only what a client needs: the crate speaks the wire protocol
+# (docs/protocol.md) itself and depends on no unpublished jonggrang crate.
+# tests/ stays out: it needs the unpublished host daemon (jg-tunnel).
+include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
+
+[dependencies]
+iroh = "1.7"
+tokio = { version = "1", features = ["rt", "sync", "time", "io-util", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+data-encoding = "2"
+thiserror = "2"
+futures-core = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "signal"] }
+tempfile = "3"
+crossterm = "0.29"
+# The real host daemon, in-process, for the tests. A path dev-dependency
+# without a version is dropped by `cargo publish`.
+jg-tunnel = { path = "../jg-tunnel" }
+
+[package.metadata.docs.rs]
+all-features = true
