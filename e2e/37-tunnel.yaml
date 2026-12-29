@@ -49,7 +49,8 @@ steps:
       set -e
       mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/client" "$E2E_SANDBOX/crun"
       chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
-      (ls -la --time-style=full-iso "$HOME/.ssh" "$REAL" 2>&1 || true) > "$E2E_SANDBOX/real.before"
+      # entries inside only (no . or ..: their mtime moves whenever anything writes in $HOME)
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.before"
       echo ok
     expect: ok
 
@@ -72,7 +73,7 @@ steps:
     expect: '(?s)running.*relay:\s+(disabled|off|none).*ssh:\s+on'
     timeout: 30
   - name: the key and the control socket live in the sandbox
-    run: ls -la "$XDG_CONFIG_HOME/jonggrang/tunnel"
+    run: ls -lA "$XDG_CONFIG_HOME/jonggrang/tunnel"
     expect: '(?s)host\.key.*ctl\.sock|ctl\.sock.*host\.key'
 
   # ---- pair + join ------------------------------------------------------------
@@ -234,8 +235,8 @@ steps:
     not_expect: 'sock '
   - name: ~/.ssh and the real tunnel dir are untouched
     run: |
-      (ls -la --time-style=full-iso "$HOME/.ssh" "$REAL" 2>&1 || true) > "$E2E_SANDBOX/real.after"
-      cmp "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.after"
+      diff "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
     expect: same
 teardown:
   - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" kill-server; true
