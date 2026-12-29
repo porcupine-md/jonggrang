@@ -12,7 +12,7 @@ To write an SDK yourself, follow [Build a client](build-a-client.md). Every
 operator tool is in the [API reference](api.md), and every constant on this
 page is also in [docs/api/jonggrang-api.json](api/jonggrang-api.json).
 
-![Architecture: a client SDK reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise); the daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
+![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6/C3/S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
 
 ## Transport
 
@@ -25,7 +25,7 @@ page is also in [docs/api/jonggrang-api.json](api/jonggrang-api.json).
 - **Device key**: each client has its own ed25519 key, and its endpoint
   id is the device id. Keep it private and reuse it: the host allowlists
   ids, not passwords.
-- **Lite transport**: devices that cannot run iroh use plain TCP (or
+- **Lite transport**: devices that do not run iroh use plain TCP (or
   WebSocket) with a Noise handshake on the same device key
   ([Lite transport](#lite-transport-embedded-clients)).
 - **One ALPN per connection**: the connection's ALPN is its stream kind
@@ -115,8 +115,12 @@ SIGHUP to the attach (SIGKILL 3 s later); the candi session keeps running.
 
 ## Lite transport (embedded clients)
 
-iroh cannot run on ESP32-class devices, so they use the lite transport:
-plain TCP to the host over the LAN or a VPN (no relay), one stream per
+Devices that do not run iroh use the lite transport: small
+microcontrollers (an ESP32 with the Arduino core, RP2350, no_std
+targets), browsers and scripts. An ESP32 on std ESP-IDF and Linux RISC-V
+or ARM boards can run iroh instead ([SDKs: platforms](sdk.md#platforms)).
+Lite is plain TCP (or WebSocket) to the host over the LAN or a VPN (no
+relay), one stream per
 connection, authenticated with the same ed25519 device key. The handshake
 and records below are final for protocol 1 and implemented by
 `jonggrang-sdk-core` ([SDKs: core crate](sdk.md#core-crate-no_std)).

@@ -347,8 +347,9 @@ device on the host's own LAN.
 
 [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) is the
 transport-independent part of the protocol, `#![no_std]` with `alloc`, for
-embedded devices (ESP32 and similar) that reach the host over the LAN or a
-VPN. `jonggrang-sdk` and the host use the same types. It is sans-I/O: it
+embedded devices (ESP32, RP2350 and similar) that reach the host over
+the lite transport on the LAN or a VPN (an ESP32 on std ESP-IDF can also
+use iroh: [`sdk/esp32-iroh`](../sdk/esp32-iroh)). `jonggrang-sdk` and the host use the same types. It is sans-I/O: it
 turns messages into bytes and back, and your code moves them over its own
 TCP socket.
 
@@ -397,8 +398,9 @@ shared vectors (`sdk/c/tests/lite_vectors.txt`).
 ## C SDK (ESP32 and POSIX)
 
 [`sdk/c`](../sdk/c) (MIT) is a jonggrang client in portable C99 for
-devices that cannot run iroh: an ESP32 with ESP-IDF or the Arduino core,
-or any POSIX machine. It speaks the
+devices that do not run iroh: an ESP32 with ESP-IDF or the Arduino core
+(an ESP32 on std ESP-IDF can run iroh instead through
+[`sdk/esp32-iroh`](../sdk/esp32-iroh)), or any POSIX machine. It speaks the
 [lite transport](protocol.md#lite-transport-embedded-clients) to a host
 started with `jonggrang tunnel up --lite` ([Tunnel: lite devices](tunnel.md#lite-devices)):
 pairing, then operator calls. Full API and build notes:

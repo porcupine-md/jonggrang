@@ -15,7 +15,7 @@ ends with what to test.
 
 ## 1. Architecture
 
-![Architecture: a client SDK reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise); the daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
+![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6/C3/S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
 
 A **host** is a machine running `jonggrang tunnel up`, the tunnel daemon
 ([Tunnel](tunnel.md)). A **client** (your SDK) has a **device key**, an
@@ -49,12 +49,14 @@ The SDK's layers, from the bottom up:
 4. **API surface**: typed methods for the operator tools, generated from
    the spec, an event stream over `events_wait`, and a terminal object.
 
-![SDK family: Rust jonggrang-sdk, TypeScript, Python and ESP32 iroh over iroh; the C SDK, the Rust lite client and RISC-V boards over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
+![SDK family: Rust jonggrang-sdk, TypeScript, Python and Linux RISC-V and ARM boards and the ESP32 firmware sdk/esp32-iroh over iroh; the TypeScript, Python and C SDKs and the Rust lite client over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
 
 Pick the transport by platform: **iroh** wherever an iroh binding runs
-(desktop, server, phone, browser over iroh's wasm build). It works across
-NATs through relays and gives you the term stream. Use **lite** on
-microcontrollers and anywhere iroh cannot run. Lite is plain TCP or
+(desktop, server, phone, Linux RISC-V and ARM boards, an ESP32 on std
+ESP-IDF through [`sdk/esp32-iroh`](../sdk/esp32-iroh)). It works across
+NATs through relays and gives you the term stream. Use **lite** on small
+microcontrollers (ESP32 with Arduino, RP2350, no_std targets), in
+browsers today, and anywhere else iroh cannot run. Lite is plain TCP or
 WebSocket on a LAN or VPN, and it carries only operator and pair.
 
 ## 2. The spec file
