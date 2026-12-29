@@ -166,6 +166,25 @@ is kept between posts).
 
 `mcp-forward` and `mcp-proxy` are internal commands, hidden from `--help`.
 
+### Over the tunnel
+
+When the target is a machine joined with [`jonggrang tunnel join`](tunnel.md)
+(an `attach --remote` over iroh), steps 3 and 4 use the tunnel instead of
+ssh, with the same security properties:
+
+- attach opens its own iroh link to the host (no ssh, no password);
+- `jonggrang mcp-forward register|unregister` runs there as an argv exec
+  request with the token and tool lists on stdin, which a device paired
+  with mode `control` or `full` may run (`read-only`: refused);
+- the reverse forward is a [fwd stream](tunnel.md#fwd-streams): the host's
+  daemon listens on the socket path `register` returned, only inside its
+  local MCP runtime dir, in a 0700 dir, with the socket 0600, and opens a
+  stream back per agent connection, which attach connects to the bridge.
+  The token check, the allowlist and the confirm prompts stay in your
+  bridge; the host learns no command, env or header;
+- on detach (or when the link breaks, or the device is revoked) the host
+  removes the socket, and `unregister` removes the token.
+
 ### Which agents get them
 
 | Agent | How it gets `local-<name>` | Tool names | Forwarded |
@@ -231,7 +250,9 @@ connected: the user who registered it is not attached", and work again when
 you attach. `tools/list` still answers while you are away, from the tool
 list your last attach registered, so an agent whose harness starts while you
 are detached (a worker restarted after its task, an overnight detach) still
-has the `local-<name>` tools. `mcp-proxy` advertises
+has the `local-<name>` tools. A request still in flight when the connection
+drops is answered the same way (a `tools/list` from the cache, a call "not
+connected"). `mcp-proxy` advertises
 `capabilities.tools.listChanged` and sends `notifications/tools/list_changed`
 when it connects after having answered offline and when the session's
 registration changes for its name (it checks the state file's mtime every

@@ -9,8 +9,12 @@ assets from GitHub Releases.
 ## Cut a release
 
 1. Bump `version` under `[workspace.package]` in the root `Cargo.toml`
-   (for example `0.31.0`). Run `cargo build` so `Cargo.lock` picks up the
-   new version.
+   (for example `0.31.0`), and the same version on the
+   `jonggrang-sdk-core` line under `[workspace.dependencies]` (the
+   published SDK depends on it by version; after a minor bump cargo
+   refuses to build until they match). Run `cargo build` so `Cargo.lock` picks up the new
+   version. The C SDK follows the same version: `JG_SDK_VERSION` in
+   `sdk/c/src/jonggrang.h` and `version=` in `sdk/c/library.properties`.
 2. Add the version's entry to [CHANGELOG.md](../CHANGELOG.md) (Keep a
    Changelog style: Added / Changed / Removed / Fixed, user-facing changes
    since the last tag, from `git log vPREV..HEAD`), and its compare link

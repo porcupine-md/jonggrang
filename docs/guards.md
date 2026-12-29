@@ -488,15 +488,18 @@ messages are unread. A waiting task may stop.
 
 ### Credential stores
 
-Two files in the jonggrang config dir (`$XDG_CONFIG_HOME/jonggrang`, else
-`~/.config/jonggrang`) hold tokens, and no agent, managed or not, may read
-them:
+Three stores in the jonggrang config dir (`$XDG_CONFIG_HOME/jonggrang`, else
+`~/.config/jonggrang`) hold tokens or keys, and no agent, managed or not,
+may read them:
 
 - the repository bot's credential store, `bot/` (gh's and glab's config
   dirs, [Bot](bot.md));
 - the local MCP registry, `local-mcp.toml` and its temp siblings
   (`local-mcp.toml*`, `.local-mcp.toml.<pid>.tmp`): "the local MCP registry
-  (your MCP servers' env and tokens)", [Local MCP](local-mcp.md#security).
+  (your MCP servers' env and tokens)", [Local MCP](local-mcp.md#security);
+- the tunnel dir, `tunnel/`: the tunnel keys (`host.key`, `device.key`),
+  the device allowlist, the saved machines, the tunnel log and the daemon's
+  control socket, [Tunnel](tunnel.md#files).
 
 The Read, Edit, Write, Grep and Glob tools, Bash commands and the scripts
 they run are denied when they name a store, resolve into it (`~`, `$HOME`,

@@ -82,6 +82,7 @@ The full tour: [Getting started](docs/guide.md).
 | Diff review | select lines in a diff, comment, send the comments to the lead. [Review a diff](docs/files-and-git.md#review-a-diff) |
 | Quote to the lead | select text in any pane, right-click **Send to lead…**. [Point the lead at any text](docs/guide.md#point-the-lead-at-any-text) |
 | Guards | hooks check every tool call: leases, secrets, identity. [Security](docs/security.md) |
+| Remote teams | `jonggrang attach --remote` to a team on another machine, over SSH or `jonggrang tunnel` (iroh: no sshd, no open port; pair a device, then attach, ssh and local MCP go through it). [Remote teams](docs/remote.md), [Tunnel](docs/tunnel.md) |
 
 ## Add work
 
@@ -126,8 +127,11 @@ All pages live in [docs/](docs/README.md).
 | [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; rebinding them; sending text to the lead |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down`, `jonggrang projects` (recent projects) |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
-| [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
+| [Remote teams](docs/remote.md) | attach to a team on another machine over SSH or the tunnel (iroh, no sshd) |
+| [Tunnel](docs/tunnel.md) | `jonggrang tunnel`: remote access without sshd; up, pair and join, modes, revoke, ssh through it, relays, user service, troubleshooting |
 | [Local MCP servers](docs/local-mcp.md) | MCP servers kept on your machine for your remote teams' agents |
+| [Client protocol](docs/protocol.md) | write your own jonggrang client: the operator API and the candi terminal over the tunnel |
+| [SDKs](docs/sdk.md) | the Rust SDK (`jonggrang-sdk`) for your own clients; TypeScript and Python planned |
 | [Operator MCP](docs/operator-mcp.md) | `jonggrang mcp --operator`: let an outside agent (Hermes Agent, OpenClaw, any MCP client) drive your projects and teams as you would |
 | [From a phone](docs/phone.md) | SSH in from a phone, attach, compact mode, the keys that matter |
 | [Files and git](docs/files-and-git.md) | the file viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI |

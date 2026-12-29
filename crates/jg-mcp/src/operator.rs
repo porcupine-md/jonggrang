@@ -83,6 +83,25 @@ pub struct OperatorConfig {
     /// How long a confirm waits for the user (`operator.confirm_timeout`,
     /// seconds; default 120).
     pub confirm_timeout: std::time::Duration,
+    /// The tunnel device this server serves (`name (id prefix)`, from
+    /// [`DEVICE_ENV`], set by the tunnel daemon's operator stream): logged
+    /// with every call and named in confirm prompts.
+    pub device: Option<String>,
+}
+
+/// Where the tunnel daemon puts the device of an operator stream.
+pub const DEVICE_ENV: &str = "JG_TUNNEL_DEVICE";
+
+/// The tunnel device in [`DEVICE_ENV`], cleaned for logs and prompts.
+pub fn device_from_env() -> Option<String> {
+    let v = std::env::var(DEVICE_ENV).ok()?;
+    let v: String = v
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    (!v.is_empty()).then_some(v)
 }
 
 /// Command-line overrides for [`OperatorConfig::resolve`].
@@ -192,6 +211,7 @@ impl OperatorConfig {
             candi_call,
             log_file: default_log_file(),
             confirm_timeout,
+            device: device_from_env(),
         })
     }
 
@@ -427,6 +447,10 @@ pub struct Operator<'a> {
 
 impl<'a> Operator<'a> {
     pub fn new(cfg: OperatorConfig, cli: Cli<'a>) -> Self {
+        let client = match &cfg.device {
+            Some(d) => format!("tunnel device {d}"),
+            None => "an MCP client".into(),
+        };
         Operator {
             cfg,
             cli,
@@ -435,7 +459,7 @@ impl<'a> Operator<'a> {
             touched: RefCell::new(None),
             events: RefCell::new(EventsState::default()),
             confirmer: None,
-            client: RefCell::new("an MCP client".into()),
+            client: RefCell::new(client),
             granted: RefCell::new(Default::default()),
             current: RefCell::new(Map::new()),
             verdict: RefCell::new(None),
@@ -450,10 +474,16 @@ impl<'a> Operator<'a> {
 
     /// The operator client's name, as `initialize` reported it.
     pub fn set_client(&self, name: &str) {
-        let name = name.trim();
-        if !name.is_empty() {
-            self.client.replace(name.chars().take(64).collect());
+        let name: String = name.trim().chars().take(64).collect();
+        if name.is_empty() {
+            return;
         }
+        // A tunnel device is named by the host, not by what the client
+        // claims to be.
+        self.client.replace(match &self.cfg.device {
+            Some(d) => format!("{name} (tunnel device {d})"),
+            None => name,
+        });
     }
 
     /// Use `candi` instead of the live session (tests).
@@ -581,6 +611,9 @@ impl<'a> Operator<'a> {
             "args": redact_args(args),
             "ok": out.is_ok(),
         });
+        if let Some(d) = &self.cfg.device {
+            e["device"] = json!(d);
+        }
         let verdict = *self.verdict.borrow();
         e["outcome"] = json!(match (verdict, out.is_ok()) {
             (Some(v), _) if !v.allows() => v.as_str(),

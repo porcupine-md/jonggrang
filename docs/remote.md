@@ -1,10 +1,13 @@
-# Remote teams (SSH)
+# Remote teams (SSH or the tunnel)
 
 ![jonggrang attach --remote buildbox: the picker lists the host's sessions with demo-app preselected and marked as this project, Enter opens the remote workspace, where the claude lead adds a worker that claims, finishes and commits the sort task on the board](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/remote/remote-attach.gif)
 
 `attach --remote` from a laptop: the session picker, then the team running on the host.
 
-A team can run on another machine and you attach to it from here over SSH.
+A team can run on another machine and you attach to it from here over SSH,
+or over the [tunnel](tunnel.md) when the host has no sshd or no open port
+(`jonggrang tunnel up` there, pair this device, then the same `attach
+--remote`; see [Transport](#transport-ssh-or-the-tunnel)).
 Start the team there with `jonggrang up`, then:
 
 ```bash
@@ -55,6 +58,36 @@ SIGINT, it passes the signal to its client. The client restores the terminal
 like a detach does. The SSH bridge is cleaned up and the remote session keeps
 running. `attach` exits with 128 + the signal number (143, 129, 130). A local
 `jonggrang attach` does the same.
+
+### Transport: ssh or the tunnel
+
+`attach --remote <machine>` goes over the [tunnel](tunnel.md) (iroh, no
+sshd on the host) when `<machine>` is a host this machine joined with
+`jonggrang tunnel join` (its name, host id or ticket; see `jonggrang tunnel
+machines`), and over ssh otherwise. `--transport ssh|iroh` overrides that:
+
+```bash
+jonggrang attach --remote buildbox                    # a joined tunnel machine: iroh
+jonggrang attach --remote buildbox --transport ssh    # force ssh (an ssh config host)
+```
+
+Over the tunnel the session picker, the version check, signals and detach
+work as over ssh. The differences:
+
+- nothing is installed or seeded on the host: its tunnel daemon is
+  jonggrang itself and serves the attach. A version mismatch is reported
+  (update jonggrang on the host); it never blocks the attach;
+- the host must run `jonggrang tunnel up`, and this device must be paired
+  with mode `control` or `full` ([Quick start](tunnel.md#quick-start));
+- [local MCP forwarding](local-mcp.md#over-the-tunnel), dropped files,
+  pasted images and the clipboard work too, carried by tunnel streams
+  instead of ssh ([Side channels](tunnel.md#side-channels-over-the-tunnel));
+- errors name the cause: the daemon not running, the device not paired or
+  revoked, its mode too low, the relay unreachable
+  ([Troubleshooting](tunnel.md#troubleshooting)). Revoking the device or
+  changing its mode on the host ends a live attach at once;
+- plain `ssh`, `scp` and `git` reach the host through the tunnel too, for
+  devices with mode `full` ([SSH through the tunnel](tunnel.md#ssh-through-the-tunnel)).
 
 From a phone there is no local jonggrang: SSH in with a phone terminal app
 and run `jonggrang attach` on the host. [Using jonggrang from a phone](phone.md)
@@ -220,7 +253,8 @@ about.
 
 **Local MCP servers.** With servers registered in `jonggrang machine mcp`,
 attach also opens a reverse unix-socket forward to a local bridge, on its own
-ssh connection (agent and X11 forwarding off). The server learns only names
+ssh connection (agent and X11 forwarding off), or over a
+[tunnel](tunnel.md) machine on its own iroh link. The server learns only names
 and allowed tool names; every stream must present a random token kept in a
 0600 file in a 0700 dir, and your bridge enforces the tools allowlist itself.
 With no servers registered, attach does none of this. Details:

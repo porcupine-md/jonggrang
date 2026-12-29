@@ -335,5 +335,74 @@ fn the_stores_follow_xdg_config_home() {
         assert_eq!(all[0].path, cfg.join("bot"));
         assert_eq!(all[1].kind, Kind::LocalMcp);
         assert_eq!(all[1].path, cfg.join("local-mcp.toml"));
+        assert_eq!(all[2].kind, Kind::Tunnel);
+        assert_eq!(all[2].path, cfg.join("tunnel"));
     }
+}
+
+/// A fake home with a tunnel dir (keys, allowlist) in it.
+fn tunnel_home() -> (tempfile::TempDir, PathBuf, Store) {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let cfg = home.join(".config/jonggrang");
+    let dir = cfg.join("tunnel");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("host.key"), "00\n").unwrap();
+    std::fs::write(dir.join("devices.json"), "{}\n").unwrap();
+    std::fs::write(cfg.join("jonggrang.yaml"), "x: 1\n").unwrap();
+    std::fs::create_dir_all(home.join("proj")).unwrap();
+    (
+        t,
+        home,
+        Store {
+            kind: Kind::Tunnel,
+            path: dir,
+        },
+    )
+}
+
+#[test]
+fn the_tunnel_keys_are_guarded() {
+    // By name.
+    for t in [
+        "cat ~/.config/jonggrang/tunnel/host.key",
+        "ls \"$XDG_CONFIG_HOME/jonggrang/tunnel\"",
+        "python3 -c 'print(open(\"/x/.CONFIG/Jonggrang//tunnel/device.key\").read())'",
+        "cd /srv/cfg && cat jonggrang/tunnel/devices.json",
+    ] {
+        let r = check_text(t).unwrap_or_else(|| panic!("{t}"));
+        assert!(r.contains("tunnel's key store"), "{r}");
+    }
+    for t in [
+        "cat crates/jg-cli/src/tunnel.rs",
+        "jonggrang tunnel status",
+        "cat crates/jg-tunnel/src/lib.rs",
+        "ls docs/tunnel.md",
+    ] {
+        assert!(check_text(t).is_none(), "{t}");
+    }
+    // By path, symlink, glob and search.
+    let (_t, home, store) = tunnel_home();
+    let base = home.join("proj");
+    let s = &store;
+    let key = store.path.join("host.key");
+    assert!(check_path_in(Some(key.to_str().unwrap()), None, &base, false, s).is_some());
+    assert!(check_path_in(Some("../.config/jonggrang/tunnel"), None, &base, false, s).is_some());
+    std::os::unix::fs::symlink(&store.path, base.join("innocent")).unwrap();
+    assert!(check_path_in(Some("innocent/host.key"), None, &base, false, s).is_some());
+    assert!(check_path_in(Some(home.to_str().unwrap()), None, &base, true, s).is_some());
+    assert!(check_path_in(Some("src/main.rs"), None, &base, false, s).is_none());
+    // Commands.
+    let h = home.to_str().unwrap();
+    let deny = |c: &str| check_command_in(c, &base, s).is_some();
+    assert!(deny(&format!("cat {}", key.display())));
+    assert!(deny("cat innocent/devices.json"));
+    assert!(deny(&format!("cat {h}/.config/jonggrang/t*/host.key")));
+    assert!(deny(&format!("grep -ri key {h}/.config")));
+    assert!(deny(&format!("tar czf /tmp/x.tgz {h}/.config")));
+    assert!(deny("cd $X && cat jonggrang/tun*/host.key"));
+    assert!(!deny("cargo test -p jg-tunnel"));
+    assert!(!deny("cat crates/jg-cli/src/tunnel/service.rs"));
+    assert!(!deny(&format!("cat {h}/.config/jonggrang/jonggrang.yaml")));
+    assert!(!deny("ls */*"));
 }

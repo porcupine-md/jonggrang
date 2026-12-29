@@ -39,6 +39,12 @@ From a laptop, `jonggrang attach --remote` does the SSH step for you:
 [Remote teams](remote.md). A phone has no jonggrang binary, so there you SSH
 in and run `jonggrang attach` on the machine itself.
 
+No open SSH port on the machine? The [tunnel](tunnel.md) carries ssh
+without one, but its client is jonggrang (`tunnel connect --ssh` as an ssh
+`ProxyCommand`), which a phone app cannot run. From a phone, reach the
+machine through a mesh VPN or a jump host that runs `tunnel join`; a phone
+client for the tunnel is planned ([Plan](tunnel.md#plan)).
+
 ## What to expect
 
 **Held upright (narrower than 65 columns, about 40 to 55 on most phones).**

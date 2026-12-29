@@ -18,6 +18,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>) -> OperatorConfig {
         projects,
         candi_call: false,
         log_file: None,
+        device: None,
         confirm_timeout: std::time::Duration::from_secs(120),
     }
 }

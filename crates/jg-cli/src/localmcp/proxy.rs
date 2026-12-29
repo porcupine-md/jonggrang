@@ -85,6 +85,56 @@ fn emit(out: &Out, line: &str) {
     let _ = o.flush();
 }
 
+/// The cached tool list for `name`, under the current allowlist (`None`:
+/// the user's machine never sent one).
+fn cached_tools(base: &std::path::Path, session: &str, name: &str) -> Option<Vec<Value>> {
+    let st = forward::load(base, session)?;
+    if !st.names.iter().any(|n| n == name) {
+        return None;
+    }
+    let l = st.listed_of(name)?;
+    Some(wire::cacheable_tools(l, &st.tools_of(name)))
+}
+
+/// The answer to request `v` while not connected (`None`: say nothing).
+/// Also the answer to a request still pending when the connection drops:
+/// a `tools/list` in flight at detach gets the cached list, not an error.
+fn offline_answer(base: &std::path::Path, session: &str, name: &str, v: &Value) -> Option<String> {
+    let id = v.get("id").filter(|i| !i.is_null())?;
+    let method = v["method"].as_str().unwrap_or_default();
+    let cached = || cached_tools(base, session, name);
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": v["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {"listChanged": true}},
+            "serverInfo": {"name": format!("local-{name}"), "version": env!("CARGO_PKG_VERSION")},
+            "instructions": wire::not_connected(name),
+        }),
+        "ping" => json!({}),
+        "tools/list" => match cached() {
+            Some(tools) => json!({ "tools": tools }),
+            None => {
+                return Some(wire::error_line(
+                    id,
+                    wire::NOT_CONNECTED_CODE,
+                    &wire::not_connected(name),
+                ))
+            }
+        },
+        _ => {
+            return Some(wire::error_line(
+                id,
+                wire::NOT_CONNECTED_CODE,
+                &wire::not_connected(name),
+            ))
+        }
+    };
+    Some(format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    ))
+}
+
 /// Where the session's registration lives and which one to read.
 pub struct Proxy {
     name: String,
@@ -92,8 +142,8 @@ pub struct Proxy {
     base: PathBuf,
     out: Out,
     filter: Arc<Mutex<wire::ToolFilter>>,
-    /// Requests sent and not answered, by id: answered with an error when
-    /// the connection drops.
+    /// Requests sent and not answered, by id: answered as if offline
+    /// ([`offline_answer`]) when the connection drops.
     pending: Arc<Mutex<HashMap<String, Value>>>,
     conn: Option<(UnixStream, Arc<Mutex<bool>>)>,
     init: Option<Value>,
@@ -208,17 +258,6 @@ impl Proxy {
         });
     }
 
-    /// The cached tool list for this name, under the current allowlist
-    /// (`None`: the user's machine never sent one).
-    fn cached_tools(&self) -> Option<Vec<Value>> {
-        let st = forward::load(&self.base, &self.session)?;
-        if !st.names.contains(&self.name) {
-            return None;
-        }
-        let l = st.listed_of(&self.name)?;
-        Some(wire::cacheable_tools(l, &st.tools_of(&self.name)))
-    }
-
     fn alive(&self) -> bool {
         self.conn
             .as_ref()
@@ -291,6 +330,11 @@ impl Proxy {
             self.name.clone(),
             Arc::clone(&self.init_id),
         );
+        let (base, session, flags) = (
+            self.base.clone(),
+            self.session.clone(),
+            Arc::clone(&self.flags),
+        );
         std::thread::spawn(move || {
             let mut r = BufReader::new(read);
             let mut line = String::new();
@@ -334,12 +378,19 @@ impl Proxy {
                     emit(&out, &shown);
                 }
             }
+            // Down, under the pending lock: `handle` checks `up` under the
+            // same lock before it records a request, so none is recorded
+            // after this drain and left unanswered.
+            let mut waiting = pending.lock().unwrap();
             *flag.lock().unwrap() = false;
-            for (_, id) in pending.lock().unwrap().drain() {
-                emit(
-                    &out,
-                    &wire::error_line(&id, wire::NOT_CONNECTED_CODE, &wire::not_connected(&name)),
-                );
+            let mut left: Vec<Value> = waiting.drain().map(|(_, v)| v).collect();
+            drop(waiting);
+            left.sort_by_key(|v| v["id"].to_string());
+            for req in left {
+                if let Some(answer) = offline_answer(&base, &session, &name, &req) {
+                    flags.offline.store(true, Ordering::SeqCst);
+                    emit(&out, &answer);
+                }
             }
         });
         self.conn = Some((s, up));
@@ -349,35 +400,6 @@ impl Proxy {
             emit(&self.out, &list_changed());
         }
         true
-    }
-
-    /// The answer while not connected (`None`: say nothing).
-    fn offline(&self, v: &Value) -> Option<String> {
-        let id = v.get("id").filter(|i| !i.is_null())?;
-        let method = v["method"].as_str().unwrap_or_default();
-        let result = match method {
-            "initialize" => json!({
-                "protocolVersion": v["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                "capabilities": {"tools": {"listChanged": true}},
-                "serverInfo": {"name": format!("local-{}", self.name), "version": env!("CARGO_PKG_VERSION")},
-                "instructions": wire::not_connected(&self.name),
-            }),
-            "ping" => json!({}),
-            "tools/list" if self.cached_tools().is_some() => {
-                json!({"tools": self.cached_tools().unwrap_or_default()})
-            }
-            _ => {
-                return Some(wire::error_line(
-                    id,
-                    wire::NOT_CONNECTED_CODE,
-                    &wire::not_connected(&self.name),
-                ))
-            }
-        };
-        Some(format!(
-            "{}\n",
-            json!({"jsonrpc": "2.0", "id": id, "result": result})
-        ))
     }
 
     /// One line from the agent.
@@ -399,26 +421,45 @@ impl Proxy {
         }
         if self.connect(is_init) {
             let has_id = !v["id"].is_null() && v.get("method").is_some();
-            if has_id {
-                self.pending
-                    .lock()
-                    .unwrap()
-                    .insert(wire::id_key(&v["id"]), v["id"].clone());
-            }
-            if let Some((s, _)) = self.conn.as_mut() {
-                if s.write_all(format!("{line}\n").as_bytes()).is_ok() {
-                    return;
+            // Recorded only while the connection is up (checked under the
+            // pending lock, as the reader drains it): a request sent after
+            // the drop is answered offline below, not left waiting.
+            let recorded = {
+                let mut waiting = self.pending.lock().unwrap();
+                let up = self
+                    .conn
+                    .as_ref()
+                    .is_some_and(|(_, up)| *up.lock().unwrap());
+                if up && has_id {
+                    waiting.insert(wire::id_key(&v["id"]), v.clone());
+                }
+                up
+            };
+            if recorded {
+                if let Some((s, _)) = self.conn.as_mut() {
+                    if s.write_all(format!("{line}\n").as_bytes()).is_ok() {
+                        return;
+                    }
                 }
             }
-            if has_id {
-                self.pending.lock().unwrap().remove(&wire::id_key(&v["id"]));
-            }
             self.conn = None;
+            // The reader may have drained (and answered) it meanwhile.
+            if recorded
+                && has_id
+                && self
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .remove(&wire::id_key(&v["id"]))
+                    .is_none()
+            {
+                return;
+            }
         }
         if is_init {
             *self.init_id.lock().unwrap() = None;
         }
-        if let Some(answer) = self.offline(&v) {
+        if let Some(answer) = offline_answer(&self.base, &self.session, &self.name, &v) {
             self.flags.offline.store(true, Ordering::SeqCst);
             emit(&self.out, &answer);
         }
@@ -691,6 +732,48 @@ mod tests {
             json!([{"name":"echo","description":"says","inputSchema":{"type":"object"}}])
         );
         assert_eq!(l[2]["error"]["code"], wire::NOT_CONNECTED_CODE);
+    }
+
+    /// The race macOS CI hit at detach: the bridge's `shutdown` does not
+    /// make the proxy's next write fail there, so requests reach a dying
+    /// stream and are still pending at EOF. They are answered as offline
+    /// ones are: `tools/list` from the cache, calls "not connected".
+    #[test]
+    fn requests_pending_when_the_connection_drops_are_answered_offline() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("mcp");
+        let tools = forward::parse_tools(&["gh=echo".into()]).unwrap();
+        let ch = forward::register_with(&base, "s", &["gh".into()], tools, &[], listed(), &tok())
+            .unwrap();
+        // Accepts, reads two requests, hangs up without answering.
+        let l = UnixListener::bind(ch.state.socket().unwrap()).unwrap();
+        let bridge = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let hello = wire::read_line_max(&mut r, wire::MAX_HANDSHAKE).unwrap();
+            let h = wire::check_hello(&hello, &tok(), &["gh".into()]);
+            w.write_all(wire::reply(&h).unwrap().as_bytes()).unwrap();
+            let mut line = String::new();
+            for _ in 0..2 {
+                line.clear();
+                r.read_line(&mut line).unwrap();
+            }
+        });
+        let out = Buf::default();
+        let mut p = Proxy::new("gh", "s", base, Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#);
+        p.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+        bridge.join().unwrap();
+        let l = out.wait(2);
+        let by_id = |i: i64| l.iter().find(|v| v["id"] == i).cloned().unwrap();
+        assert_eq!(
+            by_id(3)["result"]["tools"],
+            json!([{"name":"echo","description":"says","inputSchema":{"type":"object"}}]),
+            "{l:?}"
+        );
+        assert_eq!(by_id(2)["error"]["code"], wire::NOT_CONNECTED_CODE);
+        assert_eq!(l.len(), 2, "each answered once: {l:?}");
     }
 
     #[test]

@@ -59,6 +59,7 @@ mod style;
 mod task;
 mod team;
 mod tui;
+mod tunnel; // `jonggrang tunnel`: docs/tunnel.md
 mod update;
 mod watchdog;
 mod wizard;
@@ -380,6 +381,10 @@ enum Cmd {
         /// (`jonggrang runtime`), installed to ~/.local/bin when missing.
         #[arg(long, value_name = "SSH_TARGET")]
         remote: Option<String>,
+        /// With --remote: how to reach the host. Default: iroh for a
+        /// machine saved by `jonggrang tunnel join`, else ssh.
+        #[arg(long, requires = "remote", value_parser = ["ssh", "iroh"])]
+        transport: Option<String>,
         /// With --remote: forward your ssh-agent to the host. Off by
         /// default, so programs on the host cannot use your SSH keys.
         #[arg(long, requires = "remote")]
@@ -395,6 +400,11 @@ enum Cmd {
     /// MCP servers kept on this machine for your remote teams
     /// (docs/local-mcp.md).
     Machine(remote::MachineArgs),
+    /// Remote access to this host's teams over iroh (QUIC p2p), no sshd:
+    /// `up`, `down`, `status`, `pair`, `join`, `devices`, `revoke`, `mode`,
+    /// `machines`, `log`. See docs/tunnel.md.
+    #[command(subcommand)]
+    Tunnel(tunnel::TunnelCmd),
     /// A tiny stdio MCP server, for tests and e2e only.
     #[command(name = "__fake-mcp", hide = true)]
     FakeMcp {
@@ -799,6 +809,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     };
     let cli = match cli.cmd {
         Cmd::Update(a) => return update::run(a, json),
+        Cmd::Tunnel(c) => return tunnel::run(c, json),
         Cmd::Projects { action } => return projects::run(action, json),
         cmd => Cli { cmd, ..cli },
     };
@@ -834,6 +845,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     }
     match cmd {
         Cmd::Onboard(_) => unreachable!("handled above"),
+        Cmd::Tunnel(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
         Cmd::Ci(c) => ci::run(&root, c, json),
@@ -938,11 +950,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Attach {
             session,
             remote: Some(target),
+            transport,
             forward_agent,
             clipboard,
         } => {
             remote::set_attach_vars(forward_agent, clipboard.as_deref());
-            remote::attach(&root, &target, session.as_deref())
+            remote::attach(&root, &target, session.as_deref(), transport.as_deref())
         }
         Cmd::Attach {
             session,

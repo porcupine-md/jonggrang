@@ -7,41 +7,82 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-29
+
 ### Added
 
-- opencode agents get the local MCP servers an attached user forwards
-  (`local-<name>`), as claude and codex agents do: a per-launch
-  `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk, in
-  opencode V2's `mcp.servers.<name>` shape with Code Mode off. The hook's
-  allowlist and `localmcp.call` events understand opencode's
-  `local-<name>_<tool>` tool names. See
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
-- Pi agents get the forwarded local MCP servers too (Pi 1.8 or later):
-  jonggrang's Pi extension registers each `local-<name>` for the session
-  (`pi.registerMcpServer`) from a per-launch `JG_PI_LOCAL_MCP` pane
-  variable, so neither `~/.pi/agent/mcp.json` nor the project's
-  `.pi/mcp.json` is written. The hook's allowlist and `localmcp.call`
-  events understand Pi's `mcp__local_<name>__<tool>` tool names. See
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
-- The Antigravity CLI (`agy`) is a supported harness (`harness:
-  antigravity`). It loads hooks and MCP servers only from `~/.gemini/config/`
-  or the workspace, so each launch writes jonggrang's entries into the
-  project's `.agents/hooks.json` (hook entry `jonggrang`) and
-  `.agents/mcp_config.json` (servers `jonggrang` and the forwarded
-  `local-<name>`), keeping your own entries; `~/.gemini` is never touched.
-  Agents start with `--dangerously-skip-permissions` (not with `--ask`) and
-  take `--model` / `--effort`. Built from the docs, not yet run with the
-  real CLI. See [Harnesses](docs/teams.md#antigravity-cli-agy) and
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+- `jonggrang tunnel`: remote access to a host's teams over iroh (QUIC p2p,
+  end-to-end encrypted). No sshd and no open port. `up` (`--relay URL` for
+  your own iroh-relay, `--no-relay`, `--service` for a systemd user unit or a
+  launchd agent), `down`, `status`. To pair, you approve a one-time code at
+  the host's `tunnel pair` terminal or in an attached candi client (`pair`,
+  `join`). Each device gets a mode (`read-only`, `control`, `full`), checked
+  per stream and per command. `devices`, `revoke`, `mode`, `machines` and
+  `log` manage them. Revoke, a mode change or expiry closes the device's
+  connections at once. Keys and the allowlist live in a guarded store under
+  `<config>/jonggrang/tunnel/` that agents cannot read. Agents cannot run the
+  commands that open the host or pair a device. See [Tunnel](docs/tunnel.md).
+- `jonggrang attach --remote <machine>` reaches a joined tunnel machine over
+  iroh (`--transport ssh|iroh` picks one). Local MCP forwarding, dropped files
+  and the clipboard work over the tunnel too. `read-only` devices get none of
+  these.
+- ssh through the tunnel for `full` devices: `jonggrang tunnel connect
+  <machine> --ssh` is an ssh `ProxyCommand`, so `ssh`, `scp`, `rsync`, `git`
+  and VS Code Remote reach the host. `tunnel join --ssh-config` writes the
+  `~/.ssh` config block. `tunnel up --no-ssh` turns this off and
+  `--ssh-port P` picks the sshd port.
+- Client protocol 1 ([docs/protocol.md](docs/protocol.md)) for your own
+  clients: an **operator** stream (the operator MCP as JSON-RPC, in the
+  device's mode, scoped by `tunnel up --project`) and a **term** stream (the
+  candi UI in a pty, for `control` and `full` devices).
+  `jonggrang tunnel connect <machine> --operator` gives any stdio MCP client
+  a remote host.
+- SDKs ([docs/sdk.md](docs/sdk.md)):
+  - `jonggrang-sdk` (Rust): pair, connect, typed operator calls, an event
+    stream and a terminal session, over iroh or lite. Examples: `status`,
+    `watch`, `term` and `lite`.
+  - `jonggrang-sdk-core`: a `no_std` + `alloc` crate with the protocol types
+    and the lite handshake, for devices such as the ESP32.
+  - C SDK (`sdk/c`, MIT): portable C99 with no malloc, over lite. Examples
+    for POSIX, ESP-IDF and Arduino.
+- Lite transport for LAN and VPN devices that cannot run iroh: `jonggrang
+  tunnel up --lite [ADDR[:PORT]]` serves TCP and WebSocket on one port
+  (default 7394) with a `Noise_IK` handshake on the device's ed25519 key. It
+  carries only the operator and pair streams and applies the same allowlist,
+  modes, revoke and event log as iroh. It is off by default. `tunnel pair
+  --lite` prints a code and the lite addresses. Note: the Noise handshake is
+  our own implementation, checked against `snow`, and has not had an
+  independent audit yet.
+- Local MCP servers that an attached user forwards now reach opencode agents
+  and Pi agents (Pi 1.8 or later). Nothing is written to their home config.
+  See [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+- Antigravity CLI (`agy`) harness, **experimental**: `harness:
+  antigravity`, with the hook, the jonggrang MCP server and forwarded local
+  MCP servers written to the project's `.agents/` (your own entries are
+  kept). It was built from the docs and has not been run against a real
+  `agy` yet. See [Harnesses](docs/teams.md#antigravity-cli-agy).
+- e2e scenarios `tunnel` and `sdk` ([e2e](docs/e2e.md)).
+
+### Changed
+
+- opencode agents call the `jonggrang` MCP tools directly (`codemode:
+  false`). Forwarded servers use opencode V2's `mcp.servers.<name>` shape.
+- The C SDK's version now follows the workspace version (`0.44.0`).
 
 ### Fixed
 
-- opencode agents call the `jonggrang` MCP server's tools directly
-  (`jonggrang_<tool>`): its entry now sets `codemode: false`, so opencode
-  V2's default Code Mode no longer wraps them in generated code that the
-  hooks and the skill's tool names do not see. Checked with opencode 2.6.7,
-  which loads both `jonggrang` and the forwarded `local-<name>` servers
-  from `mcp.servers`.
+- The candi test `live_handoff_resumes_background_and_hidden_tab_pane_readers`
+  no longer flakes (an overflowing subtraction on a racing counter read).
+- Requests that are pending when a local MCP bridge connection drops get the
+  offline answer, as requests sent while it is down do (this fixes a race
+  seen on macOS).
+- The `tunnel` e2e step that checks `~/.ssh` is untouched no longer flakes.
+
+### Docs
+
+- New pages [Tunnel](docs/tunnel.md), [Client protocol](docs/protocol.md)
+  and [SDKs](docs/sdk.md). [Remote teams](docs/remote.md),
+  [From a phone](docs/phone.md) and the README link to them.
 
 ## [0.43.0] - 2026-12-28
 
@@ -1104,6 +1145,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.44.0]: https://github.com/porcupine-md/jonggrang/compare/v0.43.0...v0.44.0
 [0.43.0]: https://github.com/porcupine-md/jonggrang/compare/v0.42.0...v0.43.0
 [0.42.0]: https://github.com/porcupine-md/jonggrang/compare/v0.41.0...v0.42.0
 [0.41.0]: https://github.com/porcupine-md/jonggrang/compare/v0.40.0...v0.41.0

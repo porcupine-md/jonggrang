@@ -592,7 +592,15 @@ mod tests {
         // connected, and the file goes.
         drop(UnixListener::bind(&sock).unwrap());
         assert!(sock.exists());
-        assert!(!st.connected());
+        // A child another test thread forks right then holds a copy of the
+        // listener until its exec closes it (CLOEXEC): that connect is
+        // accepted, not refused. The next probe sees it dead.
+        for _ in 0..3 {
+            assert!(!st.connected());
+            if !sock.exists() {
+                break;
+            }
+        }
         assert!(!sock.exists(), "dead socket file removed");
         // A listener that never answers (ssh master alive, attach gone).
         let mute = UnixListener::bind(&sock).unwrap();

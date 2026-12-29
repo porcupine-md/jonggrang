@@ -159,6 +159,38 @@ SIGTERM, SIGHUP and SIGINT to `attach --remote` there (its local twin is
 pty log after the signal, that the launcher's children are gone and that
 the host's bridge for that client exited.
 
+**Tunnel.** `tunnel` needs no remote host: both sides of `jonggrang tunnel`
+run in the sandbox with relays off. The host uses the sandbox's XDG dirs
+(plus `XDG_RUNTIME_DIR=$E2E_SANDBOX/run`) and its session; the client runs
+every command under `env $C`, which points `XDG_CONFIG_HOME` and
+`XDG_RUNTIME_DIR` at `$E2E_SANDBOX/client` and `/crun`. `e2e/tunnel_echo.py`
+is a TCP echo server standing in for sshd (`tunnel up --ssh-port`).
+`tunnel pair` runs in a pty (`script`, fed from a fifo) so the approval is
+typed at its terminal; `attach --remote` runs in a private tmux whose
+screen the checks read. Details: [Tunnel](tunnel.md#testing).
+
+**SDKs.** `sdk` (`e2e/38-sdk.yaml`) runs the [SDKs](sdk.md) against a
+real `tunnel up --no-relay --lite 127.0.0.1:<free port> --project
+$E2E_ROOT` in the sandbox. It sets up a sandbox team first: `up` with a
+fake lead and no workers. Each device has its own config dir in the
+sandbox: `rust/` for the `jonggrang-sdk` examples over iroh, `lite/`
+for the `lite` example, and `esp.key` for the C SDK. The scenario
+builds the C SDK's POSIX example with `cc` into the sandbox, never into
+`sdk/c/build`. It finds the Rust examples in
+`${CARGO_TARGET_DIR:-target}/debug/examples` and fails if they are
+missing: run `cargo build -p jonggrang-sdk --examples` first.
+
+| Area | Checks |
+|---|---|
+| pairing | three `tunnel pair` runs, each in a pty with the approval typed there: `status pair` (iroh, control), `lite pair` (lite, read-only), `jg-posix pair` (lite, control) |
+| reading | `status` and `lite` show the sandbox task |
+| watching | `watch` prints a `task.added` that a `task add` caused |
+| terminal | `term` draws the candi UI in a private tmux |
+| approving | A scratch reviewer and worker get a task into `approval`. The C SDK reads the board and approves the task. The event log then has `review.approved` and an `operator.call` with that device |
+| modes | a read-only device's `task_add` is refused over iroh (the CLI's `tunnel connect --operator` with the same device key) and over lite (`jg-posix call`) |
+| revoke | revoke cuts a running `watch` (iroh) and an `events_wait` long-poll (lite) |
+| cleanup | after `tunnel down`: no daemon, no `ctl.sock`, nothing listening on the lite port, keys only in the sandbox, `~/.ssh` and the real tunnel dir unchanged |
+
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
 

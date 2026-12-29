@@ -1,0 +1,1307 @@
+//! The host daemon behind `jonggrang tunnel up`: one iroh endpoint that
+//! accepts every stream kind, lets in only allowlisted device keys
+//! (`devices.json`), enforces each device's mode per kind and per exec
+//! request, runs pairing offers (a one-time code, then the host's
+//! approval), rate-limits failed pair attempts, and closes a device's open
+//! connections the moment it is revoked, expires or changes mode. Every
+//! pair, connect, refuse and revoke goes to `tunnel.log`.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{anyhow, Context, Result};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use iroh::{EndpointAddr, EndpointId};
+use serde::Serialize;
+use tokio::io::{AsyncReadExt, BufReader};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
+use crate::store::{log_event, now, Device, Devices, Event, TunnelDir};
+use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
+use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
+
+/// Connection close codes the host uses (the reason text says the rest).
+pub const CLOSE_REFUSED: u32 = jonggrang_sdk_core::close::REFUSED;
+pub const CLOSE_REVOKED: u32 = jonggrang_sdk_core::close::REVOKED;
+pub const CLOSE_MODE_CHANGED: u32 = jonggrang_sdk_core::close::MODE_CHANGED;
+pub const CLOSE_SHUTDOWN: u32 = jonggrang_sdk_core::close::SHUTDOWN;
+pub const CLOSE_DONE: u32 = jonggrang_sdk_core::close::DONE;
+
+/// Failed pair attempts allowed per device key, and in all, per window.
+const PAIR_FAILS_PER_PEER: usize = 5;
+const PAIR_FAILS_TOTAL: usize = 20;
+const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
+/// Wrong codes one pairing offer survives before it closes.
+pub const OFFER_MAX_FAILS: u32 = 5;
+/// How long a peer may take to send its pair or stream request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often the daemon re-reads `devices.json` and checks expiry.
+const TICK: Duration = Duration::from_secs(2);
+
+/// How to run the daemon.
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub dir: TunnelDir,
+    pub relay: Relay,
+    /// Publish addresses through n0's DNS (on with the default relays).
+    pub address_lookup: bool,
+    /// Bind here instead of all interfaces (tests: 127.0.0.1:0).
+    pub bind_addr: Option<SocketAddr>,
+    /// Serve the ssh stream (mode full only).
+    pub ssh: bool,
+    /// Where the ssh stream goes.
+    pub ssh_addr: SocketAddr,
+    /// How long a pair request waits for the host's approval.
+    pub approve_timeout: Duration,
+    /// The binary `jonggrang` means in exec and candi streams.
+    pub exe: PathBuf,
+    /// The dir fwd streams may listen in (the host's local MCP runtime
+    /// dir); `None`: fwd streams are refused.
+    pub fwd_root: Option<PathBuf>,
+    /// Where the drop dir `jonggrang-drop-<uid>` goes; `None`:
+    /// `$XDG_RUNTIME_DIR`, else `/tmp` (as over ssh).
+    pub drop_base: Option<PathBuf>,
+    /// The projects operator streams may see (`--project` of `jonggrang
+    /// mcp --operator`); empty: the operator's own config decides.
+    pub operator_projects: Vec<PathBuf>,
+    /// What a term stream runs instead of `jonggrang attach [--session S]`
+    /// (tests); the request's session is then ignored.
+    pub term_cmd: Option<Vec<std::ffi::OsString>>,
+    /// Where the lite transport listens (TCP and WebSocket on each
+    /// address, [`crate::lite`]); empty: lite is off.
+    pub lite: Vec<SocketAddr>,
+}
+
+impl DaemonConfig {
+    pub fn new(dir: TunnelDir) -> Self {
+        DaemonConfig {
+            dir,
+            relay: Relay::Default,
+            address_lookup: true,
+            bind_addr: None,
+            ssh: false,
+            ssh_addr: "127.0.0.1:22".parse().expect("addr"),
+            approve_timeout: Duration::from_secs(120),
+            exe: std::env::current_exe().unwrap_or_else(|_| "jonggrang".into()),
+            fwd_root: None,
+            drop_base: None,
+            operator_projects: Vec::new(),
+            term_cmd: None,
+            lite: Vec::new(),
+        }
+    }
+}
+
+/// What the host decided about a pair request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Approve,
+    Deny(String),
+}
+
+/// A pair request with the right code, waiting for the host's answer.
+#[derive(Debug)]
+pub struct Approval {
+    pub device: String,
+    pub name: String,
+    pub mode: Mode,
+    /// Seconds the pairing will last (`None`: no expiry).
+    pub expires: Option<u64>,
+    respond: oneshot::Sender<Answer>,
+}
+
+impl Approval {
+    pub fn answer(self, a: Answer) {
+        let _ = self.respond.send(a);
+    }
+}
+
+/// An open pairing offer, as `tunnel pair` sees it.
+#[derive(Debug)]
+pub struct PairOffer {
+    pub id: u64,
+    /// The one-time code, `ABCD-EFGH`.
+    pub code: String,
+    pub ticket: Ticket,
+    /// Requests that gave the right code. Ends when the offer closes
+    /// (expired, too many wrong codes, cancelled, or used).
+    pub requests: mpsc::Receiver<Approval>,
+}
+
+struct Offer {
+    id: u64,
+    code: String,
+    mode: Mode,
+    expires: Option<u64>,
+    deadline: Instant,
+    fails: u32,
+    used: bool,
+    tx: mpsc::Sender<Approval>,
+}
+
+/// How the daemon closes a live connection, whatever its transport.
+#[derive(Clone)]
+pub(crate) enum Closer {
+    Iroh(Connection),
+    /// A lite connection's pump closes it with this code and reason.
+    Lite(watch::Sender<Option<(u32, String)>>),
+}
+
+impl Closer {
+    pub(crate) fn close(&self, code: u32, reason: &str) {
+        match self {
+            Closer::Iroh(c) => c.close(VarInt::from_u32(code), reason.as_bytes()),
+            Closer::Lite(tx) => {
+                let _ = tx.send(Some((code, reason.to_string())));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ConnId {
+    Iroh(usize),
+    Lite(u64),
+}
+
+pub(crate) struct Conn {
+    pub(crate) device: String,
+    pub(crate) name: String,
+    pub(crate) kind: StreamKind,
+    pub(crate) mode: Mode,
+    pub(crate) since: u64,
+    pub(crate) transport: &'static str,
+    pub(crate) closer: Closer,
+}
+
+#[derive(Default)]
+pub(crate) struct Limiter {
+    peers: HashMap<EndpointId, Vec<Instant>>,
+    all: Vec<Instant>,
+}
+
+impl Limiter {
+    fn prune(&mut self, now: Instant) {
+        let keep = |t: &Instant| now.duration_since(*t) < PAIR_FAIL_WINDOW;
+        self.all.retain(keep);
+        self.peers.retain(|_, v| {
+            v.retain(keep);
+            !v.is_empty()
+        });
+    }
+
+    pub(crate) fn check(&mut self, peer: EndpointId, now: Instant) -> Result<(), String> {
+        self.prune(now);
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|v| v.len() >= PAIR_FAILS_PER_PEER)
+            || self.all.len() >= PAIR_FAILS_TOTAL
+        {
+            return Err("too many failed pairing attempts; try again later".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fail(&mut self, peer: EndpointId, now: Instant) {
+        self.peers.entry(peer).or_default().push(now);
+        self.all.push(now);
+    }
+}
+
+pub(crate) struct Inner {
+    pub(crate) tunnel: Tunnel,
+    pub(crate) cfg: DaemonConfig,
+    devices: Mutex<(Devices, Option<SystemTime>)>,
+    pub(crate) conns: Mutex<HashMap<ConnId, Conn>>,
+    offers: Mutex<Vec<Offer>>,
+    pub(crate) limiter: Mutex<Limiter>,
+    next_offer: AtomicU64,
+    pub(crate) stopped: watch::Sender<bool>,
+    /// The host key's seed: the lite transport's Noise static key.
+    pub(crate) host_seed: [u8; 32],
+    /// The addresses the lite listeners are bound to.
+    pub(crate) lite_addrs: Mutex<Vec<SocketAddr>>,
+    pub(crate) lite: crate::lite::LiteState,
+}
+
+impl Inner {
+    /// Is `id` in the allowlist at all (expired or not)?
+    pub(crate) fn devices_has(&self, id: &str) -> bool {
+        self.devices.lock().unwrap().0.get(id).is_some()
+    }
+}
+
+/// A running daemon. Cheap to clone.
+#[derive(Clone)]
+pub struct Daemon {
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// `tunnel status` of a running daemon.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub running: bool,
+    pub node_id: String,
+    pub ticket: String,
+    pub relay: String,
+    pub ssh: bool,
+    /// Where the lite transport listens (empty: off).
+    pub lite: Vec<String>,
+    pub pairing_offers: usize,
+    pub connections: Vec<ConnStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnStatus {
+    pub device: String,
+    pub name: String,
+    pub kind: String,
+    pub mode: Mode,
+    pub since: u64,
+    /// `iroh` or `lite`.
+    pub transport: String,
+}
+
+fn mtime(p: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Random bytes (iroh's key generator is the crate's CSPRNG).
+pub(crate) fn random_bytes() -> [u8; 32] {
+    iroh::SecretKey::generate().to_bytes()
+}
+
+const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// A one-time pairing code, `ABCD-EFGH` (40 bits).
+pub fn new_code() -> String {
+    let b = random_bytes();
+    let c: String = b[..8]
+        .iter()
+        .map(|x| CODE_ALPHABET[(*x & 31) as usize] as char)
+        .collect();
+    format!("{}-{}", &c[..4], &c[4..])
+}
+
+/// A code as typed: upper case, no dashes or spaces.
+fn norm_code(c: &str) -> String {
+    c.chars()
+        .filter(|c| !matches!(c, '-' | ' '))
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Compares in time independent of where they differ.
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A device name as shown: printable, at most 64 characters.
+pub(crate) fn clean_name(n: &str) -> String {
+    let n: String = n
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    if n.is_empty() {
+        "device".into()
+    } else {
+        n
+    }
+}
+
+impl Daemon {
+    /// Binds the endpoint (the host key in `cfg.dir`, created if missing)
+    /// and starts accepting.
+    pub async fn start(cfg: DaemonConfig) -> Result<Daemon> {
+        cfg.dir.ensure()?;
+        let host_seed = crate::keys::load_or_create_key_bytes(&cfg.dir.host_key())?;
+        let key = iroh::SecretKey::from_bytes(&host_seed);
+        let path = cfg.dir.devices();
+        let devices = Devices::load(&path)?;
+        let tunnel = Tunnel::bind(
+            key,
+            Config {
+                relay: cfg.relay.clone(),
+                accept: StreamKind::ALL.to_vec(),
+                address_lookup: cfg.address_lookup,
+                bind_addr: cfg.bind_addr,
+            },
+        )
+        .await?;
+        if cfg.relay != Relay::Disabled {
+            // The ticket should carry the home relay; go on without it
+            // when the relays cannot be reached.
+            let _ = tokio::time::timeout(Duration::from_secs(10), tunnel.online()).await;
+        }
+        let mut listeners = Vec::new();
+        for addr in &cfg.lite {
+            let l = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding the lite transport on {addr}"))?;
+            listeners.push(l);
+        }
+        let lite_addrs = listeners
+            .iter()
+            .filter_map(|l| l.local_addr().ok())
+            .collect();
+        let (stopped, _) = watch::channel(false);
+        let inner = Arc::new(Inner {
+            tunnel,
+            devices: Mutex::new((devices, mtime(&path))),
+            cfg,
+            conns: Mutex::new(HashMap::new()),
+            offers: Mutex::new(Vec::new()),
+            limiter: Mutex::new(Limiter::default()),
+            next_offer: AtomicU64::new(1),
+            stopped,
+            host_seed,
+            lite_addrs: Mutex::new(lite_addrs),
+            lite: crate::lite::LiteState::default(),
+        });
+        let d = Daemon { inner };
+        d.log(Event::new("up").device(d.id().to_string()));
+        tokio::spawn(accept_loop(d.clone()));
+        for l in listeners {
+            tokio::spawn(crate::lite::listen(d.clone(), l));
+        }
+        tokio::spawn(tick_loop(d.clone()));
+        Ok(d)
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.inner.tunnel.id()
+    }
+
+    pub fn ticket(&self) -> Ticket {
+        self.inner.tunnel.ticket()
+    }
+
+    pub fn config(&self) -> &DaemonConfig {
+        &self.inner.cfg
+    }
+
+    /// The addresses the lite transport listens on (empty: off).
+    pub fn lite_addrs(&self) -> Vec<SocketAddr> {
+        self.inner.lite_addrs.lock().unwrap().clone()
+    }
+
+    /// Where a lite device dials: [`Daemon::lite_addrs`], with an
+    /// all-interfaces bind expanded to this machine's LAN addresses.
+    pub fn lite_dial_addrs(&self) -> Vec<SocketAddr> {
+        let mut out = Vec::new();
+        for a in self.lite_addrs() {
+            if a.ip().is_unspecified() {
+                out.extend(
+                    crate::lite::lan_addrs()
+                        .into_iter()
+                        .map(|ip| SocketAddr::new(ip, a.port())),
+                );
+            } else {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn log(&self, e: Event) {
+        let _ = log_event(&self.inner.cfg.dir.log(), &e);
+    }
+
+    /// The allowlisted, unexpired device with this id.
+    pub(crate) fn device(&self, id: &str) -> Option<Device> {
+        let g = self.inner.devices.lock().unwrap();
+        g.0.get(id).filter(|d| !d.expired(now())).cloned()
+    }
+
+    /// Re-reads `devices.json` and closes the connections of devices that
+    /// are gone (revoked), expired, or whose mode changed.
+    pub fn reload(&self) -> Result<()> {
+        let path = self.inner.cfg.dir.devices();
+        let devices = Devices::load(&path)?;
+        *self.inner.devices.lock().unwrap() = (devices, mtime(&path));
+        self.enforce();
+        Ok(())
+    }
+
+    pub(crate) fn enforce(&self) {
+        let t = now();
+        let devices = self.inner.devices.lock().unwrap().0.clone();
+        let mut conns = self.inner.conns.lock().unwrap();
+        conns.retain(|_, c| {
+            let why = match devices.get(&c.device) {
+                None => Some((CLOSE_REVOKED, "revoked by the host")),
+                Some(d) if d.expired(t) => Some((CLOSE_REVOKED, "pairing expired")),
+                Some(d) if d.mode != c.mode => {
+                    Some((CLOSE_MODE_CHANGED, "mode changed by the host; reconnect"))
+                }
+                Some(_) => None,
+            };
+            match why {
+                Some((code, reason)) => {
+                    c.closer.close(code, reason);
+                    let _ = log_event(
+                        &self.inner.cfg.dir.log(),
+                        &Event::new("disconnect")
+                            .device(&c.device)
+                            .name(&c.name)
+                            .kind(c.kind)
+                            .reason(reason),
+                    );
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+
+    /// Opens a pairing offer: a fresh one-time code valid for `ttl`; the
+    /// device gets `mode`, for `expires` seconds (`None`: no expiry).
+    pub fn offer_pair(&self, mode: Mode, expires: Option<u64>, ttl: Duration) -> PairOffer {
+        let (tx, requests) = mpsc::channel(1);
+        let id = self.inner.next_offer.fetch_add(1, Ordering::SeqCst);
+        let code = new_code();
+        self.inner.offers.lock().unwrap().push(Offer {
+            id,
+            code: norm_code(&code),
+            mode,
+            expires,
+            deadline: Instant::now() + ttl,
+            fails: 0,
+            used: false,
+            tx,
+        });
+        PairOffer {
+            id,
+            code,
+            ticket: self.ticket(),
+            requests,
+        }
+    }
+
+    /// Closes an offer (its `requests` end).
+    pub fn cancel_offer(&self, id: u64) {
+        self.inner.offers.lock().unwrap().retain(|o| o.id != id);
+    }
+
+    pub fn status(&self) -> Status {
+        let conns = self.inner.conns.lock().unwrap();
+        let mut connections: Vec<ConnStatus> = conns
+            .values()
+            .map(|c| ConnStatus {
+                device: c.device.clone(),
+                name: c.name.clone(),
+                kind: c.kind.to_string(),
+                mode: c.mode,
+                since: c.since,
+                transport: c.transport.to_string(),
+            })
+            .collect();
+        connections.sort_by_key(|c| c.since);
+        let relay = match &self.inner.cfg.relay {
+            Relay::Default => "default (n0)".to_string(),
+            Relay::Custom(urls) => urls
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            Relay::Disabled => "off".to_string(),
+        };
+        Status {
+            running: true,
+            node_id: self.id().to_string(),
+            ticket: self.ticket().encode(),
+            relay,
+            ssh: self.inner.cfg.ssh,
+            lite: self.lite_addrs().iter().map(|a| a.to_string()).collect(),
+            pairing_offers: self.inner.offers.lock().unwrap().len(),
+            connections,
+        }
+    }
+
+    /// Closes every connection and the endpoint.
+    pub async fn shutdown(&self) {
+        if *self.inner.stopped.borrow() {
+            return;
+        }
+        for c in self.inner.conns.lock().unwrap().values() {
+            c.closer.close(CLOSE_SHUTDOWN, "host daemon stopped");
+        }
+        self.log(Event::new("down"));
+        self.inner.tunnel.close().await;
+        let _ = self.inner.stopped.send(true);
+    }
+
+    /// Waits until [`Daemon::shutdown`] ran.
+    pub async fn stopped(&self) {
+        let mut rx = self.inner.stopped.subscribe();
+        while !*rx.borrow_and_update() {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn claim_offer(
+        &self,
+        peer: EndpointId,
+        code: &str,
+    ) -> Result<(u64, Mode, Option<u64>, mpsc::Sender<Approval>), String> {
+        let code = norm_code(code);
+        let now_i = Instant::now();
+        let mut offers = self.inner.offers.lock().unwrap();
+        offers.retain(|o| o.deadline > now_i);
+        if let Some(o) = offers.iter_mut().find(|o| !o.used && same(&o.code, &code)) {
+            o.used = true;
+            return Ok((o.id, o.mode, o.expires, o.tx.clone()));
+        }
+        self.inner.limiter.lock().unwrap().fail(peer, now_i);
+        for o in offers.iter_mut() {
+            o.fails += 1;
+        }
+        offers.retain(|o| o.fails < OFFER_MAX_FAILS);
+        Err("wrong or expired pairing code".into())
+    }
+
+    fn add_device(&self, d: Device) -> Result<()> {
+        let path = self.inner.cfg.dir.devices();
+        let mut g = self.inner.devices.lock().unwrap();
+        let mut devices = Devices::load(&path)?;
+        devices.upsert(d);
+        devices.save(&path)?;
+        *g = (devices, mtime(&path));
+        Ok(())
+    }
+}
+
+async fn accept_loop(d: Daemon) {
+    while let Some(incoming) = d.inner.tunnel.endpoint().accept().await {
+        let d = d.clone();
+        tokio::spawn(async move {
+            let Ok(accepting) = incoming.accept() else {
+                return;
+            };
+            let Ok(conn) = accepting.await else {
+                return;
+            };
+            handle_conn(d, conn).await;
+        });
+    }
+}
+
+async fn tick_loop(d: Daemon) {
+    let mut stopped = d.inner.stopped.subscribe();
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = stopped.changed() => return,
+        }
+        let path = d.inner.cfg.dir.devices();
+        let changed = d.inner.devices.lock().unwrap().1 != mtime(&path);
+        if changed {
+            let _ = d.reload();
+        } else {
+            d.enforce();
+        }
+        let now_i = Instant::now();
+        d.inner
+            .offers
+            .lock()
+            .unwrap()
+            .retain(|o| o.deadline > now_i);
+    }
+}
+
+fn refuse(d: &Daemon, conn: &Connection, kind: StreamKind, why: &str) {
+    d.log(
+        Event::new("refuse")
+            .device(conn.remote_id().to_string())
+            .kind(kind)
+            .reason(why),
+    );
+    conn.close(VarInt::from_u32(CLOSE_REFUSED), why.as_bytes());
+}
+
+async fn handle_conn(d: Daemon, conn: Connection) {
+    let Some(kind) = StreamKind::from_alpn(conn.alpn()) else {
+        conn.close(VarInt::from_u32(CLOSE_REFUSED), b"unknown stream kind");
+        return;
+    };
+    if kind == StreamKind::Pair {
+        handle_pair(&d, conn).await;
+        return;
+    }
+    let peer = conn.remote_id().to_string();
+    let dev = d.device(&peer);
+    if dev.is_none() && d.inner.devices.lock().unwrap().0.get(&peer).is_some() {
+        return refuse(
+            &d,
+            &conn,
+            kind,
+            "this device's pairing expired; pair it again",
+        );
+    }
+    let verdict = check_kind(dev.as_ref().map(|x| x.mode), kind, d.inner.cfg.ssh).and_then(|()| {
+        if kind == StreamKind::Fwd && (d.inner.cfg.fwd_root.is_none() || cfg!(not(unix))) {
+            Err("fwd streams are off on this host".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    let dev = match (verdict, dev) {
+        (Ok(()), Some(dev)) => dev,
+        (Err(why), _) => return refuse(&d, &conn, kind, &why),
+        (Ok(()), None) => return refuse(&d, &conn, kind, "not paired"),
+    };
+    let id = ConnId::Iroh(conn.stable_id());
+    d.inner.conns.lock().unwrap().insert(
+        id,
+        Conn {
+            device: dev.id.clone(),
+            name: dev.name.clone(),
+            kind,
+            mode: dev.mode,
+            since: now(),
+            transport: "iroh",
+            closer: Closer::Iroh(conn.clone()),
+        },
+    );
+    d.log(
+        Event::new("connect")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(kind)
+            .mode(dev.mode),
+    );
+    // A revoke between the lookup and the insert: enforce once more.
+    d.enforce();
+    while let Ok((send, recv)) = conn.accept_bi().await {
+        let d = d.clone();
+        let dev = dev.clone();
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let _ = handle_stream(&d, &dev, kind, conn, send, recv).await;
+        });
+    }
+    if d.inner.conns.lock().unwrap().remove(&id).is_some() {
+        let reason = conn
+            .close_reason()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        d.log(
+            Event::new("disconnect")
+                .device(&dev.id)
+                .name(&dev.name)
+                .kind(kind)
+                .reason(reason),
+        );
+    }
+}
+
+async fn read_header(recv: &mut RecvStream) -> Result<()> {
+    let mut h = [0u8; 4];
+    tokio::time::timeout(REQUEST_TIMEOUT, recv.read_exact(&mut h))
+        .await
+        .map_err(|_| anyhow!("no stream header"))??;
+    if &h != STREAM_HEADER {
+        return Err(anyhow!("bad stream header"));
+    }
+    Ok(())
+}
+
+async fn handle_stream(
+    d: &Daemon,
+    dev: &Device,
+    kind: StreamKind,
+    conn: Connection,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<()> {
+    read_header(&mut recv).await?;
+    let mut r = BufReader::new(recv);
+    match kind {
+        StreamKind::Exec => {
+            let req: ExecRequest =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            // The mode now, not at connect time.
+            let mode = d.device(&dev.id).map(|x| x.mode);
+            let verdict = match mode {
+                Some(m) => check_exec(m, &req),
+                None => Err("not paired".into()),
+            };
+            if let Err(why) = verdict {
+                d.log(
+                    Event::new("refuse")
+                        .device(&dev.id)
+                        .name(&dev.name)
+                        .kind(kind)
+                        .reason(&why),
+                );
+                wire::write_frame(&mut send, wire::TAG_ERROR, why.as_bytes()).await?;
+                send.finish()?;
+                return Ok(());
+            }
+            match req {
+                #[cfg(unix)]
+                ExecRequest::DropDir | ExecRequest::DropPut(_) => {
+                    run_drop(&d.inner.cfg, req, r, send).await
+                }
+                req => run_exec(&d.inner.cfg, req, r, send).await,
+            }
+        }
+        StreamKind::Candi => {
+            let req: CandiRequest =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            let mut child = tokio::process::Command::new(&d.inner.cfg.exe)
+                .arg("runtime")
+                .args(&req.args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .context("starting jonggrang runtime")?;
+            let mut stdin = child.stdin.take().context("stdin")?;
+            let mut stdout = child.stdout.take().context("stdout")?;
+            let up = async {
+                let _ = tokio::io::copy(&mut r, &mut stdin).await;
+                drop(stdin);
+            };
+            let down = async {
+                let _ = tokio::io::copy(&mut stdout, &mut send).await;
+                let _ = send.finish();
+            };
+            tokio::join!(up, down);
+            let _ = child.wait().await;
+            Ok(())
+        }
+        StreamKind::Ssh => {
+            let tcp = tokio::net::TcpStream::connect(d.inner.cfg.ssh_addr)
+                .await
+                .context("connecting to the local sshd")?;
+            let (mut tr, mut tw) = tcp.into_split();
+            let up = async {
+                let _ = tokio::io::copy(&mut r, &mut tw).await;
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut tw).await;
+            };
+            let down = async {
+                let _ = tokio::io::copy(&mut tr, &mut send).await;
+                let _ = send.finish();
+            };
+            tokio::join!(up, down);
+            Ok(())
+        }
+        #[cfg(unix)]
+        StreamKind::Fwd => crate::fwd::serve(conn, d.inner.cfg.fwd_root.clone(), send, r).await,
+        #[cfg(not(unix))]
+        StreamKind::Fwd => Ok(()),
+        StreamKind::Operator => {
+            serve_operator(d, dev, r, &mut send).await?;
+            let _ = send.finish();
+            Ok(())
+        }
+        #[cfg(unix)]
+        StreamKind::Term => {
+            let req: TermRequest =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            d.log(
+                Event::new("term")
+                    .device(&dev.id)
+                    .name(&dev.name)
+                    .kind(kind)
+                    .mode(dev.mode),
+            );
+            let argv = term_argv(&d.inner.cfg, &req);
+            crate::term::serve(argv, req, r, &mut send).await?;
+            let _ = send.finish();
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        StreamKind::Term => {
+            let msg = "the term stream is not supported on this host";
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            Ok(())
+        }
+        StreamKind::Pair => Ok(()),
+    }
+}
+
+/// Runs an operator server for `dev` (in its mode now, not at connect
+/// time) between `r` and `w`, whatever the transport.
+pub(crate) async fn serve_operator<R, W>(
+    d: &Daemon,
+    dev: &Device,
+    mut r: R,
+    w: &mut W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
+        return Ok(());
+    };
+    let mut cmd = tokio::process::Command::new(&d.inner.cfg.exe);
+    cmd.args(operator_args(&d.inner.cfg, mode));
+    cmd.env(DEVICE_ENV, format!("{} ({})", dev.name, short_id(&dev.id)));
+    for k in ["JG_AGENT", "JG_ROLE", "JG_ROOT", "JG_KIND"] {
+        cmd.env_remove(k);
+    }
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting the operator server")?;
+    d.log(
+        Event::new("operator")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(StreamKind::Operator)
+            .mode(mode),
+    );
+    let mut stdin = child.stdin.take().context("stdin")?;
+    let mut stdout = child.stdout.take().context("stdout")?;
+    let up = async {
+        let _ = tokio::io::copy(&mut r, &mut stdin).await;
+        drop(stdin);
+    };
+    let down = async {
+        let _ = tokio::io::copy(&mut stdout, w).await;
+        let _ = tokio::io::AsyncWriteExt::flush(w).await;
+    };
+    tokio::join!(up, down);
+    let _ = child.wait().await;
+    Ok(())
+}
+
+/// The variable an operator stream's server finds the device in, for its
+/// event log and confirm prompts (`name (id prefix)`).
+pub const DEVICE_ENV: &str = "JG_TUNNEL_DEVICE";
+
+fn short_id(id: &str) -> &str {
+    id.get(..10).unwrap_or(id)
+}
+
+/// `jonggrang mcp --operator …` for a device in `mode`.
+pub fn operator_args(cfg: &DaemonConfig, mode: Mode) -> Vec<String> {
+    let mut v = vec![
+        "mcp".to_string(),
+        "--operator".to_string(),
+        "--mode".to_string(),
+        mode.as_str().to_string(),
+    ];
+    for p in &cfg.operator_projects {
+        v.push("--project".into());
+        v.push(p.display().to_string());
+    }
+    v
+}
+
+/// What a term stream runs: `jonggrang attach [--session S]`.
+pub fn term_argv(cfg: &DaemonConfig, req: &TermRequest) -> Vec<std::ffi::OsString> {
+    if let Some(c) = &cfg.term_cmd {
+        return c.clone();
+    }
+    let mut v: Vec<std::ffi::OsString> = vec![cfg.exe.clone().into(), "attach".into()];
+    if let Some(s) = &req.session {
+        v.push("--session".into());
+        v.push(s.into());
+    }
+    v
+}
+
+/// Largest dropped file the host takes (as candi's client limit).
+#[cfg(unix)]
+const MAX_DROP_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The host's private drop dir: `<base>/jonggrang-drop-<uid>`, 0700, a
+/// real dir owned by this user; files older than a day are removed.
+#[cfg(unix)]
+pub fn drop_dir(base: Option<&std::path::Path>) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let base = base.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+    });
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let d = base.join(format!("jonggrang-drop-{uid}"));
+    match std::fs::create_dir(&d) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(&d)?;
+    if !m.is_dir() || m.uid() != uid {
+        return Err(std::io::Error::other(format!(
+            "{} is not a dir owned by this user",
+            d.display()
+        )));
+    }
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+    let day = Duration::from_secs(24 * 3600);
+    if let Ok(rd) = std::fs::read_dir(&d) {
+        for e in rd.flatten() {
+            let old = e
+                .metadata()
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > day);
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(d)
+}
+
+/// Is `path` a plain file name directly inside `dir`?
+#[cfg(unix)]
+fn drop_target(dir: &std::path::Path, path: &str) -> Result<PathBuf, String> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let safe = !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !safe || p.parent() != Some(dir) {
+        return Err(format!(
+            "{path:?} is not a file in the drop dir {}",
+            dir.display()
+        ));
+    }
+    Ok(p.to_path_buf())
+}
+
+/// [`ExecRequest::DropDir`] and [`ExecRequest::DropPut`], answered with
+/// exec frames like a command.
+#[cfg(unix)]
+async fn run_drop(
+    cfg: &DaemonConfig,
+    req: ExecRequest,
+    mut input: BufReader<RecvStream>,
+    mut send: SendStream,
+) -> Result<()> {
+    let result: Result<Vec<u8>, String> = async {
+        let dir = drop_dir(cfg.drop_base.as_deref()).map_err(|e| format!("drop dir: {e}"))?;
+        match req {
+            ExecRequest::DropPut(path) => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let target = drop_target(&dir, &path)?;
+                let f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&target)
+                    .map_err(|e| format!("creating {}: {e}", target.display()))?;
+                let mut f = tokio::fs::File::from_std(f);
+                let mut limited = (&mut input).take(MAX_DROP_BYTES + 1);
+                let n = tokio::io::copy(&mut limited, &mut f).await;
+                let ok = matches!(n, Ok(n) if n <= MAX_DROP_BYTES);
+                if !ok {
+                    let _ = std::fs::remove_file(&target);
+                    return Err(match n {
+                        Ok(_) => format!("the file is over {} MB", MAX_DROP_BYTES >> 20),
+                        Err(e) => format!("upload broke: {e}"),
+                    });
+                }
+                Ok(Vec::new())
+            }
+            _ => Ok(format!("{}\n", dir.display()).into_bytes()),
+        }
+    }
+    .await;
+    let code: i32 = match result {
+        Ok(out) => {
+            if !out.is_empty() {
+                wire::write_frame(&mut send, wire::TAG_STDOUT, &out).await?;
+            }
+            0
+        }
+        Err(why) => {
+            wire::write_frame(&mut send, wire::TAG_STDERR, format!("{why}\n").as_bytes()).await?;
+            1
+        }
+    };
+    wire::write_frame(&mut send, wire::TAG_EXIT, &code.to_be_bytes()).await?;
+    send.finish()?;
+    Ok(())
+}
+
+async fn run_exec(
+    cfg: &DaemonConfig,
+    req: ExecRequest,
+    mut input: BufReader<RecvStream>,
+    mut send: SendStream,
+) -> Result<()> {
+    let mut cmd = match &req {
+        ExecRequest::Argv(v) => {
+            let prog = if v[0] == "jonggrang" {
+                cfg.exe.clone()
+            } else {
+                PathBuf::from(&v[0])
+            };
+            let mut c = tokio::process::Command::new(prog);
+            c.args(&v[1..]);
+            c
+        }
+        ExecRequest::Shell(s) => {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg("-c").arg(s);
+            c
+        }
+        ExecRequest::DropDir | ExecRequest::DropPut(_) => {
+            let msg = "drops are not supported on this host";
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            return Ok(());
+        }
+    };
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("cannot run the command: {e}");
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            return Ok(());
+        }
+    };
+    let mut stdin = child.stdin.take().context("stdin")?;
+    let stdin_task = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut input, &mut stdin).await;
+    });
+    let (tx, mut rx) = mpsc::channel::<(u8, Vec<u8>)>(16);
+    for (tag, out) in [
+        (
+            wire::TAG_STDOUT,
+            child
+                .stdout
+                .take()
+                .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        ),
+        (
+            wire::TAG_STDERR,
+            child
+                .stderr
+                .take()
+                .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        ),
+    ] {
+        let Some(mut out) = out else { continue };
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 16 * 1024];
+            while let Ok(n) = out.read(&mut buf).await {
+                if n == 0 || tx.send((tag, buf[..n].to_vec())).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(tx);
+    while let Some((tag, data)) = rx.recv().await {
+        wire::write_frame(&mut send, tag, &data).await?;
+    }
+    let status = child.wait().await?;
+    stdin_task.abort();
+    let code = exit_code(status);
+    wire::write_frame(&mut send, wire::TAG_EXIT, &code.to_be_bytes()).await?;
+    send.finish()?;
+    Ok(())
+}
+
+pub(crate) fn exit_code(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = s.signal() {
+            return 128 + sig;
+        }
+    }
+    s.code().unwrap_or(-1)
+}
+
+async fn handle_pair(d: &Daemon, conn: Connection) {
+    let peer = conn.remote_id();
+    if let Err(why) = d.inner.limiter.lock().unwrap().check(peer, Instant::now()) {
+        return refuse(d, &conn, StreamKind::Pair, &why);
+    }
+    let Ok(Ok((mut send, mut recv))) =
+        tokio::time::timeout(REQUEST_TIMEOUT, conn.accept_bi()).await
+    else {
+        return refuse(d, &conn, StreamKind::Pair, "no pair request");
+    };
+    if read_header(&mut recv).await.is_err() {
+        return refuse(d, &conn, StreamKind::Pair, "bad pair stream");
+    }
+    let mut r = BufReader::new(recv);
+    let req: PairRequest =
+        match tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await {
+            Ok(Ok(req)) => req,
+            _ => return refuse(d, &conn, StreamKind::Pair, "bad pair request"),
+        };
+    let reply = decide_pair(d, peer, req).await;
+    let _ = wire::write_json(&mut send, &reply).await;
+    let _ = send.finish();
+    // Let the device read the reply and close first.
+    let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+}
+
+/// Checks a pair request's code and asks the host to approve `peer`
+/// (any transport): the reply to send back.
+pub(crate) async fn decide_pair(d: &Daemon, peer: EndpointId, req: PairRequest) -> PairReply {
+    let peer_s = peer.to_string();
+    let name = clean_name(&req.name);
+    match d.claim_offer(peer, &req.code) {
+        Err(why) => {
+            d.log(
+                Event::new("refuse")
+                    .device(&peer_s)
+                    .name(&name)
+                    .kind(StreamKind::Pair)
+                    .reason(&why),
+            );
+            PairReply::refused(why)
+        }
+        Ok((offer, mode, expires, tx)) => {
+            let (otx, orx) = oneshot::channel();
+            let asked = tx
+                .send(Approval {
+                    device: peer_s.clone(),
+                    name: name.clone(),
+                    mode,
+                    expires,
+                    respond: otx,
+                })
+                .await
+                .is_ok();
+            let answer = if !asked {
+                Answer::Deny("nobody on the host to approve the pairing".into())
+            } else {
+                match tokio::time::timeout(d.inner.cfg.approve_timeout, orx).await {
+                    Ok(Ok(a)) => a,
+                    Ok(Err(_)) => Answer::Deny("nobody on the host to approve the pairing".into()),
+                    Err(_) => Answer::Deny("timed out waiting for the host's approval".into()),
+                }
+            };
+            d.cancel_offer(offer);
+            match answer {
+                Answer::Approve => {
+                    let expires_at = expires.map(|e| now() + e);
+                    let dev = Device {
+                        id: peer_s.clone(),
+                        name: name.clone(),
+                        mode,
+                        added: now(),
+                        expires: expires_at,
+                    };
+                    match d.add_device(dev) {
+                        Ok(()) => {
+                            d.log(Event::new("pair").device(&peer_s).name(&name).mode(mode));
+                            PairReply {
+                                ok: true,
+                                mode: Some(mode),
+                                expires: expires_at,
+                                error: None,
+                            }
+                        }
+                        Err(e) => {
+                            PairReply::refused(format!("host could not save the device: {e:#}"))
+                        }
+                    }
+                }
+                Answer::Deny(why) => {
+                    d.log(
+                        Event::new("refuse")
+                            .device(&peer_s)
+                            .name(&name)
+                            .kind(StreamKind::Pair)
+                            .reason(&why),
+                    );
+                    PairReply::refused(why)
+                }
+            }
+        }
+    }
+}
+
+// ---- client side -------------------------------------------------------
+
+/// The text a refused or revoked connection gives: the host's reason.
+pub fn describe_error(e: &anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+/// Asks the host at `addr` to pair this device (`tunnel join`).
+pub async fn join(
+    tunnel: &Tunnel,
+    addr: EndpointAddr,
+    code: &str,
+    name: &str,
+) -> Result<PairReply> {
+    let mut s = tunnel.open(addr, StreamKind::Pair).await?;
+    wire::write_json(
+        &mut s.send,
+        &PairRequest {
+            code: code.into(),
+            name: name.into(),
+        },
+    )
+    .await?;
+    let mut r = BufReader::new(s.recv);
+    let reply: Result<PairReply> = wire::read_json(&mut r).await;
+    let reply = match reply {
+        Ok(r) => r,
+        Err(e) => {
+            let why = s.conn.close_reason().map(|c| c.to_string());
+            return Err(match why {
+                Some(w) => anyhow!("the host refused: {w}"),
+                None => e.context("reading the host's answer"),
+            });
+        }
+    };
+    s.conn.close(VarInt::from_u32(CLOSE_DONE), b"paired");
+    Ok(reply)
+}
+
+/// Runs `req` on the host over an exec stream on `conn`, with `stdin`.
+pub async fn exec_on(
+    conn: Connection,
+    req: &ExecRequest,
+    stdin: &[u8],
+) -> Result<wire::ExecOutput> {
+    let mut s = Tunnel::open_on(conn, StreamKind::Exec).await?;
+    wire::write_json(&mut s.send, req).await?;
+    s.send.write_all(stdin).await?;
+    s.send.finish()?;
+    match wire::read_exec_output(&mut s.recv).await {
+        Ok(o) => Ok(o),
+        Err(e) => Err(match s.conn.close_reason() {
+            Some(w) => anyhow!("connection closed: {w}"),
+            None => e,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

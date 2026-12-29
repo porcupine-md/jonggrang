@@ -1,0 +1,318 @@
+# SDKs
+
+An SDK lets you write your own jonggrang client, such as a bot, a dashboard,
+a phone app or a script that watches a team. It speaks
+[client protocol 1](protocol.md) to a host's tunnel daemon
+(`jonggrang tunnel up`, see [Tunnel](tunnel.md)). Through it you can pair a
+device, drive projects, boards, reviews and candi through the
+[operator API](operator-mcp.md), and open the candi UI as a terminal.
+
+| SDK | Status |
+|---|---|
+| Rust: [`jonggrang-sdk`](../crates/jonggrang-sdk) | available |
+| Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; the host serves it with `tunnel up --lite`) |
+| C for ESP32 (ESP-IDF, Arduino) and POSIX: [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | available (lite transport: pairing and operator calls) |
+| TypeScript (browser and Node, over iroh's wasm build) | planned |
+| Python | planned |
+
+## Rust quick start
+
+Add the crate. Until it is on crates.io, use a git dependency:
+
+```toml
+[dependencies]
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+```
+
+Pair once. On the host, run `jonggrang tunnel pair --mode control`. It
+prints a ticket and a one-time code, and someone at the host approves the
+request:
+
+```rust
+use jonggrang_sdk::{Client, FileStore, Ticket};
+
+#[tokio::main]
+async fn main() -> jonggrang_sdk::Result<()> {
+    let store = FileStore::new("/home/me/.config/my-bot/jonggrang");
+    let client = Client::new(store.load_or_create_key()?);
+
+    let ticket: Ticket = "jgt1…".parse()?;
+    let machine = client.pair(&ticket, "ABCD-EFGH", "my bot").await?;
+    store.save_machine(&machine)?;
+    Ok(())
+}
+```
+
+Every time after that:
+
+```rust
+let session = client.connect(&store.machine("work")?).await?;
+let op = session.operator().await?.with_project("my-app");
+println!("{:#}", op.team_status().await?);
+
+let mut events = op.events(Default::default());
+while let Some(ev) = events.next().await {
+    println!("{}", ev?);
+}
+```
+
+### The pieces
+
+- **`DeviceKey`**: the device's ed25519 key. Its public half is the device
+  id that the host allowlists, so keep the key private and reuse it.
+  Where you store it is up to you (`to_bytes`, `from_bytes`).
+- **`FileStore`**: a helper that keeps the key (`device.key`, 0600) and the
+  paired hosts (`machines.json`, 0600) in one directory. Its layout matches
+  jonggrang's tunnel dir. `FileStore::jonggrang_default()` therefore
+  shares the device and machines of `jonggrang tunnel join`. Any other
+  directory is a separate device.
+- **`Client::pair(ticket, code, name)`** returns a `Machine` (host id,
+  ticket and the granted mode). **`Client::connect(machine)`** returns a
+  `Session`.
+- **`Session::operator()`** returns an `Operator`, the
+  [operator MCP](operator-mcp.md) server for this stream, running in the
+  device's mode. Its typed methods return each tool's JSON document
+  unchanged:
+
+  | Area | Methods |
+  |---|---|
+  | projects | `projects`, `sessions` |
+  | board | `team_status`, `tasks`, `task`, `task_add`, `task_cancel` |
+  | reviews | `reviews`, `review_approve`, `review_reject` |
+  | candi | `workspaces`, `tabs`, `panes`, `pane_read`, `pane_send`, `pane_keys` |
+  | files | `diff`, `files_read` |
+  | watching | `events_wait` (one long-poll), `events` (an async `Stream`) |
+  | raw | `call(tool, json)` for any other tool, `call_raw`, `request(method, params)`, `tools` |
+
+  `with_project(p)` names the project on every project-scoped call.
+  Calls may run at the same time on one stream.
+- **`Session::terminal(cols, rows)`** (or `terminal_with` for a candi
+  session and `$TERM`) returns a `Terminal`. Use `write` for keyboard bytes,
+  `read` for `TermEvent::Output` and `TermEvent::Exit`, and `resize`. Use
+  `split` to get halves for two tasks, and `detach` to leave. The candi
+  session keeps running.
+
+### Lite transport
+
+A host on the LAN or a VPN that runs `jonggrang tunnel up --lite` also
+serves the lite transport: plain TCP (or WebSocket on the same port) with a
+`Noise_IK` handshake on the device key, no iroh
+([Client protocol: Lite transport](protocol.md#lite-transport-embedded-clients),
+[Tunnel: lite devices](tunnel.md#lite-devices)). The same client code works
+over it:
+
+```rust
+use jonggrang_sdk::{Client, FileStore, LiteAddr};
+
+# async fn demo() -> jonggrang_sdk::Result<()> {
+let store = FileStore::new("/home/me/.config/my-app/jonggrang");
+let client = Client::new(store.load_or_create_key()?);
+// The host ran `jonggrang tunnel pair --lite`: a code, its host id, addresses.
+let addr: LiteAddr = "192.168.1.5:7394".parse()?; // or "ws://192.168.1.5:7394/jonggrang-lite/1"
+let machine = client.pair_lite(&addr, "<host id>", "ABCD-EFGH", "my bot").await?;
+store.save_machine(&machine)?; // transport "lite", the address in `ticket`
+let op = client.connect(&machine).await?.operator().await?;
+println!("{:#}", op.team_status().await?);
+# Ok(()) }
+```
+
+- **`LiteAddr`**: `HOST[:PORT]` or `tcp://HOST[:PORT]` for TCP,
+  `ws://HOST[:PORT]/jonggrang-lite/1` for WebSocket; the port defaults to
+  7394.
+- **`Client::pair_lite(addr, host_id, code, name)`** returns a `Machine`
+  with `transport: "lite"`; its `ticket` field holds the lite address
+  (`Machine::lite_addr()`; `Machine::ticket()` is an error for it).
+  **`Client::connect`** dials such a machine over lite;
+  **`Client::connect_lite(addr, host_id)`** does it without a `Machine`.
+- Only the **operator** stream is served over lite: `Session::terminal`
+  fails there. The same allowlist, modes and errors apply: an unknown
+  device is `NotPaired` (refused in the handshake), a write tool on a
+  `read-only` device is `ModeTooLow`, a revoke closes the connection with
+  `Revoked`.
+- `Session::transport()` says `iroh` or `lite`; `Session::ticket()` is
+  `None` over lite.
+- The jonggrang CLI does not dial lite machines: keep them in a
+  `FileStore` of your own rather than jonggrang's tunnel dir.
+
+### Errors
+
+Every call returns `jonggrang_sdk::Error`. Show its text to the user.
+
+| Variant | When |
+|---|---|
+| `NotPaired` | the host does not know this device, or its pairing expired: pair again |
+| `Revoked` | the host revoked the device, or its pairing expired while connected |
+| `ModeTooLow` | a write tool or the terminal on a `read-only` device |
+| `ModeChanged` | the host changed the mode: reconnect |
+| `HostStopped` | the host daemon stopped |
+| `PairRefused` | wrong or used code, denied, or no answer in time |
+| `VersionMismatch` | the host does not offer this ALPN or MCP version |
+| `Unreachable` | dial failed: daemon down, relay unreachable, timeout |
+| `Tool` | an operator tool refused (`isError`), such as a denied confirm or a project outside the scope |
+| `Rpc`, `Protocol`, `Closed`, `Invalid`, `Io` | JSON-RPC error, bad data, stream ended, bad argument, local I/O |
+
+`Error::is_retryable()` is true for `ModeChanged`, `Closed` and
+`Unreachable`.
+
+## Examples
+
+The examples live in
+[`crates/jonggrang-sdk/examples`](../crates/jonggrang-sdk/examples). They use
+jonggrang's own tunnel dir, so a machine that `jonggrang tunnel join`
+paired works as is.
+
+```bash
+cargo run -p jonggrang-sdk --example status -- pair <ticket> <code> "my laptop"
+cargo run -p jonggrang-sdk --example status -- <machine> [project]   # print the board
+cargo run -p jonggrang-sdk --example watch -- <machine> task review  # stream events
+cargo run -p jonggrang-sdk --example term -- <machine> [session]     # the candi UI
+cargo run -p jonggrang-sdk --example lite -- pair <addr> <host-id> <code>  # pair over lite
+cargo run -p jonggrang-sdk --example lite -- <machine> [project]     # team_status over lite
+```
+
+## Core crate (no_std)
+
+[`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) is the
+transport-independent part of the protocol, `#![no_std]` with `alloc`, for
+embedded devices (ESP32 and similar) that reach the host over the LAN or a
+VPN. `jonggrang-sdk` and the host use the same types. It is sans-I/O: it
+turns messages into bytes and back, and your code moves them over its own
+TCP socket.
+
+| Module | What |
+|---|---|
+| `proto` | `StreamKind` and its ALPNs, `STREAM_HEADER`, the `close` codes |
+| `frame` | `[tag][len][payload]` frames (`encode`, `decode`), resize and exit payloads, JSON lines |
+| `mode`, `pair`, `term` | `Mode`, `PairRequest` / `PairReply`, `TermRequest` |
+| `rpc` | operator JSON-RPC: `Request` (`initialize`, `tool_call`, ...), `Message`, `ToolResult`, the `tools` names, `MCP_VERSIONS` |
+| `lite` | the lite handshake (`Initiator` on the device, `Responder` on the host) and the encrypted `Transport` records ([Lite transport](protocol.md#lite-transport-embedded-clients)) |
+
+A device's side of the lite handshake:
+
+```rust
+use jonggrang_sdk_core::lite::{take_message, frame_message, Initiator, Record};
+use jonggrang_sdk_core::{rpc::Request, frame::to_line, StreamKind, STREAM_HEADER};
+
+let mut hs = Initiator::new(&device_seed, &host_id, random_32_bytes())?;
+let mut out = Vec::new();
+frame_message(&hs.hello(StreamKind::Operator, 2048)?, &mut out)?;
+// send `out`, read one length-prefixed message `msg` back
+let mut t = hs.finish(&msg)?;            // Err(Refused { code, reason }) when refused
+let mut out = Vec::new();
+t.seal_data(STREAM_HEADER, &mut out)?;
+t.seal_data(&to_line(&Request::initialize(1, "esp32", "0.1"))?, &mut out)?;
+// send `out`; for each message `take_message` finds: t.open(&mut buf[s..e])? -> Record
+```
+
+The device seed is the 32-byte ed25519 secret, the same bytes as
+`DeviceKey::to_bytes` and jonggrang's `device.key`; the host id is the
+ticket's endpoint id. Memory: a handshake is a few hundred bytes of
+state, a `Transport` under 100 bytes plus one receive buffer of the
+`max record` you announce (1 KiB to 64 KiB).
+
+To check that it still builds without std:
+
+```bash
+rustup target add thumbv7em-none-eabihf
+cargo build -p jonggrang-sdk-core --target thumbv7em-none-eabihf
+```
+
+CI runs this. The lite handshake is tested both sides in one process,
+against the `snow` Noise implementation, and against the C SDK through
+shared vectors (`sdk/c/tests/lite_vectors.txt`).
+
+## C SDK (ESP32 and POSIX)
+
+[`sdk/c`](../sdk/c) (MIT) is a jonggrang client in portable C99 for
+devices that cannot run iroh: an ESP32 with ESP-IDF or the Arduino core,
+or any POSIX machine. It speaks the
+[lite transport](protocol.md#lite-transport-embedded-clients) to a host
+started with `jonggrang tunnel up --lite` ([Tunnel: lite devices](tunnel.md#lite-devices)):
+pairing, then operator calls. Full API and build notes:
+[sdk/c/README.md](../sdk/c/README.md).
+
+- **No malloc.** You pass a receive buffer (the largest record plus 2,
+  at least 1026 bytes), a send buffer and a line buffer (the largest
+  JSON-RPC answer you accept); an answer that does not fit is skipped
+  with `JG_ETOOBIG`.
+- **Your socket.** A `jg_transport` is four callbacks (connect, send,
+  recv with a timeout, close), so the same code runs on lwIP sockets, an
+  Arduino `WiFiClient` or POSIX sockets. A `jg_random_fn` supplies the
+  handshake's ephemeral key: use the hardware RNG (`esp_fill_random`).
+- **Crypto.** The vendored [Monocypher](https://monocypher.org) 4.0.2
+  (CC0 or BSD-2) for X25519, ChaCha20-Poly1305, SHA-512 and the ed25519
+  base point, and a small SHA-256. All of it sits behind `src/jg_crypto.h`:
+  build with `-DJG_CRYPTO_CUSTOM` to use mbedTLS or an accelerator instead.
+- **Calls.** `jg_pair`, `jg_operator_open`, `jg_call` (any tool) and the
+  typed `jg_team_status`, `jg_task_list`, `jg_reviews`,
+  `jg_review_approve`, `jg_review_reject` and `jg_events_wait`; a minimal
+  JSON writer and path reader (`jg_json_get(text, len, "0.id", &v)`) for
+  the results.
+
+```c
+jg_client_init(&c, &io, rng, NULL, seed, host_id, rx, sizeof rx, tx, sizeof tx, line, sizeof line);
+jg_pair(&c, "192.168.1.10", 7394, "ABCD-EFGH", "esp32", mode, sizeof mode, NULL); /* once */
+jg_operator_open(&c, "192.168.1.10", 7394, "esp32-status");
+jg_reviews(&c, NULL, &text, &len);
+jg_close(&c);
+```
+
+**Footprint** (measured with `-Os`, gc-sections, on x86-64; Xtensa is of
+the same order): about 46 KB of code and 6 KB of constants, of which
+Monocypher is 33 KB. RAM: `jg_client` is 496 bytes plus your buffers
+(the ESP32 examples use 2 KiB + 1 KiB + 6 KiB), no heap, and about 2 KB of
+stack at the deepest call (the handshake). `make -C sdk/c size` prints
+the size of the POSIX example.
+
+**Wiring an ESP32**: nothing but power over USB. The examples use the
+BOOT button (GPIO 0 to ground when pressed, internal pull-up) to approve
+the oldest review; for an external button, wire it between any free GPIO
+and GND and set that GPIO (`CONFIG_JG_BUTTON_GPIO` or `BUTTON`). The
+serial console (115200 baud) shows the status.
+
+| Example | What |
+|---|---|
+| [`examples/posix`](../sdk/c/examples/posix) | `jg-posix`: pair, status, reviews, approve, reject, events, any tool, from a PC; the integration test drives it |
+| [`examples/esp-idf`](../sdk/c/examples/esp-idf) | ESP-IDF 5.x: Wi-Fi, pairs on first boot, prints the board every 30 s, the button approves the oldest review (`idf.py menuconfig` → jonggrang) |
+| [`examples/arduino`](../sdk/c/examples/arduino/jonggrang_status) | the same on the Arduino core; `sdk/c` is an Arduino library (`library.properties`) |
+
+Tests: `make -C sdk/c test` builds with `-std=c99 -Wall -Wextra -Werror`,
+checks the handshake against the vectors shared with `jonggrang-sdk-core`,
+and runs `jg-posix` against a real lite listener in a sandbox (pair,
+calls, revoke; `crates/jg-cli/tests/sdk_c.rs`). CI builds only the POSIX
+side; the ESP examples build where their toolchain is installed.
+
+## Versioning
+
+- The crate version follows jonggrang's version. It speaks client
+  protocol 1 (`jonggrang_sdk::PROTOCOL_VERSION`). Within protocol 1,
+  hosts only add things (see
+  [Versions and compatibility](protocol.md#versions-and-compatibility)), so
+  a newer host works with an older SDK. The SDK ignores frame tags and
+  fields it does not know.
+- If protocol 2 ships, the SDK will dial the `/2` ALPNs first and fall back
+  to `/1`. Until then, a host that refuses a `/1` ALPN gives
+  `VersionMismatch`.
+- The operator API's own version is MCP's `protocolVersion`. The SDK
+  offers `2025-06-18` and accepts any version in `MCP_VERSIONS`.
+
+## Publishing
+
+`jonggrang-sdk` depends only on published crates: iroh, tokio, serde,
+serde_json, data-encoding, thiserror, futures-core and
+`jonggrang-sdk-core`, which holds the wire protocol's types and framing.
+The tests use the host daemon from the unpublished `jg-tunnel` crate as a
+path dev-dependency, which
+`cargo publish` drops. Run `cargo publish -p jonggrang-sdk` from the
+workspace root, after `cargo publish -p jonggrang-sdk-core` (same
+version).
+
+## Tests
+
+`cargo test -p jonggrang-sdk` runs the real host daemon in-process with
+relays off. A small stand-in operator server (python3) answers the
+operator stream, and a shell answers the term stream. The tests cover
+pairing, the store, every typed method's arguments, concurrent calls, the
+event stream, read-only refusals, unpaired and revoked devices, and the
+terminal's input, output, resize and exit.

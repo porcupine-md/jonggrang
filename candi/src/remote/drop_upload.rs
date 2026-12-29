@@ -478,6 +478,106 @@ impl DropUploader for SshDropUploader {
     }
 }
 
+/// Env var the `attach --remote` parent sets for its client child when the
+/// attach goes over jonggrang's tunnel: the ssh-compatible program (argv
+/// as JSON). Drops then go through it as daemon requests (no host shell),
+/// so a `control` device may drop files.
+pub(crate) const REMOTE_TUNNEL_PROGRAM_ENV_VAR: &str = "CANDI_REMOTE_TUNNEL_PROGRAM";
+
+/// The pseudo-command the tunnel shim maps to the daemon's drop requests.
+const TUNNEL_DROP_COMMAND: &str = "jonggrang-drop";
+
+/// The uploader for a remote attach over the tunnel: `<shim> -T <target>
+/// 'jonggrang-drop dir'` and `'jonggrang-drop put <path>'`, which the host
+/// daemon handles itself (0700 dir, 0600 new files, nothing outside it).
+pub(crate) struct TunnelDropUploader {
+    pub(crate) program: Vec<String>,
+    pub(crate) target: String,
+}
+
+impl TunnelDropUploader {
+    fn command(&self, remote: &str) -> std::process::Command {
+        let mut c = std::process::Command::new(&self.program[0]);
+        c.args(&self.program[1..])
+            .arg("-T")
+            .arg(&self.target)
+            .arg(remote)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        c
+    }
+
+    fn run(
+        &self,
+        remote: &str,
+        stdin: std::process::Stdio,
+        deadline: Instant,
+    ) -> io::Result<std::process::Output> {
+        let child = self.command(remote).stdin(stdin).spawn()?;
+        super::process::wait_with_output_timeout(
+            child,
+            None,
+            deadline.saturating_duration_since(Instant::now()),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+}
+
+fn tunnel_failure(context: &str, output: &std::process::Output) -> io::Error {
+    let err = String::from_utf8_lossy(&output.stderr);
+    let line = err
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    io::Error::other(format!("{context} ({}): {line}", output.status))
+}
+
+impl DropUploader for TunnelDropUploader {
+    fn prepare(&mut self, deadline: Instant) -> io::Result<String> {
+        let output = self.run(
+            &format!("{TUNNEL_DROP_COMMAND} dir"),
+            std::process::Stdio::null(),
+            deadline,
+        )?;
+        if !output.status.success() {
+            return Err(tunnel_failure(
+                "server could not create the drop directory",
+                &output,
+            ));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("server printed no drop directory"))
+    }
+
+    fn upload(&mut self, local: &Path, remote: &str, deadline: Instant) -> io::Result<()> {
+        let file = std::fs::File::open(local)?;
+        let output = self.run(
+            &format!("{TUNNEL_DROP_COMMAND} put '{remote}'"),
+            std::process::Stdio::from(file),
+            deadline,
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(tunnel_failure("upload failed", &output))
+        }
+    }
+}
+
+/// The tunnel program from [`REMOTE_TUNNEL_PROGRAM_ENV_VAR`], if any.
+fn tunnel_program() -> Option<Vec<String>> {
+    let raw = std::env::var(REMOTE_TUNNEL_PROGRAM_ENV_VAR).ok()?;
+    serde_json::from_str::<Vec<String>>(&raw)
+        .ok()
+        .filter(|p| !p.is_empty())
+}
+
 /// `(target, session)` of the remote attach this client process serves.
 fn remote_identity() -> Option<&'static (String, String)> {
     static IDENTITY: OnceLock<Option<(String, String)>> = OnceLock::new();
@@ -533,16 +633,24 @@ pub(crate) fn rewrite_remote_drop(
     let Some((target, session)) = remote_identity() else {
         return data;
     };
-    static UPLOADER: OnceLock<Arc<Mutex<SshDropUploader>>> = OnceLock::new();
+    type Shared = Arc<Mutex<Box<dyn DropUploader + Send>>>;
+    static UPLOADER: OnceLock<Shared> = OnceLock::new();
     let uploader = UPLOADER.get_or_init(|| {
-        Arc::new(Mutex::new(SshDropUploader {
-            ssh: super::attach::RemoteSsh::for_drop_upload(target.clone(), session.clone()),
-        }))
+        let up: Box<dyn DropUploader + Send> = match tunnel_program() {
+            Some(program) => Box::new(TunnelDropUploader {
+                program,
+                target: target.clone(),
+            }),
+            None => Box::new(SshDropUploader {
+                ssh: super::attach::RemoteSsh::for_drop_upload(target.clone(), session.clone()),
+            }),
+        };
+        Arc::new(Mutex::new(up))
     });
     let Ok(mut uploader) = uploader.lock() else {
         return data;
     };
-    upload_drop(data, &mut *uploader, notify)
+    upload_drop(data, &mut **uploader, notify)
 }
 
 #[cfg(test)]
@@ -927,5 +1035,43 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// Over the tunnel the uploader runs the shim with the
+    /// `jonggrang-drop` pseudo-commands (a script stands in for it).
+    #[test]
+    fn tunnel_uploader_speaks_the_drop_pseudo_commands() {
+        let d = std::env::temp_dir().join(format!("candi-tunnel-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("got");
+        let log = d.join("log");
+        let script = format!(
+            "echo \"$1 $2 $3\" >> '{log}'; case \"$3\" in 'jonggrang-drop dir') echo /run/drop;; 'jonggrang-drop put '*) cat > '{out}';; *) echo nope >&2; exit 255;; esac",
+            log = log.display(),
+            out = out.display()
+        );
+        let mut up = TunnelDropUploader {
+            program: vec!["sh".into(), "-c".into(), script, "shim".into()],
+            target: "box".into(),
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        assert_eq!(up.prepare(deadline).unwrap(), "/run/drop");
+        let local = d.join("x.png");
+        std::fs::write(&local, b"PNG").unwrap();
+        up.upload(&local, "/run/drop/ab-x.png", deadline).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"PNG");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "-T box jonggrang-drop dir\n-T box jonggrang-drop put '/run/drop/ab-x.png'\n"
+        );
+        up.program = vec![
+            "sh".into(),
+            "-c".into(),
+            "echo refused >&2; exit 255".into(),
+        ];
+        let err = up.prepare(deadline).unwrap_err().to_string();
+        assert!(err.contains("refused"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

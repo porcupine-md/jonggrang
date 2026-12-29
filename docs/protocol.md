@@ -1,0 +1,239 @@
+# Client protocol 1
+
+Use this protocol to write your own jonggrang client, such as a browser
+client, a phone app or a bot. A client reaches a host's tunnel daemon
+(`jonggrang tunnel up`, [Tunnel](tunnel.md)) over iroh and uses two stream
+kinds. **operator** is a permissioned JSON-RPC API over projects, teams,
+tasks, reviews and candi. **term** gives the full candi UI in a terminal.
+The protocol adds no new API: the operator stream is the
+[operator MCP](operator-mcp.md) server. To skip the wire details, use an
+[SDK](sdk.md): the Rust crate `jonggrang-sdk` implements all of this page.
+
+## Transport
+
+- **iroh** (QUIC between two ed25519 keys, hole punching, relay fallback;
+  relays see only ciphertext). The host's identity is its endpoint id.
+- **Ticket**: what `tunnel pair` and `tunnel status` print. Its form is
+  `jgt1` followed by lower-case unpadded base32 of the JSON-serialised
+  iroh `EndpointAddr` (endpoint id, relay URL, direct addresses). Dial
+  the address in it.
+- **Device key**: each client has its own ed25519 key, and its endpoint
+  id is the device id. Keep it private and reuse it: the host allowlists
+  ids, not passwords.
+- **Lite transport**: devices that cannot run iroh use plain TCP (or
+  WebSocket) with a Noise handshake on the same device key
+  ([Lite transport](#lite-transport-embedded-clients)).
+- **One ALPN per connection**: the connection's ALPN is its stream kind
+  (table below). A client may open several bidirectional streams on one
+  connection; each one starts with the 4-byte header `JGT\x01`, written
+  by the opener.
+
+## Pairing
+
+1. On the host, someone runs `jonggrang tunnel pair [--mode M] [--expires D]`.
+   It prints a ticket and a one-time code `ABCD-EFGH` (10 minutes, one use;
+   case, dashes and spaces are ignored).
+2. The client dials the ticket with ALPN `jonggrang/pair/1`, opens a
+   stream and writes the header, then one JSON line:
+   `{"code": "ABCD-EFGH", "name": "my phone"}`.
+3. The host user approves the request (in a terminal or in candi). The
+   reply is one JSON line:
+   `{"ok": true, "mode": "control", "expires": 1767225600}` or
+   `{"ok": false, "error": "…"}`. Close the connection once you have read it.
+
+From then on, the device id may open the kinds its mode allows. Failed
+attempts are rate-limited (5 per key and 20 in all per 10 minutes).
+
+## Stream kinds
+
+| Kind | ALPN | read-only | control | full | For clients |
+|---|---|---|---|---|---|
+| operator | `jonggrang/operator/1` | yes (read tools only) | yes (risky tools need a confirm in candi) | yes | **yes**: the API |
+| term | `jonggrang/term/1` | refused | yes | yes | **yes**: the UI |
+| pair | `jonggrang/pair/1` | (unpaired too) | | | yes |
+| candi, exec, fwd, ssh | `jonggrang/<kind>/1` | refused | partly | yes | internal ([Tunnel: the wire](tunnel.md#the-wire)); may change |
+
+## operator stream
+
+After the header there is no request line. Each line is one JSON-RPC 2.0
+message in both directions, as in MCP's stdio transport. Each stream gets
+its own operator server (`jonggrang mcp --operator`):
+
+- **mode**: the device's tunnel mode when the stream opens;
+- **scope**: the host's `tunnel up --project P` allowlist, else the
+  `operator.projects` setting in the global team file, else every project;
+  the candi session is the host's default;
+- **log**: every call goes to the event log with `device` set to the
+  device's name and id prefix. The confirm prompts in candi name the
+  device too, whatever name the client claims in `clientInfo`. The tunnel
+  log records an `operator` event for each stream.
+
+Methods: `initialize` (send `protocolVersion`, one of `2025-06-18`,
+`2025-03-26` or `2024-11-05`, and `clientInfo.name`; the result has
+`serverInfo`, `instructions` and the negotiated version), `ping`,
+`tools/list` and `tools/call` (`{"name", "arguments"}`). A call result is
+`{"content": [{"type": "text", "text": …}], "isError": bool}`. A refusal,
+such as a write tool in read-only mode, a denied confirm or a project
+outside the scope, comes back as `isError: true` with the reason in the
+text, not as a JSON-RPC error. The tools, their input schemas (in
+`tools/list`) and which tools each mode lists are documented in
+[Operator MCP: Tools](operator-mcp.md#tools) and
+[Modes](operator-mcp.md#modes). To watch for changes, call `events_wait`
+with a cursor.
+
+From a shell, `jonggrang tunnel connect <machine> --operator` pipes stdin
+and stdout to this stream, so any stdio MCP client can use a remote host.
+
+## term stream
+
+After the header the client sends one JSON line:
+`{"cols": 120, "rows": 40, "session": "default", "term": "xterm-256color"}`.
+`session` is optional (a candi session name, letters, digits, `-`, `_` and
+`.`); without it, `attach` picks the session. `term` is also optional
+(default `xterm-256color`). The host runs `jonggrang attach [--session S]`
+in a pty of that size. Both directions then carry frames of the form
+`[tag u8][len u32 big-endian][payload]`, at most 1 MiB each:
+
+| Tag | Direction | Payload |
+|---|---|---|
+| 1 data | both | client to host: keyboard bytes; host to client: screen bytes (VT sequences) |
+| 5 resize | client to host | cols `u16` BE, rows `u16` BE |
+| 3 exit | host to client | the exit status, `i32` BE (128 + signal when killed); last frame |
+| 4 error | host to client | the request was refused (bad size, session or term), UTF-8; last frame |
+
+To detach, finish the send side or close the connection. The host sends
+SIGHUP to the attach (SIGKILL 3 s later); the candi session keeps running.
+
+## Lite transport (embedded clients)
+
+iroh cannot run on ESP32-class devices, so they use the lite transport:
+plain TCP to the host over the LAN or a VPN (no relay), one stream per
+connection, authenticated with the same ed25519 device key. The handshake
+and records below are final for protocol 1 and implemented by
+`jonggrang-sdk-core` ([SDKs: core crate](sdk.md#core-crate-no_std)).
+
+**Listener**: the tunnel daemon serves lite when started with
+`jonggrang tunnel up --lite [ADDR[:PORT]]` (off by default; default port
+7394; [Tunnel: lite devices](tunnel.md#lite-devices)). One port takes both
+forms:
+
+- **TCP**: the connection carries the `[len u16 BE][message]` stream below
+  directly.
+- **WebSocket**: a connection that starts with `GET ` is an HTTP/1.1
+  upgrade on the path `/jonggrang-lite/1` (any other path is answered
+  404). The payloads of the binary messages, concatenated, form the same
+  byte stream as over TCP; the host sends one lite message per WebSocket
+  message, a client may split or join them freely. No TLS: Noise encrypts
+  and authenticates every record.
+
+**Kinds on lite**: only `jonggrang/operator/1` and `jonggrang/pair/1`. Any
+other ALPN in the Hello is refused in the Reply with code 1 and the reason
+`the <kind> stream is not served on the lite transport` (`unknown stream
+kind` for an ALPN that names none); term, exec, ssh, candi and fwd need
+iroh. The host takes the device
+id from the Hello and its host id is the iroh endpoint id the device got
+at pairing (`tunnel pair --lite` prints it). The handshake and the first
+data record must arrive within 30 s.
+
+**Handshake**: `Noise_IK_25519_ChaChaPoly_SHA256` (Noise revision 34,
+standard: the tests check it byte for byte against the `snow` crate) with
+the prologue `jonggrang-lite/1`.
+
+- **Keys**: both static keys are the ed25519 keys converted to X25519. The
+  private scalar is the clamped first 32 bytes of SHA-512(seed), the same
+  scalar ed25519 signs with; the public key is the Edwards point in
+  Montgomery form. The device knows the host's static key from the host
+  id in its ticket, so the handshake is one round trip.
+- **Framing**: every message, in the handshake and after it, travels as
+  `[len u16 BE][message]`, at most 65535 bytes.
+
+```text
+<- s                          host static (from the ticket)
+-> e, es, s, ss   Hello       device -> host
+<- e, ee, se      Reply       host -> device
+```
+
+**Hello** (the first message's payload, encrypted):
+`[version u8 = 1][device id: ed25519 public key, 32][max record u16 BE][alpn len u8][alpn]`.
+The ALPN names the stream kind (`jonggrang/operator/1`, ...; table
+above). The host checks that the device id converts to the X25519 static
+key the handshake proved; a mismatch fails the handshake. Then it applies
+the allowlist and modes as for iroh (`pair` is open to unpaired devices):
+the device id is the same identity as an iroh `EndpointId` (lowercase hex
+in `devices.json`), so one key paired over either transport is known on
+both.
+`max record` is the largest transport message the device accepts, 1024 to
+65535: size the receive buffer by it.
+
+**Reply** (the second message's payload, encrypted):
+`[code u32 BE][max record u16 BE][reason UTF-8]`. Code 0 accepts the
+stream. Any other code is a close code from [Errors](#errors) with its
+reason; the host then closes the connection.
+
+**Records**: after the handshake each message is one ChaCha20-Poly1305
+record (Noise transport keys, nonces counting up from 0 in each
+direction). Its plaintext is `[type u8][body]`:
+
+| Type | Body |
+|---|---|
+| 0 data | stream bytes |
+| 1 close | `[code u32 BE][reason UTF-8]`: the connection ends (the close codes of [Errors](#errors)) |
+
+Never send a record longer than the peer's `max record`. The stream
+inside the data records is exactly the iroh stream: the opener writes
+`JGT\x01`, then the kind's protocol from this page (operator JSON-RPC
+lines, the pair request, the term request and frames).
+
+**Security notes**: the device must take its ephemeral key from a real
+random source (the ESP32 hardware RNG) and never reuse it. As in any
+Noise IK handshake, the first message can be replayed and its payload
+(device id, ALPN) lacks forward secrecy against a later theft of the
+host key; a replay cannot finish the handshake, so the host acts only
+after the Reply, on the first data record. The host also remembers each
+Hello's ephemeral key for 10 minutes and drops a repeat without a Reply. An ed25519 id and its negation
+share one X25519 key; only the holder of the private key can claim
+either, so this grants nothing.
+
+**Memory on the device**: the handshake state is a few hundred bytes, an
+established transport under 100 bytes plus one receive buffer of
+`max record` bytes (1 KiB is enough for operator calls with small
+results; announce more for large tool results).
+
+## Errors
+
+The host refuses a stream kind by closing the whole connection with an
+application close code, and the reason as text:
+
+| Code | Meaning |
+|---|---|
+| 0 | done (closed normally) |
+| 1 | refused: not paired, pairing expired, mode too low, kind off on this host, or an unknown ALPN |
+| 2 | revoked by the host, or the pairing expired while connected |
+| 3 | mode changed by the host: reconnect |
+| 4 | the host daemon stopped |
+
+Show the reason text to the user.
+
+## Versions and compatibility
+
+- **Protocol 1** is the set of `/1` ALPNs above, the stream header
+  `JGT\x01`, the framing on this page and the lite handshake
+  (prologue `jonggrang-lite/1`, Hello version 1).
+- **Within 1**, changes are additive only. New optional request fields,
+  new frame tags, new operator tools and new optional tool arguments may
+  appear. Clients must ignore frame tags and JSON fields they do not know.
+  Existing fields, tags and tools keep their meaning.
+- **A breaking change** gets a new ALPN (`jonggrang/operator/2`), served
+  alongside `/1` for at least one minor release. To negotiate, dial the
+  newest ALPN you speak; when the handshake fails with no matching ALPN,
+  fall back to the older one.
+- The operator API's own version is MCP's `protocolVersion`, negotiated
+  in `initialize`.
+
+## See also
+
+- [SDKs](sdk.md): the Rust SDK and the planned TypeScript and Python ones.
+- [Tunnel](tunnel.md): the daemon, pairing, modes and the security model.
+- [Operator MCP](operator-mcp.md): tools, modes, confirm and the log.
+- [Agent control](agent-control.md): what every command and API method
+  exposes.

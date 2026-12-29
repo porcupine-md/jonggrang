@@ -1,0 +1,243 @@
+# `jonggrang tunnel` end to end on this machine (docs/tunnel.md), relays
+# off (`tunnel up --no-relay`: the ticket carries direct 127.0.0.1-style
+# addresses), no sshd and no remote host.
+#
+# Two sides, both inside the sandbox, never your own config or sessions:
+# - the host: the sandbox's XDG_CONFIG_HOME/XDG_STATE_HOME (as every
+#   scenario) plus XDG_RUNTIME_DIR=$E2E_SANDBOX/run, its candi session
+#   jg-e2e-<id>, and `tunnel up` (its key, allowlist and ctl.sock in the
+#   sandbox's jonggrang/tunnel/); a python TCP echo server stands in for
+#   sshd (`up --ssh-port`).
+# - the client ("laptop"): every command under `env $C`, which points
+#   XDG_CONFIG_HOME and XDG_RUNTIME_DIR at $E2E_SANDBOX/client and /crun
+#   (its device key, machines.json, local MCP registry and bridge).
+#
+# Checks: pairing with approval at the `tunnel pair` terminal (a pty under
+# script(1) fed from a fifo); the ssh-shim drives the host session over iroh
+# as a `control` device (version probe, workspace create, pane run, pane
+# read); a shell and the ssh stream refused for `control`; `attach --remote`
+# over iroh in a private tmux shows the pane, forwards a local MCP server
+# (mcp-proxy on the host reaches it through the fwd stream) and is closed by
+# a mode change; `full` reaches the stand-in sshd and may run a shell;
+# `read-only` is refused; revoke closes a live attach and the device is
+# refused after; `tunnel down` leaves no daemon, socket or ctl.sock, and
+# ~/.ssh and the real ~/.config/jonggrang/tunnel are untouched.
+name: tunnel
+description: tunnel up, pair+join with approval, attach over iroh, modes, ssh stream, local MCP, revoke, down (relays off, all local)
+timeout: 180
+covers:
+  - "crates/jg-tunnel/**"
+  - "crates/jg-cli/src/tunnel.rs"
+  - "crates/jg-cli/src/tunnel/**"
+  - "crates/jg-cli/src/remote.rs"
+  - "crates/jg-cli/src/remote/localmcp.rs"
+  - "candi/src/remote/attach/tunnel.rs"
+  - "e2e/37-tunnel.yaml"
+requires:
+  - {run: "command -v script && command -v tmux && command -v python3", reason: "needs script(1), tmux and python3"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/client XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
+  S: '${E2E_SESSION}'
+  MARK: 'tunmark-${E2E_ID}'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+  REAL: '${HOME}/.config/jonggrang/tunnel'
+steps:
+  - name: sandbox dirs; a fingerprint of ~/.ssh and the real tunnel dir
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/client" "$E2E_SANDBOX/crun"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
+      # entries inside only (no . or ..: their mtime moves whenever anything writes in $HOME)
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.before"
+      echo ok
+    expect: ok
+
+  - name: a TCP echo server standing in for sshd
+    spawn: exec python3 "$E2E_DIR/tunnel_echo.py" "$E2E_SANDBOX/ssh.port"
+  - wait: cat "$E2E_SANDBOX/ssh.port"
+    expect: '^(\d+)$'
+    save: SSHPORT
+
+  - name: the host's candi session
+    spawn: jonggrang runtime --session "$S" server
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"'
+
+  # ---- tunnel up --------------------------------------------------------------
+  - name: tunnel up, relays off, the ssh stream to the stand-in
+    spawn: echo $$ > "$E2E_SANDBOX/up.pid"; exec jonggrang tunnel up --no-relay --ssh-port "$SSHPORT" > "$E2E_SANDBOX/up.log" 2>&1
+  - name: status says running, relay off, ssh on
+    wait: jonggrang tunnel status
+    expect: '(?s)running.*relay:\s+(disabled|off|none).*ssh:\s+on'
+    timeout: 30
+  - name: the key and the control socket live in the sandbox
+    run: ls -lA "$XDG_CONFIG_HOME/jonggrang/tunnel"
+    expect: '(?s)host\.key.*ctl\.sock|ctl\.sock.*host\.key'
+
+  # ---- pair + join ------------------------------------------------------------
+  - name: tunnel pair in a pty (approval at its terminal)
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/pair.in" && (sleep 600 > "$E2E_SANDBOX/pair.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode control --json" "$E2E_SANDBOX/pair.log" < "$E2E_SANDBOX/pair.in"
+  - wait: cat "$E2E_SANDBOX/pair.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/pair.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - name: join on the laptop (waits for the approval)
+    spawn: exec env $C jonggrang tunnel join "$TICKET" --code "$CODE" --name box --device-name laptop --json > "$E2E_SANDBOX/join.log" 2>&1
+  - name: the host terminal asks
+    wait: cat "$E2E_SANDBOX/pair.log"
+    expect: 'Pair device "laptop" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/pair.in"
+  - name: paired on both sides
+    wait: cat "$E2E_SANDBOX/join.log" "$E2E_SANDBOX/pair.log"
+    expect: '(?s)"machine":"box","mode":"control","paired":true.*"name":"laptop","paired":true'
+    timeout: 20
+  - run: jonggrang tunnel devices
+    expect: 'laptop.*control'
+  - run: env $C jonggrang tunnel machines
+    expect: 'box'
+  - name: the client's key and machines.json live in the client dir
+    run: ls "$E2E_SANDBOX/client/jonggrang/tunnel"
+    expect: '(?s)device\.key.*machines\.json'
+
+  # ---- drive the host session over iroh, as control ---------------------------
+  - name: the version probe candi's attach runs
+    run: env $C jonggrang tunnel ssh-shim box jonggrang runtime status client --json
+    expect: '\{'
+  - name: create a workspace in the host session through the tunnel
+    run: env $C jonggrang tunnel ssh-shim box jonggrang runtime --session "$S" workspace create --cwd "$E2E_SANDBOX" --focus
+    expect: '"root_pane":\s*\{[^}]*?"pane_id":\s*"([^"]+)"'
+    save: P
+  - name: run a command in its pane through the tunnel
+    run: env $C jonggrang tunnel ssh-shim box jonggrang runtime --session "$S" pane run "$P" "'echo $MARK'"
+  - name: read the pane back through the tunnel
+    wait: env $C jonggrang tunnel ssh-shim box jonggrang runtime --session "$S" pane read "$P" --source recent-unwrapped --lines 40
+    expect: '(?m)^${MARK}\s*$'
+    timeout: 20
+  - name: the same pane, seen on the host directly
+    run: jonggrang e2e screen "$P"
+    expect: '(?m)^${MARK}\s*$'
+
+  # ---- mode enforcement for control -------------------------------------------
+  - name: control may not run a shell
+    run: env $C jonggrang tunnel ssh-shim box 'echo a; echo b'
+    exit: 255
+    expect: 'mode is too low'
+  - name: control may not open the ssh stream
+    run: echo hi | env $C timeout 20 jonggrang tunnel connect box --ssh
+    exit: 255
+    expect: 'needs mode full'
+
+  # ---- attach --remote over iroh, with a local MCP server ---------------------
+  - name: a local MCP server on the laptop
+    run: |
+      set -e
+      env $C jonggrang machine mcp add demo -- jonggrang __fake-mcp --tools echo
+      env $C jonggrang machine mcp tools demo --allow echo
+      env $C jonggrang machine mcp list
+    expect: 'demo'
+  - name: attach --remote box (iroh) in a private tmux
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "env $C jonggrang attach --remote box --session $S 2>$E2E_SANDBOX/attach1.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - name: the attached client draws the pane
+    wait: $SHOT
+    expect: '${MARK}'
+    timeout: 40
+  - name: the host sees the laptop connected
+    run: jonggrang tunnel status
+    expect: 'laptop'
+  - name: the attach registered demo on the host, connected
+    wait: jonggrang mcp-forward status --session "$S"
+    expect: '(?s)"connected":\s*true.*"demo"'
+    timeout: 40
+  - name: a tools/call on the host reaches the laptop's server through the fwd stream
+    run: |
+      I='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}'
+      N='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+      E='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"word":"ping-'"$E2E_ID"'"}}}'
+      (printf '%s\n%s\n%s\n' "$I" "$N" "$E"; sleep 3) | timeout 20 jonggrang mcp-proxy demo --session "$S"
+    expect: '(?s)"id":\s*2.*ping-${E2E_ID}'
+    timeout: 30
+
+  # ---- full: a mode change closes the attach ----------------------------------
+  - name: raise the laptop to full
+    run: jonggrang tunnel mode laptop full
+  - name: the mode change closed the attach
+    wait: $SHOT
+    expect: 'TERM-DETACHED'
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/attach1.err"
+    expect: 'mode changed'
+  - name: full reaches the stand-in sshd
+    run: (printf 'hello-tun\n'; sleep 2) | env $C timeout 15 jonggrang tunnel connect box --ssh
+    exit: any
+    expect: 'sshd-echo:hello-tun'
+  - name: full may run a shell
+    run: env $C jonggrang tunnel ssh-shim box 'echo a-$((40+2))'
+    expect: 'a-42'
+
+  # ---- read-only --------------------------------------------------------------
+  - run: jonggrang tunnel mode laptop read-only
+  - name: read-only is refused even a jonggrang command
+    run: env $C jonggrang tunnel ssh-shim box jonggrang --version
+    exit: 255
+    expect: 'refused'
+
+  # ---- revoke closes a live attach --------------------------------------------
+  - run: jonggrang tunnel mode laptop control
+  - run: $T kill-server; true
+  - name: attach again as control
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "env $C jonggrang attach --remote box --session $S 2>$E2E_SANDBOX/attach2.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $SHOT
+    expect: '${MARK}'
+    timeout: 40
+  - name: revoke the laptop
+    run: jonggrang tunnel revoke laptop
+  - name: the revoke closed the attach
+    wait: $SHOT
+    expect: 'TERM-DETACHED'
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/attach2.err"
+    expect: 'revoked'
+  - name: the revoked device is refused
+    run: env $C jonggrang tunnel ssh-shim box jonggrang --version
+    exit: 255
+    expect: 'not paired'
+  - run: jonggrang tunnel log
+    expect: '(?s)pair.*revoke'
+
+  # ---- down -------------------------------------------------------------------
+  - name: tunnel down
+    run: jonggrang tunnel down
+    expect: 'stopped'
+  - name: no daemon process (a zombie until teardown reaps it), no control socket
+    wait: >-
+      case "$(ps -o stat= -p "$(cat "$E2E_SANDBOX/up.pid")")" in ""|Z*) echo gone;; *) echo alive;; esac;
+      ls "$XDG_CONFIG_HOME/jonggrang/tunnel"
+    expect: '^gone'
+    not_expect: 'ctl\.sock'
+    timeout: 15
+  - run: jonggrang tunnel status
+    expect: 'not running'
+  - name: no fwd socket left in the host's local MCP dir
+    run: d="$XDG_RUNTIME_DIR/jonggrang/mcp"; test -d "$d" && echo "dir ok"; find "$d" -type s -printf 'sock %p\n'
+    expect: 'dir ok'
+    not_expect: 'sock '
+  - name: ~/.ssh and the real tunnel dir are untouched
+    run: |
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.after"
+      diff "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
+    expect: same
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" kill-server; true
+  - run: jonggrang tunnel down; true

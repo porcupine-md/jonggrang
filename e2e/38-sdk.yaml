@@ -1,0 +1,318 @@
+# The SDKs end to end against a real `jonggrang tunnel up` on this machine
+# (docs/sdk.md, docs/protocol.md): relays off, iroh on 127.0.0.1-style direct
+# addresses and the lite transport on 127.0.0.1:<free port>.
+#
+# Everything is the sandbox's: its XDG dirs (plus XDG_RUNTIME_DIR), its candi
+# session jg-e2e-<id>, a sandbox team (`up`, a fake lead, no workers) and
+# three devices, each with its own config dir, so its key and machines.json
+# live in the sandbox:
+# - "sdk-rust" ($C): the jonggrang-sdk examples over iroh (`status pair`,
+#   `status`, `watch`, `term`). jonggrang's CLI shares that store, so
+#   `tunnel connect --operator` is the same device for a raw write.
+# - "sdk-lite" ($L): the `lite` example over lite (pair_lite, team_status).
+# - "esp-e2e": the C SDK's POSIX example (sdk/c/examples/posix), built here
+#   with cc into the sandbox (never into sdk/c/build), over lite.
+# Pairing runs `tunnel pair` in a pty (script(1) fed from a fifo) and the
+# approval is typed there, as in `tunnel`.
+#
+# Checks: SDK pairing over iroh and lite with approval; status shows the
+# sandbox tasks over both; watch streams a task.added caused by a task add;
+# term draws the candi UI (in a private tmux); the C SDK reads the board and
+# approves a task waiting in approval, and the event log records the
+# approval with that device; read-only refuses a write over iroh (the CLI's
+# operator stream) and over lite (the C SDK); revoke cuts a live watch
+# (iroh) and a live long-poll (lite); `tunnel down` leaves no daemon,
+# socket, listener or key outside the sandbox.
+name: sdk
+description: 'SDKs over the tunnel, Rust (iroh, lite) and C (lite): pair, status, watch, term, approve, read-only, revoke, down'
+timeout: 180
+covers:
+  - "crates/jonggrang-sdk/**"
+  - "crates/jonggrang-sdk-core/**"
+  - "crates/jg-tunnel/src/lite.rs"
+  - "crates/jg-tunnel/src/lite/**"
+  - "crates/jg-tunnel/src/daemon.rs"
+  - "sdk/c/src/**"
+  - "sdk/c/examples/posix/**"
+  - "e2e/38-sdk.yaml"
+requires:
+  - {run: "command -v script && command -v tmux && command -v python3 && command -v cc", reason: "needs script(1), tmux, python3 and cc"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/rust XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
+  L: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/lite XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
+  S: '${E2E_SESSION}'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+  OP: 'python3 ${E2E_DIR}/operator_mcp_client.py'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+  REAL: '${HOME}/.config/jonggrang/tunnel'
+  POSIX: '${E2E_SANDBOX}/jg-posix --key ${E2E_SANDBOX}/esp.key --project ${E2E_ROOT}'
+steps:
+  - name: sandbox dirs, the examples' dir, a fingerprint of ~/.ssh and the real tunnel dir
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/rust" "$E2E_SANDBOX/lite" "$E2E_SANDBOX/crun"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.before"
+      X="${CARGO_TARGET_DIR:-$E2E_DIR/../target}"; case "$X" in /*) ;; *) X="$E2E_DIR/../$X";; esac
+      for e in status watch term lite; do
+        test -x "$X/debug/examples/$e" || { echo "missing $X/debug/examples/$e: run cargo build -p jonggrang-sdk --examples"; exit 1; }
+      done
+      echo "EX=$(cd "$X/debug/examples" && pwd)"
+    expect: 'EX=(\S+)'
+    save: EX
+
+  - name: build the C SDK's POSIX example into the sandbox
+    run: |
+      set -e
+      SDK="$E2E_DIR/../sdk/c"
+      cc -std=c99 -O1 -D_POSIX_C_SOURCE=200809L -I"$SDK/src" -I"$SDK/examples/posix" \
+        -o "$E2E_SANDBOX/jg-posix" "$SDK"/src/*.c "$SDK"/src/monocypher/*.c "$SDK"/examples/posix/*.c
+      "$E2E_SANDBOX/jg-posix" --addr 127.0.0.1:1 --host-id 00 --key "$E2E_SANDBOX/esp.key" id
+    expect: '^([0-9a-f]{64})\s*$'
+    save: ESPID
+    timeout: 120
+
+  - name: a sandbox team (fake lead, no workers), up in the sandbox session
+    run: |
+      set -e
+      $INIT
+      jonggrang up -s "$S" --no-files --no-git --settle-secs 1
+      jonggrang task add --id sdk-board-${E2E_ID} --title "SDK board task" --role lead --accept true
+    expect: 'sdk-board-${E2E_ID}'
+    timeout: 120
+
+  - name: a free port for lite
+    run: python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print("PORT=%d" % s.getsockname()[1])'
+    expect: 'PORT=(\d+)'
+    save: PORT
+
+  # ---- tunnel up: iroh (relays off) + lite -------------------------------------
+  - name: tunnel up --no-relay --lite 127.0.0.1:PORT, scoped to the sandbox project
+    spawn: echo $$ > "$E2E_SANDBOX/up.pid"; exec jonggrang tunnel up --no-relay --no-ssh --project "$E2E_ROOT" --lite "127.0.0.1:$PORT" > "$E2E_SANDBOX/up.log" 2>&1
+  - name: status says running with the lite address
+    wait: jonggrang tunnel status
+    expect: '(?s)running.*127\.0\.0\.1:${PORT}'
+    timeout: 30
+
+  # ---- 1. Rust SDK over iroh -----------------------------------------------------
+  - name: tunnel pair (control) in a pty
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p1.in" && (sleep 600 > "$E2E_SANDBOX/p1.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode control --session $S --json" "$E2E_SANDBOX/p1.log" < "$E2E_SANDBOX/p1.in"
+  - wait: cat "$E2E_SANDBOX/p1.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/p1.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - name: the status example pairs (waits for the approval)
+    spawn: exec env $C "$EX/status" pair "$TICKET" "$CODE" sdk-rust > "$E2E_SANDBOX/rpair.log" 2>&1
+  - name: the host terminal asks
+    wait: cat "$E2E_SANDBOX/p1.log"
+    expect: 'Pair device "sdk-rust" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p1.in"
+  - name: paired; the key and machines.json live in the device's own dir
+    wait: cat "$E2E_SANDBOX/rpair.log"; ls "$E2E_SANDBOX/rust/jonggrang/tunnel"
+    expect: '(?s)paired with [0-9a-f]+ as \S+ \(mode control\).*device\.key.*machines\.json'
+    timeout: 20
+  - run: env $C "$EX/status" 2>&1
+    exit: 2
+    expect: '(?m)^\s+(\S+)\s+control\s'
+    save: M
+  - name: status over iroh shows the sandbox task
+    run: env $C "$EX/status" "$M" "$E2E_ROOT"
+    expect: '(?s)"tasks":.*"id": "sdk-board-${E2E_ID}"'
+    timeout: 30
+  - name: watch over iroh (a long-lived connection)
+    spawn: exec env $C "$EX/watch" "$M" task > "$E2E_SANDBOX/watch.log" 2> "$E2E_SANDBOX/watch.err"
+  - name: the host sees the watcher connected
+    wait: jonggrang tunnel status
+    expect: 'sdk-rust'
+    timeout: 20
+  - name: a task add while it watches
+    run: sleep 2; jonggrang task add --id sdk-watch-${E2E_ID} --title "seen by watch" --role lead --accept true
+  - name: watch prints the task.added event
+    wait: cat "$E2E_SANDBOX/watch.log"
+    expect: 'task\.added.*sdk-watch-${E2E_ID}|sdk-watch-${E2E_ID}.*task\.added'
+    timeout: 30
+  - name: term over iroh draws the candi UI in a private tmux
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "env $C $EX/term $M $S 2>$E2E_SANDBOX/term.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - name: the screen shows the sandbox team's workspace (the fake lead's pane or the board)
+    wait: $SHOT
+    expect: 'role lead ready|j/k sel'
+    timeout: 40
+  - run: $T kill-server; true
+
+  # ---- 2. Rust SDK over lite -----------------------------------------------------
+  - name: tunnel pair --lite (read-only) in a pty
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p2.in" && (sleep 600 > "$E2E_SANDBOX/p2.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --lite --mode read-only --session $S --json" "$E2E_SANDBOX/p2.log" < "$E2E_SANDBOX/p2.in"
+  - wait: cat "$E2E_SANDBOX/p2.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: LCODE
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/p2.log"
+    expect: '"host_id":"([0-9a-f]{64})"'
+    save: HOSTID
+  - run: cat "$E2E_SANDBOX/p2.log"
+    expect: '"lite":\["127\.0\.0\.1:${PORT}"'
+  - name: the lite example pairs over lite
+    spawn: exec env $L "$EX/lite" pair "127.0.0.1:$PORT" "$HOSTID" "$LCODE" sdk-lite > "$E2E_SANDBOX/lpair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p2.log"
+    expect: 'Pair device "sdk-lite" \([0-9a-f]+\) as read-only\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p2.in"
+  - wait: cat "$E2E_SANDBOX/lpair.log"
+    expect: 'paired with [0-9a-f]+ as (\S+) over lite \(mode read-only\)'
+    save: LM
+    timeout: 20
+  - name: the same status call over lite shows the sandbox task
+    run: env $L "$EX/lite" "$LM" "$E2E_ROOT"
+    expect: '(?s)"tasks":.*"id": "sdk-board-${E2E_ID}"'
+    timeout: 30
+
+  # ---- 3. C SDK over lite --------------------------------------------------------
+  - name: a task waiting in approval (a scratch reviewer, so the code lane applies; a scratch worker passes the gate)
+    run: |
+      set -e
+      echo base > notes.txt; git add notes.txt; git commit -qm notes
+      jonggrang task add --id sdk-review-${E2E_ID} --title "approve me from C" --paths notes.txt --accept true --reviews code >/dev/null
+      jonggrang agent register --name e2e-r --role reviewer >/dev/null
+      jonggrang agent register --name e2e-w --role worker >/dev/null
+      jonggrang task next --agent e2e-w >/dev/null
+      echo "change-$E2E_ID" >> notes.txt
+      jonggrang task done --agent e2e-w >/dev/null
+      jonggrang task get sdk-review-${E2E_ID}
+    expect: 'approval'
+    timeout: 60
+  - name: tunnel pair --lite (control) for the C device
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p3.in" && (sleep 600 > "$E2E_SANDBOX/p3.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --lite --mode control --session $S --json" "$E2E_SANDBOX/p3.log" < "$E2E_SANDBOX/p3.in"
+  - wait: cat "$E2E_SANDBOX/p3.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CCODE
+    timeout: 20
+  - name: jg-posix pairs over lite
+    spawn: exec $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" pair "$CCODE" esp-e2e > "$E2E_SANDBOX/cpair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p3.log"
+    expect: 'Pair device "esp-e2e" \(${ESPID}\) as control\? \[y/N\]|Pair device "esp-e2e" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p3.in"
+  - wait: cat "$E2E_SANDBOX/cpair.log"
+    expect: 'paired mode=control .*device=${ESPID}'
+    timeout: 20
+  - name: the C SDK reads the board summary
+    run: $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" status
+    expect: '(?s)"approvals":.*"task": "sdk-review-${E2E_ID}".*"tasks":.*"id": "sdk-board-${E2E_ID}".*"id": "sdk-review-${E2E_ID}",\s*"status": "approval"'
+    timeout: 30
+  - name: the C SDK lists the review and approves it
+    run: |
+      $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" reviews &&
+      $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" approve sdk-review-${E2E_ID}
+    expect: '(?s)sdk-review-${E2E_ID}.*approved'
+    timeout: 30
+  - name: the task is done
+    run: jonggrang task get sdk-review-${E2E_ID}
+    expect: 'done'
+  - name: the ledger records the approval, made by that device
+    run: |
+      jonggrang events > "$E2E_SANDBOX/events.ndjson"
+      python3 - "$E2E_SANDBOX/events.ndjson" "sdk-review-$E2E_ID" "$ESPID" <<'EOF'
+      import json, sys
+      path, task, dev = sys.argv[1:]
+      approved = calls = 0
+      for line in open(path):
+          line = line.strip()
+          if not line:
+              continue
+          e = json.loads(line)
+          d = e.get("data") or {}
+          if e.get("kind") == "review.approved" and task in json.dumps(e):
+              approved += 1
+          if (e.get("kind") == "operator.call" and d.get("tool") == "review_approve"
+                  and d.get("outcome") == "ok" and task in json.dumps(d)
+                  and str(d.get("device", "")).startswith("esp-e2e (" + dev[:10])):
+              calls += 1
+      print("approved=%d call_by_device=%d" % (approved, calls))
+      EOF
+    expect: 'approved=[1-9]\d* call_by_device=[1-9]'
+
+  # ---- 4. modes: read-only refuses a write on both transports --------------------
+  - name: the Rust device goes read-only
+    run: jonggrang tunnel mode sdk-rust read-only
+  - name: over iroh (the same device key, through the CLI's operator stream) task_add is refused
+    run: >-
+      echo 'task_add {"project": "${E2E_ROOT}", "id": "ro-iroh-${E2E_ID}", "title": "never"}' |
+      $OP -- env $C jonggrang tunnel connect "$M" --operator
+    expect: '(?s)task_add refused: this operator server runs in read-only mode.*<<< 1 error'
+    timeout: 30
+  - name: the C device goes read-only
+    run: jonggrang tunnel mode esp-e2e read-only
+  - name: over lite (the C SDK) task_add is refused
+    run: $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" call task_add '{"id":"ro-lite-${E2E_ID}","title":"never"}'
+    exit: 1
+    expect: 'read-only'
+    timeout: 30
+  - name: neither write reached the board
+    run: jonggrang task list
+    not_expect: 'ro-(iroh|lite)-'
+
+  # ---- revoke cuts live connections ---------------------------------------------
+  - run: jonggrang tunnel mode sdk-rust control; jonggrang tunnel mode esp-e2e control
+  - name: a fresh watch over iroh
+    spawn: env $C "$EX/watch" "$M" task > "$E2E_SANDBOX/watch2.log" 2> "$E2E_SANDBOX/watch2.err"; echo "exit=$?" >> "$E2E_SANDBOX/watch2.err"
+  - name: a long-poll over lite (events_wait, 60 s)
+    spawn: $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" call events_wait '{"timeout":60,"kinds":["nothing.matches"]}' > "$E2E_SANDBOX/poll.log" 2>&1; echo "exit=$?" >> "$E2E_SANDBOX/poll.log"
+  - name: both are connected
+    wait: jonggrang tunnel status
+    expect: '(?s)(sdk-rust.*esp-e2e|esp-e2e.*sdk-rust)'
+    timeout: 20
+  - run: sleep 1; jonggrang tunnel revoke sdk-rust && jonggrang tunnel revoke esp-e2e
+  - name: the iroh watch was cut off
+    wait: cat "$E2E_SANDBOX/watch2.err"
+    expect: '(?s)revoked.*exit=1'
+    timeout: 20
+  - name: the lite long-poll was cut off well before its 60 s
+    wait: cat "$E2E_SANDBOX/poll.log"
+    expect: '(?s)refused \(\d+\): .*revoked.*exit=3|(?s)revoked.*exit=3'
+    timeout: 20
+  - name: the revoked devices are refused
+    run: |
+      env $C "$EX/status" "$M" 2>&1; echo "rust=$?"
+      $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" status 2>&1; echo "c=$?"
+    expect: '(?s)rust=1.*c=3'
+  - run: jonggrang tunnel log
+    expect: '(?s)pair.*revoke'
+
+  # ---- 5. down -------------------------------------------------------------------
+  - name: tunnel down
+    run: jonggrang tunnel down
+    expect: 'stopped'
+  - name: no daemon process (a zombie until teardown reaps it), no control socket
+    wait: >-
+      case "$(ps -o stat= -p "$(cat "$E2E_SANDBOX/up.pid")")" in ""|Z*) echo gone;; *) echo alive;; esac;
+      ls "$XDG_CONFIG_HOME/jonggrang/tunnel"
+    expect: '^gone'
+    not_expect: 'ctl\.sock'
+    timeout: 15
+  - name: nothing listens on the lite port
+    run: python3 -c 'import socket,sys; s=socket.socket(); print("closed" if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) else "open")' "$PORT"
+    expect: '^closed'
+  - name: keys only in the sandbox; ~/.ssh and the real tunnel dir untouched
+    run: |
+      find "$E2E_SANDBOX" -name '*.key' -printf '%P\n' | sort
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.after"
+      diff "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
+    expect: '(?s)config/jonggrang/tunnel/host\.key.*rust/jonggrang/tunnel/device\.key.*same'
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" -f /dev/null kill-server; true
+  - run: jonggrang tunnel down; true
+  - run: jonggrang down --yes; true
