@@ -128,7 +128,8 @@ pub struct Machine {
     pub name: String,
     /// The host's endpoint id.
     pub id: String,
-    /// The ticket it was paired with (text form).
+    /// The ticket it was paired with (text form); for a `lite` machine,
+    /// its lite address ([`crate::LiteAddr`]).
     pub ticket: String,
     /// The mode the host granted.
     pub mode: Mode,
@@ -137,7 +138,7 @@ pub struct Machine {
     /// When the pairing expires (seconds since the epoch), if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
-    /// How it is reached: always `iroh`.
+    /// How it is reached: `iroh`, or `lite` ([`crate::Client::pair_lite`]).
     #[serde(default = "iroh_transport")]
     pub transport: String,
 }
@@ -147,9 +148,31 @@ fn iroh_transport() -> String {
 }
 
 impl Machine {
-    /// The parsed ticket.
+    /// The parsed ticket (an error for a `lite` machine: it has an address).
     pub fn ticket(&self) -> Result<Ticket> {
+        if self.is_lite() {
+            return Err(Error::Invalid(format!(
+                "{} is reached over lite ({}): it has no ticket",
+                self.name, self.ticket
+            )));
+        }
         Ticket::decode(&self.ticket)
+    }
+
+    /// True when it is reached over the lite transport.
+    pub fn is_lite(&self) -> bool {
+        self.transport == "lite"
+    }
+
+    /// Its lite address (an error unless it is a `lite` machine).
+    pub fn lite_addr(&self) -> Result<crate::LiteAddr> {
+        if !self.is_lite() {
+            return Err(Error::Invalid(format!(
+                "{} is reached over {}, not lite",
+                self.name, self.transport
+            )));
+        }
+        self.ticket.parse()
     }
 }
 

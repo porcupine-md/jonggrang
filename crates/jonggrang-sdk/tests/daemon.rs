@@ -11,8 +11,8 @@ use jg_tunnel::mode::Mode as HostMode;
 use jg_tunnel::store::{Devices, TunnelDir};
 use jg_tunnel::Relay;
 use jonggrang_sdk::{
-    Client, DeviceKey, Error, EventFilter, FileStore, Machine, Mode, NewTask, Relays, TermEvent,
-    TermOptions, Ticket,
+    Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, Relays,
+    TermEvent, TermOptions, Ticket,
 };
 
 /// A stand-in operator server: MCP over stdio. Tools echo their name,
@@ -79,6 +79,11 @@ fn fake_operator(dir: &Path) -> PathBuf {
 }
 
 async fn host() -> Host {
+    host_with(false).await
+}
+
+/// A host; `lite`: also serving the lite transport on 127.0.0.1.
+async fn host_with(lite: bool) -> Host {
     let t = tempfile::tempdir().unwrap();
     let dir = TunnelDir::new(t.path().join("tunnel"));
     let mut cfg = DaemonConfig::new(dir.clone());
@@ -86,6 +91,9 @@ async fn host() -> Host {
     cfg.address_lookup = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.approve_timeout = Duration::from_secs(10);
+    if lite {
+        cfg.lite = vec!["127.0.0.1:0".parse().unwrap()];
+    }
     cfg.exe = fake_operator(t.path());
     cfg.term_cmd = Some(vec![
         "sh".into(),
@@ -325,5 +333,137 @@ async fn terminal_input_output_resize_and_exit() {
     assert!(term.read().await.unwrap().is_none());
     term.detach().await;
     session.close().await;
+    h.d.shutdown().await;
+}
+
+/// The host's lite address: raw TCP, or WebSocket.
+fn lite_addr(h: &Host, ws: bool) -> LiteAddr {
+    let a = h.d.lite_addrs()[0].to_string();
+    if ws {
+        LiteAddr::websocket(a)
+    } else {
+        LiteAddr::tcp(a)
+    }
+}
+
+/// Pairs a new device over lite as `mode`, approving at the host.
+async fn paired_lite(h: &Host, mode: HostMode, ws: bool) -> (Client, Machine) {
+    let mut offer = h.d.offer_pair(mode, Some(3600), Duration::from_secs(60));
+    let code = offer.code.clone();
+    let approver = tokio::spawn(async move {
+        let a = offer.requests.recv().await.unwrap();
+        a.answer(Answer::Approve);
+    });
+    let c = client(DeviceKey::generate());
+    let m = timeout(c.pair_lite(
+        &lite_addr(h, ws),
+        &h.d.id().to_string(),
+        &code,
+        "lite device",
+    ))
+    .await
+    .unwrap()
+    .unwrap();
+    approver.await.unwrap();
+    (c, m)
+}
+
+#[tokio::test]
+async fn lite_pair_save_connect_and_call() {
+    let h = host_with(true).await;
+    for ws in [false, true] {
+        let (c, m) = paired_lite(&h, HostMode::Control, ws).await;
+        assert_eq!((m.transport.as_str(), m.mode), ("lite", Mode::Control));
+        assert_eq!(m.id, h.d.id().to_string());
+        assert_eq!(m.lite_addr().unwrap(), lite_addr(&h, ws));
+        assert!(m.ticket().is_err());
+
+        // Saved and loaded like any machine; connect picks lite.
+        let t = tempfile::tempdir().unwrap();
+        let store = FileStore::new(t.path().join("id"));
+        store.save_machine(&m).unwrap();
+        let m2 = store.machine(&m.name).unwrap();
+        assert_eq!(m2, m);
+        let session = c.connect(&m2).await.unwrap();
+        assert_eq!(session.transport(), "lite");
+        let op = timeout(session.operator()).await.unwrap().unwrap();
+        assert_eq!(op.server_info()["instructions"], "client=sdk-test");
+        let status = op.team_status().await.unwrap();
+        assert_eq!(status["mode"], "control");
+        assert!(
+            status["device"]
+                .as_str()
+                .unwrap()
+                .starts_with("lite device ("),
+            "{status}"
+        );
+        // Large answers and concurrent calls cross many records.
+        let big = "x".repeat(200_000);
+        let (a, b) = tokio::join!(
+            op.call("notify", serde_json::json!({"title": big})),
+            op.projects()
+        );
+        assert_eq!(
+            a.unwrap()["arguments"]["title"].as_str().unwrap().len(),
+            200_000
+        );
+        assert_eq!(b.unwrap()["tool"], "projects_list");
+        // No terminal over lite.
+        assert!(timeout(session.terminal(80, 24)).await.unwrap().is_err());
+        op.close().await;
+    }
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn lite_read_only_unpaired_and_revoked() {
+    let h = host_with(true).await;
+    let host_id = h.d.id().to_string();
+
+    // A device the host never paired: refused in the handshake.
+    let stranger = client(DeviceKey::generate());
+    let s = stranger
+        .connect_lite(&lite_addr(&h, false), &host_id)
+        .unwrap();
+    let err = timeout(s.operator()).await.unwrap().unwrap_err();
+    assert!(matches!(err, Error::NotPaired(_)), "{err:?}");
+    // A wrong code.
+    let _offer =
+        h.d.offer_pair(HostMode::Full, None, Duration::from_secs(60));
+    let err = timeout(stranger.pair_lite(&lite_addr(&h, false), &host_id, "AAAA-AAAA", "x"))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, Error::PairRefused(_)), "{err:?}");
+
+    // Read-only: write tools are ModeTooLow.
+    let (c, m) = paired_lite(&h, HostMode::ReadOnly, false).await;
+    let op = timeout(c.connect(&m).await.unwrap().operator())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(op.team_status().await.is_ok());
+    let err = op.task_cancel("t1", "no").await.unwrap_err();
+    assert!(matches!(err, Error::ModeTooLow(_)), "{err:?}");
+
+    // Revoked while connected: the host's close record says so.
+    let (c, m) = paired_lite(&h, HostMode::Full, true).await;
+    let op = timeout(c.connect(&m).await.unwrap().operator())
+        .await
+        .unwrap()
+        .unwrap();
+    op.ping().await.unwrap();
+    let mut ds = Devices::load(&h.dir.devices()).unwrap();
+    ds.remove(&c.device_id()).unwrap();
+    ds.save(&h.dir.devices()).unwrap();
+    h.d.reload().unwrap();
+    let err = timeout(op.ping()).await.unwrap().unwrap_err();
+    assert!(matches!(err, Error::Revoked(_)), "{err:?}");
+    // And a new connection: not paired.
+    let err = timeout(c.connect(&m).await.unwrap().operator())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, Error::NotPaired(_)), "{err:?}");
     h.d.shutdown().await;
 }

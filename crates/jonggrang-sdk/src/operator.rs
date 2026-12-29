@@ -8,13 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::client::conn_error;
+use crate::client::{Conn, StreamRead, StreamWrite};
 use crate::error::{close, tool_error, Error, Result};
 use crate::wire;
 
@@ -25,8 +24,8 @@ use jonggrang_sdk_core::rpc::{self, tools, ToolResult};
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
 
 struct Inner {
-    conn: Connection,
-    send: tokio::sync::Mutex<SendStream>,
+    conn: Conn,
+    send: tokio::sync::Mutex<StreamWrite>,
     pending: Pending,
     next_id: AtomicU64,
     server: Value,
@@ -36,7 +35,7 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.reader.abort();
-        self.conn.close(close::DONE.into(), b"done");
+        self.conn.close(close::DONE, "done");
     }
 }
 
@@ -139,9 +138,9 @@ pub struct EventsPage {
 
 impl Operator {
     pub(crate) async fn start(
-        conn: Connection,
-        send: SendStream,
-        recv: RecvStream,
+        conn: Conn,
+        send: StreamWrite,
+        recv: StreamRead,
         client_name: &str,
     ) -> Result<Operator> {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
@@ -434,9 +433,9 @@ impl Operator {
     /// Closes the stream: the host's operator server exits.
     pub async fn close(&self) {
         let mut s = self.inner.send.lock().await;
-        let _ = s.finish();
+        let _ = tokio::io::AsyncWriteExt::shutdown(&mut *s).await;
         drop(s);
-        self.inner.conn.close(close::DONE.into(), b"done");
+        self.inner.conn.close(close::DONE, "done");
     }
 }
 
@@ -487,7 +486,7 @@ async fn write_line(inner: &Inner, msg: &rpc::Request) -> Result<()> {
     let mut s = inner.send.lock().await;
     if let Err(e) = wire::write_json(&mut *s, msg).await {
         drop(s);
-        return Err(conn_error(&inner.conn, Error::Closed(e.to_string())).await);
+        return Err(inner.conn.error(Error::Closed(e.to_string())).await);
     }
     Ok(())
 }
@@ -507,7 +506,10 @@ async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value>
         None => false,
     };
     if !open {
-        return Err(conn_error(&inner.conn, Error::Closed("operator stream ended".into())).await);
+        return Err(inner
+            .conn
+            .error(Error::Closed("operator stream ended".into()))
+            .await);
     }
     let msg = rpc::Request::new(id, method, params);
     if let Err(e) = write_line(inner, &msg).await {
@@ -518,13 +520,16 @@ async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value>
     }
     match rx.await {
         Ok(r) => r,
-        Err(_) => Err(conn_error(&inner.conn, Error::Closed("operator stream ended".into())).await),
+        Err(_) => Err(inner
+            .conn
+            .error(Error::Closed("operator stream ended".into()))
+            .await),
     }
 }
 
 /// Reads responses and hands each to its caller; at the end, fails every
 /// call still waiting with the reason the connection closed.
-async fn read_loop(conn: Connection, recv: RecvStream, pending: Pending) {
+async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending) {
     let mut r = BufReader::new(recv);
     let end = loop {
         let msg: rpc::Message = match wire::read_json(&mut r).await {
@@ -549,17 +554,8 @@ async fn read_loop(conn: Connection, recv: RecvStream, pending: Pending) {
     if waiting.is_empty() {
         return;
     }
-    let reason = match conn.close_reason() {
-        Some(r) => Some(r),
-        None => tokio::time::timeout(std::time::Duration::from_millis(500), conn.closed())
-            .await
-            .ok(),
-    };
     for (_, tx) in waiting {
-        let e = match &reason {
-            Some(r) => Error::from_close(r),
-            None => Error::Closed(end.clone()),
-        };
+        let e = conn.error(Error::Closed(end.clone())).await;
         let _ = tx.send(Err(e));
     }
 }

@@ -9,6 +9,11 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- Lite transport in the Rust SDK (`jonggrang-sdk`): `Client::pair_lite`,
+  `Client::connect_lite` and `LiteAddr` (TCP or WebSocket); `Client::connect`
+  dials a `Machine` with `transport: "lite"`, and `Operator` works over either
+  transport; example `lite` (pair, then `team_status`)
+  ([SDKs: Lite transport](docs/sdk.md#lite-transport)).
 - C SDK for embedded clients (`sdk/c`, MIT): portable C99, no malloc, the lite
   handshake on Monocypher behind a crypto interface, pairing and operator
   calls with a minimal JSON writer and reader; examples for POSIX, ESP-IDF and
@@ -149,6 +154,11 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   hooks and the skill's tool names do not see. Checked with opencode 2.6.7,
   which loads both `jonggrang` and the forwarded `local-<name>` servers
   from `mcp.servers`.
+
+### Changed
+
+- `jonggrang_sdk::Session::ticket()` returns `Option<&Ticket>` (`None` over
+  the lite transport).
 
 ## [0.43.0] - 2026-12-28
 

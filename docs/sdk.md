@@ -93,6 +93,48 @@ while let Some(ev) = events.next().await {
   `split` to get halves for two tasks, and `detach` to leave. The candi
   session keeps running.
 
+### Lite transport
+
+A host on the LAN or a VPN that runs `jonggrang tunnel up --lite` also
+serves the lite transport: plain TCP (or WebSocket on the same port) with a
+`Noise_IK` handshake on the device key, no iroh
+([Client protocol: Lite transport](protocol.md#lite-transport-embedded-clients),
+[Tunnel: lite devices](tunnel.md#lite-devices)). The same client code works
+over it:
+
+```rust
+use jonggrang_sdk::{Client, FileStore, LiteAddr};
+
+# async fn demo() -> jonggrang_sdk::Result<()> {
+let store = FileStore::new("/home/me/.config/my-app/jonggrang");
+let client = Client::new(store.load_or_create_key()?);
+// The host ran `jonggrang tunnel pair --lite`: a code, its host id, addresses.
+let addr: LiteAddr = "192.168.1.5:7394".parse()?; // or "ws://192.168.1.5:7394/jonggrang-lite/1"
+let machine = client.pair_lite(&addr, "<host id>", "ABCD-EFGH", "my bot").await?;
+store.save_machine(&machine)?; // transport "lite", the address in `ticket`
+let op = client.connect(&machine).await?.operator().await?;
+println!("{:#}", op.team_status().await?);
+# Ok(()) }
+```
+
+- **`LiteAddr`**: `HOST[:PORT]` or `tcp://HOST[:PORT]` for TCP,
+  `ws://HOST[:PORT]/jonggrang-lite/1` for WebSocket; the port defaults to
+  7394.
+- **`Client::pair_lite(addr, host_id, code, name)`** returns a `Machine`
+  with `transport: "lite"`; its `ticket` field holds the lite address
+  (`Machine::lite_addr()`; `Machine::ticket()` is an error for it).
+  **`Client::connect`** dials such a machine over lite;
+  **`Client::connect_lite(addr, host_id)`** does it without a `Machine`.
+- Only the **operator** stream is served over lite: `Session::terminal`
+  fails there. The same allowlist, modes and errors apply: an unknown
+  device is `NotPaired` (refused in the handshake), a write tool on a
+  `read-only` device is `ModeTooLow`, a revoke closes the connection with
+  `Revoked`.
+- `Session::transport()` says `iroh` or `lite`; `Session::ticket()` is
+  `None` over lite.
+- The jonggrang CLI does not dial lite machines: keep them in a
+  `FileStore` of your own rather than jonggrang's tunnel dir.
+
 ### Errors
 
 Every call returns `jonggrang_sdk::Error`. Show its text to the user.
@@ -125,6 +167,8 @@ cargo run -p jonggrang-sdk --example status -- pair <ticket> <code> "my laptop"
 cargo run -p jonggrang-sdk --example status -- <machine> [project]   # print the board
 cargo run -p jonggrang-sdk --example watch -- <machine> task review  # stream events
 cargo run -p jonggrang-sdk --example term -- <machine> [session]     # the candi UI
+cargo run -p jonggrang-sdk --example lite -- pair <addr> <host-id> <code>  # pair over lite
+cargo run -p jonggrang-sdk --example lite -- <machine> [project]     # team_status over lite
 ```
 
 ## Core crate (no_std)

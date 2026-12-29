@@ -186,30 +186,51 @@ fn c_sdk_pairs_calls_and_is_revoked_over_lite() {
         name
     });
     let out = r.ok(&["pair", &code, "esp32 test"]);
-    assert!(out.starts_with("paired mode=control expires=0 device="), "{out}");
+    assert!(
+        out.starts_with("paired mode=control expires=0 device="),
+        "{out}"
+    );
     assert!(out.contains(&id), "{out}");
     assert_eq!(rt.block_on(approver).unwrap(), "esp32 test");
     let devices = Devices::load(&dir.devices()).unwrap();
-    assert_eq!(devices.get(&id).expect("saved under the hex id").name, "esp32 test");
+    assert_eq!(
+        devices.get(&id).expect("saved under the hex id").name,
+        "esp32 test"
+    );
 
     // Operator calls.
     let out = r.ok(&["status"]);
     assert!(out.contains("\"tool\": \"team_status\""), "{out}");
     assert!(out.contains("\"mode\": \"control\""), "{out}");
-    assert!(out.contains("esp32 test ("), "the host names the device: {out}");
+    assert!(
+        out.contains("esp32 test ("),
+        "the host names the device: {out}"
+    );
     let out = r.ok(&["--project", "demo", "reviews"]);
-    assert!(out.contains("\"menu\"") && out.contains("Add a menu \\u00e9"), "{out}");
+    assert!(
+        out.contains("\"menu\"") && out.contains("Add a menu \\u00e9"),
+        "{out}"
+    );
     let out = r.ok(&["--project", "demo", "approve-oldest"]);
     assert!(out.contains("\"tool\": \"review_approve\""), "{out}");
     assert!(
         out.contains("\"task\": \"menu\"") && out.contains("\"project\": \"demo\""),
         "{out}"
     );
-    assert!(out.contains("\"note\": \"approved from jg-posix\""), "{out}");
+    assert!(
+        out.contains("\"note\": \"approved from jg-posix\""),
+        "{out}"
+    );
     let out = r.ok(&["reject", "menu", "tests \"fail\"\nagain"]);
-    assert!(out.contains("\"reason\": \"tests \\\"fail\\\"\\nagain\""), "{out}");
+    assert!(
+        out.contains("\"reason\": \"tests \\\"fail\\\"\\nagain\""),
+        "{out}"
+    );
     let out = r.ok(&["events", "c0"]);
-    assert!(out.contains("\"cursor\": \"c1\"") && out.contains("\"timeout\": 5"), "{out}");
+    assert!(
+        out.contains("\"cursor\": \"c1\"") && out.contains("\"timeout\": 5"),
+        "{out}"
+    );
     let out = r.ok(&["call", "task_add", "{\"id\":\"x\",\"title\":\"T\"}"]);
     assert!(out.contains("\"title\": \"T\""), "{out}");
     // 12 000 bytes cross several 4 KiB records; 30 000 do not fit the

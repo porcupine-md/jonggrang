@@ -6,17 +6,18 @@ use std::time::Duration;
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, RelayMode, RelayUrl};
-use tokio::io::BufReader;
+use jonggrang_sdk_core::StreamKind;
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
 use crate::device::{now, DeviceKey, Machine, Ticket};
 use crate::error::{close, dial_error, Error, Result};
+use crate::lite::{self, LiteAddr, LiteConn};
 use crate::operator::Operator;
 use crate::terminal::{TermOptions, Terminal};
 use crate::wire;
 
 /// ALPNs of protocol 1.
 pub(crate) const ALPN_PAIR: &[u8] = b"jonggrang/pair/1";
-pub(crate) const ALPN_OPERATOR: &[u8] = b"jonggrang/operator/1";
 pub(crate) const ALPN_TERM: &[u8] = b"jonggrang/term/1";
 
 /// How long a dial may take before the host counts as unreachable.
@@ -151,56 +152,75 @@ impl Client {
         device_name: &str,
     ) -> Result<Machine> {
         let conn = dial(ep, ticket, ALPN_PAIR).await?;
-        let (mut send, recv) = open(&conn).await?;
-        let req = PairRequest {
-            code: code.into(),
-            name: device_name.into(),
-        };
-        if let Err(e) = wire::write_json(&mut send, &req).await {
-            return Err(conn_error(&conn, Error::Closed(e.to_string())).await);
-        }
-        let mut r = BufReader::new(recv);
-        let reply: Option<PairReply> = match wire::read_json(&mut r).await {
-            Ok(r) => r,
-            Err(e) => return Err(conn_error(&conn, Error::Protocol(e.to_string())).await),
-        };
-        let Some(reply) = reply else {
-            return Err(conn_error(&conn, Error::Closed("no answer from the host".into())).await);
-        };
-        conn.close(close::DONE.into(), b"paired");
-        if !reply.ok {
-            return Err(Error::PairRefused(
-                reply.error.unwrap_or_else(|| "no reason given".into()),
-            ));
-        }
-        let mode = reply
-            .mode
-            .ok_or_else(|| Error::Protocol("pair reply without a mode".into()))?;
+        let (send, recv) = open(&conn).await?;
+        let conn = Conn::Iroh(conn);
+        let reply = exchange_pair(&conn, Box::new(send), Box::new(recv), code, device_name).await;
+        conn.close(close::DONE, "paired");
         let id = ticket.host_id();
-        Ok(Machine {
-            name: id.chars().take(10).collect(),
-            id,
-            ticket: ticket.encode(),
-            mode,
-            added: now(),
-            expires: reply.expires,
-            transport: "iroh".into(),
-        })
+        machine_from(reply?, id, ticket.encode(), "iroh")
+    }
+
+    /// Pairs this device with a host over the lite transport (plain TCP or
+    /// WebSocket on a LAN or VPN, no iroh): `addr` and `host_id` are what
+    /// `jonggrang tunnel pair --lite` printed with the one-time `code`.
+    /// The returned [`Machine`] has `transport: "lite"` and keeps the
+    /// address in its `ticket` field; [`Client::connect`] dials it over
+    /// lite. The host must run `jonggrang tunnel up --lite`.
+    pub async fn pair_lite(
+        &self,
+        addr: &LiteAddr,
+        host_id: &str,
+        code: &str,
+        device_name: &str,
+    ) -> Result<Machine> {
+        let host = lite::host_key(host_id)?;
+        let (lc, r, mut w) =
+            lite::dial(&self.key, &host, addr, StreamKind::Pair, DIAL_TIMEOUT).await?;
+        let conn = Conn::Lite(lc);
+        if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut w, wire::STREAM_HEADER).await {
+            return Err(conn.error(Error::Closed(e.to_string())).await);
+        }
+        let reply = exchange_pair(&conn, Box::new(w), Box::new(r), code, device_name).await;
+        conn.close(close::DONE, "paired");
+        let id = iroh::EndpointId::from_bytes(&host)
+            .map(|k| k.to_string())
+            .unwrap_or_else(|_| host_id.trim().to_string());
+        machine_from(reply?, id, addr.to_string(), "lite")
     }
 
     /// A session with a paired host. Binds this device's endpoint; streams
     /// are dialled when you open them ([`Session::operator`],
     /// [`Session::terminal`]), so refusals show up there.
+    /// A machine with `transport: "lite"` is dialled over lite (see
+    /// [`Client::pair_lite`]).
     pub async fn connect(&self, machine: &Machine) -> Result<Session> {
+        if machine.is_lite() {
+            return self.connect_lite(&machine.lite_addr()?, &machine.id);
+        }
         self.connect_ticket(&machine.ticket()?).await
+    }
+
+    /// A session with a host over the lite transport, by its address and
+    /// host id. Nothing is dialled until a stream is opened.
+    pub fn connect_lite(&self, addr: &LiteAddr, host_id: &str) -> Result<Session> {
+        Ok(Session {
+            target: Target::Lite {
+                key: self.key.clone(),
+                addr: addr.clone(),
+                host: lite::host_key(host_id)?,
+            },
+            client_name: self.name.clone(),
+        })
     }
 
     /// As [`Client::connect`], with only a ticket.
     pub async fn connect_ticket(&self, ticket: &Ticket) -> Result<Session> {
         let ep = self.bind(ticket).await?;
         Ok(Session {
-            ep,
-            ticket: ticket.clone(),
+            target: Target::Iroh {
+                ep,
+                ticket: ticket.clone(),
+            },
             client_name: self.name.clone(),
         })
     }
@@ -208,31 +228,85 @@ impl Client {
 
 /// One host, from this device: open its operator API and its terminal.
 /// Each [`Session::operator`] and [`Session::terminal`] is its own
-/// connection (one ALPN per connection); drop them or call
-/// [`Session::close`] when done.
+/// connection (one stream kind per connection); drop them or call
+/// [`Session::close`] when done. Over iroh or the lite transport, as the
+/// [`Machine`] says; the lite transport serves only the operator stream.
 #[derive(Debug, Clone)]
 pub struct Session {
-    ep: Endpoint,
-    ticket: Ticket,
+    target: Target,
     client_name: String,
 }
 
+// One per session, built once: the size difference does not matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+enum Target {
+    Iroh {
+        ep: Endpoint,
+        ticket: Ticket,
+    },
+    Lite {
+        key: DeviceKey,
+        addr: LiteAddr,
+        host: [u8; 32],
+    },
+}
+
 impl Session {
-    /// The host's ticket.
-    pub fn ticket(&self) -> &Ticket {
-        &self.ticket
+    /// The host's ticket (`None` over the lite transport).
+    pub fn ticket(&self) -> Option<&Ticket> {
+        match &self.target {
+            Target::Iroh { ticket, .. } => Some(ticket),
+            Target::Lite { .. } => None,
+        }
+    }
+
+    /// The host's lite address (`None` over iroh).
+    pub fn lite_addr(&self) -> Option<&LiteAddr> {
+        match &self.target {
+            Target::Lite { addr, .. } => Some(addr),
+            Target::Iroh { .. } => None,
+        }
+    }
+
+    /// How this session reaches the host: `iroh` or `lite`.
+    pub fn transport(&self) -> &'static str {
+        match &self.target {
+            Target::Iroh { .. } => "iroh",
+            Target::Lite { .. } => "lite",
+        }
+    }
+
+    /// Opens a stream of `kind` with its header written.
+    async fn stream(&self, kind: StreamKind) -> Result<(Conn, StreamWrite, StreamRead)> {
+        match &self.target {
+            Target::Iroh { ep, ticket } => {
+                let conn = dial(ep, ticket, kind.alpn()).await?;
+                let (send, recv) = open(&conn).await?;
+                Ok((Conn::Iroh(conn), Box::new(send), Box::new(recv)))
+            }
+            Target::Lite { key, addr, host } => {
+                let (lc, r, mut w) = lite::dial(key, host, addr, kind, DIAL_TIMEOUT).await?;
+                let conn = Conn::Lite(lc);
+                if let Err(e) =
+                    tokio::io::AsyncWriteExt::write_all(&mut w, wire::STREAM_HEADER).await
+                {
+                    return Err(conn.error(Error::Closed(e.to_string())).await);
+                }
+                Ok((conn, Box::new(w), Box::new(r)))
+            }
+        }
     }
 
     /// Opens an operator stream and initialises it (MCP `initialize`).
     /// The host runs a fresh operator server for it in this device's mode.
     pub async fn operator(&self) -> Result<Operator> {
-        let conn = dial(&self.ep, &self.ticket, ALPN_OPERATOR).await?;
-        let (send, recv) = open(&conn).await?;
+        let (conn, send, recv) = self.stream(StreamKind::Operator).await?;
         Operator::start(conn, send, recv, &self.client_name).await
     }
 
     /// Opens a terminal of `cols` × `rows` on the host's candi (the session
-    /// `jonggrang attach` picks). Needs mode control or full.
+    /// `jonggrang attach` picks). Needs mode control or full, and iroh.
     pub async fn terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
         self.terminal_with(TermOptions::new(cols, rows)).await
     }
@@ -240,15 +314,106 @@ impl Session {
     /// As [`Session::terminal`], with a candi session name and `$TERM`.
     pub async fn terminal_with(&self, opts: TermOptions) -> Result<Terminal> {
         crate::terminal::check(&opts)?;
-        let conn = dial(&self.ep, &self.ticket, ALPN_TERM).await?;
-        let (send, recv) = open(&conn).await?;
-        Terminal::start(conn, send, recv, &opts).await
+        match &self.target {
+            Target::Iroh { ep, ticket } => {
+                let conn = dial(ep, ticket, ALPN_TERM).await?;
+                let (send, recv) = open(&conn).await?;
+                Terminal::start(conn, send, recv, &opts).await
+            }
+            Target::Lite { .. } => {
+                // The host refuses term over lite in the handshake; ask it,
+                // so the error carries its reason.
+                let (conn, _, _) = self.stream(StreamKind::Term).await?;
+                conn.close(close::DONE, "done");
+                Err(Error::Refused(
+                    "the term stream is not served on the lite transport".into(),
+                ))
+            }
+        }
     }
 
-    /// Closes every connection of this session and the endpoint.
+    /// Closes every connection of this session (and the iroh endpoint).
     pub async fn close(&self) {
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.ep.close()).await;
+        if let Target::Iroh { ep, .. } = &self.target {
+            let _ = tokio::time::timeout(Duration::from_secs(2), ep.close()).await;
+        }
     }
+}
+
+/// A stream's read half, over either transport.
+pub(crate) type StreamRead = Box<dyn AsyncRead + Send + Unpin>;
+/// A stream's write half, over either transport.
+pub(crate) type StreamWrite = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// One connection, over iroh or lite: close it, or ask why it closed.
+#[derive(Debug, Clone)]
+pub(crate) enum Conn {
+    Iroh(Connection),
+    Lite(LiteConn),
+}
+
+impl Conn {
+    /// Closes the connection with a close code and reason.
+    pub(crate) fn close(&self, code: u32, reason: &str) {
+        match self {
+            Conn::Iroh(c) => c.close(code.into(), reason.as_bytes()),
+            Conn::Lite(l) => l.close(code, reason),
+        }
+    }
+
+    /// The host's reason when it closed the connection, else `fallback`.
+    pub(crate) async fn error(&self, fallback: Error) -> Error {
+        match self {
+            Conn::Iroh(c) => conn_error(c, fallback).await,
+            Conn::Lite(l) => l.error(fallback).await,
+        }
+    }
+}
+
+/// Sends the pair request and reads the host's answer.
+async fn exchange_pair(
+    conn: &Conn,
+    mut send: StreamWrite,
+    recv: StreamRead,
+    code: &str,
+    device_name: &str,
+) -> Result<PairReply> {
+    let req = PairRequest {
+        code: code.into(),
+        name: device_name.into(),
+    };
+    if let Err(e) = wire::write_json(&mut send, &req).await {
+        return Err(conn.error(Error::Closed(e.to_string())).await);
+    }
+    let mut r = BufReader::new(recv);
+    match wire::read_json(&mut r).await {
+        Ok(Some(reply)) => Ok(reply),
+        Ok(None) => Err(conn
+            .error(Error::Closed("no answer from the host".into()))
+            .await),
+        Err(e) => Err(conn.error(Error::Protocol(e.to_string())).await),
+    }
+}
+
+/// The machine to save from a pair reply.
+fn machine_from(reply: PairReply, id: String, ticket: String, transport: &str) -> Result<Machine> {
+    if !reply.ok {
+        return Err(Error::PairRefused(
+            reply.error.unwrap_or_else(|| "no reason given".into()),
+        ));
+    }
+    let mode = reply
+        .mode
+        .ok_or_else(|| Error::Protocol("pair reply without a mode".into()))?;
+    Ok(Machine {
+        name: id.chars().take(10).collect(),
+        id,
+        ticket,
+        mode,
+        added: now(),
+        expires: reply.expires,
+        transport: transport.into(),
+    })
 }
 
 /// Dials `ticket` on `alpn`.

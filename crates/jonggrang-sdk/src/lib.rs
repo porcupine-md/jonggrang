@@ -26,7 +26,9 @@
 //! # Ok(()) }
 //! ```
 //!
-//! - [`Client`]: a device key; [`Client::pair`] and [`Client::connect`].
+//! - [`Client`]: a device key; [`Client::pair`] and [`Client::connect`];
+//!   [`Client::pair_lite`] for hosts on the lite transport (plain TCP or
+//!   WebSocket on a LAN or VPN, no iroh: [`LiteAddr`]).
 //! - [`Session`]: one host; [`Session::operator`] and [`Session::terminal`].
 //! - [`Operator`]: typed methods for the operator tools, [`Operator::call`]
 //!   for any other, [`Operator::events`] as an async stream.
@@ -39,6 +41,7 @@
 mod client;
 mod device;
 mod error;
+mod lite;
 mod operator;
 mod terminal;
 pub mod wire;
@@ -46,6 +49,7 @@ pub mod wire;
 pub use client::{Client, PairReply, Relays, Session, DIAL_TIMEOUT};
 pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
 pub use error::{close, Error, Result};
+pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{EventFilter, EventStream, EventsPage, NewTask, Operator, MCP_VERSIONS};
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};
 
