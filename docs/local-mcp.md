@@ -250,7 +250,9 @@ connected: the user who registered it is not attached", and work again when
 you attach. `tools/list` still answers while you are away, from the tool
 list your last attach registered, so an agent whose harness starts while you
 are detached (a worker restarted after its task, an overnight detach) still
-has the `local-<name>` tools. `mcp-proxy` advertises
+has the `local-<name>` tools. A request still in flight when the connection
+drops is answered the same way (a `tools/list` from the cache, a call "not
+connected"). `mcp-proxy` advertises
 `capabilities.tools.listChanged` and sends `notifications/tools/list_changed`
 when it connects after having answered offline and when the session's
 registration changes for its name (it checks the state file's mtime every
