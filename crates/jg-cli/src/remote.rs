@@ -280,12 +280,15 @@ pub fn attach(
     // by candi's termination hook before an attach ended by SIGINT,
     // SIGTERM or SIGHUP exits (process::exit skips the drop).
     candi::set_remote_termination_hook(localmcp::cleanup);
-    // Local MCP forwarding needs ssh's -R forwards (fwd streams: tunnel step 5).
-    // ssh as candi's program skips candi's managed ssh setup, which the
-    // forwards need.
+    // Over ssh: the attach's own ssh master and -R forwards. Over the
+    // tunnel: an iroh link (exec + fwd streams). ssh as candi's program
+    // (ProxyCommand) skips candi's managed ssh setup, which -R needs.
     let forwarding = match transport {
-        Transport::Ssh if !ssh_program => localmcp::start(target, &session),
-        _ => None,
+        Transport::Ssh if !ssh_program => {
+            localmcp::start(target, &session, localmcp::Transport::Ssh)
+        }
+        Transport::Iroh => localmcp::start(target, &session, localmcp::Transport::Tunnel),
+        Transport::Ssh => None,
     };
     // The local client shows the confirm prompts of the local bridge.
     candi::set_remote_client_env(

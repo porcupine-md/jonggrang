@@ -296,6 +296,9 @@ fn up(relay: Vec<String>, no_relay: bool, ssh: Option<u16>, json: bool) -> Resul
     // talk to n0 at all.
     cfg.address_lookup = cfg.relay == Relay::Default;
     cfg.ssh = ssh.is_some();
+    // fwd streams (local MCP's reverse sockets) only inside the local MCP
+    // runtime dir, as `mcp-forward register` lays it out.
+    cfg.fwd_root = crate::localmcp::wire::runtime_dir();
     if let Some(port) = ssh {
         cfg.ssh_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     }

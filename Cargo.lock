@@ -2231,6 +2231,7 @@ dependencies = [
  "anyhow",
  "data-encoding",
  "iroh",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

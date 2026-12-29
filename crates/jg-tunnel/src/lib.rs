@@ -10,11 +10,14 @@
 //!   (allowlist, saved machines, event log) and the request framing.
 //! - [`daemon`]: the host daemon (`jonggrang tunnel up`) and pairing.
 //! - [`ctl`]: the daemon's local control socket (unix).
+//! - [`fwd`]: reverse unix-socket forwards (local MCP) and the client link.
 
 pub mod client;
 #[cfg(unix)]
 pub mod ctl;
 pub mod daemon;
+#[cfg(unix)]
+pub mod fwd;
 pub mod keys;
 pub mod mode;
 pub mod proto;

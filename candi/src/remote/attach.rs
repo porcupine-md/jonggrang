@@ -4288,6 +4288,14 @@ fn configure_remote_client_environment(
         .env(REATTACH_COMMAND_ENV_VAR, reattach_command)
         .env(REMOTE_KEYBINDINGS_ENV_VAR, keybindings.as_str())
         .env_remove(crate::api::SOCKET_PATH_ENV_VAR);
+    // Over the tunnel the client's drop upload goes through the shim.
+    match tunnel::program() {
+        Some(p) => command.env(
+            super::drop_upload::REMOTE_TUNNEL_PROGRAM_ENV_VAR,
+            serde_json::to_string(p).map_err(io::Error::other)?,
+        ),
+        None => command.env_remove(super::drop_upload::REMOTE_TUNNEL_PROGRAM_ENV_VAR),
+    };
     for (k, v) in REMOTE_CLIENT_ENV
         .lock()
         .unwrap_or_else(|e| e.into_inner())

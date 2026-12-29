@@ -1,13 +1,15 @@
 # Tunnel (in progress)
 
 **Status: in progress.** `jonggrang tunnel` gives remote access to a host's
-teams without depending on sshd. Steps 1 to 4 are done: the
+teams without depending on sshd. Steps 1 to 5 are done: the
 `crates/jg-tunnel` crate, the daemon, pairing, the device allowlist, the
 modes ([Commands](#commands)), `jonggrang attach --remote <machine>` over
-the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)) and plain
-ssh through it ([SSH through the tunnel](#ssh-through-the-tunnel)). Later steps
-are not built yet: fwd streams (local MCP over the tunnel) and `jonggrang
-machine` for tunnel machines; see [Plan](#plan). Plain SSH attach
+the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)) with its side
+channels (dropped files, pasted images, clipboard, local MCP; see
+[Side channels](#side-channels-over-the-tunnel)) and plain ssh through it
+([SSH through the tunnel](#ssh-through-the-tunnel)). Not built yet:
+`jonggrang machine` for tunnel machines and the browser client; see
+[Plan](#plan). Plain SSH attach
 ([Remote teams](remote.md)) stays exactly as it is.
 
 ## Commands
@@ -74,8 +76,8 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
 | Mode | candi | exec | ssh | fwd |
 |---|---|---|---|---|
 | `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused |
-| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form) | refused | refused until step 5 |
-| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | refused until step 5 |
+| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form), and file drops | refused | yes (local MCP's reverse socket) |
+| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) |
 
 The kind is checked when the stream opens, and each exec request again.
 
@@ -158,8 +160,43 @@ Errors name the cause, exit status 255 as with ssh:
 | mode too low (e.g. a shell for `control`) | `the host refused the command (this device's mode is too low for it): …` |
 | not joined here | `"<machine>" is not a saved tunnel machine` |
 
-Not yet over the tunnel: local MCP forwarding (`machine mcp`, needs fwd
-streams, step 5) and saved machines in `jonggrang machine`.
+Not yet over the tunnel: saved machines in `jonggrang machine`.
+
+### Side channels over the tunnel
+
+What an ssh attach carries beside the terminal works over the tunnel too,
+for `control` and `full` devices:
+
+| Side channel | How it travels |
+|---|---|
+| clipboard (OSC 52 writes, the clipboard policy) and pasted images | inside candi's protocol on the candi stream: nothing extra, same as over ssh |
+| dropped files | exec requests the daemon answers itself, no shell: `jonggrang-drop dir` makes `$XDG_RUNTIME_DIR/jonggrang-drop-<uid>/` (else `/tmp/…`; 0700, a real dir owned by the user, files older than a day removed) and prints it; `jonggrang-drop put <path>` writes stdin to a new 0600 file directly in that dir (plain file names only, no overwrite, at most 50 MiB) |
+| [local MCP](local-mcp.md) | `mcp-forward register\|unregister` as argv exec requests (the token on stdin), and the reverse socket as a fwd stream ([below](#fwd-streams)) |
+
+`read-only` devices get none of these.
+
+#### fwd streams
+
+What `ssh -O forward -R <host socket>:<local socket>` does, on a connection
+with the fwd ALPN (`crates/jg-tunnel/src/fwd.rs`):
+
+1. The attach opens a control stream and asks the host to listen on a unix
+   socket (`{"listen": "<path>"}`).
+2. The host listens only inside its local MCP runtime dir (the dir
+   `mcp-forward register` uses, see [Local MCP](local-mcp.md#how-forwarding-works)),
+   in a parent dir that is a real dir owned by the host's user with mode
+   0700. A stale socket there is replaced (ssh's `StreamLocalBindUnlink`),
+   any other file refused. The socket is made 0600.
+3. For each client that connects, the host opens a stream back; the attach
+   connects it to the local bridge socket. The host never learns what is
+   on the other end: the token check, the tool allowlist and the confirm
+   prompts stay in the local bridge.
+4. When the control stream ends (the server is removed from the registry)
+   or the connection closes (detach, lost network, revoke), the host
+   removes the socket.
+
+A daemon started without a local MCP runtime dir refuses fwd streams
+(`fwd streams are off on this host`).
 
 `--transport ssh` for a joined machine runs real ssh through the tunnel's
 ssh stream ([below](#ssh-through-the-tunnel)): candi's normal ssh attach
@@ -319,8 +356,8 @@ Every ssh feature the remote code uses, and what a tunnel needs for it:
 | attach.rs `apply_noninteractive_ssh_options` | `-o BatchMode=yes NumberOfPasswordPrompts=0 StrictHostKeyChecking=yes ConnectTimeout=10 ConnectionAttempts=1 ServerAliveInterval=15 ServerAliveCountMax=4` | accepted and ignored (QUIC keep-alive and idle timeout instead) |
 | attach.rs `write_managed_ssh_config` | a generated `-F` config that `Include`s `~/.ssh/config` | ignored |
 | attach.rs `scp_command` / `copy_windows_file` | `scp -C -F cfg -o ControlPath=… src host:path` (Windows install only) | out of scope: Windows hosts keep ssh |
-| attach.rs `upload_file` (and `drop_upload.rs`, through `RemoteSsh`) | `ssh … -T host "umask 077 && cat > '<path>'"` with the file on stdin | exec |
-| `crates/jg-cli/src/remote/localmcp.rs` `Ssh::master_args` | `ssh -f -N -M -S ctl -o ControlPersist=no -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes -o ForwardAgent=no -o ForwardX11=no host`: the master | open the iroh connection, keep it in the shim's control process |
+| attach.rs `upload_file` (and `drop_upload.rs`, through `RemoteSsh`) | `ssh … -T host "umask 077 && cat > '<path>'"` with the file on stdin | exec; built for drops as `jonggrang-drop dir\|put <path>` (`TunnelDropUploader`) |
+| `crates/jg-cli/src/remote/localmcp.rs` `Ssh::master_args` | `ssh -f -N -M -S ctl -o ControlPersist=no -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes -o ForwardAgent=no -o ForwardX11=no host`: the master | built: the attach's own in-process iroh link (`localmcp::Tunnel`), no shim |
 | localmcp.rs `run_args` | `ssh -S ctl -o ControlMaster=no -o BatchMode=yes -T host <script>` (token on stdin) | exec on the master's connection |
 | localmcp.rs `control_args` | `ssh -S ctl -O forward -R <remote sock>:<local sock> host`, `-O cancel -R …`, `-O exit` | fwd: the host listens on the remote unix socket (unlinking a stale one) and opens a fwd stream per accepted client back to the laptop, which connects it to the local socket |
 
@@ -349,9 +386,13 @@ it to iroh streams:
 - `-o` options in the list above are accepted and ignored; any other flag
   (and `-O forward|cancel`) is refused with a clear error, so a new ssh use
   in candi shows up in tests instead of being silently dropped.
-- Not yet (step 5): `-f -N -M -S ctl` (a control process owning the
-  connection) and `-O forward|cancel -R remote:local` (fwd streams), which
-  local MCP forwarding needs.
+- `jonggrang-drop dir` and `jonggrang-drop put <path>` (exactly these
+  words) become the daemon's drop requests, so candi's drop upload needs
+  no shell on the host.
+- Local MCP does not go through the shim: `attach --remote` opens its own
+  iroh link in-process (exec and fwd streams) instead of an ssh master
+  (`-f -N -M -S ctl`, `-O forward|cancel -R`), which the shim does not
+  emulate.
 
 Hook point (built): `candi::set_remote_tunnel_program(argv)` sets the
 ssh-compatible program for the process. With it set, candi's remote attach
@@ -464,5 +505,5 @@ look when that step starts.
 | 2 | the daemon (`tunnel up` / `down` / `status`, `--service`) with the host key, allowlist and accept loop; exec, candi and ssh streams; pairing (`tunnel pair` / `join`, approval on the host, `devices`, `revoke`, `mode`, expiry, `machines`, `log`) and the modes (done) |
 | 3 | merged into step 2 |
 | 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); the ssh stream as a ProxyCommand (`tunnel connect --ssh`), the ssh config block from `tunnel join` and `attach --transport ssh` through it (done, as task step 4); still to do: the hook in `localmcp.rs`, `machine add --tunnel <ticket>`, an e2e scenario |
-| 5 | fwd streams for local MCP; `--relay` and docs for a self-hosted iroh-relay |
+| 5 | fwd streams for local MCP, file drops over the tunnel (done); still to do: `--relay` docs for a self-hosted iroh-relay |
 | 6 | browser client spike (iroh in wasm, relay only) and the phone path |

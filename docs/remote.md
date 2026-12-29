@@ -76,7 +76,9 @@ work as over ssh. The differences:
   (update jonggrang on the host); it never blocks the attach;
 - the host must run `jonggrang tunnel up`, and this device must be paired
   with mode `control` or `full`;
-- local MCP forwarding (`machine mcp`) needs ssh for now;
+- [local MCP forwarding](local-mcp.md#over-the-tunnel), dropped files,
+  pasted images and the clipboard work too, carried by tunnel streams
+  instead of ssh ([Side channels](tunnel.md#side-channels-over-the-tunnel));
 - errors name the cause: the daemon not running, the device not paired or
   revoked, its mode too low, the relay unreachable.
 
@@ -244,7 +246,8 @@ about.
 
 **Local MCP servers.** With servers registered in `jonggrang machine mcp`,
 attach also opens a reverse unix-socket forward to a local bridge, on its own
-ssh connection (agent and X11 forwarding off). The server learns only names
+ssh connection (agent and X11 forwarding off), or over a
+[tunnel](tunnel.md) machine on its own iroh link. The server learns only names
 and allowed tool names; every stream must present a random token kept in a
 0600 file in a 0700 dir, and your bridge enforces the tools allowlist itself.
 With no servers registered, attach does none of this. Details:

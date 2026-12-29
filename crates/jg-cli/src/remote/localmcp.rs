@@ -109,23 +109,32 @@ pub fn machine_label(list_json: &str, target: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The arguments after `jonggrang mcp-forward register`: names and tool
+/// names only.
+pub fn register_args(session: &str, plan: &Plan) -> Vec<String> {
+    let mut a = vec!["--session".to_string(), session.to_string()];
+    if !plan.names.is_empty() {
+        a.extend(["--names".to_string(), plan.names.join(",")]);
+    }
+    for (n, t) in &plan.tools {
+        a.extend(["--tools".to_string(), format!("{n}={}", t.join(","))]);
+    }
+    if !plan.confirm.is_empty() {
+        a.extend(["--confirm".to_string(), plan.confirm.join(",")]);
+    }
+    a
+}
+
 /// The remote shell command for `mcp-forward register`: the installed
-/// `~/.local/bin/jonggrang`, else the one on PATH. Names and tool names
-/// only.
+/// `~/.local/bin/jonggrang`, else the one on PATH.
 pub fn register_script(session: &str, plan: &Plan) -> String {
     let q = crate::files::sh_quote;
     let mut s = String::from(
         "J=$HOME/.local/bin/jonggrang; [ -x \"$J\" ] || J=jonggrang; exec \"$J\" mcp-forward register",
     );
-    s.push_str(&format!(" --session {}", q(session)));
-    if !plan.names.is_empty() {
-        s.push_str(&format!(" --names {}", q(&plan.names.join(","))));
-    }
-    for (n, t) in &plan.tools {
-        s.push_str(&format!(" --tools {}", q(&format!("{n}={}", t.join(",")))));
-    }
-    if !plan.confirm.is_empty() {
-        s.push_str(&format!(" --confirm {}", q(&plan.confirm.join(","))));
+    for a in register_args(session, plan) {
+        s.push(' ');
+        s.push_str(&q(&a));
     }
     s
 }
@@ -342,6 +351,132 @@ impl Remote for Ssh {
     }
 }
 
+/// [`Remote`] over jonggrang's tunnel (docs/tunnel.md): the attach's own
+/// iroh link to the machine. `mcp-forward` runs as an argv exec request
+/// (a `control` device may run it), the token on stdin; the reverse
+/// forward is a fwd stream, whose host socket goes when the stream or the
+/// link closes.
+#[derive(Clone)]
+pub struct Tunnel {
+    link: Arc<jg_tunnel::fwd::Link>,
+}
+
+impl Tunnel {
+    pub fn new(link: jg_tunnel::fwd::Link) -> Self {
+        Tunnel {
+            link: Arc::new(link),
+        }
+    }
+
+    fn argv(sub: &str, args: Vec<String>) -> jg_tunnel::mode::ExecRequest {
+        let mut v = vec![
+            "jonggrang".to_string(),
+            "mcp-forward".to_string(),
+            sub.into(),
+        ];
+        v.extend(args);
+        jg_tunnel::mode::ExecRequest::Argv(v)
+    }
+}
+
+impl Remote for Tunnel {
+    fn register(
+        &mut self,
+        session: &str,
+        plan: &Plan,
+        token: &str,
+    ) -> Result<Option<String>, RegisterError> {
+        let listed = serde_json::to_string(&plan.listed).unwrap_or_default();
+        let stdin = format!("{token}\n{listed}\n");
+        let out = self
+            .link
+            .exec(
+                &Self::argv("register", register_args(session, plan)),
+                stdin.as_bytes(),
+                Duration::from_secs(30),
+            )
+            .map_err(|e| RegisterError::Other(format!("{e:#}")))?;
+        if let Some(why) = out.error {
+            return Err(RegisterError::Other(format!("the host refused: {why}")));
+        }
+        if out.code != Some(0) {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            return Err(RegisterError::Other(format!(
+                "mcp-forward register failed ({:?}): {err}",
+                out.code
+            )));
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| RegisterError::Other(format!("bad register answer: {e}")))?;
+        Ok(v["socket"].as_str().map(str::to_string))
+    }
+
+    fn unregister(&mut self, session: &str) {
+        let args = vec!["--session".to_string(), session.to_string()];
+        let _ = self
+            .link
+            .exec(&Self::argv("unregister", args), b"", UNREGISTER_FOR);
+    }
+
+    fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()> {
+        self.link.forward(remote, local)
+    }
+
+    fn cancel(&mut self, remote: &str, _local: &Path) {
+        self.link.cancel(remote);
+    }
+
+    fn exit(&mut self) {
+        self.link.close();
+    }
+}
+
+/// How one attach reaches the machine: ssh or the tunnel.
+#[derive(Clone)]
+pub enum Via {
+    Ssh(Ssh),
+    Tunnel(Tunnel),
+}
+
+impl Remote for Via {
+    fn register(
+        &mut self,
+        session: &str,
+        plan: &Plan,
+        token: &str,
+    ) -> Result<Option<String>, RegisterError> {
+        match self {
+            Via::Ssh(r) => r.register(session, plan, token),
+            Via::Tunnel(r) => r.register(session, plan, token),
+        }
+    }
+    fn unregister(&mut self, session: &str) {
+        match self {
+            Via::Ssh(r) => r.unregister(session),
+            Via::Tunnel(r) => r.unregister(session),
+        }
+    }
+    fn forward(&mut self, remote: &str, local: &Path) -> anyhow::Result<()> {
+        match self {
+            Via::Ssh(r) => r.forward(remote, local),
+            Via::Tunnel(r) => r.forward(remote, local),
+        }
+    }
+    fn cancel(&mut self, remote: &str, local: &Path) {
+        match self {
+            Via::Ssh(r) => r.cancel(remote, local),
+            Via::Tunnel(r) => r.cancel(remote, local),
+        }
+    }
+    fn exit(&mut self) {
+        match self {
+            Via::Ssh(r) => r.exit(),
+            Via::Tunnel(r) => r.exit(),
+        }
+    }
+}
+
 /// A one-line note to the attach's log (the terminal belongs to candi
 /// once it runs): `<runtime dir>/attach.log`.
 fn log(msg: &str) {
@@ -530,7 +665,7 @@ impl Forwarding {
 
 /// Forwarding for one attach; dropping it detaches ([`cleanup`]).
 pub struct Forwarding {
-    live: Arc<Mutex<Live<Ssh>>>,
+    live: Arc<Mutex<Live<Via>>>,
     stop: Arc<AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
@@ -592,9 +727,9 @@ impl<R: Remote> Active<R> {
 }
 
 /// This process's attach (one per process).
-static ACTIVE: Mutex<Option<Active<Ssh>>> = Mutex::new(None);
+static ACTIVE: Mutex<Option<Active<Via>>> = Mutex::new(None);
 
-fn set_active(f: impl FnOnce(&mut Option<Active<Ssh>>)) {
+fn set_active(f: impl FnOnce(&mut Option<Active<Via>>)) {
     f(&mut ACTIVE.lock().unwrap_or_else(|e| e.into_inner()));
 }
 
@@ -695,10 +830,19 @@ fn machine_list() -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// How [`start`] reaches the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// The attach's own ssh master.
+    Ssh,
+    /// The tunnel (`target` is a saved tunnel machine).
+    Tunnel,
+}
+
 /// Start forwarding for an attach to `session` on `target`. `None` (and
 /// nothing done) when the registry is empty or missing; errors are told
 /// on stderr and leave the attach as it is.
-pub fn start(target: &str, session: &str) -> Option<Forwarding> {
+pub fn start(target: &str, session: &str, transport: Transport) -> Option<Forwarding> {
     let path = store::default_path()?;
     let reg = match Registry::load(&path) {
         Ok(r) => r,
@@ -710,7 +854,7 @@ pub fn start(target: &str, session: &str) -> Option<Forwarding> {
     if reg.servers.is_empty() {
         return None;
     }
-    match start_with(target, session, path, reg) {
+    match start_with(target, session, path, reg, transport) {
         Ok(f) => Some(f),
         Err(e) => {
             eprintln!("local MCP: not forwarding ({e:#})");
@@ -724,6 +868,7 @@ fn start_with(
     session: &str,
     path: PathBuf,
     reg: Registry,
+    transport: Transport,
 ) -> anyhow::Result<Forwarding> {
     let base =
         wire::runtime_dir().ok_or_else(|| anyhow::anyhow!("no $XDG_RUNTIME_DIR or $HOME"))?;
@@ -742,7 +887,7 @@ fn start_with(
     set_active(|a| {
         *a = Some(Active {
             dir: dir.clone(),
-            fallback: ssh.clone(),
+            fallback: Via::Ssh(ssh.clone()),
             live: None,
             stop: None,
         })
@@ -751,12 +896,36 @@ fn start_with(
         cleanup();
         return Err(e.into());
     }
-    if let Err(e) = ssh.start() {
-        cleanup();
-        return Err(e.context("opening the ssh connection for local MCP"));
-    }
+    let via = match transport {
+        Transport::Ssh => match ssh.start() {
+            Ok(()) => Via::Ssh(ssh),
+            Err(e) => {
+                cleanup();
+                return Err(e.context("opening the ssh connection for local MCP"));
+            }
+        },
+        Transport::Tunnel => {
+            let link = jg_tunnel::store::TunnelDir::default_dir()
+                .and_then(|d| jg_tunnel::fwd::Link::connect(&d, target));
+            match link {
+                Ok(l) => {
+                    let t = Via::Tunnel(Tunnel::new(l));
+                    set_active(|a| {
+                        if let Some(a) = a {
+                            a.fallback = t.clone();
+                        }
+                    });
+                    t
+                }
+                Err(e) => {
+                    cleanup();
+                    return Err(e.context("opening the tunnel link for local MCP"));
+                }
+            }
+        }
+    };
     // The bridge and the confirm broker live inside the attach's dir.
-    let mut live = match Live::new(ssh, dir.clone(), session, machine, Some(path), reg) {
+    let mut live = match Live::new(via, dir.clone(), session, machine, Some(path), reg) {
         Ok(l) => l,
         Err(e) => {
             cleanup();
@@ -1193,8 +1362,15 @@ mod tests {
             ctl: dir.join("c"),
         };
         write_owner(&dir, &ssh.target).unwrap();
-        let mut live =
-            Live::new(ssh.clone(), dir.clone(), "proj", None, None, reg(vec![])).unwrap();
+        let mut live = Live::new(
+            Via::Ssh(ssh.clone()),
+            dir.clone(),
+            "proj",
+            None,
+            None,
+            reg(vec![]),
+        )
+        .unwrap();
         let broker = Arc::clone(&live.broker);
         live.bridge =
             Some(Bridge::start(&dir, &"ab".repeat(32), vec![entry("gh", &[])], broker).unwrap());
@@ -1203,7 +1379,7 @@ mod tests {
         set_active(|a| {
             *a = Some(Active {
                 dir: dir.clone(),
-                fallback: ssh,
+                fallback: Via::Ssh(ssh),
                 live: Some(live),
                 stop: Some(stop),
             })
@@ -1301,5 +1477,156 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The `jonggrang` binary next to this test binary (the gate builds
+    /// it first).
+    fn built_binary() -> Option<PathBuf> {
+        std::env::current_exe()
+            .ok()?
+            .ancestors()
+            .skip(1)
+            .map(|d| d.join("jonggrang"))
+            .find(|b| b.is_file())
+    }
+
+    /// A [`Tunnel`] link from a fresh device key paired with `mode`.
+    fn tunnel_link(
+        host: &jg_tunnel::store::TunnelDir,
+        d: &jg_tunnel::daemon::Daemon,
+        key_path: &Path,
+        mode: jg_tunnel::mode::Mode,
+    ) -> Tunnel {
+        use jg_tunnel::store::{Device, Devices};
+        let key = jg_tunnel::load_or_create_secret_key(key_path).unwrap();
+        let mut ds = Devices::default();
+        ds.upsert(Device {
+            id: key.public().to_string(),
+            name: "laptop".into(),
+            mode,
+            added: 1,
+            expires: None,
+        });
+        ds.save(&host.devices()).unwrap();
+        d.reload().unwrap();
+        let config = jg_tunnel::Config {
+            relay: jg_tunnel::Relay::Disabled,
+            accept: vec![],
+            address_lookup: false,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        };
+        Tunnel::new(jg_tunnel::fwd::Link::with(key, d.ticket(), config).unwrap())
+    }
+
+    /// Local MCP over the tunnel, end to end on one machine: the daemon
+    /// in this process (relays off, 127.0.0.1), the built `jonggrang` as
+    /// the host's (`mcp-forward` state in a sandbox dir), `jonggrang
+    /// __fake-mcp` as the user's local server; an agent-side proxy calls
+    /// a tool through the host's reverse socket, the fwd stream and the
+    /// client bridge.
+    #[test]
+    fn local_mcp_round_trip_through_the_tunnel() {
+        use jg_tunnel::daemon::{Daemon, DaemonConfig};
+        use jg_tunnel::mode::Mode;
+        let Some(bin) = built_binary() else {
+            eprintln!("skipped: build jonggrang first (cargo build -p jg-cli)");
+            return;
+        };
+        let t = tempfile::tempdir().unwrap();
+        let server = t.path().join("srv");
+        wire::private_dir(&server).unwrap();
+        let host_exe = t.path().join("host-jonggrang");
+        std::fs::write(
+            &host_exe,
+            format!(
+                "#!/bin/sh\nJG_LOCAL_MCP_DIR='{}' exec '{}' \"$@\"\n",
+                server.display(),
+                bin.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&host_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = jg_tunnel::store::TunnelDir::new(t.path().join("host"));
+        let mut cfg = DaemonConfig::new(host.clone());
+        cfg.relay = jg_tunnel::Relay::Disabled;
+        cfg.address_lookup = false;
+        cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+        cfg.exe = host_exe;
+        cfg.fwd_root = Some(server.clone());
+        let rt = jg_tunnel::tokio::runtime::Runtime::new().unwrap();
+        let d = rt.block_on(Daemon::start(cfg)).unwrap();
+
+        let fake = Entry {
+            tools: vec!["echo".into()],
+            transport: Transport::Stdio {
+                command: bin.display().to_string(),
+                args: vec!["__fake-mcp".into(), "--tools".into(), "echo,env".into()],
+                cwd: None,
+                env: BTreeMap::new(),
+            },
+            ..entry("fk", &[])
+        };
+        let link = tunnel_link(&host, &d, &t.path().join("key"), Mode::Control);
+        let mut live = Live::new(
+            Via::Tunnel(link),
+            t.path().join("rt"),
+            "proj",
+            None,
+            None,
+            reg(vec![fake.clone()]),
+        )
+        .unwrap();
+        live.sync().unwrap();
+        let remote = PathBuf::from(live.forwarded().expect("a forward").to_string());
+        assert!(remote.starts_with(&server), "{remote:?}");
+        let mode = std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let parent = std::fs::metadata(remote.parent().unwrap()).unwrap();
+        assert_eq!(parent.permissions().mode() & 0o777, 0o700);
+
+        let out = Buf::default();
+        let mut p =
+            crate::localmcp::proxy::Proxy::new("fk", "proj", server.clone(), Box::new(out.clone()));
+        p.handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"x":"via-iroh"}}}"#);
+        // Not allowlisted: refused by the client bridge.
+        p.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"env","arguments":{"name":"HOME"}}}"#);
+        let l = out.wait(2);
+        let one = l.iter().find(|v| v["id"] == 1).expect("answer 1");
+        assert!(
+            one["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("via-iroh")),
+            "{l:?}"
+        );
+        let two = l.iter().find(|v| v["id"] == 2).expect("answer 2");
+        assert!(two["error"].is_object(), "{l:?}");
+
+        // Detach: unregister, the fwd stream and the link close; the host
+        // socket goes.
+        live.close();
+        let start = Instant::now();
+        while std::fs::symlink_metadata(&remote).is_ok() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "host socket left after detach"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // A read-only device may not register.
+        let link = tunnel_link(&host, &d, &t.path().join("key2"), Mode::ReadOnly);
+        let mut ro = Live::new(
+            Via::Tunnel(link),
+            t.path().join("rt2"),
+            "proj",
+            None,
+            None,
+            reg(vec![fake]),
+        )
+        .unwrap();
+        assert!(ro.sync().is_err());
+        ro.close();
+        rt.block_on(d.shutdown());
     }
 }

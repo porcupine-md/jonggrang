@@ -60,6 +60,12 @@ pub struct DaemonConfig {
     pub approve_timeout: Duration,
     /// The binary `jonggrang` means in exec and candi streams.
     pub exe: PathBuf,
+    /// The dir fwd streams may listen in (the host's local MCP runtime
+    /// dir); `None`: fwd streams are refused.
+    pub fwd_root: Option<PathBuf>,
+    /// Where the drop dir `jonggrang-drop-<uid>` goes; `None`:
+    /// `$XDG_RUNTIME_DIR`, else `/tmp` (as over ssh).
+    pub drop_base: Option<PathBuf>,
 }
 
 impl DaemonConfig {
@@ -73,6 +79,8 @@ impl DaemonConfig {
             ssh_addr: "127.0.0.1:22".parse().expect("addr"),
             approve_timeout: Duration::from_secs(120),
             exe: std::env::current_exe().unwrap_or_else(|_| "jonggrang".into()),
+            fwd_root: None,
+            drop_base: None,
         }
     }
 }
@@ -546,8 +554,8 @@ async fn handle_conn(d: Daemon, conn: Connection) {
         );
     }
     let verdict = check_kind(dev.as_ref().map(|x| x.mode), kind, d.inner.cfg.ssh).and_then(|()| {
-        if kind == StreamKind::Fwd {
-            Err("fwd streams are not supported by this host yet".to_string())
+        if kind == StreamKind::Fwd && (d.inner.cfg.fwd_root.is_none() || cfg!(not(unix))) {
+            Err("fwd streams are off on this host".to_string())
         } else {
             Ok(())
         }
@@ -581,8 +589,9 @@ async fn handle_conn(d: Daemon, conn: Connection) {
     while let Ok((send, recv)) = conn.accept_bi().await {
         let d = d.clone();
         let dev = dev.clone();
+        let conn = conn.clone();
         tokio::spawn(async move {
-            let _ = handle_stream(&d, &dev, kind, send, recv).await;
+            let _ = handle_stream(&d, &dev, kind, conn, send, recv).await;
         });
     }
     if d.inner.conns.lock().unwrap().remove(&id).is_some() {
@@ -615,6 +624,7 @@ async fn handle_stream(
     d: &Daemon,
     dev: &Device,
     kind: StreamKind,
+    conn: Connection,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
@@ -642,7 +652,13 @@ async fn handle_stream(
                 send.finish()?;
                 return Ok(());
             }
-            run_exec(&d.inner.cfg, req, r, send).await
+            match req {
+                #[cfg(unix)]
+                ExecRequest::DropDir | ExecRequest::DropPut(_) => {
+                    run_drop(&d.inner.cfg, req, r, send).await
+                }
+                req => run_exec(&d.inner.cfg, req, r, send).await,
+            }
         }
         StreamKind::Candi => {
             let req: CandiRequest =
@@ -686,8 +702,135 @@ async fn handle_stream(
             tokio::join!(up, down);
             Ok(())
         }
-        StreamKind::Fwd | StreamKind::Pair => Ok(()),
+        #[cfg(unix)]
+        StreamKind::Fwd => crate::fwd::serve(conn, d.inner.cfg.fwd_root.clone(), send, r).await,
+        #[cfg(not(unix))]
+        StreamKind::Fwd => Ok(()),
+        StreamKind::Pair => Ok(()),
     }
+}
+
+/// Largest dropped file the host takes (as candi's client limit).
+#[cfg(unix)]
+const MAX_DROP_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The host's private drop dir: `<base>/jonggrang-drop-<uid>`, 0700, a
+/// real dir owned by this user; files older than a day are removed.
+#[cfg(unix)]
+pub fn drop_dir(base: Option<&std::path::Path>) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let base = base.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+    });
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let d = base.join(format!("jonggrang-drop-{uid}"));
+    match std::fs::create_dir(&d) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(&d)?;
+    if !m.is_dir() || m.uid() != uid {
+        return Err(std::io::Error::other(format!(
+            "{} is not a dir owned by this user",
+            d.display()
+        )));
+    }
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+    let day = Duration::from_secs(24 * 3600);
+    if let Ok(rd) = std::fs::read_dir(&d) {
+        for e in rd.flatten() {
+            let old = e
+                .metadata()
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > day);
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(d)
+}
+
+/// Is `path` a plain file name directly inside `dir`?
+#[cfg(unix)]
+fn drop_target(dir: &std::path::Path, path: &str) -> Result<PathBuf, String> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let safe = !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !safe || p.parent() != Some(dir) {
+        return Err(format!(
+            "{path:?} is not a file in the drop dir {}",
+            dir.display()
+        ));
+    }
+    Ok(p.to_path_buf())
+}
+
+/// [`ExecRequest::DropDir`] and [`ExecRequest::DropPut`], answered with
+/// exec frames like a command.
+#[cfg(unix)]
+async fn run_drop(
+    cfg: &DaemonConfig,
+    req: ExecRequest,
+    mut input: BufReader<RecvStream>,
+    mut send: SendStream,
+) -> Result<()> {
+    let result: Result<Vec<u8>, String> = async {
+        let dir = drop_dir(cfg.drop_base.as_deref()).map_err(|e| format!("drop dir: {e}"))?;
+        match req {
+            ExecRequest::DropPut(path) => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let target = drop_target(&dir, &path)?;
+                let f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&target)
+                    .map_err(|e| format!("creating {}: {e}", target.display()))?;
+                let mut f = tokio::fs::File::from_std(f);
+                let mut limited = (&mut input).take(MAX_DROP_BYTES + 1);
+                let n = tokio::io::copy(&mut limited, &mut f).await;
+                let ok = matches!(n, Ok(n) if n <= MAX_DROP_BYTES);
+                if !ok {
+                    let _ = std::fs::remove_file(&target);
+                    return Err(match n {
+                        Ok(_) => format!("the file is over {} MB", MAX_DROP_BYTES >> 20),
+                        Err(e) => format!("upload broke: {e}"),
+                    });
+                }
+                Ok(Vec::new())
+            }
+            _ => Ok(format!("{}\n", dir.display()).into_bytes()),
+        }
+    }
+    .await;
+    let code: i32 = match result {
+        Ok(out) => {
+            if !out.is_empty() {
+                wire::write_frame(&mut send, wire::TAG_STDOUT, &out).await?;
+            }
+            0
+        }
+        Err(why) => {
+            wire::write_frame(&mut send, wire::TAG_STDERR, format!("{why}\n").as_bytes()).await?;
+            1
+        }
+    };
+    wire::write_frame(&mut send, wire::TAG_EXIT, &code.to_be_bytes()).await?;
+    send.finish()?;
+    Ok(())
 }
 
 async fn run_exec(
@@ -711,6 +854,12 @@ async fn run_exec(
             let mut c = tokio::process::Command::new("sh");
             c.arg("-c").arg(s);
             c
+        }
+        ExecRequest::DropDir | ExecRequest::DropPut(_) => {
+            let msg = "drops are not supported on this host";
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            return Ok(());
         }
     };
     cmd.stdin(std::process::Stdio::piped())

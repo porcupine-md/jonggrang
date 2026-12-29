@@ -96,6 +96,12 @@ pub enum ExecRequest {
     Argv(Vec<String>),
     /// A command line for `sh -c` (mode full only).
     Shell(String),
+    /// Files dropped onto a pane: make the host's private drop dir (0700,
+    /// files older than a day removed) and print it. Run by the daemon
+    /// itself, no shell, so `control` devices may use it.
+    DropDir,
+    /// Write stdin to this path (0600, new file) inside the drop dir.
+    DropPut(String),
 }
 
 /// May a device with `mode` run `req`?
@@ -104,6 +110,7 @@ pub fn check_exec(mode: Mode, req: &ExecRequest) -> Result<(), String> {
         (Mode::Full, ExecRequest::Argv(v)) if v.is_empty() => Err("empty command".into()),
         (Mode::Full, _) => Ok(()),
         (Mode::ReadOnly, _) => Err("read-only devices cannot run commands".into()),
+        (Mode::Control, ExecRequest::DropDir | ExecRequest::DropPut(_)) => Ok(()),
         (Mode::Control, ExecRequest::Shell(_)) => Err(
             "control devices cannot run shell commands, only allowlisted jonggrang commands".into(),
         ),
@@ -180,6 +187,11 @@ mod tests {
             (Mode::Full, argv(&["rm", "x"]), true),
             (Mode::Full, ExecRequest::Shell("ls".into()), true),
             (Mode::Full, argv(&[]), false),
+            (Mode::ReadOnly, ExecRequest::DropDir, false),
+            (Mode::ReadOnly, ExecRequest::DropPut("/x".into()), false),
+            (Mode::Control, ExecRequest::DropDir, true),
+            (Mode::Control, ExecRequest::DropPut("/x".into()), true),
+            (Mode::Full, ExecRequest::DropDir, true),
         ];
         for (mode, req, want) in exec {
             assert_eq!(check_exec(*mode, req).is_ok(), *want, "{mode} {req:?}");

@@ -209,11 +209,22 @@ pub fn split_simple(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// The pseudo-command candi's drop upload sends over the tunnel:
+/// `jonggrang-drop dir` ([`ExecRequest::DropDir`]) and `jonggrang-drop put
+/// <path>` ([`ExecRequest::DropPut`]), handled by the daemon itself.
+pub const DROP_COMMAND: &str = "jonggrang-drop";
+
 /// The exec request for an ssh remote command line.
 pub fn command_request(command: &str) -> ExecRequest {
     if let Some(mut words) = split_simple(command) {
         if words.first().map(String::as_str) == Some("exec") {
             words.remove(0);
+        }
+        // candi's drop upload over the tunnel (no shell on the host).
+        match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [DROP_COMMAND, "dir"] => return ExecRequest::DropDir,
+            [DROP_COMMAND, "put", path] => return ExecRequest::DropPut(path.to_string()),
+            _ => {}
         }
         if let Some(first) = words.first() {
             let base = first.rsplit('/').next().unwrap_or(first);
@@ -532,6 +543,19 @@ mod tests {
         ] {
             assert!(parse_ssh_args(&v(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn shim_maps_drop_commands() {
+        assert_eq!(command_request("jonggrang-drop dir"), ExecRequest::DropDir);
+        assert_eq!(
+            command_request("jonggrang-drop put '/run/d/x.png'"),
+            ExecRequest::DropPut("/run/d/x.png".into())
+        );
+        assert!(matches!(
+            command_request("jonggrang-drop put a b"),
+            ExecRequest::Shell(_)
+        ));
     }
 
     #[test]

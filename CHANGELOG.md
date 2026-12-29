@@ -9,6 +9,17 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- Side channels of `attach --remote` over the tunnel (step 5 of 6): local
+  MCP forwarding (`jonggrang machine mcp`) now works for a joined tunnel
+  machine: `mcp-forward` runs as an exec request and the reverse socket is
+  a new fwd stream (host socket 0600 in a 0700 dir inside the local MCP
+  runtime dir, removed on detach; the token check and allowlist stay in
+  the local bridge). Dropped files go through daemon requests
+  (`jonggrang-drop dir|put`), no host shell, so `control` devices may drop
+  files. Pasted images and the clipboard ride candi's protocol as before.
+  `read-only` devices get none of these. See
+  [Tunnel](docs/tunnel.md#side-channels-over-the-tunnel).
+
 - ssh through the tunnel (step 4 of 6): the host's ssh stream is now on by
   default for devices with mode `full` (`tunnel up --no-ssh` turns it off,
   `--ssh-port P` picks the sshd port; the old `--ssh` flag is accepted and

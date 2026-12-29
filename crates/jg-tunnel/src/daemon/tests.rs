@@ -465,3 +465,139 @@ async fn ssh_proxy_refused_when_the_host_has_ssh_off() {
     assert!(format!("{err:#}").contains("ssh stream is off"), "{err:#}");
     h.d.shutdown().await;
 }
+
+/// A unix echo server at `path`.
+async fn unix_echo(path: &std::path::Path) {
+    let l = tokio::net::UnixListener::bind(path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.into_split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+}
+
+async fn wait_gone(p: &std::path::Path) -> bool {
+    for _ in 0..100 {
+        if std::fs::symlink_metadata(p).is_err() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn fwd_reverse_socket_round_trip_and_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("mcp");
+    let sess = root.join("s1");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::set_permissions(&sess, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let local = t.path().join("local.sock");
+    unix_echo(&local).await;
+    let h = host_with(Duration::from_secs(10), |cfg| {
+        cfg.fwd_root = Some(root.clone())
+    })
+    .await;
+    let c = paired(&h, Mode::Control).await;
+    let conn = crate::client::dial_kind(&c, &h.d.ticket(), StreamKind::Fwd)
+        .await
+        .unwrap();
+    let f = crate::fwd::FwdClient::new(conn.clone());
+    let remote = sess.join("sock");
+    let remote_s = remote.to_str().unwrap();
+    // A stale socket file is replaced (StreamLocalBindUnlink).
+    drop(std::os::unix::net::UnixListener::bind(&remote).unwrap());
+    f.forward(remote_s, &local).await.unwrap();
+    let mode = std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let mut s = tokio::net::UnixStream::connect(&remote).await.unwrap();
+    s.write_all(b"ping through iroh").await.unwrap();
+    let mut got = [0u8; 17];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got, b"ping through iroh");
+    drop(s);
+
+    // Outside the root, a dir that is not 0700, a non-socket file: refused.
+    let err = f.forward("/tmp/jg-fwd-x.sock", &local).await.unwrap_err();
+    assert!(format!("{err:#}").contains("outside"), "{err:#}");
+    let open = root.join("open");
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = f
+        .forward(open.join("sock").to_str().unwrap(), &local)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("0700"), "{err:#}");
+    std::fs::write(sess.join("file"), b"keep").unwrap();
+    let err = f
+        .forward(sess.join("file").to_str().unwrap(), &local)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("not a socket"), "{err:#}");
+    assert_eq!(std::fs::read(sess.join("file")).unwrap(), b"keep");
+
+    // Cancel removes the socket; so does closing the connection (detach).
+    f.cancel(remote_s).await;
+    assert!(wait_gone(&remote).await, "socket left after cancel");
+    f.forward(remote_s, &local).await.unwrap();
+    assert!(remote.exists());
+    conn.close(CLOSE_DONE.into(), b"detach");
+    assert!(wait_gone(&remote).await, "socket left after detach");
+
+    // A host without a fwd root refuses fwd streams.
+    let h2 = host(Duration::from_secs(10)).await;
+    let c2 = paired(&h2, Mode::Full).await;
+    let conn2 = crate::client::dial_kind(&c2, &h2.d.ticket(), StreamKind::Fwd)
+        .await
+        .unwrap();
+    let f2 = crate::fwd::FwdClient::new(conn2);
+    let err = f2.forward(remote_s, &local).await.unwrap_err();
+    assert!(format!("{err:#}").contains("off on this host"), "{err:#}");
+    h.d.shutdown().await;
+    h2.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn drop_upload_through_the_daemon_for_control_devices() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().to_path_buf();
+    let h = host_with(Duration::from_secs(10), |cfg| cfg.drop_base = Some(base)).await;
+    let c = paired(&h, Mode::Control).await;
+    let conn = crate::client::dial(&c, &h.d.ticket()).await.unwrap();
+    let req = crate::client::command_request("jonggrang-drop dir");
+    let out = exec_on(conn.clone(), &req, b"").await.unwrap();
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let dir = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    assert!(dir.starts_with(t.path().to_str().unwrap()), "{dir}");
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+
+    let file = format!("{dir}/abc123-shot.png");
+    let req = crate::client::command_request(&format!("jonggrang-drop put '{file}'"));
+    let out = exec_on(conn.clone(), &req, b"PNG bytes").await.unwrap();
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"PNG bytes");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // No overwrite, nothing outside the drop dir.
+    let out = exec_on(conn.clone(), &req, b"again").await.unwrap();
+    assert_eq!(out.code, Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), b"PNG bytes");
+    for bad in ["/etc/passwd-x", "../x", &format!("{dir}/../x")] {
+        let out = exec_on(conn.clone(), &ExecRequest::DropPut(bad.into()), b"x")
+            .await
+            .unwrap();
+        assert_eq!(out.code, Some(1), "{bad}");
+    }
+    h.d.shutdown().await;
+}
