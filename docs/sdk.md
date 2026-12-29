@@ -467,7 +467,8 @@ over TCP (`HOST:PORT`, through `node:net`) or a WebSocket
 import { Client } from "jonggrang-sdk";
 import { FileStore } from "jonggrang-sdk/node"; // browsers: IndexedDbStore, LocalStorageStore
 
-const store = new FileStore("./jonggrang-device");
+// device.key is a private key: keep the store outside any repository.
+const store = new FileStore(`${process.env.HOME}/.config/my-tool`);
 const client = new Client(await store.loadOrCreateKey());
 await store.saveMachine(await client.pairLite(addr, hostId, code, "laptop")); // once
 const op = await (await client.connect(await store.machine("laptop"))).operator();

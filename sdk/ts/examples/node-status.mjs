@@ -6,11 +6,18 @@
 //   Here:        node examples/node-status.mjs pair HOST:7394 <host-id> <code>
 //                node examples/node-status.mjs status [project]
 //
-// The device key and paired hosts live in ./jonggrang-device (0600 files).
+// The device key and paired hosts live in $JONGGRANG_DEVICE_DIR, default
+// ~/.config/jonggrang-sdk-example (0600 files): outside any repo, because
+// device.key is a private key.
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { Client } from "jonggrang-sdk";
 import { FileStore } from "jonggrang-sdk/node";
 
-const store = new FileStore("./jonggrang-device");
+const dir =
+  process.env.JONGGRANG_DEVICE_DIR ??
+  join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "jonggrang-sdk-example");
+const store = new FileStore(dir);
 const client = new Client(await store.loadOrCreateKey(), { clientName: "node-status example" });
 const [cmd, ...args] = process.argv.slice(2);
 

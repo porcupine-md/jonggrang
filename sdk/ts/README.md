@@ -33,9 +33,12 @@ On the device:
 
 ```ts
 import { Client } from "jonggrang-sdk";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { FileStore } from "jonggrang-sdk/node"; // browsers: IndexedDbStore or LocalStorageStore
 
-const store = new FileStore("./jonggrang-device");
+// device.key is a private key: keep the store outside any repository.
+const store = new FileStore(join(homedir(), ".config", "my-tool"));
 const client = new Client(await store.loadOrCreateKey(), { clientName: "my tool" });
 
 // Once: wait for the host user to approve, then keep the result.

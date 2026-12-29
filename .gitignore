@@ -7,3 +7,5 @@ __pycache__/
 # TypeScript SDK (sdk/ts)
 sdk/ts/node_modules/
 sdk/ts/dist/
+# device key stores (private keys) written by SDK examples
+jonggrang-device/
