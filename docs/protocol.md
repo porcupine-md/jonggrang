@@ -20,8 +20,8 @@ The protocol adds no new API: the operator stream is the
 - **Device key**: each client has its own ed25519 key, and its endpoint
   id is the device id. Keep it private and reuse it: the host allowlists
   ids, not passwords.
-- **Lite transport**: devices that cannot run iroh use plain TCP with a
-  Noise handshake on the same device key
+- **Lite transport**: devices that cannot run iroh use plain TCP (or
+  WebSocket) with a Noise handshake on the same device key
   ([Lite transport](#lite-transport-embedded-clients)).
 - **One ALPN per connection**: the connection's ALPN is its stream kind
   (table below). A client may open several bidirectional streams on one
@@ -108,10 +108,32 @@ SIGHUP to the attach (SIGKILL 3 s later); the candi session keeps running.
 
 iroh cannot run on ESP32-class devices, so they use the lite transport:
 plain TCP to the host over the LAN or a VPN (no relay), one stream per
-connection, authenticated with the same ed25519 device key. The host-side
-listener is a later step; the handshake and records below are final for
-protocol 1 and implemented by `jonggrang-sdk-core`
-([SDKs: core crate](sdk.md#core-crate-no_std)).
+connection, authenticated with the same ed25519 device key. The handshake
+and records below are final for protocol 1 and implemented by
+`jonggrang-sdk-core` ([SDKs: core crate](sdk.md#core-crate-no_std)).
+
+**Listener**: the tunnel daemon serves lite when started with
+`jonggrang tunnel up --lite [ADDR[:PORT]]` (off by default; default port
+7394; [Tunnel: lite devices](tunnel.md#lite-devices)). One port takes both
+forms:
+
+- **TCP**: the connection carries the `[len u16 BE][message]` stream below
+  directly.
+- **WebSocket**: a connection that starts with `GET ` is an HTTP/1.1
+  upgrade on the path `/jonggrang-lite/1` (any other path is answered
+  404). The payloads of the binary messages, concatenated, form the same
+  byte stream as over TCP; the host sends one lite message per WebSocket
+  message, a client may split or join them freely. No TLS: Noise encrypts
+  and authenticates every record.
+
+**Kinds on lite**: only `jonggrang/operator/1` and `jonggrang/pair/1`. Any
+other ALPN in the Hello is refused in the Reply with code 1 and the reason
+`the <kind> stream is not served on the lite transport` (`unknown stream
+kind` for an ALPN that names none); term, exec, ssh, candi and fwd need
+iroh. The host takes the device
+id from the Hello and its host id is the iroh endpoint id the device got
+at pairing (`tunnel pair --lite` prints it). The handshake and the first
+data record must arrive within 30 s.
 
 **Handshake**: `Noise_IK_25519_ChaChaPoly_SHA256` (Noise revision 34,
 standard: the tests check it byte for byte against the `snow` crate) with
@@ -164,7 +186,8 @@ random source (the ESP32 hardware RNG) and never reuse it. As in any
 Noise IK handshake, the first message can be replayed and its payload
 (device id, ALPN) lacks forward secrecy against a later theft of the
 host key; a replay cannot finish the handshake, so the host acts only
-after the Reply, on the first data record. An ed25519 id and its negation
+after the Reply, on the first data record. The host also remembers each
+Hello's ephemeral key for 10 minutes and drops a repeat without a Reply. An ed25519 id and its negation
 share one X25519 key; only the holder of the private key can claim
 either, so this grants nothing.
 

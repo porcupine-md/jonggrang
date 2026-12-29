@@ -9,6 +9,18 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- Lite transport on the tunnel daemon
+  ([docs/tunnel.md](docs/tunnel.md#lite-devices)): `jonggrang tunnel up
+  --lite [ADDR[:PORT]]` serves embedded devices on the LAN or a VPN over
+  TCP and WebSocket (same port, default 7394, path `/jonggrang-lite/1`)
+  with the `Noise_IK` handshake of `jonggrang-sdk-core`. Only the operator
+  and pair streams; same allowlist, modes, expiry, revoke, rate limits
+  and event log as iroh; replayed handshakes are dropped. Off by default,
+  bare `--lite` binds LAN/VPN addresses only and a public bind warns.
+  `jonggrang tunnel pair --lite` prints a code, the host id and the lite
+  addresses instead of a ticket. `tunnel status` shows the lite addresses
+  and each connection's transport.
+
 - `jonggrang-sdk-core` ([docs/sdk.md](docs/sdk.md#core-crate-no_std)),
   the first embedded SDK step: a `no_std` + `alloc` crate with the
   protocol's stream kinds, frames, pairing and term messages, operator

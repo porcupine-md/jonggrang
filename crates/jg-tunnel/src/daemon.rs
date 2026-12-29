@@ -72,6 +72,9 @@ pub struct DaemonConfig {
     /// What a term stream runs instead of `jonggrang attach [--session S]`
     /// (tests); the request's session is then ignored.
     pub term_cmd: Option<Vec<std::ffi::OsString>>,
+    /// Where the lite transport listens (TCP and WebSocket on each
+    /// address, [`crate::lite`]); empty: lite is off.
+    pub lite: Vec<SocketAddr>,
 }
 
 impl DaemonConfig {
@@ -89,6 +92,7 @@ impl DaemonConfig {
             drop_base: None,
             operator_projects: Vec::new(),
             term_cmd: None,
+            lite: Vec::new(),
         }
     }
 }
@@ -140,17 +144,43 @@ struct Offer {
     tx: mpsc::Sender<Approval>,
 }
 
-struct Conn {
-    device: String,
-    name: String,
-    kind: StreamKind,
-    mode: Mode,
-    since: u64,
-    conn: Connection,
+/// How the daemon closes a live connection, whatever its transport.
+#[derive(Clone)]
+pub(crate) enum Closer {
+    Iroh(Connection),
+    /// A lite connection's pump closes it with this code and reason.
+    Lite(watch::Sender<Option<(u32, String)>>),
+}
+
+impl Closer {
+    pub(crate) fn close(&self, code: u32, reason: &str) {
+        match self {
+            Closer::Iroh(c) => c.close(VarInt::from_u32(code), reason.as_bytes()),
+            Closer::Lite(tx) => {
+                let _ = tx.send(Some((code, reason.to_string())));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ConnId {
+    Iroh(usize),
+    Lite(u64),
+}
+
+pub(crate) struct Conn {
+    pub(crate) device: String,
+    pub(crate) name: String,
+    pub(crate) kind: StreamKind,
+    pub(crate) mode: Mode,
+    pub(crate) since: u64,
+    pub(crate) transport: &'static str,
+    pub(crate) closer: Closer,
 }
 
 #[derive(Default)]
-struct Limiter {
+pub(crate) struct Limiter {
     peers: HashMap<EndpointId, Vec<Instant>>,
     all: Vec<Instant>,
 }
@@ -165,7 +195,7 @@ impl Limiter {
         });
     }
 
-    fn check(&mut self, peer: EndpointId, now: Instant) -> Result<(), String> {
+    pub(crate) fn check(&mut self, peer: EndpointId, now: Instant) -> Result<(), String> {
         self.prune(now);
         if self
             .peers
@@ -178,27 +208,39 @@ impl Limiter {
         Ok(())
     }
 
-    fn fail(&mut self, peer: EndpointId, now: Instant) {
+    pub(crate) fn fail(&mut self, peer: EndpointId, now: Instant) {
         self.peers.entry(peer).or_default().push(now);
         self.all.push(now);
     }
 }
 
-struct Inner {
-    tunnel: Tunnel,
-    cfg: DaemonConfig,
+pub(crate) struct Inner {
+    pub(crate) tunnel: Tunnel,
+    pub(crate) cfg: DaemonConfig,
     devices: Mutex<(Devices, Option<SystemTime>)>,
-    conns: Mutex<HashMap<usize, Conn>>,
+    pub(crate) conns: Mutex<HashMap<ConnId, Conn>>,
     offers: Mutex<Vec<Offer>>,
-    limiter: Mutex<Limiter>,
+    pub(crate) limiter: Mutex<Limiter>,
     next_offer: AtomicU64,
-    stopped: watch::Sender<bool>,
+    pub(crate) stopped: watch::Sender<bool>,
+    /// The host key's seed: the lite transport's Noise static key.
+    pub(crate) host_seed: [u8; 32],
+    /// The addresses the lite listeners are bound to.
+    pub(crate) lite_addrs: Mutex<Vec<SocketAddr>>,
+    pub(crate) lite: crate::lite::LiteState,
+}
+
+impl Inner {
+    /// Is `id` in the allowlist at all (expired or not)?
+    pub(crate) fn devices_has(&self, id: &str) -> bool {
+        self.devices.lock().unwrap().0.get(id).is_some()
+    }
 }
 
 /// A running daemon. Cheap to clone.
 #[derive(Clone)]
 pub struct Daemon {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// `tunnel status` of a running daemon.
@@ -209,6 +251,8 @@ pub struct Status {
     pub ticket: String,
     pub relay: String,
     pub ssh: bool,
+    /// Where the lite transport listens (empty: off).
+    pub lite: Vec<String>,
     pub pairing_offers: usize,
     pub connections: Vec<ConnStatus>,
 }
@@ -220,6 +264,8 @@ pub struct ConnStatus {
     pub kind: String,
     pub mode: Mode,
     pub since: u64,
+    /// `iroh` or `lite`.
+    pub transport: String,
 }
 
 fn mtime(p: &std::path::Path) -> Option<SystemTime> {
@@ -227,7 +273,7 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
 }
 
 /// Random bytes (iroh's key generator is the crate's CSPRNG).
-fn random_bytes() -> [u8; 32] {
+pub(crate) fn random_bytes() -> [u8; 32] {
     iroh::SecretKey::generate().to_bytes()
 }
 
@@ -258,7 +304,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// A device name as shown: printable, at most 64 characters.
-fn clean_name(n: &str) -> String {
+pub(crate) fn clean_name(n: &str) -> String {
     let n: String = n
         .trim()
         .chars()
@@ -277,7 +323,8 @@ impl Daemon {
     /// and starts accepting.
     pub async fn start(cfg: DaemonConfig) -> Result<Daemon> {
         cfg.dir.ensure()?;
-        let key = crate::load_or_create_secret_key(&cfg.dir.host_key())?;
+        let host_seed = crate::keys::load_or_create_key_bytes(&cfg.dir.host_key())?;
+        let key = iroh::SecretKey::from_bytes(&host_seed);
         let path = cfg.dir.devices();
         let devices = Devices::load(&path)?;
         let tunnel = Tunnel::bind(
@@ -295,6 +342,17 @@ impl Daemon {
             // when the relays cannot be reached.
             let _ = tokio::time::timeout(Duration::from_secs(10), tunnel.online()).await;
         }
+        let mut listeners = Vec::new();
+        for addr in &cfg.lite {
+            let l = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding the lite transport on {addr}"))?;
+            listeners.push(l);
+        }
+        let lite_addrs = listeners
+            .iter()
+            .filter_map(|l| l.local_addr().ok())
+            .collect();
         let (stopped, _) = watch::channel(false);
         let inner = Arc::new(Inner {
             tunnel,
@@ -305,10 +363,16 @@ impl Daemon {
             limiter: Mutex::new(Limiter::default()),
             next_offer: AtomicU64::new(1),
             stopped,
+            host_seed,
+            lite_addrs: Mutex::new(lite_addrs),
+            lite: crate::lite::LiteState::default(),
         });
         let d = Daemon { inner };
         d.log(Event::new("up").device(d.id().to_string()));
         tokio::spawn(accept_loop(d.clone()));
+        for l in listeners {
+            tokio::spawn(crate::lite::listen(d.clone(), l));
+        }
         tokio::spawn(tick_loop(d.clone()));
         Ok(d)
     }
@@ -325,12 +389,35 @@ impl Daemon {
         &self.inner.cfg
     }
 
-    fn log(&self, e: Event) {
+    /// The addresses the lite transport listens on (empty: off).
+    pub fn lite_addrs(&self) -> Vec<SocketAddr> {
+        self.inner.lite_addrs.lock().unwrap().clone()
+    }
+
+    /// Where a lite device dials: [`Daemon::lite_addrs`], with an
+    /// all-interfaces bind expanded to this machine's LAN addresses.
+    pub fn lite_dial_addrs(&self) -> Vec<SocketAddr> {
+        let mut out = Vec::new();
+        for a in self.lite_addrs() {
+            if a.ip().is_unspecified() {
+                out.extend(
+                    crate::lite::lan_addrs()
+                        .into_iter()
+                        .map(|ip| SocketAddr::new(ip, a.port())),
+                );
+            } else {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn log(&self, e: Event) {
         let _ = log_event(&self.inner.cfg.dir.log(), &e);
     }
 
     /// The allowlisted, unexpired device with this id.
-    fn device(&self, id: &str) -> Option<Device> {
+    pub(crate) fn device(&self, id: &str) -> Option<Device> {
         let g = self.inner.devices.lock().unwrap();
         g.0.get(id).filter(|d| !d.expired(now())).cloned()
     }
@@ -345,7 +432,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn enforce(&self) {
+    pub(crate) fn enforce(&self) {
         let t = now();
         let devices = self.inner.devices.lock().unwrap().0.clone();
         let mut conns = self.inner.conns.lock().unwrap();
@@ -360,7 +447,7 @@ impl Daemon {
             };
             match why {
                 Some((code, reason)) => {
-                    c.conn.close(VarInt::from_u32(code), reason.as_bytes());
+                    c.closer.close(code, reason);
                     let _ = log_event(
                         &self.inner.cfg.dir.log(),
                         &Event::new("disconnect")
@@ -415,6 +502,7 @@ impl Daemon {
                 kind: c.kind.to_string(),
                 mode: c.mode,
                 since: c.since,
+                transport: c.transport.to_string(),
             })
             .collect();
         connections.sort_by_key(|c| c.since);
@@ -433,6 +521,7 @@ impl Daemon {
             ticket: self.ticket().encode(),
             relay,
             ssh: self.inner.cfg.ssh,
+            lite: self.lite_addrs().iter().map(|a| a.to_string()).collect(),
             pairing_offers: self.inner.offers.lock().unwrap().len(),
             connections,
         }
@@ -444,8 +533,7 @@ impl Daemon {
             return;
         }
         for c in self.inner.conns.lock().unwrap().values() {
-            c.conn
-                .close(VarInt::from_u32(CLOSE_SHUTDOWN), b"host daemon stopped");
+            c.closer.close(CLOSE_SHUTDOWN, "host daemon stopped");
         }
         self.log(Event::new("down"));
         self.inner.tunnel.close().await;
@@ -573,7 +661,7 @@ async fn handle_conn(d: Daemon, conn: Connection) {
         (Err(why), _) => return refuse(&d, &conn, kind, &why),
         (Ok(()), None) => return refuse(&d, &conn, kind, "not paired"),
     };
-    let id = conn.stable_id();
+    let id = ConnId::Iroh(conn.stable_id());
     d.inner.conns.lock().unwrap().insert(
         id,
         Conn {
@@ -582,7 +670,8 @@ async fn handle_conn(d: Daemon, conn: Connection) {
             kind,
             mode: dev.mode,
             since: now(),
-            conn: conn.clone(),
+            transport: "iroh",
+            closer: Closer::Iroh(conn.clone()),
         },
     );
     d.log(
@@ -715,42 +804,8 @@ async fn handle_stream(
         #[cfg(not(unix))]
         StreamKind::Fwd => Ok(()),
         StreamKind::Operator => {
-            // The mode now, not at connect time.
-            let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
-                return Ok(());
-            };
-            let mut cmd = tokio::process::Command::new(&d.inner.cfg.exe);
-            cmd.args(operator_args(&d.inner.cfg, mode));
-            cmd.env(DEVICE_ENV, format!("{} ({})", dev.name, short_id(&dev.id)));
-            for k in ["JG_AGENT", "JG_ROLE", "JG_ROOT", "JG_KIND"] {
-                cmd.env_remove(k);
-            }
-            let mut child = cmd
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .context("starting the operator server")?;
-            d.log(
-                Event::new("operator")
-                    .device(&dev.id)
-                    .name(&dev.name)
-                    .kind(kind)
-                    .mode(mode),
-            );
-            let mut stdin = child.stdin.take().context("stdin")?;
-            let mut stdout = child.stdout.take().context("stdout")?;
-            let up = async {
-                let _ = tokio::io::copy(&mut r, &mut stdin).await;
-                drop(stdin);
-            };
-            let down = async {
-                let _ = tokio::io::copy(&mut stdout, &mut send).await;
-                let _ = send.finish();
-            };
-            tokio::join!(up, down);
-            let _ = child.wait().await;
+            serve_operator(d, dev, r, &mut send).await?;
+            let _ = send.finish();
             Ok(())
         }
         #[cfg(unix)]
@@ -778,6 +833,56 @@ async fn handle_stream(
         }
         StreamKind::Pair => Ok(()),
     }
+}
+
+/// Runs an operator server for `dev` (in its mode now, not at connect
+/// time) between `r` and `w`, whatever the transport.
+pub(crate) async fn serve_operator<R, W>(
+    d: &Daemon,
+    dev: &Device,
+    mut r: R,
+    w: &mut W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
+        return Ok(());
+    };
+    let mut cmd = tokio::process::Command::new(&d.inner.cfg.exe);
+    cmd.args(operator_args(&d.inner.cfg, mode));
+    cmd.env(DEVICE_ENV, format!("{} ({})", dev.name, short_id(&dev.id)));
+    for k in ["JG_AGENT", "JG_ROLE", "JG_ROOT", "JG_KIND"] {
+        cmd.env_remove(k);
+    }
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting the operator server")?;
+    d.log(
+        Event::new("operator")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(StreamKind::Operator)
+            .mode(mode),
+    );
+    let mut stdin = child.stdin.take().context("stdin")?;
+    let mut stdout = child.stdout.take().context("stdout")?;
+    let up = async {
+        let _ = tokio::io::copy(&mut r, &mut stdin).await;
+        drop(stdin);
+    };
+    let down = async {
+        let _ = tokio::io::copy(&mut stdout, w).await;
+        let _ = tokio::io::AsyncWriteExt::flush(w).await;
+    };
+    tokio::join!(up, down);
+    let _ = child.wait().await;
+    Ok(())
 }
 
 /// The variable an operator stream's server finds the device in, for its
@@ -1038,7 +1143,6 @@ pub(crate) fn exit_code(s: std::process::ExitStatus) -> i32 {
 
 async fn handle_pair(d: &Daemon, conn: Connection) {
     let peer = conn.remote_id();
-    let peer_s = peer.to_string();
     if let Err(why) = d.inner.limiter.lock().unwrap().check(peer, Instant::now()) {
         return refuse(d, &conn, StreamKind::Pair, &why);
     }
@@ -1056,8 +1160,19 @@ async fn handle_pair(d: &Daemon, conn: Connection) {
             Ok(Ok(req)) => req,
             _ => return refuse(d, &conn, StreamKind::Pair, "bad pair request"),
         };
+    let reply = decide_pair(d, peer, req).await;
+    let _ = wire::write_json(&mut send, &reply).await;
+    let _ = send.finish();
+    // Let the device read the reply and close first.
+    let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+}
+
+/// Checks a pair request's code and asks the host to approve `peer`
+/// (any transport): the reply to send back.
+pub(crate) async fn decide_pair(d: &Daemon, peer: EndpointId, req: PairRequest) -> PairReply {
+    let peer_s = peer.to_string();
     let name = clean_name(&req.name);
-    let reply = match d.claim_offer(peer, &req.code) {
+    match d.claim_offer(peer, &req.code) {
         Err(why) => {
             d.log(
                 Event::new("refuse")
@@ -1127,11 +1242,7 @@ async fn handle_pair(d: &Daemon, conn: Connection) {
                 }
             }
         }
-    };
-    let _ = wire::write_json(&mut send, &reply).await;
-    let _ = send.finish();
-    // Let the device read the reply and close first.
-    let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
+    }
 }
 
 // ---- client side -------------------------------------------------------

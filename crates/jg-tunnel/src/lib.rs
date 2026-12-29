@@ -11,6 +11,7 @@
 //! - [`daemon`]: the host daemon (`jonggrang tunnel up`) and pairing.
 //! - [`ctl`]: the daemon's local control socket (unix).
 //! - [`fwd`]: reverse unix-socket forwards (local MCP) and the client link.
+//! - [`lite`]: the lite transport (TCP/WebSocket + Noise) for embedded clients.
 
 pub mod client;
 #[cfg(unix)]
@@ -19,6 +20,7 @@ pub mod daemon;
 #[cfg(unix)]
 pub mod fwd;
 pub mod keys;
+pub mod lite;
 pub mod mode;
 pub mod proto;
 pub mod store;

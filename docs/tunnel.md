@@ -39,10 +39,10 @@ everything for now ([Modes](#modes-in-practice)).
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--project P]… [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--project P]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, connected devices |
-| `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry |
+| `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
 | `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)) |
 | `jonggrang tunnel connect <machine> --ssh\|--operator` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)); `--operator`: to its operator server instead (MCP JSON-RPC in this device's mode, [Client protocol](protocol.md)). Exit 255 for a transport failure or refusal |
 | `jonggrang tunnel machines` | the hosts this machine joined (client side) |
@@ -276,6 +276,46 @@ The tests `ssh_proxy_reaches_the_local_sshd_for_full_devices_only` and
 `ssh_proxy_refused_when_the_host_has_ssh_off` (jg-tunnel, relays off) run
 the proxy against a TCP echo server standing in for sshd;
 `tunnel_ssh_*` (jg-cli) cover the config block and the Include handling.
+
+## Lite devices
+
+Devices that cannot run iroh (ESP32-class boards) reach the daemon over
+the lite transport: plain TCP, or WebSocket on the same port, with a
+`Noise_IK` handshake on the device's ed25519 key
+([Client protocol: Lite transport](protocol.md#lite-transport-embedded-clients)).
+
+```bash
+# on the host
+jonggrang tunnel up --lite                    # this machine's LAN/VPN addresses, port 7394
+jonggrang tunnel up --lite 100.101.1.2:9000   # one address (e.g. a Tailscale IP)
+jonggrang tunnel pair --lite --mode read-only # code, host id, addresses; then approve as usual
+```
+
+- **Off by default.** Bare `--lite` binds each of this machine's IPv4
+  addresses on a LAN or VPN range (RFC 1918, 100.64/10, link-local),
+  never `0.0.0.0`; with none it refuses and asks for an address. An
+  explicit `0.0.0.0`, `::` or public address is accepted with a warning.
+  `tunnel status` lists the lite addresses and each connection's
+  transport (`iroh` or `lite`).
+- **What a lite device may open:** the operator stream (JSON-RPC, in its
+  mode) and pairing. No term, exec, ssh, candi or fwd streams.
+- **Pairing:** `tunnel pair --lite` prints the one-time code, the host id
+  and the addresses (TCP, or `ws://ADDRESS/jonggrang-lite/1`) to give the
+  device; the device sends the usual pair request over lite and you
+  approve it here or in candi. It needs a daemon started with `--lite`.
+- **Same rules as iroh:** the device allowlist, modes, expiry, pairing
+  rate limits and `tunnel log` events (refusals are marked `lite:`);
+  `revoke`, `mode` and expiry close live lite connections at once.
+
+Security model of lite: it is for a LAN or a VPN you trust to route it.
+There is no NAT traversal and no relay; anyone who can reach the port can
+attempt a handshake, which proves the device key and the host key
+(Noise_IK, ChaCha20-Poly1305 records), so they can still do nothing
+without being paired. There is no TLS: on WebSocket, Noise is the only
+encryption, so a browser page served over https cannot use `ws://`. The
+Hello can be replayed (as in any IK handshake) but a replay cannot finish
+the handshake; the host acts only on the first data record and drops a
+Hello whose ephemeral key it saw in the last 10 minutes.
 
 ## Security model
 
@@ -603,15 +643,14 @@ Plan: a lightweight transport that carries the same `proto` layer:
 Step 1 is done: `jonggrang-sdk-core` (`no_std`) carries the protocol
 types and the lite handshake, `Noise_IK_25519_ChaChaPoly_SHA256` over plain
 TCP on the LAN or a VPN, no relay ([Lite transport](protocol.md#lite-transport-embedded-clients),
-[SDKs: core crate](sdk.md#core-crate-no_std)). Next: the C SDK and the
-host-side listener.
+[SDKs: core crate](sdk.md#core-crate-no_std)). Step 2 is done: the daemon
+serves lite on TCP and WebSocket with `tunnel up --lite`
+([Lite devices](#lite-devices)). Next: the C SDK.
 
 A rough budget for the device side: Noise with ChaCha20-Poly1305 plus a TLS
-WebSocket client fits in tens of KB of RAM. The host-side listener for this
-transport is a later step. iroh 1.7 also has an
-`unstable-custom-transports` feature (`Builder::add_custom_transport`) that
-might let the host accept these clients inside the same endpoint; worth a
-look when that step starts.
+WebSocket client fits in tens of KB of RAM. The host-side listener is its
+own tokio TCP listener (`jg-tunnel/src/lite.rs`) beside the iroh endpoint;
+iroh 1.7's `unstable-custom-transports` was not used, being unstable.
 
 ## Plan
 

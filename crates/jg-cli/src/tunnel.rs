@@ -34,6 +34,9 @@ use jg_tunnel::store::{self, Event, Machine, Machines, TunnelDir};
 use jg_tunnel::{Relay, Ticket};
 use serde_json::{json, Value};
 
+/// `tunnel up --lite` without an address: this machine's LAN/VPN addresses.
+const LITE_LAN: &str = "lan";
+
 /// How long a `tunnel pair` code stays valid.
 pub const PAIR_TTL_SECS: u64 = 600;
 
@@ -72,6 +75,18 @@ pub enum TunnelCmd {
         /// `operator.projects` in the global team file, else every project.
         #[arg(long = "project", value_name = "PATH")]
         project: Vec<String>,
+        /// Also serve the lite transport (TCP and WebSocket, for embedded
+        /// devices on the LAN or a VPN; no NAT traversal). Bare `--lite`
+        /// listens on this machine's LAN/VPN addresses, port 7394; give
+        /// IP or IP:PORT to choose. A public or 0.0.0.0 address must be
+        /// given explicitly and prints a warning.
+        #[arg(
+            long,
+            value_name = "ADDR[:PORT]",
+            num_args = 0..=1,
+            default_missing_value = LITE_LAN
+        )]
+        lite: Option<String>,
     },
     /// Stop the daemon; with --service also stop and remove the user service.
     Down {
@@ -95,6 +110,11 @@ pub enum TunnelCmd {
         /// $CANDI_SESSION, else `default`).
         #[arg(long, value_name = "SESSION")]
         session: Option<String>,
+        /// Pair a lite (embedded) device: prints the code, the host id and
+        /// the addresses the device dials, no iroh ticket. Needs a daemon
+        /// started with `tunnel up --lite`.
+        #[arg(long)]
+        lite: bool,
     },
     /// On another machine: pair it with the host of <ticket> (the host
     /// runs `tunnel pair`) and save that host as a tunnel machine.
@@ -211,14 +231,26 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             ssh_port,
             service: svc,
             project,
+            lite,
         } => {
             refuse_agent("up")?;
             let ssh = (!no_ssh).then_some(ssh_port);
             let projects = project_paths(&project)?;
-            if svc {
-                return service::install(&up_args(&relay, no_relay, ssh, &projects), json);
+            // Resolved now so a bad address fails before a service is installed.
+            let lite_addrs = match lite.as_deref() {
+                Some(spec) => resolve_lite(spec, &jg_tunnel::lite::lan_addrs())?,
+                None => Vec::new(),
+            };
+            for w in lite_warnings(&lite_addrs) {
+                eprintln!("warning: {w}");
             }
-            up(relay, no_relay, ssh, projects, json)
+            if svc {
+                return service::install(
+                    &up_args(&relay, no_relay, ssh, &projects, lite.as_deref()),
+                    json,
+                );
+            }
+            up(relay, no_relay, ssh, projects, lite_addrs, json)
         }
         TunnelCmd::Down { service: svc } => {
             refuse_agent("down")?;
@@ -229,9 +261,10 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             mode,
             expires,
             session,
+            lite,
         } => {
             refuse_agent("pair")?;
-            pair(&mode, expires.as_deref(), session, json)
+            pair(&mode, expires.as_deref(), session, lite, json)
         }
         TunnelCmd::Join {
             ticket,
@@ -273,12 +306,14 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
 }
 
 /// The `tunnel up` flags a service runs with (`ssh`: the sshd port, `None`
-/// for `--no-ssh`).
+/// for `--no-ssh`; `lite`: the `--lite` value as given, `lan` for bare
+/// `--lite`, so the service resolves LAN addresses when it starts).
 pub fn up_args(
     relay: &[String],
     no_relay: bool,
     ssh: Option<u16>,
     projects: &[String],
+    lite: Option<&str>,
 ) -> Vec<String> {
     let mut v = vec!["tunnel".to_string(), "up".to_string()];
     for r in relay {
@@ -300,7 +335,61 @@ pub fn up_args(
         v.push("--project".into());
         v.push(p.clone());
     }
+    match lite {
+        None => {}
+        Some(LITE_LAN) => v.push("--lite".into()),
+        Some(a) => {
+            v.push("--lite".into());
+            v.push(a.to_string());
+        }
+    }
     v
+}
+
+/// The addresses `tunnel up --lite <spec>` binds: `lan` is each of `lan`
+/// (this machine's LAN/VPN addresses) on the default port; otherwise one
+/// IP or IP:PORT.
+fn resolve_lite(spec: &str, lan: &[std::net::IpAddr]) -> Result<Vec<std::net::SocketAddr>> {
+    use std::net::SocketAddr;
+    let port = jg_tunnel::lite::DEFAULT_PORT;
+    if spec == LITE_LAN {
+        if lan.is_empty() {
+            bail!(
+                "--lite: this machine has no LAN or VPN address; give one explicitly, \
+                 e.g. --lite 192.168.1.10 or --lite 127.0.0.1:{port}"
+            );
+        }
+        return Ok(lan.iter().map(|ip| SocketAddr::new(*ip, port)).collect());
+    }
+    if let Ok(a) = spec.parse::<SocketAddr>() {
+        return Ok(vec![a]);
+    }
+    if let Ok(ip) = spec.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    bail!("--lite {spec:?}: give an IP address or IP:PORT, e.g. 192.168.1.10:{port}")
+}
+
+/// Warnings for lite addresses outside LAN/VPN ranges: lite has no NAT
+/// traversal and is meant for networks you trust to route it.
+fn lite_warnings(addrs: &[std::net::SocketAddr]) -> Vec<String> {
+    addrs
+        .iter()
+        .filter_map(|a| {
+            let ip = a.ip();
+            if ip.is_unspecified() {
+                Some(format!(
+                    "the lite transport listens on {a}: every interface, public ones included"
+                ))
+            } else if !jg_tunnel::lite::is_private(ip) {
+                Some(format!(
+                    "the lite transport listens on the public address {a}; it is meant for a LAN or VPN"
+                ))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// `--project` paths made absolute (a service runs from another dir).
@@ -337,9 +426,11 @@ fn up(
     no_relay: bool,
     ssh: Option<u16>,
     projects: Vec<String>,
+    lite: Vec<std::net::SocketAddr>,
     json: bool,
 ) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
+    cfg.lite = lite;
     cfg.operator_projects = projects.into_iter().map(Into::into).collect();
     cfg.relay = relay_of(&relay, no_relay)?;
     // n0's DNS lookup only with n0's relays: a self-hosted setup does not
@@ -355,8 +446,13 @@ fn up(
     ctl::run_foreground(cfg, |st| {
         let v = serde_json::to_value(st).unwrap_or(Value::Null);
         print(json, &v, || {
+            let lite = if st.lite.is_empty() {
+                String::new()
+            } else {
+                format!("\n  lite:    {}", st.lite.join(", "))
+            };
             format!(
-                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  ticket:  {}\n\
+                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  ticket:  {}{lite}\n\
                  Pair a device: jonggrang tunnel pair",
                 st.node_id, st.relay, st.ticket
             )
@@ -413,15 +509,23 @@ fn status(json: bool) -> Result<i32> {
             if v["ssh"].as_bool() == Some(true) { "on" } else { "off" },
             v["ticket"].as_str().unwrap_or(""),
         );
+        let lite: Vec<&str> = v["lite"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !lite.is_empty() {
+            s.push_str(&format!("\n  lite:    {}", lite.join(", ")));
+        }
         let conns = v["connections"].as_array().cloned().unwrap_or_default();
         s.push_str(&format!("\n  connected: {}", conns.len()));
         for c in conns {
             s.push_str(&format!(
-                "\n    {} ({}) {} {}",
+                "\n    {} ({}) {} {} {}",
                 c["name"].as_str().unwrap_or(""),
                 short(c["device"].as_str().unwrap_or("")),
                 c["kind"].as_str().unwrap_or(""),
                 c["mode"].as_str().unwrap_or(""),
+                c["transport"].as_str().unwrap_or("iroh"),
             ));
         }
         s
@@ -433,7 +537,13 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
-fn pair(mode: &str, expires: Option<&str>, session: Option<String>, json: bool) -> Result<i32> {
+fn pair(
+    mode: &str,
+    expires: Option<&str>,
+    session: Option<String>,
+    lite: bool,
+    json: bool,
+) -> Result<i32> {
     let mode: Mode = mode.parse()?;
     let expires = match expires {
         Some(e) => store::parse_duration(e)?,
@@ -441,7 +551,9 @@ fn pair(mode: &str, expires: Option<&str>, session: Option<String>, json: bool) 
     };
     let d = dir()?;
     let mut c = ctl::Client::connect(&d.ctl_socket())?;
-    c.send(&json!({"op": "pair", "mode": mode, "expires": expires, "ttl": PAIR_TTL_SECS}))?;
+    c.send(&json!({
+        "op": "pair", "mode": mode, "expires": expires, "ttl": PAIR_TTL_SECS, "lite": lite,
+    }))?;
     let offer = c
         .recv()?
         .ok_or_else(|| anyhow!("the tunnel daemon closed the control socket"))?;
@@ -451,6 +563,22 @@ fn pair(mode: &str, expires: Option<&str>, session: Option<String>, json: bool) 
     let code = offer["code"].as_str().unwrap_or_default().to_string();
     let ticket = offer["ticket"].as_str().unwrap_or_default().to_string();
     print(json, &offer, || {
+        if lite {
+            let addrs: Vec<&str> = offer["lite"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            return format!(
+                "Pairing a lite device as {mode} (code valid {} minutes).\n  code:    {code}\n  \
+                 host id: {}\n  address: {}\n\
+                 Give the device the code, the host id and an address (TCP, or WebSocket at \
+                 ws://ADDRESS{}).\nWaiting for it…",
+                PAIR_TTL_SECS / 60,
+                offer["host_id"].as_str().unwrap_or_default(),
+                addrs.join(", "),
+                jg_tunnel::lite::WS_PATH,
+            );
+        }
         format!(
             "Pairing a device as {mode} (code valid {} minutes).\n  ticket: {ticket}\n  code:   {code}\n\
              On the device run:\n  jonggrang tunnel join {ticket} --code {code}\n\
@@ -803,14 +931,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tunnel_up_args_round_trip_for_the_service() {
-        assert_eq!(up_args(&[], false, Some(22), &[]), ["tunnel", "up"]);
+    fn tunnel_lite_addresses_resolve_and_warn() {
+        let lan: Vec<std::net::IpAddr> = vec!["192.168.1.5".parse().unwrap()];
         assert_eq!(
-            up_args(&["https://r.example/".into()], false, None, &[]),
+            resolve_lite(LITE_LAN, &lan).unwrap(),
+            ["192.168.1.5:7394".parse().unwrap()]
+        );
+        assert!(
+            resolve_lite(LITE_LAN, &[]).is_err(),
+            "no LAN: explicit address needed"
+        );
+        assert_eq!(
+            resolve_lite("10.1.2.3", &[]).unwrap(),
+            ["10.1.2.3:7394".parse().unwrap()]
+        );
+        assert_eq!(
+            resolve_lite("127.0.0.1:9000", &[]).unwrap(),
+            ["127.0.0.1:9000".parse().unwrap()]
+        );
+        assert_eq!(
+            resolve_lite("[::1]", &[]).unwrap(),
+            ["[::1]:7394".parse().unwrap()]
+        );
+        assert!(resolve_lite("box.local", &[]).is_err());
+        assert!(lite_warnings(&["192.168.1.5:7394".parse().unwrap()]).is_empty());
+        assert!(lite_warnings(&["100.64.0.9:7394".parse().unwrap()]).is_empty());
+        assert_eq!(lite_warnings(&["0.0.0.0:7394".parse().unwrap()]).len(), 1);
+        assert_eq!(lite_warnings(&["8.8.8.8:7394".parse().unwrap()]).len(), 1);
+        assert_eq!(
+            up_args(&[], false, Some(22), &[], Some(LITE_LAN)),
+            ["tunnel", "up", "--lite"]
+        );
+        assert_eq!(
+            up_args(&[], false, Some(22), &[], Some("10.0.0.2")),
+            ["tunnel", "up", "--lite", "10.0.0.2"]
+        );
+    }
+
+    #[test]
+    fn tunnel_up_args_round_trip_for_the_service() {
+        assert_eq!(up_args(&[], false, Some(22), &[], None), ["tunnel", "up"]);
+        assert_eq!(
+            up_args(&["https://r.example/".into()], false, None, &[], None),
             ["tunnel", "up", "--relay", "https://r.example/", "--no-ssh"]
         );
         assert_eq!(
-            up_args(&[], true, Some(2222), &["/p".into()]),
+            up_args(&[], true, Some(2222), &["/p".into()], None),
             [
                 "tunnel",
                 "up",
@@ -903,6 +1069,18 @@ mod tests {
             }
         ));
         assert!(T::try_parse_from(["t", "connect", "box", "--ssh", "--operator"]).is_err());
+        let t = T::try_parse_from(["t", "up", "--lite"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { lite: Some(ref l), .. } if l == LITE_LAN));
+        let t = T::try_parse_from(["t", "up", "--lite", "--no-ssh"]).unwrap();
+        assert!(
+            matches!(t.c, TunnelCmd::Up { lite: Some(ref l), no_ssh: true, .. } if l == LITE_LAN)
+        );
+        let t = T::try_parse_from(["t", "up", "--lite", "10.0.0.2:9000"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { lite: Some(ref l), .. } if l == "10.0.0.2:9000"));
+        let t = T::try_parse_from(["t", "up"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { lite: None, .. }));
+        let t = T::try_parse_from(["t", "pair", "--lite"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Pair { lite: true, .. }));
         let t = T::try_parse_from(["t", "up", "--project", "/a", "--project", "/b"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Up { ref project, .. } if project.len() == 2));
         let t = T::try_parse_from(["t", "join", "jgt1x", "--ssh-config"]).unwrap();

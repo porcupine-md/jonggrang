@@ -1,0 +1,306 @@
+//! The lite transport against the real daemon, in one process (relays off,
+//! lite on 127.0.0.1:0).
+
+use super::*;
+use crate::daemon::{Answer, DaemonConfig};
+use crate::mode::Mode;
+use crate::store::{read_log, Devices, TunnelDir};
+use crate::Relay;
+use jonggrang_sdk_core::lite::ed25519_public;
+use std::path::PathBuf;
+
+struct Host {
+    _t: tempfile::TempDir,
+    _bin: tempfile::TempDir,
+    d: Daemon,
+    dir: TunnelDir,
+    addr: SocketAddr,
+}
+
+impl Host {
+    fn id(&self) -> [u8; 32] {
+        *self.d.id().as_bytes()
+    }
+}
+
+/// A fake `jonggrang` for operator streams: prints its argv, then echoes
+/// stdin.
+fn fake_operator(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("fake-jonggrang");
+    std::fs::write(&p, "#!/bin/sh\necho \"$*\"\nexec cat\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+async fn host() -> Host {
+    let t = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let dir = TunnelDir::new(t.path().join("tunnel"));
+    let mut cfg = DaemonConfig::new(dir.clone());
+    cfg.relay = Relay::Disabled;
+    cfg.address_lookup = false;
+    cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.approve_timeout = Duration::from_secs(10);
+    cfg.exe = fake_operator(bin.path());
+    cfg.lite = vec!["127.0.0.1:0".parse().unwrap()];
+    let d = Daemon::start(cfg).await.unwrap();
+    let addr = d.lite_addrs()[0];
+    assert_ne!(addr.port(), 0);
+    Host {
+        _t: t,
+        _bin: bin,
+        d,
+        dir,
+        addr,
+    }
+}
+
+fn hex(seed: &[u8; 32]) -> String {
+    data_encoding::HEXLOWER.encode(&ed25519_public(seed))
+}
+
+fn events(h: &Host, kind: &str) -> Vec<Event> {
+    read_log(&h.dir.log(), None)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == kind)
+        .collect()
+}
+
+/// Pairs a fresh device key over lite (`websocket` or TCP) as `mode`.
+async fn pair(h: &Host, mode: Mode, websocket: bool) -> [u8; 32] {
+    let mut o = h.d.offer_pair(mode, None, Duration::from_secs(60));
+    let code = o.code.clone();
+    let approver = tokio::spawn(async move {
+        let a = o.requests.recv().await.unwrap();
+        let name = a.name.clone();
+        a.answer(Answer::Approve);
+        name
+    });
+    let seed = random_bytes();
+    let mut c = LiteClient::dial(h.addr, websocket, &seed, &h.id(), StreamKind::Pair)
+        .await
+        .unwrap();
+    c.send(format!("{{\"code\":\"{code}\",\"name\":\"esp32\\u0007\"}}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut pending = Vec::new();
+    let line = c.read_line(&mut pending).await.unwrap();
+    let reply: PairReply = serde_json::from_str(&line).unwrap();
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.mode, Some(mode));
+    assert_eq!(approver.await.unwrap(), "esp32");
+    c.close().await;
+    let devices = Devices::load(&h.dir.devices()).unwrap();
+    let dev = devices
+        .get(&hex(&seed))
+        .expect("device saved under its hex id");
+    assert_eq!((dev.name.as_str(), dev.mode), ("esp32", mode));
+    seed
+}
+
+const PING: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+
+#[tokio::test]
+async fn lite_pair_connect_operator_and_revoke_over_tcp_and_websocket() {
+    let h = host().await;
+    for websocket in [false, true] {
+        let seed = pair(&h, Mode::Control, websocket).await;
+        let mut c = LiteClient::dial(h.addr, websocket, &seed, &h.id(), StreamKind::Operator)
+            .await
+            .unwrap();
+        c.send(PING).await.unwrap();
+        let mut pending = Vec::new();
+        let argv = c.read_line(&mut pending).await.unwrap();
+        assert_eq!(argv, "mcp --operator --mode control");
+        let echo = c.read_line(&mut pending).await.unwrap();
+        assert!(echo.contains("\"ping\""), "{echo}");
+        // A large message crosses several records both ways.
+        let big = format!("{}\n", "x".repeat(100_000));
+        c.send(big.as_bytes()).await.unwrap();
+        let back = c.read_line(&mut pending).await.unwrap();
+        assert_eq!(back.len(), 100_000);
+        let st = h.d.status();
+        assert!(st
+            .connections
+            .iter()
+            .any(|x| x.transport == "lite" && x.device == hex(&seed)));
+
+        // Revoke: the live lite connection gets a close record, code 2.
+        let path = h.dir.devices();
+        let mut devices = Devices::load(&path).unwrap();
+        devices.remove(&hex(&seed)).unwrap();
+        devices.save(&path).unwrap();
+        h.d.reload().unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match c.recv().await.unwrap() {
+                    Received::Data(_) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, Received::Close(2, "revoked by the host".into()));
+        // And it cannot come back.
+        let err = LiteClient::dial(h.addr, websocket, &seed, &h.id(), StreamKind::Operator)
+            .await
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("not paired"), "{err:#}");
+    }
+    let connects = events(&h, "connect");
+    assert_eq!(connects.len(), 2);
+    assert!(connects[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .starts_with("lite from"));
+    assert_eq!(events(&h, "pair").len(), 2);
+    assert_eq!(events(&h, "operator").len(), 2);
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn wrong_keys_are_refused() {
+    let h = host().await;
+    // An unpaired device key: a refusal in the handshake reply.
+    let stranger = random_bytes();
+    let err = LiteClient::dial(h.addr, false, &stranger, &h.id(), StreamKind::Operator)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{err:#}").contains("not paired"), "{err:#}");
+    // The wrong host key: the host cannot decrypt the hello and drops it.
+    let seed = pair(&h, Mode::Full, false).await;
+    let other_host = ed25519_public(&random_bytes());
+    let err = LiteClient::dial(h.addr, true, &seed, &other_host, StreamKind::Operator)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{err:#}").contains("closed"), "{err:#}");
+    // Kinds lite does not serve, even for a full device.
+    for kind in [StreamKind::Term, StreamKind::Exec, StreamKind::Ssh] {
+        let err = LiteClient::dial(h.addr, false, &seed, &h.id(), kind)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            format!("{err:#}").contains("not served on the lite transport"),
+            "{err:#}"
+        );
+    }
+    let refused = events(&h, "refuse");
+    assert!(refused
+        .iter()
+        .any(|e| e.reason.as_deref().unwrap().contains("handshake from")));
+    assert!(refused
+        .iter()
+        .any(|e| e.device.as_deref() == Some(hex(&stranger).as_str())));
+    // A plain HTTP request on another path: 404, no handshake.
+    let mut s = TcpStream::connect(h.addr).await.unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).await.unwrap();
+    assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replayed_handshake_is_dropped() {
+    let h = host().await;
+    let seed = pair(&h, Mode::Control, false).await;
+    let c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Operator)
+        .await
+        .unwrap();
+    let hello = c.hello.clone();
+    c.close().await;
+    for websocket in [false, true] {
+        let (mut r, mut w) = connect_raw(h.addr, websocket).await.unwrap();
+        w.send(&hello).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(10), r.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(got, Ok(None) | Err(_)),
+            "no reply to a replay: {got:?}"
+        );
+    }
+    let replays = events(&h, "refuse")
+        .into_iter()
+        .filter(|e| e.reason.as_deref().unwrap().contains("replayed handshake"))
+        .count();
+    assert_eq!(replays, 2);
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn read_only_devices_get_a_read_only_operator_and_no_term() {
+    let h = host().await;
+    let seed = pair(&h, Mode::ReadOnly, true).await;
+    let mut c = LiteClient::dial(h.addr, true, &seed, &h.id(), StreamKind::Operator)
+        .await
+        .unwrap();
+    c.send(PING).await.unwrap();
+    let mut pending = Vec::new();
+    // The operator server runs in read-only mode: it refuses write tools.
+    assert_eq!(
+        c.read_line(&mut pending).await.unwrap(),
+        "mcp --operator --mode read-only"
+    );
+    c.close().await;
+    let err = LiteClient::dial(h.addr, true, &seed, &h.id(), StreamKind::Term)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{err:#}").contains("not served"), "{err:#}");
+    // Shutdown closes live lite connections with code 4.
+    let mut c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Operator)
+        .await
+        .unwrap();
+    c.send(PING).await.unwrap();
+    c.read_line(&mut Vec::new()).await.unwrap();
+    h.d.shutdown().await;
+    let got = loop {
+        match c.recv().await.unwrap() {
+            Received::Data(_) => continue,
+            other => break other,
+        }
+    };
+    assert_eq!(got, Received::Close(4, "host daemon stopped".into()));
+}
+
+#[test]
+fn replay_window_and_private_ranges() {
+    let mut r = Replay::default();
+    let t = Instant::now();
+    assert!(r.fresh([1; 32], t));
+    assert!(!r.fresh([1; 32], t + Duration::from_secs(1)));
+    assert!(r.fresh([2; 32], t));
+    assert!(r.fresh([1; 32], t + REPLAY_WINDOW + Duration::from_secs(1)));
+    for (ip, private) in [
+        ("192.168.1.5", true),
+        ("10.0.0.1", true),
+        ("172.20.0.1", true),
+        ("100.101.1.1", true),
+        ("127.0.0.1", true),
+        ("fd7a:115c:a1e0::1", true),
+        ("8.8.8.8", false),
+        ("100.128.0.1", false),
+        ("2001:db8::1", false),
+    ] {
+        assert_eq!(is_private(ip.parse().unwrap()), private, "{ip}");
+    }
+}
+
+#[test]
+fn websocket_accept_matches_rfc6455() {
+    assert_eq!(
+        ws_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+}

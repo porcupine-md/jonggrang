@@ -10,7 +10,10 @@
 //!   `{"code":C,"ticket":T,"ttl":secs}`, then for the request that gives
 //!   the code `{"request":{"device","name","mode","expires"}}`, answered
 //!   by the client with `{"approve":bool,"reason":R}`; or `{"closed":why}`
-//!   when the offer ends first. Closing the socket cancels the offer.
+//!   when the offer ends first. Closing the socket cancels the offer. With
+//!   `"lite":true` the first answer also carries `"host_id"` (hex) and
+//!   `"lite"` (the addresses a lite device dials); refused when the daemon
+//!   runs without `--lite`.
 //!
 //! Errors: `{"error":"…"}`.
 
@@ -90,13 +93,24 @@ async fn handle(d: Daemon, s: UnixStream) -> Result<()> {
                 Err(e) => return send(&mut w, &json!({"error": e.to_string()})).await,
             };
             let expires = req["expires"].as_u64();
+            let lite = req["lite"].as_bool() == Some(true);
+            let lite_addrs = d.lite_dial_addrs();
+            if lite && lite_addrs.is_empty() {
+                return send(
+                    &mut w,
+                    &json!({"error": "the tunnel daemon runs without the lite transport; restart it with `jonggrang tunnel up --lite`"}),
+                )
+                .await;
+            }
             let ttl = Duration::from_secs(req["ttl"].as_u64().unwrap_or(600));
             let mut offer = d.offer_pair(mode, expires, ttl);
-            send(
-                &mut w,
-                &json!({"code": offer.code, "ticket": offer.ticket.encode(), "ttl": ttl.as_secs()}),
-            )
-            .await?;
+            let mut first =
+                json!({"code": offer.code, "ticket": offer.ticket.encode(), "ttl": ttl.as_secs()});
+            if lite {
+                first["host_id"] = json!(d.id().to_string());
+                first["lite"] = json!(lite_addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            }
+            send(&mut w, &first).await?;
             let id = offer.id;
             let result = async {
                 let mut line = String::new();
