@@ -1,29 +1,43 @@
 //! [`Client`]: pair with a host and connect to it; [`Session`]: the open
 //! streams to one host.
 
+#[cfg(feature = "iroh")]
 use std::net::SocketAddr;
+#[cfg(feature = "iroh")]
+use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "iroh")]
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
-use iroh::{Endpoint, RelayMode, RelayUrl};
+#[cfg(feature = "iroh")]
+use iroh::{dns::DnsResolver, Endpoint, RelayMode};
+use iroh_base::RelayUrl;
 use jonggrang_sdk_core::StreamKind;
+#[cfg(feature = "iroh")]
+use rustls::crypto::CryptoProvider;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
 use crate::device::{now, DeviceKey, Machine, Ticket};
-use crate::error::{close, dial_error, Error, Result};
+#[cfg(feature = "iroh")]
+use crate::error::dial_error;
+use crate::error::{close, Error, Result};
 use crate::lite::{self, LiteAddr, LiteConn};
 use crate::operator::Operator;
+#[cfg(feature = "iroh")]
 use crate::terminal::{TermOptions, Terminal};
 use crate::wire;
 
 /// ALPNs of protocol 1.
+#[cfg(feature = "iroh")]
 pub(crate) const ALPN_PAIR: &[u8] = b"jonggrang/pair/1";
+#[cfg(feature = "iroh")]
 pub(crate) const ALPN_TERM: &[u8] = b"jonggrang/term/1";
 
 /// How long a dial may take before the host counts as unreachable.
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Which relays the client endpoint uses.
+/// Which relays the client endpoint uses (the iroh transport; the lite
+/// transport has none).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Relays {
@@ -53,8 +67,14 @@ pub enum Relays {
 #[derive(Debug, Clone)]
 pub struct Client {
     key: DeviceKey,
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     relays: Relays,
+    #[cfg(feature = "iroh")]
     bind_addr: Option<SocketAddr>,
+    #[cfg(feature = "iroh")]
+    crypto: Option<Arc<CryptoProvider>>,
+    #[cfg(feature = "iroh")]
+    dns: Option<DnsResolver>,
     name: String,
 }
 
@@ -68,7 +88,12 @@ impl Client {
         Client {
             key,
             relays: Relays::default(),
+            #[cfg(feature = "iroh")]
             bind_addr: None,
+            #[cfg(feature = "iroh")]
+            crypto: None,
+            #[cfg(feature = "iroh")]
+            dns: None,
             name: "jonggrang-sdk".into(),
         }
     }
@@ -79,7 +104,30 @@ impl Client {
         self
     }
 
+    /// The TLS crypto provider of the iroh endpoint (QUIC and the relays).
+    /// Default: ring with feature `tls-ring` and on x86, x86_64, Apple,
+    /// Windows and Android; the pure-Rust provider with `tls-rustcrypto`
+    /// (on any target) and with `tls-auto` elsewhere. Without a provider
+    /// (feature `iroh` alone, off those targets) this is required. Its TLS 1.3
+    /// AES-128-GCM suite must support QUIC (`quic: Some`).
+    #[cfg(feature = "iroh")]
+    pub fn with_crypto_provider(mut self, provider: Arc<CryptoProvider>) -> Self {
+        self.crypto = Some(provider);
+        self
+    }
+
+    /// The DNS resolver of the iroh endpoint (relay names and host
+    /// discovery). Default: iroh's, from the system configuration; on
+    /// ESP-IDF, where there is none to read, pass
+    /// `DnsResolver::custom(..)` over the platform's `getaddrinfo`.
+    #[cfg(feature = "iroh")]
+    pub fn with_dns_resolver(mut self, resolver: DnsResolver) -> Self {
+        self.dns = Some(resolver);
+        self
+    }
+
     /// Bind the local UDP socket here (default: all interfaces, any port).
+    #[cfg(feature = "iroh")]
     pub fn with_bind_addr(mut self, addr: SocketAddr) -> Self {
         self.bind_addr = Some(addr);
         self
@@ -103,6 +151,64 @@ impl Client {
         self.key.device_id()
     }
 
+    /// The endpoint builder with this client's crypto provider.
+    #[cfg(feature = "iroh")]
+    fn builder(&self) -> Result<iroh::endpoint::Builder> {
+        if let Some(p) = &self.crypto {
+            return Ok(Endpoint::builder(presets::Empty).crypto_provider(p.clone()));
+        }
+        // ring: tls-ring, or a ring target (iroh gets ring there, see
+        // Cargo.toml) unless tls-rustcrypto asks for the pure-Rust provider.
+        #[cfg(any(
+            feature = "tls-ring",
+            all(
+                not(feature = "tls-rustcrypto"),
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_vendor = "apple",
+                    target_os = "windows",
+                    target_os = "android"
+                )
+            )
+        ))]
+        return Ok(Endpoint::builder(presets::Minimal));
+        #[cfg(all(
+            not(any(
+                feature = "tls-ring",
+                all(
+                    not(feature = "tls-rustcrypto"),
+                    any(
+                        target_arch = "x86_64",
+                        target_arch = "x86",
+                        target_vendor = "apple",
+                        target_os = "windows",
+                        target_os = "android"
+                    )
+                )
+            )),
+            any(feature = "tls-rustcrypto", feature = "tls-auto")
+        ))]
+        return Ok(Endpoint::builder(presets::Empty)
+            .crypto_provider(Arc::new(crate::rustcrypto::provider())));
+        #[cfg(not(any(
+            feature = "tls-ring",
+            feature = "tls-rustcrypto",
+            feature = "tls-auto",
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_vendor = "apple",
+            target_os = "windows",
+            target_os = "android"
+        )))]
+        Err(Error::Invalid(
+            "no TLS crypto provider: enable jonggrang-sdk's tls-auto, tls-ring or tls-rustcrypto \
+             feature, or pass one with Client::with_crypto_provider"
+                .into(),
+        ))
+    }
+
+    #[cfg(feature = "iroh")]
     async fn bind(&self, ticket: &Ticket) -> Result<Endpoint> {
         let relay = match &self.relays {
             Relays::FromTicket => {
@@ -117,9 +223,13 @@ impl Client {
             Relays::Custom(urls) => RelayMode::custom(urls.iter().cloned()),
             Relays::Disabled => RelayMode::Disabled,
         };
-        let mut b = Endpoint::builder(presets::Minimal)
+        let mut b = self
+            .builder()?
             .secret_key(self.key.secret())
             .relay_mode(relay);
+        if let Some(dns) = &self.dns {
+            b = b.dns_resolver(dns.clone());
+        }
         if let Some(addr) = self.bind_addr {
             b = b
                 .clear_ip_transports()
@@ -137,6 +247,7 @@ impl Client {
     /// host's approval timeout). `device_name` is what the host shows and
     /// logs. Returns the [`Machine`] to save (e.g.
     /// [`crate::FileStore::save_machine`]) and later [`Client::connect`] to.
+    #[cfg(feature = "iroh")]
     pub async fn pair(&self, ticket: &Ticket, code: &str, device_name: &str) -> Result<Machine> {
         let ep = self.bind(ticket).await?;
         let r = self.pair_on(&ep, ticket, code, device_name).await;
@@ -144,6 +255,7 @@ impl Client {
         r
     }
 
+    #[cfg(feature = "iroh")]
     async fn pair_on(
         &self,
         ep: &Endpoint,
@@ -182,7 +294,7 @@ impl Client {
         }
         let reply = exchange_pair(&conn, Box::new(w), Box::new(r), code, device_name).await;
         conn.close(close::DONE, "paired");
-        let id = iroh::EndpointId::from_bytes(&host)
+        let id = iroh_base::EndpointId::from_bytes(&host)
             .map(|k| k.to_string())
             .unwrap_or_else(|_| host_id.trim().to_string());
         machine_from(reply?, id, addr.to_string(), "lite")
@@ -197,7 +309,13 @@ impl Client {
         if machine.is_lite() {
             return self.connect_lite(&machine.lite_addr()?, &machine.id);
         }
-        self.connect_ticket(&machine.ticket()?).await
+        #[cfg(feature = "iroh")]
+        return self.connect_ticket(&machine.ticket()?).await;
+        #[cfg(not(feature = "iroh"))]
+        Err(Error::Invalid(format!(
+            "{} is an iroh host: jonggrang-sdk was built without the iroh feature",
+            machine.name
+        )))
     }
 
     /// A session with a host over the lite transport, by its address and
@@ -214,6 +332,7 @@ impl Client {
     }
 
     /// As [`Client::connect`], with only a ticket.
+    #[cfg(feature = "iroh")]
     pub async fn connect_ticket(&self, ticket: &Ticket) -> Result<Session> {
         let ep = self.bind(ticket).await?;
         Ok(Session {
@@ -241,10 +360,8 @@ pub struct Session {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum Target {
-    Iroh {
-        ep: Endpoint,
-        ticket: Ticket,
-    },
+    #[cfg(feature = "iroh")]
+    Iroh { ep: Endpoint, ticket: Ticket },
     Lite {
         key: DeviceKey,
         addr: LiteAddr,
@@ -256,6 +373,7 @@ impl Session {
     /// The host's ticket (`None` over the lite transport).
     pub fn ticket(&self) -> Option<&Ticket> {
         match &self.target {
+            #[cfg(feature = "iroh")]
             Target::Iroh { ticket, .. } => Some(ticket),
             Target::Lite { .. } => None,
         }
@@ -265,6 +383,7 @@ impl Session {
     pub fn lite_addr(&self) -> Option<&LiteAddr> {
         match &self.target {
             Target::Lite { addr, .. } => Some(addr),
+            #[cfg(feature = "iroh")]
             Target::Iroh { .. } => None,
         }
     }
@@ -272,6 +391,7 @@ impl Session {
     /// How this session reaches the host: `iroh` or `lite`.
     pub fn transport(&self) -> &'static str {
         match &self.target {
+            #[cfg(feature = "iroh")]
             Target::Iroh { .. } => "iroh",
             Target::Lite { .. } => "lite",
         }
@@ -280,6 +400,7 @@ impl Session {
     /// Opens a stream of `kind` with its header written.
     async fn stream(&self, kind: StreamKind) -> Result<(Conn, StreamWrite, StreamRead)> {
         match &self.target {
+            #[cfg(feature = "iroh")]
             Target::Iroh { ep, ticket } => {
                 let conn = dial(ep, ticket, kind.alpn()).await?;
                 let (send, recv) = open(&conn).await?;
@@ -307,11 +428,13 @@ impl Session {
 
     /// Opens a terminal of `cols` × `rows` on the host's candi (the session
     /// `jonggrang attach` picks). Needs mode control or full, and iroh.
+    #[cfg(feature = "iroh")]
     pub async fn terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
         self.terminal_with(TermOptions::new(cols, rows)).await
     }
 
     /// As [`Session::terminal`], with a candi session name and `$TERM`.
+    #[cfg(feature = "iroh")]
     pub async fn terminal_with(&self, opts: TermOptions) -> Result<Terminal> {
         crate::terminal::check(&opts)?;
         match &self.target {
@@ -334,6 +457,7 @@ impl Session {
 
     /// Closes every connection of this session (and the iroh endpoint).
     pub async fn close(&self) {
+        #[cfg(feature = "iroh")]
         if let Target::Iroh { ep, .. } = &self.target {
             let _ = tokio::time::timeout(Duration::from_secs(2), ep.close()).await;
         }
@@ -348,6 +472,7 @@ pub(crate) type StreamWrite = Box<dyn AsyncWrite + Send + Unpin>;
 /// One connection, over iroh or lite: close it, or ask why it closed.
 #[derive(Debug, Clone)]
 pub(crate) enum Conn {
+    #[cfg(feature = "iroh")]
     Iroh(Connection),
     Lite(LiteConn),
 }
@@ -356,6 +481,7 @@ impl Conn {
     /// Closes the connection with a close code and reason.
     pub(crate) fn close(&self, code: u32, reason: &str) {
         match self {
+            #[cfg(feature = "iroh")]
             Conn::Iroh(c) => c.close(code.into(), reason.as_bytes()),
             Conn::Lite(l) => l.close(code, reason),
         }
@@ -364,6 +490,7 @@ impl Conn {
     /// The host's reason when it closed the connection, else `fallback`.
     pub(crate) async fn error(&self, fallback: Error) -> Error {
         match self {
+            #[cfg(feature = "iroh")]
             Conn::Iroh(c) => conn_error(c, fallback).await,
             Conn::Lite(l) => l.error(fallback).await,
         }
@@ -417,6 +544,7 @@ fn machine_from(reply: PairReply, id: String, ticket: String, transport: &str) -
 }
 
 /// Dials `ticket` on `alpn`.
+#[cfg(feature = "iroh")]
 async fn dial(ep: &Endpoint, ticket: &Ticket, alpn: &[u8]) -> Result<Connection> {
     match tokio::time::timeout(DIAL_TIMEOUT, ep.connect(ticket.addr().clone(), alpn)).await {
         Ok(Ok(c)) => Ok(c),
@@ -432,6 +560,7 @@ async fn dial(ep: &Endpoint, ticket: &Ticket, alpn: &[u8]) -> Result<Connection>
 }
 
 /// Opens a stream and writes the header.
+#[cfg(feature = "iroh")]
 async fn open(conn: &Connection) -> Result<(SendStream, RecvStream)> {
     let (mut send, recv) = match conn.open_bi().await {
         Ok(s) => s,
@@ -445,6 +574,7 @@ async fn open(conn: &Connection) -> Result<(SendStream, RecvStream)> {
 
 /// The host's reason when it closed `conn` (it refuses a stream kind by
 /// closing the connection), else `fallback`.
+#[cfg(feature = "iroh")]
 pub(crate) async fn conn_error(conn: &Connection, fallback: Error) -> Error {
     let reason = match conn.close_reason() {
         Some(r) => Some(r),

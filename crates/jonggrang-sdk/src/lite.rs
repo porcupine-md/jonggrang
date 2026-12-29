@@ -130,7 +130,7 @@ impl fmt::Display for LiteAddr {
 
 /// Parses a host id (the host's iroh endpoint id) into its key bytes.
 pub(crate) fn host_key(host_id: &str) -> Result<[u8; 32]> {
-    let id = iroh::EndpointId::from_str(host_id.trim())
+    let id = iroh_base::EndpointId::from_str(host_id.trim())
         .map_err(|e| Error::Invalid(format!("host id {host_id:?}: {e}")))?;
     Ok(*id.as_bytes())
 }
@@ -251,7 +251,7 @@ pub(crate) async fn dial(
 }
 
 fn random32() -> [u8; 32] {
-    iroh::SecretKey::generate().to_bytes()
+    iroh_base::SecretKey::generate().to_bytes()
 }
 
 fn io_closed(e: std::io::Error) -> Error {

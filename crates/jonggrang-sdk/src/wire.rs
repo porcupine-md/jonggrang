@@ -7,6 +7,7 @@ use tokio::io::{
 };
 
 use jonggrang_sdk_core::frame;
+#[cfg_attr(not(feature = "iroh"), allow(unused_imports))]
 pub(crate) use jonggrang_sdk_core::frame::resize_payload;
 pub use jonggrang_sdk_core::frame::{MAX_FRAME, TAG_DATA, TAG_ERROR, TAG_EXIT, TAG_RESIZE};
 pub use jonggrang_sdk_core::STREAM_HEADER;
@@ -51,6 +52,7 @@ pub(crate) async fn read_json<T: DeserializeOwned, R: AsyncBufRead + Unpin>(
 }
 
 /// Writes one frame.
+#[cfg_attr(not(feature = "iroh"), allow(dead_code))]
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
     tag: u8,
@@ -63,6 +65,7 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
 }
 
 /// Reads one frame; `None` at a clean end of stream.
+#[cfg_attr(not(feature = "iroh"), allow(dead_code))]
 pub(crate) async fn read_frame<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> std::io::Result<Option<(u8, Vec<u8>)>> {

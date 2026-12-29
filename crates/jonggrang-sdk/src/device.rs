@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use iroh::{EndpointAddr, SecretKey};
+use iroh_base::{EndpointAddr, SecretKey};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -103,6 +103,7 @@ impl DeviceKey {
         self.0.public().to_string()
     }
 
+    #[cfg(feature = "iroh")]
     pub(crate) fn secret(&self) -> SecretKey {
         self.0.clone()
     }

@@ -37,12 +37,32 @@
 //! - [`Error`]: typed (not paired, revoked, mode too low, version mismatch, ...).
 //!
 //! Async on tokio: call it from inside a tokio runtime.
+//!
+//! ## Features
+//!
+//! - `tls-auto` (default): the iroh transport with ring as its TLS crypto
+//!   provider on x86, x86_64, Apple, Windows and Android (as iroh's own
+//!   defaults), the pure-Rust provider on other targets (Linux on ARM and
+//!   RISC-V): no C cross compiler needed.
+//! - `tls-ring`: ring on every target (needs a C compiler for it).
+//! - `desktop` (default): iroh's port mapping, metrics and Apple datapath.
+//! - `tls-rustcrypto`: the iroh transport with a pure-Rust provider (no C
+//!   compiler; ESP32 with ESP-IDF, RISC-V). Use it with
+//!   `default-features = false`.
+//! - `iroh`: the iroh transport alone; pass a provider with
+//!   [`Client::with_crypto_provider`].
+//! - No feature: the lite transport only, no iroh at all.
 
 mod client;
 mod device;
 mod error;
 mod lite;
 mod operator;
+// The pure-Rust provider: feature tls-rustcrypto, or tls-auto (its crates
+// are built then, even where ring is used).
+#[cfg(any(feature = "tls-rustcrypto", feature = "tls-auto"))]
+mod rustcrypto;
+#[cfg(feature = "iroh")]
 mod terminal;
 pub mod wire;
 
@@ -51,10 +71,24 @@ pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
 pub use error::{close, Error, Result};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{EventFilter, EventStream, EventsPage, NewTask, Operator, MCP_VERSIONS};
+#[cfg(feature = "iroh")]
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};
 
 /// The iroh crate this SDK is built on (for [`Ticket::addr`] and relay URLs).
+#[cfg(feature = "iroh")]
 pub use iroh;
+/// iroh's key and address types ([`Ticket::addr`], relay URLs), also
+/// without the iroh transport.
+pub use iroh_base;
+/// rustls, for [`Client::with_crypto_provider`].
+#[cfg(feature = "iroh")]
+pub use rustls;
+/// The pure-Rust crypto provider the `tls-rustcrypto` feature uses (with
+/// QUIC packet protection), e.g. to pass to an iroh endpoint of your own.
+#[cfg(any(feature = "tls-rustcrypto", feature = "tls-auto"))]
+pub fn rustcrypto_provider() -> rustls::crypto::CryptoProvider {
+    rustcrypto::provider()
+}
 /// JSON values, as the operator methods return them.
 pub use serde_json::Value;
 

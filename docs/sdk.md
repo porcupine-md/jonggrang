@@ -179,6 +179,45 @@ cargo run -p jonggrang-sdk --example lite -- pair <addr> <host-id> <code>  # pai
 cargo run -p jonggrang-sdk --example lite -- <machine> [project]     # team_status over lite
 ```
 
+## Platforms
+
+Pick the transport and the TLS crypto provider with cargo features. The
+defaults suit desktops and servers and need nothing but a Rust toolchain on
+every target below, with no C cross compiler.
+
+| Platform | Transport | Crate and features | Status |
+|---|---|---|---|
+| Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`) | tested in CI |
+| Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there) | `cargo check` in CI |
+| ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]` | ready, not yet run on hardware |
+| ESP32 and other microcontrollers, through lite | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) or the [C SDK](#c-sdk-esp32-and-posix) | available |
+| RP2350 (Cortex-M33 or Hazard3 RISC-V) | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) | experimental |
+
+The features of `jonggrang-sdk`:
+
+| Feature | What it does |
+|---|---|
+| `tls-auto` (default) | iroh transport. Uses ring as the TLS crypto provider on x86, x86_64, Apple, Windows and Android, as iroh's defaults do, and the pure-Rust provider on other targets. |
+| `desktop` (default) | iroh's port mapping (UPnP, NAT-PMP), metrics and fast Apple datapath. Leave it out on small devices. |
+| `tls-rustcrypto` | iroh transport with the pure-Rust provider (RustCrypto, plus QUIC packet protection on AES-128-GCM) on every target. Needs no C compiler, so it suits ESP-IDF. `jonggrang_sdk::rustcrypto_provider()` returns the provider. |
+| `tls-ring` | iroh transport with ring on every target. Needs a C compiler for the target. |
+| `iroh` | iroh transport alone. Off the ring targets, pass a provider with `Client::with_crypto_provider`. |
+| none (`default-features = false`) | Lite transport only, no iroh at all. `Client::pair_lite`, `connect` to lite machines and the operator stream all work; `pair` by ticket and the terminal do not. |
+
+For ESP32 through iroh:
+
+```toml
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", default-features = false, features = ["tls-rustcrypto"] }
+tokio = { version = "1", features = ["rt"] }
+```
+
+ESP-IDF has no `/etc/resolv.conf` for iroh's DNS resolver to read, so pass
+one built on the platform's `getaddrinfo` with
+`Client::with_dns_resolver(iroh::dns::DnsResolver::custom(..))`, as n0's
+[iroh-esp32-examples](https://github.com/n0-computer/iroh-esp32-examples)
+do. Your ESP-IDF project supplies the target, `build-std` and the
+partition table.
+
 ## Core crate (no_std)
 
 [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) is the

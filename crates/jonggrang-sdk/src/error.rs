@@ -1,5 +1,6 @@
 //! Typed errors: what went wrong, in words a client can act on.
 
+#[cfg(feature = "iroh")]
 use iroh::endpoint::ConnectionError;
 
 /// The close codes a host uses (docs/protocol.md, Errors).
@@ -66,6 +67,7 @@ pub enum Error {
 
 impl Error {
     /// The error for a connection the host (or the network) closed.
+    #[cfg(feature = "iroh")]
     pub(crate) fn from_close(e: &ConnectionError) -> Error {
         match e {
             ConnectionError::ApplicationClosed(c) => {
@@ -122,6 +124,7 @@ fn classify_refusal(reason: String) -> Error {
 }
 
 /// The error for a failed dial.
+#[cfg_attr(not(feature = "iroh"), allow(dead_code))]
 pub(crate) fn dial_error(msg: String) -> Error {
     let m = msg.to_ascii_lowercase();
     if m.contains("application protocol") || m.contains("alpn") {

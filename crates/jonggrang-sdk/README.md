@@ -32,6 +32,13 @@ async fn main() -> jonggrang_sdk::Result<()> {
 - Typed errors: not paired, revoked, mode too low, version mismatch and
   more.
 
+Features: `tls-auto` and `desktop` (the defaults) choose ring on x86,
+x86_64, Apple, Windows and Android, and a pure-Rust TLS provider on other
+targets such as Linux on RISC-V and ARM. `tls-rustcrypto` with
+`default-features = false` gives the pure-Rust iroh transport for ESP32
+(ESP-IDF). No features at all leaves the lite transport only, with no
+iroh. See "Platforms" in `docs/sdk.md`.
+
 Examples: `status` prints a remote board, `watch` streams events and `term`
 is a minimal terminal client. Documentation: the repository's
 `docs/sdk.md` (guide) and `docs/protocol.md` (the wire protocol).

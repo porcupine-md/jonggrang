@@ -15,16 +15,61 @@ categories = ["api-bindings", "network-programming", "asynchronous"]
 # tests/ stays out: it needs the unpublished host daemon (jg-tunnel).
 include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
 
+[features]
+# Desktop and server defaults: the iroh transport with tls-auto and iroh's
+# extras (port mapping, metrics, the fast Apple datapath).
+default = ["tls-auto", "desktop"]
+# The iroh transport (pair/connect by ticket, the terminal). Needs a TLS
+# crypto provider: tls-ring, tls-rustcrypto or Client::with_crypto_provider.
+# Without it the crate still builds the lite transport (no iroh at all).
+iroh = ["dep:iroh", "dep:rustls"]
+# ring where it has always been used (x86, x86_64, Apple, Windows, Android:
+# as iroh's own defaults), the pure-Rust provider elsewhere (Linux on ARM and
+# RISC-V), so the default build needs no C cross compiler anywhere.
+tls-auto = ["iroh", "dep:rustls-rustcrypto", "dep:aes", "dep:aes-gcm", "dep:blake3"]
+# ring (C and assembly) as iroh's crypto provider on every target, with
+# ML-KEM key exchange. Needs a C compiler for the target.
+tls-ring = ["iroh", "iroh/tls-ring-ml-kem"]
+# A pure-Rust crypto provider (RustCrypto): no C compiler, builds for ESP32
+# (ESP-IDF std), RISC-V and other targets ring does not support.
+tls-rustcrypto = ["iroh", "dep:rustls-rustcrypto", "dep:aes", "dep:aes-gcm", "dep:blake3"]
+# iroh's desktop extras: UPnP/NAT-PMP port mapping, metrics, Apple datapath.
+desktop = ["iroh", "iroh/portmapper", "iroh/metrics", "iroh/fast-apple-datapath"]
+
 [dependencies]
 # The no_std protocol core (types and framing), published alongside.
 jonggrang-sdk-core.workspace = true
-iroh = "1.7"
-tokio = { version = "1", features = ["rt", "sync", "time", "io-util", "macros"] }
+# The key and address types (ed25519 device keys, tickets): pure Rust, no
+# networking, so the lite transport builds without iroh.
+iroh-base = { version = "1.7", default-features = false, features = ["key"] }
+# The iroh transport, with iroh's default features off: the crypto provider
+# and the desktop extras come from the features below.
+iroh = { version = "1.7", default-features = false, optional = true }
+# The TLS provider type for `Client::with_crypto_provider` (no provider of
+# its own: default features off).
+rustls = { version = "0.23.46", default-features = false, optional = true }
+# The pure-Rust provider (feature tls-rustcrypto) and its QUIC packet
+# protection (AES-128-GCM), which rustls-rustcrypto leaves out.
+rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "tls12"], optional = true }
+aes = { version = "0.8", optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "io-util", "macros", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 data-encoding = "2"
 thiserror = "2"
 futures-core = "0.3"
+
+# On the ring targets iroh always gets ring (cargo cannot make a feature
+# target-specific, but a target table can add features to a dependency):
+# this is how tls-auto picks ring there. Elsewhere iroh has no provider of
+# its own and tls-auto uses the pure-Rust one.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "x86", target_vendor = "apple", target_os = "windows", target_os = "android"))'.dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"], optional = true }
+
+# Off the ring targets: blake3 (an iroh dependency) without its C NEON code.
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_vendor = "apple", target_os = "windows", target_os = "android")))'.dependencies]
+blake3 = { version = "1", features = ["pure"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "signal"] }
@@ -36,3 +81,16 @@ jg-tunnel = { path = "../jg-tunnel" }
 
 [package.metadata.docs.rs]
 all-features = true
+
+# These need the iroh transport (pairing by ticket, the terminal).
+[[example]]
+name = "status"
+required-features = ["iroh"]
+
+[[example]]
+name = "term"
+required-features = ["iroh"]
+
+[[test]]
+name = "daemon"
+required-features = ["iroh"]

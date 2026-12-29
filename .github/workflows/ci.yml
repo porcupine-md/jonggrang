@@ -104,6 +104,23 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           cargo build --locked -p jonggrang-sdk-core --target thumbv7em-none-eabihf
 
+      # jonggrang-sdk on Linux RISC-V and ARM (docs/sdk.md, "Platforms"):
+      # the defaults (tls-auto: pure-Rust TLS there, no C cross compiler),
+      # the pure-Rust iroh transport and lite only. The client must also
+      # work against a ring host with the pure-Rust provider (the daemon
+      # tests on x86_64 with tls-rustcrypto).
+      - name: SDK cross-checks (RISC-V, ARM Linux)
+        run: |
+          targets="riscv64gc-unknown-linux-gnu aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf"
+          rustup target add $targets
+          for t in $targets; do
+            cargo check --locked -p jonggrang-sdk --target "$t"
+            cargo check --locked -p jonggrang-sdk --target "$t" --no-default-features --features tls-rustcrypto
+            cargo check --locked -p jonggrang-sdk --target "$t" --no-default-features
+          done
+          cargo test --locked -p jonggrang-sdk --no-default-features --features tls-rustcrypto
+          cargo clippy --locked -p jonggrang-sdk --all-targets --no-default-features -- -D warnings
+
       - name: candi library tests
         working-directory: candi
         run: cargo test --locked --lib
