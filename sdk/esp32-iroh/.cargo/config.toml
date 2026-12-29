@@ -1,0 +1,27 @@
+[build]
+# ESP32-C6: single-core 32-bit RISC-V with atomics (RV32IMAC). Keep MCU in
+# [env] in sync. ESP32-S3 (Xtensa): see the README (`--target
+# xtensa-esp32s3-espidf`, MCU=esp32s3, espup's `esp` toolchain).
+target = "riscv32imac-esp-espidf"
+
+[target.riscv32imac-esp-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor --partition-table partitions.csv"
+rustflags = ["--cfg", "espidf_time64"]
+
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor --partition-table partitions.csv"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+# Size-first std: behaviour-neutral, much less flash.
+build-std-features = ["optimize_for_size"]
+
+[env]
+MCU = "esp32c6"
+ESP_IDF_VERSION = "v5.3.3"
+# ESP-IDF and its tools go to ~/.espressif (shared by every ESP-IDF
+# project), never into this repository's target dir.
+ESP_IDF_TOOLS_INSTALL_DIR = "global"

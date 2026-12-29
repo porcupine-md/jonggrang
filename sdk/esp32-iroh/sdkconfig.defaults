@@ -1,0 +1,43 @@
+# ESP-IDF settings for the jonggrang iroh client. Based on n0's
+# iroh-esp32-examples (server-esp32-c6), adjusted for a client that also uses
+# a relay (one TLS-over-TCP connection) besides direct QUIC.
+
+# Pin the flash size: 4 MB is safe on 4 MB and 8 MB boards.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+# The partition table is partitions.csv (one 3.9 MB factory app): the cargo
+# runner passes it to espflash.
+
+# The tokio current-thread runtime runs every async task (QUIC, TLS, the
+# relay client, the operator calls) on the main task's stack. RISC-V spills
+# more than Xtensa; n0 measured ~38 KB for a bare QUIC server, the relay path
+# needs more.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536
+# Trap a stack overflow cleanly instead of corrupting memory.
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+
+# rustls does the TLS: mbedTLS's TLS layer and bundle are not needed.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=n
+CONFIG_MBEDTLS_TLS_ENABLED=n
+
+# Wi-Fi buffers (chip-independent CONFIG_ESP_WIFI_* names): static TX buffers,
+# a capped dynamic RX pool, no AMPDU. Saves internal SRAM (the C6 has no PSRAM).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+
+# lwIP: QUIC, DNS and SNTP over UDP, the relay over TCP.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=12
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=8
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=4096
+CONFIG_LWIP_MAX_UDP_PCBS=8
+CONFIG_LWIP_MAX_SOCKETS=10
+# Home and office Wi-Fi is IPv4: IPv6 off saves ~24 KB of flash.
+CONFIG_LWIP_IPV6=n
+
+# The ROM's nano printf: smaller and lighter on the stack.
+CONFIG_NEWLIB_NANO_FORMAT=y

@@ -1,0 +1,7 @@
+# espup's `esp` toolchain (`espup install`): one compiler for both chips,
+# RISC-V (ESP32-C6, riscv32imac-esp-espidf) and Xtensa (ESP32-S3). Both
+# targets are tier 3, so std is built from source (build-std, rust-src).
+# Stock nightly also builds RISC-V when its std matches the espidf libc
+# bindings (nightly 2026-12-28 did not: `st_mtime` errors in std).
+[toolchain]
+channel = "esp"

@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+// AtomicU32, not AtomicU64: 32-bit targets such as the ESP32-C6
+// (riscv32imac) have no 64-bit atomics.
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
@@ -28,7 +30,7 @@ struct Inner {
     conn: Conn,
     send: tokio::sync::Mutex<StreamWrite>,
     pending: Pending,
-    next_id: AtomicU64,
+    next_id: AtomicU32,
     server: Value,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -150,7 +152,7 @@ impl Operator {
             conn,
             send: tokio::sync::Mutex::new(send),
             pending,
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU32::new(1),
             server: Value::Null,
             reader,
         };
@@ -530,7 +532,7 @@ async fn notify_on(inner: &Inner, method: &str, params: Value) -> Result<()> {
 }
 
 async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value> {
-    let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = u64::from(inner.next_id.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = oneshot::channel();
     let open = match inner.pending.lock().unwrap().as_mut() {
         Some(map) => {

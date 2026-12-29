@@ -1,0 +1,61 @@
+[package]
+name = "esp32-iroh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ESP32 firmware example: a jonggrang client over iroh (pair once, then team_status and events on serial)"
+publish = false
+
+# Not part of the repository's workspace: this crate builds for the ESP32
+# (nightly, build-std, ESP-IDF), see .cargo/config.toml.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "esp32-iroh"
+path = "src/main.rs"
+harness = false
+test = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+# Symbols cost no flash; size-optimised code even in debug builds.
+debug = true
+opt-level = "z"
+
+[dependencies]
+# The same SDK code path on the device and in the host test: the iroh
+# transport with the pure-Rust TLS provider, no ring, no desktop extras.
+jonggrang-sdk = { path = "../../crates/jonggrang-sdk", default-features = false, features = ["tls-rustcrypto"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+serde_json = "1"
+log = "0.4"
+# For the getaddrinfo DNS resolver (iroh's Resolver trait).
+n0-error = "1"
+n0-future = "0.3"
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+esp-idf-svc = "0.51"
+# Flash: compile out iroh's and noq's tracing (hundreds of KB of call sites
+# and strings) and debug/trace logs. Our own info/warn lines stay.
+tracing = { version = "0.1", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+log = { version = "0.4", features = ["max_level_info", "release_max_level_info"] }
+
+[target.'cfg(not(target_os = "espidf"))'.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "signal"] }
+env_logger = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+# The real host daemon (what `jonggrang tunnel up` runs), in-process.
+jg-tunnel = { path = "../../crates/jg-tunnel" }
+tempfile = "3"
+
+[build-dependencies]
+embuild = { version = "0.33", features = ["espidf"] }
