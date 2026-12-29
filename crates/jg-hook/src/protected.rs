@@ -6,7 +6,10 @@
 //! - the local MCP registry (docs/local-mcp.md):
 //!   `<config>/jonggrang/local-mcp.toml` and its atomic-write temp siblings
 //!   (`.local-mcp.toml.<pid>.tmp`), which hold the user's MCP servers' env
-//!   and headers (tokens).
+//!   and headers (tokens);
+//! - the tunnel keys (docs/tunnel.md): `<config>/jonggrang/tunnel/`, the
+//!   host and device secret keys, the devices allowlist, saved tunnel
+//!   machines, the tunnel log and the daemon's control socket.
 //!
 //! The Read/Edit/Write/Grep/Glob tools ([`check_path`]), Bash commands
 //! ([`check_command`]) and the scripts they run ([`check_text`]) are denied
@@ -45,6 +48,8 @@ pub enum Kind {
     /// `<config>/jonggrang/local-mcp.toml` and every `local-mcp.toml*` /
     /// `.local-mcp.toml*` next to it.
     LocalMcp,
+    /// `<config>/jonggrang/tunnel/`: a directory, everything inside it.
+    Tunnel,
 }
 
 /// The bot dir as text: `.config/jonggrang/bot`, `$XDG_CONFIG_HOME/jonggrang/bot`
@@ -56,18 +61,29 @@ static BOT_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     .expect("botcreds regex")
 });
 
+/// The tunnel dir as text: `.config/jonggrang/tunnel`,
+/// `$XDG_CONFIG_HOME/jonggrang/tunnel` or a `jonggrang/tunnel/<file>` with
+/// one of its file names, in any case.
+static TUNNEL_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)((\.config|xdg_config_home\}?)/+jonggrang/+tunnel\b|jonggrang/+tunnel/+\.?(host\.key|device\.key|devices\.json|machines\.json|tunnel\.log|ctl\.sock))",
+    )
+    .expect("tunnel regex")
+});
+
 /// The registry as text: `jonggrang/local-mcp.toml` (or a temp sibling
 /// `jonggrang/.local-mcp.toml…`), in any case.
 static LOCAL_MCP_TEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)jonggrang/+\.?local-mcp\.toml").expect("local-mcp regex"));
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::BotCreds, Kind::LocalMcp];
+    const ALL: [Kind; 3] = [Kind::BotCreds, Kind::LocalMcp, Kind::Tunnel];
 
     fn text(self) -> &'static Regex {
         match self {
             Kind::BotCreds => &BOT_TEXT,
             Kind::LocalMcp => &LOCAL_MCP_TEXT,
+            Kind::Tunnel => &TUNNEL_TEXT,
         }
     }
 
@@ -81,6 +97,10 @@ impl Kind {
                 "DENIED: '{what}' is the local MCP registry (your MCP servers' env and tokens; \
                  docs/local-mcp.md). Agents may not read it, search it or list it."
             ),
+            Kind::Tunnel => format!(
+                "DENIED: '{what}' is the tunnel's key store (host and device keys, paired \
+                 devices; docs/tunnel.md). Agents may not read it, search it or list it."
+            ),
         }
     }
 
@@ -88,6 +108,7 @@ impl Kind {
     fn owns(self, name: &str) -> bool {
         match self {
             Kind::BotCreds => name == "bot",
+            Kind::Tunnel => name == "tunnel",
             Kind::LocalMcp => name
                 .strip_prefix('.')
                 .unwrap_or(name)
@@ -117,6 +138,10 @@ impl Store {
             Store {
                 kind: Kind::LocalMcp,
                 path: cfg.join(LOCAL_MCP_FILE),
+            },
+            Store {
+                kind: Kind::Tunnel,
+                path: cfg.join("tunnel"),
             },
         ]
     }
@@ -160,7 +185,7 @@ impl Store {
     /// registry)?
     fn generic(&self, pat: &str) -> bool {
         match self.kind {
-            Kind::BotCreds => wildcard(pat),
+            Kind::BotCreds | Kind::Tunnel => wildcard(pat),
             Kind::LocalMcp => ["zz", "zz.toml", ".zz.tmp"].iter().any(|d| comp(pat, d)),
         }
     }

@@ -9,6 +9,20 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- `jonggrang tunnel` (in progress, step 2 of 6): a daemon on iroh (QUIC
+  p2p, end-to-end encrypted, relay fallback) for remote access without
+  sshd. `up [--relay URL]… [--no-relay] [--ssh] [--service]` (systemd user
+  unit `jonggrang-tunnel.service` or launchd agent `dev.jonggrang.tunnel`),
+  `down`, `status`; pairing with a ticket and a one-time code that you
+  approve at the `tunnel pair` terminal or in an attached candi client
+  (`pair`, `join`); `devices`, `revoke`, `mode`, `machines`, `log`. Devices
+  get a mode (`read-only`, `control`, `full`) checked per stream and per
+  command; revoke, a mode change or expiry closes their connections at
+  once. Keys, the allowlist and saved hosts live in
+  `<config>/jonggrang/tunnel/`, a guarded credential store agents cannot
+  read; the commands that open the host or pair refuse to run for an
+  agent. Attach over the tunnel comes in a later step. See
+  [Tunnel](docs/tunnel.md).
 - opencode agents get the local MCP servers an attached user forwards
   (`local-<name>`), as claude and codex agents do: a per-launch
   `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk, in

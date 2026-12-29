@@ -1,0 +1,684 @@
+//! `jonggrang tunnel …`: remote access to this host's teams over iroh,
+//! without sshd (docs/tunnel.md). The daemon, pairing, the allowlist and
+//! the modes live in `jg_tunnel`; this module is the CLI around them:
+//!
+//! - host: `up [--relay URL]… [--no-relay] [--ssh] [--service]`, `down
+//!   [--service]`, `status`, `pair [--mode M] [--expires D]`, `devices`,
+//!   `revoke <device>`, `mode <device> <mode>`, `log`;
+//! - client: `join <ticket> [--code C] [--name N]`, `machines`.
+//!
+//! Files: `<config>/jonggrang/tunnel/` (0700; jg-hook keeps agents out).
+//! Commands that change who may reach the host (`up`, `down`, `pair`,
+//! `join`, `revoke`, `mode`) refuse to run for an agent ($JG_AGENT): only
+//! the person at the machine grants access.
+pub mod approve;
+pub mod service;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::Subcommand;
+use jg_tunnel::ctl;
+use jg_tunnel::daemon::DaemonConfig;
+use jg_tunnel::iroh::RelayUrl;
+use jg_tunnel::mode::Mode;
+use jg_tunnel::store::{self, Event, Machine, Machines, TunnelDir};
+use jg_tunnel::{Relay, Ticket};
+use serde_json::{json, Value};
+
+/// How long a `tunnel pair` code stays valid.
+pub const PAIR_TTL_SECS: u64 = 600;
+
+#[derive(Subcommand, Debug)]
+pub enum TunnelCmd {
+    /// Start the tunnel daemon in the foreground (Ctrl-C stops it), or
+    /// with --service as a user service (systemd user unit on Linux,
+    /// launchd agent on macOS). Prints the node id and a ticket.
+    Up {
+        /// Use this self-hosted iroh-relay instead of n0's public relays
+        /// (repeatable). Turns off n0's DNS address lookup.
+        #[arg(long = "relay", value_name = "URL")]
+        relay: Vec<String>,
+        /// No relay at all: direct connections only (LAN).
+        #[arg(long, conflicts_with = "relay")]
+        no_relay: bool,
+        /// Serve the ssh stream (to this host's localhost:22) for devices
+        /// paired with mode full. Off by default.
+        #[arg(long)]
+        ssh: bool,
+        /// Install and start the daemon as a user service instead.
+        #[arg(long)]
+        service: bool,
+    },
+    /// Stop the daemon; with --service also stop and remove the user service.
+    Down {
+        #[arg(long)]
+        service: bool,
+    },
+    /// Is the daemon running: node id, relay, connected devices.
+    Status,
+    /// Pair a new device: prints a ticket and a one-time code (valid 10
+    /// minutes), then asks you to approve the device that uses it, here
+    /// (y/n) and in an attached candi client. Nobody to approve: refused.
+    Pair {
+        /// What the device may do: read-only, control (candi and the
+        /// allowlisted jonggrang commands) or full (any command, ssh).
+        #[arg(long, default_value = "control", value_name = "MODE")]
+        mode: String,
+        /// How long the pairing lasts, e.g. 30d, 12h (default: no expiry).
+        #[arg(long, value_name = "DURATION")]
+        expires: Option<String>,
+        /// The candi session whose attached clients may approve (default:
+        /// $CANDI_SESSION, else `default`).
+        #[arg(long, value_name = "SESSION")]
+        session: Option<String>,
+    },
+    /// On another machine: pair it with the host of <ticket> (the host
+    /// runs `tunnel pair`) and save that host as a tunnel machine.
+    Join {
+        /// The ticket `tunnel pair` printed on the host.
+        ticket: String,
+        /// The one-time code `tunnel pair` printed (asked when missing).
+        #[arg(long)]
+        code: Option<String>,
+        /// The host's name here (default: the start of its node id).
+        #[arg(long)]
+        name: Option<String>,
+        /// This device's name, shown on the host (default: the hostname).
+        #[arg(long, value_name = "NAME")]
+        device_name: Option<String>,
+    },
+    /// The hosts this machine joined (client side).
+    Machines,
+    /// The devices paired with this host.
+    Devices,
+    /// Remove a device (id, id prefix or name); closes its open
+    /// connections at once.
+    Revoke {
+        /// Device id, unique id prefix (6+ characters) or name.
+        device: String,
+    },
+    /// Change a device's mode (read-only, control, full); its open
+    /// connections are closed so it reconnects under the new mode.
+    Mode {
+        /// Device id, unique id prefix (6+ characters) or name.
+        device: String,
+        mode: String,
+    },
+    /// The tunnel event log: pair, connect, refuse, revoke …
+    Log {
+        /// How many of the newest events.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+    },
+}
+
+fn dir() -> Result<TunnelDir> {
+    TunnelDir::default_dir()
+}
+
+/// Refuses an agent: granting access to this machine is the user's call.
+fn refuse_agent(what: &str) -> Result<()> {
+    refuse_agent_with(std::env::var("JG_AGENT").ok().as_deref(), what)
+}
+
+fn refuse_agent_with(agent: Option<&str>, what: &str) -> Result<()> {
+    match agent.filter(|a| !a.is_empty()) {
+        Some(a) => bail!(
+            "`jonggrang tunnel {what}` changes who may reach this machine; agent {a} may not \
+             run it (ask the user to run it in their own terminal)"
+        ),
+        None => Ok(()),
+    }
+}
+
+fn print(json: bool, v: &Value, text: impl FnOnce() -> String) {
+    if json {
+        println!("{v}");
+    } else {
+        println!("{}", text());
+    }
+}
+
+pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
+    match cmd {
+        TunnelCmd::Up {
+            relay,
+            no_relay,
+            ssh,
+            service: svc,
+        } => {
+            refuse_agent("up")?;
+            if svc {
+                return service::install(&up_args(&relay, no_relay, ssh), json);
+            }
+            up(relay, no_relay, ssh, json)
+        }
+        TunnelCmd::Down { service: svc } => {
+            refuse_agent("down")?;
+            down(svc, json)
+        }
+        TunnelCmd::Status => status(json),
+        TunnelCmd::Pair {
+            mode,
+            expires,
+            session,
+        } => {
+            refuse_agent("pair")?;
+            pair(&mode, expires.as_deref(), session, json)
+        }
+        TunnelCmd::Join {
+            ticket,
+            code,
+            name,
+            device_name,
+        } => {
+            refuse_agent("join")?;
+            join(&ticket, code, name, device_name, json)
+        }
+        TunnelCmd::Machines => machines(json),
+        TunnelCmd::Devices => devices(json),
+        TunnelCmd::Revoke { device } => {
+            refuse_agent("revoke")?;
+            revoke(&device, json)
+        }
+        TunnelCmd::Mode { device, mode } => {
+            refuse_agent("mode")?;
+            set_mode(&device, &mode, json)
+        }
+        TunnelCmd::Log { lines } => log(lines, json),
+    }
+}
+
+/// The `tunnel up` flags a service runs with.
+pub fn up_args(relay: &[String], no_relay: bool, ssh: bool) -> Vec<String> {
+    let mut v = vec!["tunnel".to_string(), "up".to_string()];
+    for r in relay {
+        v.push("--relay".into());
+        v.push(r.clone());
+    }
+    if no_relay {
+        v.push("--no-relay".into());
+    }
+    if ssh {
+        v.push("--ssh".into());
+    }
+    v
+}
+
+fn relay_of(relay: &[String], no_relay: bool) -> Result<Relay> {
+    if no_relay {
+        return Ok(Relay::Disabled);
+    }
+    if relay.is_empty() {
+        return Ok(Relay::Default);
+    }
+    let urls = relay
+        .iter()
+        .map(|r| {
+            r.parse::<RelayUrl>()
+                .map_err(|e| anyhow!("bad relay URL {r:?}: {e}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Relay::Custom(urls))
+}
+
+fn up(relay: Vec<String>, no_relay: bool, ssh: bool, json: bool) -> Result<i32> {
+    let mut cfg = DaemonConfig::new(dir()?);
+    cfg.relay = relay_of(&relay, no_relay)?;
+    // n0's DNS lookup only with n0's relays: a self-hosted setup does not
+    // talk to n0 at all.
+    cfg.address_lookup = cfg.relay == Relay::Default;
+    cfg.ssh = ssh;
+    ctl::run_foreground(cfg, |st| {
+        let v = serde_json::to_value(st).unwrap_or(Value::Null);
+        print(json, &v, || {
+            format!(
+                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  ticket:  {}\n\
+                 Pair a device: jonggrang tunnel pair",
+                st.node_id, st.relay, st.ticket
+            )
+        });
+    })?;
+    Ok(0)
+}
+
+fn down(svc: bool, json: bool) -> Result<i32> {
+    let d = dir()?;
+    let sock = d.ctl_socket();
+    let was = ctl::running(&sock);
+    if was {
+        ctl::request(&sock, &json!({"op": "stop"}))?;
+    }
+    let removed = if svc { service::uninstall()? } else { false };
+    let v = json!({"stopped": was, "service_removed": removed});
+    print(json, &v, || match (was, removed) {
+        (true, true) => "tunnel daemon stopped; user service removed".into(),
+        (true, false) => "tunnel daemon stopped".into(),
+        (false, true) => "user service removed".into(),
+        (false, false) => "the tunnel daemon is not running".into(),
+    });
+    Ok(0)
+}
+
+/// The host's node id from its key file, without creating one.
+fn host_id(d: &TunnelDir) -> Option<String> {
+    let p = d.host_key();
+    p.exists()
+        .then(|| jg_tunnel::load_or_create_secret_key(&p).ok())
+        .flatten()
+        .map(|k| k.public().to_string())
+}
+
+fn status(json: bool) -> Result<i32> {
+    let d = dir()?;
+    let sock = d.ctl_socket();
+    if !ctl::running(&sock) {
+        let v = json!({"running": false, "node_id": host_id(&d)});
+        print(json, &v, || match host_id(&d) {
+            Some(id) => format!("tunnel daemon: not running (node id {id})"),
+            None => "tunnel daemon: not running (never started)".into(),
+        });
+        return Ok(0);
+    }
+    let v = ctl::request(&sock, &json!({"op": "status"}))?;
+    print(json, &v, || {
+        let mut s =
+            format!(
+            "tunnel daemon: running\n  node id: {}\n  relay:   {}\n  ssh:     {}\n  ticket:  {}",
+            v["node_id"].as_str().unwrap_or(""),
+            v["relay"].as_str().unwrap_or(""),
+            if v["ssh"].as_bool() == Some(true) { "on" } else { "off" },
+            v["ticket"].as_str().unwrap_or(""),
+        );
+        let conns = v["connections"].as_array().cloned().unwrap_or_default();
+        s.push_str(&format!("\n  connected: {}", conns.len()));
+        for c in conns {
+            s.push_str(&format!(
+                "\n    {} ({}) {} {}",
+                c["name"].as_str().unwrap_or(""),
+                short(c["device"].as_str().unwrap_or("")),
+                c["kind"].as_str().unwrap_or(""),
+                c["mode"].as_str().unwrap_or(""),
+            ));
+        }
+        s
+    });
+    Ok(0)
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}
+
+fn pair(mode: &str, expires: Option<&str>, session: Option<String>, json: bool) -> Result<i32> {
+    let mode: Mode = mode.parse()?;
+    let expires = match expires {
+        Some(e) => store::parse_duration(e)?,
+        None => None,
+    };
+    let d = dir()?;
+    let mut c = ctl::Client::connect(&d.ctl_socket())?;
+    c.send(&json!({"op": "pair", "mode": mode, "expires": expires, "ttl": PAIR_TTL_SECS}))?;
+    let offer = c
+        .recv()?
+        .ok_or_else(|| anyhow!("the tunnel daemon closed the control socket"))?;
+    if let Some(e) = offer.get("error").and_then(Value::as_str) {
+        bail!("{e}");
+    }
+    let code = offer["code"].as_str().unwrap_or_default().to_string();
+    let ticket = offer["ticket"].as_str().unwrap_or_default().to_string();
+    print(json, &offer, || {
+        format!(
+            "Pairing a device as {mode} (code valid {} minutes).\n  ticket: {ticket}\n  code:   {code}\n\
+             On the device run:\n  jonggrang tunnel join {ticket} --code {code}\n\
+             Waiting for it…",
+            PAIR_TTL_SECS / 60
+        )
+    });
+    let msg = c
+        .recv()?
+        .ok_or_else(|| anyhow!("the tunnel daemon closed the control socket"))?;
+    if let Some(why) = msg.get("closed").and_then(Value::as_str) {
+        let v = json!({"paired": false, "reason": why});
+        print(json, &v, || format!("not paired: {why}"));
+        return Ok(1);
+    }
+    let req = msg
+        .get("request")
+        .cloned()
+        .ok_or_else(|| anyhow!("unexpected answer from the daemon: {msg}"))?;
+    let session = session
+        .or_else(|| std::env::var("CANDI_SESSION").ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".into());
+    let r = approve::RequestView {
+        device: req["device"].as_str().unwrap_or_default().to_string(),
+        name: req["name"].as_str().unwrap_or_default().to_string(),
+        mode,
+    };
+    let (ok, reason) = approve::decide(&r, &session);
+    c.send(&json!({"approve": ok, "reason": reason}))?;
+    let v =
+        json!({"paired": ok, "device": r.device, "name": r.name, "mode": mode, "reason": reason});
+    print(json, &v, || {
+        if ok {
+            format!("paired {} ({}) as {mode}", r.name, short(&r.device))
+        } else {
+            format!("not paired: {reason}")
+        }
+    });
+    Ok(if ok { 0 } else { 1 })
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: buf is valid for its length; gethostname NUL-terminates or truncates.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc == 0 {
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "device".into()
+}
+
+fn ask_code() -> Result<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        bail!("give the pairing code with --code (`tunnel pair` printed it on the host)");
+    }
+    eprint!("pairing code (shown by `tunnel pair` on the host): ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+fn join(
+    ticket: &str,
+    code: Option<String>,
+    name: Option<String>,
+    device_name: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    let t = Ticket::decode(ticket)?;
+    let code = match code {
+        Some(c) => c,
+        None => ask_code()?,
+    };
+    let device_name = device_name.unwrap_or_else(hostname);
+    let d = dir()?;
+    d.ensure()?;
+    let reply = jg_tunnel::join_blocking(&d.device_key(), &t, &code, &device_name)
+        .context("pairing with the host")?;
+    if !reply.ok {
+        bail!(
+            "pairing refused: {}",
+            reply.error.as_deref().unwrap_or("no reason given")
+        );
+    }
+    let mode = reply.mode.unwrap_or(Mode::ReadOnly);
+    let host = t.id().to_string();
+    let label = name.unwrap_or_else(|| short(&host).to_string());
+    let mut ms = Machines::load(&d.machines())?;
+    ms.upsert(Machine {
+        name: label.clone(),
+        id: host.clone(),
+        ticket: t.encode(),
+        mode,
+        added: store::now(),
+        expires: reply.expires,
+        transport: "iroh".into(),
+    });
+    ms.save(&d.machines())?;
+    let v = json!({"paired": true, "machine": label, "host": host, "mode": mode, "expires": reply.expires});
+    print(json, &v, || {
+        format!(
+            "paired with {label} ({}) as {mode}; saved as a tunnel machine",
+            short(&host)
+        )
+    });
+    Ok(0)
+}
+
+fn machines(json: bool) -> Result<i32> {
+    let ms = Machines::load(&dir()?.machines())?;
+    let v = serde_json::to_value(&ms.machines)?;
+    print(json, &v, || {
+        if ms.machines.is_empty() {
+            return "no tunnel machines (pair with one: jonggrang tunnel join <ticket>)".into();
+        }
+        ms.machines
+            .iter()
+            .map(|m| format!("{:<16} {}  {}", m.name, short(&m.id), m.mode))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(0)
+}
+
+fn connected_devices(d: &TunnelDir) -> Vec<String> {
+    if !ctl::running(&d.ctl_socket()) {
+        return Vec::new();
+    }
+    ctl::request(&d.ctl_socket(), &json!({"op": "status"}))
+        .ok()
+        .and_then(|v| v["connections"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| c["device"].as_str().map(String::from))
+        .collect()
+}
+
+/// `tunnel devices` rows: the allowlist plus whether each is connected now.
+pub fn device_rows(devices: &store::Devices, connected: &[String], now: u64) -> Vec<Value> {
+    devices
+        .devices
+        .iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "mode": d.mode,
+                "added": d.added,
+                "expires": d.expires,
+                "expired": d.expired(now),
+                "connected": connected.contains(&d.id),
+            })
+        })
+        .collect()
+}
+
+fn devices(json: bool) -> Result<i32> {
+    let d = dir()?;
+    let ds = store::Devices::load(&d.devices())?;
+    let rows = device_rows(&ds, &connected_devices(&d), store::now());
+    let v = Value::Array(rows.clone());
+    print(json, &v, || {
+        if rows.is_empty() {
+            return "no paired devices (pair one: jonggrang tunnel pair)".into();
+        }
+        rows.iter()
+            .map(|r| {
+                let mut s = format!(
+                    "{:<16} {}  {:<9}",
+                    r["name"].as_str().unwrap_or(""),
+                    short(r["id"].as_str().unwrap_or("")),
+                    r["mode"].as_str().unwrap_or("")
+                );
+                if r["expired"] == true {
+                    s.push_str("  expired");
+                } else if let Some(e) = r["expires"].as_u64() {
+                    let days = e.saturating_sub(store::now()) / 86_400;
+                    s.push_str(&format!("  expires in {days}d"));
+                }
+                if r["connected"] == true {
+                    s.push_str("  connected");
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(0)
+}
+
+/// Tells a running daemon to re-read the allowlist (closing what changed).
+fn reload(d: &TunnelDir) -> Result<bool> {
+    if !ctl::running(&d.ctl_socket()) {
+        return Ok(false);
+    }
+    ctl::request(&d.ctl_socket(), &json!({"op": "reload"}))?;
+    Ok(true)
+}
+
+fn revoke(query: &str, json: bool) -> Result<i32> {
+    let d = dir()?;
+    let mut ds = store::Devices::load(&d.devices())?;
+    let dev = ds.find(query)?.clone();
+    ds.remove(&dev.id);
+    ds.save(&d.devices())?;
+    let _ = store::log_event(
+        &d.log(),
+        &Event::new("revoke")
+            .device(&dev.id)
+            .name(&dev.name)
+            .mode(dev.mode),
+    );
+    let live = reload(&d)?;
+    let v = json!({"revoked": dev.id, "name": dev.name, "daemon_notified": live});
+    print(json, &v, || {
+        format!(
+            "revoked {} ({}); its connections are closed",
+            dev.name,
+            short(&dev.id)
+        )
+    });
+    Ok(0)
+}
+
+fn set_mode(query: &str, mode: &str, json: bool) -> Result<i32> {
+    let mode: Mode = mode.parse()?;
+    let d = dir()?;
+    let mut ds = store::Devices::load(&d.devices())?;
+    let mut dev = ds.find(query)?.clone();
+    let old = dev.mode;
+    dev.mode = mode;
+    ds.upsert(dev.clone());
+    ds.save(&d.devices())?;
+    let _ = store::log_event(
+        &d.log(),
+        &Event::new("mode")
+            .device(&dev.id)
+            .name(&dev.name)
+            .mode(mode)
+            .reason(format!("was {old}")),
+    );
+    let live = reload(&d)?;
+    let v = json!({"device": dev.id, "name": dev.name, "mode": mode, "was": old, "daemon_notified": live});
+    print(json, &v, || {
+        format!("{} is now {mode} (was {old})", dev.name)
+    });
+    Ok(0)
+}
+
+fn log(lines: usize, json: bool) -> Result<i32> {
+    let ev = store::read_log(&dir()?.log(), Some(lines))?;
+    let v = serde_json::to_value(&ev)?;
+    print(json, &v, || {
+        if ev.is_empty() {
+            return "the tunnel log is empty".into();
+        }
+        ev.iter().map(log_line).collect::<Vec<_>>().join("\n")
+    });
+    Ok(0)
+}
+
+/// One event as a text line.
+pub fn log_line(e: &Event) -> String {
+    let mut s = format!("{} {:<10}", e.ts, e.event);
+    if let Some(n) = &e.name {
+        s.push_str(&format!(" {n}"));
+    }
+    if let Some(d) = &e.device {
+        s.push_str(&format!(" ({})", short(d)));
+    }
+    for v in [&e.kind, &e.mode].into_iter().flatten() {
+        s.push_str(&format!(" {v}"));
+    }
+    if let Some(r) = e.reason.as_deref().filter(|r| !r.is_empty()) {
+        s.push_str(&format!(": {r}"));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_up_args_round_trip_for_the_service() {
+        assert_eq!(up_args(&[], false, false), ["tunnel", "up"]);
+        assert_eq!(
+            up_args(&["https://r.example/".into()], false, true),
+            ["tunnel", "up", "--relay", "https://r.example/", "--ssh"]
+        );
+        assert_eq!(up_args(&[], true, false), ["tunnel", "up", "--no-relay"]);
+        assert_eq!(relay_of(&[], true).unwrap(), Relay::Disabled);
+        assert_eq!(relay_of(&[], false).unwrap(), Relay::Default);
+        assert!(matches!(
+            relay_of(&["https://r.example/".into()], false).unwrap(),
+            Relay::Custom(v) if v.len() == 1
+        ));
+        assert!(relay_of(&["not a url".into()], false).is_err());
+    }
+
+    #[test]
+    fn tunnel_access_commands_refuse_agents() {
+        assert!(refuse_agent_with(Some("a3"), "pair").is_err());
+        assert!(refuse_agent_with(Some(""), "pair").is_ok());
+        assert!(refuse_agent_with(None, "pair").is_ok());
+    }
+
+    #[test]
+    fn tunnel_device_rows_and_log_lines() {
+        let mut ds = store::Devices::default();
+        ds.upsert(store::Device {
+            id: "abcdef0123456789".into(),
+            name: "laptop".into(),
+            mode: Mode::Control,
+            added: 1,
+            expires: Some(100),
+        });
+        let rows = device_rows(&ds, &["abcdef0123456789".into()], 200);
+        assert_eq!(rows[0]["connected"], true);
+        assert_eq!(rows[0]["expired"], true);
+        assert_eq!(rows[0]["mode"], "control");
+        let e = Event::new("refuse")
+            .device("abcdef0123456789")
+            .name("laptop")
+            .kind("exec")
+            .reason("nope");
+        let l = log_line(&e);
+        assert!(
+            l.contains("refuse") && l.contains("laptop (abcdef012345) exec: nope"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn tunnel_cli_parses() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: TunnelCmd,
+        }
+        let t = T::try_parse_from(["t", "pair", "--mode", "full", "--expires", "30d"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Pair { ref mode, .. } if mode == "full"));
+        assert!(T::try_parse_from(["t", "up", "--relay", "https://x/", "--no-relay"]).is_err());
+        let t = T::try_parse_from(["t", "mode", "laptop", "read-only"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Mode { .. }));
+    }
+}

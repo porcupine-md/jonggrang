@@ -29,6 +29,7 @@ ratatui = "0.30"
 toml_edit = "0.22"
 toml = "0.8"
 jg-view = { path = "../jg-view" }
+jg-tunnel = { path = "../jg-tunnel" }
 
 [dev-dependencies]
 tempfile.workspace = true

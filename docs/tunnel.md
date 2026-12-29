@@ -1,10 +1,110 @@
-# Tunnel (design, in progress)
+# Tunnel (in progress)
 
-**Status: in progress.** This page is the design for `jonggrang tunnel`:
-remote access to a host's teams without depending on sshd. Step 1 (this
-page and the `crates/jg-tunnel` prototype) is done; the daemon and the CLI
-do not exist yet, so none of the commands below can be run today. Plain SSH
-attach ([Remote teams](remote.md)) stays exactly as it is.
+**Status: in progress.** `jonggrang tunnel` gives remote access to a host's
+teams without depending on sshd. Steps 1 and 2 are done: the
+`crates/jg-tunnel` crate, the daemon, pairing, the device allowlist and the
+modes ([Commands](#commands)). Later steps are not built yet: the
+ssh-compatible shim, fwd streams and attach over the tunnel (so `jonggrang
+attach --remote` and `jonggrang machine` do not use the tunnel yet); see
+[Plan](#plan). Plain SSH attach ([Remote teams](remote.md)) stays exactly as
+it is.
+
+## Commands
+
+| Command | What |
+|---|---|
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--ssh] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only, `--ssh` serves the ssh stream to devices with mode `full`. `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
+| `jonggrang tunnel status` | is the daemon running: node id, relay, connected devices |
+| `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry |
+| `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname) |
+| `jonggrang tunnel machines` | the hosts this machine joined (client side) |
+| `jonggrang tunnel devices` | the devices paired with this host |
+| `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
+| `jonggrang tunnel mode <device> <mode>` | change a device's mode; its open connections are closed so it reconnects under the new mode |
+| `jonggrang tunnel log [-n N]` | the tunnel event log (pair, connect, refuse, revoke …), the newest N events (default 50) |
+
+Every command takes `--json`. `pair --json` prints JSON lines: the offer
+(ticket and code) first, then the result once the device has paired or was
+refused.
+
+`up`, `down`, `pair`, `join`, `revoke` and `mode` refuse to run for an agent
+(`$JG_AGENT` set): only a human opens the host or pairs a device.
+
+There is no `tunnel` cargo feature yet: jg-tunnel is always linked (see
+[Binary size](#binary-size-and-build-time) for the proposal).
+
+### Files
+
+Everything lives in `tunnel/` in the jonggrang config dir
+(`$XDG_CONFIG_HOME/jonggrang/tunnel/`, else `~/.config/jonggrang/tunnel/`).
+The dir is `0700`, every file `0600`, and files are written atomically
+(a temp file, then a rename), so a reader never sees half a file.
+
+| File | What |
+|---|---|
+| `host.key` | the daemon's ed25519 key (its node id) |
+| `device.key` | this machine's key as a client (`join`) |
+| `devices.json` | the allowlist: paired devices, their name, mode, added and expiry time |
+| `machines.json` | the hosts this machine joined, with their tickets (`transport: "iroh"`) |
+| `tunnel.log` | the event log `tunnel log` reads |
+| `ctl.sock` | the daemon's control socket (`status`, `pair`, `revoke`, `mode`, `down` talk to it) |
+
+Agents cannot read this dir: it is a [credential store](guards.md#credential-stores).
+
+### The wire
+
+After the stream header (`JGT\x01`) the opener sends one JSON request line:
+
+- **exec**: `{"argv": [...]}` (a program and its arguments, no shell;
+  `jonggrang` runs the daemon's own binary) or `{"shell": "..."}` (a
+  command line for `sh -c`, mode `full` only). Then stdin follows raw. The
+  reply is frames `[tag u8][len u32 big-endian][payload]`: tag 1 stdout,
+  2 stderr, 3 exit (an `i32`), 4 refusal (the reason as text).
+- **candi**: `{"args": [...]}`; the host runs `jonggrang runtime <args>` with
+  its stdin and stdout piped raw over the stream.
+- **ssh**: no request line; raw bytes to the host's `127.0.0.1:22`.
+
+### Modes in practice
+
+| Mode | candi | exec | ssh | fwd |
+|---|---|---|---|---|
+| `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused |
+| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form) | refused | refused until step 5 |
+| `full` | yes | any command, argv or shell | only when the daemon was started with `up --ssh` | refused until step 5 |
+
+The kind is checked when the stream opens, and each exec request again.
+
+### Pairing in practice
+
+- Codes look like `ABCD-EFGH`, are one-time and valid 10 minutes. 5 wrong
+  codes close the offer.
+- 5 failed attempts from one device key, or 20 in total, within 10 minutes:
+  further attempts are refused.
+- Approval is asked at the `tunnel pair` terminal (y/n) and in an attached
+  candi client through the operator confirm broker, in the session given by
+  `--session`, else `$CANDI_SESSION`, else `default`. The first answer wins.
+  Nobody to approve (no terminal and no attached client): refused. The
+  daemon gives up after 120 s.
+- Revoking a device, changing its mode or its expiry passing closes its
+  live connections at once. QUIC close codes: 1 refused, 2 revoked, 3 mode
+  changed, 4 host shutdown.
+
+### As a user service
+
+`tunnel up --service` writes and starts a systemd user unit
+`jonggrang-tunnel.service` on Linux; when loginctl lingering is off it
+prints a hint (`loginctl enable-linger $USER`), since otherwise the daemon
+stops at logout. On macOS it installs a launchd agent
+`dev.jonggrang.tunnel`. `tunnel down --service` stops and removes it.
+
+### Decision: saved hosts stay out of candi's machine catalog
+
+`join` saves hosts in `tunnel/machines.json` (transport `"iroh"`), not in
+candi's machine catalog. That catalog is read with `deny_unknown_fields` and
+its connect paths are ssh-only, so adding a transport field there would
+break older binaries reading the same file. Step 4 merges the two into
+`jonggrang machine`.
 
 ## The idea
 
@@ -246,8 +346,8 @@ look when that step starts.
 | Step | What |
 |---|---|
 | 1 | research, `crates/jg-tunnel` prototype, this page (done) |
-| 2 | the daemon (`jonggrang tunnel up` / `status`) with the host key, allowlist and accept loop; exec and candi streams; `jonggrang tunnel ticket` |
-| 3 | pairing (`tunnel pair`, approval on the host, `devices`, `revoke`, expiry) and the modes |
+| 2 | the daemon (`tunnel up` / `down` / `status`, `--service`) with the host key, allowlist and accept loop; exec, candi and ssh streams; pairing (`tunnel pair` / `join`, approval on the host, `devices`, `revoke`, `mode`, expiry, `machines`, `log`) and the modes (done) |
+| 3 | merged into step 2 |
 | 4 | `jonggrang tunnel ssh-shim` and the ssh-program hook in candi and `localmcp.rs`; `machine add --tunnel <ticket>`; attach over the tunnel end to end (e2e scenario) |
 | 5 | fwd streams for local MCP; the optional `ssh` stream (`ssh -o ProxyCommand='jonggrang tunnel connect %h ssh'`); `--relay` and docs for a self-hosted iroh-relay |
 | 6 | browser client spike (iroh in wasm, relay only) and the phone path |

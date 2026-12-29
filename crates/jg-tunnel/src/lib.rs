@@ -6,11 +6,19 @@
 //! - this module: the iroh transport. One iroh [`Endpoint`] per host (and per
 //!   client device) carries every stream kind, each its own ALPN.
 //!
-//! Step 1 is a prototype: keys, tickets, open/accept a stream of a kind.
-//! The daemon, pairing and the CLI come in later steps.
+//! - [`mode`], [`store`], [`wire`]: device modes, the tunnel dir's files
+//!   (allowlist, saved machines, event log) and the request framing.
+//! - [`daemon`]: the host daemon (`jonggrang tunnel up`) and pairing.
+//! - [`ctl`]: the daemon's local control socket (unix).
 
+#[cfg(unix)]
+pub mod ctl;
+pub mod daemon;
 pub mod keys;
+pub mod mode;
 pub mod proto;
+pub mod store;
+pub mod wire;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -249,6 +257,42 @@ impl Tunnel {
     pub async fn close(&self) {
         self.ep.close().await
     }
+}
+
+/// A client endpoint that can dial `ticket`: the relays it names (none:
+/// direct addresses only), no address lookup.
+pub fn client_config(ticket: &Ticket) -> Config {
+    let relays: Vec<RelayUrl> = ticket.addr.relay_urls().cloned().collect();
+    Config {
+        relay: if relays.is_empty() {
+            Relay::Disabled
+        } else {
+            Relay::Custom(relays)
+        },
+        accept: vec![],
+        address_lookup: false,
+        bind_addr: None,
+    }
+}
+
+/// `tunnel join`, blocking: pairs this device (key at `device_key`,
+/// created if missing) with the host of `ticket` using `code`.
+pub fn join_blocking(
+    device_key: &Path,
+    ticket: &Ticket,
+    code: &str,
+    name: &str,
+) -> Result<wire::PairReply> {
+    let key = load_or_create_secret_key(device_key)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let t = Tunnel::bind(key, client_config(ticket)).await?;
+        let r = daemon::join(&t, ticket.addr.clone(), code, name).await;
+        t.close().await;
+        r
+    })
 }
 
 #[cfg(test)]
