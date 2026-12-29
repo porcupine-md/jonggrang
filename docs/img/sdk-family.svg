@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 680" width="960" height="680" role="img" aria-labelledby="t d">
   <title id="t">jonggrang SDK family</title>
-  <desc id="d">All SDKs speak client protocol 1 and share docs/api/jonggrang-api.json. Over iroh: the Rust jonggrang-sdk (available), TypeScript over iroh wasm and Python (planned), ESP32 with iroh (planned). Over the lite transport: jonggrang-sdk-core (no_std, available), the C SDK for ESP32 and POSIX (available), the Rust SDK lite client (available) and RISC-V boards (planned). The core crate holds the shared protocol types; the Rust SDK and the host build on it.</desc>
+  <desc id="d">All SDKs speak client protocol 1 and generate their typed methods from docs/api/jonggrang-api.json. Over iroh (available): the Rust jonggrang-sdk on desktops and servers, the same SDK on Linux RISC-V and ARM with pure-Rust TLS, and the ESP32 firmware sdk/esp32-iroh for ESP32-C6/C3 (RISC-V) and S3 on std ESP-IDF; TypeScript over iroh in wasm is planned. Over the lite transport (TCP or WebSocket, available): the TypeScript SDK for browsers, Node, Bun and Deno, the Python SDK, the C SDK for ESP32 (ESP-IDF, Arduino), POSIX and no-std microcontrollers, and the Rust SDK's lite client. One host daemon, jonggrang tunnel up, serves both. jonggrang-sdk-core holds the shared protocol types for the Rust SDK and the host.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
     <style>
@@ -8,58 +8,72 @@
       .h{font-size:15px;font-weight:700}
       .s{font-size:12px;fill:#475569}
       .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#0f172a}
-      .life{stroke:#94a3b8;stroke-width:1.2;stroke-dasharray:5 4}
       .msg{stroke:#334155;stroke-width:1.5;fill:none}
       .ret{stroke:#334155;stroke-width:1.5;fill:none;stroke-dasharray:6 4}
     </style>
   </defs>
-  <rect x="0" y="0" width="960" height="520" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <rect x="0" y="0" width="960" height="680" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
   <text x="24" y="34" class="h">SDK family and transports</text>
   <text x="24" y="54" class="s">Solid border: available. Dashed: planned. All speak client protocol 1; typed methods come from docs/api/jonggrang-api.json.</text>
-  <rect x="380" y="90" width="200" height="100" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
-  <text x="394" y="114" class="h">iroh</text>
-  <text x="394" y="134" class="s">QUIC, relay fallback</text>
-  <text x="394" y="151" class="s">operator + term + pair</text>
-  <text x="394" y="168" class="m">ALPN jonggrang/&lt;kind&gt;/1</text>
-  <rect x="380" y="300" width="200" height="100" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
-  <text x="394" y="324" class="h">lite</text>
-  <text x="394" y="344" class="s">TCP or WebSocket :7394</text>
-  <text x="394" y="361" class="s">Noise IK, operator + pair</text>
-  <text x="394" y="378" class="m">/jonggrang-lite/1</text>
-  <rect x="680" y="190" width="256" height="110" rx="9" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
-  <text x="694" y="214" class="h">Host: jonggrang tunnel up</text>
-  <text x="694" y="234" class="s">one daemon serves both</text>
-  <text x="694" y="251" class="s">tunnel up --lite adds lite</text>
-  <text x="694" y="268" class="s">operator MCP, candi, ledgers</text>
-  <path class="msg" d="M580 140L678 225" marker-end="url(#a)"/>
-  <path class="msg" d="M580 350L678 270" marker-end="url(#a)"/>
-  <rect x="24" y="76" width="300" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
-  <text x="38" y="100" class="h">Rust: jonggrang-sdk</text>
-  <text x="38" y="120" class="s">tokio, iroh; operator, events, terminal</text>
-  <rect x="24" y="150" width="145" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="38" y="174" class="h">TypeScript</text>
-  <text x="38" y="194" class="s">iroh wasm, browser</text>
-  <rect x="179" y="150" width="145" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="193" y="174" class="h">Python</text>
-  <text x="193" y="194" class="s">bindings</text>
-  <rect x="24" y="224" width="300" height="50" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="38" y="248" class="h">ESP32 + iroh</text>
-  <text x="148" y="255" class="s">std ESP-IDF target, more RAM</text>
-  <path class="msg" d="M324 108L378 140" marker-end="url(#a)"/>
-  <path class="ret" d="M324 182L378 140" marker-end="url(#a)"/>
-  <path class="ret" d="M324 249L378 170" marker-end="url(#a)"/>
-  <rect x="24" y="300" width="300" height="64" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-  <text x="38" y="324" class="h">C SDK: sdk/c</text>
-  <text x="38" y="344" class="s">ESP32 (ESP-IDF, Arduino), POSIX; no malloc</text>
-  <rect x="24" y="374" width="300" height="50" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-  <text x="38" y="398" class="h">Rust SDK, lite client</text>
-  <text x="200" y="404" class="m">LiteAddr</text>
-  <rect x="24" y="434" width="300" height="50" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="38" y="458" class="h">RISC-V boards (ESP32-C3/C6 …)</text>
-  <path class="msg" d="M324 332L378 350" marker-end="url(#a)"/>
-  <path class="msg" d="M324 399L378 350" marker-end="url(#a)"/>
-  <path class="ret" d="M324 459L378 380" marker-end="url(#a)"/>
-  <rect x="380" y="430" width="556" height="66" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
-  <text x="394" y="454" class="h">jonggrang-sdk-core (no_std + alloc)</text>
-  <text x="394" y="474" class="s">protocol types, framing, JSON-RPC, lite handshake: used by the Rust SDK and the host</text>
+
+  <!-- transports and host -->
+  <rect x="380" y="140" width="200" height="100" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="394" y="164" class="h">iroh</text>
+  <text x="394" y="184" class="s">QUIC, relay fallback</text>
+  <text x="394" y="201" class="s">operator + term + pair</text>
+  <text x="394" y="218" class="m">ALPN jonggrang/&lt;kind&gt;/1</text>
+  <rect x="380" y="400" width="200" height="100" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="394" y="424" class="h">lite</text>
+  <text x="394" y="444" class="s">TCP or WebSocket :7394</text>
+  <text x="394" y="461" class="s">Noise IK, operator + pair</text>
+  <text x="394" y="478" class="m">/jonggrang-lite/1</text>
+  <rect x="680" y="265" width="256" height="110" rx="9" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="694" y="289" class="h">Host: jonggrang tunnel up</text>
+  <text x="694" y="309" class="s">one daemon serves both</text>
+  <text x="694" y="326" class="s">tunnel up --lite adds lite</text>
+  <text x="694" y="343" class="s">operator MCP, candi, ledgers</text>
+  <path class="msg" d="M580 190L678 300" marker-end="url(#a)"/>
+  <path class="msg" d="M580 450L678 345" marker-end="url(#a)"/>
+
+  <!-- over iroh -->
+  <rect x="24" y="76" width="300" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="38" y="98" class="h">Rust: jonggrang-sdk</text>
+  <text x="38" y="117" class="s">Linux, macOS, Windows; operator, events, terminal</text>
+  <rect x="24" y="136" width="300" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="38" y="158" class="h">Linux RISC-V and ARM</text>
+  <text x="38" y="177" class="s">jonggrang-sdk with pure-Rust TLS (tls-rustcrypto)</text>
+  <rect x="24" y="196" width="300" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="38" y="218" class="h">ESP32: sdk/esp32-iroh</text>
+  <text x="38" y="237" class="s">C6/C3 (RISC-V), S3; std ESP-IDF, Rust firmware</text>
+  <rect x="24" y="256" width="300" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="38" y="278" class="h">TypeScript over iroh (wasm)</text>
+  <text x="38" y="297" class="s">later: plugs into connectWith(transport)</text>
+  <path class="msg" d="M324 102L378 175" marker-end="url(#a)"/>
+  <path class="msg" d="M324 162L378 185" marker-end="url(#a)"/>
+  <path class="msg" d="M324 222L378 200" marker-end="url(#a)"/>
+  <path class="ret" d="M324 282L378 215" marker-end="url(#a)"/>
+
+  <!-- over lite -->
+  <rect x="24" y="336" width="300" height="52" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="38" y="358" class="h">TypeScript: sdk/ts</text>
+  <text x="38" y="377" class="s">browsers, Node, Bun, Deno; WebSocket or TCP</text>
+  <rect x="24" y="396" width="300" height="52" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="38" y="418" class="h">Python: sdk/python</text>
+  <text x="38" y="437" class="s">asyncio and sync; TCP or WebSocket</text>
+  <rect x="24" y="456" width="300" height="52" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="38" y="478" class="h">C SDK: sdk/c</text>
+  <text x="38" y="497" class="s">ESP32 (ESP-IDF, Arduino), POSIX, small MCUs</text>
+  <rect x="24" y="516" width="300" height="52" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="38" y="538" class="h">Rust SDK, lite client</text>
+  <text x="38" y="557" class="s">no iroh needed</text>
+  <text x="200" y="557" class="m">LiteAddr</text>
+  <path class="msg" d="M324 362L378 435" marker-end="url(#a)"/>
+  <path class="msg" d="M324 422L378 445" marker-end="url(#a)"/>
+  <path class="msg" d="M324 482L378 460" marker-end="url(#a)"/>
+  <path class="msg" d="M324 542L378 475" marker-end="url(#a)"/>
+
+  <!-- core -->
+  <rect x="380" y="590" width="556" height="66" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="394" y="614" class="h">jonggrang-sdk-core (no_std + alloc)</text>
+  <text x="394" y="634" class="s">protocol types, framing, JSON-RPC, lite handshake: used by the Rust SDK and the host</text>
 </svg>

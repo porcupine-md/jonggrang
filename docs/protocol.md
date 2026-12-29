@@ -245,7 +245,7 @@ Show the reason text to the user.
 
 - [Build a client](build-a-client.md): a new SDK step by step, with a conformance checklist.
 - [API reference](api.md): every operator tool and protocol constant, generated from the server.
-- [SDKs](sdk.md): the Rust SDK and the planned TypeScript and Python ones.
+- [SDKs](sdk.md): the SDK family: Rust (iroh and lite), C, TypeScript, Python and the ESP32 firmware over iroh.
 - [Tunnel](tunnel.md): the daemon, pairing, modes and the security model.
 - [Operator MCP](operator-mcp.md): tools, modes, confirm and the log.
 - [Agent control](agent-control.md): what every command and API method

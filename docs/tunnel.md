@@ -625,6 +625,15 @@ real wasm build (bundle size, crypto provider in wasm).
 
 ## Embedded clients
 
+Status: both paths exist now. Small chips use lite through the
+[C SDK](sdk.md#c-sdk-esp32-and-posix) or
+[`jonggrang-sdk-core`](sdk.md#core-crate-no_std). ESP32s with enough RAM
+(C6/C3, S3, on std ESP-IDF) run iroh itself through
+[`sdk/esp32-iroh`](../sdk/esp32-iroh), since `jonggrang-sdk` no longer needs
+ring (`tls-rustcrypto`, [SDKs: platforms](sdk.md#platforms)). The analysis
+below is the original design note; its view that iroh is not viable on
+ESP-IDF turned out to be too pessimistic.
+
 Goal: a client SDK for ESP32-class devices. iroh cannot run there: it needs
 `std`, tokio and rustls with ring, it has no `no_std` support, and its
 working set (QUIC state, the relay actor, net-report, buffers) is in the
@@ -649,7 +658,8 @@ types and the lite handshake, `Noise_IK_25519_ChaChaPoly_SHA256` over plain
 TCP on the LAN or a VPN, no relay ([Lite transport](protocol.md#lite-transport-embedded-clients),
 [SDKs: core crate](sdk.md#core-crate-no_std)). Step 2 is done: the daemon
 serves lite on TCP and WebSocket with `tunnel up --lite`
-([Lite devices](#lite-devices)). Next: the C SDK.
+([Lite devices](#lite-devices)). Step 3 is done: the C SDK, then the
+TypeScript and Python SDKs over the same lite transport ([SDKs](sdk.md)).
 
 A rough budget for the device side: Noise with ChaCha20-Poly1305 plus a TLS
 WebSocket client fits in tens of KB of RAM. The host-side listener is its
@@ -666,4 +676,4 @@ iroh 1.7's `unstable-custom-transports` was not used, being unstable.
 | 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); the ssh stream as a ProxyCommand (`tunnel connect --ssh`), the ssh config block from `tunnel join` and `attach --transport ssh` through it (done, as task step 4) |
 | 5 | fwd streams for local MCP (the in-process link in `localmcp.rs`), file drops over the tunnel (done) |
 | 6 | the e2e scenario `tunnel`, this page as the user page, [Relays](#relays) with a self-hosted iroh-relay (done) |
-| later | tunnel machines in `jonggrang machine` (`machine add --tunnel <ticket>`); a read-only candi attach for `read-only` devices; the browser client (iroh in wasm, relay only, see above) and a phone path; embedded clients; a `tunnel` cargo feature ([Binary size](#binary-size-and-build-time)) |
+| later | tunnel machines in `jonggrang machine` (`machine add --tunnel <ticket>`); a read-only candi attach for `read-only` devices; the browser client over iroh in wasm (relay only, see above; browsers already reach the host over lite WebSocket with the [TypeScript SDK](sdk.md#typescript-sdk)) and a phone path; a `tunnel` cargo feature ([Binary size](#binary-size-and-build-time)) |

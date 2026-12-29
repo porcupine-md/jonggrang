@@ -169,26 +169,43 @@ is a TCP echo server standing in for sshd (`tunnel up --ssh-port`).
 typed at its terminal; `attach --remote` runs in a private tmux whose
 screen the checks read. Details: [Tunnel](tunnel.md#testing).
 
-**SDKs.** `sdk` (`e2e/38-sdk.yaml`) runs the [SDKs](sdk.md) against a
+**SDKs.** `sdk` (`e2e/38-sdk.yaml`) runs every [SDK](sdk.md) against one
 real `tunnel up --no-relay --lite 127.0.0.1:<free port> --project
 $E2E_ROOT` in the sandbox. It sets up a sandbox team first: `up` with a
-fake lead and no workers. Each device has its own config dir in the
-sandbox: `rust/` for the `jonggrang-sdk` examples over iroh, `lite/`
-for the `lite` example, and `esp.key` for the C SDK. The scenario
-builds the C SDK's POSIX example with `cc` into the sandbox, never into
-`sdk/c/build`. It finds the Rust examples in
-`${CARGO_TARGET_DIR:-target}/debug/examples` and fails if they are
-missing: run `cargo build -p jonggrang-sdk --examples` first.
+fake lead and no workers. Each device has its own store in the sandbox:
+`rust/` for the `jonggrang-sdk` examples over iroh, `lite/` for the `lite`
+example, `esp.key` for the C SDK, `esp32-nvs/` for the ESP32 firmware,
+`ts/` and `py/` for the TypeScript and Python SDKs. Nothing touches the
+real tunnel keys or candi `default` session.
+
+What it builds or needs:
+
+- the Rust examples in `${CARGO_TARGET_DIR:-target}/debug/examples`; it
+  fails if they are missing: run `cargo build -p jonggrang-sdk --examples`
+  first;
+- the C SDK's POSIX example, built with `cc` into the sandbox (never into
+  `sdk/c/build`);
+- the TypeScript SDK's `sdk/ts/dist` (`npm ci && npm run build` when it is
+  missing), driven by `e2e/sdk_ts_client.mjs`;
+- the Python SDK from `sdk/python/src` with the system `python3` (needs
+  `cryptography`), driven by `e2e/sdk_py_client.py`;
+- the ESP32 firmware (`sdk/esp32-iroh`) built for this PC with
+  `cargo +stable build --target <host triple>`: the same pair, board and
+  events code as on the chip, with a directory standing in for NVS.
+
+It is skipped when `node`, `npm`, python3's `cryptography` or a stable Rust
+toolchain is missing.
 
 | Area | Checks |
 |---|---|
-| pairing | three `tunnel pair` runs, each in a pty with the approval typed there: `status pair` (iroh, control), `lite pair` (lite, read-only), `jg-posix pair` (lite, control) |
-| reading | `status` and `lite` show the sandbox task |
-| watching | `watch` prints a `task.added` that a `task add` caused |
+| pairing | six `tunnel pair` runs, each in a pty with the approval typed there: `status pair` (iroh, control), the ESP32 firmware (iroh, read-only), `lite pair` (lite, read-only), `jg-posix pair` (lite, control), TypeScript (lite WebSocket, control), Python (lite TCP, control) |
+| reading | `status`, `lite`, the firmware's console, TypeScript and Python show the sandbox task (`team_status`) |
+| writing | TypeScript and Python each `task_add` a task that lands on the board |
+| watching | `watch` and the firmware print a `task.added` that a `task add` caused; TypeScript sees Python's task and Python sees TypeScript's over `events_wait` |
 | terminal | `term` draws the candi UI in a private tmux |
 | approving | A scratch reviewer and worker get a task into `approval`. The C SDK reads the board and approves the task. The event log then has `review.approved` and an `operator.call` with that device |
-| modes | a read-only device's `task_add` is refused over iroh (the CLI's `tunnel connect --operator` with the same device key) and over lite (`jg-posix call`) |
-| revoke | revoke cuts a running `watch` (iroh) and an `events_wait` long-poll (lite) |
+| modes | a read-only device's `task_add` is refused over iroh (the CLI's `tunnel connect --operator` with the same device key) and over lite (`jg-posix call`, TypeScript, Python); none reaches the board |
+| revoke | revoke cuts a running `watch` and the firmware's session (iroh) and `events_wait` long-polls from C, TypeScript and Python (lite); each revoked device is then refused |
 | cleanup | after `tunnel down`: no daemon, no `ctl.sock`, nothing listening on the lite port, keys only in the sandbox, `~/.ssh` and the real tunnel dir unchanged |
 
 Product bugs a scenario finds are not fixed in the scenario: it is marked

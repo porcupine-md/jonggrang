@@ -12,20 +12,29 @@
 # - "sdk-lite" ($L): the `lite` example over lite (pair_lite, team_status).
 # - "esp-e2e": the C SDK's POSIX example (sdk/c/examples/posix), built here
 #   with cc into the sandbox (never into sdk/c/build), over lite.
+# - "esp32-host": the ESP32 firmware (sdk/esp32-iroh) built for this PC: the
+#   same pair/board/events code over iroh, a sandbox dir standing in for NVS.
+# - "sdk-ts" (TypeScript, lite WebSocket) and "sdk-py" (Python, lite TCP),
+#   driven by e2e/sdk_ts_client.mjs and e2e/sdk_py_client.py, each with its
+#   own sandbox store ($E2E_SANDBOX/ts, $E2E_SANDBOX/py).
 # Pairing runs `tunnel pair` in a pty (script(1) fed from a fifo) and the
 # approval is typed there, as in `tunnel`.
 #
 # Checks: SDK pairing over iroh and lite with approval; status shows the
 # sandbox tasks over both; watch streams a task.added caused by a task add;
-# term draws the candi UI (in a private tmux); the C SDK reads the board and
+# term draws the candi UI (in a private tmux); the ESP32 firmware pairs,
+# prints the board and streams a task.added; TypeScript and Python pair,
+# read team_status, task_add and see each other's task over events_wait;
+# the C SDK reads the board and
 # approves a task waiting in approval, and the event log records the
 # approval with that device; read-only refuses a write over iroh (the CLI's
-# operator stream) and over lite (the C SDK); revoke cuts a live watch
-# (iroh) and a live long-poll (lite); `tunnel down` leaves no daemon,
+# operator stream) and over lite (the C SDK, TypeScript, Python); revoke
+# cuts a live watch (iroh, the Rust SDK and the ESP32 firmware) and live
+# long-polls (lite: C, TypeScript, Python); `tunnel down` leaves no daemon,
 # socket, listener or key outside the sandbox.
 name: sdk
-description: 'SDKs over the tunnel, Rust (iroh, lite) and C (lite): pair, status, watch, term, approve, read-only, revoke, down'
-timeout: 180
+description: 'Every SDK against one host: Rust (iroh, lite), C (lite), TypeScript (lite WS), Python (lite TCP), ESP32 (iroh, host build): pair, status, task_add, events, read-only, revoke, down'
+timeout: 300
 covers:
   - "crates/jonggrang-sdk/**"
   - "crates/jonggrang-sdk-core/**"
@@ -34,9 +43,16 @@ covers:
   - "crates/jg-tunnel/src/daemon.rs"
   - "sdk/c/src/**"
   - "sdk/c/examples/posix/**"
+  - "sdk/ts/src/**"
+  - "sdk/python/src/**"
+  - "sdk/esp32-iroh/src/**"
+  - "e2e/sdk_ts_client.mjs"
+  - "e2e/sdk_py_client.py"
   - "e2e/38-sdk.yaml"
 requires:
   - {run: "command -v script && command -v tmux && command -v python3 && command -v cc", reason: "needs script(1), tmux, python3 and cc"}
+  - {run: "command -v node && command -v npm && python3 -c 'import cryptography'", reason: "needs node, npm and python3's cryptography (TypeScript and Python SDKs)"}
+  - {run: "cargo +stable --version", reason: "needs a stable Rust toolchain for the ESP32 firmware's host build"}
 env:
   XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
   C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/rust XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
@@ -48,6 +64,9 @@ env:
   SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
   REAL: '${HOME}/.config/jonggrang/tunnel'
   POSIX: '${E2E_SANDBOX}/jg-posix --key ${E2E_SANDBOX}/esp.key --project ${E2E_ROOT}'
+  TS: 'env SDK_DIR=${E2E_SANDBOX}/ts node ${E2E_DIR}/sdk_ts_client.mjs'
+  PY: 'env SDK_DIR=${E2E_SANDBOX}/py python3 ${E2E_DIR}/sdk_py_client.py'
+  ESPENV: 'JG_DEVICE_NAME=esp32-host JG_ESP32_STORE=${E2E_SANDBOX}/esp32-nvs JG_PROJECT=${E2E_ROOT} JG_EVENT_KINDS=task'
 steps:
   - name: sandbox dirs, the examples' dir, a fingerprint of ~/.ssh and the real tunnel dir
     run: |
@@ -62,6 +81,28 @@ steps:
       echo "EX=$(cd "$X/debug/examples" && pwd)"
     expect: 'EX=(\S+)'
     save: EX
+
+  - name: the TypeScript SDK is built (sdk/ts/dist; npm ci && npm run build when missing)
+    run: |
+      set -e
+      cd "$E2E_DIR/../sdk/ts"
+      if ! test -f dist/index.js || ! test -d node_modules/@noble; then npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null; fi
+      echo ts-ready
+    expect: 'ts-ready'
+    timeout: 300
+
+  - name: the ESP32 firmware built for this PC (sdk/esp32-iroh, the host-side path of the same code)
+    run: |
+      set -e
+      cd "$E2E_DIR/../sdk/esp32-iroh"
+      TRIPLE="$(rustc +stable -vV | sed -n 's/^host: //p')"
+      cargo +stable build -q --target "$TRIPLE" --bin esp32-iroh
+      X="${CARGO_TARGET_DIR:-$PWD/target}"; case "$X" in /*) ;; *) X="$E2E_DIR/../$X";; esac
+      test -x "$X/$TRIPLE/debug/esp32-iroh"
+      echo "ESP32=$X/$TRIPLE/debug/esp32-iroh"
+    expect: 'ESP32=(\S+)'
+    save: ESP32
+    timeout: 900
 
   - name: build the C SDK's POSIX example into the sandbox
     run: |
@@ -125,7 +166,7 @@ steps:
     save: M
   - name: status over iroh shows the sandbox task
     run: env $C "$EX/status" "$M" "$E2E_ROOT"
-    expect: '(?s)"tasks":.*"id": "sdk-board-${E2E_ID}"'
+    expect: '(?m)^sdk-board-${E2E_ID}\s+queued\s'
     timeout: 30
   - name: watch over iroh (a long-lived connection)
     spawn: exec env $C "$EX/watch" "$M" task > "$E2E_SANDBOX/watch.log" 2> "$E2E_SANDBOX/watch.err"
@@ -148,6 +189,38 @@ steps:
     expect: 'role lead ready|j/k sel'
     timeout: 40
   - run: $T kill-server; true
+
+  # ---- 1b. ESP32 firmware (host-side build) over iroh ------------------------------
+  - name: tunnel pair (read-only) in a pty for the ESP32 firmware
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p5.in" && (sleep 600 > "$E2E_SANDBOX/p5.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode read-only --session $S --json" "$E2E_SANDBOX/p5.log" < "$E2E_SANDBOX/p5.in"
+  - wait: cat "$E2E_SANDBOX/p5.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: ETICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/p5.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: ECODE
+  - name: the firmware pairs from its build-time settings (a sandbox dir stands in for NVS)
+    spawn: exec env $ESPENV JG_TICKET="$ETICKET" JG_PAIR_CODE="$ECODE" "$ESP32" > "$E2E_SANDBOX/esp32.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p5.log"
+    expect: 'Pair device "esp32-host" \([0-9a-f]+\) as read-only\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p5.in"
+  - name: paired, connected, the board (team_status) printed to the console
+    wait: cat "$E2E_SANDBOX/esp32.log"
+    expect: '(?s)jonggrang: paired with .* as read-only.*jonggrang: connected to .*jonggrang: board .*sdk-board-${E2E_ID}'
+    timeout: 30
+  - name: a task add while the firmware streams events_wait
+    run: sleep 2; jonggrang task add --id sdk-esp-${E2E_ID} --title "seen by the esp32" --role lead --accept true
+  - name: the console prints the task.added event
+    wait: cat "$E2E_SANDBOX/esp32.log"
+    expect: 'jonggrang: event .*sdk-esp-${E2E_ID}'
+    timeout: 30
+  - name: its key and pairing stay in its own store
+    run: ls "$E2E_SANDBOX/esp32-nvs"
+    expect: 'device'
 
   # ---- 2. Rust SDK over lite -----------------------------------------------------
   - name: tunnel pair --lite (read-only) in a pty
@@ -245,6 +318,62 @@ steps:
       EOF
     expect: 'approved=[1-9]\d* call_by_device=[1-9]'
 
+  # ---- 3b. TypeScript (lite WebSocket) and Python (lite TCP) ------------------------
+  - name: tunnel pair --lite (control) for the TypeScript device
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p4.in" && (sleep 600 > "$E2E_SANDBOX/p4.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --lite --mode control --session $S --json" "$E2E_SANDBOX/p4.log" < "$E2E_SANDBOX/p4.in"
+  - wait: cat "$E2E_SANDBOX/p4.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: TSCODE
+    timeout: 20
+  - name: the TypeScript SDK pairs over WebSocket
+    spawn: exec $TS pair "ws://127.0.0.1:$PORT/jonggrang-lite/1" "$HOSTID" "$TSCODE" sdk-ts > "$E2E_SANDBOX/tspair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p4.log"
+    expect: 'Pair device "sdk-ts" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p4.in"
+  - wait: cat "$E2E_SANDBOX/tspair.log"
+    expect: 'paired as control with ${HOSTID} over ws://'
+    timeout: 20
+  - name: tunnel pair --lite (control) for the Python device
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p6.in" && (sleep 600 > "$E2E_SANDBOX/p6.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --lite --mode control --session $S --json" "$E2E_SANDBOX/p6.log" < "$E2E_SANDBOX/p6.in"
+  - wait: cat "$E2E_SANDBOX/p6.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: PYCODE
+    timeout: 20
+  - name: the Python SDK pairs over TCP
+    spawn: exec $PY pair "127.0.0.1:$PORT" "$HOSTID" "$PYCODE" sdk-py > "$E2E_SANDBOX/pypair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p6.log"
+    expect: 'Pair device "sdk-py" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p6.in"
+  - wait: cat "$E2E_SANDBOX/pypair.log"
+    expect: 'paired as control with ${HOSTID} over 127\.0\.0\.1:${PORT}'
+    timeout: 20
+  - name: team_status from TypeScript and Python shows the sandbox task
+    run: $TS status sdk-ts "$E2E_ROOT" && echo ---- && $PY status sdk-py "$E2E_ROOT"
+    expect: '(?s)"id": "sdk-board-${E2E_ID}".*----.*"id": "sdk-board-${E2E_ID}"'
+    timeout: 30
+  - name: TypeScript and Python each watch (events_wait long-polls)
+    spawn: exec $TS watch sdk-ts "$E2E_ROOT" sdk-py-${E2E_ID} > "$E2E_SANDBOX/tswatch.log" 2>&1
+  - spawn: exec $PY watch sdk-py "$E2E_ROOT" sdk-ts-${E2E_ID} > "$E2E_SANDBOX/pywatch.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/tswatch.log" "$E2E_SANDBOX/pywatch.log"
+    expect: '(?s)watching.*watching'
+    timeout: 20
+  - name: each adds a task (task_add)
+    run: sleep 2; $TS add sdk-ts "$E2E_ROOT" sdk-ts-${E2E_ID} && $PY add sdk-py "$E2E_ROOT" sdk-py-${E2E_ID}
+    timeout: 30
+  - name: both tasks are on the board
+    run: jonggrang task list
+    expect: '(?s)(sdk-ts-${E2E_ID}.*sdk-py-${E2E_ID}|sdk-py-${E2E_ID}.*sdk-ts-${E2E_ID})'
+  - name: TypeScript saw Python's task.added and Python saw TypeScript's
+    wait: cat "$E2E_SANDBOX/tswatch.log"; echo ----; cat "$E2E_SANDBOX/pywatch.log"
+    expect: '(?s)event .*task\.added.*sdk-py-${E2E_ID}.*----.*event .*task\.added.*sdk-ts-${E2E_ID}'
+    timeout: 30
+
   # ---- 4. modes: read-only refuses a write on both transports --------------------
   - name: the Rust device goes read-only
     run: jonggrang tunnel mode sdk-rust read-only
@@ -261,12 +390,30 @@ steps:
     exit: 1
     expect: 'read-only'
     timeout: 30
-  - name: neither write reached the board
+  - name: TypeScript and Python go read-only
+    run: jonggrang tunnel mode sdk-ts read-only && jonggrang tunnel mode sdk-py read-only
+  - name: over lite WebSocket (TypeScript) task_add is refused
+    run: $TS add sdk-ts "$E2E_ROOT" ro-ts-${E2E_ID}
+    exit: 1
+    expect: 'read-only'
+    timeout: 30
+  - name: over lite TCP (Python) task_add is refused
+    run: $PY add sdk-py "$E2E_ROOT" ro-py-${E2E_ID}
+    exit: 1
+    expect: 'read-only'
+    timeout: 30
+  - name: no refused write reached the board
     run: jonggrang task list
-    not_expect: 'ro-(iroh|lite)-'
+    not_expect: 'ro-(iroh|lite|ts|py)-'
 
   # ---- revoke cuts live connections ---------------------------------------------
   - run: jonggrang tunnel mode sdk-rust control; jonggrang tunnel mode esp-e2e control
+  - name: TypeScript and Python long-polls (they watch for a task that never comes)
+    spawn: $TS watch sdk-ts "$E2E_ROOT" never-${E2E_ID} > "$E2E_SANDBOX/tswatch2.log" 2>&1; echo "exit=$?" >> "$E2E_SANDBOX/tswatch2.log"
+  - spawn: $PY watch sdk-py "$E2E_ROOT" never-${E2E_ID} > "$E2E_SANDBOX/pywatch2.log" 2>&1; echo "exit=$?" >> "$E2E_SANDBOX/pywatch2.log"
+  - wait: cat "$E2E_SANDBOX/tswatch2.log" "$E2E_SANDBOX/pywatch2.log"
+    expect: '(?s)watching.*watching'
+    timeout: 20
   - name: a fresh watch over iroh
     spawn: env $C "$EX/watch" "$M" task > "$E2E_SANDBOX/watch2.log" 2> "$E2E_SANDBOX/watch2.err"; echo "exit=$?" >> "$E2E_SANDBOX/watch2.err"
   - name: a long-poll over lite (events_wait, 60 s)
@@ -275,7 +422,17 @@ steps:
     wait: jonggrang tunnel status
     expect: '(?s)(sdk-rust.*esp-e2e|esp-e2e.*sdk-rust)'
     timeout: 20
-  - run: sleep 1; jonggrang tunnel revoke sdk-rust && jonggrang tunnel revoke esp-e2e
+  - run: >-
+      sleep 1; jonggrang tunnel revoke sdk-rust && jonggrang tunnel revoke esp-e2e &&
+      jonggrang tunnel revoke sdk-ts && jonggrang tunnel revoke sdk-py && jonggrang tunnel revoke esp32-host
+  - name: the TypeScript and Python long-polls were cut off
+    wait: cat "$E2E_SANDBOX/tswatch2.log"; echo ----; cat "$E2E_SANDBOX/pywatch2.log"
+    expect: '(?s)error Revoked: .*exit=1.*----.*error Revoked: .*exit=1'
+    timeout: 20
+  - name: the ESP32 firmware's session was cut off (it keeps retrying, refused)
+    wait: cat "$E2E_SANDBOX/esp32.log"
+    expect: '(?i)session ended: .*revoked'
+    timeout: 20
   - name: the iroh watch was cut off
     wait: cat "$E2E_SANDBOX/watch2.err"
     expect: '(?s)revoked.*exit=1'
@@ -288,9 +445,11 @@ steps:
     run: |
       env $C "$EX/status" "$M" 2>&1; echo "rust=$?"
       $POSIX --addr "127.0.0.1:$PORT" --host-id "$HOSTID" status 2>&1; echo "c=$?"
-    expect: '(?s)rust=1.*c=3'
-  - run: jonggrang tunnel log
-    expect: '(?s)pair.*revoke'
+      $TS status sdk-ts "$E2E_ROOT" 2>&1; echo "ts=$?"
+      $PY status sdk-py "$E2E_ROOT" 2>&1; echo "py=$?"
+    expect: '(?s)rust=1.*c=3.*error \w+: .*ts=1.*error \w+: .*py=1'
+  - run: jonggrang tunnel log -n 1000
+    expect: '(?s)pair .*esp32-host.*revoke .*esp32-host'
 
   # ---- 5. down -------------------------------------------------------------------
   - name: tunnel down

@@ -7,15 +7,21 @@ a phone app or a script that watches a team. It speaks
 device, drive projects, boards, reviews and candi through the
 [operator API](operator-mcp.md), and open the candi UI as a terminal.
 
-| SDK | Status |
-|---|---|
-| Rust: [`jonggrang-sdk`](../crates/jonggrang-sdk) | available |
-| Rust, `no_std` core for embedded devices: [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | available (protocol types and the lite handshake; the host serves it with `tunnel up --lite`) |
-| C for ESP32 (ESP-IDF, Arduino) and POSIX: [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | available (lite transport: pairing and operator calls) |
-| TypeScript for browsers, Node, Bun and Deno: [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | available (lite over TCP or WebSocket: pairing and operator calls; iroh in wasm planned) |
-| Python (asyncio and sync): [`sdk/python`](../sdk/python) ([below](#python-sdk)) | available (lite over TCP or WebSocket: pairing and operator calls) |
+| SDK | Language | Transports | Platforms | Full API | Status | Install and build |
+|---|---|---|---|---|---|---|
+| [`jonggrang-sdk`](../crates/jonggrang-sdk) ([quick start](#rust-quick-start)) | Rust | iroh, lite | Linux, macOS, Windows; Linux on RISC-V and ARM ([platforms](#platforms)) | yes, plus the terminal stream | available | git dependency |
+| [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | Rust, `no_std` | lite | microcontrollers (RP2350 experimental) | protocol types and the lite handshake | available | git dependency |
+| [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | C99 | lite | ESP32 (ESP-IDF, Arduino), POSIX, small MCUs | yes (`jg_op_<tool>`) | available | `make -C sdk/c`; ESP-IDF component; Arduino library |
+| [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6/C3 (RISC-V), ESP32-S3; std ESP-IDF | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
+| [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); iroh in wasm planned | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
+| [`sdk/python`](../sdk/python) ([below](#python-sdk)) | Python 3.9+ | lite (TCP, WebSocket) | anywhere `cryptography` installs | yes (asyncio and sync) | available, not on PyPI yet | `pip install ./sdk/python` |
 
-![SDK family: Rust jonggrang-sdk, TypeScript, Python and ESP32 iroh over iroh; the C SDK, the Rust lite client and RISC-V boards over lite; all on client protocol 1, with jonggrang-sdk-core holding the shared protocol types.](img/sdk-family.svg)
+![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript over iroh in wasm (planned). Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
+
+iroh or lite? iroh reaches the host from anywhere through a relay with no
+open port, and carries the terminal stream. lite needs the host's lite port
+(`tunnel up --lite`, 7394) reachable over a LAN or VPN, and runs where iroh
+cannot yet: browsers, small chips, plain Python.
 
 To write an SDK in another language, follow [Build a client](build-a-client.md).
 Every operator tool, with its parameters and result, is in the
@@ -584,6 +590,13 @@ workspace root, after `cargo publish -p jonggrang-sdk-core` (same
 version).
 
 ## Tests
+
+One end-to-end run covers the whole family against one real sandboxed
+host: `jonggrang e2e run sdk` ([e2e](e2e.md)) pairs the Rust SDK
+(iroh and lite), the C SDK, TypeScript (lite WebSocket), Python (lite TCP)
+and the ESP32 firmware's PC build (iroh), then checks `team_status`,
+`task_add`, events, the read-only refusal and revoke on each. CI also runs
+the TypeScript and Python test suites.
 
 `cargo test -p jonggrang-sdk` runs the real host daemon in-process with
 relays off. A small stand-in operator server (python3) answers the

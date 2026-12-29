@@ -133,7 +133,7 @@ All pages live in [docs/](docs/README.md).
 | [Client protocol](docs/protocol.md) | write your own jonggrang client: the operator API and the candi terminal over the tunnel |
 | [API reference](docs/api.md) | every operator tool and protocol constant, generated from the server, with the spec JSON for SDK generators |
 | [Build a client](docs/build-a-client.md) | write a jonggrang SDK in any language, with a conformance checklist |
-| [SDKs](docs/sdk.md) | the Rust SDK (`jonggrang-sdk`), C for ESP32 and the TypeScript SDK (browser, Node, Bun, Deno) and the Python SDK ([sdk/python](sdk/python/README.md), asyncio and sync, over lite) for your own clients |
+| [SDKs](docs/sdk.md) | write your own client: Rust (`jonggrang-sdk`, iroh and lite), C for ESP32 and POSIX, TypeScript (browser, Node, Bun, Deno), Python (asyncio and sync) and an ESP32 firmware over iroh |
 | [Operator MCP](docs/operator-mcp.md) | `jonggrang mcp --operator`: let an outside agent (Hermes Agent, OpenClaw, any MCP client) drive your projects and teams as you would |
 | [From a phone](docs/phone.md) | SSH in from a phone, attach, compact mode, the keys that matter |
 | [Files and git](docs/files-and-git.md) | the file viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI |

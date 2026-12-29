@@ -121,6 +121,31 @@ jobs:
           cargo test --locked -p jonggrang-sdk --no-default-features --features tls-rustcrypto
           cargo clippy --locked -p jonggrang-sdk --all-targets --no-default-features -- -D warnings
 
+      # The TypeScript and Python SDKs (docs/sdk.md): unit tests (handshake
+      # vectors, spec coverage, generated methods up to date) and the
+      # integration tests against a real host in a sandbox, which run the
+      # built jonggrang (operator server) and crates/jg-tunnel's lite_host.
+      - name: Build jonggrang for the SDK tests
+        run: cargo build --locked -p jg-cli
+
+      - name: Install Node (TypeScript SDK)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: TypeScript SDK tests
+        working-directory: sdk/ts
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Python SDK tests
+        working-directory: sdk/python
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -e ".[test]"
+          .venv/bin/python -m pytest -q
+
       - name: candi library tests
         working-directory: candi
         run: cargo test --locked --lib

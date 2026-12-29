@@ -17,8 +17,8 @@
   <text x="30" y="36" class="h">Clients</text>
   <rect x="24" y="52" width="210" height="96" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
   <text x="40" y="78" class="h">Client SDK</text>
-  <text x="40" y="98" class="s">Rust jonggrang-sdk,</text>
-  <text x="40" y="114" class="s">TypeScript, Python (planned)</text>
+  <text x="40" y="98" class="s">Rust jonggrang-sdk (iroh, lite),</text>
+  <text x="40" y="114" class="s">TypeScript, Python (lite)</text>
   <text x="40" y="134" class="m">device key: ed25519</text>
   <rect x="24" y="168" width="210" height="96" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
   <text x="40" y="194" class="h">Embedded device</text>

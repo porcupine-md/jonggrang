@@ -9,6 +9,29 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- **SDK family.** Build your own jonggrang client in any of six SDKs, all
+  generated from one API spec ([SDKs](docs/sdk.md)):
+  - an [API reference](docs/api.md) for every operator tool and protocol
+    constant, its machine-readable twin
+    [docs/api/jonggrang-api.json](docs/api/jonggrang-api.json), and a
+    [Build a client](docs/build-a-client.md) guide with a conformance
+    checklist and diagrams;
+  - the Rust `jonggrang-sdk` and the C SDK have a typed method for every
+    operator tool. The Rust SDK's iroh transport no longer needs ring
+    (`tls-rustcrypto`), so it builds for Linux on RISC-V and ARM and for
+    ESP-IDF;
+  - a TypeScript SDK ([sdk/ts](sdk/ts/README.md)) for browsers, Node, Bun
+    and Deno, over lite TCP or WebSocket;
+  - a Python SDK ([sdk/python](sdk/python/README.md)), asyncio and sync,
+    over lite TCP or WebSocket;
+  - an ESP32 firmware example over iroh
+    ([sdk/esp32-iroh](sdk/esp32-iroh/README.md)) for the ESP32-C6
+    (RISC-V) and S3. It builds, but has not run on hardware yet.
+- The `sdk` e2e scenario covers every SDK against one sandboxed host:
+  Rust (iroh, lite), C, TypeScript, Python and the ESP32 firmware's PC
+  build pair, read `team_status`, add tasks, stream events, are refused in
+  read-only mode and are cut off by revoke. CI runs the TypeScript and
+  Python test suites.
 - candi detects each attaching terminal's graphics protocol (a kitty
   graphics query plus DA1, environment hints as fallback) and sends pane
   images only to terminals that support kitty graphics. Pane apps see
