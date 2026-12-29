@@ -430,7 +430,12 @@ mod tests {
                 "ToolDoc for unknown tool {}",
                 d.name
             );
-            assert!(GROUPS.iter().any(|(g, _)| *g == d.group), "{}: group {}", d.name, d.group);
+            assert!(
+                GROUPS.iter().any(|(g, _)| *g == d.group),
+                "{}: group {}",
+                d.name,
+                d.group
+            );
             assert!(d.format == "json" || d.format == "text", "{}", d.name);
             let _ = example_value(d);
         }
@@ -452,7 +457,11 @@ mod tests {
             if d.name == "workspace_close" {
                 assert!(agent_only.is_some());
             } else if let Confirm::When(_) = d.confirm {
-                assert!(agent_only.is_none(), "{}: conditional, yet always asks", d.name);
+                assert!(
+                    agent_only.is_none(),
+                    "{}: conditional, yet always asks",
+                    d.name
+                );
             }
             match d.confirm {
                 Confirm::Always(why) => assert_eq!(server, Some(why), "{}", d.name),
@@ -468,7 +477,13 @@ mod tests {
         let mut close = Map::new();
         close.insert("action".into(), json!("close"));
         assert!(crate::operator::confirm_reason("branch", &close).is_some());
-        for t in ["workspace_close", "tab_close", "pane_send", "pane_keys", "pane_close"] {
+        for t in [
+            "workspace_close",
+            "tab_close",
+            "pane_send",
+            "pane_keys",
+            "pane_close",
+        ] {
             let d = docs().into_iter().find(|d| d.name == t).unwrap();
             assert_ne!(d.confirm, Confirm::Never, "{t}");
         }

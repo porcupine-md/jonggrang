@@ -33,8 +33,8 @@ mod identity;
 mod issues; // the `issues` tab and `jonggrang issues`: docs/issues.md
 mod lease;
 mod link;
-mod mcpspec; // the client API spec: docs/api.md
 mod localmcp; // `jonggrang machine mcp`: docs/local-mcp.md
+mod mcpspec; // the client API spec: docs/api.md
 mod memory;
 mod newtab; // `jonggrang tab kinds|new`: candi's New tab chooser
 mod notify;

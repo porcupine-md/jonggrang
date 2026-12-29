@@ -44,7 +44,10 @@ fn kind_row(k: StreamKind) -> Value {
 /// The protocol version: the `/N` every ALPN ends with.
 fn protocol_version() -> u32 {
     let alpn = String::from_utf8_lossy(StreamKind::Operator.alpn()).into_owned();
-    alpn.rsplit('/').next().and_then(|v| v.parse().ok()).expect("ALPN ends with /N")
+    alpn.rsplit('/')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .expect("ALPN ends with /N")
 }
 
 /// The whole spec.
@@ -62,7 +65,9 @@ pub fn spec() -> Value {
     let pair_no = PairReply::refused("pairing code expired");
     let mut term = TermRequest::new(120, 40).session("default");
     term.term = Some("xterm-256color".into());
-    use jg_tunnel::daemon::{CLOSE_DONE, CLOSE_MODE_CHANGED, CLOSE_REFUSED, CLOSE_REVOKED, CLOSE_SHUTDOWN};
+    use jg_tunnel::daemon::{
+        CLOSE_DONE, CLOSE_MODE_CHANGED, CLOSE_REFUSED, CLOSE_REVOKED, CLOSE_SHUTDOWN,
+    };
     json!({
         "spec": "jonggrang-api",
         "format": SPEC_FORMAT,
@@ -159,7 +164,11 @@ fn cell(s: &str) -> String {
 
 /// A placeholder for argument `key` in the request examples.
 fn sample(key: &str, schema: &Value) -> Value {
-    if let Some(e) = schema.get("enum").and_then(Value::as_array).and_then(|a| a.first()) {
+    if let Some(e) = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
         return e.clone();
     }
     let ty = str_of(schema, "type");
@@ -245,7 +254,10 @@ fn tool_md(out: &mut String, t: &Value) {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let props = schema["properties"].as_object().cloned().unwrap_or_default();
+    let props = schema["properties"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     if props.is_empty() {
         out.push_str("No parameters.\n\n");
     } else {
@@ -256,16 +268,34 @@ fn tool_md(out: &mut String, t: &Value) {
                 ty = format!("array of {}", str_of(&p["items"], "type"));
             }
             if let Some(e) = p.get("enum").and_then(Value::as_array) {
-                let e: Vec<String> = e.iter().filter_map(Value::as_str).map(|x| format!("`{x}`")).collect();
+                let e: Vec<String> = e
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|x| format!("`{x}`"))
+                    .collect();
                 ty = format!("{ty}: {}", e.join(", "));
             }
-            let req = if required.contains(&k.as_str()) { "yes" } else { "" };
-            let _ = writeln!(out, "| `{k}` | {} | {req} | {} |", cell(&ty), cell(str_of(p, "description")));
+            let req = if required.contains(&k.as_str()) {
+                "yes"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "| `{k}` | {} | {req} | {} |",
+                cell(&ty),
+                cell(str_of(p, "description"))
+            );
         }
         out.push('\n');
     }
     let r = &t["result"];
-    let _ = writeln!(out, "**Result** ({}): {}\n", str_of(r, "content"), str_of(r, "description"));
+    let _ = writeln!(
+        out,
+        "**Result** ({}): {}\n",
+        str_of(r, "content"),
+        str_of(r, "description")
+    );
     let mut args = Map::new();
     for k in &required {
         args.insert((*k).to_string(), sample(k, &props[*k]));
@@ -295,7 +325,12 @@ fn tool_md(out: &mut String, t: &Value) {
         Some(_) => {}
         None => out.push_str("No example: the text is the named command's `--json` document (`jonggrang <command> --help`).\n\n"),
     }
-    let errors: Vec<&str> = t["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let errors: Vec<&str> = t["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     if !errors.is_empty() {
         out.push_str("Errors besides the [common ones](#common-errors):\n\n");
         for e in errors {
@@ -344,65 +379,165 @@ pub fn api_md() -> String {
     o.push_str("## Protocol constants\n\n");
     let _ = writeln!(o, "| Constant | Value |\n|---|---|");
     let _ = writeln!(o, "| protocol version | `{}` |", p["version"]);
-    let _ = writeln!(o, "| stream header | `JGT\\x01` (hex `{}`), written first by the opener of every stream |", str_of(&p["stream_header"], "bytes_hex"));
-    let _ = writeln!(o, "| ticket | `{}` + {} |", str_of(&p["ticket"], "prefix"), str_of(&p["ticket"], "encoding").trim_start_matches("prefix + "));
-    let dm: Vec<String> = p["device_modes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|m| format!("`{m}`")).collect();
+    let _ = writeln!(
+        o,
+        "| stream header | `JGT\\x01` (hex `{}`), written first by the opener of every stream |",
+        str_of(&p["stream_header"], "bytes_hex")
+    );
+    let _ = writeln!(
+        o,
+        "| ticket | `{}` + {} |",
+        str_of(&p["ticket"], "prefix"),
+        str_of(&p["ticket"], "encoding").trim_start_matches("prefix + ")
+    );
+    let dm: Vec<String> = p["device_modes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|m| format!("`{m}`"))
+        .collect();
     let _ = writeln!(o, "| device modes | {} |", dm.join(", "));
-    let _ = writeln!(o, "| operator line limit | {} bytes per JSON line |", p["operator_stream"]["max_line_bytes"]);
-    let _ = writeln!(o, "| term frame | `[tag u8][len u32 BE][payload]`, at most {} bytes |", p["term_stream"]["max_frame_bytes"]);
+    let _ = writeln!(
+        o,
+        "| operator line limit | {} bytes per JSON line |",
+        p["operator_stream"]["max_line_bytes"]
+    );
+    let _ = writeln!(
+        o,
+        "| term frame | `[tag u8][len u32 BE][payload]`, at most {} bytes |",
+        p["term_stream"]["max_frame_bytes"]
+    );
     let l = &p["lite"];
-    let _ = writeln!(o, "| lite | `{}`, prologue `{}`, Hello version {}, port {}, WebSocket path `{}` |\n", str_of(l, "noise"), str_of(l, "prologue"), l["hello_version"], l["default_port"], str_of(l, "websocket_path"));
+    let _ = writeln!(
+        o,
+        "| lite | `{}`, prologue `{}`, Hello version {}, port {}, WebSocket path `{}` |\n",
+        str_of(l, "noise"),
+        str_of(l, "prologue"),
+        l["hello_version"],
+        l["default_port"],
+        str_of(l, "websocket_path")
+    );
     o.push_str("| Stream kind | ALPN | Modes | Lite | For clients |\n|---|---|---|---|---|\n");
     for k in p["stream_kinds"].as_array().into_iter().flatten() {
-        let modes: Vec<String> = k["modes"].as_object().into_iter().flatten().map(|(m, v)| format!("{m}: {}", v.as_str().unwrap_or(""))).collect();
-        let _ = writeln!(o, "| {} | `{}` | {} | {} | {} |", str_of(k, "name"), str_of(k, "alpn"), cell(&modes.join("; ")), if k["lite"] == json!(true) { "yes" } else { "" }, str_of(k, "client"));
+        let modes: Vec<String> = k["modes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(m, v)| format!("{m}: {}", v.as_str().unwrap_or("")))
+            .collect();
+        let _ = writeln!(
+            o,
+            "| {} | `{}` | {} | {} | {} |",
+            str_of(k, "name"),
+            str_of(k, "alpn"),
+            cell(&modes.join("; ")),
+            if k["lite"] == json!(true) { "yes" } else { "" },
+            str_of(k, "client")
+        );
     }
     o.push_str("\n| Close code | Name | Meaning |\n|---|---|---|\n");
     for c in p["close_codes"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "| {} | `{}` | {} |", c["code"], str_of(c, "name"), str_of(c, "meaning"));
+        let _ = writeln!(
+            o,
+            "| {} | `{}` | {} |",
+            c["code"],
+            str_of(c, "name"),
+            str_of(c, "meaning")
+        );
     }
     let pr = &p["pairing"];
-    let _ = write!(o, "\nPairing (`{}`): request `{}`; approved `{}`; refused `{}`. {}.\n\n",
+    let _ = write!(
+        o,
+        "\nPairing (`{}`): request `{}`; approved `{}`; refused `{}`. {}.\n\n",
         str_of(pr, "alpn"),
         serde_json::to_string(&pr["request"]).unwrap(),
         serde_json::to_string(&pr["reply_approved"]).unwrap(),
         serde_json::to_string(&pr["reply_refused"]).unwrap(),
-        str_of(pr, "code"));
+        str_of(pr, "code")
+    );
     let tr = &p["term_stream"];
-    let _ = writeln!(o, "Term (`{}`): request `{}`, then frames:\n", str_of(tr, "alpn"), serde_json::to_string(&tr["request"]).unwrap());
+    let _ = writeln!(
+        o,
+        "Term (`{}`): request `{}`, then frames:\n",
+        str_of(tr, "alpn"),
+        serde_json::to_string(&tr["request"]).unwrap()
+    );
     o.push_str("| Tag | Name | Direction | Payload |\n|---|---|---|---|\n");
     for f in tr["frames"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "| {} | {} | {} | {} |", f["tag"], str_of(f, "name"), str_of(f, "direction"), str_of(f, "payload"));
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} |",
+            f["tag"],
+            str_of(f, "name"),
+            str_of(f, "direction"),
+            str_of(f, "payload")
+        );
     }
     o.push_str("\nThe details, and the lite handshake byte for byte, are in [Client protocol](protocol.md).\n\n");
 
     let rpc = &op["rpc"];
     o.push_str("## JSON-RPC\n\n");
-    let _ = writeln!(o, "{}. MCP protocol versions: {}. The server names itself `{}`.\n",
+    let _ = writeln!(
+        o,
+        "{}. MCP protocol versions: {}. The server names itself `{}`.\n",
         str_of(rpc, "framing").replace("one JSON-RPC", "One JSON-RPC"),
-        rpc["protocolVersions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", "),
-        str_of(rpc, "serverName"));
+        rpc["protocolVersions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|v| format!("`{v}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        str_of(rpc, "serverName")
+    );
     o.push_str("![Operator stream sequence: the client opens a stream, writes JGT\\x01, sends initialize and notifications/initialized, then tools/list and tools/call; events_wait long-polls with a cursor.](img/operator-sequence.svg)\n\n");
     o.push_str("| Method | Params | Result | Notes |\n|---|---|---|---|\n");
     for m in rpc["methods"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "| `{}` | `{}` | `{}` | {} |", str_of(m, "method"), cell(str_of(m, "params")), cell(str_of(m, "result")), cell(str_of(m, "notes")));
+        let _ = writeln!(
+            o,
+            "| `{}` | `{}` | `{}` | {} |",
+            str_of(m, "method"),
+            cell(str_of(m, "params")),
+            cell(str_of(m, "result")),
+            cell(str_of(m, "notes"))
+        );
     }
     o.push_str("\n| Code | Message | When |\n|---|---|---|\n");
     for e in rpc["errors"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "| {} | `{}` | {} |", e["code"], str_of(e, "message"), str_of(e, "when"));
+        let _ = writeln!(
+            o,
+            "| {} | `{}` | {} |",
+            e["code"],
+            str_of(e, "message"),
+            str_of(e, "when")
+        );
     }
     o.push_str("\nA notification (no `id`) gets no reply. Everything else about a tool call, failures included, is a normal `tools/call` result.\n\n");
 
     o.push_str("## Common errors\n\nAny tool can answer with these, as a result with `isError: true` and the text below (`<x>` stands for a value). A refusal or denial (the `refused`, `denied`, `unknown tool`, project and argument errors) means nothing ran; any other error text is a command that ran and failed, its output in the text. Secrets in every result text are redacted.\n\n| Text | Meaning |\n|---|---|\n");
     for e in op["common_errors"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "| {} | {} |", cell(&code(str_of(e, "text"))), cell(str_of(e, "meaning")));
+        let _ = writeln!(
+            o,
+            "| {} | {} |",
+            cell(&code(str_of(e, "text"))),
+            cell(str_of(e, "meaning"))
+        );
     }
     o.push_str("\n## Tools\n\n`project` (a name as `projects_list` shows it, or a root path) is optional when only one project is in scope. The request examples use made-up values.\n\n");
     o.push_str("| Tool | Group | Modes | Confirm in control |\n|---|---|---|---|\n");
     let tools: Vec<&Value> = op["tools"].as_array().into_iter().flatten().collect();
     for t in &tools {
         let n = str_of(t, "name");
-        let _ = writeln!(o, "| [`{n}`](#{}) | {} | {} | {} |", n, str_of(t, "group"), cell(&modes_text(t)), cell(&confirm_text(&t["confirm"])));
+        let _ = writeln!(
+            o,
+            "| [`{n}`](#{}) | {} | {} | {} |",
+            n,
+            str_of(t, "group"),
+            cell(&modes_text(t)),
+            cell(&confirm_text(&t["confirm"]))
+        );
     }
     o.push('\n');
     for g in op["groups"].as_array().into_iter().flatten() {
