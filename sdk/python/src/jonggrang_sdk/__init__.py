@@ -1,0 +1,78 @@
+"""jonggrang-sdk: drive a jonggrang host from Python over the lite transport
+(TCP or WebSocket with Noise): pair a device, then call every operator tool.
+
+    import asyncio
+    from jonggrang_sdk import Client
+
+    async def main():
+        c = Client.from_dir("~/.config/my-app/jonggrang")
+        await c.pair_lite("192.168.1.5", HOST_ID, "ABCD-EFGH", "my script")
+        async with await c.operator(HOST_ID, project="app") as op:
+            print(await op.team_status())
+
+    asyncio.run(main())
+
+The blocking API is :class:`SyncClient`. See sdk/python/README.md.
+"""
+
+from ._tools import TOOLS
+from .client import Client, parse_host_id, with_backoff
+from .errors import (
+    Closed,
+    HostStopped,
+    InvalidError,
+    JonggrangError,
+    ModeChanged,
+    ModeTooLow,
+    NotPaired,
+    PairRefused,
+    ProtocolError,
+    Refused,
+    Revoked,
+    RpcError,
+    ToolError,
+    Unreachable,
+    VersionMismatch,
+    classify_close,
+)
+from .operator import Operator, __version__
+from .store import DeviceKey, FileStore, Machine, MemoryStore
+from .sync import SyncClient, SyncOperator
+from .transport import ByteStream, LiteAddr, LiteStream, Link, TcpLink, WebSocketLink
+
+__all__ = [
+    "TOOLS",
+    "ByteStream",
+    "Client",
+    "Closed",
+    "DeviceKey",
+    "FileStore",
+    "HostStopped",
+    "InvalidError",
+    "JonggrangError",
+    "Link",
+    "LiteAddr",
+    "LiteStream",
+    "Machine",
+    "MemoryStore",
+    "ModeChanged",
+    "ModeTooLow",
+    "NotPaired",
+    "Operator",
+    "PairRefused",
+    "ProtocolError",
+    "Refused",
+    "Revoked",
+    "RpcError",
+    "SyncClient",
+    "SyncOperator",
+    "TcpLink",
+    "ToolError",
+    "Unreachable",
+    "VersionMismatch",
+    "WebSocketLink",
+    "classify_close",
+    "parse_host_id",
+    "with_backoff",
+    "__version__",
+]
