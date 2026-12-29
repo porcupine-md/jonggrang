@@ -5,13 +5,16 @@
 //! - host: `up [--relay URL]… [--no-relay] [--ssh] [--service]`, `down
 //!   [--service]`, `status`, `pair [--mode M] [--expires D]`, `devices`,
 //!   `revoke <device>`, `mode <device> <mode>`, `log`;
-//! - client: `join <ticket> [--code C] [--name N]`, `machines`.
+//! - client: `join <ticket> [--code C] [--name N]`, `machines`, `ssh-shim`
+//!   (the ssh-compatible program candi's attach runs for a tunnel machine).
 //!
 //! Files: `<config>/jonggrang/tunnel/` (0700; jg-hook keeps agents out).
 //! Commands that change who may reach the host (`up`, `down`, `pair`,
 //! `join`, `revoke`, `mode`) refuse to run for an agent ($JG_AGENT): only
 //! the person at the machine grants access.
 pub mod approve;
+#[cfg(all(test, unix))]
+mod attach_test;
 pub mod service;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -103,6 +106,22 @@ pub enum TunnelCmd {
         device: String,
         mode: String,
     },
+    /// An ssh-compatible program for a saved tunnel machine: candi's
+    /// remote attach runs it instead of `ssh` (`attach --remote` over
+    /// iroh). Accepts only the ssh options candi uses:
+    /// `[-C] [-T] [-n] [-F f] [-S ctl] [-o K=V]… host command…`, `-G host`,
+    /// `-O check|exit|stop host`. Exit 255 for a transport failure.
+    #[command(name = "ssh-shim")]
+    SshShim {
+        /// ssh arguments: options, the machine (name, host id or ticket),
+        /// then the remote command.
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
+    },
     /// The tunnel event log: pair, connect, refuse, revoke …
     Log {
         /// How many of the newest events.
@@ -185,6 +204,7 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             set_mode(&device, &mode, json)
         }
         TunnelCmd::Log { lines } => log(lines, json),
+        TunnelCmd::SshShim { args } => Ok(jg_tunnel::ssh_shim_blocking(&dir()?, &args)),
     }
 }
 
@@ -680,5 +700,10 @@ mod tests {
         assert!(T::try_parse_from(["t", "up", "--relay", "https://x/", "--no-relay"]).is_err());
         let t = T::try_parse_from(["t", "mode", "laptop", "read-only"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Mode { .. }));
+        let t = T::try_parse_from(["t", "ssh-shim", "-C", "-T", "box", "jonggrang", "--version"])
+            .unwrap();
+        assert!(
+            matches!(t.c, TunnelCmd::SshShim { ref args } if args == &["-C", "-T", "box", "jonggrang", "--version"])
+        );
     }
 }

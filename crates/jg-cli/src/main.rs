@@ -381,6 +381,10 @@ enum Cmd {
         /// (`jonggrang runtime`), installed to ~/.local/bin when missing.
         #[arg(long, value_name = "SSH_TARGET")]
         remote: Option<String>,
+        /// With --remote: how to reach the host. Default: iroh for a
+        /// machine saved by `jonggrang tunnel join`, else ssh.
+        #[arg(long, requires = "remote", value_parser = ["ssh", "iroh"])]
+        transport: Option<String>,
         /// With --remote: forward your ssh-agent to the host. Off by
         /// default, so programs on the host cannot use your SSH keys.
         #[arg(long, requires = "remote")]
@@ -946,11 +950,12 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Attach {
             session,
             remote: Some(target),
+            transport,
             forward_agent,
             clipboard,
         } => {
             remote::set_attach_vars(forward_agent, clipboard.as_deref());
-            remote::attach(&root, &target, session.as_deref())
+            remote::attach(&root, &target, session.as_deref(), transport.as_deref())
         }
         Cmd::Attach {
             session,

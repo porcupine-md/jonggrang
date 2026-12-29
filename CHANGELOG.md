@@ -9,6 +9,17 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- `jonggrang attach --remote <machine>` over the tunnel (step 3 of 6): a
+  machine joined with `tunnel join` is reached over iroh, no sshd on the
+  host; `--transport ssh|iroh` overrides. The session picker, version
+  check, signals and detach work as over ssh; nothing is seeded on the
+  host, a version mismatch is reported. New `jonggrang tunnel ssh-shim`,
+  the ssh-compatible program candi runs for such a machine (only the ssh
+  options candi uses; a plain `jonggrang …` command runs as argv, so a
+  `control` device may attach). Errors name the cause: daemon not running,
+  device not paired or revoked, mode too low, relay unreachable. See
+  [Tunnel](docs/tunnel.md#attach-over-the-tunnel).
+
 - `jonggrang tunnel` (in progress, step 2 of 6): a daemon on iroh (QUIC
   p2p, end-to-end encrypted, relay fallback) for remote access without
   sshd. `up [--relay URL]… [--no-relay] [--ssh] [--service]` (systemd user

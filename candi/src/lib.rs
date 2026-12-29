@@ -623,7 +623,18 @@ pub(crate) fn bin_env() -> Vec<(String, String)> {
 /// `--remote` attach would use (same SSH setup and binary discovery). Errors
 /// when the host has no binary yet or it cannot list (an old one).
 pub fn remote_session_list_json(target: &str) -> io::Result<String> {
+    if let Some(program) = remote::tunnel_program() {
+        return remote::tunnel_session_list_json(program, target);
+    }
     remote::SavedSshSetup::connect(target)?.session_list_json()
+}
+
+/// `--remote` over jonggrang's tunnel: run `program` (argv, an
+/// ssh-compatible program: `jonggrang tunnel ssh-shim`) wherever the attach
+/// would run `ssh`, and skip what only an ssh host needs (platform
+/// detection, binary discovery and seeding). Call before [`run`].
+pub fn set_remote_tunnel_program(program: Vec<String>) {
+    remote::set_tunnel_program(program);
 }
 
 /// candi's UI themes, for embedders that draw their own screens in the same

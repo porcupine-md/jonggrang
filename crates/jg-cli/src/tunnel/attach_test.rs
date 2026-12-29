@@ -1,0 +1,290 @@
+//! `attach --remote` over iroh, end to end on one machine: the tunnel
+//! daemon runs in this process (relays off, 127.0.0.1), the built
+//! `jonggrang tunnel ssh-shim` is the client, and the host side is a
+//! sandbox candi session (private session name, sandbox XDG dirs; never
+//! the user's real sessions).
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use jg_tunnel::daemon::{Daemon, DaemonConfig};
+use jg_tunnel::mode::Mode;
+use jg_tunnel::store::{Device, Devices, Machine, Machines, TunnelDir};
+use jg_tunnel::Relay;
+
+/// The `jonggrang` binary next to this test binary (`cargo build -p
+/// jg-cli` makes it; the gate builds first).
+fn built_binary() -> Option<PathBuf> {
+    // `target/debug/deps/…` or `target/debug/build/jg-cli/<hash>/out/…`.
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .skip(1)
+        .map(|d| d.join("jonggrang"))
+        .find(|b| b.is_file())
+}
+
+/// Variables that would point a child at the user's own team or session.
+fn scrub(c: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy().into_owned();
+        if k.starts_with("CANDI_")
+            || k.starts_with("HERDR_")
+            || (k.starts_with("JG_") && !k.starts_with("JG_E2E_"))
+            || k.starts_with("XDG_")
+        {
+            c.env_remove(&k);
+        }
+    }
+}
+
+struct Sandbox {
+    base: PathBuf,
+    bin: PathBuf,
+    session: String,
+}
+
+impl Sandbox {
+    fn new(bin: PathBuf) -> Sandbox {
+        let id = format!(
+            "{:08x}",
+            std::process::id() ^ (jg_tunnel::store::now() as u32)
+        );
+        let base = PathBuf::from("/tmp").join(format!("jg-tun-{id}"));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["config", "state", "client"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        // Debug candi uses `candi-dev`, jg-runtime `candi`: one dir for both.
+        for d in ["config", "state"] {
+            let real = base.join(d).join("candi-dev");
+            std::fs::create_dir_all(&real).unwrap();
+            std::os::unix::fs::symlink(&real, base.join(d).join("candi")).unwrap();
+        }
+        Sandbox {
+            base,
+            bin,
+            session: format!("jg-tun-{id}"),
+        }
+    }
+
+    /// The host's `jonggrang`: the built binary in the sandbox dirs.
+    fn host_exe(&self) -> PathBuf {
+        let p = self.base.join("host-jonggrang");
+        let script = format!(
+            "#!/bin/sh\nXDG_CONFIG_HOME='{c}' XDG_STATE_HOME='{s}' exec '{b}' \"$@\"\n",
+            c = self.base.join("config").display(),
+            s = self.base.join("state").display(),
+            b = self.bin.display(),
+        );
+        std::fs::write(&p, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn client_dir(&self) -> TunnelDir {
+        TunnelDir::new(self.base.join("client").join("jonggrang").join("tunnel"))
+    }
+
+    /// `jonggrang tunnel ssh-shim <args>` as the client machine.
+    fn shim(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(&self.bin);
+        scrub(&mut c);
+        c.env("XDG_CONFIG_HOME", self.base.join("client"))
+            .arg("tunnel")
+            .arg("ssh-shim")
+            .args(args);
+        c
+    }
+
+    /// A host-side command, run directly (not through the tunnel).
+    fn host(&self, args: &[&str]) -> std::process::Output {
+        let mut c = Command::new(self.host_exe());
+        scrub(&mut c);
+        c.args(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn session_running(&self) -> bool {
+        let out = self.host(&["runtime", "session", "list", "--json"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        v["sessions"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|s| s["name"] == self.session.as_str() && s["running"] == true)
+        })
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = self.host(&["runtime", "--session", &self.session, "server", "stop"]);
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn pair(host: &TunnelDir, client: &TunnelDir, d: &Daemon, mode: Mode) {
+    client.ensure().unwrap();
+    let key = jg_tunnel::load_or_create_secret_key(&client.device_key()).unwrap();
+    let mut ds = Devices::default();
+    ds.upsert(Device {
+        id: key.public().to_string(),
+        name: "laptop".into(),
+        mode,
+        added: 1,
+        expires: None,
+    });
+    ds.save(&host.devices()).unwrap();
+    d.reload().unwrap();
+    let ticket = d.ticket();
+    Machines {
+        machines: vec![Machine {
+            name: "box".into(),
+            id: ticket.id().to_string(),
+            ticket: ticket.encode(),
+            mode,
+            added: 1,
+            expires: None,
+            transport: "iroh".into(),
+        }],
+    }
+    .save(&client.machines())
+    .unwrap();
+}
+
+#[test]
+fn tunnel_attach_bridges_a_sandbox_session_over_iroh() {
+    let Some(bin) = built_binary() else {
+        eprintln!("skipped: build jonggrang first (cargo build -p jg-cli)");
+        return;
+    };
+    let sb = Sandbox::new(bin);
+    let host_dir = TunnelDir::new(sb.base.join("host").join("tunnel"));
+    let rt = jg_tunnel::tokio::runtime::Runtime::new().unwrap();
+    let mut cfg = DaemonConfig::new(host_dir.clone());
+    cfg.relay = Relay::Disabled;
+    cfg.address_lookup = false;
+    cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.exe = sb.host_exe();
+    let d = rt.block_on(Daemon::start(cfg)).unwrap();
+    let client = sb.client_dir();
+
+    // Not paired yet: the cause is named, exit 255 like ssh.
+    client.ensure().unwrap();
+    let _ = jg_tunnel::load_or_create_secret_key(&client.device_key()).unwrap();
+    Machines {
+        machines: vec![Machine {
+            name: "box".into(),
+            id: d.id().to_string(),
+            ticket: d.ticket().encode(),
+            mode: Mode::Control,
+            added: 1,
+            expires: None,
+            transport: "iroh".into(),
+        }],
+    }
+    .save(&client.machines())
+    .unwrap();
+    let out = sb
+        .shim(&["-T", "box", "jonggrang --version"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(255), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("not paired"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    pair(&host_dir, &client, &d, Mode::Control);
+
+    // The version probe and the session list candi's attach runs.
+    let out = sb
+        .shim(&["-T", "box", "jonggrang --version"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains(env!("CARGO_PKG_VERSION")));
+    let out = sb
+        .shim(&["-C", "-T", "box", "jonggrang runtime session list --json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("sessions"),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // Mode too low: a control device runs no shell.
+    let out = sb.shim(&["-T", "box", "uname -a; id"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(255));
+    assert!(text(&out.stderr).contains("mode"), "{}", text(&out.stderr));
+    // An ssh option candi never uses is refused before dialing.
+    let out = sb.shim(&["-L", "1:a:2", "box", "x"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(255));
+
+    // The attach bridge: candi's remote-client-bridge for the private
+    // session, through the tunnel; it starts the session's server.
+    assert!(!sb.session_running());
+    let bridge = format!(
+        "jonggrang runtime --session {} remote-client-bridge",
+        sb.session
+    );
+    let mut child = sb
+        .shim(&["-T", "box", &bridge])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(
+        "the sandbox session over the tunnel",
+        Duration::from_secs(30),
+        || sb.session_running(),
+    );
+    // Detach: closing the client's side ends the bridge, the server stays.
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.flush();
+    drop(stdin);
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("the bridge did not end after its stdin closed");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(sb.session_running(), "the server outlives a detach");
+
+    // Revoked: the device is refused at once.
+    Devices::default().save(&host_dir.devices()).unwrap();
+    d.reload().unwrap();
+    let out = sb
+        .shim(&["-T", "box", "jonggrang --version"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(255));
+    assert!(
+        text(&out.stderr).contains("not paired"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    rt.block_on(d.shutdown());
+}

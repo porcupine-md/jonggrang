@@ -1,4 +1,4 @@
-# Remote teams (SSH)
+# Remote teams (SSH or the tunnel)
 
 ![jonggrang attach --remote buildbox: the picker lists the host's sessions with demo-app preselected and marked as this project, Enter opens the remote workspace, where the claude lead adds a worker that claims, finishes and commits the sort task on the board](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/remote/remote-attach.gif)
 
@@ -55,6 +55,30 @@ SIGINT, it passes the signal to its client. The client restores the terminal
 like a detach does. The SSH bridge is cleaned up and the remote session keeps
 running. `attach` exits with 128 + the signal number (143, 129, 130). A local
 `jonggrang attach` does the same.
+
+### Transport: ssh or the tunnel
+
+`attach --remote <machine>` goes over the [tunnel](tunnel.md) (iroh, no
+sshd on the host) when `<machine>` is a host this machine joined with
+`jonggrang tunnel join` (its name, host id or ticket; see `jonggrang tunnel
+machines`), and over ssh otherwise. `--transport ssh|iroh` overrides that:
+
+```bash
+jonggrang attach --remote buildbox                    # a joined tunnel machine: iroh
+jonggrang attach --remote buildbox --transport ssh    # force ssh (an ssh config host)
+```
+
+Over the tunnel the session picker, the version check, signals and detach
+work as over ssh. The differences:
+
+- nothing is installed or seeded on the host: its tunnel daemon is
+  jonggrang itself and serves the attach. A version mismatch is reported
+  (update jonggrang on the host); it never blocks the attach;
+- the host must run `jonggrang tunnel up`, and this device must be paired
+  with mode `control` or `full`;
+- local MCP forwarding (`machine mcp`) needs ssh for now;
+- errors name the cause: the daemon not running, the device not paired or
+  revoked, its mode too low, the relay unreachable.
 
 From a phone there is no local jonggrang: SSH in with a phone terminal app
 and run `jonggrang attach` on the host. [Using jonggrang from a phone](phone.md)

@@ -1,13 +1,13 @@
 # Tunnel (in progress)
 
 **Status: in progress.** `jonggrang tunnel` gives remote access to a host's
-teams without depending on sshd. Steps 1 and 2 are done: the
-`crates/jg-tunnel` crate, the daemon, pairing, the device allowlist and the
-modes ([Commands](#commands)). Later steps are not built yet: the
-ssh-compatible shim, fwd streams and attach over the tunnel (so `jonggrang
-attach --remote` and `jonggrang machine` do not use the tunnel yet); see
-[Plan](#plan). Plain SSH attach ([Remote teams](remote.md)) stays exactly as
-it is.
+teams without depending on sshd. Steps 1 to 3 are done: the
+`crates/jg-tunnel` crate, the daemon, pairing, the device allowlist, the
+modes ([Commands](#commands)) and `jonggrang attach --remote <machine>` over
+the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)). Later steps
+are not built yet: fwd streams (local MCP over the tunnel) and `jonggrang
+machine` for tunnel machines; see [Plan](#plan). Plain SSH attach
+([Remote teams](remote.md)) stays exactly as it is.
 
 ## Commands
 
@@ -23,6 +23,7 @@ it is.
 | `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
 | `jonggrang tunnel mode <device> <mode>` | change a device's mode; its open connections are closed so it reconnects under the new mode |
 | `jonggrang tunnel log [-n N]` | the tunnel event log (pair, connect, refuse, revoke …), the newest N events (default 50) |
+| `jonggrang tunnel ssh-shim [ssh args] <machine> <command>` | the ssh-compatible program candi's attach runs for a tunnel machine ([below](#the-ssh-compatible-shim)); not meant to be typed |
 
 Every command takes `--json`. `pair --json` prints JSON lines: the offer
 (ticket and code) first, then the result once the device has paired or was
@@ -105,6 +106,64 @@ candi's machine catalog. That catalog is read with `deny_unknown_fields` and
 its connect paths are ssh-only, so adding a transport field there would
 break older binaries reading the same file. Step 4 merges the two into
 `jonggrang machine`.
+
+## Attach over the tunnel
+
+```bash
+# on the host
+jonggrang tunnel up            # or: tunnel up --service
+jonggrang tunnel pair          # mode control by default
+
+# on the laptop
+jonggrang tunnel join <ticket> --name buildbox
+jonggrang attach --remote buildbox            # iroh: buildbox is a joined machine
+jonggrang attach --remote buildbox --transport ssh   # force ssh
+```
+
+`attach --remote <machine>` picks iroh when `<machine>` is a saved tunnel
+machine (name, host id or ticket in `machines.json`), else ssh;
+`--transport ssh|iroh` overrides. For iroh, jonggrang hands candi an
+ssh-compatible program, `<this binary> tunnel ssh-shim`, which candi runs
+where it would run `ssh`:
+
+- the session picker runs `jonggrang runtime session list --json` on the
+  host;
+- the version check runs `jonggrang runtime status client --json` and
+  reports a mismatch with this binary (update jonggrang on the host). There
+  is no platform detection, binary discovery or seeding: the host's tunnel
+  daemon is jonggrang itself, and `jonggrang` in an exec request is the
+  daemon's own binary;
+- the bridge runs `jonggrang runtime [--session S] remote-client-bridge`
+  with stdin and stdout piped over an exec stream; the bridge starts the
+  session's server when it is stopped.
+
+Every one of these is a plain `jonggrang runtime …` command, which the shim
+sends as argv, so a `control` device can attach. Signals and detach behave
+as over ssh: the client restores the terminal, the shim's exit closes its
+QUIC connection, the host's bridge sees end of input and exits, and the
+session keeps running. The printed reattach command is `jonggrang attach
+--remote <machine> --session S`.
+
+Errors name the cause, exit status 255 as with ssh:
+
+| Cause | Message (start) |
+|---|---|
+| no daemon on the host | `the host did not answer: is its tunnel daemon running (`jonggrang tunnel up`)?` |
+| relay unreachable (relay-only ticket) | `the relay is unreachable from this machine` |
+| not paired, pairing expired | `the host refused this device: this device is not paired …` / `… pairing expired` |
+| revoked or mode changed while connected | `this device was revoked on the host` / `this device's mode changed on the host` |
+| mode too low (e.g. a shell for `control`) | `the host refused the command (this device's mode is too low for it): …` |
+| not joined here | `"<machine>" is not a saved tunnel machine` |
+
+Not yet over the tunnel: local MCP forwarding (`machine mcp`, needs fwd
+streams, step 5) and saved machines in `jonggrang machine`.
+
+The test `tunnel_attach_bridges_a_sandbox_session_over_iroh` runs the
+daemon in-process (relays off), the built `jonggrang tunnel ssh-shim` as the
+client, and a sandbox candi session (private session name, sandbox XDG
+dirs) on the host side: unpaired refused, the version and session list
+probes, a shell refused for `control`, the bridge starting the session,
+detach leaving it running, and a revoked device refused.
 
 ## The idea
 
@@ -220,33 +279,39 @@ configurable program.
 
 ## The ssh-compatible shim
 
-Plan: `jonggrang tunnel ssh-shim` is an ssh-compatible program that accepts
-exactly the argv subset above and maps it to iroh streams, so `attach.rs`
-and `localmcp.rs` keep building the same argv:
+`jonggrang tunnel ssh-shim` (step 3, `crates/jg-tunnel/src/client.rs`) is an
+ssh-compatible program that accepts exactly the argv subset above and maps
+it to iroh streams:
 
-- `[-C] [-F f] [-S ctl] [-o K=V]… [-T] [-n] host [command]`: exec stream
-  running `command` through the user's login shell on the host, stdin,
-  stdout, stderr and the exit status relayed (exit code 255 for a transport
-  failure, like ssh). `host` is a saved tunnel machine (its ticket or
-  endpoint id), not a DNS name.
-- `-f -N -M -S ctl …`: a control process that owns the connection and
-  listens on `ctl`; later invocations with the same `-S ctl` reuse it.
-- `-O forward|cancel -R remote:local`: fwd streams; `-O exit|stop|check`:
-  end or probe the control process.
-- `-G host`: print `controlpath <ctl>` so `prepare_shared_transport` finds it.
+- `[-C] [-F f] [-S ctl] [-o K=V]… [-T] [-n] host command…`: an exec
+  stream; stdin (none with `-n`), stdout, stderr and the exit status
+  relayed, exit code 255 for a transport failure or refusal, like ssh.
+  `host` is a saved tunnel machine (name, host id or a unique prefix of 6+
+  characters, or a ticket), not a DNS name. The words after `host` are
+  joined with spaces as ssh does. A command that is plain words with
+  quoting only and starts with `jonggrang` or `<path>/jonggrang`
+  (optionally after `exec`) is sent as argv `["jonggrang", …]`; anything
+  else (operators, `$`, globs, newlines, another program) as `sh -c`,
+  which only a `full` device may run. No command: refused (no interactive
+  shells).
+- `-G host`: prints `hostname <host>` and, with `-S ctl`, `controlpath
+  <ctl>`. `-O check|exit|stop`: no-op, exit 0 (there is no control master).
 - `-o` options in the list above are accepted and ignored; any other flag
-  is refused with a clear error, so a new ssh use in candi shows up in tests
-  instead of being silently dropped.
+  (and `-O forward|cancel`) is refused with a clear error, so a new ssh use
+  in candi shows up in tests instead of being silently dropped.
+- Not yet (step 5): `-f -N -M -S ctl` (a control process owning the
+  connection) and `-O forward|cancel -R remote:local` (fwd streams), which
+  local MCP forwarding needs.
 
-Hook point: candi needs one place that picks the ssh program instead of the
-literal `"ssh"`. Proposal: a `fn ssh_program(target) -> Command` in
-`candi/src/remote/attach.rs` (used by `base_command`, `bridge_connection`,
-`authentication_command_with_config`, `shared_control_command`) and in
-`localmcp.rs`'s `Ssh`, returning `jonggrang tunnel ssh-shim` (the current
-exe) for a machine whose profile says `transport: tunnel`, else `ssh`.
-Both crates live in this repo, so this is a small, testable change; the
-alternative of putting a fake `ssh` first on `PATH` would also hit the
-user's own ssh use and is rejected.
+Hook point (built): `candi::set_remote_tunnel_program(argv)` sets the
+ssh-compatible program for the process. With it set, candi's remote attach
+(`candi/src/remote/attach/tunnel.rs`) runs that program instead of `ssh`
+for the session list, the version check and the bridge, and skips the
+ssh-only setup (managed ssh config, control master, login check, platform
+detection, binary discovery and seeding), because the discovery scripts
+need a shell that a `control` device may not run and the host already runs
+jonggrang. The alternative of putting a fake `ssh` first on `PATH` would
+also hit the user's own ssh use and is rejected.
 
 The shim keeps step 2 small, but it carries ssh's quirks (shell quoting of
 the remote command, `-T`). Once the tunnel works, the candi stream can
@@ -348,6 +413,6 @@ look when that step starts.
 | 1 | research, `crates/jg-tunnel` prototype, this page (done) |
 | 2 | the daemon (`tunnel up` / `down` / `status`, `--service`) with the host key, allowlist and accept loop; exec, candi and ssh streams; pairing (`tunnel pair` / `join`, approval on the host, `devices`, `revoke`, `mode`, expiry, `machines`, `log`) and the modes (done) |
 | 3 | merged into step 2 |
-| 4 | `jonggrang tunnel ssh-shim` and the ssh-program hook in candi and `localmcp.rs`; `machine add --tunnel <ticket>`; attach over the tunnel end to end (e2e scenario) |
+| 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); still to do: the hook in `localmcp.rs`, `machine add --tunnel <ticket>`, an e2e scenario |
 | 5 | fwd streams for local MCP; the optional `ssh` stream (`ssh -o ProxyCommand='jonggrang tunnel connect %h ssh'`); `--relay` and docs for a self-hosted iroh-relay |
 | 6 | browser client spike (iroh in wasm, relay only) and the phone path |

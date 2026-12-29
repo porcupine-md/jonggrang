@@ -126,10 +126,65 @@ pub fn pick_remote_session(
     )
 }
 
-/// `jonggrang attach --remote <target> [--session S]`.
-pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Result<i32> {
+/// How `attach --remote` reaches the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Ssh,
+    /// jonggrang's tunnel (docs/tunnel.md), through `tunnel ssh-shim`.
+    Iroh,
+}
+
+/// `--transport` if given, else iroh for a machine `tunnel join` saved
+/// (`saved`: its names, host ids and tickets), else ssh.
+pub fn pick_transport(flag: Option<&str>, target: &str, saved: &[String]) -> Transport {
+    match flag {
+        Some("iroh") => Transport::Iroh,
+        Some(_) => Transport::Ssh,
+        None if saved.iter().any(|s| s == target) => Transport::Iroh,
+        None => Transport::Ssh,
+    }
+}
+
+/// The names, host ids and tickets of the saved tunnel machines.
+fn saved_tunnel_machines() -> Vec<String> {
+    let Ok(dir) = jg_tunnel::store::TunnelDir::default_dir() else {
+        return Vec::new();
+    };
+    jg_tunnel::store::Machines::load(&dir.machines())
+        .map(|ms| {
+            ms.machines
+                .into_iter()
+                .flat_map(|m| [m.name, m.id, m.ticket])
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The ssh-compatible program candi runs for an iroh attach.
+pub fn shim_program() -> Vec<String> {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "jonggrang".into());
+    vec![exe, "tunnel".into(), "ssh-shim".into()]
+}
+
+/// `jonggrang attach --remote <target> [--session S] [--transport T]`.
+pub fn attach(
+    root: &Path,
+    target: &str,
+    session: Option<&str>,
+    transport: Option<&str>,
+) -> anyhow::Result<i32> {
     // Refuse a bad target before any ssh runs.
     attach_args(argv0(), target, "x")?;
+    let transport = pick_transport(transport, target, &saved_tunnel_machines());
+    if transport == Transport::Iroh {
+        candi::set_remote_tunnel_program(shim_program());
+    }
+    let over = match transport {
+        Transport::Ssh => "ssh",
+        Transport::Iroh => "the tunnel",
+    };
     let list = |t: &str| -> anyhow::Result<String> {
         // The remote runs this binary as `jonggrang runtime …`.
         candi::set_launch_prefix(vec![crate::runtime::RUNTIME.to_string()]);
@@ -140,14 +195,18 @@ pub fn attach(root: &Path, target: &str, session: Option<&str>) -> anyhow::Resul
     else {
         return Ok(0);
     };
-    eprintln!("attaching to session {session} on {target} (over ssh)");
+    eprintln!("attaching to session {session} on {target} (over {over})");
     let argv = attach_args(argv0(), target, &session)?;
     // Local MCP servers (docs/local-mcp.md): only with a non-empty local
     // registry; dropped (unregister, close) when candi returns, or undone
     // by candi's termination hook before an attach ended by SIGINT,
     // SIGTERM or SIGHUP exits (process::exit skips the drop).
     candi::set_remote_termination_hook(localmcp::cleanup);
-    let forwarding = localmcp::start(target, &session);
+    // Local MCP forwarding needs ssh's -R forwards (fwd streams: tunnel step 5).
+    let forwarding = match transport {
+        Transport::Ssh => localmcp::start(target, &session),
+        Transport::Iroh => None,
+    };
     // The local client shows the confirm prompts of the local bridge.
     candi::set_remote_client_env(
         forwarding
@@ -210,6 +269,21 @@ mod tests {
                 ("CANDI_CLIPBOARD_POLICY", "off".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn remote_transport_choice() {
+        let saved = vec!["box".to_string(), "abc123".to_string()];
+        assert_eq!(pick_transport(None, "box", &saved), Transport::Iroh);
+        assert_eq!(pick_transport(None, "abc123", &saved), Transport::Iroh);
+        assert_eq!(pick_transport(None, "me@host", &saved), Transport::Ssh);
+        assert_eq!(pick_transport(Some("ssh"), "box", &saved), Transport::Ssh);
+        assert_eq!(
+            pick_transport(Some("iroh"), "me@host", &saved),
+            Transport::Iroh
+        );
+        let p = shim_program();
+        assert_eq!(&p[1..], ["tunnel", "ssh-shim"]);
     }
 
     #[test]

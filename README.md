@@ -126,7 +126,7 @@ All pages live in [docs/](docs/README.md).
 | [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; rebinding them; sending text to the lead |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down`, `jonggrang projects` (recent projects) |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
-| [Remote teams](docs/remote.md) | attach to a team on another machine over SSH |
+| [Remote teams](docs/remote.md) | attach to a team on another machine over SSH or the tunnel (iroh, no sshd) |
 | [Local MCP servers](docs/local-mcp.md) | MCP servers kept on your machine for your remote teams' agents |
 | [Operator MCP](docs/operator-mcp.md) | `jonggrang mcp --operator`: let an outside agent (Hermes Agent, OpenClaw, any MCP client) drive your projects and teams as you would |
 | [From a phone](docs/phone.md) | SSH in from a phone, attach, compact mode, the keys that matter |

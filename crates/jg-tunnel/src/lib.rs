@@ -11,6 +11,7 @@
 //! - [`daemon`]: the host daemon (`jonggrang tunnel up`) and pairing.
 //! - [`ctl`]: the daemon's local control socket (unix).
 
+pub mod client;
 #[cfg(unix)]
 pub mod ctl;
 pub mod daemon;
@@ -31,6 +32,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 
 pub use iroh;
 pub use proto::{StreamKind, STREAM_HEADER};
+pub use tokio;
 
 /// Prefix of an encoded [`Ticket`].
 pub const TICKET_PREFIX: &str = "jgt1";
@@ -293,6 +295,69 @@ pub fn join_blocking(
         t.close().await;
         r
     })
+}
+
+/// `tunnel ssh-shim`, blocking: runs one ssh-style call against a saved
+/// machine (see [`client`]) with this device's key, relaying the process's
+/// stdio. Returns the exit status (255 and a message on stderr for a
+/// transport failure or refusal, as ssh does).
+pub fn ssh_shim_blocking(dir: &store::TunnelDir, args: &[String]) -> i32 {
+    let call = match client::parse_ssh_args(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e:#}");
+            return client::EXIT_TRANSPORT;
+        }
+    };
+    let (host, command, stdin_null) = match call {
+        client::ShimCall::Config { host, control } => {
+            println!("hostname {host}");
+            if let Some(c) = control {
+                println!("controlpath {c}");
+            }
+            return 0;
+        }
+        client::ShimCall::Control { .. } => return 0,
+        client::ShimCall::Exec {
+            host,
+            command,
+            stdin_null,
+        } => (host, command, stdin_null),
+    };
+    let run = || -> Result<i32> {
+        let machines = store::Machines::load(&dir.machines())?;
+        let (_, ticket) = client::resolve_machine(&machines, &host)?;
+        let key_path = dir.device_key();
+        if !key_path.exists() {
+            bail!("this machine has no tunnel device key: pair it first (`jonggrang tunnel join <ticket>`)");
+        }
+        let key = load_or_create_secret_key(&key_path)?;
+        let req = client::command_request(&command);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let r = rt.block_on(async {
+            let t = Tunnel::bind(key, client_config(&ticket)).await?;
+            let conn = client::dial(&t, &ticket).await?;
+            let r = client::exec(conn.clone(), &req, stdin_null).await;
+            conn.close(daemon::CLOSE_DONE.into(), b"done");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), t.close()).await;
+            r
+        });
+        // A blocking stdin read may still be pending: do not wait for it.
+        rt.shutdown_timeout(std::time::Duration::from_millis(100));
+        r
+    };
+    let code = match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("jonggrang tunnel: {e:#}");
+            client::EXIT_TRANSPORT
+        }
+    };
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    code
 }
 
 #[cfg(test)]

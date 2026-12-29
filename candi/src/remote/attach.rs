@@ -54,6 +54,12 @@ const WINDOWS_REMOTE_PATH_MARKER: &str = "candi-remote-path:1:";
 const WINDOWS_REMOTE_INSTALL_DIR_MARKER: &str = "candi-remote-install-dir:1:";
 const WINDOWS_REMOTE_INSTALL_RESULT_MARKER: &str = "candi-remote-install-result:1:";
 const SSH_CONTROL_SOCKET_NAME: &str = "ctl";
+
+mod tunnel;
+pub(crate) use tunnel::{
+    program as tunnel_program, session_list_json as tunnel_session_list_json,
+    set_program as set_tunnel_program,
+};
 pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let mut session_name = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
@@ -91,6 +97,9 @@ fn run_remote_session(
     session_name: &str,
     switch_file: &Path,
 ) -> io::Result<()> {
+    if let Some(program) = tunnel::program() {
+        return tunnel::run_session(program, remote, session_name, switch_file);
+    }
     let session_name = session_name.to_owned();
     let local_socket = local_forward_socket_path(&remote.target, &session_name);
     let program = crate::process_args()
@@ -3705,6 +3714,20 @@ fn bridge_connection(
     noninteractive: bool,
     bridge_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
+    if let Some(program) = tunnel::program() {
+        // Over the tunnel: the shim runs a plain argv, with no banner
+        // preamble to skip.
+        let mut command = tunnel::command(program, target, remote_command);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(if noninteractive {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            });
+        return bridge_child_with(stream, command, bridge_stop, false);
+    }
     let mut command = Command::new("ssh");
     apply_managed_ssh_options(&mut command, ssh_options);
     if noninteractive {
@@ -3727,8 +3750,18 @@ fn bridge_connection(
 
 fn bridge_child(
     stream: crate::ipc::LocalStream,
+    command: Command,
+    bridge_stop: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    bridge_child_with(stream, command, bridge_stop, true)
+}
+
+/// `preamble`: the remote prints [`REMOTE_OUTPUT_READY_MARKER`] first.
+fn bridge_child_with(
+    stream: crate::ipc::LocalStream,
     mut command: Command,
     bridge_stop: &Arc<AtomicBool>,
+    preamble: bool,
 ) -> io::Result<()> {
     let upload_stop = Arc::new(BridgeUploadStop::new()?);
 
@@ -3787,7 +3820,12 @@ fn bridge_child(
     let download_upload_stop = Arc::clone(&upload_stop);
     let download = thread::spawn(move || {
         let mut child_stdout = io::BufReader::new(child_stdout);
-        let result = discard_remote_output_preamble(&mut child_stdout).and_then(|()| {
+        let skipped = if preamble {
+            discard_remote_output_preamble(&mut child_stdout)
+        } else {
+            Ok(())
+        };
+        let result = skipped.and_then(|()| {
             copy_reader_to_local_stream(
                 &mut child_stdout,
                 &mut child_to_stream,
