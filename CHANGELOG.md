@@ -7,167 +7,82 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-29
+
 ### Added
 
-- e2e scenario `sdk` (`e2e/38-sdk.yaml`): the SDKs against a real
-  `tunnel up --no-relay --lite 127.0.0.1:<port>` in the sandbox. The
-  `jonggrang-sdk` examples pair over iroh and lite with approval, run
-  `status`, `watch` and `term`. The C SDK's POSIX example, built into the
-  sandbox, reads the board and approves a task that waits in approval,
-  and the event log records that device. A read-only device is refused a
-  write over both transports, revoke cuts a live watch (iroh) and a
-  long-poll (lite), and `tunnel down` leaves nothing behind
-  ([e2e](docs/e2e.md)).
-- Lite transport in the Rust SDK (`jonggrang-sdk`): `Client::pair_lite`,
-  `Client::connect_lite` and `LiteAddr` (TCP or WebSocket); `Client::connect`
-  dials a `Machine` with `transport: "lite"`, and `Operator` works over either
-  transport; example `lite` (pair, then `team_status`)
-  ([SDKs: Lite transport](docs/sdk.md#lite-transport)).
-- C SDK for embedded clients (`sdk/c`, MIT): portable C99, no malloc, the lite
-  handshake on Monocypher behind a crypto interface, pairing and operator
-  calls with a minimal JSON writer and reader; examples for POSIX, ESP-IDF and
-  Arduino; handshake vectors shared with `jonggrang-sdk-core`
-  ([SDKs: C SDK](docs/sdk.md#c-sdk-esp32-and-posix)).
-- Lite transport on the tunnel daemon
-  ([docs/tunnel.md](docs/tunnel.md#lite-devices)): `jonggrang tunnel up
-  --lite [ADDR[:PORT]]` serves embedded devices on the LAN or a VPN over
-  TCP and WebSocket (same port, default 7394, path `/jonggrang-lite/1`)
-  with the `Noise_IK` handshake of `jonggrang-sdk-core`. Only the operator
-  and pair streams; same allowlist, modes, expiry, revoke, rate limits
-  and event log as iroh; replayed handshakes are dropped. Off by default,
-  bare `--lite` binds LAN/VPN addresses only and a public bind warns.
-  `jonggrang tunnel pair --lite` prints a code, the host id and the lite
-  addresses instead of a ticket. `tunnel status` shows the lite addresses
-  and each connection's transport. A device key is one identity on both
-  transports: paired over iroh, it connects over lite too, and back.
-
-- `jonggrang-sdk-core` ([docs/sdk.md](docs/sdk.md#core-crate-no_std)),
-  the first embedded SDK step: a `no_std` + `alloc` crate with the
-  protocol's stream kinds, frames, pairing and term messages, operator
-  JSON-RPC types, and the lite transport's handshake
-  (`Noise_IK_25519_ChaChaPoly_SHA256` on the ed25519 device key, specified
-  in [docs/protocol.md](docs/protocol.md#lite-transport-embedded-clients))
-  for devices such as the ESP32 that cannot run iroh. `jonggrang-sdk` and
-  the tunnel daemon now share these types (no behaviour change over iroh).
-  CI builds it for `thumbv7em-none-eabihf`.
-
-- Rust SDK `jonggrang-sdk` ([docs/sdk.md](docs/sdk.md)), the second SDK
-  step: a publishable crate that pairs a device (`Client::pair`), connects
-  (`Client::connect`), calls the operator tools as typed methods (board,
-  tasks, reviews, candi panes, diff, files) or raw (`call`), streams
-  events, and opens the candi UI as a terminal (`Session::terminal`), with
-  typed errors (not paired, revoked, mode too low, version mismatch).
-  `FileStore` shares the device key and machines of `jonggrang tunnel
-  join`. Examples: `status`, `watch`, `term`.
-
-- Client protocol 1 ([docs/protocol.md](docs/protocol.md)), the first SDK
-  step: the tunnel daemon serves two new stream kinds for your own
-  clients. **operator** (`jonggrang/operator/1`) is the operator MCP as
-  JSON-RPC lines, one server per stream, in the device's tunnel mode and
-  scoped by the new `tunnel up --project`; calls are logged with the
-  device. **term** (`jonggrang/term/1`) runs `jonggrang attach` in a pty,
-  with resize and exit frames (control or full only).
-  `jonggrang tunnel connect <machine> --operator` gives any stdio MCP
-  client a remote host.
-
-- `jonggrang tunnel` is done (step 6 of 6): remote access to a host's teams
-  over iroh with no sshd and no open port. New e2e scenario `tunnel`
-  (`jonggrang e2e run tunnel`, about 10 s, relays off, all on one machine
-  in the sandbox): pair and join with approval at the host terminal,
-  driving the host session over iroh as a `control` device, `attach
-  --remote` with local MCP, mode enforcement (`control`, `full`,
-  `read-only`), the ssh stream to a stand-in sshd, revoke closing a live
-  attach, and `tunnel down` leaving nothing behind. [Tunnel](docs/tunnel.md)
-  is now the user page (quick start, commands, security model, relays
-  with a self-hosted iroh-relay, user service, troubleshooting), linked
-  from the README, [Remote teams](docs/remote.md) and
-  [From a phone](docs/phone.md); the roadmap lists it as M11.
-
-- Side channels of `attach --remote` over the tunnel (step 5 of 6): local
-  MCP forwarding (`jonggrang machine mcp`) now works for a joined tunnel
-  machine: `mcp-forward` runs as an exec request and the reverse socket is
-  a new fwd stream (host socket 0600 in a 0700 dir inside the local MCP
-  runtime dir, removed on detach; the token check and allowlist stay in
-  the local bridge). Dropped files go through daemon requests
-  (`jonggrang-drop dir|put`), no host shell, so `control` devices may drop
-  files. Pasted images and the clipboard ride candi's protocol as before.
-  `read-only` devices get none of these. See
-  [Tunnel](docs/tunnel.md#side-channels-over-the-tunnel).
-
-- ssh through the tunnel (step 4 of 6): the host's ssh stream is now on by
-  default for devices with mode `full` (`tunnel up --no-ssh` turns it off,
-  `--ssh-port P` picks the sshd port; the old `--ssh` flag is accepted and
-  does nothing). New `jonggrang tunnel connect <machine> --ssh`, an ssh
-  `ProxyCommand`, so `ssh`, `scp`, `rsync`, `git` and VS Code Remote reach
-  the host without an open port. `tunnel join` prints the `~/.ssh/config`
-  block; `--ssh-config` writes it to `~/.ssh/jonggrang.conf` and, after
-  asking on a terminal, adds one `Include` line to `~/.ssh/config`.
-  `attach --remote <machine> --transport ssh` for a joined machine goes
-  through it. See [Tunnel](docs/tunnel.md#ssh-through-the-tunnel).
-
-- `jonggrang attach --remote <machine>` over the tunnel (step 3 of 6): a
-  machine joined with `tunnel join` is reached over iroh, no sshd on the
-  host; `--transport ssh|iroh` overrides. The session picker, version
-  check, signals and detach work as over ssh; nothing is seeded on the
-  host, a version mismatch is reported. New `jonggrang tunnel ssh-shim`,
-  the ssh-compatible program candi runs for such a machine (only the ssh
-  options candi uses; a plain `jonggrang …` command runs as argv, so a
-  `control` device may attach). Errors name the cause: daemon not running,
-  device not paired or revoked, mode too low, relay unreachable. See
-  [Tunnel](docs/tunnel.md#attach-over-the-tunnel).
-
-- `jonggrang tunnel` (in progress, step 2 of 6): a daemon on iroh (QUIC
-  p2p, end-to-end encrypted, relay fallback) for remote access without
-  sshd. `up [--relay URL]… [--no-relay] [--ssh] [--service]` (systemd user
-  unit `jonggrang-tunnel.service` or launchd agent `dev.jonggrang.tunnel`),
-  `down`, `status`; pairing with a ticket and a one-time code that you
-  approve at the `tunnel pair` terminal or in an attached candi client
-  (`pair`, `join`); `devices`, `revoke`, `mode`, `machines`, `log`. Devices
-  get a mode (`read-only`, `control`, `full`) checked per stream and per
-  command; revoke, a mode change or expiry closes their connections at
-  once. Keys, the allowlist and saved hosts live in
-  `<config>/jonggrang/tunnel/`, a guarded credential store agents cannot
-  read; the commands that open the host or pair refuse to run for an
-  agent. Attach over the tunnel comes in a later step. See
-  [Tunnel](docs/tunnel.md).
-- opencode agents get the local MCP servers an attached user forwards
-  (`local-<name>`), as claude and codex agents do: a per-launch
-  `OPENCODE_CONFIG_CONTENT` overlay, nothing written to disk, in
-  opencode V2's `mcp.servers.<name>` shape with Code Mode off. The hook's
-  allowlist and `localmcp.call` events understand opencode's
-  `local-<name>_<tool>` tool names. See
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
-- Pi agents get the forwarded local MCP servers too (Pi 1.8 or later):
-  jonggrang's Pi extension registers each `local-<name>` for the session
-  (`pi.registerMcpServer`) from a per-launch `JG_PI_LOCAL_MCP` pane
-  variable, so neither `~/.pi/agent/mcp.json` nor the project's
-  `.pi/mcp.json` is written. The hook's allowlist and `localmcp.call`
-  events understand Pi's `mcp__local_<name>__<tool>` tool names. See
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
-- The Antigravity CLI (`agy`) is a supported harness (`harness:
-  antigravity`). It loads hooks and MCP servers only from `~/.gemini/config/`
-  or the workspace, so each launch writes jonggrang's entries into the
-  project's `.agents/hooks.json` (hook entry `jonggrang`) and
-  `.agents/mcp_config.json` (servers `jonggrang` and the forwarded
-  `local-<name>`), keeping your own entries; `~/.gemini` is never touched.
-  Agents start with `--dangerously-skip-permissions` (not with `--ask`) and
-  take `--model` / `--effort`. Built from the docs, not yet run with the
-  real CLI. See [Harnesses](docs/teams.md#antigravity-cli-agy) and
-  [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
-
-### Fixed
-
-- opencode agents call the `jonggrang` MCP server's tools directly
-  (`jonggrang_<tool>`): its entry now sets `codemode: false`, so opencode
-  V2's default Code Mode no longer wraps them in generated code that the
-  hooks and the skill's tool names do not see. Checked with opencode 2.6.7,
-  which loads both `jonggrang` and the forwarded `local-<name>` servers
-  from `mcp.servers`.
+- `jonggrang tunnel`: remote access to a host's teams over iroh (QUIC p2p,
+  end-to-end encrypted). No sshd and no open port. `up` (`--relay URL` for
+  your own iroh-relay, `--no-relay`, `--service` for a systemd user unit or a
+  launchd agent), `down`, `status`. To pair, you approve a one-time code at
+  the host's `tunnel pair` terminal or in an attached candi client (`pair`,
+  `join`). Each device gets a mode (`read-only`, `control`, `full`), checked
+  per stream and per command. `devices`, `revoke`, `mode`, `machines` and
+  `log` manage them. Revoke, a mode change or expiry closes the device's
+  connections at once. Keys and the allowlist live in a guarded store under
+  `<config>/jonggrang/tunnel/` that agents cannot read. Agents cannot run the
+  commands that open the host or pair a device. See [Tunnel](docs/tunnel.md).
+- `jonggrang attach --remote <machine>` reaches a joined tunnel machine over
+  iroh (`--transport ssh|iroh` picks one). Local MCP forwarding, dropped files
+  and the clipboard work over the tunnel too. `read-only` devices get none of
+  these.
+- ssh through the tunnel for `full` devices: `jonggrang tunnel connect
+  <machine> --ssh` is an ssh `ProxyCommand`, so `ssh`, `scp`, `rsync`, `git`
+  and VS Code Remote reach the host. `tunnel join --ssh-config` writes the
+  `~/.ssh` config block. `tunnel up --no-ssh` turns this off and
+  `--ssh-port P` picks the sshd port.
+- Client protocol 1 ([docs/protocol.md](docs/protocol.md)) for your own
+  clients: an **operator** stream (the operator MCP as JSON-RPC, in the
+  device's mode, scoped by `tunnel up --project`) and a **term** stream (the
+  candi UI in a pty, for `control` and `full` devices).
+  `jonggrang tunnel connect <machine> --operator` gives any stdio MCP client
+  a remote host.
+- SDKs ([docs/sdk.md](docs/sdk.md)):
+  - `jonggrang-sdk` (Rust): pair, connect, typed operator calls, an event
+    stream and a terminal session, over iroh or lite. Examples: `status`,
+    `watch`, `term` and `lite`.
+  - `jonggrang-sdk-core`: a `no_std` + `alloc` crate with the protocol types
+    and the lite handshake, for devices such as the ESP32.
+  - C SDK (`sdk/c`, MIT): portable C99 with no malloc, over lite. Examples
+    for POSIX, ESP-IDF and Arduino.
+- Lite transport for LAN and VPN devices that cannot run iroh: `jonggrang
+  tunnel up --lite [ADDR[:PORT]]` serves TCP and WebSocket on one port
+  (default 7394) with a `Noise_IK` handshake on the device's ed25519 key. It
+  carries only the operator and pair streams and applies the same allowlist,
+  modes, revoke and event log as iroh. It is off by default. `tunnel pair
+  --lite` prints a code and the lite addresses. Note: the Noise handshake is
+  our own implementation, checked against `snow`, and has not had an
+  independent audit yet.
+- Local MCP servers that an attached user forwards now reach opencode agents
+  and Pi agents (Pi 1.8 or later). Nothing is written to their home config.
+  See [Local MCP servers](docs/local-mcp.md#which-agents-get-them).
+- Antigravity CLI (`agy`) harness, **experimental**: `harness:
+  antigravity`, with the hook, the jonggrang MCP server and forwarded local
+  MCP servers written to the project's `.agents/` (your own entries are
+  kept). It was built from the docs and has not been run against a real
+  `agy` yet. See [Harnesses](docs/teams.md#antigravity-cli-agy).
+- e2e scenarios `tunnel` and `sdk` ([e2e](docs/e2e.md)).
 
 ### Changed
 
-- `jonggrang_sdk::Session::ticket()` returns `Option<&Ticket>` (`None` over
-  the lite transport).
+- opencode agents call the `jonggrang` MCP tools directly (`codemode:
+  false`). Forwarded servers use opencode V2's `mcp.servers.<name>` shape.
+- The C SDK's version now follows the workspace version (`0.44.0`).
+
+### Fixed
+
+- The candi test `live_handoff_resumes_background_and_hidden_tab_pane_readers`
+  no longer flakes (an overflowing subtraction on a racing counter read).
+- Requests that are pending when a local MCP bridge connection drops get the
+  offline answer, as requests sent while it is down do (this fixes a race
+  seen on macOS).
+- The `tunnel` e2e step that checks `~/.ssh` is untouched no longer flakes.
+
+### Docs
+
+- New pages [Tunnel](docs/tunnel.md), [Client protocol](docs/protocol.md)
+  and [SDKs](docs/sdk.md). [Remote teams](docs/remote.md),
+  [From a phone](docs/phone.md) and the README link to them.
 
 ## [0.43.0] - 2026-12-28
 
@@ -1230,6 +1145,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.44.0]: https://github.com/porcupine-md/jonggrang/compare/v0.43.0...v0.44.0
 [0.43.0]: https://github.com/porcupine-md/jonggrang/compare/v0.42.0...v0.43.0
 [0.42.0]: https://github.com/porcupine-md/jonggrang/compare/v0.41.0...v0.42.0
 [0.41.0]: https://github.com/porcupine-md/jonggrang/compare/v0.40.0...v0.41.0
