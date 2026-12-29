@@ -153,7 +153,7 @@ All pages live in [docs/](docs/README.md).
 | [Updating](docs/update.md) | `jonggrang update` |
 
 Developing jonggrang: [Architecture](docs/architecture.md),
-[Roadmap](docs/roadmap.md), [End-to-end tests](docs/e2e.md),
+[End-to-end tests](docs/e2e.md),
 [Releasing](docs/release.md), [Validation report](docs/validation.md),
 [Threat model](docs/threat-model.md). Coding agents start with
 [AGENTS.md](AGENTS.md).

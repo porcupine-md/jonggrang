@@ -44,7 +44,6 @@ These pages hold the details.
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | the ledger, hooks, link bus, MCP server and candi runtime |
-| [Roadmap](roadmap.md) | milestones and their status |
 | [End-to-end tests](e2e.md) | `jonggrang e2e run`, the sandbox, the fake harness, scenario files |
 | [README demo](guide.md#regenerating-the-readme-demo) | `scripts/demo/record.sh` records the Quickstart GIF. `scripts/demo/publish-blobs.sh` uploads images to porcupine-md/blobs |
 | [Releasing](release.md) | cutting a release, the asset contract, runners and toolchain |
