@@ -274,6 +274,63 @@ async fn read_only_devices_get_a_read_only_operator_and_no_term() {
     assert_eq!(got, Received::Close(4, "host daemon stopped".into()));
 }
 
+/// One device key, paired over iroh, connects over lite as the same device
+/// (devices.json key = iroh EndpointId string = lite device id), and back.
+#[tokio::test]
+async fn a_device_paired_over_iroh_is_the_same_device_over_lite() {
+    let h = host().await;
+    let seed = random_bytes();
+    let key = iroh::SecretKey::from_bytes(&seed);
+    assert_eq!(key.public().to_string(), hex(&seed));
+    assert_eq!(device_key(&ed25519_public(&seed)), hex(&seed));
+
+    let mut o = h.d.offer_pair(Mode::Control, None, Duration::from_secs(60));
+    let code = o.code.clone();
+    let approver = tokio::spawn(async move {
+        o.requests.recv().await.unwrap().answer(Answer::Approve);
+    });
+    let t = crate::Tunnel::bind(
+        key.clone(),
+        crate::Config {
+            relay: Relay::Disabled,
+            accept: vec![],
+            address_lookup: false,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        },
+    )
+    .await
+    .unwrap();
+    let r = crate::daemon::join(&t, h.d.ticket().addr, &code, "iroh-dev")
+        .await
+        .unwrap();
+    assert!(r.ok, "{r:?}");
+    approver.await.unwrap();
+    let devices = Devices::load(&h.dir.devices()).unwrap();
+    assert!(devices.get(&key.public().to_string()).is_some());
+
+    // The same key over lite: found, in the mode it was paired with.
+    let mut c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Operator)
+        .await
+        .unwrap();
+    c.send(PING).await.unwrap();
+    assert_eq!(
+        c.read_line(&mut Vec::new()).await.unwrap(),
+        "mcp --operator --mode control"
+    );
+    assert!(h
+        .d
+        .status()
+        .connections
+        .iter()
+        .any(|x| x.transport == "lite" && x.device == key.public().to_string()));
+    c.close().await;
+
+    // And a device paired over lite is known to iroh under the same id.
+    let seed2 = pair(&h, Mode::ReadOnly, false).await;
+    let id2 = iroh::SecretKey::from_bytes(&seed2).public().to_string();
+    assert_eq!(h.d.device(&id2).map(|d| d.mode), Some(Mode::ReadOnly));
+}
+
 #[test]
 fn replay_window_and_private_ranges() {
     let mut r = Replay::default();

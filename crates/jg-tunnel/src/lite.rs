@@ -270,6 +270,17 @@ fn ws_accept(key: &str) -> String {
 
 type Handshaked = (MsgReader, MsgWriter, Transport, Vec<u8>, Accepted);
 
+/// The devices.json key of a device id: the iroh `EndpointId` string of the
+/// same ed25519 key (lowercase hex in iroh 1.x), so a device paired over
+/// iroh is the same device over lite. Bytes that are no valid key fall back
+/// to plain lowercase hex (never paired, so never found).
+pub(crate) fn device_key(id: &[u8; 32]) -> String {
+    match iroh::EndpointId::from_bytes(id) {
+        Ok(k) => k.to_string(),
+        Err(_) => data_encoding::HEXLOWER.encode(id),
+    }
+}
+
 /// The handshake up to the first data record. `Ok(None)`: refused or
 /// dropped (already logged).
 async fn handshake(
@@ -289,7 +300,7 @@ async fn handshake(
             return Ok(None);
         }
     };
-    let device = data_encoding::HEXLOWER.encode(&hello.device_id);
+    let device = device_key(&hello.device_id);
     let mut eph = [0u8; 32];
     eph.copy_from_slice(&msg[..32]);
     if !d

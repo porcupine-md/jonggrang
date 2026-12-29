@@ -306,6 +306,10 @@ jonggrang tunnel pair --lite --mode read-only # code, host id, addresses; then a
 - **Same rules as iroh:** the device allowlist, modes, expiry, pairing
   rate limits and `tunnel log` events (refusals are marked `lite:`);
   `revoke`, `mode` and expiry close live lite connections at once.
+- **One identity:** a device's id is its ed25519 public key on both
+  transports (the same lowercase hex in `devices.json`, `tunnel devices`
+  and the log), so a key paired over iroh may connect over lite, and the
+  other way round, without pairing again.
 
 Security model of lite: it is for a LAN or a VPN you trust to route it.
 There is no NAT traversal and no relay; anyone who can reach the port can

@@ -19,7 +19,8 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   bare `--lite` binds LAN/VPN addresses only and a public bind warns.
   `jonggrang tunnel pair --lite` prints a code, the host id and the lite
   addresses instead of a ticket. `tunnel status` shows the lite addresses
-  and each connection's transport.
+  and each connection's transport. A device key is one identity on both
+  transports: paired over iroh, it connects over lite too, and back.
 
 - `jonggrang-sdk-core` ([docs/sdk.md](docs/sdk.md#core-crate-no_std)),
   the first embedded SDK step: a `no_std` + `alloc` crate with the

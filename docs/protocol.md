@@ -158,7 +158,10 @@ the prologue `jonggrang-lite/1`.
 The ALPN names the stream kind (`jonggrang/operator/1`, ...; table
 above). The host checks that the device id converts to the X25519 static
 key the handshake proved; a mismatch fails the handshake. Then it applies
-the allowlist and modes as for iroh (`pair` is open to unpaired devices).
+the allowlist and modes as for iroh (`pair` is open to unpaired devices):
+the device id is the same identity as an iroh `EndpointId` (lowercase hex
+in `devices.json`), so one key paired over either transport is known on
+both.
 `max record` is the largest transport message the device accepts, 1024 to
 65535: size the receive buffer by it.
 
