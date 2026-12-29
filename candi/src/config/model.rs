@@ -258,8 +258,9 @@ pub struct TerminalConfig {
     pub shell_mode: ShellModeConfig,
     /// CWD policy for new interactive panes, tabs, and workspaces.
     pub new_cwd: NewTerminalCwdConfig,
-    /// Render Kitty graphics in compatible outer terminals. Default: true.
-    pub kitty_graphics: Option<bool>,
+    /// Pane images (kitty graphics): `"auto"` (default) detects each attaching
+    /// terminal, `true` forces images on, `false` off.
+    pub kitty_graphics: Option<crate::graphics_detect::KittyGraphicsSetting>,
 }
 
 #[derive(Debug, Deserialize)]

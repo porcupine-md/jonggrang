@@ -137,7 +137,30 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
     ] {
         cmd.env_remove(key);
     }
+    apply_pane_image_env(cmd, crate::kitty_graphics::is_enabled());
 }
+
+/// Tells pane apps that images work: candi's pane terminal accepts kitty
+/// graphics and delivers them to every client whose terminal supports them.
+/// `CANDI_IMAGE_PROTOCOL` is candi's own variable; `PI_IMAGE_PROTOCOL` is the
+/// override Pi already reads (Pi does not know `TERM_PROGRAM=candi`). A value
+/// the user set for Pi is kept.
+fn apply_pane_image_env(cmd: &mut CommandBuilder, kitty_graphics: bool) {
+    if !kitty_graphics {
+        cmd.env_remove(CANDI_IMAGE_PROTOCOL_ENV_VAR);
+        return;
+    }
+    cmd.env(CANDI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
+    if !cmd
+        .iter_full_env_as_str()
+        .any(|(key, _)| key == PI_IMAGE_PROTOCOL_ENV_VAR)
+    {
+        cmd.env(PI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
+    }
+}
+
+const CANDI_IMAGE_PROTOCOL_ENV_VAR: &str = "CANDI_IMAGE_PROTOCOL";
+const PI_IMAGE_PROTOCOL_ENV_VAR: &str = "PI_IMAGE_PROTOCOL";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PaneLaunchEnv {
@@ -4556,6 +4579,29 @@ mod tests {
             cmd.get_env("TERM_PROGRAM_VERSION"),
             Some(OsStr::new(&crate::build_info::version()))
         );
+    }
+
+    #[test]
+    fn pane_image_env_follows_kitty_graphics() {
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env_remove(PI_IMAGE_PROTOCOL_ENV_VAR);
+        apply_pane_image_env(&mut cmd, true);
+        assert_eq!(
+            cmd.get_env("CANDI_IMAGE_PROTOCOL"),
+            Some(OsStr::new("kitty"))
+        );
+        assert_eq!(cmd.get_env("PI_IMAGE_PROTOCOL"), Some(OsStr::new("kitty")));
+
+        let mut user = CommandBuilder::new("shell");
+        user.env(PI_IMAGE_PROTOCOL_ENV_VAR, "none");
+        apply_pane_image_env(&mut user, true);
+        assert_eq!(user.get_env("PI_IMAGE_PROTOCOL"), Some(OsStr::new("none")));
+
+        let mut off = CommandBuilder::new("shell");
+        off.env(CANDI_IMAGE_PROTOCOL_ENV_VAR, "kitty");
+        apply_pane_image_env(&mut off, false);
+        assert!(off.get_env("CANDI_IMAGE_PROTOCOL").is_none());
+        assert!(off.get_env("TERM_PROGRAM").is_none_or(|v| v != "kitty"));
     }
 
     #[test]

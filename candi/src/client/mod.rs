@@ -214,6 +214,9 @@ fn run_client_with_mode(
     let remote_image_paste_key = client_remote_image_paste_key(&loaded_config.config);
     let kitty_graphics_enabled =
         loaded_config.config.kitty_graphics_enabled() && client_rendered_shell;
+    let kitty_graphics_setting = loaded_config.config.kitty_graphics_setting();
+    let probe_graphics = kitty_graphics_enabled
+        && kitty_graphics_setting == crate::graphics_detect::KittyGraphicsSetting::Auto;
     let pixel_geometry_enabled = kitty_graphics_enabled || attach_escape.is_some();
     let endpoint_keybindings = shell_config
         .as_ref()
@@ -269,7 +272,7 @@ fn run_client_with_mode(
     let mut terminal_guard = if direct_attach {
         setup_direct_attach_terminal(mouse_capture)
     } else {
-        setup_terminal(mouse_capture)
+        setup_terminal(mouse_capture, probe_graphics)
     }
     .map_err(|err| {
         eprintln!("candi: failed to set up terminal: {err}");
@@ -278,6 +281,16 @@ fn run_client_with_mode(
     loop_config.host_escape_disambiguation_active =
         terminal_guard.host_escape_disambiguation_active();
     loop_config.host_sgr_pixel_mouse = terminal_guard.host_sgr_pixel_mouse();
+    if kitty_graphics_enabled {
+        let graphics = crate::graphics_detect::decide(
+            kitty_graphics_setting,
+            terminal_guard.host_graphics_probe(),
+            crate::graphics_detect::protocol_from_env(|key| std::env::var(key).ok()),
+        );
+        info!(graphics = %graphics.summary(), "outer terminal graphics");
+        // Never write graphics escapes to a terminal that would print them.
+        loop_config.kitty_graphics_enabled = graphics.enabled;
+    }
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
 
     let shell_surface_size = loop_config

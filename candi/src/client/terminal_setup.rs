@@ -28,8 +28,14 @@ use super::frame_output::clear_received_kitty_graphics;
 /// Sets up the terminal for client mode (raw mode, optional mouse, keyboard enhancements).
 ///
 /// Returns a guard that restores the terminal when dropped.
-pub(super) fn setup_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
-    setup_terminal_with_capabilities(true, mouse_capture)
+///
+/// `probe_graphics` adds the kitty graphics query to the startup probe; the
+/// answer is in [`TerminalGuard::host_graphics_probe`].
+pub(super) fn setup_terminal(
+    mouse_capture: bool,
+    probe_graphics: bool,
+) -> io::Result<TerminalGuard> {
+    setup_terminal_with_capabilities(true, mouse_capture, probe_graphics)
 }
 
 /// Sets up a direct attach terminal.
@@ -38,17 +44,19 @@ pub(super) fn setup_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
 /// capture lets wheel events drive the attached viewport or reach child
 /// programs that requested mouse input.
 pub(super) fn setup_direct_attach_terminal(mouse_capture: bool) -> io::Result<TerminalGuard> {
-    setup_terminal_with_capabilities(false, mouse_capture)
+    setup_terminal_with_capabilities(false, mouse_capture, false)
 }
 
 pub(super) fn setup_terminal_with_capabilities(
     enable_client_protocols: bool,
     mouse_capture: bool,
+    probe_graphics: bool,
 ) -> io::Result<TerminalGuard> {
     ratatui::init();
     let mut terminal_guard = TerminalGuard {
         host_escape_disambiguation_active: false,
         host_sgr_pixel_mouse: None,
+        host_graphics_probe: crate::graphics_detect::GraphicsProbe::default(),
         buffered_host_input: Vec::new(),
         reset_keyboard_enhancements: false,
         reset_modify_other_keys: false,
@@ -77,7 +85,7 @@ pub(super) fn setup_terminal_with_capabilities(
     let (host_probe, buffered_host_input) = if enable_client_protocols {
         terminal_guard.reset_keyboard_enhancements = true;
         push_keyboard_enhancement_flags()?;
-        let (probe, buffered_input) = query_host_capabilities(true);
+        let (probe, buffered_input) = query_host_capabilities(true, probe_graphics);
         set_mouse_capture(mouse_capture, false)?;
         execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
         if host_color_scheme_reports {
@@ -89,7 +97,7 @@ pub(super) fn setup_terminal_with_capabilities(
         if should_enable_host_color_scheme_reports(true) {
             write_host_color_scheme_report_mode(&mut io::stdout(), false)?;
         }
-        let (probe, buffered_input) = query_host_capabilities(false);
+        let (probe, buffered_input) = query_host_capabilities(false, false);
         set_mouse_capture(mouse_capture, false)?;
         execute!(io::stdout(), EnableBracketedPaste)?;
         (probe, buffered_input)
@@ -125,6 +133,7 @@ pub(super) fn setup_terminal_with_capabilities(
 
     terminal_guard.host_escape_disambiguation_active = host_probe.escape_disambiguation;
     terminal_guard.host_sgr_pixel_mouse = host_probe.sgr_pixel_mouse;
+    terminal_guard.host_graphics_probe = host_probe.graphics;
     terminal_guard.buffered_host_input = buffered_host_input;
     Ok(terminal_guard)
 }
@@ -137,6 +146,7 @@ pub(super) fn should_enable_host_color_scheme_reports(enable_client_protocols: b
 pub(super) struct TerminalGuard {
     host_escape_disambiguation_active: bool,
     host_sgr_pixel_mouse: Option<bool>,
+    host_graphics_probe: crate::graphics_detect::GraphicsProbe,
     buffered_host_input: Vec<u8>,
     reset_keyboard_enhancements: bool,
     reset_modify_other_keys: bool,
@@ -160,29 +170,28 @@ struct HostKeyboardProbeResponses {
     flags: Option<u16>,
     sgr_pixel_mouse_status: Option<u8>,
     primary_device_attributes: bool,
+    graphics: crate::graphics_detect::GraphicsProbe,
 }
 
 /// What the startup probe learned about the host terminal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct HostTerminalProbe {
     pub(super) escape_disambiguation: bool,
     /// None when the host did not answer; exact pixel input stays disabled.
     pub(super) sgr_pixel_mouse: Option<bool>,
+    /// Kitty graphics and DA1 answers (empty when graphics were not probed).
+    pub(super) graphics: crate::graphics_detect::GraphicsProbe,
 }
 
 #[cfg(not(windows))]
-fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>) {
-    const FULL_QUERY: &[u8] = b"\x1b[?1016$p\x1b[?u\x1b[c";
-    const PIXEL_MOUSE_QUERY: &[u8] = b"\x1b[?1016$p\x1b[c";
-
+fn query_host_capabilities(
+    query_keyboard: bool,
+    query_graphics: bool,
+) -> (HostTerminalProbe, Vec<u8>) {
     let mut buffered_input = Vec::new();
-    let query = if query_keyboard {
-        FULL_QUERY
-    } else {
-        PIXEL_MOUSE_QUERY
-    };
+    let query = host_capability_query(query_keyboard, query_graphics);
     if let Err(err) = io::stdout()
-        .write_all(query)
+        .write_all(&query)
         .and_then(|()| io::stdout().flush())
     {
         tracing::debug!(%err, "host capability query unavailable");
@@ -229,6 +238,21 @@ fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>)
     (host_terminal_probe(&responses), buffered_input)
 }
 
+/// The startup probe. DA1 comes last: terminals answer in order, so its reply
+/// ends the wait, and a missing kitty reply before it means no kitty graphics.
+#[cfg(not(windows))]
+fn host_capability_query(query_keyboard: bool, query_graphics: bool) -> Vec<u8> {
+    let mut query = b"\x1b[?1016$p".to_vec();
+    if query_keyboard {
+        query.extend_from_slice(b"\x1b[?u");
+    }
+    if query_graphics {
+        query.extend_from_slice(crate::graphics_detect::KITTY_GRAPHICS_QUERY);
+    }
+    query.extend_from_slice(crate::graphics_detect::DA1_QUERY);
+    query
+}
+
 #[cfg(not(windows))]
 fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> HostTerminalProbe {
     let sgr_pixel_mouse = match responses.sgr_pixel_mouse_status {
@@ -246,6 +270,7 @@ fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> HostTerminalPr
     HostTerminalProbe {
         escape_disambiguation: host_escape_disambiguation_confirmed(responses),
         sgr_pixel_mouse,
+        graphics: responses.graphics.clone(),
     }
 }
 
@@ -282,6 +307,14 @@ fn consume_host_keyboard_probe_responses(
             let Some(control_string_end) = control_string_end else {
                 break;
             };
+            // The kitty graphics query reply is ours: drop it from the input.
+            let apc_body = buffered_input[offset..offset + control_string_end]
+                .strip_prefix(b"\x1b_")
+                .and_then(|body| body.strip_suffix(b"\x1b\\"));
+            if apc_body.is_some_and(|body| responses.graphics.record_apc(body)) {
+                buffered_input.drain(offset..offset + control_string_end);
+                continue;
+            }
             offset += control_string_end;
             continue;
         }
@@ -334,6 +367,7 @@ fn consume_host_keyboard_probe_responses(
                     .all(|byte| byte.is_ascii_digit() || *byte == b';') =>
             {
                 responses.primary_device_attributes = true;
+                responses.graphics.record_da1(body);
                 true
             }
             _ => false,
@@ -383,7 +417,10 @@ fn host_control_string_end(bytes: &[u8]) -> Option<Option<usize>> {
 }
 
 #[cfg(windows)]
-fn query_host_capabilities(_query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>) {
+fn query_host_capabilities(
+    _query_keyboard: bool,
+    _query_graphics: bool,
+) -> (HostTerminalProbe, Vec<u8>) {
     (HostTerminalProbe::default(), Vec::new())
 }
 
@@ -807,6 +844,11 @@ impl TerminalGuard {
     }
 
     /// Whether the host answered that it supports SGR pixel mouse reports.
+    /// What the startup probe learned about graphics; empty when not probed.
+    pub(super) fn host_graphics_probe(&self) -> &crate::graphics_detect::GraphicsProbe {
+        &self.host_graphics_probe
+    }
+
     pub(super) fn host_sgr_pixel_mouse(&self) -> Option<bool> {
         self.host_sgr_pixel_mouse
     }
@@ -973,6 +1015,7 @@ mod tests {
         TerminalGuard {
             host_escape_disambiguation_active: kitty_confirmed,
             host_sgr_pixel_mouse: None,
+            host_graphics_probe: Default::default(),
             buffered_host_input: Vec::new(),
             reset_keyboard_enhancements: client_protocols,
             reset_modify_other_keys: modify_other_keys_sequence.is_some(),
@@ -1123,6 +1166,36 @@ mod tests {
             assert!(responses.primary_device_attributes, "split {split}");
             assert_eq!(buffered, b"before-middle--after", "split {split}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_capability_probe_consumes_the_kitty_graphics_reply() {
+        let stream = b"a\x1b_Gi=31;OK\x1b\\b\x1b_Gi=9;OK\x1b\\\x1b[?62;4;22cc";
+        for split in 1..stream.len() {
+            let mut buffered = Vec::new();
+            let mut responses = HostKeyboardProbeResponses::default();
+            buffered.extend_from_slice(&stream[..split]);
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+            buffered.extend_from_slice(&stream[split..]);
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+
+            let probe = host_terminal_probe(&responses).graphics;
+            assert!(probe.kitty, "split {split}");
+            assert_eq!(probe.da1, Some(vec![62, 4, 22]), "split {split}");
+            // Another app's APC string stays input; only our reply is dropped.
+            assert_eq!(buffered, b"ab\x1b_Gi=9;OK\x1b\\c", "split {split}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_capability_query_puts_the_graphics_query_before_da1() {
+        let query = host_capability_query(true, true);
+        assert!(query.ends_with(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c"));
+        assert!(!host_capability_query(true, false)
+            .windows(3)
+            .any(|bytes| bytes == b"\x1b_G"));
     }
 
     #[cfg(not(windows))]

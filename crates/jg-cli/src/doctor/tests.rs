@@ -231,3 +231,17 @@ fn keys_check_reports_conflicts_and_unknown_actions() {
         (Level::Ok, "board and viewer keys: 1 action(s) rebound")
     );
 }
+
+/// The graphics line never probes the terminal when quiet (JSON, report).
+#[test]
+fn graphics_check_reports_a_protocol() {
+    let c = graphics_check(true);
+    assert_eq!(c.name, "graphics");
+    assert_eq!(c.level, Level::Info);
+    let first = c.detail.split_whitespace().next().unwrap_or_default();
+    assert!(
+        ["kitty", "iterm2", "sixel", "none", "off"].contains(&first),
+        "{}",
+        c.detail
+    );
+}

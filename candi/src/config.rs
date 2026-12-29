@@ -104,11 +104,17 @@ impl Config {
         self.onboarding.unwrap_or(false)
     }
 
+    /// Whether pane terminals accept kitty graphics at all (not `false`).
+    /// Each client still decides delivery: see [`Self::kitty_graphics_setting`].
     pub fn kitty_graphics_enabled(&self) -> bool {
+        self.kitty_graphics_setting() != crate::graphics_detect::KittyGraphicsSetting::Off
+    }
+
+    pub fn kitty_graphics_setting(&self) -> crate::graphics_detect::KittyGraphicsSetting {
         self.terminal
             .kitty_graphics
-            .or(self.experimental.kitty_graphics)
-            .unwrap_or(true)
+            .or(self.experimental.kitty_graphics.map(Into::into))
+            .unwrap_or_default()
     }
 
     pub fn prefix_keys(&self) -> Vec<(KeyCode, KeyModifiers)> {

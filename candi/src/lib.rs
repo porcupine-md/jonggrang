@@ -23,6 +23,7 @@ mod config;
 mod copy_mode;
 mod detect;
 mod events;
+pub mod graphics_detect;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod input;
@@ -117,8 +118,9 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # "current" for Candi's process directory, or a fixed path such as "~/Projects".
 # new_cwd = "follow"
 
-# Render pane images in Kitty graphics-compatible outer terminals.
-# kitty_graphics = true
+# Pane images (kitty graphics). "auto" asks each attaching terminal and sends
+# images only to terminals that support them; true forces them on, false off.
+# kitty_graphics = "auto"
 
 [update]
 # candi has no self-update of its own: it ships inside jonggrang, so run

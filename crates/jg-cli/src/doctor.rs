@@ -102,6 +102,17 @@ pub(crate) fn keys_check(config: &Path) -> Check {
     }
 }
 
+/// The outer terminal's image protocol (docs/images.md). The terminal is
+/// probed only when doctor prints to it; JSON and reports use the environment.
+pub(crate) fn graphics_check(quiet: bool) -> Check {
+    let detection = if quiet {
+        candi::graphics_detect::detect_from_environment()
+    } else {
+        candi::graphics_detect::detect_current_terminal()
+    };
+    check("graphics", Level::Info, detection.summary())
+}
+
 /// `jonggrang doctor`.
 pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
     let mut checks = Vec::new();
@@ -135,6 +146,7 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
         checks.extend(agent_checks(&agents, crate::style::now()));
     }
     checks.push(keys_check(&candi::config_path()));
+    checks.push(graphics_check(json || a.report));
     checks.push(gitignore_check(root));
     checks.push(notify_check(root));
     checks.push(disk_check(&root.join(".jonggrang")));

@@ -30,6 +30,7 @@ These pages hold the details.
 | [GitHub issues](github.md) | `task import --github`: issues as tasks, a comment on the issue when the task is done, `close_issues` |
 | [Forges](forges.md) | GitHub (gh) or GitLab (glab): detection from the remote, `forge:`, `task import --gitlab` and `--issues`, GitLab query syntax |
 | [Themes](themes.md) | the candi theme (`[theme]` in candi's config.toml), the shared palette for jonggrang's screens, `JONGGRANG_THEME` |
+| [Images in panes](images.md) | pane images (kitty graphics) in candi: per-client terminal detection, `terminal.kitty_graphics` (`auto`/`true`/`false`), `CANDI_IMAGE_PROTOCOL`, Pi, `jonggrang doctor` |
 | [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |

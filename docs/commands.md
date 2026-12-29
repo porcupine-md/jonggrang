@@ -98,6 +98,7 @@ What it checks:
 | `stuck lease` | a task that is not claimed, running or waiting still holds a lease, or the holder is gone (warn). The fix depends on the task's status, see below. |
 | `gone agents` | info only. `jonggrang agent prune` forgets them; the board forgets gone workers with no task after `prune_gone_after` minutes ([teams](teams.md)). |
 | `stale agent` | an agent marked working was not seen for 30 minutes (warn) |
+| `graphics` | never: the image protocol of the terminal doctor runs in, e.g. `kitty (detected)` or `none (detected; images off)`. JSON and `--report` read only the environment. See [Images in panes](images.md) |
 | `.gitignore` | `.jonggrang/` is not ignored (warn) |
 | `disk` | less than 1 GB free where `.jonggrang/` lives (warn), less than 100 MB (fail) |
 | `git`, `node`, `security skill` | missing (warn): only the security review lane needs them |

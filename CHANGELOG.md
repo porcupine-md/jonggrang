@@ -7,6 +7,20 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+
+- candi detects each attaching terminal's graphics protocol (a kitty
+  graphics query plus DA1, environment hints as fallback) and sends pane
+  images only to terminals that support kitty graphics. Pane apps see
+  `CANDI_IMAGE_PROTOCOL=kitty`, and Pi gets `PI_IMAGE_PROTOCOL=kitty`, so Pi
+  shows images in candi. `jonggrang doctor` prints a `graphics` line. See
+  [Images in panes](docs/images.md).
+
+### Changed
+
+- `terminal.kitty_graphics` in candi's config defaults to `"auto"` (was
+  `true`): `true` still forces images on and `false` off.
+
 ## [0.44.0] - 2026-12-29
 
 ### Added

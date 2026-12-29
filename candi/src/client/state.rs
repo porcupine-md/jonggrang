@@ -745,6 +745,32 @@ mod native_cleanup_tests {
     }
 
     #[test]
+    fn client_detected_without_graphics_gets_no_graphics_escapes() {
+        use crate::graphics_detect::{
+            decide, GraphicsProbe, GraphicsProtocol, KittyGraphicsSetting,
+        };
+        // The terminal answered DA1 but not the kitty query.
+        let probe = GraphicsProbe {
+            kitty: false,
+            da1: Some(vec![62, 22]),
+        };
+        let detection = decide(KittyGraphicsSetting::Auto, &probe, GraphicsProtocol::None);
+        let mut state = ClientState::test_new();
+        state.kitty_graphics_enabled = detection.enabled;
+        state.queue_native_image_cleanup(9);
+        let encoded = b"\x1b[?2026htext\x1b[?2026l";
+        let graphics = crate::kitty_graphics::GraphicsOutput::from_bytes(
+            b"\x1b_Ga=T,i=5,f=24,s=1,v=1;AAAA\x1b\\".to_vec(),
+        );
+        let mut output = Vec::new();
+        state
+            .write_composed_output(&mut output, encoded, graphics)
+            .unwrap();
+        assert_eq!(output, encoded);
+        assert!(!output.windows(2).any(|pair| pair == b"\x1b_"));
+    }
+
+    #[test]
     fn active_api_retirement_leaves_cleanup_to_composition() {
         let mut state = ClientState::test_new();
         assert!(state.queue_retired_graphics_cleanup(7, 1234, true, true));
