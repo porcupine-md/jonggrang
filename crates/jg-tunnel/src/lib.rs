@@ -360,6 +360,43 @@ pub fn ssh_shim_blocking(dir: &store::TunnelDir, args: &[String]) -> i32 {
     code
 }
 
+/// `tunnel connect <machine> --ssh`, blocking: the ssh `ProxyCommand` for a
+/// saved machine. Pipes this process's stdin and stdout to the host's sshd
+/// over the ssh stream. Returns the exit status (255 and a message on
+/// stderr for a transport failure or refusal, as ssh's proxy does).
+pub fn connect_ssh_blocking(dir: &store::TunnelDir, host: &str) -> i32 {
+    let run = || -> Result<()> {
+        let machines = store::Machines::load(&dir.machines())?;
+        let (_, ticket) = client::resolve_machine(&machines, host)?;
+        let key_path = dir.device_key();
+        if !key_path.exists() {
+            bail!("this machine has no tunnel device key: pair it first (`jonggrang tunnel join <ticket>`)");
+        }
+        let key = load_or_create_secret_key(&key_path)?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let r = rt.block_on(async {
+            let t = Tunnel::bind(key, client_config(&ticket)).await?;
+            let conn = client::dial_kind(&t, &ticket, StreamKind::Ssh).await?;
+            let r = client::proxy(conn.clone(), tokio::io::stdin(), tokio::io::stdout()).await;
+            conn.close(daemon::CLOSE_DONE.into(), b"done");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), t.close()).await;
+            r
+        });
+        // A blocking stdin read may still be pending: do not wait for it.
+        rt.shutdown_timeout(std::time::Duration::from_millis(100));
+        r
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("jonggrang tunnel: {e:#}");
+            client::EXIT_TRANSPORT
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

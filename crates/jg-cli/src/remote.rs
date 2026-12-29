@@ -168,6 +168,72 @@ pub fn shim_program() -> Vec<String> {
     vec![exe, "tunnel".into(), "ssh-shim".into()]
 }
 
+/// A word for an ssh `ProxyCommand` (run by `sh -c`): quoted when needed.
+fn sh_word(w: &str) -> String {
+    if !w.is_empty()
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c))
+    {
+        w.to_string()
+    } else {
+        format!("'{}'", w.replace('\'', r"'\''"))
+    }
+}
+
+/// The `ProxyCommand` that reaches the tunnel machine `target`'s sshd.
+pub fn tunnel_proxy_command(exe: &str, target: &str) -> String {
+    format!("{} tunnel connect {} --ssh", sh_word(exe), sh_word(target))
+}
+
+/// Does `ssh -G <host>` output already route the host through the tunnel
+/// (a `proxycommand … tunnel connect … --ssh`, from `tunnel join
+/// --ssh-config`)?
+pub fn ssh_config_routes_tunnel(ssh_g: &str) -> bool {
+    ssh_g.lines().any(|l| {
+        let l = l.trim();
+        l.to_ascii_lowercase().starts_with("proxycommand ")
+            && l.contains("tunnel connect")
+            && l.contains("--ssh")
+    })
+}
+
+/// How `--transport ssh` reaches a tunnel machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshViaTunnel {
+    /// The user's ssh config routes it already: candi's normal ssh attach.
+    Config,
+    /// Run `ssh -o ProxyCommand=…` as candi's remote program.
+    Program(Vec<String>),
+}
+
+/// For `--transport ssh` to a saved tunnel machine: ssh through the
+/// tunnel's ssh stream (`tunnel connect --ssh`), from the user's ssh config
+/// when it has the block, else with `-o ProxyCommand` on the command line.
+pub fn ssh_via_tunnel(exe: &str, target: &str, ssh_g: Option<&str>) -> SshViaTunnel {
+    if ssh_g.is_some_and(ssh_config_routes_tunnel) {
+        return SshViaTunnel::Config;
+    }
+    SshViaTunnel::Program(vec![
+        "ssh".into(),
+        "-o".into(),
+        format!("ProxyCommand={}", tunnel_proxy_command(exe, target)),
+    ])
+}
+
+/// `ssh -G <target>` output, `None` when ssh cannot run.
+fn ssh_g(target: &str) -> Option<String> {
+    let out = std::process::Command::new("ssh")
+        .arg("-G")
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// `jonggrang attach --remote <target> [--session S] [--transport T]`.
 pub fn attach(
     root: &Path,
@@ -177,14 +243,26 @@ pub fn attach(
 ) -> anyhow::Result<i32> {
     // Refuse a bad target before any ssh runs.
     attach_args(argv0(), target, "x")?;
-    let transport = pick_transport(transport, target, &saved_tunnel_machines());
-    if transport == Transport::Iroh {
-        candi::set_remote_tunnel_program(shim_program());
-    }
-    let over = match transport {
+    let saved = saved_tunnel_machines();
+    let transport = pick_transport(transport, target, &saved);
+    let mut over = match transport {
         Transport::Ssh => "ssh",
         Transport::Iroh => "the tunnel",
     };
+    // ssh through the tunnel's ssh stream: plain candi attach when the ssh
+    // config routes the host, else ssh with -o ProxyCommand as the program.
+    let mut ssh_program = false;
+    if transport == Transport::Ssh && saved.iter().any(|s| s == target) {
+        let exe = shim_program().swap_remove(0);
+        over = "ssh through the tunnel";
+        if let SshViaTunnel::Program(p) = ssh_via_tunnel(&exe, target, ssh_g(target).as_deref()) {
+            candi::set_remote_tunnel_program(p);
+            ssh_program = true;
+        }
+    }
+    if transport == Transport::Iroh {
+        candi::set_remote_tunnel_program(shim_program());
+    }
     let list = |t: &str| -> anyhow::Result<String> {
         // The remote runs this binary as `jonggrang runtime …`.
         candi::set_launch_prefix(vec![crate::runtime::RUNTIME.to_string()]);
@@ -203,9 +281,11 @@ pub fn attach(
     // SIGTERM or SIGHUP exits (process::exit skips the drop).
     candi::set_remote_termination_hook(localmcp::cleanup);
     // Local MCP forwarding needs ssh's -R forwards (fwd streams: tunnel step 5).
+    // ssh as candi's program skips candi's managed ssh setup, which the
+    // forwards need.
     let forwarding = match transport {
-        Transport::Ssh => localmcp::start(target, &session),
-        Transport::Iroh => None,
+        Transport::Ssh if !ssh_program => localmcp::start(target, &session),
+        _ => None,
     };
     // The local client shows the confirm prompts of the local bridge.
     candi::set_remote_client_env(
@@ -284,6 +364,33 @@ mod tests {
         );
         let p = shim_program();
         assert_eq!(&p[1..], ["tunnel", "ssh-shim"]);
+    }
+
+    #[test]
+    fn remote_ssh_through_the_tunnel() {
+        assert_eq!(
+            tunnel_proxy_command("/usr/bin/jonggrang", "box"),
+            "/usr/bin/jonggrang tunnel connect box --ssh"
+        );
+        assert_eq!(
+            tunnel_proxy_command("/opt/my bin/jonggrang", "it's"),
+            r"'/opt/my bin/jonggrang' tunnel connect 'it'\''s' --ssh"
+        );
+        let routed = "user me\nhostname box\nproxycommand jonggrang tunnel connect box --ssh\n";
+        assert!(ssh_config_routes_tunnel(routed));
+        assert!(!ssh_config_routes_tunnel("user me\nhostname box\n"));
+        assert_eq!(
+            ssh_via_tunnel("/j", "box", Some(routed)),
+            SshViaTunnel::Config
+        );
+        assert_eq!(
+            ssh_via_tunnel("/j", "box", None),
+            SshViaTunnel::Program(vec![
+                "ssh".into(),
+                "-o".into(),
+                "ProxyCommand=/j tunnel connect box --ssh".into()
+            ])
+        );
     }
 
     #[test]

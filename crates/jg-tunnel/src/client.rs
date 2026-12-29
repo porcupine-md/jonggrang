@@ -284,11 +284,18 @@ pub const RELAY_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Dials `ticket` on the exec ALPN, with errors that name the cause.
 pub async fn dial(t: &Tunnel, ticket: &Ticket) -> Result<iroh::endpoint::Connection> {
+    dial_kind(t, ticket, StreamKind::Exec).await
+}
+
+/// Dials `ticket` on `kind`'s ALPN, with errors that name the cause.
+pub async fn dial_kind(
+    t: &Tunnel,
+    ticket: &Ticket,
+    kind: StreamKind,
+) -> Result<iroh::endpoint::Connection> {
     let relayed = ticket.addr.relay_urls().next().is_some();
     let direct = ticket.addr.ip_addrs().next().is_some();
-    let connect = t
-        .endpoint()
-        .connect(ticket.addr.clone(), StreamKind::Exec.alpn());
+    let connect = t.endpoint().connect(ticket.addr.clone(), kind.alpn());
     match tokio::time::timeout(DIAL_TIMEOUT, connect).await {
         Ok(Ok(c)) => Ok(c),
         Ok(Err(e)) => bail!("{}", dial_failure(t, relayed, direct, &e.to_string()).await),
@@ -374,6 +381,69 @@ pub async fn exec(
             }
         }
     };
+    up.abort();
+    result
+}
+
+/// `tunnel connect --ssh` (an ssh `ProxyCommand`): opens the ssh stream on
+/// `conn` and pipes `input` up and the host's sshd bytes down to `output`
+/// until both sides end. A refusal (mode not `full`, ssh off on the host)
+/// comes back as an error naming the reason.
+pub async fn proxy<R, W>(
+    conn: iroh::endpoint::Connection,
+    mut input: R,
+    mut output: W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let closed = |e: anyhow::Error| match conn.close_reason() {
+        Some(c) => anyhow!("{}", describe_close(&c)),
+        None => e,
+    };
+    let s = Tunnel::open_on(conn.clone(), StreamKind::Ssh)
+        .await
+        .map_err(closed)?;
+    let mut send = s.send;
+    let up = tokio::spawn(async move {
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            match input.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if send.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = send.finish();
+    });
+    let mut recv = s.recv;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut got_any = false;
+    let result = loop {
+        match recv.read(&mut buf).await {
+            Ok(Some(0)) => continue,
+            Ok(Some(n)) => {
+                got_any = true;
+                if let Err(e) = output.write_all(&buf[..n]).await {
+                    break Err(anyhow!("writing to the ssh client: {e}"));
+                }
+                let _ = output.flush().await;
+            }
+            Ok(None) => break Ok(()),
+            Err(e) => {
+                break Err(match conn.close_reason() {
+                    Some(c) => anyhow!("{}", describe_close(&c)),
+                    None if got_any => anyhow!("the ssh stream broke: {e}"),
+                    None => anyhow!("the host closed the ssh stream: {e}"),
+                })
+            }
+        }
+    };
+    let _ = output.flush().await;
     up.abort();
     result
 }

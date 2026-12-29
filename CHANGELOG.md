@@ -9,6 +9,17 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ### Added
 
+- ssh through the tunnel (step 4 of 6): the host's ssh stream is now on by
+  default for devices with mode `full` (`tunnel up --no-ssh` turns it off,
+  `--ssh-port P` picks the sshd port; the old `--ssh` flag is accepted and
+  does nothing). New `jonggrang tunnel connect <machine> --ssh`, an ssh
+  `ProxyCommand`, so `ssh`, `scp`, `rsync`, `git` and VS Code Remote reach
+  the host without an open port. `tunnel join` prints the `~/.ssh/config`
+  block; `--ssh-config` writes it to `~/.ssh/jonggrang.conf` and, after
+  asking on a terminal, adds one `Include` line to `~/.ssh/config`.
+  `attach --remote <machine> --transport ssh` for a joined machine goes
+  through it. See [Tunnel](docs/tunnel.md#ssh-through-the-tunnel).
+
 - `jonggrang attach --remote <machine>` over the tunnel (step 3 of 6): a
   machine joined with `tunnel join` is reached over iroh, no sshd on the
   host; `--transport ssh|iroh` overrides. The session picker, version

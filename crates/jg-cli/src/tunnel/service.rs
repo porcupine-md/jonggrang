@@ -189,11 +189,11 @@ mod tests {
 
     #[test]
     fn tunnel_service_files() {
-        let args = crate::tunnel::up_args(&["https://r.example/".into()], false, true);
+        let args = crate::tunnel::up_args(&["https://r.example/".into()], false, None);
         let unit = systemd_unit("/opt/my bin/jonggrang", &args);
         assert!(
             unit.contains(
-                "ExecStart=\"/opt/my bin/jonggrang\" tunnel up --relay https://r.example/ --ssh\n"
+                "ExecStart=\"/opt/my bin/jonggrang\" tunnel up --relay https://r.example/ --no-ssh\n"
             ),
             "{unit}"
         );

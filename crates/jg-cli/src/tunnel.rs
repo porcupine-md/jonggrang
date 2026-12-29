@@ -2,11 +2,14 @@
 //! without sshd (docs/tunnel.md). The daemon, pairing, the allowlist and
 //! the modes live in `jg_tunnel`; this module is the CLI around them:
 //!
-//! - host: `up [--relay URL]… [--no-relay] [--ssh] [--service]`, `down
+//! - host: `up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P]
+//!   [--service]`, `down
 //!   [--service]`, `status`, `pair [--mode M] [--expires D]`, `devices`,
 //!   `revoke <device>`, `mode <device> <mode>`, `log`;
-//! - client: `join <ticket> [--code C] [--name N]`, `machines`, `ssh-shim`
-//!   (the ssh-compatible program candi's attach runs for a tunnel machine).
+//! - client: `join <ticket> [--code C] [--name N] [--ssh-config]`,
+//!   `machines`, `connect <machine> --ssh` (an ssh ProxyCommand),
+//!   `ssh-shim` (the ssh-compatible program candi's attach runs for a
+//!   tunnel machine).
 //!
 //! Files: `<config>/jonggrang/tunnel/` (0700; jg-hook keeps agents out).
 //! Commands that change who may reach the host (`up`, `down`, `pair`,
@@ -16,6 +19,7 @@ pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
 pub mod service;
+pub mod ssh_config;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Subcommand;
@@ -43,10 +47,21 @@ pub enum TunnelCmd {
         /// No relay at all: direct connections only (LAN).
         #[arg(long, conflicts_with = "relay")]
         no_relay: bool,
-        /// Serve the ssh stream (to this host's localhost:22) for devices
-        /// paired with mode full. Off by default.
-        #[arg(long)]
+        /// Accepted for older service units: the ssh stream is on by default.
+        #[arg(long, hide = true, conflicts_with = "no_ssh")]
         ssh: bool,
+        /// Do not serve the ssh stream (`tunnel connect --ssh`). By default
+        /// devices paired with mode full reach this host's sshd through it.
+        #[arg(long)]
+        no_ssh: bool,
+        /// The local sshd port the ssh stream goes to (127.0.0.1).
+        #[arg(
+            long,
+            value_name = "PORT",
+            default_value_t = 22,
+            conflicts_with = "no_ssh"
+        )]
+        ssh_port: u16,
         /// Install and start the daemon as a user service instead.
         #[arg(long)]
         service: bool,
@@ -88,6 +103,23 @@ pub enum TunnelCmd {
         /// This device's name, shown on the host (default: the hostname).
         #[arg(long, value_name = "NAME")]
         device_name: Option<String>,
+        /// Write the machine's ssh config block to ~/.ssh/jonggrang.conf and
+        /// (after asking on the terminal) include that file from
+        /// ~/.ssh/config. Without it the block is only printed.
+        #[arg(long)]
+        ssh_config: bool,
+    },
+    /// Connect to a saved tunnel machine's stream. `--ssh`: pipe stdin and
+    /// stdout to the host's sshd, for ssh's ProxyCommand
+    /// (`ssh -o ProxyCommand='jonggrang tunnel connect box --ssh' box`;
+    /// `tunnel join` prints the ~/.ssh/config block). Needs mode full and
+    /// the ssh stream on at the host. Exit 255 for a transport failure.
+    Connect {
+        /// The machine: name, host id (or a unique prefix) or ticket.
+        machine: String,
+        /// The ssh stream (the only one so far).
+        #[arg(long)]
+        ssh: bool,
     },
     /// The hosts this machine joined (client side).
     Machines,
@@ -162,10 +194,13 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
         TunnelCmd::Up {
             relay,
             no_relay,
-            ssh,
+            ssh: _,
+            no_ssh,
+            ssh_port,
             service: svc,
         } => {
             refuse_agent("up")?;
+            let ssh = (!no_ssh).then_some(ssh_port);
             if svc {
                 return service::install(&up_args(&relay, no_relay, ssh), json);
             }
@@ -189,9 +224,16 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             code,
             name,
             device_name,
+            ssh_config,
         } => {
             refuse_agent("join")?;
-            join(&ticket, code, name, device_name, json)
+            join(&ticket, code, name, device_name, ssh_config, json)
+        }
+        TunnelCmd::Connect { machine, ssh } => {
+            if !ssh {
+                bail!("give the stream to connect to: `jonggrang tunnel connect {machine} --ssh` (the only one so far)");
+            }
+            Ok(jg_tunnel::connect_ssh_blocking(&dir()?, &machine))
         }
         TunnelCmd::Machines => machines(json),
         TunnelCmd::Devices => devices(json),
@@ -208,8 +250,9 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
     }
 }
 
-/// The `tunnel up` flags a service runs with.
-pub fn up_args(relay: &[String], no_relay: bool, ssh: bool) -> Vec<String> {
+/// The `tunnel up` flags a service runs with (`ssh`: the sshd port, `None`
+/// for `--no-ssh`).
+pub fn up_args(relay: &[String], no_relay: bool, ssh: Option<u16>) -> Vec<String> {
     let mut v = vec!["tunnel".to_string(), "up".to_string()];
     for r in relay {
         v.push("--relay".into());
@@ -218,8 +261,13 @@ pub fn up_args(relay: &[String], no_relay: bool, ssh: bool) -> Vec<String> {
     if no_relay {
         v.push("--no-relay".into());
     }
-    if ssh {
-        v.push("--ssh".into());
+    match ssh {
+        None => v.push("--no-ssh".into()),
+        Some(22) => {}
+        Some(p) => {
+            v.push("--ssh-port".into());
+            v.push(p.to_string());
+        }
     }
     v
 }
@@ -241,13 +289,16 @@ fn relay_of(relay: &[String], no_relay: bool) -> Result<Relay> {
     Ok(Relay::Custom(urls))
 }
 
-fn up(relay: Vec<String>, no_relay: bool, ssh: bool, json: bool) -> Result<i32> {
+fn up(relay: Vec<String>, no_relay: bool, ssh: Option<u16>, json: bool) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
     cfg.relay = relay_of(&relay, no_relay)?;
     // n0's DNS lookup only with n0's relays: a self-hosted setup does not
     // talk to n0 at all.
     cfg.address_lookup = cfg.relay == Relay::Default;
-    cfg.ssh = ssh;
+    cfg.ssh = ssh.is_some();
+    if let Some(port) = ssh {
+        cfg.ssh_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    }
     ctl::run_foreground(cfg, |st| {
         let v = serde_json::to_value(st).unwrap_or(Value::Null);
         print(json, &v, || {
@@ -420,9 +471,15 @@ fn join(
     code: Option<String>,
     name: Option<String>,
     device_name: Option<String>,
+    ssh_config: bool,
     json: bool,
 ) -> Result<i32> {
     let t = Ticket::decode(ticket)?;
+    if let Some(n) = name.as_deref() {
+        if ssh_config && !ssh_config::valid_name(n) {
+            bail!("--name {n:?} cannot be an ssh Host for --ssh-config: use letters, digits, '.', '-' and '_'");
+        }
+    }
     let code = match code {
         Some(c) => c,
         None => ask_code()?,
@@ -452,14 +509,69 @@ fn join(
         transport: "iroh".into(),
     });
     ms.save(&d.machines())?;
-    let v = json!({"paired": true, "machine": label, "host": host, "mode": mode, "expires": reply.expires});
+    let snippet = ssh_config::snippet(&label);
+    let installed = if ssh_config {
+        Some(ssh_config::install(
+            &ssh_config::SshDir::home()?,
+            &label,
+            ssh_config::ask_on_terminal,
+        )?)
+    } else {
+        None
+    };
+    let v = json!({
+        "paired": true, "machine": label, "host": host, "mode": mode, "expires": reply.expires,
+        "ssh_config": snippet,
+        "ssh_config_file": installed.as_ref().map(|i| i.owned.display().to_string()),
+        "ssh_config_included": installed.as_ref().map(|i| i.included),
+    });
     print(json, &v, || {
-        format!(
+        let mut s = format!(
             "paired with {label} ({}) as {mode}; saved as a tunnel machine",
             short(&host)
-        )
+        );
+        s.push_str(&join_ssh_text(&label, mode, &snippet, installed.as_ref()));
+        s
     });
     Ok(0)
+}
+
+/// What `join` says about ssh: the config block, or where it went.
+fn join_ssh_text(
+    label: &str,
+    mode: Mode,
+    snippet: &str,
+    installed: Option<&ssh_config::Installed>,
+) -> String {
+    let mut s = String::new();
+    match installed {
+        None => {
+            s.push_str("\n\nFor ssh, scp, rsync and git over the tunnel, add to ~/.ssh/config");
+            s.push_str(" (or rerun join with --ssh-config):\n\n");
+            s.push_str(snippet);
+        }
+        Some(i) if i.included => {
+            s.push_str(&format!(
+                "\nssh config: {} (included from {}); try: ssh {label}",
+                i.owned.display(),
+                i.config.display()
+            ));
+        }
+        Some(i) => {
+            s.push_str(&format!(
+                "\nssh config: wrote {}; to use it add this line at the top of {}:\n  {}",
+                i.owned.display(),
+                i.config.display(),
+                ssh_config::include_line().trim_end()
+            ));
+        }
+    }
+    if mode != Mode::Full {
+        s.push_str(&format!(
+            "\n(ssh needs mode full; this device is {mode}: ask the host to run `jonggrang tunnel mode <device> full`)"
+        ));
+    }
+    s
 }
 
 fn machines(json: bool) -> Result<i32> {
@@ -639,12 +751,15 @@ mod tests {
 
     #[test]
     fn tunnel_up_args_round_trip_for_the_service() {
-        assert_eq!(up_args(&[], false, false), ["tunnel", "up"]);
+        assert_eq!(up_args(&[], false, Some(22)), ["tunnel", "up"]);
         assert_eq!(
-            up_args(&["https://r.example/".into()], false, true),
-            ["tunnel", "up", "--relay", "https://r.example/", "--ssh"]
+            up_args(&["https://r.example/".into()], false, None),
+            ["tunnel", "up", "--relay", "https://r.example/", "--no-ssh"]
         );
-        assert_eq!(up_args(&[], true, false), ["tunnel", "up", "--no-relay"]);
+        assert_eq!(
+            up_args(&[], true, Some(2222)),
+            ["tunnel", "up", "--no-relay", "--ssh-port", "2222"]
+        );
         assert_eq!(relay_of(&[], true).unwrap(), Relay::Disabled);
         assert_eq!(relay_of(&[], false).unwrap(), Relay::Default);
         assert!(matches!(
@@ -698,6 +813,31 @@ mod tests {
         let t = T::try_parse_from(["t", "pair", "--mode", "full", "--expires", "30d"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Pair { ref mode, .. } if mode == "full"));
         assert!(T::try_parse_from(["t", "up", "--relay", "https://x/", "--no-relay"]).is_err());
+        let t = T::try_parse_from(["t", "up"]).unwrap();
+        assert!(
+            matches!(
+                t.c,
+                TunnelCmd::Up {
+                    no_ssh: false,
+                    ssh_port: 22,
+                    ..
+                }
+            ),
+            "ssh stream on by default"
+        );
+        let t = T::try_parse_from(["t", "up", "--ssh"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { no_ssh: false, .. }));
+        assert!(T::try_parse_from(["t", "up", "--no-ssh", "--ssh-port", "2"]).is_err());
+        let t = T::try_parse_from(["t", "connect", "box", "--ssh"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Connect { ref machine, ssh: true } if machine == "box"));
+        let t = T::try_parse_from(["t", "join", "jgt1x", "--ssh-config"]).unwrap();
+        assert!(matches!(
+            t.c,
+            TunnelCmd::Join {
+                ssh_config: true,
+                ..
+            }
+        ));
         let t = T::try_parse_from(["t", "mode", "laptop", "read-only"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Mode { .. }));
         let t = T::try_parse_from(["t", "ssh-shim", "-C", "-T", "box", "jonggrang", "--version"])

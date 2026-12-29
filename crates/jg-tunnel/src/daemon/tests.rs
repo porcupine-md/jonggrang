@@ -11,6 +11,10 @@ struct Host {
 }
 
 async fn host(approve: Duration) -> Host {
+    host_with(approve, |_| {}).await
+}
+
+async fn host_with(approve: Duration, tweak: impl FnOnce(&mut DaemonConfig)) -> Host {
     let t = tempfile::tempdir().unwrap();
     let dir = TunnelDir::new(t.path().join("tunnel"));
     let mut cfg = DaemonConfig::new(dir.clone());
@@ -20,6 +24,7 @@ async fn host(approve: Duration) -> Host {
     cfg.approve_timeout = approve;
     // `jonggrang …` runs echo: `jonggrang status` prints `status`.
     cfg.exe = "/bin/echo".into();
+    tweak(&mut cfg);
     let d = Daemon::start(cfg).await.unwrap();
     Host { _t: t, d, dir }
 }
@@ -358,4 +363,105 @@ async fn control_socket_status_and_pair() {
     tokio::time::timeout(Duration::from_secs(5), h.d.stopped())
         .await
         .unwrap();
+}
+
+/// A TCP echo server standing in for sshd: it greets first (as sshd sends
+/// its banner), then echoes every byte back.
+async fn echo_sshd() -> std::net::SocketAddr {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = s.write_all(b"SSH-2.0-echo\r\n").await;
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Pairs a fresh client as `mode`.
+async fn paired(h: &Host, mode: Mode) -> Tunnel {
+    let (code, approver) = offer(h, mode, Some(Answer::Approve));
+    let c = client().await;
+    let r = join(&c, h.d.ticket().addr, &code, "dev").await.unwrap();
+    assert!(r.ok, "{r:?}");
+    approver.await.unwrap();
+    c
+}
+
+#[tokio::test]
+async fn ssh_proxy_reaches_the_local_sshd_for_full_devices_only() {
+    let sshd = echo_sshd().await;
+    let h = host_with(Duration::from_secs(10), |cfg| {
+        cfg.ssh = true;
+        cfg.ssh_addr = sshd;
+    })
+    .await;
+    let ticket = h.d.ticket();
+
+    // Full: the ProxyCommand stream carries bytes both ways.
+    let c = paired(&h, Mode::Full).await;
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Ssh)
+        .await
+        .unwrap();
+    let (mut ssh_side, proxy_side) = tokio::io::duplex(64 * 1024);
+    let (pr, pw) = tokio::io::split(proxy_side);
+    let p = tokio::spawn(crate::client::proxy(conn.clone(), pr, pw));
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        ssh_side.write_all(b"hello sshd\n").await.unwrap();
+        let want = b"SSH-2.0-echo\r\nhello sshd\n";
+        let mut got = vec![0u8; want.len()];
+        tokio::time::timeout(Duration::from_secs(10), ssh_side.read_exact(&mut got))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got, want);
+        ssh_side.shutdown().await.unwrap();
+    }
+    drop(ssh_side);
+    tokio::time::timeout(Duration::from_secs(10), p)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(events(&h, "connect")
+        .iter()
+        .any(|e| e.kind.as_deref() == Some("ssh")));
+
+    // Control: refused, and the proxy says why.
+    let c = paired(&h, Mode::Control).await;
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Ssh)
+        .await
+        .unwrap();
+    let (ssh_side, proxy_side) = tokio::io::duplex(1024);
+    let (pr, pw) = tokio::io::split(proxy_side);
+    let err = tokio::time::timeout(Duration::from_secs(10), crate::client::proxy(conn, pr, pw))
+        .await
+        .unwrap()
+        .unwrap_err();
+    drop(ssh_side);
+    assert!(format!("{err:#}").contains("needs mode full"), "{err:#}");
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn ssh_proxy_refused_when_the_host_has_ssh_off() {
+    let h = host(Duration::from_secs(10)).await;
+    let c = paired(&h, Mode::Full).await;
+    let conn = crate::client::dial_kind(&c, &h.d.ticket(), StreamKind::Ssh)
+        .await
+        .unwrap();
+    let (_ssh_side, proxy_side) = tokio::io::duplex(1024);
+    let (pr, pw) = tokio::io::split(proxy_side);
+    let err = tokio::time::timeout(Duration::from_secs(10), crate::client::proxy(conn, pr, pw))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("ssh stream is off"), "{err:#}");
+    h.d.shutdown().await;
 }

@@ -1,10 +1,11 @@
 # Tunnel (in progress)
 
 **Status: in progress.** `jonggrang tunnel` gives remote access to a host's
-teams without depending on sshd. Steps 1 to 3 are done: the
+teams without depending on sshd. Steps 1 to 4 are done: the
 `crates/jg-tunnel` crate, the daemon, pairing, the device allowlist, the
-modes ([Commands](#commands)) and `jonggrang attach --remote <machine>` over
-the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)). Later steps
+modes ([Commands](#commands)), `jonggrang attach --remote <machine>` over
+the tunnel ([Attach over the tunnel](#attach-over-the-tunnel)) and plain
+ssh through it ([SSH through the tunnel](#ssh-through-the-tunnel)). Later steps
 are not built yet: fwd streams (local MCP over the tunnel) and `jonggrang
 machine` for tunnel machines; see [Plan](#plan). Plain SSH attach
 ([Remote teams](remote.md)) stays exactly as it is.
@@ -13,11 +14,12 @@ machine` for tunnel machines; see [Plan](#plan). Plain SSH attach
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--ssh] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only, `--ssh` serves the ssh stream to devices with mode `full`. `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, connected devices |
 | `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry |
-| `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname) |
+| `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)) |
+| `jonggrang tunnel connect <machine> --ssh` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)). Exit 255 for a transport failure or refusal |
 | `jonggrang tunnel machines` | the hosts this machine joined (client side) |
 | `jonggrang tunnel devices` | the devices paired with this host |
 | `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
@@ -64,7 +66,8 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
   2 stderr, 3 exit (an `i32`), 4 refusal (the reason as text).
 - **candi**: `{"args": [...]}`; the host runs `jonggrang runtime <args>` with
   its stdin and stdout piped raw over the stream.
-- **ssh**: no request line; raw bytes to the host's `127.0.0.1:22`.
+- **ssh**: no request line; raw bytes to the host's `127.0.0.1:22` (or
+  `--ssh-port`).
 
 ### Modes in practice
 
@@ -72,7 +75,7 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
 |---|---|---|---|---|
 | `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused |
 | `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form) | refused | refused until step 5 |
-| `full` | yes | any command, argv or shell | only when the daemon was started with `up --ssh` | refused until step 5 |
+| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | refused until step 5 |
 
 The kind is checked when the stream opens, and each exec request again.
 
@@ -158,12 +161,59 @@ Errors name the cause, exit status 255 as with ssh:
 Not yet over the tunnel: local MCP forwarding (`machine mcp`, needs fwd
 streams, step 5) and saved machines in `jonggrang machine`.
 
+`--transport ssh` for a joined machine runs real ssh through the tunnel's
+ssh stream ([below](#ssh-through-the-tunnel)): candi's normal ssh attach
+when your ssh config routes the machine (`tunnel join --ssh-config`, checked
+with `ssh -G`), else `ssh -o ProxyCommand='<jonggrang> tunnel connect
+<machine> --ssh'` as candi's ssh program. Either way the device needs mode
+`full` and an ssh login on the host.
+
 The test `tunnel_attach_bridges_a_sandbox_session_over_iroh` runs the
 daemon in-process (relays off), the built `jonggrang tunnel ssh-shim` as the
 client, and a sandbox candi session (private session name, sandbox XDG
 dirs) on the host side: unpaired refused, the version and session list
 probes, a shell refused for `control`, the bridge starting the session,
 detach leaving it running, and a revoked device refused.
+
+## SSH through the tunnel
+
+The ssh stream carries plain ssh to the host's sshd, so `ssh`, `scp`,
+`rsync`, `git` over ssh and VS Code Remote-SSH work through the tunnel with
+no open port or public address on the host. iroh only replaces the network
+path: sshd still authenticates you as usual (your keys, `authorized_keys`).
+
+- On the host the stream is on by default (`tunnel up --no-ssh` turns it
+  off, `--ssh-port 2222` points it at another local port) and only devices
+  with mode `full` may open it; others are refused with `the ssh stream
+  needs mode full` (`tunnel mode <device> full` on the host raises it).
+- On the client, `jonggrang tunnel connect <machine> --ssh` is the
+  `ProxyCommand`. `tunnel join` prints the block for `~/.ssh/config`:
+
+  ```
+  Host buildbox
+      ProxyCommand jonggrang tunnel connect buildbox --ssh
+  ```
+
+  then `ssh buildbox`, `scp f buildbox:`, `git clone buildbox:repo` work
+  (add `User` or anything else in your own config).
+- `tunnel join --ssh-config` writes that block to `~/.ssh/jonggrang.conf`,
+  a file jonggrang owns (one block per machine, rewritten on each join;
+  0600). It then offers, on a terminal only, to add one line,
+  `Include jonggrang.conf`, at the top of `~/.ssh/config` (an Include
+  before the first `Host` applies to every host). It never edits your
+  config without that yes, writes nothing else into it, keeps the rest of
+  it byte for byte, writes through a symlinked config, and asks nothing
+  once the line is there. Without a terminal it prints the line to add.
+  `--name` must then be a plain host name (letters, digits, `.`, `-`, `_`).
+
+A refusal or an unreachable host ends `tunnel connect` with exit 255 and
+the cause on stderr, which ssh shows as `kex_exchange_identification` or
+`Connection closed by UNKNOWN` after it.
+
+The tests `ssh_proxy_reaches_the_local_sshd_for_full_devices_only` and
+`ssh_proxy_refused_when_the_host_has_ssh_off` (jg-tunnel, relays off) run
+the proxy against a TCP echo server standing in for sshd;
+`tunnel_ssh_*` (jg-cli) cover the config block and the Include handling.
 
 ## The idea
 
@@ -179,7 +229,7 @@ connection:
 | candi | `jonggrang/candi/1` | candi attach traffic, the protocol candi speaks over `ssh … <remote command>` stdio today |
 | exec | `jonggrang/exec/1` | run a command as the daemon's user: stdin, stdout, stderr and the exit status |
 | fwd | `jonggrang/fwd/1` | a forwarded unix socket or port (the `-R` reverse forwards [local MCP](local-mcp.md) uses) |
-| ssh | `jonggrang/ssh/1` | raw bytes to the host's `localhost:22`, for `ssh -o ProxyCommand=…` (optional, off by default) |
+| ssh | `jonggrang/ssh/1` | raw bytes to the host's `localhost:22`, for `ssh -o ProxyCommand=…` (mode `full`; `up --no-ssh` turns it off) |
 | pair | `jonggrang/pair/1` | a new device asks to be paired (see [Pairing](#pairing-and-auth)) |
 
 Each kind is its own ALPN, so the host refuses a kind a device may not use at
@@ -413,6 +463,6 @@ look when that step starts.
 | 1 | research, `crates/jg-tunnel` prototype, this page (done) |
 | 2 | the daemon (`tunnel up` / `down` / `status`, `--service`) with the host key, allowlist and accept loop; exec, candi and ssh streams; pairing (`tunnel pair` / `join`, approval on the host, `devices`, `revoke`, `mode`, expiry, `machines`, `log`) and the modes (done) |
 | 3 | merged into step 2 |
-| 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); still to do: the hook in `localmcp.rs`, `machine add --tunnel <ticket>`, an e2e scenario |
-| 5 | fwd streams for local MCP; the optional `ssh` stream (`ssh -o ProxyCommand='jonggrang tunnel connect %h ssh'`); `--relay` and docs for a self-hosted iroh-relay |
+| 4 | `jonggrang tunnel ssh-shim`, the ssh-program hook in candi, `attach --remote` over iroh with `--transport` (done, as task step 3); the ssh stream as a ProxyCommand (`tunnel connect --ssh`), the ssh config block from `tunnel join` and `attach --transport ssh` through it (done, as task step 4); still to do: the hook in `localmcp.rs`, `machine add --tunnel <ticket>`, an e2e scenario |
+| 5 | fwd streams for local MCP; `--relay` and docs for a self-hosted iroh-relay |
 | 6 | browser client spike (iroh in wasm, relay only) and the phone path |
