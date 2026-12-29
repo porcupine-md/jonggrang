@@ -3,3 +3,7 @@
 !/.jonggrang/memory/
 __pycache__/
 *.pyc
+
+# TypeScript SDK (sdk/ts)
+sdk/ts/node_modules/
+sdk/ts/dist/

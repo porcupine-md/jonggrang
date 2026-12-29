@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+  A browser page that pairs with a jonggrang host over lite WebSocket and
+  watches its board. Build the SDK (npm run build), serve sdk/ts over HTTP
+  (e.g. `npx serve .` or `python3 -m http.server` in sdk/ts) and open
+  /examples/browser.html. The host runs `jonggrang tunnel up --lite 0.0.0.0:7394`
+  and `jonggrang tunnel pair --lite`. The device key and paired host stay in
+  this browser's IndexedDB.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>jonggrang-sdk browser example</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "jonggrang-sdk": "../dist/index.js",
+        "@noble/curves/": "../node_modules/@noble/curves/",
+        "@noble/ciphers/": "../node_modules/@noble/ciphers/",
+        "@noble/hashes/": "../node_modules/@noble/hashes/"
+      }
+    }
+  </script>
+  <style>
+    body { font: 15px/1.4 system-ui, sans-serif; margin: 2rem; max-width: 50rem; }
+    input { width: 100%; margin: .2rem 0 .6rem; font: inherit; }
+    pre { background: #f4f4f4; padding: 1rem; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>jonggrang host</h1>
+  <form id="pair">
+    <label>Lite address <input name="addr" placeholder="ws://192.168.1.5:7394/jonggrang-lite/1"></label>
+    <label>Host id <input name="host" placeholder="64 hex digits from tunnel pair --lite"></label>
+    <label>Code <input name="code"></label>
+    <button>Pair</button>
+  </form>
+  <button id="watch">Watch the board</button>
+  <pre id="out"></pre>
+  <script type="module">
+    import { Client, IndexedDbStore } from "jonggrang-sdk";
+
+    const out = document.getElementById("out");
+    const show = (x) => (out.textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2));
+    const store = new IndexedDbStore();
+    const client = new Client(await store.loadOrCreateKey(), { clientName: "browser example" });
+
+    document.getElementById("pair").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      show("waiting for the host user to approve…");
+      try {
+        const m = await client.pairLite(f.get("addr"), f.get("host"), f.get("code"), "browser-host");
+        await store.saveMachine(m);
+        show(`paired (${m.mode})`);
+      } catch (err) {
+        show(`${err.kind}: ${err.message}`);
+      }
+    };
+
+    document.getElementById("watch").onclick = async () => {
+      try {
+        const session = await client.connect(await store.machine("browser-host"));
+        const op = await session.operator();
+        show(await op.teamStatus());
+        for await (const ev of op.events({ kinds: ["task", "agent", "review"] })) {
+          show(await op.teamStatus());
+        }
+      } catch (err) {
+        show(`${err.kind}: ${err.message}`);
+      }
+    };
+  </script>
+</body>
+</html>

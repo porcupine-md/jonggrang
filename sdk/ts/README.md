@@ -1,0 +1,107 @@
+# jonggrang-sdk (TypeScript)
+
+A TypeScript client for jonggrang hosts: pairing and the full operator API
+over the **lite** transport (TCP or WebSocket, encrypted with
+`Noise_IK_25519_ChaChaPoly_SHA256`). It runs in browsers, Node >= 20, Bun
+and Deno. It is ESM with type declarations, and its only dependencies are
+the audited `@noble/curves`, `@noble/ciphers` and `@noble/hashes`.
+
+The protocol is described in [Build a client](../../docs/build-a-client.md)
+and [the API spec](../../docs/api/jonggrang-api.json). The other SDKs are
+listed in [docs/sdk.md](../../docs/sdk.md).
+
+## Install and build
+
+The package is not published yet. Build it from this directory:
+
+```bash
+npm ci
+npm run build      # checks the generated tool methods against the spec, then runs tsc into dist/
+npm test           # unit tests and the integration test against a real host
+```
+
+## Use
+
+On the host, start lite and offer a pairing:
+
+```bash
+jonggrang tunnel up --lite 0.0.0.0:7394
+jonggrang tunnel pair --lite --mode control   # prints the host id, addresses and a code
+```
+
+On the device:
+
+```ts
+import { Client } from "jonggrang-sdk";
+import { FileStore } from "jonggrang-sdk/node"; // browsers: IndexedDbStore or LocalStorageStore
+
+const store = new FileStore("./jonggrang-device");
+const client = new Client(await store.loadOrCreateKey(), { clientName: "my tool" });
+
+// Once: wait for the host user to approve, then keep the result.
+const machine = await client.pairLite("192.168.1.5:7394", hostId, code, "laptop");
+await store.saveMachine(machine);
+
+// Later:
+const session = await client.connect(await store.machine("laptop"));
+const op = (await session.operator()).withProject("/home/me/code/app");
+await op.taskAdd({ id: "login-form", title: "Login form", paths: ["src/login/**"] });
+console.log(await op.teamStatus());
+
+for await (const ev of op.events({ kinds: ["task", "review"] })) {
+  console.log(ev.kind, ev);
+}
+op.close();
+```
+
+- **Addresses**: `HOST[:PORT]` or `tcp://…` dial TCP (Node, Bun and Deno,
+  through `node:net`). `ws://HOST:PORT/jonggrang-lite/1` or `wss://…` use a
+  WebSocket, which works in browsers and in Node 22 and later. On Node 20,
+  pass the `ws` package as `new Client(key, { WebSocket })`.
+- **Tools**: every operator tool in the spec has a typed method
+  (`task_add` becomes `taskAdd(args)`). It is generated into
+  `src/tools.gen.ts` by `npm run gen`. `op.call(name, args)` calls any
+  tool. JSON tools return parsed JSON and text tools return a string.
+- **Concurrency**: calls on one operator stream may run at the same time,
+  because replies are matched by id. `session.operator()` opens another
+  stream.
+- **Events**: `op.events({cursor, kinds, project, signal, onCursor,
+  onReset})` loops `events_wait`. Persist the cursor with `onCursor` to
+  resume after a reconnect.
+- **Keys and storage**: `DeviceKey` holds the device's ed25519 seed, and
+  `key.id` is what the host allowlists. Built-in stores are
+  `MemoryStore`, `LocalStorageStore`, `IndexedDbStore` and the Node
+  `FileStore`, whose 0600 files use the same layout as jonggrang's tunnel
+  dir. For another store, subclass `Store` and implement its four methods.
+- **Errors**: every failure throws a `JonggrangError` whose `kind`
+  mirrors the Rust SDK: `NotPaired`, `Revoked`, `ModeTooLow`,
+  `ModeChanged`, `HostStopped`, `PairRefused`, `Refused`,
+  `VersionMismatch`, `Unreachable`, `Tool`, `Rpc`, `Protocol`, `Closed`,
+  `Invalid` or `Io`. `err.retryable` is true for `ModeChanged`, `Closed`
+  and `Unreachable`.
+- **Other transports**: `client.connectWith(transport, hostId)` takes any
+  `ClientTransport`, an object with `open(kind)` that returns a byte
+  channel. iroh in wasm will plug in there.
+
+## Examples
+
+- [`examples/node-status.mjs`](examples/node-status.mjs): pairs, then
+  prints the projects and a board.
+- [`examples/browser.html`](examples/browser.html): pairs over WebSocket
+  from a page, keeps the key in IndexedDB and redraws the board on each
+  event.
+
+## Tests
+
+`test/unit.test.mjs` checks the protocol constants against the spec,
+compares the lite handshake byte for byte with
+[`sdk/c/tests/lite_vectors.txt`](../c/tests/lite_vectors.txt) and checks
+that every spec tool has a typed method.
+
+`test/integration.test.mjs` starts a real host: the tunnel daemon from
+`crates/jg-tunnel/examples/lite_host.rs` with the built `jonggrang`, plus a
+private candi server. Both run in a temporary HOME and XDG sandbox, and no
+candi or jonggrang session variables are passed to them. The test pairs
+over TCP and WebSocket and then checks `team_status`, `task_add` on a
+temporary project, the read-only refusal, a mode change and a revoke. It
+needs `cargo build -p jg-cli` first.
