@@ -184,3 +184,36 @@ test("the generated file is up to date with the spec", async () => {
   const { execFileSync } = await import("node:child_process");
   execFileSync(process.execPath, [join(here, "../scripts/gen.mjs"), "--check"], { stdio: "pipe" });
 });
+
+test("pairing URI vectors (shared with the Rust, Python and C SDKs)", () => {
+  const v = JSON.parse(readFileSync(join(repo, "docs/api/pair-uri-vectors.json"), "utf8"));
+  for (const c of v.valid) {
+    if (c.want.transport === "iroh") {
+      assert.throws(() => sdk.parsePairUri(c.uri), (e) => e.kind === "Invalid" && /needs an iroh client/.test(e.message), c.about);
+      continue;
+    }
+    const u = sdk.parsePairUri(c.uri);
+    const w = c.want;
+    assert.equal(u.transport, "lite", c.about);
+    assert.equal(u.host, w.host, c.about);
+    assert.deepEqual(u.addrs, w.addrs, c.about);
+    assert.deepEqual(u.ws, w.ws, c.about);
+    assert.equal(u.code, w.code, c.about);
+    assert.equal(u.mode ?? null, w.mode, c.about);
+    assert.equal(u.name ?? null, w.name, c.about);
+    assert.equal(u.expires ?? null, w.expires, c.about);
+    for (const a of [...u.addrs, ...u.ws]) sdk.parseLiteAddr(a);
+  }
+  for (const c of v.invalid) {
+    assert.throws(() => sdk.parsePairUri(c.uri), (e) => e.kind === "Invalid" && !/needs an iroh client/.test(e.message), c.about);
+  }
+});
+
+test("pairFromUri tries every address and reports the host unreachable", async () => {
+  const c = new sdk.Client(sdk.DeviceKey.generate());
+  const host = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+  await assert.rejects(
+    c.pairFromUri(`jonggrang://pair?v=1&lite=1&host=${host}&addr=127.0.0.1:1&addr=127.0.0.1:2&code=A`, "t"),
+    (e) => e.kind === "Unreachable" && /127\.0\.0\.1:2/.test(e.message),
+  );
+});

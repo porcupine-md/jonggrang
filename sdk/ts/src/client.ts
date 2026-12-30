@@ -4,6 +4,7 @@ import { type Dialer, defaultDialer, parseLiteAddr, type LiteAddr, type WebSocke
 import { JonggrangError } from "./errors.js";
 import { type ClientTransport, LiteTransport, type LiteOptions } from "./lite.js";
 import { Operator } from "./operator.js";
+import { parsePairUri } from "./pairuri.js";
 import { DEVICE_MODES, type Mode, STREAM_HEADER } from "./proto.js";
 import { DeviceKey, type Machine } from "./store.js";
 
@@ -95,6 +96,27 @@ export class Client {
     };
     if (typeof reply.expires === "number") m.expires = reply.expires;
     return m;
+  }
+
+  /**
+   * Pairs with the host a pairing URI names: the `jonggrang://pair?…` text
+   * of the QR code `jonggrang tunnel pair --lite` shows. Tries its TCP
+   * addresses, then its WebSocket URLs, in order, moving on only while one
+   * is unreachable (the code is one-time, so a refusal ends it). An iroh
+   * URI throws `Invalid` (it needs an iroh client).
+   */
+  async pairFromUri(uri: string, name: string): Promise<Machine> {
+    const u = parsePairUri(uri);
+    let last: unknown = new JonggrangError("Invalid", "pairing URI without an address");
+    for (const a of [...u.addrs, ...u.ws]) {
+      try {
+        return await this.pairLite(a, u.host, u.code, name);
+      } catch (e) {
+        if (!(e instanceof JonggrangError) || e.kind !== "Unreachable") throw e;
+        last = e;
+      }
+    }
+    throw last;
   }
 
   /** Connects to a paired host. */

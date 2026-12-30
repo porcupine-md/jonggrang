@@ -30,7 +30,11 @@ toml_edit = "0.22"
 toml = "0.8"
 jg-view = { path = "../jg-view" }
 jg-tunnel = { path = "../jg-tunnel" }
+# The pairing QR code (`tunnel pair`): the encoder alone, no image support.
+qrcode = { version = "0.15", default-features = false }
 
 [dev-dependencies]
+# Decodes the pairing QR code in tests (no image support).
+rqrr = { version = "0.11", default-features = false }
 tempfile.workspace = true
 rusqlite.workspace = true

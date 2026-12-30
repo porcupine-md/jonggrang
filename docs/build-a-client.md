@@ -194,6 +194,28 @@ against `jonggrang tunnel up --lite 127.0.0.1:7394`.
 Failed attempts are rate-limited (5 per key and 20 in all per 10
 minutes), so do not retry a refused code in a loop.
 
+**From a QR code (mobile apps).** `tunnel pair` also shows the ticket (or
+host id and addresses) and the code as a QR code of a
+[pairing URI](protocol.md#pairing-uri). The flow in an app:
+
+1. **Scan**: open the camera with any QR reader and take the text.
+2. **Parse**: check it starts with `jonggrang://pair`, `v` is `1`, and pull
+   out `code` and the target: `ticket` (iroh), or `lite=1` with `host` and
+   the `addr`/`ws` list. Percent-decode values, ignore unknown parameters.
+   An SDK does this for you (`PairUri::parse`, `parsePairUri`,
+   `parse_pair_uri`, `jg_pair_uri_parse`: [SDKs](sdk.md#pairing-from-a-qr-code)).
+   A client without iroh refuses an iroh URI with a clear "needs an iroh
+   client" message.
+3. **Confirm**: show `name` (the host's label) and `mode`, and refuse when
+   `expires` (the code's expiry, Unix seconds) has passed.
+4. **Pair**: steps 2 to 4 above with that code. Over lite try each `addr`,
+   then each `ws`, moving on only while one is unreachable. The host user
+   approves on the host as usual.
+
+Test your parser against
+[`docs/api/pair-uri-vectors.json`](api/pair-uri-vectors.json), the vectors
+every SDK checks.
+
 **Test**: pair against a local `jonggrang tunnel up`. Then `jonggrang
 tunnel devices` lists your device with the mode you asked for, and a
 second attempt with the same code is refused.

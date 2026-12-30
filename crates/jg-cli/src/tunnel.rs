@@ -4,7 +4,8 @@
 //!
 //! - host: `up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P]
 //!   [--service] [--project P]…`, `down
-//!   [--service]`, `status`, `pair [--mode M] [--expires D]`, `devices`,
+//!   [--service]`, `status`, `pair [--mode M] [--expires D] [--lite]
+//!   [--no-qr]`, `devices`,
 //!   `revoke <device>`, `mode <device> <mode>`, `log`;
 //! - client: `join <ticket> [--code C] [--name N] [--ssh-config]`,
 //!   `machines`, `connect <machine> --ssh|--operator` (an ssh
@@ -19,6 +20,7 @@
 pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
+mod qr;
 #[cfg(all(test, unix))]
 mod sdk_test;
 pub mod service;
@@ -111,8 +113,9 @@ pub enum TunnelCmd {
     /// Is the daemon running: node id, relay, connected devices.
     Status,
     /// Pair a new device: prints a ticket and a one-time code (valid 10
-    /// minutes), then asks you to approve the device that uses it, here
-    /// (y/n) and in an attached candi client. Nobody to approve: refused.
+    /// minutes) and a QR code of both (a jonggrang://pair URI, for phone
+    /// apps), then asks you to approve the device that uses it, here (y/n)
+    /// and in an attached candi client. Nobody to approve: refused.
     Pair {
         /// What the device may do: read-only, control (candi and the
         /// allowlisted jonggrang commands) or full (any command, ssh).
@@ -130,6 +133,10 @@ pub enum TunnelCmd {
         /// started with `tunnel up --lite`.
         #[arg(long)]
         lite: bool,
+        /// Do not show the QR code (the jonggrang://pair URI is still
+        /// printed). It is shown only on a terminal, never with --json.
+        #[arg(long)]
+        no_qr: bool,
     },
     /// On another machine: pair it with the host of <ticket> (the host
     /// runs `tunnel pair`) and save that host as a tunnel machine.
@@ -301,9 +308,10 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             expires,
             session,
             lite,
+            no_qr,
         } => {
             refuse_agent("pair")?;
-            pair(&mode, expires.as_deref(), session, lite, json)
+            pair(&mode, expires.as_deref(), session, lite, no_qr, json)
         }
         TunnelCmd::Join {
             ticket,
@@ -679,8 +687,10 @@ fn pair(
     expires: Option<&str>,
     session: Option<String>,
     lite: bool,
+    no_qr: bool,
     json: bool,
 ) -> Result<i32> {
+    use std::io::IsTerminal;
     let mode: Mode = mode.parse()?;
     let expires = match expires {
         Some(e) => store::parse_duration(e)?,
@@ -699,6 +709,20 @@ fn pair(
     }
     let code = offer["code"].as_str().unwrap_or_default().to_string();
     let ticket = offer["ticket"].as_str().unwrap_or_default().to_string();
+    let uri = pair_uri(&offer, mode, lite, &hostname())?;
+    let mut offer = offer;
+    offer["uri"] = json!(uri);
+    let qr = if no_qr || json || !std::io::stdout().is_terminal() {
+        String::new()
+    } else {
+        match qr::render(&uri, crate::style::term_width()) {
+            Ok(art) => format!("\n{art}"),
+            Err(cols) => format!(
+                "\n(the terminal is too narrow for the QR code: it needs {cols} columns; \
+                 copy the URI instead)"
+            ),
+        }
+    };
     print(json, &offer, || {
         if lite {
             let addrs: Vec<&str> = offer["lite"]
@@ -707,9 +731,9 @@ fn pair(
                 .unwrap_or_default();
             return format!(
                 "Pairing a lite device as {mode} (code valid {} minutes).\n  code:    {code}\n  \
-                 host id: {}\n  address: {}\n\
+                 host id: {}\n  address: {}\n  uri:     {uri}{qr}\n\
                  Give the device the code, the host id and an address (TCP, or WebSocket at \
-                 ws://ADDRESS{}).\nWaiting for it…",
+                 ws://ADDRESS{}), or let a phone app scan the QR code.\nWaiting for it…",
                 PAIR_TTL_SECS / 60,
                 offer["host_id"].as_str().unwrap_or_default(),
                 addrs.join(", "),
@@ -717,9 +741,10 @@ fn pair(
             );
         }
         format!(
-            "Pairing a device as {mode} (code valid {} minutes).\n  ticket: {ticket}\n  code:   {code}\n\
+            "Pairing a device as {mode} (code valid {} minutes).\n  ticket: {ticket}\n  code:   {code}\n  \
+             uri:    {uri}{qr}\n\
              On the device run:\n  jonggrang tunnel join {ticket} --code {code}\n\
-             Waiting for it…",
+             or scan the QR code in a phone app.\nWaiting for it…",
             PAIR_TTL_SECS / 60
         )
     });
@@ -756,6 +781,53 @@ fn pair(
         }
     });
     Ok(if ok { 0 } else { 1 })
+}
+
+/// Direct addresses a pairing URI's ticket keeps (with the relay URLs).
+const PAIR_URI_IPS: usize = 2;
+
+/// The `jonggrang://pair?…` URI (docs/protocol.md, "Pairing URI") for the
+/// daemon's pair offer: a compact ticket (iroh), or the host id with its
+/// lite addresses and one WebSocket URL; `expires` is the code's expiry.
+fn pair_uri(offer: &Value, mode: Mode, lite: bool, host: &str) -> Result<String> {
+    use jg_tunnel::pair_uri::{PairTarget, PairUri};
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let target = if lite {
+        let addrs = strs(&offer["lite"]);
+        let ws = addrs
+            .first()
+            .map(|a| format!("ws://{a}{}", jg_tunnel::lite::WS_PATH))
+            .into_iter()
+            .collect();
+        PairTarget::Lite {
+            host: offer["host_id"].as_str().unwrap_or_default().to_string(),
+            addrs,
+            ws,
+        }
+    } else {
+        let t: Ticket = offer["ticket"].as_str().unwrap_or_default().parse()?;
+        PairTarget::Iroh {
+            ticket: t.compact(PAIR_URI_IPS).encode(),
+        }
+    };
+    let ttl = offer["ttl"].as_u64().unwrap_or(PAIR_TTL_SECS);
+    Ok(PairUri {
+        target,
+        code: offer["code"].as_str().unwrap_or_default().to_string(),
+        mode: Some(mode),
+        name: Some(host.to_string()),
+        expires: Some(store::now() + ttl),
+    }
+    .to_uri())
 }
 
 fn hostname() -> String {
@@ -1068,6 +1140,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tunnel_pair_uri_is_compact_parses_and_fits_a_terminal_qr() {
+        use jg_tunnel::iroh::{EndpointAddr, SecretKey, TransportAddr};
+        use jg_tunnel::pair_uri::{PairTarget, PairUri};
+        let id = SecretKey::from_bytes(&[7u8; 32]).public();
+        let relay: RelayUrl = "https://euc1-1.relay.n0.iroh-canary.iroh.link./"
+            .parse()
+            .unwrap();
+        let ips = [
+            "[fe80::1c2b:3a4d:5e6f:7a8b]:41641",
+            "172.17.0.1:41641",
+            "203.0.113.9:41641",
+            "192.168.1.23:41641",
+            "[2001:db8:85a3::8a2e:370:7334]:41641",
+            "100.101.102.103:41641",
+        ];
+        let addrs = std::iter::once(TransportAddr::Relay(relay))
+            .chain(ips.iter().map(|a| TransportAddr::Ip(a.parse().unwrap())));
+        let full = Ticket::new(EndpointAddr::from_parts(id, addrs));
+        let offer = json!({"code": "ABCD-EFGH", "ticket": full.encode(), "ttl": 600});
+        let uri = pair_uri(&offer, Mode::Control, false, "build-box.local").unwrap();
+        let p = PairUri::parse(&uri).unwrap();
+        assert_eq!(p.code, "ABCD-EFGH");
+        assert_eq!(p.mode, Some(Mode::Control));
+        assert_eq!(p.name.as_deref(), Some("build-box.local"));
+        assert!(p.expires.unwrap() > store::now());
+        let PairTarget::Iroh { ticket } = p.target else {
+            panic!("iroh")
+        };
+        let t: Ticket = ticket.parse().unwrap();
+        assert_eq!(t.id(), id);
+        let kept: Vec<String> = t
+            .addr
+            .addrs
+            .iter()
+            .filter_map(|a| match a {
+                TransportAddr::Ip(ip) => Some(ip.to_string()),
+                _ => None,
+            })
+            .collect();
+        // The relay stays; of the direct addresses the two LAN/VPN IPv4 ones.
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(
+            kept.iter()
+                .all(|a| !a.starts_with('[') && !a.starts_with("203.")),
+            "{kept:?}"
+        );
+        assert!(t
+            .addr
+            .addrs
+            .iter()
+            .any(|a| matches!(a, TransportAddr::Relay(_))));
+        // Small enough for a QR code on an 80-column terminal.
+        assert!(uri.len() < 450, "{} bytes: {uri}", uri.len());
+        assert!(qr::render(&uri, 80).is_ok());
+
+        let offer = json!({
+            "code": "ABCD-EFGH", "ttl": 600, "host_id": id.to_string(),
+            "lite": ["192.168.1.23:7394", "100.101.102.103:7394"],
+        });
+        let uri = pair_uri(&offer, Mode::ReadOnly, true, "box").unwrap();
+        let PairTarget::Lite { host, addrs, ws } = PairUri::parse(&uri).unwrap().target else {
+            panic!("lite")
+        };
+        assert_eq!(host, id.to_string());
+        assert_eq!(addrs, ["192.168.1.23:7394", "100.101.102.103:7394"]);
+        assert_eq!(ws, ["ws://192.168.1.23:7394/jonggrang-lite/1"]);
+        assert!(qr::render(&uri, 80).is_ok());
+    }
+
+    #[test]
     fn tunnel_lite_addresses_resolve_and_warn() {
         let lan: Vec<std::net::IpAddr> = vec!["192.168.1.5".parse().unwrap()];
         assert_eq!(
@@ -1284,7 +1426,16 @@ mod tests {
         let t = T::try_parse_from(["t", "up"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Up { lite: None, .. }));
         let t = T::try_parse_from(["t", "pair", "--lite"]).unwrap();
-        assert!(matches!(t.c, TunnelCmd::Pair { lite: true, .. }));
+        assert!(matches!(
+            t.c,
+            TunnelCmd::Pair {
+                lite: true,
+                no_qr: false,
+                ..
+            }
+        ));
+        let t = T::try_parse_from(["t", "pair", "--no-qr"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Pair { no_qr: true, .. }));
         let t = T::try_parse_from(["t", "up", "--project", "/a", "--project", "/b"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Up { ref project, .. } if project.len() == 2));
         let t = T::try_parse_from(["t", "up", "--session", "a", "--session", "b"]).unwrap();

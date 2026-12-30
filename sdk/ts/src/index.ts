@@ -10,6 +10,7 @@ export { DeviceKey, Store, MemoryStore, LocalStorageStore, IndexedDbStore, type 
 export { LiteTransport, type ClientTransport, type LiteOptions } from "./lite.js";
 export { type ByteChannel, Inbox } from "./channel.js";
 export { parseLiteAddr, dialTcp, dialWebSocket, defaultDialer, type LiteAddr, type Dialer, type WebSocketCtor } from "./dial.js";
+export { parsePairUri, PAIR_URI_PREFIX, PAIR_URI_VERSION, type PairUri } from "./pairuri.js";
 export * as noise from "./noise.js";
 export * from "./proto.js";
 export * from "./tools.gen.js";

@@ -675,6 +675,7 @@ const char *jg_strerror(int err)
     case JG_ESTATE: return "not connected";
     case JG_EKEY: return "invalid key";
     case JG_ECLOSED: return "closed by the host";
+    case JG_EIROH: return "an iroh pairing URI: needs an iroh client";
     default: return "unknown error";
     }
 }

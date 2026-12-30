@@ -151,6 +151,40 @@ println!("{:#}", op.team_status().await?);
 - The jonggrang CLI does not dial lite machines: keep them in a
   `FileStore` of your own rather than jonggrang's tunnel dir.
 
+### Pairing from a QR code
+
+`jonggrang tunnel pair` (and `--lite`) prints a `jonggrang://pair?v=1&…`
+URI and draws it as a QR code ([Pairing URI](protocol.md#pairing-uri),
+[Tunnel: pairing in practice](tunnel.md#pairing-in-practice)). A mobile
+app scans it with any QR reader, then hands the text to the SDK:
+
+| SDK | Parse | Scan, then pair |
+|---|---|---|
+| Rust | `PairUri::parse(text)` → `target` (`PairTarget::Iroh { ticket }` or `PairTarget::Lite { host, addrs, ws }`), `code`, `mode`, `name`, `expires` | `client.pair_from_uri(text, "my phone").await?` |
+| TypeScript | `parsePairUri(text)` → `{ host, addrs, ws, code, mode?, name?, expires? }` | `await client.pairFromUri(text, "my phone")` |
+| Python | `parse_pair_uri(text)` → `PairUri(host, code, addrs, ws, mode, name, expires)` | `await client.pair_from_uri(text, "my phone")` (or `SyncClient`) |
+| C | `jg_pair_uri_parse(text, &u)` → `u.host_id`, `u.code`, `u.addrs[i].host`/`.port` | `jg_pair` with each address in turn |
+
+```rust
+# async fn demo(client: jonggrang_sdk::Client, store: jonggrang_sdk::FileStore, scanned: &str) -> jonggrang_sdk::Result<()> {
+let uri = jonggrang_sdk::PairUri::parse(scanned).map_err(|e| jonggrang_sdk::Error::Invalid(e.to_string()))?;
+println!("pair with {}?", uri.name.as_deref().unwrap_or("this host")); // ask the user first
+let machine = client.pair_from_uri(scanned, "my phone").await?;
+store.save_machine(&machine)?;
+# Ok(()) }
+```
+
+- `pair_from_uri` tries a lite URI's TCP addresses, then its WebSocket
+  URLs, moving on only while one is unreachable; a refusal (wrong or used
+  code, denied) ends it, since the code is one-time.
+- The TypeScript, Python and C SDKs speak lite: on an iroh URI (one with
+  a `ticket`) they fail with a "needs an iroh client" error (`Invalid`,
+  `InvalidError`, `JG_EIROH`). Ask the user to run `tunnel pair --lite`.
+- `expires` is when the code expires: show a "this QR code expired, run
+  `tunnel pair` again" message instead of dialing after it.
+- Every SDK checks the same vectors,
+  [`docs/api/pair-uri-vectors.json`](api/pair-uri-vectors.json).
+
 ### Errors
 
 Every call returns `jonggrang_sdk::Error`. Show its text to the user.

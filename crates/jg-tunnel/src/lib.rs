@@ -29,6 +29,9 @@ pub mod store;
 pub mod term;
 pub mod wire;
 
+/// The `jonggrang://pair?…` URI of a pairing QR code (docs/protocol.md).
+pub use jonggrang_sdk_core::pair_uri;
+
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -194,6 +197,46 @@ impl Ticket {
             .map_err(|e| anyhow!("bad ticket encoding: {e}"))?;
         let addr: EndpointAddr = serde_json::from_slice(&json).context("bad ticket contents")?;
         Ok(Ticket { addr })
+    }
+}
+
+impl Ticket {
+    /// The same host with its relay URLs and at most `max_ip` direct
+    /// addresses (LAN/VPN IPv4 first, then other IPv4, then IPv6, link-local
+    /// IPv6 last): what the pairing QR code carries, so it stays small
+    /// enough to scan. The device still finds the host through the relay
+    /// and by its id (mDNS on the LAN).
+    pub fn compact(&self, max_ip: usize) -> Ticket {
+        use iroh::TransportAddr;
+        let rank = |a: &SocketAddr| match a.ip() {
+            std::net::IpAddr::V4(_) if lite::is_private(a.ip()) && !a.ip().is_loopback() => 0,
+            std::net::IpAddr::V4(v) if !v.is_loopback() => 1,
+            std::net::IpAddr::V6(v) if (v.segments()[0] & 0xffc0) != 0xfe80 && !v.is_loopback() => {
+                2
+            }
+            _ => 3,
+        };
+        let mut ips: Vec<SocketAddr> = self
+            .addr
+            .addrs
+            .iter()
+            .filter_map(|a| match a {
+                TransportAddr::Ip(ip) => Some(*ip),
+                _ => None,
+            })
+            .collect();
+        ips.sort_by_key(|a| rank(a));
+        ips.truncate(max_ip);
+        let keep = self
+            .addr
+            .addrs
+            .iter()
+            .filter(|a| match a {
+                TransportAddr::Ip(ip) => ips.contains(ip),
+                _ => true,
+            })
+            .cloned();
+        Ticket::new(EndpointAddr::from_parts(self.addr.id, keep))
     }
 }
 

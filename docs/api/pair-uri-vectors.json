@@ -1,0 +1,126 @@
+{
+  "about": "Pairing URI test vectors (docs/protocol.md, \"Pairing URI\"), read by the Rust, TypeScript, Python and C SDK tests. valid: parse uri, compare with want (null: absent). TypeScript, Python and C speak lite only: for transport iroh they must fail with their \"needs an iroh client\" error. invalid: every parser must refuse uri; error is the class (scheme, version, missing, invalid).",
+  "valid": [
+    {
+      "about": "iroh, every parameter",
+      "uri": "jonggrang://pair?v=1&ticket=jgt1pmrgszbchirgkyjume3ggnrtmuzdsyzvgiygcytfmy2tkmbxmiytgmtfmm2wmojzgu2donzwmfswezlcmu3weojsgqzdczlfme3dsmjugq3gimrsmmrcyitbmrshe4zchjnxwissmvwgc6jchirgq5duobztulzpmv2wgmjngexhezlmmf4s43rqfzuxe33ifvrwc3tboj4s42lsn5uc43djnzvs4lzcpuwhwisjoarduirrgayc4mjqgexdcmbsfyytamz2gqytmnbrej6sy6zcjfyceorcge4telrrgy4c4mjogiztunbrgy2dcit5fr5seslqei5cewzsgaydcotemi4duobvmeztuorymezgkortg4ydunztgm2f2oruge3dimjcpvox2&code=ABCD-EFGH&mode=control&name=build-box&expires=1767225600",
+      "want": {
+        "transport": "iroh",
+        "ticket": "jgt1pmrgszbchirgkyjume3ggnrtmuzdsyzvgiygcytfmy2tkmbxmiytgmtfmm2wmojzgu2donzwmfswezlcmu3weojsgqzdczlfme3dsmjugq3gimrsmmrcyitbmrshe4zchjnxwissmvwgc6jchirgq5duobztulzpmv2wgmjngexhezlmmf4s43rqfzuxe33ifvrwc3tboj4s42lsn5uc43djnzvs4lzcpuwhwisjoarduirrgayc4mjqgexdcmbsfyytamz2gqytmnbrej6sy6zcjfyceorcge4telrrgy4c4mjogiztunbrgy2dcit5fr5seslqei5cewzsgaydcotemi4duobvmeztuorymezgkortg4ydunztgm2f2oruge3dimjcpvox2",
+        "code": "ABCD-EFGH",
+        "mode": "control",
+        "name": "build-box",
+        "expires": 1767225600
+      }
+    },
+    {
+      "about": "iroh, only the required parameters",
+      "uri": "jonggrang://pair?v=1&ticket=jgt1pmrgszbchirgkyjume3ggnrtmuzdsyzvgiygcytfmy2tkmbxmiytgmtfmm2wmojzgu2donzwmfswezlcmu3weojsgqzdczlfme3dsmjugq3gimrsmmrcyitbmrshe4zchjnxwissmvwgc6jchirgq5duobztulzpmv2wgmjngexhezlmmf4s43rqfzuxe33ifvrwc3tboj4s42lsn5uc43djnzvs4lzcpuwhwisjoarduirrgayc4mjqgexdcmbsfyytamz2gqytmnbrej6sy6zcjfyceorcge4telrrgy4c4mjogiztunbrgy2dcit5fr5seslqei5cewzsgaydcotemi4duobvmeztuorymezgkortg4ydunztgm2f2oruge3dimjcpvox2&code=WXYZ-2345",
+      "want": {
+        "transport": "iroh",
+        "ticket": "jgt1pmrgszbchirgkyjume3ggnrtmuzdsyzvgiygcytfmy2tkmbxmiytgmtfmm2wmojzgu2donzwmfswezlcmu3weojsgqzdczlfme3dsmjugq3gimrsmmrcyitbmrshe4zchjnxwissmvwgc6jchirgq5duobztulzpmv2wgmjngexhezlmmf4s43rqfzuxe33ifvrwc3tboj4s42lsn5uc43djnzvs4lzcpuwhwisjoarduirrgayc4mjqgexdcmbsfyytamz2gqytmnbrej6sy6zcjfyceorcge4telrrgy4c4mjogiztunbrgy2dcit5fr5seslqei5cewzsgaydcotemi4duobvmeztuorymezgkortg4ydunztgm2f2oruge3dimjcpvox2",
+        "code": "WXYZ-2345",
+        "mode": null,
+        "name": null,
+        "expires": null
+      }
+    },
+    {
+      "about": "lite, two TCP addresses (one IPv6, escaped) and a WebSocket URL",
+      "uri": "jonggrang://pair?v=1&lite=1&host=ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c&addr=192.168.1.23:7394&addr=%5Bfd00::7%5D:7394&ws=ws://192.168.1.23:7394/jonggrang-lite/1&code=ABCD-EFGH&mode=read-only&name=my%20box%20%26%20co&expires=1767225600",
+      "want": {
+        "transport": "lite",
+        "host": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+        "addrs": [
+          "192.168.1.23:7394",
+          "[fd00::7]:7394"
+        ],
+        "ws": [
+          "ws://192.168.1.23:7394/jonggrang-lite/1"
+        ],
+        "code": "ABCD-EFGH",
+        "mode": "read-only",
+        "name": "my box & co",
+        "expires": 1767225600
+      }
+    },
+    {
+      "about": "lite, WebSocket only; upper-case scheme and host id, a slash before ?, + as space, unknown parameters, a repeated code (first counts) and a fragment",
+      "uri": " JONGGRANG://PAIR/?v=1&lite=1&host=EA4A6C63E29C520ABEF5507B132EC5F9954776AEBEBE7B92421EEA691446D22C&ws=ws%3A%2F%2F10.0.0.2%3A9000%2Fjonggrang-lite%2F1&future=x&code=ABCD+EFGH&code=ZZZZ-ZZZZ&flag#ignored ",
+      "want": {
+        "transport": "lite",
+        "host": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+        "addrs": [],
+        "ws": [
+          "ws://10.0.0.2:9000/jonggrang-lite/1"
+        ],
+        "code": "ABCD EFGH",
+        "mode": null,
+        "name": null,
+        "expires": null
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "about": "another scheme",
+      "uri": "https://pair?v=1&ticket=jgt1x&code=A",
+      "error": "scheme"
+    },
+    {
+      "about": "another path",
+      "uri": "jonggrang://paired?v=1&ticket=jgt1x&code=A",
+      "error": "scheme"
+    },
+    {
+      "about": "no version",
+      "uri": "jonggrang://pair?ticket=jgt1x&code=A",
+      "error": "version"
+    },
+    {
+      "about": "a newer version",
+      "uri": "jonggrang://pair?v=2&ticket=jgt1x&code=A",
+      "error": "version"
+    },
+    {
+      "about": "no code",
+      "uri": "jonggrang://pair?v=1&ticket=jgt1x",
+      "error": "missing"
+    },
+    {
+      "about": "iroh without a ticket",
+      "uri": "jonggrang://pair?v=1&code=A",
+      "error": "missing"
+    },
+    {
+      "about": "lite without an address",
+      "uri": "jonggrang://pair?v=1&lite=1&host=ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c&code=A",
+      "error": "missing"
+    },
+    {
+      "about": "lite without a host id",
+      "uri": "jonggrang://pair?v=1&lite=1&addr=10.0.0.2:7394&code=A",
+      "error": "missing"
+    },
+    {
+      "about": "a host id that is not 64 hex digits",
+      "uri": "jonggrang://pair?v=1&lite=1&host=abc&addr=10.0.0.2:7394&code=A",
+      "error": "invalid"
+    },
+    {
+      "about": "a bad percent escape",
+      "uri": "jonggrang://pair?v=1&lite=1&host=ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c&addr=10.0.0.2%3&code=A",
+      "error": "invalid"
+    },
+    {
+      "about": "an unknown mode",
+      "uri": "jonggrang://pair?v=1&ticket=jgt1x&code=A&mode=root",
+      "error": "invalid"
+    },
+    {
+      "about": "expires not a number",
+      "uri": "jonggrang://pair?v=1&ticket=jgt1x&code=A&expires=soon",
+      "error": "invalid"
+    }
+  ]
+}

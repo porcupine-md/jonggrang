@@ -5,6 +5,7 @@ set(SDK ${CMAKE_CURRENT_LIST_DIR}/../../../..)
 idf_component_register(
     SRCS
         ${SDK}/src/jg_client.c
+        ${SDK}/src/jg_pair_uri.c
         ${SDK}/src/jg_api.c
         ${SDK}/src/jg_lite.c
         ${SDK}/src/jg_json.c

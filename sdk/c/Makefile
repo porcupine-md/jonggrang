@@ -5,7 +5,8 @@
 #   make test       unit tests (shared vectors) + the POSIX example against
 #                   a real lite daemon (cargo test -p jg-cli --test sdk_c,
 #                   cargo test -p jonggrang-sdk --test c_api)
-#   make unit       unit tests only (incl. the API coverage against the spec)
+#   make unit       unit tests only (incl. the API coverage against the spec
+#                   and the pairing URI vectors)
 #   make api        regenerate src/jg_api.[ch] from docs/api/jonggrang-api.json
 #   make size       code size of the library (footprint)
 
@@ -15,7 +16,7 @@ WARN    := -std=c99 -Wall -Wextra -Werror -pedantic
 ALLCFLAGS := $(WARN) $(CFLAGS) -Isrc
 B       := build
 
-LIB_SRC := src/jg_client.c src/jg_api.c src/jg_lite.c src/jg_json.c src/jg_crypto.c src/jg_sha256.c \
+LIB_SRC := src/jg_client.c src/jg_pair_uri.c src/jg_api.c src/jg_lite.c src/jg_json.c src/jg_crypto.c src/jg_sha256.c \
            src/monocypher/monocypher.c src/monocypher/monocypher-ed25519.c
 LIB_OBJ := $(patsubst src/%.c,$(B)/%.o,$(LIB_SRC))
 HDRS    := $(wildcard src/*.h src/monocypher/*.h)
@@ -42,11 +43,15 @@ $(B)/jg-posix: examples/posix/main.c examples/posix/posix_transport.c examples/p
 $(B)/test_lite: tests/test_lite.c $(B)/libjonggrang.a
 	$(CC) $(ALLCFLAGS) -o $@ tests/test_lite.c $(B)/libjonggrang.a
 
+$(B)/test_pair_uri: tests/test_pair_uri.c $(B)/libjonggrang.a
+	$(CC) $(ALLCFLAGS) -o $@ tests/test_pair_uri.c $(B)/libjonggrang.a
+
 $(B)/test_api: tests/test_api.c $(B)/libjonggrang.a
 	$(CC) $(ALLCFLAGS) -o $@ tests/test_api.c $(B)/libjonggrang.a
 
-unit: $(B)/test_lite $(B)/test_api
+unit: $(B)/test_lite $(B)/test_api $(B)/test_pair_uri
 	$(B)/test_lite tests/lite_vectors.txt
+	$(B)/test_pair_uri $(ROOT)/docs/api/pair-uri-vectors.json
 	$(B)/test_api $(ROOT)/docs/api/jonggrang-api.json
 
 test: unit $(B)/jg-posix

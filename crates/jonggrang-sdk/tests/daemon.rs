@@ -468,3 +468,50 @@ async fn lite_read_only_unpaired_and_revoked() {
     assert!(matches!(err, Error::NotPaired(_)), "{err:?}");
     h.d.shutdown().await;
 }
+
+#[tokio::test]
+async fn pair_from_uri_over_iroh_and_lite() {
+    let h = host_with(true).await;
+    // iroh: the URI `tunnel pair` shows, with the ticket in it.
+    let mut offer =
+        h.d.offer_pair(HostMode::Control, None, Duration::from_secs(60));
+    let uri = format!(
+        "jonggrang://pair?v=1&ticket={}&code={}&mode=control",
+        ticket(&h),
+        offer.code
+    );
+    let approver = tokio::spawn(async move {
+        offer.requests.recv().await.unwrap().answer(Answer::Approve);
+    });
+    let c = client(DeviceKey::generate());
+    let m = timeout(c.pair_from_uri(&uri, "uri device"))
+        .await
+        .unwrap()
+        .unwrap();
+    approver.await.unwrap();
+    assert_eq!(m.id, h.d.id().to_string());
+    assert!(!m.is_lite());
+
+    // lite: an unreachable address first, then the host's; the device
+    // moves on to the second.
+    let mut offer =
+        h.d.offer_pair(HostMode::ReadOnly, None, Duration::from_secs(60));
+    let uri = format!(
+        "jonggrang://pair?v=1&lite=1&host={}&addr=127.0.0.1:1&addr={}&code={}",
+        h.d.id(),
+        h.d.lite_addrs()[0],
+        offer.code
+    );
+    let approver = tokio::spawn(async move {
+        offer.requests.recv().await.unwrap().answer(Answer::Approve);
+    });
+    let c = client(DeviceKey::generate());
+    let m = timeout(c.pair_from_uri(&uri, "lite uri device"))
+        .await
+        .unwrap()
+        .unwrap();
+    approver.await.unwrap();
+    assert!(m.is_lite());
+    assert_eq!(m.mode, Mode::ReadOnly);
+    h.d.shutdown().await;
+}

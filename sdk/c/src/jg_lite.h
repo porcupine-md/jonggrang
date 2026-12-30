@@ -36,6 +36,7 @@ extern "C" {
 #define JG_ESTATE (-10)   /* not open, or already open */
 #define JG_EKEY (-11)     /* invalid or low-order key */
 #define JG_ECLOSED (-12)  /* the host closed normally (close code 0) */
+#define JG_EIROH (-13)    /* an iroh pairing URI: needs an iroh client */
 
 /* Symmetric Noise state. */
 typedef struct {

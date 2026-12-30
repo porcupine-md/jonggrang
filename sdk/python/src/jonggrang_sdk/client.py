@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from typing import Awaitable, Callable, Optional, Union
+from typing import Any, Awaitable, Callable, Optional, Union
 
 from .errors import (
     InvalidError,
@@ -15,6 +15,7 @@ from .errors import (
     Unreachable,
 )
 from .operator import Operator
+from .pairuri import parse_pair_uri
 from .protocol import ALPN_OPERATOR, ALPN_PAIR
 from .store import DeviceKey, FileStore, Machine, MemoryStore
 from .transport import LiteAddr, LiteStream, Link
@@ -107,6 +108,27 @@ class Client:
         )
         self.store.save_machine(m)
         return m
+
+    async def pair_from_uri(
+        self,
+        uri: str,
+        name: Optional[str] = None,
+        **kw: Any,
+    ) -> Machine:
+        """Pairs with the host a pairing URI names: the ``jonggrang://pair?…``
+        text of the QR code ``jonggrang tunnel pair --lite`` shows. Tries its
+        TCP addresses, then its WebSocket URLs, in order, moving on only while
+        one is :class:`Unreachable` (the code is one-time, so a refusal ends
+        it). Keyword arguments go to :meth:`pair_lite`. An iroh URI raises
+        :class:`InvalidError` (it needs an iroh client)."""
+        u = parse_pair_uri(uri)
+        last: Exception = InvalidError("pairing URI without an address")
+        for a in [*u.addrs, *u.ws]:
+            try:
+                return await self.pair_lite(a, u.host, u.code, name, **kw)
+            except Unreachable as e:
+                last = e
+        raise last
 
     async def operator(
         self,

@@ -123,6 +123,35 @@ void jg_close(jg_client *c);
 int jg_pair(jg_client *c, const char *host, uint16_t port, const char *code, const char *name,
             char *mode, size_t mode_cap, uint64_t *expires);
 
+/* --- pairing URI --- */
+
+/* The jonggrang://pair?... URI of the QR code `jonggrang tunnel pair
+ * --lite` shows (docs/protocol.md, "Pairing URI"). */
+#define JG_PAIR_URI_MAX_ADDRS 4 /* TCP addresses kept; more are ignored */
+
+typedef struct {
+    char host[48];  /* IP or name, IPv6 without brackets */
+    uint16_t port;  /* 7394 when the URI gives none */
+} jg_pair_addr;
+
+typedef struct {
+    char host_id[65];  /* 64 lower-case hex digits: jg_hex_decode it for jg_client_init */
+    char code[24];     /* the one-time code, for jg_pair */
+    char mode[12];     /* offered mode, "" when absent (informational) */
+    char name[48];     /* the host's label, "" when absent (cut when longer) */
+    uint64_t expires;  /* when the code expires, unix seconds; 0: absent */
+    int n_addrs;       /* TCP addresses, in the host's order */
+    jg_pair_addr addrs[JG_PAIR_URI_MAX_ADDRS];
+    int n_ws;          /* WebSocket URLs (counted, not kept: this SDK dials TCP) */
+} jg_pair_uri;
+
+/* Parses a pairing URI into out (no allocation). JG_EIROH: an iroh URI
+ * (with a ticket), which needs an iroh client; JG_EARG: not a pairing URI
+ * (scheme, version, a missing or bad parameter); JG_ETOOBIG: the code does
+ * not fit. Pair with each addrs[i] in turn until one is reachable:
+ * jg_pair(&c, u.addrs[i].host, u.addrs[i].port, u.code, name, ...). */
+int jg_pair_uri_parse(const char *uri, jg_pair_uri *out);
+
 /* --- operator (MCP JSON-RPC) --- */
 
 /* Opens an operator stream and runs initialize. */

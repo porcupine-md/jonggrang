@@ -10,6 +10,7 @@
 //! - [`frame`]: `[tag u8][len u32 BE][payload]` frames and JSON lines.
 //! - [`mode`]: device modes (`read-only`, `control`, `full`).
 //! - [`pair`]: the pairing request and reply.
+//! - [`pair_uri`]: the `jonggrang://pair?…` URI a pairing QR code carries.
 //! - [`term`]: the term stream's request and resize payloads.
 //! - [`rpc`]: operator JSON-RPC (MCP) requests, responses and tool results.
 //! - [`lite`]: the lite transport's `Noise_IK_25519_ChaChaPoly_SHA256`
@@ -36,12 +37,14 @@ pub mod frame;
 pub mod lite;
 pub mod mode;
 pub mod pair;
+pub mod pair_uri;
 pub mod proto;
 pub mod rpc;
 pub mod term;
 
 pub use mode::Mode;
 pub use pair::{PairReply, PairRequest};
+pub use pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_PREFIX, PAIR_URI_VERSION};
 pub use proto::{close, StreamKind, PROTOCOL_VERSION, STREAM_HEADER};
 pub use term::TermRequest;
 

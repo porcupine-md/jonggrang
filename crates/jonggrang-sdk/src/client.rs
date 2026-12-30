@@ -12,7 +12,7 @@ use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 #[cfg(feature = "iroh")]
 use iroh::{dns::DnsResolver, Endpoint, RelayMode};
 use iroh_base::RelayUrl;
-use jonggrang_sdk_core::StreamKind;
+use jonggrang_sdk_core::{PairTarget, PairUri, StreamKind};
 #[cfg(feature = "iroh")]
 use rustls::crypto::CryptoProvider;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
@@ -336,6 +336,45 @@ impl Client {
             .map(|k| k.to_string())
             .unwrap_or_else(|_| host_id.trim().to_string());
         machine_from(reply?, id, addr.to_string(), "lite")
+    }
+
+    /// Pairs with the host a pairing URI names: the `jonggrang://pair?…`
+    /// text of the QR code `jonggrang tunnel pair` shows (docs/protocol.md,
+    /// "Pairing URI"). An iroh URI pairs as [`Client::pair`] (needs the
+    /// `iroh` feature); a lite one as [`Client::pair_lite`], trying its TCP
+    /// addresses, then its WebSocket URLs, in order, moving on only while
+    /// one is unreachable (the code is one-time, so a refusal ends it).
+    pub async fn pair_from_uri(&self, uri: &str, device_name: &str) -> Result<Machine> {
+        let u = PairUri::parse(uri).map_err(|e| Error::Invalid(e.to_string()))?;
+        match u.target {
+            #[cfg(feature = "iroh")]
+            PairTarget::Iroh { ticket } => {
+                let t: Ticket = ticket.parse()?;
+                self.pair(&t, &u.code, device_name).await
+            }
+            #[cfg(not(feature = "iroh"))]
+            PairTarget::Iroh { .. } => Err(Error::Invalid(
+                "this pairing URI names an iroh host: it needs an iroh client (the `iroh` feature)"
+                    .into(),
+            )),
+            PairTarget::Lite { host, addrs, ws } => {
+                let mut last = None;
+                for a in addrs.iter().chain(ws.iter()) {
+                    let addr: LiteAddr = match a.parse() {
+                        Ok(a) => a,
+                        Err(e) => {
+                            last = Some(e);
+                            continue;
+                        }
+                    };
+                    match self.pair_lite(&addr, &host, &u.code, device_name).await {
+                        Err(e @ Error::Unreachable(_)) => last = Some(e),
+                        r => return r,
+                    }
+                }
+                Err(last.unwrap_or_else(|| Error::Invalid("pairing URI without an address".into())))
+            }
+        }
     }
 
     /// A session with a paired host. Binds this device's endpoint; streams

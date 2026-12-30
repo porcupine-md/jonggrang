@@ -43,7 +43,11 @@ No open SSH port on the machine? The [tunnel](tunnel.md) carries ssh
 without one, but its client is jonggrang (`tunnel connect --ssh` as an ssh
 `ProxyCommand`), which a phone app cannot run. From a phone, reach the
 machine through a mesh VPN or a jump host that runs `tunnel join`; a phone
-client for the tunnel is planned ([Plan](tunnel.md#plan)).
+client for the tunnel is planned ([Plan](tunnel.md#plan)). For it,
+`jonggrang tunnel pair` already shows a QR code that a phone app scans to
+pair, instead of typing the ticket and code
+([Pairing in practice](tunnel.md#pairing-in-practice)); apps built on the
+SDKs read it today ([Pairing from a QR code](sdk.md#pairing-from-a-qr-code)).
 
 ## What to expect
 

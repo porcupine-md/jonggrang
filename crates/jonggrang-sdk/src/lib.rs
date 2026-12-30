@@ -28,7 +28,9 @@
 //!
 //! - [`Client`]: a device key; [`Client::pair`] and [`Client::connect`];
 //!   [`Client::pair_lite`] for hosts on the lite transport (plain TCP or
-//!   WebSocket on a LAN or VPN, no iroh: [`LiteAddr`]).
+//!   WebSocket on a LAN or VPN, no iroh: [`LiteAddr`]);
+//!   [`Client::pair_from_uri`] for the `jonggrang://pair?…` URI a pairing
+//!   QR code carries ([`PairUri::parse`] reads it without pairing).
 //! - [`Session`]: one host; [`Session::operator`] and [`Session::terminal`].
 //! - [`Operator`]: [`Operator::api`] has a typed method for every operator
 //!   tool (generated from the API spec: [`api`]), [`Operator::call`] calls
@@ -71,6 +73,7 @@ pub mod wire;
 pub use client::{Client, PairReply, Relays, Session, DIAL_TIMEOUT};
 pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
 pub use error::{close, Error, Result};
+pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{EventFilter, EventStream, EventsPage, NewTask, Operator, MCP_VERSIONS};
 #[cfg(feature = "iroh")]

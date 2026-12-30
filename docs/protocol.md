@@ -51,6 +51,54 @@ page is also in [docs/api/jonggrang-api.json](api/jonggrang-api.json).
 From then on, the device id may open the kinds its mode allows. Failed
 attempts are rate-limited (5 per key and 20 in all per 10 minutes).
 
+## Pairing URI
+
+`tunnel pair` also prints what a device needs as one URI, and draws it as a
+QR code on a terminal, so a phone app can scan it instead of typing it.
+Version 1:
+
+```text
+jonggrang://pair?v=1&ticket=jgt1…&code=ABCD-EFGH[&mode=control][&name=<host label>][&expires=<unix>]
+jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url>]…&code=ABCD-EFGH[&mode=…][&name=…][&expires=…]
+```
+
+| Parameter | Meaning |
+|---|---|
+| `v` | URI version, required. A client refuses a higher version than it knows (update it) and a missing or `0` one |
+| `ticket` | iroh: the host's ticket (`jgt1…`, as above). `tunnel pair` puts in a compact one: the relay URL and at most two direct addresses |
+| `lite=1` | a lite host: `host` and at least one `addr` or `ws` are required, `ticket` is not used |
+| `host` | lite: the host id, 64 hex digits (any case; lower case is canonical) |
+| `addr` | lite, repeatable: a TCP address `HOST:PORT` (IPv6 as `[ADDR]:PORT`; no port: 7394), in the host's order |
+| `ws` | lite, repeatable: a WebSocket URL `ws://HOST:PORT/jonggrang-lite/1` |
+| `code` | the one-time code, required; send it as is in the pair request |
+| `mode` | the mode offered (`read-only`, `control`, `full`): for display, the host decides |
+| `name` | the host's label (its hostname), for display |
+| `expires` | when the one-time **code** expires, Unix seconds (not the pairing's expiry): an app may refuse a stale QR code early |
+
+- **Syntax**: the scheme and `pair` match in any case; `jonggrang://pair/?…`
+  is the same. Surrounding whitespace and a `#fragment` are ignored.
+  Parameters may come in any order; unknown ones are ignored (later
+  versions add optional ones without bumping `v`). Of a non-repeatable
+  parameter given twice, the first counts.
+- **Encoding**: values are percent-encoded UTF-8. Writers keep `A-Z a-z
+  0-9 - . _ ~ : / @` as they are and write every other byte as `%XX`
+  (upper-case hex, so a space is `%20`); readers decode `%XX` and also
+  read `+` as a space. A bad escape is an error.
+- **Pairing with it**: iroh: dial the ticket and pair as above. Lite: try
+  each `addr`, then each `ws`, in order, moving on only while one is
+  unreachable: the code is one-time, so a refusal ends it.
+- **Security**: the URI holds nothing the printed text does not. The code
+  is one-time and lives 10 minutes, and the host user still approves the
+  device, so a photographed QR code alone pairs nothing.
+- **Size**: an iroh URI is about 420 bytes (QR version 13, 69 modules,
+  at low error correction; `tunnel pair` uses medium when the terminal is
+  wide enough), a lite one about 230 (version 11 at medium, 61 modules).
+  Byte mode: the URI has lower-case letters.
+- **Clients**: the Rust SDK reads both kinds (`PairUri::parse`,
+  `Client::pair_from_uri`); the TypeScript, Python and C SDKs speak lite
+  and refuse an iroh URI with a "needs an iroh client" error. Shared test
+  vectors: [`docs/api/pair-uri-vectors.json`](api/pair-uri-vectors.json).
+
 ## Stream kinds
 
 | Kind | ALPN | read-only | control | full | For clients |

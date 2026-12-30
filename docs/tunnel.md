@@ -42,7 +42,7 @@ everything for now ([Modes](#modes-in-practice)).
 | `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--session S]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--session` and `--project` (repeatable) limit what the tunnel exposes to those candi sessions and projects, on every stream ([Scope](#scope-sessions-and-projects)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, mDNS (`on`, `off` or `unavailable (…)`), connected devices |
-| `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
+| `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite] [--no-qr]` | on the host: print a ticket and a one-time code, the same as a `jonggrang://pair` URI and, on a terminal, as a QR code for phone apps (`--no-qr` hides the QR code), then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
 | `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config] [--no-mdns]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)). `--no-mdns`: do not look the host up on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)) |
 | `jonggrang tunnel connect <machine> --ssh\|--operator [--no-mdns]` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)); `--operator`: to its operator server instead (MCP JSON-RPC in this device's mode, [Client protocol](protocol.md)). Exit 255 for a transport failure or refusal. `--no-mdns` as for `join` |
 | `jonggrang tunnel machines` | the hosts this machine joined (client side) |
@@ -53,7 +53,7 @@ everything for now ([Modes](#modes-in-practice)).
 | `jonggrang tunnel ssh-shim [ssh args] <machine> <command>` | the ssh-compatible program candi's attach runs for a tunnel machine ([below](#the-ssh-compatible-shim)); not meant to be typed |
 
 Every command takes `--json`. `pair --json` prints JSON lines: the offer
-(ticket and code) first, then the result once the device has paired or was
+(ticket, code and `uri`, never QR art) first, then the result once the device has paired or was
 refused.
 
 `up`, `down`, `pair`, `join`, `revoke` and `mode` refuse to run for an agent
@@ -140,6 +140,33 @@ scope, and a service unit keeps the flags.
   them inside it. Per-device scopes do not exist: the scope is the daemon's.
 
 ### Pairing in practice
+
+`tunnel pair` prints the ticket (or, with `--lite`, the host id and
+addresses), the code, and both again as one
+[pairing URI](protocol.md#pairing-uri)
+(`jonggrang://pair?v=1&ticket=…&code=ABCD-EFGH&…`). On a terminal it also
+draws that URI as a QR code in Unicode half blocks, dark on a light frame
+so a phone camera reads it on a dark theme too. A phone app scans it and
+pairs without typing (the SDKs parse it: [SDKs](sdk.md#pairing-from-a-qr-code)).
+
+- `--no-qr` hides the QR code; it is never drawn with `--json` or when
+  stdout is not a terminal. The URI is always printed (`uri` in `--json`).
+- The QR code needs about 73 columns for an iroh URI (about 420 bytes:
+  QR version 13 at low error correction; medium from 85 columns up) and
+  about 65 for a lite one. In a narrower terminal
+  `pair` says so and shows only the URI.
+- The URI's ticket is compact: the relay URL and at most two direct
+  addresses (LAN/VPN IPv4 first). The device still finds the host by its
+  id through the relay, or on the LAN by [mDNS](#finding-the-host-on-the-lan-mdns).
+- A photographed QR code alone does not pair anything: its code is
+  one-time and expires with the offer, and you still approve the device
+  here (y/n) or in candi.
+
+| What | Lasts |
+|---|---|
+| the one-time code (in the text and the QR code) | 10 minutes, one use; `expires` in the URI is this time |
+| a pairing | forever, unless `pair --expires 30d` (or `tunnel mode`/`revoke` changes it) |
+| the ticket and the host id | as long as the host key (`host.key` in the tunnel dir) stays |
 
 - Codes look like `ABCD-EFGH`, are one-time and valid 10 minutes. 5 wrong
   codes close the offer.
@@ -321,7 +348,7 @@ the lite transport: plain TCP, or WebSocket on the same port, with a
 # on the host
 jonggrang tunnel up --lite                    # this machine's LAN/VPN addresses, port 7394
 jonggrang tunnel up --lite 100.101.1.2:9000   # one address (e.g. a Tailscale IP)
-jonggrang tunnel pair --lite --mode read-only # code, host id, addresses; then approve as usual
+jonggrang tunnel pair --lite --mode read-only # code, host id, addresses, QR code; then approve as usual
 ```
 
 - **Off by default.** Bare `--lite` binds each of this machine's IPv4
@@ -334,7 +361,8 @@ jonggrang tunnel pair --lite --mode read-only # code, host id, addresses; then a
   mode) and pairing. No term, exec, ssh, candi or fwd streams.
 - **Pairing:** `tunnel pair --lite` prints the one-time code, the host id
   and the addresses (TCP, or `ws://ADDRESS/jonggrang-lite/1`) to give the
-  device; the device sends the usual pair request over lite and you
+  device, and a lite [pairing URI](protocol.md#pairing-uri) with its QR
+  code (every address, one WebSocket URL); the device sends the usual pair request over lite and you
   approve it here or in candi. It needs a daemon started with `--lite`.
 - **Same rules as iroh:** the device allowlist, modes, expiry, pairing
   rate limits and `tunnel log` events (refusals are marked `lite:`);

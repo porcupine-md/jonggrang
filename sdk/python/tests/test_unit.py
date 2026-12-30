@@ -283,3 +283,36 @@ def test_close_codes_map_to_errors() -> None:
     assert isinstance(c(4, "bye"), jg.HostStopped)
     assert isinstance(c(0, ""), jg.Closed)
     assert not c(2, "x").retryable
+
+
+PAIR_VECTORS = json.loads((REPO / "docs/api/pair-uri-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("case", PAIR_VECTORS["valid"], ids=lambda c: c["about"])
+def test_pair_uri_valid_vectors(case):
+    w = case["want"]
+    if w["transport"] == "iroh":
+        with pytest.raises(jg.InvalidError, match="needs an iroh client"):
+            jg.parse_pair_uri(case["uri"])
+        return
+    u = jg.parse_pair_uri(case["uri"])
+    assert u.transport == "lite"
+    assert (u.host, u.addrs, u.ws, u.code) == (w["host"], w["addrs"], w["ws"], w["code"])
+    assert (u.mode, u.name, u.expires) == (w["mode"], w["name"], w["expires"])
+    for a in u.addrs + u.ws:
+        jg.LiteAddr.parse(a)
+
+
+@pytest.mark.parametrize("case", PAIR_VECTORS["invalid"], ids=lambda c: c["about"])
+def test_pair_uri_invalid_vectors(case):
+    with pytest.raises(jg.InvalidError) as e:
+        jg.parse_pair_uri(case["uri"])
+    assert "needs an iroh client" not in str(e.value)
+
+
+def test_pair_from_uri_tries_every_address():
+    host = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    uri = f"jonggrang://pair?v=1&lite=1&host={host}&addr=127.0.0.1:1&addr=127.0.0.1:2&code=A"
+    c = jg.Client(jg.MemoryStore())
+    with pytest.raises(jg.Unreachable, match="127.0.0.1:2"):
+        asyncio.run(c.pair_from_uri(uri, "t"))

@@ -117,6 +117,9 @@ class SyncClient:
     ) -> Machine:
         return self._loop.run(self._client.pair_lite(addr, host_id, code, name, **kw))
 
+    def pair_from_uri(self, uri: str, name: Optional[str] = None, **kw: Any) -> Machine:
+        return self._loop.run(self._client.pair_from_uri(uri, name, **kw))
+
     def operator(self, machine: Union[str, Machine], **kw: Any) -> SyncOperator:
         return SyncOperator(self._loop.run(self._client.operator(machine, **kw)), self._loop)
 
