@@ -41,6 +41,9 @@ pub(crate) const TREE_KEYS: &[Bind] = &[
     b(&[TAB], "Tab", "viewer", "view"),
     b(&[K::Ch('.')], ".", "hidden", "hidden"),
     b(&[K::Ch('D')], "D", "uncommitted", "uncommitted"),
+    h(&[K::Ch('S')], "S", "save a copy of the file as…"),
+    h(&[K::Ch('o')], "o", "open the file with the default app"),
+    h(&[K::Ch('O')], "O", "reveal the file in the file manager"),
     HELP,
     QUIT,
 ];
@@ -61,8 +64,13 @@ pub(crate) const VIEW_KEYS: &[Bind] = &[
     b(NN, "n/N", "next/prev match", "next"),
     b(&[K::Ch('w')], "w", "wrap", "wrap"),
     h(&[LEFT, RIGHT], "←/→", "scroll sideways (no wrap)"),
+    h(&[K::Ch('Y')], "Y", "copy the whole file"),
+    h(&[K::Ch('S')], "S", "save a copy as…"),
+    h(&[K::Ch('o')], "o", "open with the default app"),
+    h(&[K::Ch('O')], "O", "reveal in the file manager"),
     b(&[K::Ch('d')], "d", "diff vs HEAD", "diff"),
     b(&[TAB], "Tab", "tree", "tree"),
+    b(&[K::Ch('v')], "v", "select lines (then y copies)", "select"),
     HELP,
     QUIT,
 ];
@@ -73,6 +81,11 @@ pub(crate) const MD_KEYS: &[Bind] = &[
     b(&[K::Ch('/')], "/", "search", "search"),
     b(NN, "n/N", "next/prev match", "next"),
     b(&[K::Ch('m')], "m", "markdown preview / source", "md"),
+    h(&[K::Ch('v')], "v", "select lines (in the source)"),
+    h(&[K::Ch('Y')], "Y", "copy the whole file"),
+    h(&[K::Ch('S')], "S", "save a copy as…"),
+    h(&[K::Ch('o')], "o", "open with the default app"),
+    h(&[K::Ch('O')], "O", "reveal in the file manager"),
     b(&[K::Ch('d')], "d", "diff vs HEAD", "diff"),
     b(&[TAB], "Tab", "tree", "tree"),
     HELP,
@@ -182,7 +195,19 @@ pub(crate) fn hint_set(app: &App) -> Vec<Hint> {
     match &app.input {
         Some(Input::Search(_)) => return SEARCH_HINTS.to_vec(),
         Some(Input::Finder(_)) => return FINDER_HINTS.to_vec(),
+        Some(Input::Save(s)) if s.confirm.is_some() => {
+            return crate::filesel::OVERWRITE_HINTS.to_vec()
+        }
+        Some(Input::Save(_)) => return crate::filesel::SAVE_HINTS.to_vec(),
         None => {}
+    }
+    if app.mode == Mode::Files {
+        if app.fsel.menu.is_some() {
+            return bar(crate::review::MENU_KEYS, false);
+        }
+        if app.fsel.sel.is_some() {
+            return bar(crate::filesel::FILE_SEL_KEYS, false);
+        }
     }
     let review = app.dv.as_ref().is_some_and(|d| d.review.is_some());
     if app.focus == Focus::Viewer && app.show == Show::Diff {
@@ -338,6 +363,9 @@ pub fn draw(f: &mut Frame, app: &App) {
             crate::gitdraw::draw_help(f, area);
         }
         return;
+    }
+    if app.mode == Mode::Files {
+        app.draw_fmenu(f);
     }
     if let Some(Input::Finder(fd)) = &app.input {
         draw_finder(f, area, fd);
@@ -747,12 +775,12 @@ pub fn viewer_rows(app: &App, w: usize, h: usize) -> Vec<Line<'static>> {
                     vec![Span::raw(" ".repeat(gw))]
                 };
                 spans.extend(r);
-                rows.push(Line::from(spans));
+                rows.push(app.fsel_paint(i, k, Line::from(spans)));
             }
         } else {
             let mut spans = gutter;
             spans.extend(clip(skip_cols(content, app.hscroll), cw));
-            rows.push(Line::from(spans));
+            rows.push(app.fsel_paint(i, 0, Line::from(spans)));
         }
         i += 1;
     }
@@ -830,6 +858,10 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         f.render_widget(Paragraph::new(l), r);
         return;
     }
+    if let Some(Input::Save(s)) = &app.input {
+        f.render_widget(Paragraph::new(crate::filesel::save_prompt(s, w)), r);
+        return;
+    }
     let mut left: Spans = vec![Span::raw(" ")];
     if app.mode == Mode::Git {
         left = crate::gitdraw::status_spans(app);
@@ -868,6 +900,9 @@ fn draw_status(f: &mut Frame, r: Rect, app: &App) {
         }
         if app.hscroll > 0 && !app.wrap {
             flags.push(format!("col {}", app.hscroll + 1));
+        }
+        if let Some(s) = app.fsel_status() {
+            flags.push(s);
         }
         if let Some(s) = &app.search {
             flags.push(format!(
@@ -969,7 +1004,7 @@ pub(crate) fn help_sections() -> Vec<(&'static str, Vec<(&'static str, &'static 
             "Tree and lists",
             &[TREE_KEYS, DIFFS_LIST_KEYS, COMMITS_LIST_KEYS],
         ),
-        ("File", &[VIEW_KEYS, MD_KEYS]),
+        ("File", &[VIEW_KEYS, MD_KEYS, crate::filesel::FILE_SEL_KEYS]),
         (
             "Diff",
             &[

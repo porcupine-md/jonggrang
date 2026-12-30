@@ -220,6 +220,7 @@ const FIXED: &[&str] = &[
     "issues input",
     "jump",
     "select",
+    "file select",
     "edit",
     "menu",
     "git confirm",

@@ -16,6 +16,7 @@ pub mod changesview;
 pub mod diffview;
 pub mod doc;
 pub mod draw;
+pub mod filesel;
 pub mod fuzzy;
 pub mod git;
 pub mod gitdata;

@@ -344,6 +344,13 @@ Files and diffs:
 | `next_hunk` / `prev_hunk` | `n` / `N` | `next_file` / `prev_file` | `]` / `[` |
 | `split` | `s` | `file_list` | `f` |
 | `select_lines` | `v` | `send_review` | `S` |
+| `copy_all` | `Y` | `save_as` | `S` |
+| `open_external` | `o` | `reveal` | `O` |
+
+`select_lines` also starts a line selection in the Files view, where `y`
+copies it. `copy_all`, `save_as`, `open_external` and `reveal` work in the
+Files view (`save_as`, `open_external` and `reveal` also in the tree, on the
+selected file).
 
 Issues: `pickup` `p`, `open_pr` `o`, `back_to_list` `h` `←`.
 
@@ -422,6 +429,12 @@ the views with their keys. Press the key or click the tab.
 The bottom row is the hint bar. It shows the main keys of the current
 screen and ends with `? help`. `?` lists them all. Details:
 [Files and git](files-and-git.md#files).
+
+In the Files view, `v` (or a mouse drag, or a click on a line number)
+selects lines, `y` copies them, `Y` copies the whole file, `S` saves a copy
+(Save as…), `o` opens the file with the default app and `O` reveals it.
+Right-click for the same actions plus Copy path and Copy path:line. See
+[Select, copy and save](files-and-git.md#select-copy-and-save).
 
 ## Changes view
 

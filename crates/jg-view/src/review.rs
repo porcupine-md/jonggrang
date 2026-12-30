@@ -419,7 +419,8 @@ pub fn osc52(s: &str) -> String {
     format!("\x1b]52;c;{enc}\x07")
 }
 
-fn clipboard(s: &str) {
+/// Put `s` on the clipboard through the terminal (OSC 52).
+pub(crate) fn clipboard(s: &str) {
     if cfg!(test) {
         return;
     }
@@ -726,17 +727,8 @@ impl DiffView {
     }
 
     fn menu_rect(&self, m: &Menu) -> Rect {
-        let body = self.body.get();
-        let items = self.menu_items();
-        let w = items.iter().map(|i| str_width(&i.1)).max().unwrap_or(4) as u16 + 4;
-        let h = items.len() as u16 + 2;
-        let x = (body.x + m.x).min((body.x + body.width).saturating_sub(w));
-        let y = if body.y + m.y + 1 + h <= body.y + body.height {
-            body.y + m.y + 1
-        } else {
-            (body.y + body.height).saturating_sub(h)
-        };
-        Rect::new(x, y, w.min(body.width), h.min(body.height))
+        let labels: Vec<String> = self.menu_items().into_iter().map(|i| i.1).collect();
+        menu_rect(self.body.get(), m, &labels)
     }
 
     /// Mouse on the diff body: wheel scrolls, left drag selects lines (or
@@ -774,13 +766,9 @@ impl DiffView {
         if let Some(menu) = self.review.as_ref().and_then(|r| r.menu) {
             if let MouseEventKind::Down(_) = m.kind {
                 let mr = self.menu_rect(&menu);
-                let hit = m.column > mr.x
-                    && m.column < mr.x + mr.width - 1
-                    && m.row > mr.y
-                    && m.row < mr.y + mr.height - 1;
-                if hit {
+                if let Some(k) = menu_hit(mr, m.column, m.row) {
                     let items = self.menu_items();
-                    if let Some(it) = items.get((m.row - mr.y - 1) as usize) {
+                    if let Some(it) = items.get(k) {
                         self.choose(it.0);
                     }
                 } else if let Some(r) = &mut self.review {
@@ -1003,29 +991,8 @@ impl DiffView {
             return;
         };
         if let Some(m) = &r.menu {
-            let rect = self.menu_rect(m);
-            f.render_widget(Clear, rect);
-            f.render_widget(Block::new().style(t().popup()), rect);
-            let block = Block::new()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::new().fg(t().border_focus));
-            let inner = block.inner(rect);
-            f.render_widget(block, rect);
-            let lines: Vec<Line> = self
-                .menu_items()
-                .iter()
-                .enumerate()
-                .map(|(k, (_, label))| {
-                    let l = Line::from(format!(" {label} "));
-                    if k == m.sel {
-                        l.patch_style(Style::new().bg(t().sel_bg))
-                    } else {
-                        l
-                    }
-                })
-                .collect();
-            f.render_widget(Paragraph::new(lines), inner);
+            let labels: Vec<String> = self.menu_items().into_iter().map(|i| i.1).collect();
+            draw_menu(f, self.menu_rect(m), &labels, m.sel);
         }
         if let Some(ed) = &r.editor {
             let w = 76.min(area.width.saturating_sub(2)).max(20);
@@ -1086,6 +1053,54 @@ impl DiffView {
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
     }
+}
+
+/// Where a right-click menu with `labels` opens over `body` (below the
+/// clicked row when it fits, else above the bottom edge).
+pub(crate) fn menu_rect(body: Rect, m: &Menu, labels: &[String]) -> Rect {
+    let w = labels.iter().map(|l| str_width(l)).max().unwrap_or(4) as u16 + 4;
+    let h = labels.len() as u16 + 2;
+    let x = (body.x + m.x).min((body.x + body.width).saturating_sub(w));
+    let y = if body.y + m.y + 1 + h <= body.y + body.height {
+        body.y + m.y + 1
+    } else {
+        (body.y + body.height).saturating_sub(h)
+    };
+    Rect::new(x, y, w.min(body.width), h.min(body.height))
+}
+
+/// The menu item a click at (`x`, `y`) lands on, if any.
+pub(crate) fn menu_hit(rect: Rect, x: u16, y: u16) -> Option<usize> {
+    let hit = x > rect.x
+        && x < rect.x + rect.width.saturating_sub(1)
+        && y > rect.y
+        && y < rect.y + rect.height.saturating_sub(1);
+    hit.then(|| (y - rect.y - 1) as usize)
+}
+
+/// Draw a right-click menu (the diff's and the Files view's).
+pub(crate) fn draw_menu(f: &mut Frame, rect: Rect, labels: &[String], sel: usize) {
+    f.render_widget(Clear, rect);
+    f.render_widget(Block::new().style(t().popup()), rect);
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(t().border_focus));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let lines: Vec<Line> = labels
+        .iter()
+        .enumerate()
+        .map(|(k, label)| {
+            let l = Line::from(format!(" {label} "));
+            if k == sel {
+                l.patch_style(Style::new().bg(t().sel_bg))
+            } else {
+                l
+            }
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Patch `style` over display columns `[a, b)` of `line`.

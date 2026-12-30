@@ -105,6 +105,8 @@ pub struct Finder {
 pub enum Input {
     Search(String),
     Finder(Finder),
+    /// The Save as line (`crate::filesel`).
+    Save(crate::filesel::SaveAs),
 }
 
 /// Screen regions of the last frame (mouse hit-testing, paging).
@@ -179,6 +181,8 @@ pub struct App {
     pub git: GitView,
     /// The Issues view's state.
     pub issues: crate::issues::Issues,
+    /// The Files view's selection, menu and copy state.
+    pub fsel: crate::filesel::FileSel,
 }
 
 pub enum Flow {
@@ -253,6 +257,7 @@ impl App {
                     root: o.root.clone(),
                 }
             })),
+            fsel: Default::default(),
         };
         app.refresh_status();
         match target {
@@ -367,6 +372,7 @@ impl App {
         };
         self.doc = Some(doc);
         self.drop_dv();
+        self.fsel_clear();
         self.scroll = 0;
         self.skip = 0;
         self.hscroll = 0;
@@ -461,6 +467,7 @@ impl App {
             return;
         }
         self.show = s;
+        self.fsel_clear();
         self.scroll = 0;
         self.skip = 0;
         self.hscroll = 0;
@@ -495,6 +502,7 @@ impl App {
         if self.mode == Mode::Changes {
             self.leave_changes();
         }
+        self.fsel_clear();
         match m {
             Mode::Files => {
                 self.mode = Mode::Files;
@@ -628,7 +636,7 @@ impl App {
     }
 
     /// Scroll by `d` screen rows (logical lines when not wrapping).
-    fn scroll_by(&mut self, d: isize) {
+    pub(crate) fn scroll_by(&mut self, d: isize) {
         if !self.wrapping() {
             self.skip = 0;
             let max = self.max_scroll() as isize;
@@ -884,6 +892,10 @@ impl App {
             return Flow::Continue;
         }
         self.flash = None;
+        if self.fsel_captures() {
+            self.on_fsel_key(k);
+            return Flow::Continue;
+        }
         if self.diff_focused() && self.dv.as_ref().is_some_and(|d| d.captures_keys()) {
             self.on_diff_key(k);
             return Flow::Continue;
@@ -943,6 +955,7 @@ impl App {
 
     fn on_input(&mut self, inp: Input, k: KeyEvent) {
         match inp {
+            Input::Save(s) => self.on_save_key(s, k),
             Input::Search(mut q) => match k.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
@@ -1058,6 +1071,9 @@ impl App {
                 }
             }
             KeyCode::Char('/') => self.open_finder(),
+            KeyCode::Char('S') => self.save_as(None),
+            KeyCode::Char('o') => self.open_external(None, false),
+            KeyCode::Char('O') => self.open_external(None, true),
             _ => {}
         }
         if self.tree.sel != before {
@@ -1169,6 +1185,12 @@ impl App {
             KeyCode::Char('/') => self.input = Some(Input::Search(String::new())),
             KeyCode::Char('n') => self.next_hit(1),
             KeyCode::Char('N') => self.next_hit(-1),
+            KeyCode::Char('v') if self.mode == Mode::Files => self.fsel_start(),
+            KeyCode::Char('y') if self.mode == Mode::Files => self.fsel_copy(),
+            KeyCode::Char('Y') if self.mode == Mode::Files => self.fsel_copy_all(),
+            KeyCode::Char('S') if self.mode == Mode::Files => self.save_as(None),
+            KeyCode::Char('o') if self.mode == Mode::Files => self.open_external(None, false),
+            KeyCode::Char('O') if self.mode == Mode::Files => self.open_external(None, true),
             _ => {}
         }
     }
@@ -1193,6 +1215,9 @@ impl App {
             return self.on_issues_mouse(m);
         }
         if self.help || self.input.is_some() {
+            return;
+        }
+        if self.mode == Mode::Files && self.show != Show::Diff && self.on_fsel_mouse(m) {
             return;
         }
         if self.show == Show::Diff {

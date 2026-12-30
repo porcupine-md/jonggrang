@@ -22,7 +22,8 @@ jonggrang files --issues        # open on the open issues (the issues tab)
 jonggrang files --here          # this terminal, even inside the session
 ```
 
-The viewer only reads. It never changes a file.
+The viewer only reads. It never changes a project file. **Save as** writes
+only the copy you name (see [Select, copy and save](#select-copy-and-save)).
 
 | Key | Does |
 |---|---|
@@ -35,6 +36,11 @@ The viewer only reads. It never changes a file.
 | `←` / `→` | scroll sideways when wrap is off |
 | `m` | markdown: preview or source |
 | `d` | the open file's diff against `HEAD` |
+| `v`, drag, click a line number | select lines (see below) |
+| `y` / `Y` | copy the selection / the whole file |
+| `S` | save a copy of the file as… (tree: the selected file) |
+| `o` / `O` | open the file with the default app / reveal it in the file manager |
+| right-click | menu: Copy, Copy all, Copy path, Copy path:line, Save as…, Open, Reveal |
 | `D` | switch between Files and Uncommitted |
 | `.` | show hidden and ignored files |
 | `r` | refresh |
@@ -53,6 +59,49 @@ The bar and the help are built from the same key tables the viewer uses, so
 they always match the keys that work.
 
 Code gets syntax highlighting. Markdown opens as a preview.
+
+### Select, copy and save
+
+Selection works like in the [diff view](#review-a-diff), on the open file's
+source:
+
+- Drag with the mouse. A drag inside one line selects just that text; a
+  drag over lines selects whole lines. Click a line number to select its
+  line; shift+click extends the selection to the clicked line.
+- Or press `v` to select the top line, then `j` / `k` to extend.
+- `Esc` (or `v`) clears the selection. The status line counts the
+  selected lines. It works with wrap on and off.
+- `y` copies the selection. `Y` copies the whole file (text files up to
+  256 KiB; a bigger or binary file says to use Save as instead).
+- In the markdown preview the rows are laid out, not file lines, so there
+  is no selection there: press `m` for the source, then select. `Y`, the
+  menu and Save as work in the preview too.
+
+Copies go to the clipboard through the terminal (OSC 52), like the diff's.
+Some terminals cap its size or turn it off (for example tmux needs
+`set-clipboard on`); inside candi, local panes allow it by default.
+
+Right-click the file for a menu: **Copy**, **Copy all**, **Copy path**
+(relative to the project root), **Copy path:line** (the selected lines, as
+`src/lib.rs:3` or `src/lib.rs:3-7`, else the top line), **Save as…**,
+**Open** and **Reveal in file manager**. There is no Send to lead here:
+quote lines to the lead from a diff.
+
+`S` (Save as…) asks for a target on the status line, prefilled with the
+download folder and the file name (`xdg-user-dir DOWNLOAD` on Linux, else
+`~/Downloads`, else your home folder). `~` is expanded, a relative path is
+taken from your home folder and a folder gets the file's name. It copies
+the file's bytes, binary files too, and creates no folders: the target's
+folder must exist. If the target exists it asks: `y` overwrites, `n` saves
+as `name (1).ext` (the first free number). `Esc` cancels; the status line
+shows the saved path. With the tree focused, `S`, `o` and `O` act on the
+selected file.
+
+`o` opens the file with the system's default app (`xdg-open` on Linux,
+`open` on macOS) and `O` reveals it in the file manager (its folder on
+Linux, `open -R` on macOS). They run detached and without a shell; errors
+show in the status line. Downloading over SSH is not supported: Save as
+copies on the machine the viewer runs on.
 
 ## Changes
 

@@ -406,6 +406,10 @@ pub const VIEWER_ACTIONS: &[Action] = &[
     ),
     a("toggle_diff", &[c('d')], &["view", "markdown", "diff"]),
     a("markdown", &[c('m')], &["markdown"]),
+    a("copy_all", &[c('Y')], &["view", "markdown"]),
+    a("save_as", &[c('S')], &["view", "markdown", "tree"]),
+    a("open_external", &[c('o')], &["view", "markdown", "tree"]),
+    a("reveal", &[c('O')], &["view", "markdown", "tree"]),
     // diffs
     a("next_hunk", &[c('n')], HUNKS),
     a("prev_hunk", &[c('N')], HUNKS),
@@ -422,6 +426,8 @@ pub const VIEWER_ACTIONS: &[Action] = &[
         "select_lines",
         &[c('v')],
         &[
+            "view",
+            "markdown",
             "diff",
             "uncommitted diff",
             "commit diff",
@@ -1001,6 +1007,7 @@ pub fn tables() -> Vec<(&'static str, &'static [Bind])> {
         ("diffview", KEYS),
         ("jump", JUMP_KEYS),
         ("select", SEL_KEYS),
+        ("file select", crate::filesel::FILE_SEL_KEYS),
         ("edit", EDIT_KEYS),
         ("menu", MENU_KEYS),
         ("review", REVIEW_KEYS),
@@ -1028,7 +1035,7 @@ pub fn active_table(app: &crate::app::App) -> Option<&'static [Bind]> {
     if app.mode == Mode::Issues && (app.issues.input.is_some() || app.issues.confirm.is_some()) {
         return None;
     }
-    if app.dv.as_ref().is_some_and(|d| d.captures_keys()) {
+    if app.dv.as_ref().is_some_and(|d| d.captures_keys()) || app.fsel_captures() {
         return None;
     }
     Some(crate::draw::screen_keys(app))
