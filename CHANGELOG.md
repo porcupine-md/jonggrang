@@ -7,26 +7,32 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-30
+
 ### Added
 
-- **SDK family.** Build your own jonggrang client in any of six SDKs, all
-  generated from one API spec ([SDKs](docs/sdk.md)):
-  - an [API reference](docs/api.md) for every operator tool and protocol
-    constant, its machine-readable twin
-    [docs/api/jonggrang-api.json](docs/api/jonggrang-api.json), and a
-    [Build a client](docs/build-a-client.md) guide with a conformance
-    checklist and diagrams;
-  - the Rust `jonggrang-sdk` and the C SDK have a typed method for every
-    operator tool. The Rust SDK's iroh transport no longer needs ring
-    (`tls-rustcrypto`), so it builds for Linux on RISC-V and ARM and for
-    ESP-IDF;
-  - a TypeScript SDK ([sdk/ts](sdk/ts/README.md)) for browsers, Node, Bun
-    and Deno, over lite TCP or WebSocket;
-  - a Python SDK ([sdk/python](sdk/python/README.md)), asyncio and sync,
-    over lite TCP or WebSocket;
-  - an ESP32 firmware example over iroh
-    ([sdk/esp32-iroh](sdk/esp32-iroh/README.md)) for the ESP32-C6
-    (RISC-V) and S3. It builds, but has not run on hardware yet.
+- **Operator API spec.** An [API reference](docs/api.md) for all 53
+  operator tools and the protocol constants, its machine-readable twin
+  [docs/api/jonggrang-api.json](docs/api/jonggrang-api.json), and a
+  [Build a client](docs/build-a-client.md) guide with a conformance
+  checklist and diagrams. The SDKs' typed methods are generated from it.
+- **Typed SDKs for the whole API** ([SDKs](docs/sdk.md)):
+  - Rust `jonggrang-sdk`: `Operator::api()` has a typed method for every
+    operator tool. The C SDK has the same as `jg_op_*` functions.
+  - A new TypeScript SDK ([sdk/ts](sdk/ts/README.md)) for browsers, Node,
+    Deno and Bun, over lite (TCP or WebSocket).
+  - A new Python SDK ([sdk/python](sdk/python/README.md)), asyncio and
+    sync, over lite (TCP or WebSocket).
+- `jonggrang-sdk` over iroh without the desktop extras: new features
+  `tls-rustcrypto` (pure Rust, no ring) and `tls-ring`, plus `tls-auto`
+  and `desktop` in the defaults, so desktop users see no change. It builds
+  for Linux on RISC-V (including riscv32) and ARM, and for ESP-IDF. With no
+  features you get the lite transport only. CI cross-checks
+  riscv64/aarch64/armv7.
+- ESP32 firmware example over iroh ([sdk/esp32-iroh](sdk/esp32-iroh/README.md))
+  for the ESP32-C6, C3 and S3: pair once, then `team_status` and the event
+  stream on serial, with reconnect. A host-side test runs the same code
+  on the PC against a real tunnel daemon.
 - The `sdk` e2e scenario covers every SDK against one sandboxed host:
   Rust (iroh, lite), C, TypeScript, Python and the ESP32 firmware's PC
   build pair, read `team_status`, add tasks, stream events, are refused in
@@ -38,11 +44,50 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   `CANDI_IMAGE_PROTOCOL=kitty`, and Pi gets `PI_IMAGE_PROTOCOL=kitty`, so Pi
   shows images in candi. `jonggrang doctor` prints a `graphics` line. See
   [Images in panes](docs/images.md).
+- File viewer (`jonggrang files`), Files tab: select lines (drag, click a
+  line number, shift+click, `v` then `j`/`k`), `y` copies the selection and
+  `Y` the whole file (up to 256 KiB), `S` saves a copy (Save as, prefilled
+  with your download folder), `o` opens the file in its default app and `O`
+  reveals it in the file manager. A right-click menu offers Copy, Copy all,
+  Copy path, Copy path:line, Save as…, Open and Reveal. See
+  [Files and git](docs/files-and-git.md).
+- jonggrang.dev is easy for agents to read: `llms.txt`, `llms-full.txt`, a
+  `.md` twin of every docs page, `robots.txt` and a sitemap.
 
 ### Changed
 
 - `terminal.kitty_graphics` in candi's config defaults to `"auto"` (was
   `true`): `true` still forces images on and `false` off.
+
+### Fixed
+
+- `jonggrang-sdk` no longer uses 64-bit atomics, so it compiles for
+  riscv32 targets such as the ESP32-C6.
+- CI: the API spec files are rustfmt-clean again.
+
+### Docs
+
+- The docs index ([docs/README.md](docs/README.md)) and the README are
+  grouped (Get started, Teams and tasks, Safety, Integrations, Remote
+  access, Build on jonggrang, Customise, Developing jonggrang), and
+  jonggrang.dev's docs nav, index, prev/next links and llms.txt follow
+  the same groups.
+- [Architecture](docs/architecture.md) is rewritten for the current code,
+  with a system overview diagram.
+- The diagrams show that embedded devices can use iroh (ESP32 firmware,
+  RISC-V/ARM boards), not only lite.
+- The roadmap page is removed; old links redirect to the docs index.
+
+### Known limits
+
+- The ESP32 firmware is built for the C6 and S3 but has not run on
+  hardware yet, so relay TLS on the chip is untested.
+- The TypeScript and Python SDKs are not published to npm or PyPI yet:
+  install them from the repository. Python is not tested on 3.9.
+- iTerm2 and sixel terminals get no pane images (reported as not supported
+  yet).
+- The file viewer's Open and Reveal are not tested end to end. Save as is
+  local only: no download over SSH or the tunnel.
 
 ## [0.44.0] - 2026-12-29
 
@@ -1182,6 +1227,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.45.0]: https://github.com/porcupine-md/jonggrang/compare/v0.44.0...v0.45.0
 [0.44.0]: https://github.com/porcupine-md/jonggrang/compare/v0.43.0...v0.44.0
 [0.43.0]: https://github.com/porcupine-md/jonggrang/compare/v0.42.0...v0.43.0
 [0.42.0]: https://github.com/porcupine-md/jonggrang/compare/v0.41.0...v0.42.0

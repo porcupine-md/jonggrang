@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-#define JG_SDK_VERSION "0.44.0"
+#define JG_SDK_VERSION "0.45.0"
 #define JG_LITE_PORT 7394
 #define JG_ALPN_OPERATOR "jonggrang/operator/1"
 #define JG_ALPN_PAIR "jonggrang/pair/1"

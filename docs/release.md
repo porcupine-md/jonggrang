@@ -15,6 +15,15 @@ assets from GitHub Releases.
    refuses to build until they match). Run `cargo build` so `Cargo.lock` picks up the new
    version. The C SDK follows the same version: `JG_SDK_VERSION` in
    `sdk/c/src/jonggrang.h` and `version=` in `sdk/c/library.properties`.
+   So do the TypeScript SDK (`version` in `sdk/ts/package.json` and both
+   spots in `sdk/ts/package-lock.json`, `SDK_VERSION` in
+   `sdk/ts/src/client.ts`), the Python SDK (`version` in
+   `sdk/python/pyproject.toml`, `__version__` in
+   `sdk/python/src/jonggrang_sdk/operator.py`) and the ESP32 firmware
+   (`sdk/esp32-iroh/Cargo.toml`, its own workspace: update the
+   `esp32-iroh`, `jonggrang-sdk`, `jonggrang-sdk-core` and `jg-tunnel`
+   versions in `sdk/esp32-iroh/Cargo.lock` too). Leave the operator
+   protocol version alone.
 2. Add the version's entry to [CHANGELOG.md](../CHANGELOG.md) (Keep a
    Changelog style: Added / Changed / Removed / Fixed, user-facing changes
    since the last tag, from `git log vPREV..HEAD`), and its compare link
