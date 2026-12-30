@@ -30,7 +30,7 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   features you get the lite transport only. CI cross-checks
   riscv64/aarch64/armv7.
 - ESP32 firmware example over iroh ([sdk/esp32-iroh](sdk/esp32-iroh/README.md))
-  for the ESP32-C6, C3 and S3: pair once, then `team_status` and the event
+  for the ESP32-C6 and S3: pair once, then `team_status` and the event
   stream on serial, with reconnect. A host-side test runs the same code
   on the PC against a real tunnel daemon.
 - The `sdk` e2e scenario covers every SDK against one sandboxed host:
