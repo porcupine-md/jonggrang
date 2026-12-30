@@ -1475,6 +1475,8 @@ mod tests_operator_candi;
 #[cfg(test)]
 mod tests_operator_plan;
 #[cfg(test)]
+mod tests_operator_sessions;
+#[cfg(test)]
 mod tests_pane;
 #[cfg(test)]
 mod tests_review;

@@ -13,6 +13,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>) -> OperatorConfig {
         mode,
         session: "scratch-op".into(),
         projects,
+        sessions: vec![],
         candi_call: false,
         log_file: None,
         device: None,

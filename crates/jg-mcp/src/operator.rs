@@ -76,6 +76,10 @@ pub struct OperatorConfig {
     pub session: String,
     /// Allowed project roots (canonical); empty = every project.
     pub projects: Vec<PathBuf>,
+    /// Allowed candi sessions (`--allow-session`, `operator.sessions`);
+    /// empty = no limit. Only projects whose space lives in one of these
+    /// are in scope, and session_move targets only these.
+    pub sessions: Vec<String>,
     /// Part 2: expose a raw `candi_call` tool (default false).
     pub candi_call: bool,
     /// Where project-less calls are logged (NDJSON).
@@ -110,6 +114,8 @@ pub struct OperatorFlags {
     pub mode: Option<String>,
     pub session: Option<String>,
     pub projects: Vec<String>,
+    /// `--allow-session` (repeatable).
+    pub sessions: Vec<String>,
 }
 
 /// `~` and `~/…` expanded against `home`, then canonicalised when it exists.
@@ -160,12 +166,46 @@ impl OperatorConfig {
                 .ok_or_else(|| format!("invalid mode `{m}`; use read-only, control or full"))?,
             None => Mode::Control,
         };
-        let session = flags
-            .session
+        let mut sessions: Vec<String> = flags
+            .sessions
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if sessions.is_empty() {
+            match get("sessions") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(a)) => {
+                    for v in a {
+                        let name = v
+                            .as_str()
+                            .ok_or("operator.sessions must be a list of session names")?
+                            .trim();
+                        if !name.is_empty() {
+                            sessions.push(name.to_string());
+                        }
+                    }
+                }
+                Some(_) => return Err("operator.sessions must be a list of session names".into()),
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        sessions.retain(|s| seen.insert(s.clone()));
+        let explicit = flags.session.clone().filter(|s| !s.trim().is_empty());
+        let mut session = explicit
             .clone()
             .or_else(|| get("session").and_then(Value::as_str).map(str::to_string))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_session.to_string());
+        if !sessions.is_empty() && !sessions.contains(&session) {
+            if explicit.is_some() {
+                return Err(format!(
+                    "--session {session} is not one of the allowed sessions ({})",
+                    sessions.join(", ")
+                ));
+            }
+            session = sessions[0].clone();
+        }
         let mut listed: Vec<String> = flags.projects.clone();
         if listed.is_empty() {
             match get("projects") {
@@ -208,6 +248,7 @@ impl OperatorConfig {
             mode,
             session,
             projects,
+            sessions,
             candi_call,
             log_file: default_log_file(),
             confirm_timeout,
@@ -222,6 +263,27 @@ impl OperatorConfig {
         }
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         self.projects.contains(&root)
+    }
+
+    /// Is candi session `name` shared by this operator?
+    pub fn allows_session(&self, name: &str) -> bool {
+        self.sessions.is_empty() || self.sessions.iter().any(|s| s == name)
+    }
+
+    /// Does a `jonggrang projects --json` entry live in an allowed session
+    /// (`session` when running, else `last_session`)? No limit: yes.
+    pub fn allows_project_session(&self, p: &Value) -> bool {
+        if self.sessions.is_empty() {
+            return true;
+        }
+        let running = p.get("running").and_then(Value::as_bool) == Some(true);
+        let s = if running {
+            p.get("session")
+        } else {
+            p.get("last_session")
+        };
+        s.and_then(Value::as_str)
+            .is_some_and(|s| self.allows_session(s))
     }
 }
 
@@ -547,6 +609,20 @@ impl<'a> Operator<'a> {
                     .projects
                     .iter()
                     .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let scope = if self.cfg.sessions.is_empty() {
+            scope
+        } else {
+            format!(
+                "{scope} whose space lives in an allowed session ({}; session_move and \
+                 session_list see only these)",
+                self.cfg
+                    .sessions
+                    .iter()
+                    .map(|s| format!("`{s}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             )

@@ -12,6 +12,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>, log: Option<PathBuf>) -> OperatorConf
         mode,
         session: "scratch-op".into(),
         projects,
+        sessions: vec![],
         candi_call: false,
         log_file: log,
         device: None,
@@ -346,6 +347,7 @@ fn config_block_and_flags() {
         mode: Some("full".into()),
         session: Some("other".into()),
         projects: vec!["/nonexistent/b".into()],
+        sessions: vec![],
     };
     let c = OperatorConfig::resolve(Some(&block), &flags, "default").unwrap();
     assert_eq!(c.mode, Mode::Full);

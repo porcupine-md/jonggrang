@@ -16,6 +16,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>) -> OperatorConfig {
         mode,
         session: SESSION.into(),
         projects,
+        sessions: vec![],
         candi_call: false,
         log_file: None,
         device: None,

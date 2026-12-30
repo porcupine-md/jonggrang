@@ -160,8 +160,11 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
         }
         "session_move" => {
             let root = resolve(op, args, false)?;
-            op.confirm(name, crate::operator::confirm_reason(name, args))?;
             let target = req_str(args, "target")?;
+            if !op.cfg.allows_session(target.trim()) {
+                return Err(format!("session {target} is not shared by this operator"));
+            }
+            op.confirm(name, crate::operator::confirm_reason(name, args))?;
             cli_at(
                 op,
                 &root,
@@ -260,20 +263,45 @@ fn json_out(text: &str) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| format!("unexpected output from jonggrang: {e}"))
 }
 
-/// `jonggrang projects --json`, only the projects in scope.
-pub(crate) fn projects_in_scope(op: &Operator) -> Result<Vec<Value>, String> {
+/// `jonggrang projects --json`: every recorded project.
+fn all_projects(op: &Operator) -> Result<Vec<Value>, String> {
     let v = json_out(&(op.cli)(&["projects".into(), "--json".into()])?)?;
     Ok(v.get("projects")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+/// `jonggrang projects --json`, only the projects in scope: in the project
+/// allowlist and, with allowed sessions, living in one of them.
+pub(crate) fn projects_in_scope(op: &Operator) -> Result<Vec<Value>, String> {
+    Ok(all_projects(op)?
         .into_iter()
         .filter(|p| {
             p.get("path")
                 .and_then(Value::as_str)
                 .is_some_and(|path| op.cfg.allows(Path::new(path)))
+                && op.cfg.allows_project_session(p)
         })
         .collect())
+}
+
+/// With allowed sessions: is `root` a recorded project, and is it in scope?
+/// `None`: not recorded (or no session limit).
+fn recorded_in_scope(op: &Operator, root: &Path) -> Result<Option<bool>, String> {
+    if op.cfg.sessions.is_empty() {
+        return Ok(None);
+    }
+    let same = |p: &Value| {
+        p.get("path").and_then(Value::as_str).is_some_and(|path| {
+            std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)) == root
+        })
+    };
+    let all = all_projects(op)?;
+    Ok(all
+        .iter()
+        .find(|p| same(p))
+        .map(|p| op.cfg.allows_project_session(p)))
 }
 
 fn session_list(op: &Operator) -> ToolOut {
@@ -289,6 +317,11 @@ fn session_list(op: &Operator) -> ToolOut {
         .cloned()
         .unwrap_or_default()
         .into_iter()
+        .filter(|s| {
+            s.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| op.cfg.allows_session(n))
+        })
         .map(|s| {
             json!({
                 "name": s.get("name"),
@@ -324,6 +357,11 @@ pub(crate) fn resolve(
             }
             if !any_dir && !path.join(".jonggrang").is_dir() && !op.cfg.allows(&path) {
                 return Err(refuse_unknown(&p));
+            }
+            match recorded_in_scope(op, &path)? {
+                Some(false) => return Err(refuse_unknown(&p)),
+                None if !any_dir && !op.cfg.sessions.is_empty() => return Err(refuse_unknown(&p)),
+                _ => {}
             }
             path
         }
@@ -362,6 +400,9 @@ fn refuse_unknown(what: &str) -> String {
 
 fn default_project(op: &Operator) -> Result<PathBuf, String> {
     if let [one] = op.cfg.projects.as_slice() {
+        if recorded_in_scope(op, one)? == Some(false) {
+            return Err(refuse_unknown(&one.display().to_string()));
+        }
         return Ok(one.clone());
     }
     let running: Vec<PathBuf> = projects_in_scope(op)?

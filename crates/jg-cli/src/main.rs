@@ -111,6 +111,13 @@ pub struct OperatorArgs {
     /// Default: `operator.projects` in the global team file, else all.
     #[arg(long = "project", value_name = "PATH", requires = "operator")]
     pub projects: Vec<String>,
+    /// Limit the operator to this candi session (repeatable): session_list
+    /// and session_move see only these, and only projects whose space lives
+    /// in one are in scope. A --session outside them is an error; without
+    /// one, the first allowed is used unless the default is allowed.
+    /// Default: `operator.sessions` in the global team file, else no limit.
+    #[arg(long = "allow-session", value_name = "NAME", requires = "operator")]
+    pub allow_sessions: Vec<String>,
     /// Print the client API spec (`json`, docs/api/jonggrang-api.json) or
     /// its reference (`md`, docs/api.md) and exit.
     #[arg(long, value_name = "FORMAT", requires = "operator", hide = true)]
@@ -135,6 +142,7 @@ fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
         mode: a.mode,
         session: a.session,
         projects: a.projects,
+        sessions: a.allow_sessions,
     };
     let cfg = jg_mcp::operator::OperatorConfig::resolve(block.as_ref(), &flags, &session)
         .map_err(|e| anyhow::anyhow!("operator: {e}"))?;

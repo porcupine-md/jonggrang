@@ -53,6 +53,7 @@ Register it in your MCP client as a stdio server with that command line
 | `--mode read-only\|control\|full` | authority (default `control`, see [Modes](#modes)) |
 | `--session S` | the candi session in scope (default: `$CANDI_SESSION`, else the shared `default` session) |
 | `--project PATH` | allow only this project root; repeatable. Other projects are invisible and refused |
+| `--allow-session NAME` | limit the operator to this candi session; repeatable. See [Allowed sessions](#allowed-sessions) |
 
 ## Config
 
@@ -66,9 +67,33 @@ operator:
   projects:            # allowlist; empty or missing = every project
     - ~/code/app
     - ~/code/api
+  sessions:            # allowed sessions; empty or missing = no limit
+    - default
   candi_call: false    # true: list the raw candi_call tool (full mode only)
   confirm_timeout: 120 # seconds a confirm waits for your answer, then denies
 ```
+
+A list flag (`--project`, `--allow-session`) replaces its config list.
+
+### Allowed sessions
+
+`--allow-session NAME` (repeatable, or `operator.sessions`) limits the
+operator to those candi sessions. `jonggrang tunnel up --session S` starts
+its operator streams this way ([tunnel](tunnel.md)).
+
+- `session_list` shows only the allowed sessions.
+- `projects_list` keeps only projects whose space lives in an allowed
+  session: its `session` when the team runs, else its `last_session`. The
+  project allowlist still applies on top.
+- A recorded project outside them is refused by name or path
+  (`no project … in this operator's scope`). A directory that is not a
+  recorded project is taken only by `project_open`.
+- `session_move` to a session that is not allowed is refused:
+  `session X is not shared by this operator`.
+- The session in scope (`--session`) must be one of them: an explicit
+  `--session` outside the list is an error; without one, the default
+  session is kept when allowed, else the first allowed is used. The candi
+  tools act only on that session.
 
 ## Connect an MCP client
 
@@ -226,7 +251,8 @@ Which mode to pick:
   agent uses. Keep secrets out of panes and files in scope. The redactor
   catches known token shapes, not everything.
 - **Scope it.** `--project` hides every other project, workspace and pane,
-  and `--session` keeps the agent inside one candi session.
+  `--session` keeps the agent's candi tools inside one candi session, and
+  `--allow-session` hides teams that live in other sessions.
 - **Over SSH** the operator has the host user's rights there. Use a key
   that only this client holds, and remove it when you stop using the agent.
 - **The guards hold in every mode.** Env files, credentials, the bot store
