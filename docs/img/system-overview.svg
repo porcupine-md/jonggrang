@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 610" width="1100" height="610" role="img" aria-labelledby="t d">
+  <title id="t">jonggrang system overview</title>
+  <desc id="d">On the host, one jonggrang binary plays every role. candi, the embedded terminal workspace, runs harness agents (Claude Code, Pi, Codex and others) and the board in panes. Each agent's hooks call jonggrang hook (normalize, policies, render) and its tools call jonggrang mcp (the team tools). Both, and the board, read and write the project's SQLite ledger in .jonggrang/state.db; tasks commit to the one shared git checkout, with project memory committed in .jonggrang/memory. The viewer shows files, git and issues; the board talks to the forge through gh or glab for issues, CI reactions and the bot. The tunnel daemon (jonggrang tunnel up) checks the device allowlist and mode and serves operator streams through the operator MCP server (53 tools) and term streams through jonggrang attach. Remote clients reach it over iroh (QUIC with relay fallback) or the lite transport (TCP or WebSocket with Noise IK): the jonggrang CLI on a laptop, the Rust jonggrang-sdk, the TypeScript, Python and C SDKs, ESP32 and RISC-V or ARM boards, and outside MCP agents.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="610" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+
+  <!-- host -->
+  <rect x="20" y="20" width="660" height="540" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="38" y="46" class="h">Host: one jonggrang binary</text>
+
+  <!-- candi -->
+  <rect x="40" y="62" width="300" height="230" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="56" y="86" class="h">candi (terminal workspace)</text>
+  <text x="56" y="104" class="m">jonggrang runtime · attach</text>
+  <rect x="56" y="116" width="130" height="62" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="68" y="140" class="k">lead</text>
+  <text x="68" y="160" class="s">Claude Code</text>
+  <rect x="198" y="116" width="126" height="62" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="210" y="140" class="k">worker-1</text>
+  <text x="210" y="160" class="s">Pi</text>
+  <rect x="56" y="190" width="130" height="62" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="68" y="214" class="k">worker-2</text>
+  <text x="68" y="234" class="s">Codex, Gemini …</text>
+  <rect x="198" y="190" width="126" height="62" rx="8" fill="#fef3c7" stroke="#d97706"/>
+  <text x="210" y="214" class="k">board</text>
+  <text x="210" y="234" class="s">orchestrator round</text>
+  <text x="56" y="278" class="s">harness agents in panes, by pane id</text>
+
+  <!-- hook / mcp / operator -->
+  <rect x="380" y="62" width="280" height="70" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="396" y="86" class="h">jonggrang hook</text>
+  <text x="396" y="104" class="s">normalize → policies → render</text>
+  <text x="396" y="122" class="m">leases · bash · secrets · stop</text>
+  <rect x="380" y="146" width="280" height="70" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="396" y="170" class="h">jonggrang mcp</text>
+  <text x="396" y="188" class="s">team tools: task, lease, link, mem</text>
+  <text x="396" y="206" class="m">stdio JSON-RPC, per agent</text>
+  <rect x="380" y="230" width="280" height="62" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="396" y="254" class="h">jonggrang mcp --operator</text>
+  <text x="396" y="274" class="s">53 tools · modes · confirm in candi</text>
+
+  <path class="l" d="M340 140H378" marker-end="url(#a)"/>
+  <text x="344" y="134" class="m">hooks</text>
+  <path class="l" d="M340 182H378" marker-end="url(#a)"/>
+  <text x="344" y="176" class="m">tools</text>
+
+  <!-- ledger and git -->
+  <rect x="40" y="330" width="300" height="104" rx="10" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="56" y="354" class="h">SQLite ledger</text>
+  <text x="56" y="372" class="m">.jonggrang/state.db (WAL)</text>
+  <text x="56" y="392" class="s">tasks · leases · waits · reviews</text>
+  <text x="56" y="410" class="s">agents · link bus · events · usage</text>
+  <rect x="40" y="454" width="300" height="86" rx="10" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="56" y="478" class="h">git checkout</text>
+  <text x="56" y="496" class="s">one branch, one commit per task</text>
+  <text x="56" y="516" class="m">.jonggrang/memory/ committed</text>
+
+  <path class="l" d="M380 118H362V372H342" marker-end="url(#a)"/>
+  <path class="l" d="M380 206H362"/>
+  <path class="l" d="M261 252V328" marker-end="url(#a)"/>
+  <path class="l" d="M190 434V452" marker-end="url(#a)"/>
+  <text x="198" y="447" class="m">gate, commit</text>
+
+  <!-- tunnel daemon -->
+  <rect x="380" y="330" width="280" height="124" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="396" y="354" class="h">jonggrang tunnel up</text>
+  <text x="396" y="374" class="s">allowlist + modes (devices.json)</text>
+  <text x="396" y="392" class="s">pairing: ticket, code, approval</text>
+  <text x="396" y="412" class="m">operator · pair · term (attach)</text>
+  <text x="396" y="430" class="m">ssh · exec · fwd · candi</text>
+  <path class="l" d="M520 330V294" marker-end="url(#a)"/>
+  <text x="526" y="318" class="m">operator</text>
+
+  <!-- viewer and forge -->
+  <rect x="380" y="474" width="130" height="66" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="394" y="498" class="k">jg-view</text>
+  <text x="394" y="516" class="s">files · git · issues</text>
+  <rect x="530" y="474" width="130" height="66" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="544" y="498" class="k">gh / glab</text>
+  <text x="544" y="516" class="s">issues · CI · bot</text>
+
+  <!-- transports -->
+  <text x="716" y="300" class="h">Transports</text>
+  <rect x="712" y="316" width="150" height="70" rx="10" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="726" y="340" class="h">iroh</text>
+  <text x="726" y="358" class="s">QUIC, relay fallback</text>
+  <text x="726" y="375" class="m">ticket jgt1…</text>
+  <rect x="712" y="404" width="150" height="70" rx="10" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="726" y="428" class="h">lite</text>
+  <text x="726" y="446" class="s">TCP / WebSocket</text>
+  <text x="726" y="463" class="m">Noise IK · :7394</text>
+  <path class="l" d="M712 360L662 374" marker-end="url(#a)"/>
+  <path class="l" d="M712 436L662 420" marker-end="url(#a)"/>
+
+  <!-- clients -->
+  <text x="902" y="46" class="h">Remote clients</text>
+  <rect x="898" y="62" width="182" height="64" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="912" y="86" class="k">laptop CLI</text>
+  <text x="912" y="106" class="m">attach --remote</text>
+  <rect x="898" y="140" width="182" height="64" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="912" y="164" class="k">Rust SDK</text>
+  <text x="912" y="184" class="m">jonggrang-sdk</text>
+  <rect x="898" y="218" width="182" height="64" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="912" y="242" class="k">MCP agent</text>
+  <text x="912" y="262" class="m">connect --operator</text>
+  <rect x="898" y="296" width="182" height="64" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="912" y="320" class="k">ESP32, RISC-V/ARM</text>
+  <text x="912" y="340" class="m">sdk/esp32-iroh</text>
+  <rect x="898" y="404" width="182" height="70" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="912" y="428" class="k">TS · Python · C</text>
+  <text x="912" y="446" class="s">small MCUs, browsers</text>
+  <text x="912" y="463" class="m">jonggrang-sdk-core</text>
+
+  <path class="l" d="M898 112L864 324" marker-end="url(#a)"/>
+  <path class="l" d="M898 186L864 338" marker-end="url(#a)"/>
+  <path class="l" d="M906 204L864 416" marker-end="url(#a)" stroke-dasharray="4 3"/>
+  <path class="l" d="M898 266L864 352" marker-end="url(#a)"/>
+  <path class="l" d="M898 336L864 368" marker-end="url(#a)"/>
+  <path class="l" d="M898 439H864" marker-end="url(#a)"/>
+
+  <!-- legend -->
+  <rect x="24" y="576" width="14" height="14" rx="3" fill="#fef3c7" stroke="#d97706"/>
+  <text x="44" y="588" class="s">jonggrang processes</text>
+  <rect x="184" y="576" width="14" height="14" rx="3" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="204" y="588" class="s">terminals, viewers, clients</text>
+  <rect x="384" y="576" width="14" height="14" rx="3" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="404" y="588" class="s">shared state</text>
+  <rect x="514" y="576" width="14" height="14" rx="3" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="534" y="588" class="s">transports</text>
+  <path class="l" d="M630 583H664" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <text x="672" y="588" class="s">lite client of the Rust SDK</text>
+</svg>

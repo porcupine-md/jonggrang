@@ -1,898 +1,545 @@
-# Jonggrang — Architecture
+# Architecture
 
-> candi (runtime, our rebranded fork of herdr) + a task board with file leases (work sharing) + guardrails (hooks) + pi-link (agent chat).
-> No worktrees. One Rust binary.
+Jonggrang lets many coding agents work **in the same checkout at the same
+time** without getting in each other's way. Each agent runs natively in a
+pane of candi, the terminal workspace built into jonggrang. Jonggrang adds
+the board (tasks, leases, gates), the link bus between agents, project memory and
+the hooks that enforce all of it. It ships as **one Rust binary**,
+`jonggrang`, with candi linked in. A tunnel daemon and a family of SDKs
+let programs on other machines, phones and microcontrollers drive a team.
 
-## What it is
+This page is for people working on jonggrang itself. It explains how the
+pieces fit together and links to the pages that hold the details.
 
-Jonggrang lets many coding agents (Claude Code, Pi, Codex and opencode;
-the last two built from their docs, not yet run against the real CLIs) work **in the same checkout at the same time** without stepping
-on each other, talk to each other across terminals, and prove that their task
-is really finished before it counts as done.
+![System overview. On the host, one jonggrang binary holds candi, the team MCP and hook entry points, the board and orchestrator, the viewer and the tunnel daemon. Harness agents (Claude Code, Pi, Codex and others) run in candi panes; their hooks call jonggrang hook and their tools call jonggrang mcp. Everything shares the project's SQLite ledger in .jonggrang/state.db and the memory files committed in .jonggrang/memory. The board talks to candi over its socket and to the forge through gh or glab. The tunnel daemon serves remote clients over iroh (QUIC with relay fallback) and the lite transport (TCP or WebSocket with Noise); clients are the jonggrang CLI on a laptop, the Rust, TypeScript, Python and C SDKs, embedded boards and outside MCP agents using the operator API.](img/system-overview.svg)
 
-It does not wrap or host agents. Every agent runs natively in a candi pane.
-Jonggrang owns four things:
+## Contents
 
-1. **The board**: tasks, dependencies, who is doing what.
-2. **Leases**: which task may touch which files. Enforced by hooks.
-3. **The link bus**: durable messages between agents.
-4. **Policy**: the guardrail hooks of the old JavaScript line, ported to one binary.
+- [The big picture](#the-big-picture)
+- [Crates](#crates)
+- [jg-proto: the contract](#jg-proto-the-contract)
+- [jg-core: the ledger](#jg-core-the-ledger)
+- [jg-hook: hooks and policies](#jg-hook-hooks-and-policies)
+- [jg-link: the link bus](#jg-link-the-link-bus)
+- [jg-mcp: the team MCP and the operator MCP](#jg-mcp-the-team-mcp-and-the-operator-mcp)
+- [jg-runtime and candi](#jg-runtime-and-candi)
+- [jg-view: files, changes, git, issues](#jg-view-files-changes-git-issues)
+- [jg-cli: the binary](#jg-cli-the-binary)
+- [jg-tunnel: remote access](#jg-tunnel-remote-access)
+- [SDKs](#sdks)
+- [Testing](#testing)
 
-## Layers
+## The big picture
 
-```
-                ┌──────────── Surfaces ─────────────┐
-                │ CLI (now) │ TUI in candi (later)  │
-                └──────────────┬────────────────────┘
-                          jonggrang (one binary)
-   ┌──────────┬──────────┬───────────┬───────────┬──────────┐
-   │ jg-core  │ jg-core  │ jg-link   │ jg-core   │ jg-hook  │
-   │ ledger   │ leases   │ inbox     │ changeset │ policy   │
-   └──────────┴──────────┴───────────┴───────────┴──────────┘
-        │ jg-runtime (candi socket)    │ jg-mcp (stdio MCP)
-        ▼                              ▼
-   candi panes:  [lead: claude]  [worker-1: claude]  [worker-2: pi]
-        │ each agent's hooks call `jonggrang hook <event> --agent <kind>`
-```
+Jonggrang does not wrap or host agents. An agent is a normal harness CLI
+(Claude Code, Pi, Codex, opencode, Gemini and the others in
+[Teams: harnesses](teams.md#harnesses)) started in a candi pane with a few
+environment variables, launch flags that wire in jonggrang's hooks and MCP
+server, and a one-line system prompt that tells it to run `jonggrang skill`.
+
+Every process involved is the same binary in a different role:
+
+| Process | Command | Lifetime | Talks to |
+|---|---|---|---|
+| candi server | `jonggrang runtime --session S server` | per candi session | panes (ptys), attached clients |
+| candi client | `jonggrang attach` | per terminal | the candi server socket |
+| board | `jonggrang board` (or `watch`) in a pane | per team | ledger, candi socket, forge CLI |
+| hook | `jonggrang hook <event> --agent <kind>` | one tool call | ledger, git, stdin/stdout |
+| team MCP | `jonggrang mcp` | per agent session | ledger, stdio JSON-RPC |
+| operator MCP | `jonggrang mcp --operator` | per outside client | every project's ledger, candi |
+| viewer | `jonggrang files` / `git` / `tab new issues` | per tab | git, `jonggrang --json issues` |
+| tunnel daemon | `jonggrang tunnel up` | per host | iroh, lite listener, the above |
+
+Short-lived hook processes share nothing in memory, so the **SQLite ledger**
+(`<project>/.jonggrang/state.db`, WAL) is the only shared state of a team.
+candi holds the live terminal state; git holds the code; the memory graph
+lives in files committed with it.
+
+A team's work goes through a fixed loop:
+
+1. The lead (or a human, or `task import`) adds tasks with leased path
+   globs, dependencies and a gate command.
+2. A worker calls `task_next`: the ledger claims the oldest ready task and
+   leases its paths in one transaction.
+3. The worker edits. Before each edit the hook checks the lease and records
+   the file's base content; after each Bash command it diffs `git status`.
+4. The worker calls `task_done`: the gate runs; on a pass jonggrang commits
+   exactly the task's files, with its learnings.
+5. The board's orchestrator round reclaims dead workers, wakes waiters,
+   delivers messages and nudges idle agents toward the next task.
+
+The user-facing version of this loop is in the [Guide](guide.md); the
+enforcement rules are in [How agents are guarded](guards.md).
+
+## Crates
+
+The cargo workspace is `crates/*`; `candi/` is its own cargo workspace,
+linked in as a library. The SDKs in other languages live under `sdk/`.
 
 | Crate | Owns |
 |---|---|
-| `jg-proto` | Shared types and traits. The contract every other crate codes against. |
-| `jg-core` | SQLite ledger: tasks, state machine, `next`, leases, heartbeats, changeset snapshots, events, agent registry, gate runner, diffs. |
-| `jg-link` | Link bus: send, inbox, ack, batch formatting (pi-link compatible wording). |
-| `jg-hook` | The harness registry (`src/harness/`: claude, pi, codex, opencode): normalises each agent's hook payloads into one `HookInput`, runs policies, renders the decision back in each agent's format, installs each harness's hooks and MCP config. |
-| `jg-runtime` | Typed client for the candi socket API (NDJSON over a Unix socket). |
-| `jg-mcp` | MCP server over stdio: `task_*`, `lease_*`, `link_*`, `mem_*` tools for agents. |
-| `jg-tunnel` | `jonggrang tunnel`: the iroh endpoint, the host daemon (allowlist, modes, exec/candi/ssh/fwd/pair streams), its control socket, the client side (`join`, `ssh-shim`, `connect --ssh`, the fwd link). See "Tunnel" below. |
-| `jg-cli` | The `jonggrang` binary. Wires everything. |
-| `candi/` | The runtime: our fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`), fully rebranded so it never collides with an installed herdr: config `~/.config/candi`, sockets `candi.sock`, env `CANDI_*`, update checks disabled. Wire API identical to herdr 0.9.5. Built as a library into `jonggrang` (see "One binary"); `candi/` stays its own cargo workspace and still builds a standalone `candi` for development. |
+| `jg-proto` | Shared types and traits (`Ledger`, `Inbox`, `Runtime`, `HookInput`, `HookDecision`, tasks, leases, memory, review), and the colour palette. No I/O. |
+| `jg-core` | The SQLite ledger: tasks and their state machine, leases, waits, lease requests, review lanes, changesets, the gate runner and commit, events, agents, usage, project memory. |
+| `jg-hook` | The universal hook: the harness registry (`src/harness/`, one module per agent CLI), payload normalisation, the policies, the reply rendering, hook and MCP install. |
+| `jg-link` | The link bus: durable agent messages in the ledger. |
+| `jg-mcp` | Two MCP servers over stdio: the team server (`task_*`, `lease_*`, `link_*`, `mem_*`, `review_*`, `agent_*`, `pane_*`, `tab_*`) and the operator server (53 tools). |
+| `jg-runtime` | The candi socket client, the pure layout planner and agent liveness. |
+| `jg-view` | The viewer: file tree, code, markdown, changes, the git view, the issues view. |
+| `jg-tunnel` | Remote access: the iroh endpoint, the host daemon, the lite (Noise) listener, pairing, modes, the control socket, the ssh shim, fwd streams. |
+| `jg-cli` | The `jonggrang` binary: every command, the board and orchestrator, harness launch, branches, issues, bot, forges, CI reactions, notifications, update, e2e. |
+| `jonggrang-sdk` | The Rust client SDK (iroh and lite). Published. |
+| `jonggrang-sdk-core` | The transport-independent protocol core, `no_std` + `alloc`. Published with `jonggrang-sdk`, same version. |
+| `candi/` | The terminal workspace: a fully rebranded fork of [herdr](https://github.com/herdrdev/herdr) (Apache-2.0, see `candi/NOTICE`). |
 
+Dependencies point one way: `jg-proto` at the bottom; `jg-core`, `jg-link`,
+`jg-hook`, `jg-runtime` on it; `jg-mcp` on those; `jg-cli` on everything.
+`jg-mcp` must not depend on `jg-cli`, so MCP tools that need CLI logic (the
+lead's `agent_add`, `agent_stop`, …) run the binary itself
+(`std::env::current_exe()`, `jonggrang agent add … --json`).
 
-## One binary
+## jg-proto: the contract
 
-There is no separate `candi` binary. `jg-cli` links candi as a library
-(`candi::run(args)`, the old `main`; the root workspace mirrors candi's
-`[patch.crates-io]` for its vendored portable-pty):
+`crates/jg-proto/src/lib.rs` holds the types and traits every other crate
+codes against: `Task`, `NewTask`, `TaskStatus`, `Wait`, `Lease`,
+`LeaseCheck`, `AgentInfo`, `Event`, `CommitFields`, `Learning`, `MemNode`,
+`GateResult`, `ReviewConfig` and lanes, `Usage`, `HookInput`, `HookEvent`,
+`HookDecision`, and the `Ledger`, `Inbox` and `Runtime` traits.
+`palette.rs` builds jonggrang's colour palette from candi's theme for the
+board and the viewer ([Themes](themes.md)). A change here is a change to
+the contract: coordinate before editing it.
 
-- `jonggrang runtime <candi args…>` is the candi CLI (`runtime --session S
-  server`, `runtime session list`, `runtime api …`, …); hidden alias
-  `jonggrang candi …`. It and `--version` (`jonggrang X (candi Y)`) are
-  routed on argv before clap, so no candi code (logging, terminal setup,
-  tokio) runs on any other path, e.g. `jonggrang hook`.
-- candi re-executes itself (server daemon, live handoff, client) as
-  `<jonggrang> runtime …` (`candi::set_launch_prefix(["runtime"])`), and
-  exports `CANDI_BIN_PATH=<jonggrang>` + `CANDI_BIN_ARGS=runtime` to panes,
-  hooks, plugins and custom commands; its bundled integration scripts put
-  `CANDI_BIN_ARGS` between the two. User-facing candi hints and help say
-  `jonggrang runtime …`.
-- `jonggrang attach [--session S]` attaches this terminal: `--session`, else
-  the session `.jonggrang/runtime.json` records for the project, else the
-  session `up` falls back to (`runtime::up_default`).
-- `jonggrang up` uses `--session` (joined, or created when missing), else
-  `$CANDI_SESSION`, else the session recorded in `runtime.json` while its
-  server answers or its state is saved (`runtime::session_exists`), else
-  the shared session `default` (`runtime::SHARED_SESSION`, candi's own
-  default socket `<candi config>/candi.sock`), where each team is a
-  workspace `jonggrang:<project>`. With `[session] per_project = true` in
-  candi's config.toml (`runtime::per_project`), or for the wizard's New
-  session row, it is one session per project
-  (`runtime::default_session`: the slug of the directory name, or
-  `<slug>-<hash6>` when a claim file
-  `<candi config>/sessions/<name>/jonggrang-root` names another root).
-  `jonggrang down` closes only the recorded workspace
-  (`orchestrate::down_plan`), and stops the server only for a non-default
-  session left empty. It
-  never uses herdr or an inherited `CANDI_SOCKET_PATH`. It starts that
-  session's server when none is listening (`jonggrang runtime --session S
-  server`, detached with `setsid`, waits up to 15 s for the socket). When
-  one of the session's socket paths (`<candi config>/sessions/<S>/candi.sock`
-  and the server's client socket `candi-client.sock` beside it, 7 bytes
-  longer) is too long for a Unix socket (103 bytes on macOS, 107 on
-  Linux), `up` fails at once with an error naming the path instead of
-  starting a server that cannot bind: use a shorter `HOME`/`XDG_CONFIG_HOME`
-  or session name. A candi server that fails to start or stops with an
-  error logs it at ERROR (`event="server.failed"`) in `candi-server.log`,
-  since the detached server's stderr is discarded. Integration tests that bind a fake candi socket use a
-  short dir under `/tmp` (`crates/jg-cli/tests/common::short_tempdir`;
-  `fakecandi` falls back to one), never a long `$TMPDIR`. So the
-  flow is `jonggrang up`, then `jonggrang attach`. Without `--root`, `up`
-  refuses when `$JG_ROOT` names another project than the cwd's (a command
-  typed in another project's agent pane).
-- Remote (SSH): `jonggrang attach --remote <target> [--session S]` runs
-  candi's thin client (`--remote`), and `jonggrang machine …` is candi's
-  saved-machine CLI (`rm` maps to `remove`), both in `jg-cli/src/remote.rs`.
-  On the remote host candi calls the same binary: `remote::args::RemoteProgram`
-  is `candi` when standalone, else the local executable's name plus the
-  launch prefix (`jonggrang runtime …`). Every remote command line, PATH
-  lookup, install path (`~/.local/bin/jonggrang`) and hint goes through it.
-  A missing or incompatible remote binary is seeded from this binary on an
-  interactive attach (same OS/arch), or from `CANDI_REMOTE_BINARY`. Nothing
-  is downloaded.
-- candi's self-update, release notes and product announcements are removed
-  (`update`/`channel` subcommands, update checks, their overlays and API
-  methods); it never fetches herdr's release channel.
-- `scripts/install.sh` installs `$PREFIX/bin/jonggrang` only, and removes an
-  old standalone `$PREFIX/bin/candi` (only if it reports `candi X`).
+## jg-core: the ledger
 
-## State
+### State
 
-Everything lives in `<project>/.jonggrang/state.db` (SQLite, WAL). Hooks run as
-short-lived processes, so the database is the only shared memory. `.jonggrang/`
-is git-ignored in the target project, except `.jonggrang/memory/` (see
-"Project memory"): setting a project up writes `/.jonggrang/*` + `!/.jonggrang/memory/`
-and migrates an old `.jonggrang/` line.
+Everything a team shares is in `<project>/.jonggrang/state.db`. Tables:
+`tasks`, `leases`, `bases` (changeset snapshots), `waits`,
+`lease_requests`, `review_lanes`, `review_claims`, `cancels`, `agents`,
+`events`, `usage`, `usage_cursors`, `mem_nodes` (+ FTS5 `mem_fts`) and
+`meta` (cursors, pending kickoffs and wake-ups, hidden agents, workspace of
+each agent). `.jonggrang/` is git-ignored in the project except
+`.jonggrang/memory/`. The event log (`jonggrang events`, NDJSON) is the
+history every report, notification and board update is built from.
 
-Tables: `tasks`, `leases`, `bases`, `agents`, `events`, `meta`, `waits`,
-`mem_nodes`. `agents` is keyed by the stable id:
+### Identity
 
-| Column | Meaning |
-|---|---|
-| `id` | `a1`, `a2`, … allocated on first registration; never changes |
-| `name` | current display name, unique (index); editable |
-| `aliases` | JSON list of former names (and a pre-id name) |
-| `role`, `kind` | `lead`/`worker`/`reviewer`, `claude`/`pi` |
-| `pane_id` | candi pane, `NULL` once stopped |
-| `status`, `context_used`, `last_seen` | liveness as last reported |
+`jonggrang up` starts each agent with `JG_ROOT` (the project root),
+`JG_AGENT` (its stable id, `a1`, `a2`, …), `JG_ROLE` (`lead`, `worker` or
+`reviewer`) and `JG_KIND` (its harness); candi adds `CANDI_PANE_ID`. The
+`agents` table is keyed by the id: the display name (`worker-1`) is
+editable, former names stay as aliases, and assignees, lease holders, waits
+and messages store the id, so a rename touches one row. Every place that
+takes an agent accepts an id, a name or a former name
+(`Ledger::resolve_agent`). The commit trailer `Jonggrang-Agent` carries the
+name at commit time.
 
-Opening an old database migrates it (`agents.name` becomes `id`, `name` and
-`aliases` are added). Assignees, lease holders, waits and link messages store
-the **id**, so a rename touches one row.
+The role is never taken from the environment: `jg-cli/src/identity.rs`
+resolves the agent from the nearest ancestor process that runs as an agent
+and reads its role from the ledger, so an agent cannot become another one
+by setting variables. The hooks refuse commands that try
+([Who runs a command](guards.md#who-runs-a-command)).
 
-## Identity
+### Tasks
 
-`jonggrang up` starts each agent in a candi pane with:
-
-| Env | Meaning |
-|---|---|
-| `JG_ROOT` | Project root (where `.jonggrang/` lives). |
-| `JG_AGENT` | Agent id, e.g. `a2` (an older name is resolved too; an unknown one registers with id = name). |
-| `JG_ROLE` | `lead`, `worker` or `reviewer`. |
-| `JG_KIND` | `claude` or `pi`. |
-| `CANDI_PANE_ID` | Set by candi. |
-
-Hooks and the MCP server read these. An agent's **current task** is the task in
-state `claimed`/`running`/`waiting` whose assignee is `JG_AGENT`.
-
-Every place that takes an agent (CLI, MCP tools, `link send`) accepts an id,
-the current name or a former name: `Ledger::resolve_agent` returns the id
-(`canon_agent` compares). Output shows the current name (`AgentNames`), and
-the commit trailer `Jonggrang-Agent` carries the name at commit time. Names
-are lowercase letters, digits and `-`, not shaped like an id (`a<digits>`).
-`rename_agent` keeps the old name as an alias, emits `agent.renamed`, and
-`jonggrang agent rename` (and the lead's `agent_rename`) broadcasts
-`<old> is now <new> (id aN); messages to the old name still arrive`.
-
-
-## Task
-
-```yaml
-id: t3
-title: POST /todos
-role: worker            # lead (may not edit files), worker, reviewer
-goal: "Endpoint POST /todos with validation"
-paths: ["src/todos/**", "test/todos/**"]   # lease globs
-deps: [t1]
-agent: claude           # optional routing: claude | pi
-graph:                  # optional, from OPT_GRAPH_PROTOCOL
-  nodes: [createTodo, validateTodo, TodoRepo.insert]
-  edges: ["createTodo -> validateTodo", "createTodo -> TodoRepo.insert"]
-accept: "npm test -- todos"                # the gate
-preview: { browser: "/todos", design: "designs/todo.pen" }
-```
-
-Lifecycle (everyone works on one branch, so there is no merge step):
+A task has an `id`, `title`, `goal`, `paths` (lease globs), `deps`, a gate
+(`accept`), an optional `role`, `agent` (harness) and `profile`, and
+optional `graph` and `preview` fields. Plans (`jonggrang task import
+plan.yaml`) are validated as a whole and added in one transaction
+(`Ledger::add_tasks`): unique ids, known deps, no cycles, root-relative
+globs. An invalid plan adds nothing.
 
 ```
 queued ──next──▶ claimed ──first edit──▶ running ──done──▶ gate ✅ ──▶ done
-   ▲                                      ▲   │             gate ❌ ──▶ review
-   │                        wake / edit ──┘   ▼ task_wait
-   │                                       waiting
-   └────────────── retry ◀── blocked ◀─────────┘ (lease conflict / human)
+   ▲                                      ▲   │             │ (reviewer on the team)
+   │                        wake / edit ──┘   ▼ task_wait   └──▶ approval ──approve──▶ done
+   │                                       waiting          gate ❌ ──▶ review
+   └────────────── retry ◀── blocked ◀─────────┘   lead: cancel ──▶ cancelled
 ```
 
-### Waiting (`task_wait`)
-
-A worker that needs another task's work first (typically: lease-guard blocked
-an edit because the file is leased by `tN`) calls `task_wait` (MCP; Pi
-`jg_task_wait`; CLI `jonggrang task wait --on tN | --path P --reason R`)
-with `on` (a task id) and/or `path` (a path or glob), plus a `reason`, and
-ends its turn.
-
-- Only the assignee of an active task may wait. The task becomes `waiting`:
-  it stays the agent's current task (`task_next` gives it nothing else, nudges
-  skip it), **keeps its leases**, and the stop gate lets the agent stop.
-  `Ledger::wait_task` is one transaction; the condition is stored in the
-  `waits` table (`task_id`, `agent`, `on_task`, `on_path`, `reason`, `since`,
-  `on_status` = the target's status at wait time); `task.waiting` is emitted.
-- Nothing to wait for → no wait, the answer says to continue: the target is
-  already `done` ("already done (commit …)"), or no other task leases the
-  path ("free now"). Refused: no active task, `on` is the caller's own task,
-  an unknown task, a `blocked`/`review` target (it would not end), or a wait
-  that would close a **cycle** in the wait graph (edges: a waiting task → its
-  `on_task`, and → every other task holding a lease that overlaps its
-  `on_path`); the refusal names the cycle (`t1 → t2 → t1 (t2 (w2) waits on
-  t1)`).
-- Any status change away from `waiting` clears the wait. Editing a file
-  while waiting (`mark_running`) resumes the task (`task.resumed`, "the agent
-  continued on its own"); so does `task_done`.
-- **Auto-wake** (engine round, see "Surfaces"): the wait ends when every
-  given condition holds (`on_task` done, `on_path` no longer leased by another
-  task), or at once on bad news about `on_task` (blocked, review, back in the
-  queue after being active = reclaimed, or gone). The round resumes the task
-  (`task.resumed` with the reason) and, in the same transaction, stores a
-  wake-up prompt (`meta` `wake:<agent>`), then prompts the agent's pane once it
-  is idle: `▶ resume t3: t2 is done (commit abc123). t2: <goal>` + the memory
-  nodes t2 recorded + the files t2 touched + `Continue your task t3.`; or
-  `` `src/x` is free now ``; or the bad news with "Decide: work around it, ask
-  the lead, wait again later, or task_block". A refused prompt stays stored
-  and is retried next round; an accepted one emits `agent.woken`. If the
-  waiting agent's pane is gone, the normal reclaim applies (a waiting agent
-  is never reclaimed for being silent).
-- **Deadlock**: if a cycle appears anyway (e.g. a path lease moves to a task
-  that is itself waiting), the round emits `task.deadlock` (`cycle`), wakes
-  the most recent waiter in it with the cycle explained ("proceed
-  differently … or task_block"), shows a red `⚠ deadlock t3 → t4 → t3`
-  banner on the board (while the cycle exists, and 5 min after it was
-  broken) and in `status`, and tells the lead.
-- **Lead updates**: each round sends the lead (role `lead`, if registered)
-  at most one link message from `jonggrang`, `[jonggrang] board update:`
-  with one line per task event since the last round: done (commit), blocked
-  (reason), review, waiting (on, reason), resumed (why), reclaimed, deadlock.
-  The cursor (`meta` `lead_notify_seq`) advances by compare-and-set, so
-  several boards never send a batch twice; the first round sends no backlog.
-
 A task is **ready** when it is `queued` and every dependency is `done`.
-`next` picks the oldest ready task the agent may take (role and `agent` match)
-whose path globs do not overlap a lease held by another task, then claims it
-and acquires its leases **in one transaction**.
+`next` picks the oldest ready task the agent may take (role and harness
+match) whose globs do not overlap another task's lease, then claims it and
+leases its paths in one transaction. Everyone works on one branch, so there
+is no merge step.
 
-Plans (`jonggrang task import plan.yaml`) are validated as a whole and added
-in one transaction (`Ledger::add_tasks`): ids unique within the plan,
-dependencies in the plan (forward references are fine) or on the board, no
-cycles (the cycle is named). An invalid plan adds nothing. Ids already on the
-board are skipped and reported as such. Unknown fields are errors. Every task
-must have an id matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, `agent` in
-{claude, pi}, and root-relative path globs (no leading `/`, no `..`).
+- **Waiting** (`jg-core/src/wait.rs`): `task_wait {on, path, reason}` makes
+  the task `waiting`; it keeps its leases. The condition is a row in
+  `waits`. A wait that would close a cycle in the wait graph is refused and
+  names the cycle. The orchestrator round wakes the task when the
+  condition holds, or at once on bad news (target blocked, reclaimed or
+  gone), and prompts the agent with `▶ resume tN: …`, the memory the target
+  recorded and the files it touched. A cycle that appears anyway shows a
+  deadlock banner, wakes the newest waiter and tells the lead.
+- **Split, handoff, notes** (`handoff.rs`, `task.rs`): `task_split` keeps
+  what the assignee finishes and queues the rest; `task_handoff` puts the
+  task back with a note; `task_note` stores a checkpoint for the next
+  holder.
+- **Cancel** (`cancel.rs`): lead only; `cancelled` is terminal and blocks
+  dependents.
+- **Review** (`review.rs`): while the team has a live reviewer, a task whose
+  gate passed is committed and waits in `approval` until every review lane
+  it needs (`code`, `security`, `e2e`, …) is approved; a rejection sends it
+  back to its assignee. See [Review](guards.md#review) and
+  [Review lanes](guards.md#review-lanes).
+- **Size hints** (`tasksize.rs`) warn when a new task looks too big for one
+  context.
 
-`done` is refused when:
-- the gate (`accept`) fails, or
-- the agent has unread link messages (checked after the caller is confirmed
-  as the assignee, so a refused non-assignee keeps its inbox).
+Context use is reported, never enforced: heartbeats carry `context_used`,
+the board colours it, and compaction belongs to each harness
+([How context use is measured](teams.md#how-context-use-is-measured)).
 
-Context use is reported, never enforced (decision 2026-12-22). Heartbeats
-carry `context_used`; for Claude it is the current prompt size from the
-transcript over the context budget ([teams](teams.md#how-context-use-is-measured)):
-the last main-thread assistant `message.usage` (input + cache read + cache
-creation), the `compact_boundary`'s `postTokens` after a compaction, and 0
-for a new session; the budget is `JG_CONTEXT_WINDOW`, else the team file's
-`context_budget`, else 200,000, whatever the model's real window. The board colors it red above
-`CONTEXT_WARN` (0.85), and that is all: compaction belongs to each agent's
-harness (Claude Code auto-compact, pi's own). An earlier 85% gate on `done`
-and on spawning deadlocked agents, which cannot compact themselves on demand.
+### Leases instead of worktrees
 
-## Leases instead of worktrees
+A task's `paths` are leased when it is claimed. The lease guard blocks an
+edit of a path leased by another task; an edit of a free path extends the
+editor's own lease, so unplanned files are still tracked. Leases end on
+`done`, `review`, `blocked`, `cancelled` or `retry`; leases of a task that
+leaves for `review` or `blocked` with touched files are parked
+(`leases_park.rs`, [Parked leases](guards.md#parked-leases)). A holder can be
+asked to release a path (`lease_request`, `leasereq.rs`).
 
-1. A task's `paths` are leased when it is claimed.
-2. The `lease-guard` policy runs before every Edit/Write. Editing a path leased
-   by another task is blocked with a message that names the owner and tells the
-   agent to `link_send` them or request the lease, or, if it needs that task's
-   work first, to `task_wait {on: "tN"}` (Pi: `jg_task_wait`) and stop. The
-   Bash guard's violation message carries the same hint.
-3. Editing a path that no task leases is allowed only if the agent's own task
-   can extend its lease to it without conflict (auto-extend), so unplanned
-   files are still tracked.
-4. Leases are released on `done`, `review`, `blocked` or `retry`.
-5. Symlinks: lease-guard and agent-first check both the path as given and
-   the file a write really lands in (symlink chains and dangling links are
-   followed; for a new file the existing directory prefix is canonicalized).
-   Either one being leased by another task (or, for the lead, outside
-   `.jonggrang/`) blocks the edit. Change-capture records the real target.
-6. Edits that touch several files in one call (Codex `apply_patch`) carry
-   every path in `HookInput::file_paths` (the patch's Add/Update/Delete/Move
-   headers). The sensitive-file, memory, agent-first and lease guards check
-   each one before the tool runs. Lease-guard runs in two passes: it checks
-   every path first, and only then extends the lease to free paths and
-   records their bases. So one foreign path denies the whole call, names that
-   path, and leaves no lease behind. A shell command that pipes a patch to
-   `apply_patch` stays a Bash call (bash-guard still sees it) and also
-   carries `file_paths`.
-7. Overlap (`jg-core/src/glob.rs`): two tasks may not hold overlapping globs.
-   Globs whose literal directory parts agree are compared segment by segment.
-   A `**` segment matches anything from there on. Other segments can only
-   match the same name when their literal prefixes are compatible, so
-   `tests/codex*.rs` and `tests/policies.rs` don't overlap. The check is
-   conservative: it never reports "no overlap" for globs that do overlap, and
-   with a `{a,b}` alternation it falls back to the directory parts.
+Overlap is decided by `jg-core/src/glob.rs`: globs are compared segment by
+segment and the check is conservative (it never says "no overlap" for globs
+that do overlap). Symlinks are resolved, and a multi-file edit (Codex
+`apply_patch`) is checked path by path before anything is leased.
 
-### Bash writes (`bash-guard`)
+### Changesets and the gate
 
-Edit/Write are checked *before* they happen. A Bash command can write
-anywhere, so it is checked *after* the fact, for managed agents only:
+Before a task's first edit of a path, the `change-capture` policy stores
+the file's content (or "absent") as that task's base. `jonggrang diff tN`
+diffs each base against the current file.
 
-- `pre_tool` (Bash) stores a `git status --porcelain -z --untracked-files=all`
-  snapshot (status, size, mtime per path) in
-  `.jonggrang/bash/<agent>.<tool_use_id>.json`.
-- `post_tool` (Bash) takes a second snapshot. For Claude it also runs on
-  `PostToolUseFailure`, which Claude sends instead of `PostToolUse` when a
-  tool call errors (any Bash command with a non-zero exit); without it a
-  failed command's writes were never attributed. Every path that is new in the
-  list or whose status/size/mtime changed counts as changed by the command.
-  - In the agent's own lease, or free: captured like an Edit. The base is the
-    `HEAD` content (`git show HEAD:<path>`, absent if untracked), since the
-    pre-command content was not saved; free paths are added to the lease.
-  - In another task's lease **and named by the command** (path, file name, or
-    a parent directory such as `src/b`): the post_tool hook blocks with a
-    reason telling the agent it modified files leased by `tX`/holder and must
-    restore them, and a `lease.violation` event is emitted. Jonggrang does not
-    revert anything itself (the holder may have uncommitted work there).
-  - In another task's lease but **not** named by the command: most likely the
-    holder edited it concurrently (one checkout, many agents), so only a
-    `lease.suspect` event is emitted.
+`task_done` runs the gate (`accept`, from the project root) and, when it
+passes, commits only the task's paths (`git commit -- <paths>`), plus
+unrecorded changes under its own globs (`gate::changed_paths`) and the
+`Cargo.lock` of a changed `Cargo.toml`. Files changed outside every lease
+make `task_done` refuse ([Files changed outside the lease](guards.md#files-changed-outside-the-lease)).
+The commit message carries the task's goal, the `Context:` / `What:` /
+`Why:` / `Tradeoff:` / `Caveats:` lines and the `Jonggrang-Task`,
+`Jonggrang-Agent` and `Co-authored-by` trailers. Commits are serialised by
+`flock` on `.jonggrang/commit.lock`, and git calls retry while another
+process holds `.git/index.lock`.
 
-Limits, honestly: only git-visible changes are seen (git-ignored files are
-invisible); paths that became clean again (equal to `HEAD`) are not
-reported; a write the command makes through a script without naming the path
-is attributed only via `lease.suspect`; a free path another agent's Bash
-changes at the same moment may be claimed by whichever post_tool runs first;
-the check needs a git work tree.
+A gate that fails in the shared tree runs again in an isolated `git
+worktree` at HEAD with the task's own files copied in
+(`gate/isolate.rs`, `gate/rerun.rs`), so another agent's half-done work
+cannot fail it ([Isolated re-run](guards.md#isolated-re-run)).
 
-## Changesets without worktrees
+### Project memory
 
-Before the first Edit/Write of a path by a task, the `change-capture` policy
-stores the file's current content (or "absent") as that task's base for that
-path. `jonggrang diff <task>` is the diff from each base to the current file
-(new files `--- /dev/null`, deleted files `+++ /dev/null`; a new or deleted
-empty file is listed as `new file <path> (empty)` / `deleted file <path>
-(empty)`).
-`done` commits only the task's touched paths: `git commit -- <paths>`.
-Unrecorded changes under the task's own lease globs are added
-(`gate::changed_paths`): tracked paths that differ from HEAD in the worktree
-or the index (modified, added, deleted, already staged with `git rm`), and
-untracked files that are neither ignored nor build output. No Edit/Write ever
-records a deletion as touched, and a Bash write is lost when its post hook
-never runs; leases are exclusive, so these changes are the task's. The extras
-are listed in a `task.commit_extra` event (`{commit, paths}`). Staged
-deletions skip `git add` (it rejects a path in neither the index nor the
-worktree) and are left staged if the commit fails.
+What agents learn is a graph of markdown files, one node per file, in
+`.jonggrang/memory/nodes/<ULID>.md`, committed in the same commit as the
+task's code (`memory.rs`). Nodes are append-only: a revision is a new node
+that supersedes the old one, so two branches never conflict on memory, and
+`jonggrang memory doctor` reports forks. `task_next` shows the nodes whose
+`about` globs overlap the task's leases. The search index (`mem_nodes`,
+FTS5) is derived and rebuilt when the files change. Details:
+[Memory](memory.md).
 
-Commits are serialised per project with an exclusive `flock` on
-`.jonggrang/commit.lock`, and every index-writing git call retries for up to
-10 s while another git process holds `.git/index.lock`. If the commit still
-fails, the task's paths are unstaged again (`git reset -- <paths>`), a
-`task.commit_failed` event is emitted, and the task stays claimed/running
-with its leases: run `done` again (the gate runs again).
+### Usage
 
-A gate that fails in the shared tree runs again in an isolated tree
-(`jg-core/src/gate/isolate.rs`, `gate/rerun.rs`): a detached `git worktree`
-at HEAD under `.git/jg-gate/<task>-<pid>-<nanos>`, with the task's own files
-copied in from the shared tree (touched paths and changes under its lease
-globs, minus paths another task leases now, plus the `Cargo.lock` of a
-changed `Cargo.toml`) and the `gate.isolate_copy` globs. The run gets the
-`gate.isolate_env` variables. Its result decides the outcome and is stored in
-`GateResult::isolated` (`IsolatedGate`: `passed`, `shared_output`, `dirty`,
-`holders`, `error`) and a `task.gate_isolated` event. `IsolatedTree` removes
-the worktree on drop (`git worktree remove --force --force`, then the dir
-and its own admin dir by hand), so a timeout or a panic cleans up too.
-`GateConfig::load` reads the `gate:` block of `jonggrang.yaml`; a missing or
-bad block gives the default (on). See [guards.md](guards.md#isolated-re-run).
+The hook reads token and cost use from each harness's own session file
+(`jg-hook/src/usage.rs`) and the ledger keeps totals per agent and task
+(`usage.rs`), shown by the board and `jonggrang report`.
 
-Full test suites run at a **barrier**: when no lease is held.
+## jg-hook: hooks and policies
 
-## Link bus
-
-- `link_send(to, body)`, `link_inbox()`, `link_list()` via MCP and CLI.
-  CLI: `jonggrang link send <to> <message...> [--agent NAME]`; `--agent` may
-  come anywhere, put `--` before a message that starts with `-`. Sending to an
-  agent that is not registered still stores the message (it may join later)
-  but warns "no such agent yet".
-- Broadcast: `to` = `*` stores one copy per registered agent except the
-  sender; each reads it as sent to `*`. Team changes (`agent add/stop/rename`)
-  are broadcast from `jonggrang`.
-- Durable: messages stay unread until acknowledged.
-- Delivery:
-  - target agent idle in candi → `agent.prompt` with the batch;
-  - target busy → the `inbox-inject` policy adds the batch as extra context on
-    its next tool call;
-  - target trying to stop → the `stop` policy blocks the stop and shows the batch.
-- Batch wording follows pi-link: `[Link: N message(s) received]` then
-  `From "name":` blocks.
-
-## Hooks
-
-One entry point: `jonggrang hook <event> --agent <kind>` (`claude`, `pi`,
-`codex`, `opencode`: see "Harnesses"). Input is the
-agent's native JSON on stdin. Output is the agent's native decision format.
-
-Universal events: `pre_tool`, `post_tool`, `prompt_submit`, `stop`,
+Every harness calls one entry point, `jonggrang hook <event> --agent
+<kind>`, with its native JSON on stdin; the reply is in its native format.
+Universal events are `pre_tool`, `post_tool`, `prompt_submit`, `stop` and
 `session_start`.
 
-| Policy | Event | From (JS = the old JavaScript line) |
-|---|---|---|
-| `block-secret-commands` | pre_tool (Bash), incl. reading a sensitive file (`cat/less/head/tail/grep/source … .env`, `< .env`) by the same rule as `block-sensitive-files`; for managed agents also env globs (`cat .env*`), `.env` named in inline interpreter code and in git content commands (`show`, `log`, `diff`, `cat-file`, `blame`, `grep`, `archive`). Environment dumps for every session: `env`/`printenv`/`set`/`export`, `declare`/`typeset -x`/`-p`, `compgen -v`/`-e`, any `/proc/*/environ` read, inline interpreter dumps. Words are normalised first (quotes, backslashes, program basename, redirections) and the real program is found past wrappers (`sudo`, `command`, `exec`, `nice`, `timeout`, `xargs`, `env -u X FOO=1`) | JS + new |
-| `block-sensitive-files` | pre_tool (Read/Edit/Write/Grep/Glob). Env files (`.env`, `.env.*`): unmanaged sessions keep the JavaScript line's rule (denied unless git-ignored); **managed agents (`JG_AGENT` set) are always denied**, git-ignored or not, so secrets never enter their context; `*.example`, `*.sample`, `*.template` stay readable | JS + new |
-| `sanitize-output` | post_tool | JS |
-| `commit-convention` | pre_tool (Bash git commit) | JS |
-| `agent-first` (lead may not edit) | pre_tool (Edit/Write), every path of a multi-file edit | JS |
-| `memory-guard` | pre_tool (Edit/Write): `.jonggrang/memory/` is never edited directly (all roles); memory changes only through `task_done` learnings / `mem_add` | new |
-| `lease-guard` | pre_tool (Edit/Write), every path of a multi-file edit | new |
-| `change-capture` | pre_tool (Edit/Write), every path of a multi-file edit | new |
-| `bash-guard` | pre_tool + post_tool (Bash): git-status diff, capture / `lease.violation` (see "Bash writes") | new |
-| `inbox-inject` | post_tool, prompt_submit | new |
-| `stop-gate` | stop: unread messages, claimed/running task not finished (a `waiting` task may stop), scattered `.md` | JS feedback-loop + quality-gate + output-enforcement |
-| `session-start` | session_start: registers the agent (pane from `CANDI_PANE_ID`), orientation incl. `task_wait`, current task (and its wait), project memory, the `jonggrang skill` pointer; an unmanaged session gets only the pointer | new |
-| `report-state` | all: heartbeat to ledger (pre_tool: status only + Pi's reported use, no transcript parse) | new |
+```
+native payload ──normalize──▶ HookInput ──decide (policies)──▶ HookDecision ──render──▶ native reply
+            (harness module)                (decide.rs)                     (harness module)
+```
 
-## Harnesses
+- **Harness registry** (`src/harness/`, one module per CLI): each exports a
+  `Spec` with its tools (`mcp__jonggrang__*` or Pi's `jg_*`), launch args,
+  trust args, `normalize`, `render`, `install` and the strategies that bring
+  hooks and the MCP server to the agent at launch (launch flags, an env
+  variable pointing at a config dir, or project files). Launch files live
+  in `~/.config/jonggrang/harness/<kind>/<bin-hash>/`, never in the user's
+  own harness config; only a harness that takes neither flags nor env gets
+  project files. `jonggrang harness list` shows each harness's status and
+  where its wiring lives. A new harness is one module plus its
+  assets and tests ([Teams: harnesses](teams.md#harnesses)).
+- **Policies** (`decide.rs`, first block wins). For every session:
+  sensitive files (`.env`, never readable by a managed agent), secret
+  commands (environment dumps, reading secret files through Bash), the
+  jonggrang credential stores (`protected.rs`: the bot's forge tokens, the
+  local MCP registry), commit convention, local MCP calls
+  (`localmcp.rs`), output sanitising. For managed agents (`JG_AGENT` set):
+  identity guard, no `git worktree add`, candi scope, the lead may not edit
+  (agent-first), memory guard, lease guard, change capture, bash guard
+  (`bashwatch.rs`: `git status` snapshots before and after each Bash
+  command), the security review guard (`review_guard.rs`), the large-read
+  hint, inbox injection, the stop gate, session start (register,
+  orientation, current task, memory) and heartbeats.
+- Non-security policies fail open on internal errors (a note goes to
+  stderr), so a hook bug never stalls an agent.
 
-`crates/jg-hook/src/harness/` has one module per agent CLI. Each exports a
-`Spec`: `name`, `available`, its tools (`Tools::Mcp {prefix}` or Pi's `jg_`
-tools), pane color, skill note, `launch_args(yolo)`, an optional
-`trust_args(root)`, `normalize` (native payload → `HookInput`), `render`
-(`HookDecision` → native stdout/exit code), `install` (project hook + MCP
-files, for `up --agents`), `installed(root)` (those files are already
-there), `strategies` (how hooks and tools reach the agent at launch, in
-order of preference) and `env_allow` (the secret-looking variables it signs
-in with). `harness::KINDS` lists the available specs. The CLI, the MCP schema,
-`up`, the team-file validation and the skill text all take their
-lists from it, so a new harness is one module plus its strategy, assets and
-tests.
+The user-facing rules and the block messages are in
+[How agents are guarded](guards.md) and [Security](security.md); the full
+threat analysis is the [Threat model](threat-model.md).
 
-Hooks at launch. `harness::launch(kind, root, bin)` returns extra args, pane
-env and the files it wrote. It uses the first `Strategy` that succeeds:
-`Flags` (launch flags pointing at files in `.jonggrang/launch/<kind>/`, or
-inline values), `Env` (an env variable pointing at an extra config there),
-`ProjectFiles` (`install`, the fallback for a harness that takes neither).
-When `installed(root)` is true it returns nothing: the project's committed
-files already wire the harness, and passing both would run every hook twice.
-`orchestrate::agent_launch` wraps it for every spawn (`up`, `agent add`,
-`agent restart`, autoscale): permission args, trust args, launch args, then
-the skill prompt; launch env and the env scrub go into the pane env.
-`.jonggrang/` is git-ignored, and nothing is written to the user's home
-config.
+## jg-link: the link bus
 
-| Harness | Payload / reply | At launch | `up --agents` writes | Launch flags |
-|---|---|---|---|---|
-| claude | Claude Code hook JSON / exit code + JSON | `--settings <dir>/settings.json --mcp-config <dir>/mcp.json` | `.claude/settings.json`, `.mcp.json` | `--dangerously-skip-permissions` (yolo), else `--permission-mode acceptEdits` |
-| pi | the jonggrang Pi extension's payload / serialized decision | `--extension <dir>/jonggrang.ts` | `.pi/extensions/jonggrang.ts` | `--approve` |
-| codex | Claude-shaped hook JSON / `permissionDecision` or `decision: block` | `-c mcp_servers.jonggrang={…}` and `-c hooks={…}` (hooks.json shape inline, nothing written) | `.codex/hooks.json`, `.codex/config.toml` block | approval/sandbox flags, `--dangerously-bypass-hook-trust`; yolo adds the trust override |
-| opencode | plugin V2 / serialized decision | `OPENCODE_CONFIG_DIR=<dir>` (plugins/, opencode.json, package.json) | `.opencode/plugins/jonggrang.ts`, `.opencode/opencode.json` | none (opencode allows every tool) |
+Agent messages are rows in the ledger: `link_send(to, body)` stores one
+(`to = "*"` stores one copy per agent), `link_inbox` reads and acknowledges.
+Messages stay unread until read. Delivery has three paths: an idle agent
+gets the batch as a prompt from the board's round (through candi); a busy
+agent gets it as extra context on its next tool call (`inbox-inject`); an
+agent trying to stop is held by the stop gate until it reads them. Unread
+messages also refuse `task_done`. Batches read
+`[Link: N message(s) received]` then `From "name":` blocks. Team changes
+(joins, leaves, renames) are broadcast from `jonggrang`.
 
-Codex trust: Codex disables a project's `.codex/` layers (our hooks and MCP)
-in an untrusted directory and asks once per directory. Without `--ask`
-(`up`, and always for `agent add` and autoscale), `Spec::trust_args(root)`
-adds `-c projects={"<root>"={trust_level="trusted"},…}` for the root and its
-git root, for that run only. It is one inline-table value because Codex
-splits `-c` keys on `.`. Nothing is written to `~/.codex/config.toml`.
-Codex `apply_patch` normalizes to Edit (Write for a one-file Add) with every
-patched path in `file_paths`.
+## jg-mcp: the team MCP and the operator MCP
 
-Status: codex and opencode were built from their documentation and tested
-with recorded payloads (`crates/jg-hook/tests/fakes/`). They have not been
-run against the real CLIs yet, and neither has their launch wiring (inline
-`-c hooks`, `OPENCODE_CONFIG_DIR`).
+`crates/jg-mcp` is a hand-rolled MCP server: one JSON-RPC 2.0 message per
+line on stdio. Tool failures come back as `isError: true` results so the
+model sees them.
 
-Secrets in the agent env. Panes inherit the candi server's environment, so
-`orchestrate::scrub_env` gives every spawn removal patterns
-(`SECRET_PATTERNS`: `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`,
-`*API_KEY*`, `*_KEY`, `*_PAT`, `*_DSN`, `AWS_*`, `GH_*`, `DATABASE_URL`, plus
-lowercase word forms) and keep patterns (the harness's `env_allow`, the
-team's `env_passthrough:`, the launch's own variables). candi
-(`pane/env_scrub.rs`) removes matching inherited variables at pane creation.
-The patterns travel in the pane env map under the reserved keys `=remove` and
-`=keep`, which can't be real names. `agent.start` (`env_remove`/`env_keep`)
-runs the agent through an `sh -c` wrapper that unsets matches again right
-before `exec`, which covers shell rc exports (the names come from awk
-`ENVIRON`). Against an older server that answers `invalid_env`, jg-runtime
-retries once with blank values instead.
+**Team server** (`jonggrang mcp`, one per agent session): the tools a team
+member uses: `task_*` (next, current, done, wait, block, split, handoff,
+note, get, list; lead: add, cancel), `lease_*`, `link_*`, `mem_*`,
+`review_*` (reviewers), `heartbeat`, and for the lead `agent_*` and the
+candi control tools `pane_*` / `tab_*`, which are scoped to the team's own
+candi space (`tools_pane.rs`). Pi gets the same tools as `jg_*` from its
+extension. `jonggrang skill tools` renders the list from the server's own
+definitions. Each server records the binary it runs; the board marks an
+agent stale when that binary is replaced (`jg-cli/src/restale.rs`,
+[After a reinstall](teams.md#after-a-reinstall)).
 
-Long launch lines. `agent.start` types the launch command (the `sh -c`
-scrub wrapper, the harness and its args) into the pane's shell as one line.
-A tty in canonical mode refuses a line longer than `MAX_CANON`, which is
-1024 bytes on macOS (4096 on Linux), and the scrub patterns plus a skill
-prompt pass that easily. So a command longer than 512 bytes is written to a
-launcher script instead (`platform/agent_launcher.rs`): a random name in
-`$TMPDIR/candi-launch-<uid>/`, a directory candi creates 0700 and refuses
-if it is not private to the user, the file itself 0700. The shell gets a
-short `sh '<script>'` line. The script removes itself and then `exec`s the
-same quoted argv, so the env scrub, agent detection and the pane's agent
-state are unchanged. It holds nothing the typed line would not have held.
-Scripts a shell never ran are swept after a day.
+**Operator server** (`jonggrang mcp --operator`, `operator*.rs`): 53 tools
+for an **outside** agent that drives jonggrang and candi the way the user
+does: projects and sessions, starting and stopping teams, the lead's
+planning tools, boards, reviews, diffs and files, candi workspaces, tabs
+and panes, and `events_wait` (a long-poll over the ledger and candi). It
+runs in a mode (`read-only`, `control` where risky calls need the user's
+confirm in candi, or `full`), sees only the projects in scope, and logs
+every call. The tool table in `operator_spec.rs` is the source of the
+generated [API reference](api.md) and
+[docs/api/jonggrang-api.json](api/jonggrang-api.json); a test fails when
+they drift. Behaviour: [Operator MCP](operator-mcp.md).
 
-## Project memory
+## jg-runtime and candi
 
-What agents learn (decisions, gotchas, conventions, facts, module notes) is
-kept as a small graph **in files committed with the code**, so every branch
-carries its own memory and later tasks start from it.
+### candi
 
-- **One node per file**: `.jonggrang/memory/nodes/<ULID>.md`, markdown with
-  YAML frontmatter: `id`, `kind` (fact | decision | convention | gotcha |
-  module | retracted), `title`, `about` (root-relative paths/globs), `links`
-  (ids), `supersedes` (ids), `by` {agent, task, branch}, `created` (RFC
-  3339); the body is short text + why.
-- **Append-only**: a node is never edited. A revision is a new node that
-  `supersedes` the old one; a tombstone is a `retracted` node superseding
-  it. *Heads* are nodes nobody supersedes; superseding a node that already
-  has a successor is refused (supersede the current version instead).
-- **Why this is conflict-free**: ULID file names are unique (time + 80
-  random bits), and existing files never change. Two branches that each
-  add nodes touch disjoint files, so `git merge` never conflicts on memory.
-  The one semantic conflict, both branches revising the same node, shows up
-  after the merge as a *fork* (one node, two or more heads on different
-  lines); `jonggrang memory doctor` lists forks (exit 1), dangling ids,
-  unparsable files and a git-ignored memory dir. A fork is resolved by a node
-  that supersedes all its heads.
-- **Writing**: `task_done` (MCP, Pi `jg_task_done`, `jonggrang task done
-  --learnings JSON|@file`) takes up to 5 learnings `{kind, title, body,
-  about?, links?, supersedes?}`. They are validated (kinds, one-line title ≤
-  120, body ≤ 2000, relative globs, ids exist, no double supersede, no
-  secret-looking text: `jg_hook::security::looks_secret`) all-or-nothing,
-  written, and recorded as touched by the task, so `finish` commits them in
-  **the same commit as the task's code**. Re-running `task_done` with the
-  same learnings does not duplicate them (same task + kind + title). If the
-  gate fails, the nodes stay with the task and are committed when it is
-  done. `mem_add` records one node mid-task (needs a current task); a human
-  uses `jonggrang memory add` (no task: commit it yourself). Agents cannot
-  Write/Edit memory files (`memory-guard`).
-- **Reading**: `mem_search {query?, path?, limit}` (text and/or `about`
-  overlapping the path, heads only, plus 1-hop linked nodes), `mem_get {id}`
-  (node, links, supersede chain, superseded_by; unique id prefixes work).
-  When a task is claimed (`task_next`, `task current`, `task next --json`
-  field `memory`, the session-start hook) the agent gets "Project memory for
-  these paths": heads whose `about` overlaps the task's lease globs, gotchas
-  first, plus their linked heads, at most ~1500 chars.
-- **Index**: derived, local, in `state.db` (`mem_nodes` + FTS5 `mem_fts`;
-  substring matching if FTS5 is unavailable). It is rebuilt whenever the
-  signature of the node-file listing (names, sizes, mtimes) changes, e.g.
-  after a checkout or merge.
-- **Surfaces**: `jonggrang memory list|show|search|doctor|add`; board key
-  `m` (MEMORY view, ⏎ shows a node). Memory files are invisible to
-  `bash-guard` (it skips `.jonggrang/`), so a tool write is never claimed by
-  another task.
+candi is the terminal workspace: a server holds sessions, workspaces
+("spaces"), tabs and panes with real ptys; clients attach to it. It is a
+fork of herdr 0.9.5, rebranded so it never collides with an installed
+herdr (config `~/.config/candi`, socket `candi.sock`, env `CANDI_*`, no
+update checks) and linked into `jonggrang` as a library:
 
-## Surfaces
+- `jonggrang runtime <candi args…>` is the candi CLI; it and `--version`
+  are routed on argv before clap, so no candi code runs on other paths such
+  as `jonggrang hook`. candi re-executes itself as `<jonggrang> runtime …`.
+- `jonggrang up` starts the session's server when none is listening, builds
+  the team's space (`jonggrang:<project>`) from the team file, and records
+  it in `.jonggrang/runtime.json`. `jonggrang attach` attaches a terminal.
+  Sessions, spaces and moving a team between sessions: [Sessions](sessions.md).
+- Several teams share one session, one space each; candi agent names are
+  unique per space, and jonggrang reaches agents by pane id (`w1:p2`).
+- **Graphics**: pane apps can draw images with the kitty graphics protocol.
+  Each attaching client probes its own terminal (a kitty `a=q` query, then
+  DA1; environment variables as a fallback, `graphics_detect.rs`) and gets
+  graphics only when its terminal is `kitty`-capable
+  ([Images in panes](images.md)).
+- **Remote attach**: `jonggrang attach --remote <target>` runs candi's thin
+  client against a host over SSH, or over the tunnel through
+  `jonggrang tunnel ssh-shim` ([Remote teams](remote.md)).
+- jonggrang-specific UI in candi (the agent pane menu, hidden agents,
+  operator confirm prompts, the "New tab" chooser, Sessions…) runs the
+  `jonggrang` binary; candi stores no jonggrang state.
 
-- **CLI** first. Every TUI action calls the same functions as the CLI.
-- **`jonggrang up`** (starting the session's candi server if needed, see "One
-  binary") builds one candi workspace `jonggrang:<project>` from the team
-  (see "Team"): one candi tab per team tab, agent panes arranged by the tab's
-  layout preset, and the board pane (36% of the tab) running `jonggrang
-  board` with the same `JG_ROOT` and candi socket. `runtime.json` records the
-  socket, session, workspace, board pane and the team config used. Pane titles come from
-  `pane.report_metadata` (source `jonggrang`): `worker-1 · claude · t1 Todo
-  store`, `board`. Each agent's kickoff (role, loop, tool names) is stored
-  as pending in the ledger (`meta` key `kickoff:<agent>`) before the agent
-  starts. Agents are tracked by **pane id**, never by candi agent name
-  (candi may drop the name, e.g. after Claude's trust dialog): ready =
-  `agent.get <pane>` reports status `idle` or `done` (Pi says `done` when
-  waiting), no pending launch, and `interactive_ready` (or, when candi
-  dropped the managed name, a detected agent in the pane). Then `up`
-  re-asserts the name (`agent.rename`, failure ignored) and prompts by pane
-  id, retrying `agent_not_ready`/`agent_not_found` for up to 90 s. The
-  pending kickoff is taken atomically by whoever sends it; if `up` cannot,
-  it stays pending and the board/watch sends it as soon as the pane is ready,
-  before any link delivery or nudge. So it reaches every agent exactly once
-  (`agent.kickoff` event).
-- **`jonggrang board`** (ratatui) and **`jonggrang watch`** (plain text) run
-  the same orchestrator round (`jg-cli/src/engine.rs`): live statuses from
-  candi; reclaim (a claimed/running task whose assignee's pane is gone, or
-  whose assignee has been silent for 10 min and is not seen working (never
-  for a `waiting` task), goes back to `queued` with note `assignee <name>
-  gone` and a `task.reclaimed` event); wake waiting tasks whose wait ended
-  and break wait deadlocks (see "Waiting"); send the lead one batched board
-  update; send pending kickoffs; deliver stored wake-up prompts; deliver link
-  messages to idle agents; nudge idle
-  workers toward a ready task once per task revision (`agent.nudged` events,
-  written only after candi accepted the prompt, so a refused nudge is retried
-  next round and several boards do not repeat it). A nudge is offered only
-  for a task `task_next` would hand out right then: dep-ready, no lease
-  overlap with another task, ready tasks and leases re-read for each agent;
-  a task reserved for an agent that is gone is offered to anyone, as in
-  `task_next`. Nudges do not depend on a lead (`lead: none` teams too).
-  A nudge holds its task for the nudged agent for 120 seconds, or until that
-  agent is gone or has another task, so a second idle agent is not sent to
-  the same task. Keep pane titles current.
-  "Idle" means candi status `idle` or `done`; prompts go by pane id.
-  `link list` shows the same live statuses as the board (`gone` for a closed
-  pane). `watch` exits when all tasks are done;
-  `board` shows a "✔ all done" banner. A waiting task shows `◔` (light
-  blue) and `⏳t2` before its title; the detail panel / narrow strip show
-  `waiting on t2 (reason) since 3m`; `status` shows the same (and
-  `status --json` a `wait` object per waiting task and `deadlock`). Pane
-  titles mark a waiting task with `◔`. Board keys: `j/k` select, `⏎` focus
-  the worker's pane, `d` diff, `f` the task's file in the viewer, `D` diffs,
-  `r` retry, `b` block (tells the worker), `l` links, `m` project memory,
-  `[`/`]` select an agent, `a` add one, `x` stop it (confirm), `n` rename it,
-  `y` cycle its tab's preset, `?` help, `q` quit; detail panel at ≥ 100
-  columns. The agent keys call `agentcmd`, `rename` and `relayout`, the same
-  functions as the CLI, and the board repaints afterwards (they print).
-- **Files**: the built-in read-only viewer in its own candi tab, see "Files".
-- **TUI** later, inside candi (plugin pane): board, per-task diff, review notes
-  that become link messages.
-- **Previews**: anoa (headless browser, MCP + `/view` stream) and pen.dev (MCP,
-  `.pen` files) are attached per task through `preview`.
+### jg-runtime
 
-## Team
+`crates/jg-runtime` is the typed client for candi's socket API
+(newline-delimited JSON over a Unix socket, one connection per call). It
+never reads `HERDR_*` variables, so a herdr pane cannot redirect it.
+`layout.rs` is a pure planner: `plan(preset, n, board)` returns the splits
+`up` and `jonggrang layout` apply. `live.rs` turns candi's agent states into
+liveness (idle, working, gone) for the board. Every program-facing method
+is listed in [Agent control](agent-control.md#candi-socket-api).
 
-`jonggrang.yaml` (`jg-cli/src/team.rs`): `max_agents` (default 6, the lead
-included; at least the agents listed), `tabs` (`name`, `kind`
-agents|files|git, `layout` preset, `board` right|bottom|none on exactly one
-agents tab), `agents` (`name`, `role`, `harness`, `tab`) and
-`env_passthrough` (secret-looking variable names or `*` globs agents still
-get; see "Harnesses", secrets in the agent env). Unknown fields
-and bad values are errors with the line. `up` picks the config with
-`team::choose`: `--config project|global|<path>` wins; else the project file
-and `$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml` (default `~/.config/…`) →
-asked on a terminal, project without one; one of them → it; none → the lead
-alone (the built-in example). `--lead`/`--workers` replace the agents and
-raise `max_agents` to fit.
+## jg-view: files, changes, git, issues
 
-Layout is a pure planner (`jg-runtime/src/layout.rs`): `plan(preset, n,
-board)` returns splits of member 0's pane (board first). `up` splits new
-panes; `jonggrang layout <tab> [preset] [--board] [--save]` and the team
-changes below rearrange a running tab with `orchestrate::apply_tab_layout`:
-park every pane but the first in a new tab, then `pane.move` them back in
-plan order. Pane ids and processes survive, so the ledger is untouched.
+`jonggrang files` is a ratatui viewer built into the binary
+([Files and git](files-and-git.md)): a gitignore-aware tree with git
+status marks, a code view with syntax highlighting and change markers, a
+markdown preview, a `Changes` view (working tree vs HEAD), a lazygit-style
+`Git` view (the one part that writes: stage files, hunks and lines, commit,
+branches, stash, push and pull) and an `Issues` view. The viewer never
+calls gh or glab: the issues view runs `jonggrang --json issues …` on a
+thread and reads typed replies. State is in `app::App` and `draw::draw` is
+pure, so views are snapshot-tested with ratatui's `TestBackend`.
 
-A running team changes with `jonggrang agent add` (spawn beside the tab's last
-agent with the same kickoff as `up`, register `starting`, re-layout; refused
-at `max_agents` unless `--force`), `agent stop` (close the pane, mark the
-agent `gone` with no pane, requeue its task by the board's reclaim rule,
-re-layout; the lead needs `--force`) and `agent rename`. `--save` writes the
-team file `up` used (`Team::active_path`). The lead's tools `agent_add`
-`{role, harness, name?, tab?}`, `agent_stop {agent}` and `agent_rename`
-(MCP, and `jg_agent_*` in the pi extension) are refused for any other role.
-`jg-mcp` must not depend on `jg-cli`, so they run the jonggrang binary itself
-(`std::env::current_exe()`: `jonggrang agent add|stop … --json`) and return
-its result; they never pass `--force`, so `max_agents` is a hard cap for the
-lead (refusal: `team is at max_agents (N); stop an idle agent or raise
-max_agents`). The lead starts alone and its kickoff tells it to add workers
-sized to the parallel work, up to `max_agents`, and to stop idle ones when the
-queue is empty.
+## jg-cli: the binary
 
-Hidden agents. `jonggrang agent hide <agent>` moves the agent's pane to a
-background `hidden` tab in the team's workspace (created on demand) and
-re-lays out the team tab without it; `agent show <agent>|--all` moves it back
-to the team tab it came from and re-lays that tab out. The pane id and the
-process survive, so a hidden agent is still live: it keeps its task and
-leases, receives link messages, counts toward `max_agents`, and the board's
-nudge and reclaim rules treat it like any other agent. The ledger records
-only the origin tab (`meta agent.hidden.<id>` → tab; `hidden_agents()` lists
-them), `agent list` marks them `hidden`, and the board shows such agents as
-`hidden` (`h` toggles, `o` opens the agent menu). The lead may hide and show
-agents with the CLI. In candi,
-`ctrl+b i` hides the focused agent pane, `ctrl+b I` opens a picker of hidden
-agents to show, and the pane menu (right-click, `ctrl+b m`, `shift+F10` or
-Menu) has "Hide agent pane" and "Hidden agents ▸". The client finds hidden
-agents from its snapshot: agents in a tab labeled `hidden` whose pane is in the
-same project. Every command runs the jonggrang binary (`current_exe`), so
-candi itself stores no jonggrang state.
+`crates/jg-cli` wires everything into the `jonggrang` command
+([Commands](commands.md); `jonggrang <command> --help` is the contract).
 
-## Files
+### Setup and teams
 
-`jonggrang files` is a file viewer built into the `jonggrang` binary
-(crate `jg-view`, ratatui + crossterm; read-only except the Git view):
+- **Onboarding** (`onboard/`, `wizard.rs`, `globalsetup.rs`): the guided
+  setup that writes the global team file
+  `~/.config/jonggrang/jonggrang.yaml` ([Onboarding](onboarding.md)).
+- **Team file** (`team.rs`, `team/`): `jonggrang.yaml`: tabs, agents,
+  placement, autoscale, watchdog, review lanes, automations, CI, forge,
+  notifications ([Teams](teams.md)).
+- **Project set-up** (`setup.rs`): `up` creates `.jonggrang/` and the team
+  file on first use. Hooks reach agents at launch
+  (`orchestrate::agent_launch`: permission args, trust args, harness launch
+  args, the skill prompt, the env scrub that removes secret-looking
+  variables from the pane environment).
+- **`up` / `down`** (`orchestrate.rs`): build or close the team's space,
+  spawn agents with their kickoff, lay out tabs (`placement.rs`,
+  `relayout.rs`, `compact.rs`). Agents are tracked by pane id.
+- **Agents** (`agentcmd.rs`): `jonggrang agent add|stop|restart|forget|
+  prune|hide|show|place|rename`, also the lead's `agent_*` tools.
+- **Skill** (`skill.rs`, `assets/skill/`): the agents' playbook lives only
+  in the binary (`include_str!`); tests fail when a tool, a CLI command or a
+  quoted block message drifts from the code.
 
-- **Tree** (left): the project root, folders listed lazily on expand,
-  `.gitignore`/hidden files skipped (via the `ignore` crate; `.` shows them,
-  `.git` never), git status marks per file (`M`/`A`/`U`/`D` from
-  `git status --porcelain=v1 -z`; folders get a `•` in the merged color),
-  fuzzy file finder (`Ctrl+P`, or `/` in the tree).
-- **Viewer** (right): syntax highlighting (syntect's bundled syntaxes,
-  `base16-ocean.dark` foreground colors, pure-Rust `fancy-regex`; highlighted
-  incrementally, plain above 50 000 lines or 2 000-column lines), line
-  numbers, change markers vs HEAD in the gutter (`git diff -U0`), `j/k`,
-  PgUp/PgDn, `g/G`, mouse wheel, `w` soft wrap, `←/→` sideways, `/` search
-  with `n/N` (smart case). Folders, binaries (NUL in the first 8 KiB), files
-  over 2 MiB and images (format, pixel size, bytes) show a notice instead.
-- **Markdown** (`.md`, `.markdown`, `.mdx`) opens rendered (pulldown-cmark →
-  ratatui lines at the pane width: headings, emphasis, strikethrough, lists,
-  task lists, quotes, highlighted fenced code, tables, links as text + url,
-  rules); `m` toggles the source. The project README opens at start.
-- **Changes**: header tabs `1 Files` / `2 Changes` / `3 Git` (number keys;
-  `D` toggles 1-2; `--diffs` starts there): the changed files and the diff of
-  the selected one (working tree vs HEAD, the empty tree before the first
-  commit; untracked files show as all added). `d` shows one file's diff in
-  the files view. A new top-level view is a `Mode` variant plus an entry in
-  `jg_view::app::VIEWS`.
-- **Git** (`3 Git`, `jonggrang git [--here]`, a `git` tab in the session):
-  the one part of the viewer that writes. Lazygit-style panels (status with
-  upstream ↑/↓ and merge/rebase state; files as Staged / Changes / Untracked
-  / Conflicts, tree or flat; branches; stash; a `--graph --topo-order` log
-  with box-drawing lanes, ref chips and the jonggrang task + agent of `tN:`
-  commits, from the ledger's assignee or `Co-authored-by`) and a preview of
-  the focused item. Hunk and line staging builds a one-hunk patch (context
-  kept, CRLF and `\ No newline` byte-exact) for `git apply --cached
-  [--reverse]` / `git apply --reverse` (discard); new, deleted, renamed,
-  binary and untracked files stage whole. Commits are plain `git commit -F -`
-  with the user's identity (the commit-convention policy is an agent hook,
-  not a git hook). Every destructive action asks first; commands run with
-  `GIT_EDITOR=true`; push/pull/fetch run on a thread with
-  `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode`, failures in a dismissable
-  panel (auth failures suggest `gh auth login` / ssh setup); a rejected push
-  offers pull or `--force-with-lease`, a non-fast-forward pull rebase or
-  merge. Auto-refresh polls the mtimes of the index, HEAD and refs.
-- Git status, the tree and the open file refresh every 2 s; git runs with
-  `--no-optional-locks`, so the viewer never contends with agents.
-- **Layout**: always-visible hint bar (the board's greedy-wrap helper, now
-  `jg_view::hints`), `?` help, `Tab` switches focus; below 90 columns only
-  the focused pane shows. `file:LINE[:COL]` opens the file scrolled to that
-  line with the tree still rooted at the project root (a target outside the
-  root roots the tree at its folder).
-- **`jonggrang files [path] [--diffs] [--here]`**: inside the jonggrang candi
-  session (`CANDI_PANE_ID` set, `.jonggrang/runtime.json` names a live
-  workspace on the same socket) it works with tabs of the team's workspace
-  (`tab.list` / `tab.focus` / `tab.create`, then `exec <jonggrang> --root
-  <root> files --here …` in the new tab's pane, so quitting the viewer closes
-  the tab): no path → focus the `files` tab (or create it); a path →
-  always a new tab `files:<name>`; `--diffs` → focus or create `diffs`.
-  Anywhere else (or with `--here`) the viewer runs in the current terminal. It needs no initialised project.
-- **`jonggrang up`** opens a second tab `files` with the viewer at the project
-  root, unfocused, so the agents tab stays in front (`--no-files` skips it; a
-  failure is a warning).
-- **Issues** (`Mode::Issues`, `crates/jg-view/src/issues*.rs`): the viewer
-  never calls gh or glab. It runs `jonggrang --json issues list|show|pickup|pr`
-  in a background thread and reads the reply types of `jg_view::issues`,
-  which jg-cli (`crates/jg-cli/src/issues*`) builds from the forge CLI. See
-  [Issues](issues.md).
-- **Board**: `f` opens the selected task's first touched file that still
-  exists, else the literal prefix of its first lease glob (`src/todos/**` →
-  `src/todos`), else the `files` tab; `D` opens `diffs`. Both only work inside
-  the session (the board never takes over its own terminal) and report in the
-  flash line.
+### The board and the orchestrator
 
-Automations (`jg-cli/src/automate.rs`): the optional `automations:` list of
-rules `{name, on, do, …}`. Triggers are `gate_failed` (`count`),
-`task_blocked`, `every` (`interval`) and `all_done`. Actions are `add_task`
-(a `<task>-fix` task with the source's paths, role, agent and gate),
-`message` (`to`, `text`, from `jonggrang`) and `run` (`command`, `sh -c` in
-the background, `automation.run` event on exit). The board's engine calls
-`automate::tick` every round after autoscale. A firing is recorded as an
-`automation.fired` event keyed by rule + trigger key, and the fired keys are
-read back from the ledger, so a rule fires once per key across board
-restarts and several boards. Validation names the line, like the rest of the
-team file.
+`jonggrang board` (TUI, `tui.rs`) and `jonggrang watch` (plain text) run the
+same round (`engine.rs`) every couple of seconds:
 
-Session report (`jg-cli/src/report.rs`, `jonggrang report`): built from the
-event log and the task list only. The window is the last `up` (its burst of
-`agent.started` events), `--since <seq|RFC3339|duration>` or `--all`.
-Output is a text table, the global `--json`, or `--html FILE` (one
-self-contained page). Older events name agents by display name and newer
-ones by id; `name_map` folds both.
+1. read live agent states from candi;
+2. reclaim tasks whose assignee's pane is gone or that has been silent too
+   long (never a waiting task);
+3. wake waiting tasks and break wait deadlocks;
+4. send the lead one batched `[jonggrang] board update`;
+5. send pending kickoffs and wake-up prompts; deliver link messages to idle
+   agents;
+6. nudge each idle worker toward a task `task_next` would hand it;
+7. prompt idle reviewers with an unclaimed review (`reviewflow.rs`);
+8. autoscale (`autoscale.rs`), the watchdog for stuck agents
+   (`watchdog.rs`), stale binaries (`restale.rs`), automations
+   (`automate.rs`), CI reactions (`ci.rs`), notifications (`notify.rs`).
 
-## Setting a project up
+Every step that prompts an agent records an event only after candi
+accepted the prompt, and cursors advance by compare-and-set, so several
+boards (or a restarted one) never send twice.
 
-`jonggrang up` (`setup::auto_init_with`; with `--no-start` and no wizard,
-`setup::set_up`, which also reports) creates `.jonggrang/` (state database,
-git-ignore lines) and the team file, and runs the `install` of each listed
-harness that needs project files (`--agents`; `up --no-start` defaults to
-claude,pi): Claude hooks (`.claude/settings.json`) and `.mcp.json`, the Pi
-extension, Codex `.codex/hooks.json` + `.codex/config.toml`, and the opencode
-plugin + `.opencode/opencode.json`. These project files are for people who
-run a bare harness outside `up`. Agents started by jonggrang get the same
-wiring at launch (see "Harnesses"). Hook commands call the bare command
-`jonggrang` when `jonggrang` on `PATH` resolves (canonical path) to the
-running binary, else its absolute path. `jonggrang up` (and `task add` /
-`task import`) sets the project up first when it has no
-`.jonggrang/state.db`, saying so in one line on stderr. That set-up writes
-harness files only for kinds that cannot take them at launch
-(`harness::needs_project_files`; none today). The Claude settings (project
-or launch) also get `permissions.allow` `Bash(<bin> skill:*)` (an older rule
-for another binary path is replaced), so reading the skill never prompts,
-even with `up --ask`. `doctor` reports hooks as "passed at launch" when the
-project files are absent.
+### Branches, issues, forges, CI and the bot
 
-## Spaces: one team per candi workspace
+- **Branches** (`clone.rs`): `jonggrang branch <name>` runs an isolated
+  team on its own branch in a worktree beside the repository
+  (`<repo>.clones/<slug>`), with its own ledger and candi space
+  ([Branches](branches.md)). This is the only place jonggrang uses a
+  worktree.
+- **Forges** (`forge.rs`, `forge/`): GitHub through `gh` or GitLab through
+  `glab`, picked from the team file or the `origin` remote
+  ([Forges](forges.md)). Every forge feature goes through the `Forge` type.
+- **Issues** (`issues.rs`, `issues/`, `github.rs`): list and show issues,
+  `pickup N` starts a branch team whose lead plans the issue, `pr N` pushes
+  and opens a pull request when its tasks are done (it never merges);
+  `task import` turns issues into tasks ([Issues](issues.md),
+  [GitHub issues](github.md)).
+- **CI reactions** (`ci.rs`, `ci/`): the board watches CI runs of pushed
+  commits and turns a failed job into a fix task ([CI](ci.md)).
+- **Bot** (`bot.rs`, `bot/`): `jonggrang bot run` polls the forge as its own
+  account, takes commands from issue assignments and `@mentions` by users
+  with write access, and runs them with its own credentials, which no agent
+  can read ([Bot](bot.md)).
 
-A candi session can hold several teams, one per workspace ("space"): two
-projects started in one session each get their own workspace, each with its
-own lead, workers, reviewer and board. Nothing is shared between them:
+### Other commands
 
-- `runtime.json` records the team's workspace; the ledger records every
-  agent's workspace (`meta agent.ws.<id>`, set by `up`, `agent add` and
-  restart).
-- candi agent names are unique **per workspace** (`agent_name_conflicts`
-  only looks at the target pane's workspace), so every team keeps a plain
-  `worker-1`. A bare name still resolves when it is unique in the session;
-  `<workspace_id>/<name>` (e.g. `w2/worker-1`) picks one workspace's agent
-  (`resolve_agent_target`, `resolve_terminal_target`). Names cannot contain
-  `/`, so the old API is unchanged. `orchestrate::candi_name` prefixes the
-  project (`jonggrang2-worker-1`) only when the name is taken in our own
-  workspace, or by an older candi that keeps names unique per session.
-- jonggrang reaches agents by pane id (`w1:p2`, which names the workspace),
-  never by a bare name.
-- Every tab lookup (`agentcmd::all_tabs` / `open_tab`, `layout`) lists only
-  the team's workspace: the `hidden` tab is per workspace, and `agent hide
-  --all` / `show --all`, `compact`, `layout`, board placement, kickoffs and
-  nudges never touch another team's tabs or panes.
-- `jonggrang clone` teams run in their own session (`<repo>-<name>`), so
-  they are isolated already.
+- **Notifications** (`notify.rs`): board events become a candi toast with a
+  sound and an OS notification, deduplicated and batched
+  ([Notifications](notifications.md)).
+- **Review lanes**: `security.rs` (the pinned security-audit skill) and
+  `e2elane.rs` (`jonggrang e2e review`).
+- **Sessions and projects** (`session.rs`, `projects.rs`): moving a team to
+  another session, the recent-projects list.
+- **Remote** (`remote.rs`, `localmcp.rs`): `attach --remote`, saved
+  machines, and local MCP servers for remote teams
+  ([Local MCP](local-mcp.md)).
+- **Update** (`update.rs`): `jonggrang update` replaces the binary with a
+  checksum-verified GitHub release ([Update](update.md),
+  [Release](release.md)).
+- **Doctor and report** (`doctor.rs`, `report.rs`): machine checks, and a
+  session report from the event log.
+- **e2e** (`e2e.rs`, `e2e/`): the end-to-end runner (see [Testing](#testing)).
 
-## Clones
+## jg-tunnel: remote access
 
-`jonggrang clone [name]` (`jg-cli/src/clone.rs`) runs an isolated team on a
-fresh branch. It runs `git fetch origin`, takes origin's HEAD branch (`git
-ls-remote --symref origin HEAD`; without origin, local `main`/`master`), and
-runs `git worktree add -b clone/<name> <repo-parent>/<repo>.clones/<name>
-<base>`. It then sets the project up and runs `orchestrate::up` there with `--session
-<repo>-<name>`. The clone is its own project root: a fresh ledger, its own
-session, the committed memory from the checkout. Files that set-up generated in
-the clone are listed in `.jonggrang/clone-generated.json`, so `close` does
-not count them as the user's changes while they are unchanged. `clone list`
-reads `git worktree list --porcelain` for `refs/heads/clone/*`; `main_repo()`
-goes through `--git-common-dir`, so every subcommand works from inside a
-clone. `clone close` pushes (`git push -u origin clone/<name>`) or, after a
-confirmed warning that lists uncommitted changes, drops the worktree. It
-sends `server.stop` to the session and runs `git worktree remove --force` +
-prune; the branch stays. Run from inside the clone's own session, the
-worktree goes first, because stopping the server ends the calling pane.
+`jonggrang tunnel` gives other machines, phones, SDK clients and embedded
+devices access to a host's teams with no sshd, no open port and no public
+address ([Tunnel](tunnel.md)). The client-facing wire is
+[Client protocol 1](protocol.md).
 
-## Agent skill
+![Client architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh or the lite transport; the daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream.](img/architecture.svg)
 
-The agents' playbook lives **only in the binary**: nothing is installed into
-the project (no `.claude/skills/`, no `.pi/skills/`). Sources:
-`crates/jg-cli/assets/skill/` (`SKILL.md` = the playbook, `hooks.md`,
-`cli.md`, `lead.md`, `memory.md`), embedded with `include_str!`; the `tools`
-topic is rendered at run time from `jg_mcp::tool_defs()` plus the `jg_` tools
-the Pi extension registers (parsed from its source), so it cannot drift.
+- **Transports**: **iroh** (`lib.rs`): QUIC between two ed25519 keys, hole
+  punching, relay fallback that sees only ciphertext; one endpoint per host
+  and per client device, one ALPN per stream kind. **Lite** (`lite.rs`,
+  `tunnel up --lite`, port 7394): plain TCP or WebSocket on a LAN or VPN
+  with a `Noise_IK` handshake on the same device key, for devices that
+  cannot run iroh; it carries the operator and pair streams.
+- **Pairing** (`daemon.rs`): `tunnel pair` prints a ticket (`jgt1…`) and a
+  one-time code; the device sends the code, a human approves it (in the
+  terminal or in candi), and its id is added to `devices.json` with a mode
+  and an optional expiry. `tunnel join` is the client side.
+- **Modes** (`mode.rs`): `read-only`, `control`, `full` decide which stream
+  kinds a device may open and which operator tools it gets; `revoke` and
+  `mode` close the device's open connections at once.
+- **Stream kinds** (`proto.rs`, each its own ALPN, header `JGT\x01`):
+  `operator` (an operator MCP server per stream), `term` (`jonggrang attach`
+  in a pty, `term.rs`), `pair`, and the internal `candi`, `exec`, `fwd`
+  (reverse unix sockets for local MCP, `fwd.rs`) and `ssh` (to the host's
+  sshd, for `tunnel connect --ssh`).
+- **Files and control** (`store.rs`, `ctl.rs`, `keys.rs`): the `tunnel/` dir
+  in jonggrang's config dir holds `host.key`, `device.key`,
+  `devices.json`, `machines.json` and `tunnel.log`; the daemon's control
+  socket answers `status`, `pair`, `reload` and `stop`.
+- **Client side**: `ssh-shim` (`client.rs`) is the ssh-compatible program
+  candi's remote attach runs over iroh; `tunnel connect --operator` pipes
+  stdio MCP to a remote operator server. The CLI half (service install,
+  approvals, `~/.ssh/jonggrang.conf`) is `jg-cli/src/tunnel.rs`.
+  Access-granting commands refuse to run as an agent.
 
-- `jonggrang skill` prints the playbook (mental model, tool names for Claude
-  and Pi side by side, work loop, situation → action table, messages, memory,
-  what never to do, lead summary, read-only CLI); with `JG_AGENT` set it
-  starts with a "you are X, use these tool names" line. `jonggrang skill
-  <topic>` (tools, hooks, cli, lead, memory) prints a reference; `--list`
-  lists topics; `--json` wraps them. It needs no project (handled before root
-  resolution), so it works from any cwd.
-- Delivery: `up` starts every agent with `--append-system-prompt "<one line:
-  you are in a jonggrang team; before anything else run `jonggrang skill` and
-  follow it; `jonggrang skill <topic>` for details>"` (Claude Code and Pi take
-  the same flag; candi shell-quotes each argument, the line has no control or
-  quote characters). The session-start hook context (managed and unmanaged
-  sessions), the kickoff and the MCP server instructions carry the same
-  one-line pointer (`jg_hook::skill_pointer`). The command is `jonggrang
-  skill`, or the absolute binary path when `jonggrang` on PATH is not this
-  binary.
-- Tests (`jg-cli/src/skill.rs`) fail when an MCP tool, one of its parameters
-  or a Pi `jg_` tool is missing from the playbook/tools topic, when a quoted
-  `jonggrang …` command no longer parses, when a block message quoted in
-  `hooks.md` no longer exists in the hook code, or when the text would trip
-  `sanitize-output`.
+## SDKs
 
-## Tunnel
+Programs reach a host through the tunnel daemon and speak client protocol
+1: pairing, the operator API and the terminal stream
+([SDKs](sdk.md), [Build a client](build-a-client.md)).
 
-`jonggrang tunnel` ([Tunnel](tunnel.md)) is remote access over iroh, no
-sshd. The pieces:
+![SDK family: over iroh the Rust jonggrang-sdk (also on Linux RISC-V and ARM) and the ESP32 firmware; over lite the TypeScript, Python and C SDKs and the Rust SDK's lite client; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
 
-- `crates/jg-tunnel`: `proto` (stream kinds, one ALPN each, the `JGT\x01`
-  header), `keys`, `store` (the `tunnel/` dir in the jonggrang config dir:
-  `host.key`, `device.key`, `devices.json`, `machines.json`, `tunnel.log`),
-  `mode` (what `read-only`/`control`/`full` may open and exec), `wire`
-  (request lines and exec framing), `daemon` (accept loop, per-connection mode checks,
-  pairing offers, closing a device's connections on revoke/mode/expiry),
-  `ctl` (the daemon's unix control socket: `status`, `pair`, `reload`,
-  `stop`), `client` (the ssh-compatible `ssh-shim`, the ssh `ProxyCommand`;
-  `join` is in `daemon`), `fwd` (reverse unix sockets for local MCP). `proto`,
-  `keys` and the framing do not use iroh, for a later embedded transport.
-- `crates/jg-cli/src/tunnel.rs` (+ `tunnel/`): the CLI; `approve.rs` asks
-  the `tunnel pair` terminal and an attached candi client (the operator
-  confirm broker) at once; `service.rs` writes the systemd user unit or
-  launchd agent; `ssh_config.rs` owns `~/.ssh/jonggrang.conf`. The
-  access-granting commands refuse `$JG_AGENT`.
-- `attach --remote <machine>` (`jg-cli/src/remote.rs`) picks iroh for a
-  joined machine and calls `candi::set_remote_tunnel_program([<exe>,
-  "tunnel", "ssh-shim"])`; candi's `remote/attach/tunnel.rs` then runs only
-  plain `jonggrang runtime …` commands through that program (no seeding, no
-  managed ssh config). Local MCP opens its own in-process iroh link
-  (`remote/localmcp.rs`, `localmcp::Tunnel`) for `mcp-forward` exec
-  requests and fwd streams; drops are `jonggrang-drop dir|put` exec
-  requests the daemon answers itself.
-- Tested by the jg-tunnel tests (relays off, in-process daemons),
-  `jg-cli/src/tunnel/attach_test.rs` (the built shim against a sandbox
-  candi session) and the e2e scenario `tunnel` ([e2e/37-tunnel.yaml](../e2e/37-tunnel.yaml)).
+| SDK | Where | Transports | How it reaches a host |
+|---|---|---|---|
+| `jonggrang-sdk` | `crates/jonggrang-sdk` | iroh, lite | `Client::pair` by ticket or `pair_lite`, then operator calls and the terminal |
+| `jonggrang-sdk-core` | `crates/jonggrang-sdk-core` | lite (sans-I/O) | `no_std` frames, modes, pairing, the Noise handshake; the caller moves the bytes |
+| C | `sdk/c` | lite | C99 for ESP32 (ESP-IDF, Arduino), POSIX and small MCUs; `jg_op_<tool>` per tool |
+| TypeScript | `sdk/ts` | lite (WebSocket, TCP) | browsers, Node, Bun, Deno |
+| Python | `sdk/python` | lite (TCP, WebSocket) | asyncio and sync clients |
+| ESP32 firmware | `sdk/esp32-iroh` | iroh | `jonggrang-sdk` with pure-Rust TLS on std ESP-IDF |
 
-## Not in scope yet
+The typed operator methods of every SDK are generated from
+[docs/api/jonggrang-api.json](api/jonggrang-api.json), which the operator
+server itself produces, so the SDKs cover every tool and a test fails when
+one is missing.
 
-Web dashboard; browser and embedded tunnel clients. Codex and opencode run end to end against the
-real CLIs (the adapters and their launch wiring exist but have only been
-tested with recorded payloads and generated command lines). Remote (SSH)
-attach end to end: the remote command lines are unit-tested, but no real SSH
-session has been run.
+## Testing
+
+- **Unit and integration tests**: `cargo test --workspace`; candi's own
+  with `cd candi && cargo test --lib`. Tests that need candi use a fake
+  socket server (`jg-cli/src/fakecandi.rs`) with responses captured from a
+  real session (`jg-runtime/src/fixtures.rs`); harness payloads are
+  recorded fakes (`crates/jg-hook/tests/fakes/`); the viewer and board are
+  snapshot-tested.
+- **End to end**: `jonggrang e2e run` runs the scenarios in `e2e/*.yaml`,
+  each in a throwaway sandbox with its own candi session, real panes, real
+  MCP servers, real gates and commits, fake harnesses by default and real
+  ones with `--real` ([E2e](e2e.md)).
+- **Tunnel and SDKs**: the jg-tunnel tests run in-process daemons with
+  relays off; each SDK has its own tests against a host
+  ([SDKs: tests](sdk.md#tests)).
+- **Validation**: the end-to-end red-team of the guards is recorded in the
+  [Threat model](threat-model.md#red-team-results).
