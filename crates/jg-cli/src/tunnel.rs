@@ -53,6 +53,12 @@ pub enum TunnelCmd {
         /// No relay at all: direct connections only (LAN).
         #[arg(long, conflicts_with = "relay")]
         no_relay: bool,
+        /// Do not announce this host on the LAN (local network discovery,
+        /// mDNS). By default devices on the same network find the host by
+        /// its node id alone, without the internet; turn it off on public
+        /// Wi-Fi.
+        #[arg(long)]
+        no_mdns: bool,
         /// Accepted for older service units: the ssh stream is on by default.
         #[arg(long, hide = true, conflicts_with = "no_ssh")]
         ssh: bool,
@@ -135,6 +141,10 @@ pub enum TunnelCmd {
         /// ~/.ssh/config. Without it the block is only printed.
         #[arg(long)]
         ssh_config: bool,
+        /// Do not look the host up on the LAN (local network discovery,
+        /// mDNS); env JONGGRANG_NO_MDNS=1 does the same for every client.
+        #[arg(long)]
+        no_mdns: bool,
     },
     /// Connect to a saved tunnel machine's stream. `--ssh`: pipe stdin and
     /// stdout to the host's sshd, for ssh's ProxyCommand
@@ -152,6 +162,10 @@ pub enum TunnelCmd {
         /// can drive the remote host (docs/protocol.md).
         #[arg(long)]
         operator: bool,
+        /// Do not look the host up on the LAN (local network discovery,
+        /// mDNS); env JONGGRANG_NO_MDNS=1 does the same for every client.
+        #[arg(long)]
+        no_mdns: bool,
     },
     /// The hosts this machine joined (client side).
     Machines,
@@ -226,6 +240,7 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
         TunnelCmd::Up {
             relay,
             no_relay,
+            no_mdns,
             ssh: _,
             no_ssh,
             ssh_port,
@@ -246,11 +261,11 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             }
             if svc {
                 return service::install(
-                    &up_args(&relay, no_relay, ssh, &projects, lite.as_deref()),
+                    &up_args(&relay, no_relay, no_mdns, ssh, &projects, lite.as_deref()),
                     json,
                 );
             }
-            up(relay, no_relay, ssh, projects, lite_addrs, json)
+            up(relay, no_relay, no_mdns, ssh, projects, lite_addrs, json)
         }
         TunnelCmd::Down { service: svc } => {
             refuse_agent("down")?;
@@ -272,15 +287,19 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             name,
             device_name,
             ssh_config,
+            no_mdns,
         } => {
             refuse_agent("join")?;
+            client_mdns(no_mdns);
             join(&ticket, code, name, device_name, ssh_config, json)
         }
         TunnelCmd::Connect {
             machine,
             ssh,
             operator,
+            no_mdns,
         } => {
+            client_mdns(no_mdns);
             let kind = match (ssh, operator) {
                 (true, _) => jg_tunnel::StreamKind::Ssh,
                 (_, true) => jg_tunnel::StreamKind::Operator,
@@ -305,12 +324,21 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
     }
 }
 
+/// `--no-mdns` on a client command: no local network discovery for the
+/// endpoints this process builds (the env knob still applies without it).
+fn client_mdns(no_mdns: bool) {
+    if no_mdns {
+        jg_tunnel::set_client_mdns(false);
+    }
+}
+
 /// The `tunnel up` flags a service runs with (`ssh`: the sshd port, `None`
 /// for `--no-ssh`; `lite`: the `--lite` value as given, `lan` for bare
 /// `--lite`, so the service resolves LAN addresses when it starts).
 pub fn up_args(
     relay: &[String],
     no_relay: bool,
+    no_mdns: bool,
     ssh: Option<u16>,
     projects: &[String],
     lite: Option<&str>,
@@ -322,6 +350,9 @@ pub fn up_args(
     }
     if no_relay {
         v.push("--no-relay".into());
+    }
+    if no_mdns {
+        v.push("--no-mdns".into());
     }
     match ssh {
         None => v.push("--no-ssh".into()),
@@ -421,21 +452,37 @@ fn relay_of(relay: &[String], no_relay: bool) -> Result<Relay> {
     Ok(Relay::Custom(urls))
 }
 
+/// How the host is found: relays, n0's DNS lookup and local network
+/// discovery, from the `tunnel up` flags.
+fn discovery(
+    cfg: &mut DaemonConfig,
+    relay: &[String],
+    no_relay: bool,
+    no_mdns: bool,
+) -> Result<()> {
+    cfg.relay = relay_of(relay, no_relay)?;
+    // n0's DNS lookup only with n0's relays: a self-hosted setup does not
+    // talk to n0 at all.
+    cfg.address_lookup = cfg.relay == Relay::Default;
+    // Local network discovery is independent of the relays: on with
+    // --no-relay (the main LAN aid) and with a self-hosted relay.
+    cfg.mdns = !no_mdns;
+    Ok(())
+}
+
 fn up(
     relay: Vec<String>,
     no_relay: bool,
+    no_mdns: bool,
     ssh: Option<u16>,
     projects: Vec<String>,
     lite: Vec<std::net::SocketAddr>,
     json: bool,
 ) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
+    discovery(&mut cfg, &relay, no_relay, no_mdns)?;
     cfg.lite = lite;
     cfg.operator_projects = projects.into_iter().map(Into::into).collect();
-    cfg.relay = relay_of(&relay, no_relay)?;
-    // n0's DNS lookup only with n0's relays: a self-hosted setup does not
-    // talk to n0 at all.
-    cfg.address_lookup = cfg.relay == Relay::Default;
     cfg.ssh = ssh.is_some();
     // fwd streams (local MCP's reverse sockets) only inside the local MCP
     // runtime dir, as `mcp-forward register` lays it out.
@@ -452,9 +499,9 @@ fn up(
                 format!("\n  lite:    {}", st.lite.join(", "))
             };
             format!(
-                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  ticket:  {}{lite}\n\
+                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  mdns:    {}\n  ticket:  {}{lite}\n\
                  Pair a device: jonggrang tunnel pair",
-                st.node_id, st.relay, st.ticket
+                st.node_id, st.relay, st.mdns, st.ticket
             )
         });
     })?;
@@ -503,9 +550,10 @@ fn status(json: bool) -> Result<i32> {
     print(json, &v, || {
         let mut s =
             format!(
-            "tunnel daemon: running\n  node id: {}\n  relay:   {}\n  ssh:     {}\n  ticket:  {}",
+            "tunnel daemon: running\n  node id: {}\n  relay:   {}\n  mdns:    {}\n  ssh:     {}\n  ticket:  {}",
             v["node_id"].as_str().unwrap_or(""),
             v["relay"].as_str().unwrap_or(""),
+            v["mdns"].as_str().unwrap_or("off"),
             if v["ssh"].as_bool() == Some(true) { "on" } else { "off" },
             v["ticket"].as_str().unwrap_or(""),
         );
@@ -959,28 +1007,39 @@ mod tests {
         assert_eq!(lite_warnings(&["0.0.0.0:7394".parse().unwrap()]).len(), 1);
         assert_eq!(lite_warnings(&["8.8.8.8:7394".parse().unwrap()]).len(), 1);
         assert_eq!(
-            up_args(&[], false, Some(22), &[], Some(LITE_LAN)),
+            up_args(&[], false, false, Some(22), &[], Some(LITE_LAN)),
             ["tunnel", "up", "--lite"]
         );
         assert_eq!(
-            up_args(&[], false, Some(22), &[], Some("10.0.0.2")),
+            up_args(&[], false, false, Some(22), &[], Some("10.0.0.2")),
             ["tunnel", "up", "--lite", "10.0.0.2"]
         );
     }
 
     #[test]
     fn tunnel_up_args_round_trip_for_the_service() {
-        assert_eq!(up_args(&[], false, Some(22), &[], None), ["tunnel", "up"]);
         assert_eq!(
-            up_args(&["https://r.example/".into()], false, None, &[], None),
+            up_args(&[], false, false, Some(22), &[], None),
+            ["tunnel", "up"]
+        );
+        assert_eq!(
+            up_args(
+                &["https://r.example/".into()],
+                false,
+                false,
+                None,
+                &[],
+                None
+            ),
             ["tunnel", "up", "--relay", "https://r.example/", "--no-ssh"]
         );
         assert_eq!(
-            up_args(&[], true, Some(2222), &["/p".into()], None),
+            up_args(&[], true, true, Some(2222), &["/p".into()], None),
             [
                 "tunnel",
                 "up",
                 "--no-relay",
+                "--no-mdns",
                 "--ssh-port",
                 "2222",
                 "--project",
@@ -994,6 +1053,26 @@ mod tests {
             Relay::Custom(v) if v.len() == 1
         ));
         assert!(relay_of(&["not a url".into()], false).is_err());
+    }
+
+    #[test]
+    fn tunnel_no_mdns_turns_local_discovery_off() {
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = DaemonConfig::new(TunnelDir::new(t.path().to_path_buf()));
+        discovery(&mut cfg, &[], false, false).unwrap();
+        assert!(
+            cfg.mdns && cfg.address_lookup,
+            "default: mDNS and n0 lookup"
+        );
+        discovery(&mut cfg, &[], true, false).unwrap();
+        assert!(cfg.mdns && !cfg.address_lookup, "--no-relay keeps mDNS");
+        discovery(&mut cfg, &["https://r.example/".into()], false, false).unwrap();
+        assert!(
+            cfg.mdns && !cfg.address_lookup,
+            "self-hosted relay keeps mDNS"
+        );
+        discovery(&mut cfg, &[], false, true).unwrap();
+        assert!(!cfg.mdns && cfg.address_lookup, "--no-mdns");
     }
 
     #[test]
@@ -1052,6 +1131,31 @@ mod tests {
             ),
             "ssh stream on by default"
         );
+        assert!(
+            matches!(t.c, TunnelCmd::Up { no_mdns: false, .. }),
+            "mDNS on by default"
+        );
+        let t = T::try_parse_from(["t", "up", "--no-relay", "--no-mdns"]).unwrap();
+        assert!(matches!(
+            t.c,
+            TunnelCmd::Up {
+                no_mdns: true,
+                no_relay: true,
+                ..
+            }
+        ));
+        for c in [
+            &["t", "join", "jgt1x"][..],
+            &["t", "connect", "box", "--ssh"],
+        ] {
+            let mut argv = c.to_vec();
+            argv.push("--no-mdns");
+            let t = T::try_parse_from(argv).unwrap();
+            assert!(matches!(
+                t.c,
+                TunnelCmd::Join { no_mdns: true, .. } | TunnelCmd::Connect { no_mdns: true, .. }
+            ));
+        }
         let t = T::try_parse_from(["t", "up", "--ssh"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Up { no_ssh: false, .. }));
         assert!(T::try_parse_from(["t", "up", "--no-ssh", "--ssh-port", "2"]).is_err());

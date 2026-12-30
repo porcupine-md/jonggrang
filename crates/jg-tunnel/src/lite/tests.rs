@@ -40,6 +40,7 @@ async fn host() -> Host {
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
+    cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.approve_timeout = Duration::from_secs(10);
     cfg.exe = fake_operator(bin.path());
@@ -295,6 +296,7 @@ async fn a_device_paired_over_iroh_is_the_same_device_over_lite() {
             relay: Relay::Disabled,
             accept: vec![],
             address_lookup: false,
+            mdns: false,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
         },
     )

@@ -189,7 +189,14 @@ mod tests {
 
     #[test]
     fn tunnel_service_files() {
-        let args = crate::tunnel::up_args(&["https://r.example/".into()], false, None, &[], None);
+        let args = crate::tunnel::up_args(
+            &["https://r.example/".into()],
+            false,
+            false,
+            None,
+            &[],
+            None,
+        );
         let unit = systemd_unit("/opt/my bin/jonggrang", &args);
         assert!(
             unit.contains(

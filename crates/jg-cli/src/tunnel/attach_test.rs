@@ -179,6 +179,7 @@ fn tunnel_attach_bridges_a_sandbox_session_over_iroh() {
     let mut cfg = DaemonConfig::new(host_dir.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
+    cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.exe = sb.host_exe();
     let d = rt.block_on(Daemon::start(cfg)).unwrap();

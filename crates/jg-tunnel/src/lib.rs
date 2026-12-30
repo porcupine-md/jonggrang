@@ -32,10 +32,12 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, bail, Context, Result};
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 
 pub use iroh;
 pub use proto::{StreamKind, STREAM_HEADER};
@@ -74,7 +76,7 @@ impl Relay {
 }
 
 /// How to bind a [`Tunnel`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub relay: Relay,
     /// Stream kinds this endpoint accepts. Empty: dial only.
@@ -84,6 +86,75 @@ pub struct Config {
     pub address_lookup: bool,
     /// Bind the IP socket here instead of all interfaces (tests: 127.0.0.1:0).
     pub bind_addr: Option<SocketAddr>,
+    /// Local network discovery (mDNS-like, iroh's `irohv1` service):
+    /// resolve peers on the LAN by endpoint id alone, no internet needed.
+    /// An endpoint that accepts streams (a host) also announces its id and
+    /// LAN addresses; a dial-only endpoint only listens. On by default.
+    pub mdns: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            relay: Relay::Default,
+            accept: Vec::new(),
+            address_lookup: false,
+            bind_addr: None,
+            mdns: true,
+        }
+    }
+}
+
+/// The environment variable that turns local network discovery off for
+/// every client endpoint of this process (`1`, `true`, `yes`, `on`; `0`,
+/// `false`, `no`, `off` or empty leave it on).
+pub const NO_MDNS_ENV: &str = "JONGGRANG_NO_MDNS";
+
+static CLIENT_MDNS_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Turns local network discovery off (or back on) for client endpoints
+/// built by [`client_config`] in this process (`--no-mdns` on the client
+/// commands).
+pub fn set_client_mdns(on: bool) {
+    CLIENT_MDNS_OFF.store(!on, Ordering::Relaxed);
+}
+
+/// Whether client endpoints use local network discovery: on unless
+/// [`set_client_mdns`]`(false)` or [`NO_MDNS_ENV`] says off.
+pub fn client_mdns() -> bool {
+    !CLIENT_MDNS_OFF.load(Ordering::Relaxed) && !env_turns_off(std::env::var(NO_MDNS_ENV).ok())
+}
+
+fn env_turns_off(v: Option<String>) -> bool {
+    match v.as_deref().map(str::trim) {
+        None | Some("") => false,
+        Some(v) => !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+    }
+}
+
+/// Whether local network discovery runs on a bound [`Tunnel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mdns {
+    /// Turned off in the [`Config`].
+    Off,
+    /// Running: announcing (a host) and resolving on the LAN.
+    On,
+    /// Asked for, but it could not start (no IPv4 or IPv6 multicast
+    /// socket): the endpoint works without it.
+    Unavailable(String),
+}
+
+impl fmt::Display for Mdns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Mdns::Off => f.write_str("off"),
+            Mdns::On => f.write_str("on"),
+            Mdns::Unavailable(e) => write!(f, "unavailable ({e})"),
+        }
+    }
 }
 
 /// What a client needs to dial a host: its endpoint id plus a relay URL
@@ -153,6 +224,7 @@ pub struct Stream {
 #[derive(Debug, Clone)]
 pub struct Tunnel {
     ep: Endpoint,
+    mdns: Mdns,
 }
 
 impl Tunnel {
@@ -177,7 +249,17 @@ impl Tunnel {
             .bind()
             .await
             .map_err(|e| anyhow!("binding iroh endpoint: {e}"))?;
-        Ok(Tunnel { ep })
+        let mdns = if config.mdns {
+            start_mdns(&ep, !config.accept.is_empty())
+        } else {
+            Mdns::Off
+        };
+        Ok(Tunnel { ep, mdns })
+    }
+
+    /// Whether local network discovery runs on this endpoint.
+    pub fn mdns(&self) -> &Mdns {
+        &self.mdns
     }
 
     pub fn id(&self) -> EndpointId {
@@ -268,8 +350,29 @@ impl Tunnel {
     }
 }
 
+/// Adds iroh's local network discovery to `ep`; `advertise`: also announce
+/// this endpoint (a host). A network without multicast leaves it off.
+fn start_mdns(ep: &Endpoint, advertise: bool) -> Mdns {
+    let services = match ep.address_lookup() {
+        Ok(s) => s,
+        Err(e) => return Mdns::Unavailable(e.to_string()),
+    };
+    match MdnsAddressLookup::builder()
+        .advertise(advertise)
+        .build(ep.id())
+    {
+        Ok(m) => {
+            services.add(m);
+            Mdns::On
+        }
+        Err(e) => Mdns::Unavailable(e.to_string()),
+    }
+}
+
 /// A client endpoint that can dial `ticket`: the relays it names (none:
-/// direct addresses only), no address lookup.
+/// direct addresses only), no n0 address lookup, local network discovery
+/// unless [`client_mdns`] says off (it finds the host on the LAN when the
+/// ticket's addresses are stale and there is no internet).
 pub fn client_config(ticket: &Ticket) -> Config {
     let relays: Vec<RelayUrl> = ticket.addr.relay_urls().cloned().collect();
     Config {
@@ -281,6 +384,7 @@ pub fn client_config(ticket: &Ticket) -> Config {
         accept: vec![],
         address_lookup: false,
         bind_addr: None,
+        mdns: client_mdns(),
     }
 }
 
@@ -458,12 +562,25 @@ mod tests {
         assert!(Ticket::decode("jgt1!!").is_err());
     }
 
+    #[test]
+    fn no_mdns_env_values() {
+        for v in ["1", "true", "yes", "on", "YES"] {
+            assert!(env_turns_off(Some(v.into())), "{v}");
+        }
+        for v in ["", " ", "0", "false", "no", "off", "Off"] {
+            assert!(!env_turns_off(Some(v.into())), "{v:?}");
+        }
+        assert!(!env_turns_off(None));
+        assert!(Config::default().mdns, "discovery is on by default");
+    }
+
     fn local() -> Config {
         Config {
             relay: Relay::Disabled,
             accept: vec![],
             address_lookup: false,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            mdns: false,
         }
     }
 

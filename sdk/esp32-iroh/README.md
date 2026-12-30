@@ -98,6 +98,13 @@ chip to get there (`max_level_off` in `Cargo.toml`). There is no room for
 OTA on a 4 MB flash; on an 8 MB board, grow the factory partition (and
 `CONFIG_ESPTOOLPY_FLASHSIZE`) after checking `espflash board-info`.
 
+Local network discovery (mDNS, finding the host on the LAN by its
+endpoint id: [docs/sdk.md](../../docs/sdk.md#local-network-discovery-mdns))
+is off here. `cargo build --release --features mdns` builds for the C6, but
+the image grows by ~300 KB (4.03 MB to 4.33 MB) and no longer fits the
+factory app: use it only on an 8 MB board with a bigger partition. It has
+not run on hardware yet.
+
 Pinned on purpose:
 
 - **ESP-IDF v5.3.3 with esp-idf-svc 0.51**, as n0's examples use.

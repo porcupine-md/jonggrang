@@ -30,6 +30,12 @@ panic = "abort"
 debug = true
 opt-level = "z"
 
+[features]
+# Local network discovery (find the host on the LAN by its endpoint id,
+# jonggrang-sdk's mdns feature). Off: it builds for the C6 but adds ~300 KB,
+# and the image no longer fits the 3.9 MB factory app of a 4 MB board.
+mdns = ["jonggrang-sdk/mdns"]
+
 [dependencies]
 # The same SDK code path on the device and in the host test: the iroh
 # transport with the pure-Rust TLS provider, no ring, no desktop extras.

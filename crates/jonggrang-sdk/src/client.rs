@@ -75,6 +75,8 @@ pub struct Client {
     crypto: Option<Arc<CryptoProvider>>,
     #[cfg(feature = "iroh")]
     dns: Option<DnsResolver>,
+    #[cfg(feature = "iroh")]
+    mdns: bool,
     name: String,
 }
 
@@ -94,6 +96,8 @@ impl Client {
             crypto: None,
             #[cfg(feature = "iroh")]
             dns: None,
+            #[cfg(feature = "iroh")]
+            mdns: true,
             name: "jonggrang-sdk".into(),
         }
     }
@@ -124,6 +128,25 @@ impl Client {
     pub fn with_dns_resolver(mut self, resolver: DnsResolver) -> Self {
         self.dns = Some(resolver);
         self
+    }
+
+    /// Local network discovery (default on): look the host up on the LAN
+    /// by its endpoint id (iroh's mDNS-like `irohv1` service), so a paired
+    /// device still finds it when the ticket's addresses are stale and
+    /// there is no internet. The client only listens; it announces
+    /// nothing. Needs the `mdns` feature (in the default set); without it
+    /// this does nothing. Turn it off on networks you do not trust.
+    #[cfg(feature = "iroh")]
+    pub fn with_mdns(mut self, on: bool) -> Self {
+        self.mdns = on;
+        self
+    }
+
+    /// Whether local network discovery is used: [`Client::with_mdns`] and
+    /// the `mdns` feature both on.
+    #[cfg(feature = "iroh")]
+    pub fn mdns(&self) -> bool {
+        self.mdns && cfg!(feature = "mdns")
     }
 
     /// Bind the local UDP socket here (default: all interfaces, any port).
@@ -236,9 +259,24 @@ impl Client {
                 .bind_addr(addr)
                 .map_err(|e| Error::Invalid(format!("bind address {addr}: {e}")))?;
         }
-        b.bind()
+        let ep = b
+            .bind()
             .await
-            .map_err(|e| Error::Io(std::io::Error::other(format!("binding the endpoint: {e}"))))
+            .map_err(|e| Error::Io(std::io::Error::other(format!("binding the endpoint: {e}"))))?;
+        #[cfg(feature = "mdns")]
+        if self.mdns {
+            // Best effort: a network without multicast keeps the ticket's
+            // addresses, the relays and DNS.
+            if let (Ok(services), Ok(m)) = (
+                ep.address_lookup(),
+                iroh_mdns_address_lookup::MdnsAddressLookup::builder()
+                    .advertise(false)
+                    .build(ep.id()),
+            ) {
+                services.add(m);
+            }
+        }
+        Ok(ep)
     }
 
     /// Pairs this device with the host of `ticket`, using the one-time
@@ -585,5 +623,17 @@ pub(crate) async fn conn_error(conn: &Connection, fallback: Error) -> Error {
     match reason {
         Some(r) => Error::from_close(&r),
         None => fallback,
+    }
+}
+
+#[cfg(all(test, feature = "iroh"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mdns_is_on_by_default_with_the_feature_and_can_be_turned_off() {
+        let c = Client::new(DeviceKey::generate());
+        assert_eq!(c.mdns(), cfg!(feature = "mdns"));
+        assert!(!c.with_mdns(false).mdns());
     }
 }

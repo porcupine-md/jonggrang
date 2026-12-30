@@ -89,6 +89,7 @@ async fn host_with(lite: bool) -> Host {
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
+    cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.approve_timeout = Duration::from_secs(10);
     if lite {

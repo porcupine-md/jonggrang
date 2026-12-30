@@ -39,12 +39,12 @@ everything for now ([Modes](#modes-in-practice)).
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-ssh] [--ssh-port P] [--project P]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
-| `jonggrang tunnel status` | is the daemon running: node id, relay, connected devices |
+| `jonggrang tunnel status` | is the daemon running: node id, relay, mDNS (`on`, `off` or `unavailable (…)`), connected devices |
 | `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
-| `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)) |
-| `jonggrang tunnel connect <machine> --ssh\|--operator` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)); `--operator`: to its operator server instead (MCP JSON-RPC in this device's mode, [Client protocol](protocol.md)). Exit 255 for a transport failure or refusal |
+| `jonggrang tunnel join <ticket> [--code C] [--name N] [--device-name D] [--ssh-config] [--no-mdns]` | on another machine: pair it with the host of `<ticket>` and save that host as a tunnel machine. The code is asked when `--code` is missing; `--name` is the host's name here (default: the start of its node id), `--device-name` this device's name shown on the host (default: the hostname). Prints the machine's `~/.ssh/config` block; `--ssh-config` writes it instead ([SSH](#ssh-through-the-tunnel)). `--no-mdns`: do not look the host up on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)) |
+| `jonggrang tunnel connect <machine> --ssh\|--operator [--no-mdns]` | pipe stdin and stdout to the machine's sshd over the ssh stream: an ssh `ProxyCommand` ([SSH](#ssh-through-the-tunnel)); `--operator`: to its operator server instead (MCP JSON-RPC in this device's mode, [Client protocol](protocol.md)). Exit 255 for a transport failure or refusal. `--no-mdns` as for `join` |
 | `jonggrang tunnel machines` | the hosts this machine joined (client side) |
 | `jonggrang tunnel devices` | the devices paired with this host |
 | `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
@@ -376,6 +376,39 @@ enough to dial.
 Pair again (a new ticket) after changing relays: an old ticket names the
 old relay.
 
+## Finding the host on the LAN (mDNS)
+
+A saved ticket names the host's addresses as they were at pairing. When the
+host's LAN address has changed since (DHCP, another Wi-Fi) and there is no
+internet for n0's DNS lookup or the relays, the endpoint id alone has to be
+enough. Local network discovery covers that: iroh's mDNS-like `irohv1`
+service ([iroh-mdns-address-lookup](https://docs.rs/iroh-mdns-address-lookup),
+UDP multicast on the local network) is **on by default** on both ends.
+
+- **The host** (`tunnel up`, also as a service) announces its endpoint id
+  and its current addresses (LAN addresses, and the home relay URL when
+  relays are on) to the local network.
+- **Clients** (`tunnel join`, `tunnel connect`, the `ssh-shim` behind
+  `attach --remote`, local MCP's link, and the [Rust SDK](sdk.md#local-network-discovery-mdns))
+  only listen: they announce nothing and look the host up by its id, next
+  to the ticket's addresses, the relays and DNS.
+- It works with `--no-relay` (it is the main LAN aid there) and with a
+  self-hosted `--relay`; it is independent of n0's DNS lookup.
+- **What it exposes.** Anyone on the same LAN can see that a jonggrang host
+  with this endpoint id is at these addresses. That is all: connecting
+  still needs a paired device key ([Security model](#security-model)), and
+  the connection is the same QUIC with TLS 1.3 between the two keys.
+- **Networks that block multicast** (many guest and corporate Wi-Fis,
+  containers, some VPNs) just fall back to the ticket's addresses, the
+  relays and DNS. `tunnel status` says `mdns: unavailable (…)` when the
+  host could not open a multicast socket at all.
+- **Turning it off.** `tunnel up --no-mdns` (kept in the service unit with
+  `--service`) stops the host from announcing itself: use it on public
+  Wi-Fi or any network you do not trust. On a client, `--no-mdns` on
+  `tunnel join` and `tunnel connect`, or `JONGGRANG_NO_MDNS=1` in the
+  environment for every client endpoint (attach, ssh-shim, local MCP)
+  turns the lookup off.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -389,6 +422,7 @@ old relay.
 | `"<machine>" is not a saved tunnel machine` | `tunnel machines` lists the joined names; join first, or use `--transport ssh` for an ssh host |
 | the attach ends with `this device's mode changed` / `was revoked` | the host changed or removed the device; reattach (mode change) or pair again (revoke) |
 | `tunnel up --service` stops at logout (Linux) | enable lingering: `loginctl enable-linger $USER` |
+| a paired laptop cannot find the host after its IP changed, no internet | both must be on the same LAN with multicast allowed and mDNS on (`tunnel status`: `mdns: on`; no `--no-mdns`, no `JONGGRANG_NO_MDNS`); otherwise pair again for a fresh ticket ([mDNS](#finding-the-host-on-the-lan-mdns)) |
 | `fwd streams are off on this host` | the host has no local MCP runtime dir (`XDG_RUNTIME_DIR` unset and no `~/.local/state`); local MCP is not forwarded, the attach still works |
 
 `tunnel log` on the host shows each refusal with its reason; `tunnel
@@ -409,6 +443,11 @@ closing a live attach, and `tunnel down` leaving no daemon or control
 socket while `~/.ssh` and the real `~/.config/jonggrang/tunnel` stay
 untouched. Unit and integration tests in `crates/jg-tunnel` and
 `crates/jg-cli/src/tunnel/` cover the pieces (named in the sections above).
+`daemon::tests::a_paired_device_finds_the_host_by_id_alone_over_mdns`
+dials a paired host by endpoint id only (no relay, no DNS, no addresses):
+it fails without mDNS and connects with it. It first probes multicast and
+skips with a message where it does not work (CI containers, some
+sandboxes); run it in a container to see it pass there.
 
 ## Design
 

@@ -16,9 +16,10 @@ categories = ["api-bindings", "network-programming", "asynchronous"]
 include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
 
 [features]
-# Desktop and server defaults: the iroh transport with tls-auto and iroh's
-# extras (port mapping, metrics, the fast Apple datapath).
-default = ["tls-auto", "desktop"]
+# Desktop and server defaults: the iroh transport with tls-auto, iroh's
+# extras (port mapping, metrics, the fast Apple datapath) and local network
+# discovery (mdns).
+default = ["tls-auto", "desktop", "mdns"]
 # The iroh transport (pair/connect by ticket, the terminal). Needs a TLS
 # crypto provider: tls-ring, tls-rustcrypto or Client::with_crypto_provider.
 # Without it the crate still builds the lite transport (no iroh at all).
@@ -35,6 +36,12 @@ tls-ring = ["iroh", "iroh/tls-ring-ml-kem"]
 tls-rustcrypto = ["iroh", "dep:rustls-rustcrypto", "dep:aes", "dep:aes-gcm", "dep:blake3"]
 # iroh's desktop extras: UPnP/NAT-PMP port mapping, metrics, Apple datapath.
 desktop = ["iroh", "iroh/portmapper", "iroh/metrics", "iroh/fast-apple-datapath"]
+# Local network discovery (iroh's mDNS-like `irohv1` service): find a host
+# on the LAN by its endpoint id when the ticket's addresses are stale and
+# there is no internet. Pure Rust (UDP multicast); turn it off at runtime
+# with Client::with_mdns(false). Not in tls-rustcrypto: embedded builds
+# add it explicitly.
+mdns = ["iroh", "dep:iroh-mdns-address-lookup"]
 
 [dependencies]
 # The no_std protocol core (types and framing), published alongside.
@@ -45,6 +52,8 @@ iroh-base = { version = "1.7", default-features = false, features = ["key"] }
 # The iroh transport, with iroh's default features off: the crypto provider
 # and the desktop extras come from the features below.
 iroh = { version = "1.7", default-features = false, optional = true }
+# Local network discovery for iroh (feature mdns).
+iroh-mdns-address-lookup = { version = "0.6", optional = true }
 # The TLS provider type for `Client::with_crypto_provider` (no provider of
 # its own: default features off).
 rustls = { version = "0.23.46", default-features = false, optional = true }

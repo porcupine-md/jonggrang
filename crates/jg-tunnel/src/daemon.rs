@@ -52,6 +52,9 @@ pub struct DaemonConfig {
     pub address_lookup: bool,
     /// Bind here instead of all interfaces (tests: 127.0.0.1:0).
     pub bind_addr: Option<SocketAddr>,
+    /// Announce the host on the LAN (local network discovery, see
+    /// [`crate::Config::mdns`]); `tunnel up --no-mdns` turns it off.
+    pub mdns: bool,
     /// Serve the ssh stream (mode full only).
     pub ssh: bool,
     /// Where the ssh stream goes.
@@ -84,6 +87,7 @@ impl DaemonConfig {
             relay: Relay::Default,
             address_lookup: true,
             bind_addr: None,
+            mdns: true,
             ssh: false,
             ssh_addr: "127.0.0.1:22".parse().expect("addr"),
             approve_timeout: Duration::from_secs(120),
@@ -250,6 +254,8 @@ pub struct Status {
     pub node_id: String,
     pub ticket: String,
     pub relay: String,
+    /// Local network discovery: `on`, `off` or `unavailable (why)`.
+    pub mdns: String,
     pub ssh: bool,
     /// Where the lite transport listens (empty: off).
     pub lite: Vec<String>,
@@ -334,6 +340,7 @@ impl Daemon {
                 accept: StreamKind::ALL.to_vec(),
                 address_lookup: cfg.address_lookup,
                 bind_addr: cfg.bind_addr,
+                mdns: cfg.mdns,
             },
         )
         .await?;
@@ -520,6 +527,7 @@ impl Daemon {
             node_id: self.id().to_string(),
             ticket: self.ticket().encode(),
             relay,
+            mdns: self.inner.tunnel.mdns().to_string(),
             ssh: self.inner.cfg.ssh,
             lite: self.lite_addrs().iter().map(|a| a.to_string()).collect(),
             pairing_offers: self.inner.offers.lock().unwrap().len(),

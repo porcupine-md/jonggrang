@@ -79,6 +79,10 @@ work as over ssh. The differences:
   (update jonggrang on the host); it never blocks the attach;
 - the host must run `jonggrang tunnel up`, and this device must be paired
   with mode `control` or `full` ([Quick start](tunnel.md#quick-start));
+- on the same LAN the host is found by its node id even when its address
+  changed since pairing and there is no internet (local network discovery,
+  on by default; `JONGGRANG_NO_MDNS=1` turns the lookup off for the attach:
+  [mDNS](tunnel.md#finding-the-host-on-the-lan-mdns));
 - [local MCP forwarding](local-mcp.md#over-the-tunnel), dropped files,
   pasted images and the clipboard work too, carried by tunnel streams
   instead of ssh ([Side channels](tunnel.md#side-channels-over-the-tunnel));

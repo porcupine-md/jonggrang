@@ -47,6 +47,7 @@ fn start(rt: &tokio::runtime::Runtime, sb: &Sandbox) -> Host {
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
+    cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.exe = host_exe_in_sandbox(sb);
     cfg.operator_projects = vec![std::fs::canonicalize(&project).unwrap()];
@@ -63,6 +64,7 @@ async fn device(sb: &Sandbox) -> Tunnel {
             relay: Relay::Disabled,
             accept: vec![],
             address_lookup: false,
+            mdns: false,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
         },
     )

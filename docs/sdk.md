@@ -291,8 +291,8 @@ every target below, with no C cross compiler.
 
 | Platform | Transport | Crate and features | Status |
 |---|---|---|---|
-| Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`) | tested in CI |
-| Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there) | `cargo check` in CI |
+| Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`, `mdns`) | tested in CI |
+| Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there), or `default-features = false, features = ["tls-rustcrypto", "mdns"]` on a small board | `cargo check` in CI |
 | ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]`; firmware example [`sdk/esp32-iroh`](../sdk/esp32-iroh) | builds for ESP32-C6 and ESP32-S3, not yet run on hardware |
 | ESP32 and other microcontrollers, through lite | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) or the [C SDK](#c-sdk-esp32-and-posix) | available |
 | RP2350 (Cortex-M33 or Hazard3 RISC-V) | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) | experimental |
@@ -303,10 +303,44 @@ The features of `jonggrang-sdk`:
 |---|---|
 | `tls-auto` (default) | iroh transport. Uses ring as the TLS crypto provider on x86, x86_64, Apple, Windows and Android, as iroh's defaults do, and the pure-Rust provider on other targets. |
 | `desktop` (default) | iroh's port mapping (UPnP, NAT-PMP), metrics and fast Apple datapath. Leave it out on small devices. |
+| `mdns` (default) | local network discovery: find the host on the LAN by its endpoint id, no internet needed ([below](#local-network-discovery-mdns)). Pure Rust; not part of `tls-rustcrypto`, so embedded builds add it explicitly. |
 | `tls-rustcrypto` | iroh transport with the pure-Rust provider (RustCrypto, plus QUIC packet protection on AES-128-GCM) on every target. Needs no C compiler, so it suits ESP-IDF. `jonggrang_sdk::rustcrypto_provider()` returns the provider. |
 | `tls-ring` | iroh transport with ring on every target. Needs a C compiler for the target. |
 | `iroh` | iroh transport alone. Off the ring targets, pass a provider with `Client::with_crypto_provider`. |
 | none (`default-features = false`) | Lite transport only, no iroh at all. `Client::pair_lite`, `connect` to lite machines and the operator stream all work; `pair` by ticket and the terminal do not. |
+
+### Local network discovery (mDNS)
+
+With the `mdns` feature (in the default set) an iroh client also looks the
+host up on the local network by its endpoint id, through iroh's mDNS-like
+`irohv1` service ([iroh-mdns-address-lookup](https://docs.rs/iroh-mdns-address-lookup)),
+next to the ticket's addresses, the relays and DNS. A paired device then
+still finds a host whose LAN address changed since pairing when there is no
+internet. The host must announce itself: `jonggrang tunnel up` does by
+default ([Finding the host on the LAN](tunnel.md#finding-the-host-on-the-lan-mdns)).
+The client only listens; it announces nothing. On a network that drops
+multicast it changes nothing.
+
+```rust
+# fn demo(key: jonggrang_sdk::DeviceKey) {
+use jonggrang_sdk::Client;
+let client = Client::new(key).with_mdns(false); // off at runtime
+assert!(!client.mdns());
+# }
+```
+
+`Client::mdns()` is true when both the feature and `with_mdns` are on.
+On ESP32 ([`sdk/esp32-iroh`](../sdk/esp32-iroh)) it is off: it builds for
+the ESP32-C6 (`--features mdns` there) but adds ~300 KB, and the image no
+longer fits a 4 MB board's app partition; it has not run on hardware yet.
+
+Without the feature `with_mdns` does nothing and the dependency
+(`iroh-mdns-address-lookup`, `swarm-discovery`) is not built. A small Linux
+board on RISC-V or ARM adds it to the pure-Rust build:
+
+```toml
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", default-features = false, features = ["tls-rustcrypto", "mdns"] }
+```
 
 For ESP32 through iroh:
 

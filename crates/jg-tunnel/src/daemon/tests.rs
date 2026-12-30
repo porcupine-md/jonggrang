@@ -20,6 +20,7 @@ async fn host_with(approve: Duration, tweak: impl FnOnce(&mut DaemonConfig)) -> 
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
+    cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.approve_timeout = approve;
     // `jonggrang …` runs echo: `jonggrang status` prints `status`.
@@ -36,6 +37,7 @@ async fn client() -> Tunnel {
             relay: Relay::Disabled,
             accept: vec![],
             address_lookup: false,
+            mdns: false,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
         },
     )
@@ -740,4 +742,117 @@ async fn term_stream_needs_control_and_runs_in_a_pty() {
     assert_eq!(events(&h, "term").len(), 1);
     conn.close(CLOSE_DONE.into(), b"done");
     h.d.shutdown().await;
+}
+
+/// Whether IPv4 multicast reaches this process: a datagram sent to an
+/// administratively scoped group comes back to a socket that joined it.
+/// Sandboxes and CI containers often have no multicast route.
+fn multicast_works() -> std::result::Result<(), String> {
+    use std::net::{Ipv4Addr, UdpSocket};
+    let group = Ipv4Addr::new(239, 255, 74, 71);
+    let rx = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+    rx.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
+        .map_err(|e| format!("join {group}: {e}"))?;
+    rx.set_read_timeout(Some(Duration::from_millis(300)))
+        .map_err(|e| e.to_string())?;
+    let port = rx.local_addr().map_err(|e| e.to_string())?.port();
+    let tx = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+    tx.set_multicast_loop_v4(true).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 16];
+    for _ in 0..5 {
+        tx.send_to(b"jg-mdns-probe", (group, port))
+            .map_err(|e| format!("send to {group}: {e}"))?;
+        if let Ok((n, _)) = rx.recv_from(&mut buf) {
+            if &buf[..n] == b"jg-mdns-probe" {
+                return Ok(());
+            }
+        }
+    }
+    Err("no multicast datagram came back".into())
+}
+
+/// A LAN endpoint (all interfaces, no relay, no n0 lookup).
+fn lan(mdns: bool) -> Config {
+    Config {
+        relay: Relay::Disabled,
+        mdns,
+        ..Config::default()
+    }
+}
+
+#[tokio::test]
+async fn a_paired_device_finds_the_host_by_id_alone_over_mdns() {
+    if let Err(why) = multicast_works() {
+        eprintln!("skipping the mDNS test: multicast does not work here ({why})");
+        return;
+    }
+    let h = host_with(Duration::from_secs(10), |c| {
+        c.bind_addr = None;
+        c.mdns = true;
+    })
+    .await;
+    match h.d.status().mdns.as_str() {
+        "on" => {}
+        other => {
+            eprintln!("skipping the mDNS test: local network discovery is {other}");
+            h.d.shutdown().await;
+            return;
+        }
+    }
+    // Pair with the full ticket, discovery off on the device.
+    let key = SecretKey::generate();
+    let (code, approver) = offer(&h, Mode::Control, Some(Answer::Approve));
+    let c = Tunnel::bind(key.clone(), lan(false)).await.unwrap();
+    assert_eq!(c.mdns(), &crate::Mdns::Off);
+    let r = join(&c, h.d.ticket().addr, &code, "dev").await.unwrap();
+    assert!(r.ok, "{r:?}");
+    approver.await.unwrap();
+    c.close().await;
+
+    // The endpoint id only: no addresses, no relay, no n0 DNS. A fresh
+    // endpoint (the paired one remembers the host's addresses).
+    let id_only = iroh::EndpointAddr::new(h.d.id());
+    let c = Tunnel::bind(key.clone(), lan(false)).await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            c.endpoint()
+                .connect(id_only.clone(), StreamKind::Exec.alpn())
+        )
+        .await
+        .map_or(true, |r| r.is_err()),
+        "without discovery the id alone must not be enough"
+    );
+    c.close().await;
+
+    // With discovery the same device finds the host on the LAN.
+    let c = Tunnel::bind(key, lan(true)).await.unwrap();
+    assert_eq!(c.mdns(), &crate::Mdns::On);
+    let conn = tokio::time::timeout(
+        Duration::from_secs(30),
+        c.endpoint().connect(id_only, StreamKind::Exec.alpn()),
+    )
+    .await
+    .expect("mDNS lookup timed out")
+    .expect("connect by endpoint id over mDNS");
+    let out = exec_on(conn.clone(), &argv(&["jonggrang", "status"]), b"")
+        .await
+        .unwrap();
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"status\n");
+    conn.close(VarInt::from_u32(0), b"bye");
+    c.close().await;
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_mdns_leaves_discovery_off() {
+    let h = host(Duration::from_secs(10)).await;
+    assert_eq!(h.d.status().mdns, "off");
+    h.d.shutdown().await;
+    let t = Tunnel::bind(SecretKey::generate(), lan(false))
+        .await
+        .unwrap();
+    assert_eq!(t.mdns(), &crate::Mdns::Off);
+    t.close().await;
 }

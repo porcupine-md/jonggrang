@@ -1513,6 +1513,7 @@ mod tests {
             relay: jg_tunnel::Relay::Disabled,
             accept: vec![],
             address_lookup: false,
+            mdns: false,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
         };
         Tunnel::new(jg_tunnel::fwd::Link::with(key, d.ticket(), config).unwrap())
@@ -1551,6 +1552,7 @@ mod tests {
         let mut cfg = DaemonConfig::new(host.clone());
         cfg.relay = jg_tunnel::Relay::Disabled;
         cfg.address_lookup = false;
+        cfg.mdns = false;
         cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
         cfg.exe = host_exe;
         cfg.fwd_root = Some(server.clone());
