@@ -71,7 +71,11 @@ its own operator server (`jonggrang mcp --operator`):
 - **mode**: the device's tunnel mode when the stream opens;
 - **scope**: the host's `tunnel up --project P` allowlist, else the
   `operator.projects` setting in the global team file, else every project;
-  the candi session is the host's default;
+  the candi session is the host's default. With `tunnel up --session S` the
+  server runs with `--session <default if shared, else the first S>
+  --allow-session S…`: session lists show only shared sessions, others are
+  refused, and projects are limited to those whose space lives in a shared
+  session ([Scope](tunnel.md#scope-sessions-and-projects));
 - **log**: every call goes to the event log with `device` set to the
   device's name and id prefix. The confirm prompts in candi name the
   device too, whatever name the client claims in `clientInfo`. The tunnel
@@ -98,7 +102,10 @@ and stdout to this stream, so any stdio MCP client can use a remote host.
 After the header the client sends one JSON line:
 `{"cols": 120, "rows": 40, "session": "default", "term": "xterm-256color"}`.
 `session` is optional (a candi session name, letters, digits, `-`, `_` and
-`.`); without it, `attach` picks the session. `term` is also optional
+`.`); without it, `attach` picks the session (under a tunnel scope: `default`).
+A session outside the tunnel's scope is refused with an error frame
+(`session X is not shared by this tunnel`;
+[Scope](tunnel.md#scope-sessions-and-projects)). `term` is also optional
 (default `xterm-256color`). The host runs `jonggrang attach [--session S]`
 in a pty of that size. Both directions then carry frames of the form
 `[tag u8][len u32 big-endian][payload]`, at most 1 MiB each:

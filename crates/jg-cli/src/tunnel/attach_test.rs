@@ -292,3 +292,115 @@ fn tunnel_attach_bridges_a_sandbox_session_over_iroh() {
 
     rt.block_on(d.shutdown());
 }
+
+/// `tunnel up --session S`: the sandbox session is listed and attaches;
+/// `default` (any other session) is neither listed nor reachable; with
+/// `--project` a session holding no shared project is refused too.
+#[test]
+fn tunnel_session_scope_lists_and_attaches_only_shared_sessions() {
+    let Some(bin) = built_binary() else {
+        eprintln!("skipped: build jonggrang first (cargo build -p jg-cli)");
+        return;
+    };
+    let sb = Sandbox::new(bin);
+    let host_dir = TunnelDir::new(sb.base.join("host").join("tunnel"));
+    let rt = jg_tunnel::tokio::runtime::Runtime::new().unwrap();
+    let mut cfg = DaemonConfig::new(host_dir.clone());
+    cfg.relay = Relay::Disabled;
+    cfg.address_lookup = false;
+    cfg.mdns = false;
+    cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.exe = sb.host_exe();
+    cfg.sessions = vec![sb.session.clone()];
+    let d = rt.block_on(Daemon::start(cfg.clone())).unwrap();
+    let client = sb.client_dir();
+    pair(&host_dir, &client, &d, Mode::Control);
+    assert_eq!(
+        d.status().scope.sessions,
+        std::slice::from_ref(&sb.session),
+        "tunnel status shows the scope"
+    );
+
+    // The list candi's attach picker reads: only the shared session.
+    let out = sb
+        .shim(&["-T", "box", "jonggrang runtime session list --json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<&str> = v["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"default"), "{names:?}");
+    let direct = text(&sb.host(&["runtime", "session", "list", "--json"]).stdout);
+    assert!(
+        direct.contains("\"default\""),
+        "unscoped list has default: {direct}"
+    );
+
+    // Another session: refused, by name and by default.
+    for cmd in [
+        "jonggrang runtime --session default remote-client-bridge".to_string(),
+        "jonggrang runtime status client --json".to_string(),
+        "jonggrang runtime session attach default".to_string(),
+        "jonggrang mcp-forward status --session default".to_string(),
+    ] {
+        let out = sb.shim(&["-T", "box", &cmd]).output().unwrap();
+        assert_eq!(out.status.code(), Some(255), "{cmd}");
+        assert!(
+            text(&out.stderr).contains("session default is not shared by this tunnel"),
+            "{cmd}: {}",
+            text(&out.stderr)
+        );
+    }
+    // Not tied to one session: refused.
+    let out = sb
+        .shim(&["-T", "box", "jonggrang runtime integration status"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(255));
+
+    // The shared session attaches.
+    assert!(!sb.session_running());
+    let bridge = format!(
+        "jonggrang runtime --session {} remote-client-bridge",
+        sb.session
+    );
+    let mut child = sb
+        .shim(&["-T", "box", &bridge])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(
+        "the shared session over the tunnel",
+        Duration::from_secs(30),
+        || sb.session_running(),
+    );
+    drop(child.stdin.take());
+    let _ = child.kill();
+    let _ = child.wait();
+    rt.block_on(d.shutdown());
+
+    // --project: the sandbox has no project, so no session holds one.
+    cfg.sessions = Vec::new();
+    cfg.operator_projects = vec![sb.base.clone()];
+    let d = rt.block_on(Daemon::start(cfg)).unwrap();
+    pair(&host_dir, &client, &d, Mode::Control);
+    let cmd = format!(
+        "jonggrang runtime --session {} remote-client-bridge",
+        sb.session
+    );
+    let out = sb.shim(&["-T", "box", &cmd]).output().unwrap();
+    assert_eq!(out.status.code(), Some(255));
+    assert!(
+        text(&out.stderr).contains("holds no project this tunnel shares"),
+        "{}",
+        text(&out.stderr)
+    );
+    rt.block_on(d.shutdown());
+}

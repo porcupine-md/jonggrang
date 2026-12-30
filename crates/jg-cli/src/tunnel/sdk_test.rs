@@ -41,6 +41,12 @@ struct Host {
 }
 
 fn start(rt: &tokio::runtime::Runtime, sb: &Sandbox) -> Host {
+    start_scoped(rt, sb, true)
+}
+
+/// `project_scope`: `tunnel up --project <sandbox project>`, which also
+/// refuses attaching a session that holds no shared project.
+fn start_scoped(rt: &tokio::runtime::Runtime, sb: &Sandbox, project_scope: bool) -> Host {
     let dir = TunnelDir::new(sb.base.join("host").join("tunnel"));
     let project = sb.base.join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -50,7 +56,9 @@ fn start(rt: &tokio::runtime::Runtime, sb: &Sandbox) -> Host {
     cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     cfg.exe = host_exe_in_sandbox(sb);
-    cfg.operator_projects = vec![std::fs::canonicalize(&project).unwrap()];
+    if project_scope {
+        cfg.operator_projects = vec![std::fs::canonicalize(&project).unwrap()];
+    }
     let d = rt.block_on(Daemon::start(cfg)).unwrap();
     Host { d, dir, project }
 }
@@ -167,7 +175,7 @@ fn tunnel_term_stream_attaches_a_sandbox_session_in_a_pty() {
     };
     let sb = Sandbox::new(bin);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let h = start(&rt, &sb);
+    let h = start_scoped(&rt, &sb, false);
 
     // Read-only devices get no terminal.
     pair(&h.dir, &sb.client_dir(), &h.d, Mode::ReadOnly);

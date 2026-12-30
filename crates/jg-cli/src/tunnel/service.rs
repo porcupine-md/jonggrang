@@ -195,6 +195,7 @@ mod tests {
             false,
             None,
             &[],
+            &[],
             None,
         );
         let unit = systemd_unit("/opt/my bin/jonggrang", &args);

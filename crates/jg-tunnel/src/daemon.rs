@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
+use crate::scope::{RuntimePlan, Scope};
 use crate::store::{log_event, now, Device, Devices, Event, TunnelDir};
 use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
 use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
@@ -72,6 +73,10 @@ pub struct DaemonConfig {
     /// The projects operator streams may see (`--project` of `jonggrang
     /// mcp --operator`); empty: the operator's own config decides.
     pub operator_projects: Vec<PathBuf>,
+    /// The candi sessions this tunnel exposes (`tunnel up --session`);
+    /// empty: every session. With `operator_projects` it scopes candi,
+    /// exec `runtime` requests and term streams too ([`crate::scope`]).
+    pub sessions: Vec<String>,
     /// What a term stream runs instead of `jonggrang attach [--session S]`
     /// (tests); the request's session is then ignored.
     pub term_cmd: Option<Vec<std::ffi::OsString>>,
@@ -81,6 +86,14 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// The scope from `sessions` and `operator_projects`.
+    pub fn scope(&self) -> Scope {
+        Scope {
+            sessions: self.sessions.clone(),
+            projects: self.operator_projects.clone(),
+        }
+    }
+
     pub fn new(dir: TunnelDir) -> Self {
         DaemonConfig {
             dir,
@@ -95,6 +108,7 @@ impl DaemonConfig {
             fwd_root: None,
             drop_base: None,
             operator_projects: Vec::new(),
+            sessions: Vec::new(),
             term_cmd: None,
             lite: Vec::new(),
         }
@@ -261,6 +275,8 @@ pub struct Status {
     pub lite: Vec<String>,
     pub pairing_offers: usize,
     pub connections: Vec<ConnStatus>,
+    /// What the tunnel exposes (`tunnel up --session` / `--project`).
+    pub scope: Scope,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -532,6 +548,7 @@ impl Daemon {
             lite: self.lite_addrs().iter().map(|a| a.to_string()).collect(),
             pairing_offers: self.inner.offers.lock().unwrap().len(),
             connections,
+            scope: self.inner.cfg.scope(),
         }
     }
 
@@ -757,6 +774,27 @@ async fn handle_stream(
                 send.finish()?;
                 return Ok(());
             }
+            match scope_exec(&d.inner.cfg, &req).await {
+                Err(why) => {
+                    d.log(
+                        Event::new("refuse")
+                            .device(&dev.id)
+                            .name(&dev.name)
+                            .kind(kind)
+                            .reason(&why),
+                    );
+                    wire::write_frame(&mut send, wire::TAG_ERROR, why.as_bytes()).await?;
+                    send.finish()?;
+                    return Ok(());
+                }
+                Ok(Some(out)) => {
+                    wire::write_frame(&mut send, wire::TAG_STDOUT, &out).await?;
+                    wire::write_frame(&mut send, wire::TAG_EXIT, &0i32.to_be_bytes()).await?;
+                    send.finish()?;
+                    return Ok(());
+                }
+                Ok(None) => {}
+            }
             match req {
                 #[cfg(unix)]
                 ExecRequest::DropDir | ExecRequest::DropPut(_) => {
@@ -768,7 +806,28 @@ async fn handle_stream(
         StreamKind::Candi => {
             let req: CandiRequest =
                 tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
-            let mut child = tokio::process::Command::new(&d.inner.cfg.exe)
+            match scope_runtime(&d.inner.cfg, &req.args).await {
+                Err(why) => {
+                    d.log(
+                        Event::new("refuse")
+                            .device(&dev.id)
+                            .name(&dev.name)
+                            .kind(kind)
+                            .reason(&why),
+                    );
+                    let msg = format!("jonggrang tunnel: {why}\n");
+                    tokio::io::AsyncWriteExt::write_all(&mut send, msg.as_bytes()).await?;
+                    send.finish()?;
+                    return Ok(());
+                }
+                Ok(Some(out)) => {
+                    tokio::io::AsyncWriteExt::write_all(&mut send, &out).await?;
+                    send.finish()?;
+                    return Ok(());
+                }
+                Ok(None) => {}
+            }
+            let mut child = scoped_command(&d.inner.cfg, &d.inner.cfg.exe)
                 .arg("runtime")
                 .args(&req.args)
                 .stdin(std::process::Stdio::piped())
@@ -827,6 +886,22 @@ async fn handle_stream(
                     .kind(kind)
                     .mode(dev.mode),
             );
+            let session = req
+                .session
+                .as_deref()
+                .unwrap_or(crate::scope::DEFAULT_SESSION);
+            if let Err(why) = scope_session(&d.inner.cfg, session).await {
+                d.log(
+                    Event::new("refuse")
+                        .device(&dev.id)
+                        .name(&dev.name)
+                        .kind(kind)
+                        .reason(&why),
+                );
+                wire::write_frame(&mut send, wire::TAG_ERROR, why.as_bytes()).await?;
+                let _ = send.finish();
+                return Ok(());
+            }
             let argv = term_argv(&d.inner.cfg, &req);
             crate::term::serve(argv, req, r, &mut send).await?;
             let _ = send.finish();
@@ -913,7 +988,112 @@ pub fn operator_args(cfg: &DaemonConfig, mode: Mode) -> Vec<String> {
         v.push("--project".into());
         v.push(p.display().to_string());
     }
+    let scope = cfg.scope();
+    if let Some(s) = scope.operator_session() {
+        v.push("--session".into());
+        v.push(s.to_string());
+        for s in &scope.sessions {
+            v.push("--allow-session".into());
+            v.push(s.clone());
+        }
+    }
     v
+}
+
+/// A child process; under a scope without the variables that would point
+/// candi at another session than its arguments name.
+fn scoped_command(
+    cfg: &DaemonConfig,
+    prog: impl AsRef<std::ffi::OsStr>,
+) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(prog);
+    if !cfg.scope().is_empty() {
+        for k in crate::scope::SESSION_ENV {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
+/// `jonggrang projects --json` on the host, when the scope names projects.
+async fn projects_json(cfg: &DaemonConfig) -> Result<Option<serde_json::Value>, String> {
+    if cfg.operator_projects.is_empty() {
+        return Ok(None);
+    }
+    let out = scoped_command(cfg, &cfg.exe)
+        .args(["projects", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("cannot list this host's projects for the tunnel's scope: {e}"))?;
+    serde_json::from_slice(&out.stdout)
+        .map(Some)
+        .map_err(|e| format!("cannot read this host's projects for the tunnel's scope: {e}"))
+}
+
+/// May the tunnel's devices reach candi session `name`?
+pub(crate) async fn scope_session(cfg: &DaemonConfig, name: &str) -> Result<(), String> {
+    let scope = cfg.scope();
+    if scope.is_empty() {
+        return Ok(());
+    }
+    scope.check_session(name, projects_json(cfg).await?.as_ref())
+}
+
+/// The scope on one `jonggrang runtime <args>` request: `Ok(None)` run
+/// it, `Ok(Some(out))` answer `out` instead (a filtered session list),
+/// `Err` refuse it.
+pub(crate) async fn scope_runtime(
+    cfg: &DaemonConfig,
+    args: &[String],
+) -> Result<Option<Vec<u8>>, String> {
+    let scope = cfg.scope();
+    if scope.is_empty() {
+        return Ok(None);
+    }
+    match crate::scope::plan_runtime(args)? {
+        RuntimePlan::Run(None) => Ok(None),
+        RuntimePlan::Run(Some(s)) => scope_session(cfg, &s).await.map(|_| None),
+        RuntimePlan::List { json } => {
+            let projects = projects_json(cfg).await?;
+            let out = scoped_command(cfg, &cfg.exe)
+                .args(["runtime", "session", "list", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .await
+                .map_err(|e| format!("session list: {e}"))?;
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&out.stdout).map_err(|e| format!("session list: {e}"))?;
+            scope.filter_list(&mut v, projects.as_ref());
+            Ok(Some(if json {
+                format!("{v}\n").into_bytes()
+            } else {
+                crate::scope::list_text(&v).into_bytes()
+            }))
+        }
+    }
+}
+
+/// The scope on an exec request: `jonggrang runtime|candi …` as
+/// [`scope_runtime`], `jonggrang mcp-forward … --session S` checks S.
+/// Other commands (a full device's shell included) are not scoped.
+async fn scope_exec(cfg: &DaemonConfig, req: &ExecRequest) -> Result<Option<Vec<u8>>, String> {
+    let ExecRequest::Argv(v) = req else {
+        return Ok(None);
+    };
+    if cfg.scope().is_empty() || v.first().map(String::as_str) != Some("jonggrang") {
+        return Ok(None);
+    }
+    match v.get(1).map(String::as_str) {
+        Some("runtime" | "candi") => scope_runtime(cfg, &v[2..]).await,
+        Some("mcp-forward") => {
+            let s = crate::scope::mcp_forward_session(&v[2..])?;
+            scope_session(cfg, &s).await.map(|_| None)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// What a term stream runs: `jonggrang attach [--session S]`.
@@ -922,7 +1102,14 @@ pub fn term_argv(cfg: &DaemonConfig, req: &TermRequest) -> Vec<std::ffi::OsStrin
         return c.clone();
     }
     let mut v: Vec<std::ffi::OsString> = vec![cfg.exe.clone().into(), "attach".into()];
-    if let Some(s) = &req.session {
+    // Under a scope the session is always named: never what the
+    // daemon's environment or working dir would pick.
+    let session = match &req.session {
+        Some(s) => Some(s.as_str()),
+        None if !cfg.scope().is_empty() => Some(crate::scope::DEFAULT_SESSION),
+        None => None,
+    };
+    if let Some(s) = session {
         v.push("--session".into());
         v.push(s.into());
     }
@@ -1065,7 +1252,7 @@ async fn run_exec(
             } else {
                 PathBuf::from(&v[0])
             };
-            let mut c = tokio::process::Command::new(prog);
+            let mut c = scoped_command(cfg, prog);
             c.args(&v[1..]);
             c
         }

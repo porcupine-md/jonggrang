@@ -91,7 +91,10 @@ work as over ssh. The differences:
   ([Troubleshooting](tunnel.md#troubleshooting)). Revoking the device or
   changing its mode on the host ends a live attach at once;
 - plain `ssh`, `scp` and `git` reach the host through the tunnel too, for
-  devices with mode `full` ([SSH through the tunnel](tunnel.md#ssh-through-the-tunnel)).
+  devices with mode `full` ([SSH through the tunnel](tunnel.md#ssh-through-the-tunnel));
+- a host started with `tunnel up --session S` or `--project P` shows only
+  those sessions in the picker and refuses the others
+  ([Scope](tunnel.md#scope-sessions-and-projects)).
 
 From a phone there is no local jonggrang: SSH in with a phone terminal app
 and run `jonggrang attach` on the host. [Using jonggrang from a phone](phone.md)

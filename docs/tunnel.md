@@ -39,7 +39,7 @@ everything for now ([Modes](#modes-in-practice)).
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--project` (repeatable) limits what operator streams see ([Client protocol](protocol.md)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--session S]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--session` and `--project` (repeatable) limit what the tunnel exposes to those candi sessions and projects, on every stream ([Scope](#scope-sessions-and-projects)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, mDNS (`on`, `off` or `unavailable (…)`), connected devices |
 | `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite]` | on the host: print a ticket and a one-time code, then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
@@ -105,6 +105,39 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
 | `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) | yes | yes |
 
 The kind is checked when the stream opens, and each exec request again.
+
+### Scope: sessions and projects
+
+By default a tunnel exposes every candi session of the host's user. Started
+with `--session S` (repeatable) and/or `--project P` (repeatable), it
+exposes only those; `tunnel status` (and `--json`, field `scope`) shows the
+scope, and a service unit keeps the flags.
+
+- `--session S`: only these sessions. `jonggrang runtime session list`
+  through the tunnel (candi's attach picker) lists only them; attaching,
+  `session attach|stop|delete`, and every `jonggrang runtime` request
+  (candi stream or exec) that names another session, or names none while
+  `default` is not shared, is refused with `session X is not shared by
+  this tunnel`. Requests the daemon cannot pin to one session are refused:
+  more than one `--session`, `--`, `--machine`/`--remote`, and `config`,
+  `machine` and `integration`. `mcp-forward` is checked against its
+  `--session`. A term stream without a session means `default`.
+- `--project P`: operator streams see only these projects (as before), and
+  attach, `runtime` requests and term streams reach a session only if it
+  holds at least one shared project's space and no other project's
+  (`jonggrang projects --json` on the host). A session that mixes shared
+  and other projects, like a `default` holding several, is refused with
+  that explanation: share it with `--session`, or move the project to a
+  session of its own (`jonggrang session move`). Plain workspaces that
+  belong to no project are not checked.
+- Both: a session must pass both (intersection). Operator streams start in
+  `default` when it is shared, else in the first `--session`, and see only
+  the shared sessions and the projects whose space lives in them,
+  intersected with `--project` ([Client protocol](protocol.md#operator-stream)).
+- Mode `full` is **not** bound by the scope: such a device can still run
+  any command (shell exec) and use the ssh stream. `tunnel up` warns when a
+  scope is set; use `--no-ssh` and pair devices with mode `control` to keep
+  them inside it. Per-device scopes do not exist: the scope is the daemon's.
 
 ### Pairing in practice
 
@@ -349,9 +382,12 @@ Hello whose ephemeral key it saw in the last 10 minutes.
   30d`) close the device's live connections at once. `tunnel log` keeps the
   pair, connect, refuse, revoke and mode events.
 - **Not covered.** A `full` device is as powerful as an ssh login without
-  the password; give it only to your own machines. There is no per-session
-  scope: a `control` device may attach to every candi session of the
-  host's user.
+  the password; give it only to your own machines, and know that its
+  shell and ssh stream ignore the tunnel's scope. Without `--session` /
+  `--project` a `control` device may attach to every candi session of the
+  host's user; with them, only to the shared sessions
+  ([Scope](#scope-sessions-and-projects)). The scope is per daemon, not
+  per device.
 
 ## Relays
 

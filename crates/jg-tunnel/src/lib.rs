@@ -23,6 +23,7 @@ pub mod keys;
 pub mod lite;
 pub mod mode;
 pub mod proto;
+pub mod scope;
 pub mod store;
 #[cfg(unix)]
 pub mod term;

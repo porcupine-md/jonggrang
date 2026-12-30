@@ -77,10 +77,19 @@ pub enum TunnelCmd {
         /// Install and start the daemon as a user service instead.
         #[arg(long)]
         service: bool,
-        /// A project operator streams may see (repeatable). Default:
-        /// `operator.projects` in the global team file, else every project.
+        /// Share only this project (repeatable). Operator streams see only
+        /// these projects (default: `operator.projects` in the global team
+        /// file, else every project); candi attach, `runtime` requests and
+        /// term streams reach only sessions whose project spaces are all
+        /// listed. With --session: both must allow a session.
         #[arg(long = "project", value_name = "PATH")]
         project: Vec<String>,
+        /// Share only this candi session (repeatable): attach, session
+        /// lists, `runtime` requests, term and operator streams see no
+        /// other session. Devices in mode full still have a shell and the
+        /// ssh stream, which no scope binds (see --no-ssh).
+        #[arg(long = "session", value_name = "NAME")]
+        session: Vec<String>,
         /// Also serve the lite transport (TCP and WebSocket, for embedded
         /// devices on the LAN or a VPN; no NAT traversal). Bare `--lite`
         /// listens on this machine's LAN/VPN addresses, port 7394; give
@@ -246,11 +255,16 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             ssh_port,
             service: svc,
             project,
+            session,
             lite,
         } => {
             refuse_agent("up")?;
             let ssh = (!no_ssh).then_some(ssh_port);
             let projects = project_paths(&project)?;
+            let sessions = session_names(&session)?;
+            if !sessions.is_empty() || !projects.is_empty() {
+                eprintln!("warning: {}", scope_warning(ssh.is_some()));
+            }
             // Resolved now so a bad address fails before a service is installed.
             let lite_addrs = match lite.as_deref() {
                 Some(spec) => resolve_lite(spec, &jg_tunnel::lite::lan_addrs())?,
@@ -261,11 +275,21 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             }
             if svc {
                 return service::install(
-                    &up_args(&relay, no_relay, no_mdns, ssh, &projects, lite.as_deref()),
+                    &up_args(
+                        &relay,
+                        no_relay,
+                        no_mdns,
+                        ssh,
+                        &projects,
+                        &sessions,
+                        lite.as_deref(),
+                    ),
                     json,
                 );
             }
-            up(relay, no_relay, no_mdns, ssh, projects, lite_addrs, json)
+            up(
+                relay, no_relay, no_mdns, ssh, projects, sessions, lite_addrs, json,
+            )
         }
         TunnelCmd::Down { service: svc } => {
             refuse_agent("down")?;
@@ -341,6 +365,7 @@ pub fn up_args(
     no_mdns: bool,
     ssh: Option<u16>,
     projects: &[String],
+    sessions: &[String],
     lite: Option<&str>,
 ) -> Vec<String> {
     let mut v = vec!["tunnel".to_string(), "up".to_string()];
@@ -365,6 +390,10 @@ pub fn up_args(
     for p in projects {
         v.push("--project".into());
         v.push(p.clone());
+    }
+    for s in sessions {
+        v.push("--session".into());
+        v.push(s.clone());
     }
     match lite {
         None => {}
@@ -423,6 +452,39 @@ fn lite_warnings(addrs: &[std::net::SocketAddr]) -> Vec<String> {
         .collect()
 }
 
+/// What a scope does not bind: full devices' shell and ssh stream.
+fn scope_warning(ssh: bool) -> String {
+    let ssh = if ssh {
+        " and the ssh stream (`--no-ssh` turns that off)"
+    } else {
+        ""
+    };
+    format!(
+        "the tunnel's scope (--session/--project) does not bind devices in mode full: \
+         they can still run any command{ssh}; pair devices with mode control to keep them \
+         inside the scope"
+    )
+}
+
+/// `--session` names, checked as candi checks them (no duplicates).
+fn session_names(listed: &[String]) -> Result<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    for s in listed {
+        let ok = !s.is_empty()
+            && s.len() <= 64
+            && !s.starts_with(['-', '.'])
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !ok {
+            bail!("--session {s:?}: not a candi session name");
+        }
+        if !v.contains(s) {
+            v.push(s.clone());
+        }
+    }
+    Ok(v)
+}
+
 /// `--project` paths made absolute (a service runs from another dir).
 fn project_paths(listed: &[String]) -> Result<Vec<String>> {
     listed
@@ -470,12 +532,14 @@ fn discovery(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn up(
     relay: Vec<String>,
     no_relay: bool,
     no_mdns: bool,
     ssh: Option<u16>,
     projects: Vec<String>,
+    sessions: Vec<String>,
     lite: Vec<std::net::SocketAddr>,
     json: bool,
 ) -> Result<i32> {
@@ -483,6 +547,7 @@ fn up(
     discovery(&mut cfg, &relay, no_relay, no_mdns)?;
     cfg.lite = lite;
     cfg.operator_projects = projects.into_iter().map(Into::into).collect();
+    cfg.sessions = sessions;
     cfg.ssh = ssh.is_some();
     // fwd streams (local MCP's reverse sockets) only inside the local MCP
     // runtime dir, as `mcp-forward register` lays it out.
@@ -499,9 +564,13 @@ fn up(
                 format!("\n  lite:    {}", st.lite.join(", "))
             };
             format!(
-                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  mdns:    {}\n  ticket:  {}{lite}\n\
+                "tunnel up (Ctrl-C stops it)\n  node id: {}\n  relay:   {}\n  mdns:    {}\n  scope:   {}\n  ticket:  {}{lite}\n\
                  Pair a device: jonggrang tunnel pair",
-                st.node_id, st.relay, st.mdns, st.ticket
+                st.node_id,
+                st.relay,
+                st.mdns,
+                st.scope.describe(),
+                st.ticket
             )
         });
     })?;
@@ -557,6 +626,7 @@ fn status(json: bool) -> Result<i32> {
             if v["ssh"].as_bool() == Some(true) { "on" } else { "off" },
             v["ticket"].as_str().unwrap_or(""),
         );
+        s.push_str(&format!("\n  scope:   {}", scope_text(&v["scope"])));
         let lite: Vec<&str> = v["lite"]
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -579,6 +649,25 @@ fn status(json: bool) -> Result<i32> {
         s
     });
     Ok(0)
+}
+
+/// `tunnel status`'s scope line from the daemon's JSON.
+fn scope_text(v: &Value) -> String {
+    let list = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    jg_tunnel::scope::Scope {
+        sessions: list("sessions"),
+        projects: list("projects").into_iter().map(Into::into).collect(),
+    }
+    .describe()
 }
 
 fn short(id: &str) -> &str {
@@ -1007,11 +1096,11 @@ mod tests {
         assert_eq!(lite_warnings(&["0.0.0.0:7394".parse().unwrap()]).len(), 1);
         assert_eq!(lite_warnings(&["8.8.8.8:7394".parse().unwrap()]).len(), 1);
         assert_eq!(
-            up_args(&[], false, false, Some(22), &[], Some(LITE_LAN)),
+            up_args(&[], false, false, Some(22), &[], &[], Some(LITE_LAN)),
             ["tunnel", "up", "--lite"]
         );
         assert_eq!(
-            up_args(&[], false, false, Some(22), &[], Some("10.0.0.2")),
+            up_args(&[], false, false, Some(22), &[], &[], Some("10.0.0.2")),
             ["tunnel", "up", "--lite", "10.0.0.2"]
         );
     }
@@ -1019,7 +1108,7 @@ mod tests {
     #[test]
     fn tunnel_up_args_round_trip_for_the_service() {
         assert_eq!(
-            up_args(&[], false, false, Some(22), &[], None),
+            up_args(&[], false, false, Some(22), &[], &[], None),
             ["tunnel", "up"]
         );
         assert_eq!(
@@ -1029,12 +1118,21 @@ mod tests {
                 false,
                 None,
                 &[],
+                &[],
                 None
             ),
             ["tunnel", "up", "--relay", "https://r.example/", "--no-ssh"]
         );
         assert_eq!(
-            up_args(&[], true, true, Some(2222), &["/p".into()], None),
+            up_args(
+                &[],
+                true,
+                true,
+                Some(2222),
+                &["/p".into()],
+                &["work".into()],
+                None
+            ),
             [
                 "tunnel",
                 "up",
@@ -1043,7 +1141,9 @@ mod tests {
                 "--ssh-port",
                 "2222",
                 "--project",
-                "/p"
+                "/p",
+                "--session",
+                "work"
             ]
         );
         assert_eq!(relay_of(&[], true).unwrap(), Relay::Disabled);
@@ -1187,6 +1287,17 @@ mod tests {
         assert!(matches!(t.c, TunnelCmd::Pair { lite: true, .. }));
         let t = T::try_parse_from(["t", "up", "--project", "/a", "--project", "/b"]).unwrap();
         assert!(matches!(t.c, TunnelCmd::Up { ref project, .. } if project.len() == 2));
+        let t = T::try_parse_from(["t", "up", "--session", "a", "--session", "b"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { ref session, .. } if session == &["a", "b"]));
+        assert_eq!(session_names(&["a".into(), "a".into()]).unwrap(), ["a"]);
+        for bad in ["", "-x", "a/b", "a b", ".."] {
+            assert!(session_names(&[bad.into()]).is_err(), "{bad:?}");
+        }
+        assert!(scope_warning(true).contains("--no-ssh"));
+        assert_eq!(
+            scope_text(&json!({"sessions": ["w"], "projects": ["/p"]})),
+            "sessions w; projects /p"
+        );
         let t = T::try_parse_from(["t", "join", "jgt1x", "--ssh-config"]).unwrap();
         assert!(matches!(
             t.c,
