@@ -14,7 +14,7 @@ from .errors import Closed, JonggrangError, ProtocolError, RpcError, tool_error
 from .protocol import MAX_LINE_BYTES, MCP_PROTOCOL_VERSIONS
 from .transport import ByteStream
 
-__version__ = "0.45.0"
+__version__ = "0.46.0"
 
 
 class Operator(AsyncTools):

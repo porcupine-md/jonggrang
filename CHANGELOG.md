@@ -7,6 +7,77 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-30
+
+### Added
+
+- **The tunnel finds the host on the LAN (mDNS).** Tunnel hosts announce
+  themselves on the local network and clients listen, so a paired device
+  finds the host by its id alone, without the internet and after the host's
+  IP has changed. On by default, next to the ticket addresses, DNS lookup
+  and relays (also with `--no-relay`). `tunnel up --no-mdns` turns it off on
+  the host (kept in the `--service` unit); `tunnel join` and
+  `tunnel connect` take `--no-mdns`, and `JONGGRANG_NO_MDNS=1` turns it off
+  for every client endpoint. `tunnel up` and `tunnel status` print an `mdns`
+  line; a network without multicast shows mDNS as unavailable instead of
+  failing. `jonggrang-sdk` has an `mdns` feature (in the default set) and
+  `Client::with_mdns`. The ESP32 firmware has an opt-in `mdns` feature,
+  off by default. See [Tunnel](docs/tunnel.md).
+- **Tunnel scope: `tunnel up --session S` and `--project P`** (both
+  repeatable, kept in the `--service` unit) limit what the tunnel exposes,
+  for every stream: candi attach, `jonggrang runtime` requests (candi stream
+  or exec, in every mode), term streams and operator streams. Session lists
+  show only shared sessions; anything naming another session is refused
+  with `session X is not shared by this tunnel`, and requests that cannot be
+  pinned to one session are refused. With `--project`, a session is
+  reachable only if it holds a shared project and no other project. With
+  both, a session must pass both. `tunnel status` (and `--json`, field
+  `scope`) shows the scope.
+- `jonggrang mcp --operator --allow-session NAME` (repeatable; config
+  `operator.sessions`, flags win) limits the operator to those candi
+  sessions: `session_list` shows only them, `session_move` refuses other
+  targets, and projects outside them are hidden and refused. The tunnel
+  uses it for `--session`. See [Operator MCP](docs/operator-mcp.md).
+- **Pairing by QR code.** A versioned pairing URI, `jonggrang://pair?v=1&…`,
+  for iroh (ticket, code, mode) and lite (host id, addresses, WebSocket
+  URL, code), documented in [Protocol](docs/protocol.md). `tunnel pair`
+  (and `--lite`) prints it and draws it as a QR code in the terminal;
+  `--no-qr` hides it and `--json` includes `uri`. The code is still
+  one-time and valid for 10 minutes, and the host still approves the
+  device, so a photo of the QR alone does not pair. Parsers in every SDK,
+  tested against shared vectors (`docs/api/pair-uri-vectors.json`): Rust
+  `PairUri::parse` and `Client::pair_from_uri`, TypeScript `parsePairUri`
+  and `pairFromUri`, Python `parse_pair_uri` and `pair_from_uri`, C
+  `jg_pair_uri_parse`.
+
+### Changed
+
+- `tunnel up` with a scope warns that `full` devices' shell and ssh stream
+  are not bound by it.
+- The release binary is about 1.44 MiB larger, mostly from mDNS; the QR
+  code adds about 46 KB.
+
+### Docs
+
+- [Tunnel](docs/tunnel.md): finding the host on the LAN (mDNS), the scope
+  section and the Security model, pairing with the QR code and an expiry
+  table. [Remote](docs/remote.md), [Operator MCP](docs/operator-mcp.md),
+  [Protocol](docs/protocol.md) (Pairing URI), [SDKs](docs/sdk.md),
+  [Build a client](docs/build-a-client.md) (scan, parse, pair) and
+  [Phone](docs/phone.md) are updated to match.
+
+### Known limits
+
+- The mDNS test skips on hosts that drop multicast; it passed in a
+  container. mDNS on the ESP32 has not run on hardware, and it is off in
+  the firmware by default because the image no longer fits the default app
+  partition with it.
+- The scope is per tunnel daemon, not per device. `full` devices' shell
+  exec and ssh stream bypass it.
+- No phone app yet. The TypeScript, Python and C SDKs speak lite only and
+  refuse iroh pairing URIs. The C SDK parses the URI; you then call
+  `jg_pair` with its fields.
+
 ## [0.45.0] - 2026-12-30
 
 ### Added
@@ -1227,6 +1298,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.46.0]: https://github.com/porcupine-md/jonggrang/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/porcupine-md/jonggrang/compare/v0.44.0...v0.45.0
 [0.44.0]: https://github.com/porcupine-md/jonggrang/compare/v0.43.0...v0.44.0
 [0.43.0]: https://github.com/porcupine-md/jonggrang/compare/v0.42.0...v0.43.0
