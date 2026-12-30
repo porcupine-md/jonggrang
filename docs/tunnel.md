@@ -628,7 +628,8 @@ real wasm build (bundle size, crypto provider in wasm).
 Status: both paths exist now. Small chips use lite through the
 [C SDK](sdk.md#c-sdk-esp32-and-posix) or
 [`jonggrang-sdk-core`](sdk.md#core-crate-no_std). ESP32s with enough RAM
-(C6/C3, S3, on std ESP-IDF) run iroh itself through
+(the C6 and the S3, on std ESP-IDF; not the C3, which has no
+atomics) run iroh itself through
 [`sdk/esp32-iroh`](../sdk/esp32-iroh), since `jonggrang-sdk` no longer needs
 ring (`tls-rustcrypto`, [SDKs: platforms](sdk.md#platforms)). The analysis
 below is the original design note; its view that iroh is not viable on

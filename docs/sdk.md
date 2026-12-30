@@ -12,7 +12,7 @@ device, drive projects, boards, reviews and candi through the
 | [`jonggrang-sdk`](../crates/jonggrang-sdk) ([quick start](#rust-quick-start)) | Rust | iroh, lite | Linux, macOS, Windows; Linux on RISC-V and ARM ([platforms](#platforms)) | yes, plus the terminal stream | available | git dependency |
 | [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | Rust, `no_std` | lite | microcontrollers (RP2350 experimental) | protocol types and the lite handshake | available | git dependency |
 | [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | C99 | lite | ESP32 (ESP-IDF, Arduino), POSIX, small MCUs | yes (`jg_op_<tool>`) | available | `make -C sdk/c`; ESP-IDF component; Arduino library |
-| [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6/C3 (RISC-V), ESP32-S3; std ESP-IDF | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
+| [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa); std ESP-IDF; not the C3 | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
 | [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); iroh in wasm planned | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
 | [`sdk/python`](../sdk/python) ([below](#python-sdk)) | Python 3.9+ | lite (TCP, WebSocket) | anywhere `cryptography` installs | yes (asyncio and sync) | available, not on PyPI yet | `pip install ./sdk/python` |
 
@@ -293,7 +293,7 @@ every target below, with no C cross compiler.
 |---|---|---|---|
 | Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`) | tested in CI |
 | Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there) | `cargo check` in CI |
-| ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]`; firmware example [`sdk/esp32-iroh`](../sdk/esp32-iroh) | builds for ESP32-C6, not yet run on hardware |
+| ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]`; firmware example [`sdk/esp32-iroh`](../sdk/esp32-iroh) | builds for ESP32-C6 and ESP32-S3, not yet run on hardware |
 | ESP32 and other microcontrollers, through lite | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) or the [C SDK](#c-sdk-esp32-and-posix) | available |
 | RP2350 (Cortex-M33 or Hazard3 RISC-V) | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) | experimental |
 
@@ -335,7 +335,7 @@ on a PC against the real host daemon.
 |---|---|---|
 | Reaches the host | from anywhere, through a relay; no open port on either side | over the LAN or a VPN: the host's lite port (7394) must be reachable |
 | RAM | a few hundred KB (QUIC, TLS, relay client); tight on chips without PSRAM such as the C6 | ~2 KB of state plus your buffers |
-| Chips and frameworks | ESP-IDF (std) on ESP32-C6, ESP32-S3 and other ESP32s with enough RAM | any ESP32 (ESP-IDF or Arduino), RP2350, anything with a TCP socket |
+| Chips and frameworks | ESP-IDF (std) on ESP32-C6 and ESP32-S3 only (the C3 has no atomics: use lite there) | any ESP32 (ESP-IDF or Arduino), RP2350, anything with a TCP socket |
 | Terminal stream | no (operator calls only in the example; the SDK has it) | no |
 | Build | `esp` toolchain, `build-std`, ESP-IDF download (~2 GB, minutes) | the ESP-IDF or Arduino toolchain you already have |
 

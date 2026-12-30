@@ -18,6 +18,9 @@ the ESP32-S3 (Xtensa, `xtensa-esp32s3-espidf`). Built, not run on hardware:
 no board was attached when it was made. The host test below runs the same
 code path on a PC.
 
+The ESP32-C3 is not supported: it is RV32IMC without atomics, which iroh
+and tokio need. Use the [C SDK](../c) over lite on it.
+
 iroh or lite? Pick this one (iroh) for an ESP32 with enough RAM that must
 reach the host from anywhere: it goes through relays and needs no open
 port. Pick the [C SDK](../c) (lite transport) for small chips, Arduino, or

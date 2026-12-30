@@ -7,7 +7,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 - New to the API? Read [Build a client](build-a-client.md) first: it walks through a whole SDK step by step.
 - The wire in prose: [Client protocol](protocol.md). The operator server's behaviour (modes, confirm, log): [Operator MCP](operator-mcp.md). Ready-made SDKs: [SDKs](sdk.md).
 
-![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6/C3/S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
+![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6 and ESP32-S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)
 
 ## Contents
 
