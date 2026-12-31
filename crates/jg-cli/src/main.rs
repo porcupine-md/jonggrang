@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 mod agentcmd;
 mod automate;
+mod autostart; // `jonggrang autostart`: docs/guide.md
 mod autoscale;
 mod board;
 mod bot; // `jonggrang bot`: docs/bot.md
@@ -383,6 +384,14 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<projects::ProjectsCmd>,
     },
+    /// Bring running teams back by themselves at login/boot: a user service
+    /// (systemd user unit on Linux, launchd agent on macOS) runs `up
+    /// --no-interactive` in every recorded project whose team was running,
+    /// agents resumed with their own conversations (docs/guide.md).
+    /// `enable` / `disable` install or remove it; `--project P` opts one
+    /// project out or back in; `status` lists what it would start.
+    #[command(subcommand)]
+    Autostart(autostart::AutostartCmd),
     /// Attach this terminal to the team's candi session (`--session`, else
     /// the one `up` recorded for this project, else the shared `default`
     /// session, or the per-project one with `[session] per_project = true`).
@@ -827,6 +836,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Update(a) => return update::run(a, json),
         Cmd::Tunnel(c) => return tunnel::run(c, json),
         Cmd::Projects { action } => return projects::run(action, json),
+        Cmd::Autostart(c) => return autostart::run(c, json),
         cmd => Cli { cmd, ..cli },
     };
     let cli = match cli.cmd {
@@ -992,6 +1002,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::E2e(_) => unreachable!("handled above"),
         Cmd::Update(_) => unreachable!("handled above"),
         Cmd::Projects { .. } => unreachable!("handled above"),
+        Cmd::Autostart(_) => unreachable!("handled above"),
         // Normally routed before clap; reached with global flags in front
         // (`jonggrang --json runtime …`).
         Cmd::Runtime { args } => Ok(runtime::run_candi(
