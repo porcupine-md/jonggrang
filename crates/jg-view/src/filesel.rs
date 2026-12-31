@@ -1169,7 +1169,9 @@ mod tests {
         a.tree.reveal(&bin);
         a.focus = Focus::Tree;
         key(&mut a, KeyCode::Char('S'));
-        assert!(matches!(&a.input, Some(Input::Save(s)) if s.src == bin));
+        // The tree holds canonical paths (macOS: /var is /private/var).
+        let canon = bin.canonicalize().unwrap();
+        assert!(matches!(&a.input, Some(Input::Save(s)) if s.src == canon));
         a.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         let dst = out.path().join("blob.bin");
         typ(&mut a, &dst.display().to_string());

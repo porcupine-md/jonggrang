@@ -205,9 +205,20 @@ impl Tree {
 
     /// Expand every ancestor of `path` and select it (when it is listed).
     pub fn reveal(&mut self, path: &Path) -> bool {
-        if !path.starts_with(&self.root) {
-            return false;
-        }
+        // The root is canonical (app.rs); a path spelled through a symlink
+        // (macOS /var → /private/var) is compared as its canonical form.
+        let canon;
+        let path = if path.starts_with(&self.root) {
+            path
+        } else {
+            match path.canonicalize() {
+                Ok(p) if p.starts_with(&self.root) => {
+                    canon = p;
+                    canon.as_path()
+                }
+                _ => return false,
+            }
+        };
         for a in path.ancestors().skip(1) {
             if a == self.root || !a.starts_with(&self.root) {
                 break;
@@ -296,5 +307,20 @@ mod tests {
         assert!(!names(&t).contains(&".git".to_string()));
         let files = all_files(d.path(), false, 100);
         assert_eq!(files, ["a.txt", "b.md", "src/Main.rs", "src/inner/deep.rs"]);
+    }
+
+    /// macOS temp dirs live under /var, a symlink to /private/var: the tree
+    /// root is canonical, so a path spelled through the link must still reveal.
+    #[cfg(unix)]
+    #[test]
+    fn reveal_follows_a_symlinked_spelling_of_the_root() {
+        let d = fixture();
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("via");
+        std::os::unix::fs::symlink(d.path(), &link).unwrap();
+        let mut t = Tree::new(&d.path().canonicalize().unwrap(), false);
+        assert!(t.reveal(&link.join("src/inner/deep.rs")));
+        assert_eq!(t.selected().unwrap().name, "deep.rs");
+        assert!(!t.reveal(&links.path().join("elsewhere.rs")));
     }
 }
