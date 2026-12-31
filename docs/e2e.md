@@ -167,6 +167,18 @@ SIGTERM, SIGHUP and SIGINT to `attach --remote` there (its local twin is
 pty log after the signal, that the launcher's children are gone and that
 the host's bridge for that client exited.
 
+**Peers.** `peers-iroh`, `peers-lite` and `peers-tasks` run two or three
+jonggrang homes in one sandbox: A is the sandbox; B and the others run
+under `env $B`, which points `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+`XDG_RUNTIME_DIR` and `JG_ROOT` at `$E2E_SANDBOX/b`. Each home has its own
+`tunnel up --no-relay --no-mdns` daemon serving its own recent projects.
+The scenarios script `peer invite --yes` and `peer add --grant`, send with
+`jonggrang link send name@peer`, call MCP tools (`link_list`, `task_add
+{board}`, `task_get`) through `e2e/operator_mcp_client.py`, and run
+`jonggrang watch` on A so that a `task wait --on id@peer` is resumed. Key
+separation is checked by copying one home's key file into another.
+Together they take well under a minute ([Peers](peers.md)).
+
 **Tunnel.** `tunnel` needs no remote host: both sides of `jonggrang tunnel`
 run in the sandbox with relays off. The host uses the sandbox's XDG dirs
 (plus `XDG_RUNTIME_DIR=$E2E_SANDBOX/run`) and its session; the client runs

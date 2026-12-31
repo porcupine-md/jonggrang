@@ -1,0 +1,74 @@
+# `jonggrang peer` over the lite transport (TCP + Noise_IK, docs/peers.md
+# "Transports"), on 127.0.0.1 only: `tunnel up --lite 127.0.0.1:0` on both
+# sides (iroh with relays and mDNS off), `peer invite --lite` on A prints the
+# host id and the lite address, B pairs with `peer add --lite ADDR --host
+# ID`, and one message goes from A to B over the lite link.
+#
+# Two jonggrang homes inside the sandbox, as in 47-peers-iroh: A is the
+# sandbox (project `repo`), B runs under `env $B` (project `brepo`).
+name: peers-lite
+description: peer invite/add over lite on 127.0.0.1, peer list shows transport lite, one name@peer message delivered
+timeout: 120
+covers:
+  - "crates/jg-tunnel/src/lite.rs"
+  - "crates/jg-tunnel/src/lite/**"
+  - "crates/jg-tunnel/src/daemon/peers.rs"
+  - "crates/jg-cli/src/peer.rs"
+  - "e2e/48-peers-lite.yaml"
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  B: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_STATE_HOME=${E2E_SANDBOX}/b/state XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run JG_ROOT=${E2E_SANDBOX}/b/brepo'
+  UP: 'jonggrang tunnel up --no-relay --no-mdns --no-ssh --lite 127.0.0.1:0'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+steps:
+  - name: two jonggrang homes and projects
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/config" "$E2E_SANDBOX/b/state" "$E2E_SANDBOX/b/run" "$E2E_SANDBOX/b/brepo"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/run"
+      git -C "$E2E_SANDBOX/b/brepo" init -q
+      $INIT >/dev/null && jonggrang agent register --name x && jonggrang projects add "$E2E_ROOT" >/dev/null
+      cd "$E2E_SANDBOX/b/brepo" && env $B $INIT >/dev/null && env $B jonggrang agent register --name y && env $B jonggrang projects add "$E2E_SANDBOX/b/brepo" >/dev/null
+      echo ok
+    expect: ok
+  - spawn: exec $UP > "$E2E_SANDBOX/upA.log" 2>&1
+  - spawn: exec env $B $UP > "$E2E_SANDBOX/upB.log" 2>&1
+  - wait: jonggrang tunnel status && env $B jonggrang tunnel status
+    expect: '(?s)running.*running'
+  - name: A invites over lite
+    spawn: exec jonggrang peer invite --lite --mode read-only --project repo --yes --json > "$E2E_SANDBOX/inv.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"lite":\["(127\.0\.0\.1:\d+)"'
+    save: ADDR
+  - run: cat "$E2E_SANDBOX/inv.log"
+    expect: '"host_id":"([0-9a-f]+)"'
+    save: HOST
+  - run: cat "$E2E_SANDBOX/inv.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - name: B adds A over lite
+    run: env $B jonggrang peer add --lite "$ADDR" --host "$HOST" --code "$CODE" --name a --grant read-only --project brepo --json
+    expect: '"name":"a"'
+    timeout: 40
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"paired":true'
+  - name: B's row for A is pinned to lite
+    run: env $B jonggrang peer list
+    expect: 'a\s+[0-9a-f]+\s+read-only\s+read-only\s+lite'
+  - run: jonggrang peer list --json
+    expect: '"name":"([a-z0-9_-]+)"'
+    save: BN
+  - name: y on B messages x on A, over lite
+    run: env $B jonggrang link send x@a "lite-${E2E_ID}" --agent y
+    expect: 'queued for a'
+  - wait: jonggrang link inbox --agent x
+    expect: '(?s)y@${BN}.*lite-${E2E_ID}'
+    timeout: 40
+  - name: the live link is lite
+    wait: env $B jonggrang peer list --json
+    expect: '"online":"lite"'
+  - run: jonggrang tunnel down && env $B jonggrang tunnel down
+    expect: stopped
+teardown:
+  - run: jonggrang tunnel down; true
+  - run: env XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run jonggrang tunnel down; true

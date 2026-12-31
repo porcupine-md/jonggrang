@@ -14,7 +14,7 @@ machine`, and browser or embedded clients ([Plan](#plan)).
 
 To drive another server's teams from an MCP client over the tunnel, see
 [Operator MCP: over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
-Planned: [peers](peers.md), two-way links between jonggrang servers (a design; not built yet).
+Two-way links between jonggrang servers (messages and delegated tasks) ride this daemon: see [Peers](peers.md).
 
 ## Quick start
 

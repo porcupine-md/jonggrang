@@ -50,6 +50,10 @@ Deployment facts:
 - P7 Release pipeline: the GitHub repository, its Actions secrets, the release assets and the tap repo.
   Controls: the binary every install and update fetches. Trusted for: shipping the binary built from the
   tagged commit.
+- P8 Peer server: another jonggrang server paired with `jonggrang peer` ([Peers](peers.md)), and every
+  agent on it, any of which may be prompt-injected. Controls: what it sends over the peer stream (hello,
+  messages, task offers, task events and results, board reads), within the mode and project scope this
+  side granted it. Trusted for: nothing beyond that scope; it never gets a shell, exec, attach or files.
 
 ## Assets
 - A1 Integrity of the working tree: a task may only change files it leases; others' uncommitted work.
@@ -118,6 +122,29 @@ Deployment facts:
   Status: every download is checked against `SHA256SUMS` and fails closed (I26). macOS binaries are signed
   and notarized (I27). Not enforced: `SHA256SUMS` is not signed and comes from the same release as the
   tarballs. It catches corruption, not a compromised release (P7).
+- W9 A peer, or an injected agent on it, gets code to run here: the `accept` command of a task offer,
+  text in a `name@peer` message that a local agent obeys (prompt injection across servers), or a crafted
+  envelope. Where: S9.
+  Status: an offer reaches the board only after `peer accept` by the user or this side's lead (I33), and
+  `peer accept` shows the gate first; `peer_tasks: auto` turns that off by choice. Messages arrive as
+  `From "name@peer"`, so agents and leads see where they came from. Not enforced: what a local agent
+  does with a message's text (as for P1 to P3).
+- W10 A peer reaches a project outside its scope or a stream outside its mode: address tricks
+  (`lead@a/../x`, `*`), a forged `project`, a tunnel device key on the peer stream, a peer key on exec.
+  Where: S9.
+  Status: enforced and tested end to end (I31, I32, e2e `peers-iroh`, `peers-tasks`). Not enforced: a
+  mode change is not sent to the other side, which keeps the old `received` mode until it pairs again.
+  That can only make the other side refuse too much or send what this side then refuses: this side
+  always checks its own grant.
+- W11 Floods and replays: message storms, huge bodies, replayed or resent envelopes. Where: S9.
+  Status: per peer 60 messages a minute and 1000 an hour, 64 KiB a body, 10 task offers an hour, at most
+  64 unacked in flight, seen ids kept 7 days (I34). Not enforced: the outbox has no expiry; undelivered
+  envelopes wait until the peer is back or removed.
+- W12 A stolen `host.key` makes the thief this server for every peer. Where: S9.
+  Status: the key file is `0600` in the tunnel dir, which agents may not read (the credential-store
+  guard, [guards](guards.md#credential-stores)). Recovery is by hand: each peer runs `peer remove`, and
+  a new key needs a new pairing. Not enforced: no key rotation; a peer learns of a `peer remove` here
+  only over a link or on its next dial.
 
 ## Not wanted
 (empty in this version; owners: add the classes you close as not actionable)
@@ -356,6 +383,31 @@ Deployment facts:
     `homebrew`. `jonggrang update` on a Homebrew install replaces nothing and points to
     `brew upgrade jonggrang`. Enforced: `crates/jg-cli/src/update.rs` `is_homebrew_install`.
 - sinks: the binary on the user's PATH, run with the user's rights.
+
+### S9 Peer stream (`jonggrang/peer/1`, iroh and lite) and peer pairing
+- paths: `crates/jg-tunnel/src/peer.rs`, `crates/jg-tunnel/src/daemon/peers.rs`, `crates/jg-tunnel/src/ctl/peers.rs`,
+  `crates/jg-cli/src/peer.rs`, `crates/jg-cli/src/peer/**`, `crates/jg-link/src/peer.rs`,
+  `crates/jg-core/src/{peermsg,peertask}.rs`
+- reached by: P8 (after pairing), anyone on the network (the pair stream, with a code), P6 (the CLI)
+- input: the pair exchange, the hello, `msg` and `task_*` envelopes, acks, `board_get`.
+- invariants:
+  - I31 Only a key in `peers.json` may open the peer stream; a tunnel device key is refused ("a tunnel
+    device is not a peer"), and a peer key may open no device stream but `pair` ("a peer may not open
+    the … stream"). Enforced: `crates/jg-tunnel/src/peer.rs` `check_peer_alpn`, `check_device_kind`;
+    e2e `peers-iroh`.
+  - I32 Every envelope is checked against this side's grant for that peer: the project must be in its
+    scope, a `task_offer` needs `control`, unknown agents and oversize bodies get a final refusal. A
+    removed peer is refused with `revoked` and its links close at once. Enforced:
+    `crates/jg-tunnel/src/peer.rs`, `crates/jg-tunnel/src/daemon/peers.rs`; e2e `peers-iroh`,
+    `peers-tasks`.
+  - I33 A delegated task becomes a local task only through `peer accept` (user or lead) or
+    `peer_tasks: auto`; `peer invite`, `add`, `remove`, `mode` and `scope` refuse to run for an agent.
+    Enforced: `crates/jg-core/src/peertask.rs`, `crates/jg-cli/src/peer.rs` `refuse_agent`,
+    `crates/jg-cli/src/peer/tasks.rs`; e2e `peers-tasks`.
+  - I34 Message bodies are redacted before they are queued and capped at 64 KiB; per-peer rate limits
+    and a 7-day seen-id window drop floods and duplicates. Enforced: `crates/jg-core/src/peermsg.rs`,
+    `crates/jg-tunnel/src/peer.rs`.
+- sinks: the project's link bus (messages to agents), its task board (accepted offers), `tunnel.log`.
 
 ## Red-team results
 

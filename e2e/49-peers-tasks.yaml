@@ -1,0 +1,163 @@
+# Peers phase 2 end to end (docs/peers.md "Phase 2: tasks across servers"):
+# two jonggrang homes in the sandbox paired over iroh (relays and mDNS off),
+# A (the sandbox, project `repo`) and B (`env $B`, project `brepo`).
+# B gives A `control` on brepo; A gives B `read-only` on repo.
+#
+# Checks: B's lead may not delegate to A (A gave it read-only: refused
+# here, before anything is sent); B lowers A to read-only with `peer mode`
+# and B's own tunnel refuses A's offer (A's proxy ends `refused`); back at
+# control, A's lead delegates `users-schema` with MCP `task_add {board:
+# "@<B>"}`; it waits in `peer offers` on B until `peer accept --yes`; a
+# worker on B claims it, writes the file and `task done` passes B's gate
+# and commits; A's proxy `users-schema@<B>` follows to done with the commit,
+# and A's worker, waiting on it (`task wait --on users-schema@<B>`), is
+# resumed by A's orchestrator loop (`jonggrang watch`) with the result;
+# `status --peers` on A shows B's board.
+name: peers-tasks
+description: delegate a task to a peer's board, accept, a worker there completes it, the waiting agent here wakes with the result; read-only refused; status --peers
+timeout: 180
+covers:
+  - "crates/jg-core/src/peertask.rs"
+  - "crates/jg-cli/src/peer/**"
+  - "crates/jg-cli/src/engine.rs"
+  - "crates/jg-mcp/src/tools_peer.rs"
+  - "crates/jg-link/src/peer.rs"
+  - "crates/jg-link/src/peer/**"
+  - "crates/jg-tunnel/src/daemon/peers.rs"
+  - "e2e/49-peers-tasks.yaml"
+requires:
+  - {run: "command -v python3", reason: "needs python3"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  B: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_STATE_HOME=${E2E_SANDBOX}/b/state XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run JG_ROOT=${E2E_SANDBOX}/b/brepo'
+  UP: 'jonggrang tunnel up --no-relay --no-mdns --no-ssh'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+  MCP: 'python3 ${E2E_DIR}/operator_mcp_client.py -- jonggrang mcp'
+steps:
+  - name: two jonggrang homes and projects, a lead and a worker on each
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/config" "$E2E_SANDBOX/b/state" "$E2E_SANDBOX/b/run" "$E2E_SANDBOX/b/brepo"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/run"
+      git -C "$E2E_SANDBOX/b/brepo" init -q
+      git -C "$E2E_SANDBOX/b/brepo" -c user.name=e2e -c user.email=e2e@localhost commit -q --allow-empty -m init
+      $INIT >/dev/null && jonggrang projects add "$E2E_ROOT" >/dev/null
+      jonggrang agent register --name lead --role lead >/dev/null && jonggrang agent register --name w --role worker >/dev/null
+      cd "$E2E_SANDBOX/b/brepo" && env $B $INIT >/dev/null && env $B jonggrang projects add "$E2E_SANDBOX/b/brepo" >/dev/null
+      echo ok
+    expect: ok
+  - run: env $B jonggrang agent register --name lead --role lead --json
+    expect: '"id":\s*"([^"]+)"'
+    save: BLEAD
+  - run: env $B jonggrang agent register --name bw --role worker --json
+    expect: '"id":\s*"([^"]+)"'
+    save: BW
+  - spawn: exec $UP > "$E2E_SANDBOX/upA.log" 2>&1
+  - spawn: exec env $B $UP > "$E2E_SANDBOX/upB.log" 2>&1
+  - wait: jonggrang tunnel status && env $B jonggrang tunnel status
+    expect: '(?s)running.*running'
+
+  # ---- pairing: B gives A control on brepo --------------------------------------
+  - spawn: exec jonggrang peer invite --mode read-only --project repo --yes --json > "$E2E_SANDBOX/inv.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+  - run: cat "$E2E_SANDBOX/inv.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - run: env $B jonggrang peer add "$TICKET" --code "$CODE" --name a --grant control --project brepo --json
+    expect: '"name":"a"'
+    timeout: 40
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"paired":true'
+  - run: jonggrang peer list --json
+    expect: '"name":"([a-z0-9_-]+)"'
+    save: BN
+
+  # ---- read-only refusals -------------------------------------------------------
+  - name: B's lead may not delegate to A (A gave B read-only)
+    run: >-
+      echo 'task_add {"id": "back", "board": "@a", "title": "Back", "goal": "g", "paths": ["x.txt"], "accept": "true"}' |
+      env $B JG_AGENT=$BLEAD JG_ROLE=lead $MCP
+    expect: '(?s)needs mode control.*<<< 1 error'
+  - name: B lowers A to read-only; A's offer is then refused by B
+    run: env $B jonggrang peer mode a read-only
+    expect: 'now read-only'
+  - run: >-
+      echo 'task_add {"id": "nope", "board": "@${BN}", "title": "Nope", "goal": "g", "paths": ["nope.txt"], "accept": "true"}' | $MCP
+    as: lead
+    expect: '<<< 1 ok'
+  - name: A's proxy nope@<B> ends refused
+    run: >-
+      echo 'task_get {"id": "nope@${BN}"} ~ refused' | $MCP
+    as: lead
+    expect: '(?s)refused.*<<< 1 ok'
+    timeout: 100
+  - run: env $B jonggrang peer offers --all
+    not_expect: 'nope'
+  - run: env $B jonggrang peer mode a control
+    expect: 'now control'
+
+  # ---- delegate, accept, complete --------------------------------------------
+  - name: A's lead adds a local task; A's worker claims it
+    run: jonggrang task add --id local-1 --title Local --paths local.txt --accept true
+    as: lead
+  - run: jonggrang task next
+    as: w
+    expect: local-1
+  - name: A's lead delegates users-schema to B's board
+    run: >-
+      echo 'task_add {"id": "users-schema", "board": "@${BN}", "title": "Users schema", "goal": "write schema.txt", "paths": ["schema.txt"], "accept": "test -s schema.txt"}' | $MCP
+    as: lead
+    expect: '(?s)users-schema@${BN}.*<<< 1 ok'
+  - name: A's worker waits on the peer task
+    run: jonggrang task wait --on "users-schema@${BN}" --reason "needs the schema from B"
+    as: w
+    expect: 'wait'
+  - task: {id: local-1, status: waiting}
+  - name: A's orchestrator loop (wakes waiters)
+    spawn: exec jonggrang watch > "$E2E_SANDBOX/watch.log" 2>&1
+  - name: the offer waits on B with the gate it would run
+    wait: env $B jonggrang peer offers
+    expect: '(?s)users-schema.*test -s schema.txt'
+    timeout: 40
+  - run: env $B jonggrang task list
+    not_expect: 'users-schema'
+  - run: env $B jonggrang peer accept a/users-schema --yes
+    expect: 'users-schema'
+  - name: B's worker claims it, writes the file, and its gate passes
+    run: env $B JG_AGENT=$BW JG_ROLE=worker jonggrang task next
+    expect: 'users-schema'
+  - run: echo "id,name" > "$E2E_SANDBOX/b/brepo/schema.txt" && env $B JG_AGENT=$BW JG_ROLE=worker jonggrang task done
+    expect: '(?i)done'
+    timeout: 60
+  - run: git -C "$E2E_SANDBOX/b/brepo" log --oneline -1
+    expect: 'users-schema'
+    save: BCOMMIT
+
+  # ---- the result comes back -------------------------------------------------
+  - name: A's proxy follows to done, with the commit
+    run: >-
+      echo 'task_get {"id": "users-schema@${BN}"} ~ "status":\s*"done"' | $MCP
+    as: lead
+    expect: '(?s)"status":\s*"done".*<<< 1 ok'
+    timeout: 100
+  - name: the result names B's commit
+    run: >-
+      echo 'task_get {"id": "users-schema@${BN}"}' | $MCP
+    as: lead
+    expect: '${BCOMMIT}'
+  - name: A's waiting worker is resumed
+    task: {id: local-1, status: running, assignee: w}
+    timeout: 60
+  - name: the resume names the peer task and its result
+    run: jonggrang events --since 0
+    expect: 'task.resumed.*users-schema@${BN}.*done'
+  - name: status --peers shows B's board
+    run: jonggrang status --peers
+    expect: '(?s)PEERS.*@${BN}.*users-schema'
+  - run: jonggrang tunnel down && env $B jonggrang tunnel down
+    expect: stopped
+teardown:
+  - run: jonggrang tunnel down; true
+  - run: env XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run jonggrang tunnel down; true

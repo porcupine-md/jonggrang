@@ -136,3 +136,7 @@ What to do about it:
 - Never commit a secret. A committed secret lives in `git log -p` and in
   every blob, and a blob id is enough to read it.
 - Give agents only the variables they need (`env_passthrough`).
+
+Peers (`jonggrang peer`, two jonggrang servers paired both ways): what a
+peer may and may never do is in [Peers: security](peers.md#security), and
+its threats (P8, S9, W9 to W12) are in the [threat model](threat-model.md).

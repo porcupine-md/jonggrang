@@ -1,13 +1,14 @@
-# Peers: jonggrang talking to jonggrang (design)
+# Peers: jonggrang talking to jonggrang
 
-**Status: being built.** This page started as a design. Pairing and
-messages (phase 1), task delegation and `jonggrang status --peers` (phase
-2) exist; see [Proposed commands and tools](#proposed-commands-and-tools)
-for what is there. The one-way [tunnel](tunnel.md) is unchanged.
+**Status: partial.** Phase 1 (pairing and `name@peer` messages) and phase 2
+(delegated tasks, `task_wait` across servers, `jonggrang status --peers`)
+are built and tested end to end over iroh and lite. A few pieces of the
+design are still open: see [What shipped and what is open](#what-shipped-and-what-is-open).
+The one-way [tunnel](tunnel.md) is unchanged.
 
-`jonggrang peers` lets jonggrang on one server and jonggrang on another
-know each other and talk both ways. Agents send messages across servers.
-Later, a lead hands a task to the other server's board and gets the result
+`jonggrang peer` lets jonggrang on one server and jonggrang on another
+know each other and talk both ways. Agents send messages across servers,
+and a lead hands a task to the other server's board and gets the result
 back.
 
 ![Peers overview: server A and server B each run a jonggrang tunnel daemon with a team, a ledger and a link bus. They are joined by one peer link: iroh first (mDNS on the LAN, direct QUIC, relay fallback), or lite (TCP plus Noise, optional WebSocket) to a configured LAN or VPN address. Over the peer stream flow agent messages (name@peer, store and forward, acks), and in phase 2 delegated tasks, task_wait results (commit, learnings) and board status. Both directions are authenticated by public keys and encrypted end to end; each side keeps its own mode and project scope for the other.](img/peers-overview.svg)
@@ -15,13 +16,15 @@ back.
 ## Contents
 
 - [In one picture](#in-one-picture)
-- [What exists today](#what-exists-today)
+- [What shipped and what is open](#what-shipped-and-what-is-open)
+- [Try it on one machine](#try-it-on-one-machine)
+- [Before peers: the one-way tunnel](#before-peers-the-one-way-tunnel)
 - [Goals and non-goals](#goals-and-non-goals)
 - [What is reused](#what-is-reused)
 - [Transports and how one is picked](#transports-and-how-one-is-picked)
 - [Phase 1: pairing and messages](#phase-1-pairing-and-messages)
 - [Phase 2: tasks across servers](#phase-2-tasks-across-servers)
-- [Proposed commands and tools](#proposed-commands-and-tools)
+- [Commands and tools](#commands-and-tools)
 - [Wire protocol sketch](#wire-protocol-sketch)
 - [Security](#security)
 - [Threat model additions](#threat-model-additions)
@@ -32,25 +35,111 @@ back.
 
 Today one pairing gives **one direction of control**: a joined device
 drives the host's teams through the [operator MCP](operator-mcp.md), and
-the host cannot call back. Peers (planned) make **one pairing work both
-ways**, with a mode per direction, and add agent messages and, later,
-tasks across servers.
+the host cannot call back. Peers make **one pairing work both ways**, with
+a mode per direction, and add agent messages and tasks across servers.
 
 ![Today: machine A, a device of B, runs tunnel connect B --operator over iroh to B's tunnel daemon, which runs mcp --operator in the mode B gave A and drives B's teams; B cannot call A over that pairing.](img/operator-tunnel.svg)
 
-*Today (works): the device (here A) drives the host (here B). For the host
-to drive the device, pair again the other way.*
+*The tunnel: the device (here A) drives the host (here B). For the host to
+drive the device, pair again the other way, or pair as peers.*
 
-| | Today: tunnel + operator MCP | Planned: peers |
+| | Tunnel + operator MCP | Peers |
 |---|---|---|
 | Who can call whom | the device calls the host, never back | both sides call each other |
 | Pairings for two-way | two, independent (code, mode, scope, revoke each) | one, with a mode per direction |
 | Modes | `read-only`, `control`, `full`, set by the host for the device | `read-only`, `control`, each side for the other; never `full` |
 | Agent messages across servers | no | yes: `name@peer`, store and forward |
-| Tasks across servers | only by hand as an operator (`task_add`), no `task_wait`, no result back | phase 2: `task_add {board: "@peer"}`, `task_wait`, result comes back |
+| Tasks across servers | only by hand as an operator (`task_add`), no `task_wait`, no result back | `task_add {board: "@peer"}`, `task_wait`, result comes back |
 | Transports | iroh by default; lite for lite devices | iroh by default; lite only when configured |
 
-## What exists today
+## What shipped and what is open
+
+Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
+`peers-lite` and `peers-tasks` ([End-to-end tests](e2e.md)):
+
+- **Pairing** with one code and a human answer on each side: `peer invite`
+  / `peer add` over iroh (ticket or `jonggrang://pair?…&peer=1` URI) and
+  over lite (`--lite ADDR --host ID`). `--yes` on `invite` and `--grant` /
+  `--project` on `add` answer without a prompt, for scripts. A decline on
+  either side is reported as `declined`, not as no answer.
+- **`peer list`** with the mode granted and received, scope, transport,
+  online (`yes/iroh`, `yes/lite`), queued count and state (`active`,
+  `expired`, `revoked by peer`); `peer mode`, `peer scope`, `peer remove`,
+  `peer log`. `invite`, `add`, `remove`, `mode` and `scope` refuse to run
+  for an agent.
+- **Messages**: `link_send {to: "name@peer"}` (and `jonggrang link send
+  name@peer …`), `*@peer` and `name@peer/project`. The body is redacted and
+  capped at 64 KiB, queued in the project's `peer_outbox` (event
+  `peer.queued`), sent by the tunnel daemon when the peer is reachable and
+  settled by its ack (`peer.delivered`, or `peer.refused` with the reason).
+  A refusal comes back to the sender as a message from `jonggrang`. On the
+  receiving side it lands in the link bus as `From "name@peer"`. Messages
+  queued while the peer is down are delivered once when it is back.
+- **`link_list`** (MCP) has one row per peer: its address
+  (`<agent>@peer`), status, and queued, delivered and refused counts. The
+  peer's agents are not shared (`agents: not shared`).
+- **Delegated tasks**: `task_add {board: "@peer"}` (lead), the offer
+  waiting for `peer accept` / `peer refuse` (or `peer_tasks: auto`), proxy
+  tasks `id@peer`, `task_wait` and `task_get` across servers with the
+  commit, files, gate and learnings, `peer.task_*` events.
+- **`jonggrang status --peers`**: each peer's board in the scope it gives
+  us, proxy tasks, offline peers with last seen and queued.
+- **Key separation and revoke**: a tunnel device's key cannot open the peer
+  stream, and a peer's key cannot open term, exec, ssh, candi, fwd or
+  operator streams. `peer remove` closes live links with `revoked`; a peer
+  that was offline learns it on its next dial and stops.
+
+Still open:
+
+- **A mode or scope change is not sent to the other side.** `peer mode`
+  and `peer scope` take effect here at once (the peer's links are closed
+  and its envelopes are checked against the new grant), but the other
+  side's `peers.json` keeps the `received` mode from pairing time. So
+  after you raise a peer from `read-only` to `control`, its lead's
+  `task_add {board: "@you"}` is still refused there ("needs mode control")
+  until you pair again; after you lower it, its offers are sent and then
+  refused here. Planned: carry the mode in the hello and a `mode` envelope.
+- **Names.** The other side calls you by your hostname (cleaned); there is
+  no flag to pick that name and no `peer rename` yet. Two peers with one
+  hostname get `<host>-<id prefix>` for the second.
+- **CLI views.** `jonggrang link list` shows no peer rows (the MCP
+  `link_list` does), and `jonggrang task get id@peer` does not find proxy
+  tasks (use the MCP `task_get`).
+- **A revoke reaches a peer only over a link.** When you `peer remove` a
+  peer while no link is up, it learns it on its next dial (it dials only
+  when it has something queued for you). Until then its `peer list` still
+  shows you as active.
+- **No outbox expiry yet.** Undelivered envelopes wait in the outbox until
+  the peer comes back or is removed; the 7-day limit in
+  [Failure cases](#failure-cases) is not enforced.
+- **No agent sharing**, no `peers` tab in the board, and the browser and
+  SDK clients do not speak `peer` ([Open questions](#open-questions)).
+
+## Try it on one machine
+
+Two servers, each in its own terminal (on one machine, give each its own
+`XDG_CONFIG_HOME` and `XDG_RUNTIME_DIR`, as the e2e scenarios do):
+
+```bash
+# server A, project `api` (a project where `up` ran is listed already)
+jonggrang projects add ~/src/api          # the daemon serves projects in the recent list
+jonggrang tunnel up --no-relay            # keep it running
+jonggrang peer invite --mode control --project api
+
+# server B, project `web`
+jonggrang tunnel up --no-relay
+jonggrang peer add <ticket> --code ABCD-EFGH --name a --grant read-only --project web
+jonggrang link send lead@a "hello from B"   # on A, lead gets: From "human@<B's name>"
+```
+
+A daemon serves the projects of its recent projects list
+(`jonggrang projects`) that have a ledger; a peer names a project by its
+directory name. Add `--lite 127.0.0.1:7394` to both `tunnel up`s and use
+`peer invite --lite` / `peer add --lite ADDR --host ID` for the lite
+transport. The e2e scenarios `peers-iroh`, `peers-lite` and `peers-tasks`
+script all of it, delegation included.
+
+## Before peers: the one-way tunnel
 
 - **One-way control.** Server A runs `jonggrang tunnel up`. Server B pairs
   with `tunnel join <ticket> --code …` and saves A as a tunnel machine.
@@ -59,15 +148,16 @@ to drive the device, pair again the other way.*
   (`read-only`, `control` or `full`).
   How to set that up: [Operator MCP: over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
 - **Tunnel pairing is one-way.** The device can reach the host; the host
-  cannot reach the device. Two-way today means pairing twice: each server
+  cannot reach the device. Two-way without peers means pairing twice: each server
   runs `tunnel up` and `tunnel pair`, and joins the other. That gives two
   independent pairings, each with its own code, mode, scope and revoke,
   and nothing ties them together.
 
   ![Two-way today: server A is a device of B (pairing 1, A drives B; code, mode, scope, log and revoke on B) and server B is a device of A (pairing 2, B drives A; all set on A). Nothing ties the two together, and neither carries agent messages or tasks.](img/peers-pair-twice.svg)
 
-  *Two-way today is two separate pairings. Revoking one leaves the other.*
-- **What is missing:**
+  *Two-way with the tunnel alone is two separate pairings. Revoking one
+  leaves the other.*
+- **What the tunnel alone is missing** (what peers add):
   - A does not know B. A has B's device key in `devices.json`, but no
     address, no name to call it by, and no way to reach it.
   - Agents cannot message across servers. `link_send` only writes rows in
@@ -115,7 +205,7 @@ The new code is small: a `peer` stream kind in `crates/jg-tunnel`, a
 
 ## Transports and how one is picked
 
-![Planned transport order when one peer dials the other: 1, iroh on the LAN, found by mDNS; 2, iroh direct across the internet with hole punching; 3, iroh through a relay that sees only ciphertext; 4, lite (TCP plus Noise) only when a lite address is saved, such as a VPN or Tailscale IP. peer add --lite makes lite first for that peer; --transport pins one.](img/peers-transports.svg)
+![Transport order when one peer dials the other: 1, iroh on the LAN, found by mDNS; 2, iroh direct across the internet with hole punching; 3, iroh through a relay that sees only ciphertext; 4, lite (TCP plus Noise) only when a lite address is saved, such as a VPN or Tailscale IP. peer add --lite makes lite first for that peer; --transport pins one.](img/peers-transports.svg)
 
 *iroh is the default and needs no setup; lite is used only when you give a
 peer a lite address.*
@@ -159,7 +249,7 @@ jonggrang peer add <ticket|uri> --code ABCD-EFGH --name a
 jonggrang peer add --lite 10.0.0.5:7394 --host <A's host id> --code ABCD-EFGH --name a
 ```
 
-![Planned peer pairing as a sequence: A's user runs peer invite and gets a ticket and a one-time code; the code goes to B's user out of band; B's user runs peer add; B's daemon dials A with the code; A's user approves B (a human yes); A tells B its mode on A; B sends its host id, addresses and name; B's user is asked what A may do on B; B sends that grant; both sides write one row in peers.json, with a mode per direction.](img/peers-pairing.svg)
+![Peer pairing as a sequence: A's user runs peer invite and gets a ticket and a one-time code; the code goes to B's user out of band; B's user runs peer add; B's daemon dials A with the code; A's user approves B (a human yes); A tells B its mode on A; B sends its host id, addresses and name; B's user is asked what A may do on B; B sends that grant; both sides write one row in peers.json, with a mode per direction.](img/peers-pairing.svg)
 
 *One code, two human answers: A's user decides what B may do on A, B's
 user decides what A may do on B.*
@@ -196,7 +286,7 @@ and stops dialing. If B's user declines a pairing, A's `peer invite` reports
 
 ### Per-peer mode and scope
 
-![Planned peer modes. Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. read-only: read boards in scope and message agents in scope. control: also offer tasks (phase 2), each accepted by a human or the local lead. full: not offered to peers; shell, exec, ssh, term and fwd stay tunnel-device features. Scope is by project, none until named. peer remove on either side ends both directions; peer mode and peer scope change only what the other side may do here. A peer can never run a command, type into a pane, attach, read files, touch memory or leases, approve reviews, add agents or reach a project outside its scope.](img/peers-modes.svg)
+![Peer modes. Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. read-only: read boards in scope and message agents in scope. control: also offer tasks (phase 2), each accepted by a human or the local lead. full: not offered to peers; shell, exec, ssh, term and fwd stay tunnel-device features. Scope is by project, none until named. peer remove on either side ends both directions; peer mode and peer scope change only what the other side may do here. A peer can never run a command, type into a pane, attach, read files, touch memory or leases, approve reviews, add agents or reach a project outside its scope.](img/peers-modes.svg)
 
 *A mode is per direction: what you grant a peer limits it here, and says
 nothing about what it lets you do there.*
@@ -228,7 +318,9 @@ link_send {to: "lead@a", message: "t7 on B needs the /v2/users schema; can A's t
 - **Store and forward.** The message goes to a local `peer_outbox` table
   first, then out over the peer stream. A stays down: it waits, survives
   restarts, and is sent when A comes back (retry with backoff). The sender
-  sees `queued for a (offline)` and later a delivery event.
+  sees `queued for a (message N): the tunnel daemon sends it when a is
+  reachable`, and the project's events get `peer.delivered` (or
+  `peer.refused`) once the peer acks it.
 - **On A**, the peer daemon writes it into the project's link bus
   (`messages` table) with sender `worker-2@b`. The agent gets it the
   normal way: `[Link: …]` then `From "worker-2@b":`. A reply to
@@ -342,11 +434,11 @@ board; `--watch` redraws both):
   jonggrang does not serve boards (upgrade it)`; messages and tasks still
   work.
 
-The board gets a `peers` tab later.
+The board gets a `peers` tab later (not built yet).
 
-## Proposed commands and tools
+## Commands and tools
 
-Phase 1, the phase 2 delegation and `jonggrang status --peers` (the combined board) exist.
+All of these exist (`jonggrang peer --help`).
 
 | Command or tool | Phase | What |
 |---|---|---|
@@ -359,7 +451,7 @@ Phase 1, the phase 2 delegation and `jonggrang status --peers` (the combined boa
 | `jonggrang peer scope <peer> --project P…` | 1 | change which projects the peer sees |
 | `jonggrang peer log [-n N]` | 1 | peer events (pair, connect, message in/out, refuse, revoke); also in `tunnel log` |
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
-| `link_list` | 1 | also lists peers and their agents, when the peer shares them |
+| `link_list` | 1 | also lists peers, with queued, delivered and refused counts (their agents: not shared yet) |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
 | `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
 | `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
@@ -476,7 +568,8 @@ peer whose mode or scope changed is closed with `mode changed`.
 
 ## Threat model additions
 
-To add to the [threat model](threat-model.md) when this is built:
+These are in the [threat model](threat-model.md) (P8, S9, W9 to W12), with
+the status reached there. In short:
 
 - **P8 Peer server**: another jonggrang server paired as a peer, and every
   agent on it (which may be prompt-injected). Controls: messages, task
@@ -501,9 +594,9 @@ To add to the [threat model](threat-model.md) when this is built:
 
 | Case | What happens |
 |---|---|
-| peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. After 7 days undelivered, the sender gets a `jonggrang` message and the envelope is dropped |
+| peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. Planned, not enforced yet: after 7 days undelivered, the sender gets a `jonggrang` message and the envelope is dropped |
 | peer revoked us | the link closes with code `revoked`; the outbox for it is dropped and each waiting sender is told; `peer list` shows `revoked by peer` |
-| we revoked the peer | its links close at once; its next dial is refused with code `revoked` and logged, so a peer that was offline still learns it and stops dialing |
+| we revoked the peer | its links close at once; its next dial is refused with code `revoked` and logged, so a peer that was offline still learns it and stops dialing (it dials only when it has something queued) |
 | a project leaves the daemon's served projects | its messages that already had a `seq` are refused (`project_gone`) and the sender is told; later seqs are not held behind them (the link resyncs). Unnumbered ones wait for the project to come back |
 | version mismatch | the hello carries `v` and `features`. A higher `v`: refused with `upgrade jonggrang on <peer>`. A missing feature (`task` on an older peer): the tools that need it say so; messages still work |
 | peer's address changed | iroh finds it again by id (mDNS, DNS, relay); a lite peer needs `peer add --lite NEWADDR` again, or a saved iroh path |
@@ -512,6 +605,8 @@ To add to the [threat model](threat-model.md) when this is built:
 | link drops mid-stream | unacked envelopes are resent after reconnect; duplicates are dropped by id |
 
 ## Open questions
+
+Besides the open items in [What shipped and what is open](#what-shipped-and-what-is-open):
 
 - Should a peer be able to see the other side's agent list by default, or
   only when shared (`peer scope --agents`)?

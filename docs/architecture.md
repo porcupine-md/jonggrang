@@ -503,8 +503,10 @@ address ([Tunnel](tunnel.md)). The client-facing wire is
   stdio MCP to a remote operator server. The CLI half (service install,
   approvals, `~/.ssh/jonggrang.conf`) is `jg-cli/src/tunnel.rs`.
   Access-granting commands refuse to run as an agent.
-- **Planned: peers.** Two-way server-to-server links on a new `peer`
-  stream kind, reusing these keys, transports and pairing ([Peers](peers.md), a design).
+- **Peers** (`jonggrang peer`): two-way server-to-server links on a `peer`
+  stream kind, reusing these keys, transports and pairing: `name@peer`
+  messages with store and forward, delegated tasks and `status --peers`
+  ([Peers](peers.md), partial: open items listed there).
 
 ## SDKs
 
