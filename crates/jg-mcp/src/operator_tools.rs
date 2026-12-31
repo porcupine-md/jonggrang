@@ -250,6 +250,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
         _ => crate::operator_plan::call(op, name, args)
             .or_else(|| crate::operator_candi::call(op, name, args))
             .or_else(|| crate::operator_files::call(op, name, args))
+            .or_else(|| crate::operator_host::call(op, name, args))
             .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
     }
 }

@@ -100,7 +100,13 @@ fn read_only_lists_only_read_tools() {
             "git_status",
             "git_log",
             "git_branches",
-            "git_diff"
+            "git_diff",
+            "peer_list",
+            "peer_status",
+            "tunnel_status",
+            "autostart_status",
+            "disk_status",
+            "settings_get"
         ]
     );
     let all = names(&list_tools(Mode::Control));

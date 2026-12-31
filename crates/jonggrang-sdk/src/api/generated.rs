@@ -4092,6 +4092,233 @@ impl Call<'_, GitBranchSwitchArgs> {
     }
 }
 
+/// The arguments of `peer_list` (host): The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PeerListArgs {}
+
+impl PeerListArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        PeerListArgs {}
+    }
+}
+
+impl Tool for PeerListArgs {
+    const NAME: &'static str = "peer_list";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `peer_status` (host): Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PeerStatusArgs {
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl PeerStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        PeerStatusArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for PeerStatusArgs {
+    const NAME: &'static str = "peer_status";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, PeerStatusArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `tunnel_status` (host): The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TunnelStatusArgs {}
+
+impl TunnelStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        TunnelStatusArgs {}
+    }
+}
+
+impl Tool for TunnelStatusArgs {
+    const NAME: &'static str = "tunnel_status";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `tunnel_devices` (host): The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TunnelDevicesArgs {}
+
+impl TunnelDevicesArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        TunnelDevicesArgs {}
+    }
+}
+
+impl Tool for TunnelDevicesArgs {
+    const NAME: &'static str = "tunnel_devices";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `autostart_status` (host): The autostart user service (`jonggrang autostart status --json`): installed, the service file, and the projects in scope it would start at login (with why one is skipped). enable and disable stay local.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AutostartStatusArgs {}
+
+impl AutostartStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        AutostartStatusArgs {}
+    }
+}
+
+impl Tool for AutostartStatusArgs {
+    const NAME: &'static str = "autostart_status";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `disk_status` (host): Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs and unused cargo build units `jonggrang clean` would remove and the bytes it would free, plus the free and total space of the disk holding the project. Removes nothing; clean itself stays local.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DiskStatusArgs {
+    /// Only the gate dirs; skip the target dir walk (fast).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gates_only: Option<bool>,
+    /// Build units unused this long count: a number with s, m, h, d or w (default 3d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_than: Option<String>,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl DiskStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        DiskStatusArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `gates_only`: Only the gate dirs; skip the target dir walk (fast).
+    pub fn gates_only(mut self, gates_only: bool) -> Self {
+        self.gates_only = Some(gates_only);
+        self
+    }
+    /// Sets `older_than`: Build units unused this long count: a number with s, m, h, d or w (default 3d).
+    pub fn older_than(mut self, older_than: impl Into<String>) -> Self {
+        self.older_than = Some(older_than.into());
+        self
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for DiskStatusArgs {
+    const NAME: &'static str = "disk_status";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, DiskStatusArgs> {
+    /// Sets `gates_only`: Only the gate dirs; skip the target dir walk (fast).
+    pub fn gates_only(self, gates_only: bool) -> Self {
+        self.map(|p| p.gates_only(gates_only))
+    }
+    /// Sets `older_than`: Build units unused this long count: a number with s, m, h, d or w (default 3d).
+    pub fn older_than(self, older_than: impl Into<String>) -> Self {
+        self.map(|p| p.older_than(older_than))
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `settings_get` (host): Settings of features that have no tool of their own: `resume_agents` (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang open`'s link policy (candi's config.toml `\[open\]` local/remote, the schemes and limits).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SettingsGetArgs {
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl SettingsGetArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        SettingsGetArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for SettingsGetArgs {
+    const NAME: &'static str = "settings_get";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, SettingsGetArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
 impl<'a> Tools<'a> {
     // --- projects: Projects in scope: list, open, clone, create, start and stop their teams. ---
 
@@ -4670,6 +4897,57 @@ impl<'a> Tools<'a> {
     /// Modes: control, full. Control mode: the host user confirms it (switches the project's git branch). Optional: `create`, `project`.
     pub fn git_branch_switch(&self, branch: impl Into<String>) -> Call<'a, GitBranchSwitchArgs> {
         Call::new(self.op, GitBranchSwitchArgs::new(branch))
+    }
+
+    // --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). ---
+
+    /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn peer_list(&self) -> Call<'a, PeerListArgs> {
+        Call::new(self.op, PeerListArgs::new())
+    }
+
+    /// `peer_status`: Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn peer_status(&self) -> Call<'a, PeerStatusArgs> {
+        Call::new(self.op, PeerStatusArgs::new())
+    }
+
+    /// `tunnel_status`: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn tunnel_status(&self) -> Call<'a, TunnelStatusArgs> {
+        Call::new(self.op, TunnelStatusArgs::new())
+    }
+
+    /// `tunnel_devices`: The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local.
+    ///
+    /// Modes: control, full.
+    pub fn tunnel_devices(&self) -> Call<'a, TunnelDevicesArgs> {
+        Call::new(self.op, TunnelDevicesArgs::new())
+    }
+
+    /// `autostart_status`: The autostart user service (`jonggrang autostart status --json`): installed, the service file, and the projects in scope it would start at login (with why one is skipped). enable and disable stay local.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn autostart_status(&self) -> Call<'a, AutostartStatusArgs> {
+        Call::new(self.op, AutostartStatusArgs::new())
+    }
+
+    /// `disk_status`: Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs and unused cargo build units `jonggrang clean` would remove and the bytes it would free, plus the free and total space of the disk holding the project. Removes nothing; clean itself stays local.
+    ///
+    /// Modes: read-only, control, full. Optional: `gates_only`, `older_than`, `project`.
+    pub fn disk_status(&self) -> Call<'a, DiskStatusArgs> {
+        Call::new(self.op, DiskStatusArgs::new())
+    }
+
+    /// `settings_get`: Settings of features that have no tool of their own: `resume_agents` (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang open`'s link policy (candi's config.toml `\[open\]` local/remote, the schemes and limits).
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn settings_get(&self) -> Call<'a, SettingsGetArgs> {
+        Call::new(self.op, SettingsGetArgs::new())
     }
 
     // --- raw: The raw candi API escape hatch (off by default). ---
@@ -5397,6 +5675,69 @@ pub static TOOLS: &[ToolInfo] = &[
         required: &["branch"],
         output: "Value",
     },
+    ToolInfo {
+        name: "peer_list",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "peer_status",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "tunnel_status",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "tunnel_devices",
+        group: "host",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "autostart_status",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "disk_status",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["gates_only", "older_than", "project"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "settings_get",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "Value",
+    },
 ];
 
 /// Decodes `text` as `tool`'s result type (for the coverage test).
@@ -5479,6 +5820,13 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "git_unstage" => GitUnstageArgs::decode(text).map(|_| ()),
         "git_commit" => GitCommitArgs::decode(text).map(|_| ()),
         "git_branch_switch" => GitBranchSwitchArgs::decode(text).map(|_| ()),
+        "peer_list" => PeerListArgs::decode(text).map(|_| ()),
+        "peer_status" => PeerStatusArgs::decode(text).map(|_| ()),
+        "tunnel_status" => TunnelStatusArgs::decode(text).map(|_| ()),
+        "tunnel_devices" => TunnelDevicesArgs::decode(text).map(|_| ()),
+        "autostart_status" => AutostartStatusArgs::decode(text).map(|_| ()),
+        "disk_status" => DiskStatusArgs::decode(text).map(|_| ()),
+        "settings_get" => SettingsGetArgs::decode(text).map(|_| ()),
         _ => return None,
     })
 }

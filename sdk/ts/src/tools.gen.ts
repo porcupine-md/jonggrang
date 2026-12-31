@@ -80,7 +80,14 @@ export const TOOL_NAMES = [
   "git_stage",
   "git_unstage",
   "git_commit",
-  "git_branch_switch"
+  "git_branch_switch",
+  "peer_list",
+  "peer_status",
+  "tunnel_status",
+  "tunnel_devices",
+  "autostart_status",
+  "disk_status",
+  "settings_get"
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -163,6 +170,13 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   git_unstage: { json: true, modes: ["control","full"], project: true },
   git_commit: { json: true, modes: ["control","full"], project: true },
   git_branch_switch: { json: true, modes: ["control","full"], project: true },
+  peer_list: { json: true, modes: ["read-only","control","full"], project: false },
+  peer_status: { json: true, modes: ["read-only","control","full"], project: true },
+  tunnel_status: { json: true, modes: ["read-only","control","full"], project: false },
+  tunnel_devices: { json: true, modes: ["control","full"], project: false },
+  autostart_status: { json: true, modes: ["read-only","control","full"], project: false },
+  disk_status: { json: true, modes: ["read-only","control","full"], project: true },
+  settings_get: { json: true, modes: ["read-only","control","full"], project: true },
 };
 
 /**
@@ -1409,6 +1423,68 @@ export interface GitBranchSwitchArgs {
   project?: string;
 }
 
+/**
+ * Arguments of `peer_list`.
+ */
+export interface PeerListArgs {
+}
+
+/**
+ * Arguments of `peer_status`.
+ */
+export interface PeerStatusArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `tunnel_status`.
+ */
+export interface TunnelStatusArgs {
+}
+
+/**
+ * Arguments of `tunnel_devices`.
+ */
+export interface TunnelDevicesArgs {
+}
+
+/**
+ * Arguments of `autostart_status`.
+ */
+export interface AutostartStatusArgs {
+}
+
+/**
+ * Arguments of `disk_status`.
+ */
+export interface DiskStatusArgs {
+  /**
+   * Only the gate dirs; skip the target dir walk (fast).
+   */
+  gates_only?: boolean;
+  /**
+   * Build units unused this long count: a number with s, m, h, d or w (default 3d).
+   */
+  older_than?: string;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `settings_get`.
+ */
+export interface SettingsGetArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
 /** The typed operator methods; each calls the tool of the same (snake_case) name. */
 export abstract class ToolMethods {
   /** Calls a tool and returns its result: parsed JSON when the spec says so, else the text. */
@@ -2172,6 +2248,76 @@ export abstract class ToolMethods {
    */
   gitBranchSwitch(args: GitBranchSwitchArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("git_branch_switch", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+   *
+   * Tool `peer_list`; modes: read-only, control, full.
+   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).
+   */
+  peerList(args?: PeerListArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("peer_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.
+   *
+   * Tool `peer_status`; modes: read-only, control, full.
+   * @returns `{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.
+   */
+  peerStatus(args?: PeerStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("peer_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+   *
+   * Tool `tunnel_status`; modes: read-only, control, full.
+   * @returns The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+   */
+  tunnelStatus(args?: TunnelStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("tunnel_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local.
+   *
+   * Tool `tunnel_devices`; modes: control, full.
+   * @returns The `jonggrang tunnel devices --json` array: id, name, mode, connected, added, expires, expired.
+   */
+  tunnelDevices(args?: TunnelDevicesArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("tunnel_devices", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The autostart user service (`jonggrang autostart status --json`): installed, the service file, and the projects in scope it would start at login (with why one is skipped). enable and disable stay local.
+   *
+   * Tool `autostart_status`; modes: read-only, control, full.
+   * @returns The `jonggrang autostart status --json` document: installed, service (the unit or agent file), projects (only those in scope: path, skip = why it would not start, or null).
+   */
+  autostartStatus(args?: AutostartStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("autostart_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs and unused cargo build units `jonggrang clean` would remove and the bytes it would free, plus the free and total space of the disk holding the project. Removes nothing; clean itself stays local.
+   *
+   * Tool `disk_status`; modes: read-only, control, full.
+   * @returns The `jonggrang clean --dry-run --json` document (dry_run, target_dir, older_than, gates, units, unit_bytes, skipped_target?, freed_bytes: what clean would free) plus disk {total_bytes, free_bytes} of the project's disk (null where df cannot tell).
+   */
+  diskStatus(args?: DiskStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("disk_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Settings of features that have no tool of their own: `resume_agents` (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang open`'s link policy (candi's config.toml `[open]` local/remote, the schemes and limits).
+   *
+   * Tool `settings_get`; modes: read-only, control, full.
+   * @returns `{project, resume_agents, resume_agents_set, open: {local, remote, schemes, max_url_bytes, links_per_minute_per_pane}}`: whether `up` resumes agents' own conversations (jonggrang.yaml, default true) and `jonggrang open`'s link policy (candi's config.toml `[open]`, defaults allow and ask).
+   */
+  settingsGet(args?: SettingsGetArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("settings_get", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
 }

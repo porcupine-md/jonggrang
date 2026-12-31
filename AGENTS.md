@@ -24,6 +24,27 @@ the README Documentation index.**
 - `jonggrang <command> --help` is the contract: document only commands and
   flags that exist, and keep the docs consistent with `--help`.
 
+## Rule: every feature ships with its API
+
+**Every change that adds or changes a user-facing feature must, in the same
+task, expose it in the operator API and its SDKs. A task is not done while
+the API is missing.**
+
+- Operator API: a tool in `crates/jg-mcp/src/operator*.rs` in the right
+  mode: read-only for reads, control for actions, a confirm for destructive
+  ones. Give it a `ToolDoc` in `operator_spec.rs` and a row in `FEATURES`
+  there (the "Feature → API" table of [docs/api.md](docs/api.md)). Add tests
+  for each new tool.
+- Something that must never be done remotely (pairing, revoke, secrets …)
+  gets a `FEATURES` row that says so and why.
+- Regenerate the spec and every SDK whenever
+  [docs/api/jonggrang-api.json](docs/api/jonggrang-api.json) changes:
+  `JG_UPDATE_SPEC=1 cargo test -p jg-cli mcpspec`, then
+  `python3 crates/jonggrang-sdk/gen/gen_api.py` (Rust and C),
+  `cd sdk/ts && npm run gen` (TypeScript) and
+  `python3 sdk/python/scripts/gen.py` (Python).
+- docs/api.md is generated: never edit it by hand.
+
 ## Repository map
 
 | Path | What |

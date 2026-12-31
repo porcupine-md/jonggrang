@@ -173,6 +173,7 @@ pub fn spec() -> Value {
             "common_errors": ops::common_errors_spec(),
             "tools": ops::tools_spec(),
             "events": ops::events_spec(),
+            "features": ops::features_spec(),
         },
     })
 }
@@ -412,7 +413,7 @@ pub fn api_md() -> String {
     o.push_str("This is the reference of jonggrang's client API: every operator tool with its parameters, result, modes and confirm rule, and the protocol constants a client needs. It is generated from the server, and a test fails when it drifts. The same content as JSON, for SDK code generators, is [docs/api/jonggrang-api.json](api/jonggrang-api.json).\n\n");
     o.push_str("- New to the API? Read [Build a client](build-a-client.md) first: it walks through a whole SDK step by step.\n- The wire in prose: [Client protocol](protocol.md). The operator server's behaviour (modes, confirm, log): [Operator MCP](operator-mcp.md). Ready-made SDKs: [SDKs](sdk.md).\n\n");
     o.push_str("![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6 and ESP32-S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)\n\n");
-    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Events](#events)\n- [Webhook](#webhook)\n- [Tools](#tools)\n");
+    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Events](#events)\n- [Webhook](#webhook)\n- [Feature → API](#feature--api)\n- [Tools](#tools)\n");
     for g in op["groups"].as_array().into_iter().flatten() {
         let n = str_of(g, "name");
         let _ = writeln!(o, "  - [{n}](#{n})");
@@ -437,7 +438,7 @@ pub fn api_md() -> String {
 | `operator.groups[]` | `name`, `description` |\n\
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |\n\
 | `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\
-| `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |\n\n");
+| `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |\n| `operator.features[]` | one per user-facing feature: `feature`, `docs` (its page), `api` (the tools or streams that expose it), `local_only` (what must stay on the host, and why; empty when nothing) |\n\n");
     o.push_str("A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.\n\n");
 
     o.push_str("## Protocol constants\n\n");
@@ -619,6 +620,7 @@ pub fn api_md() -> String {
         );
     }
     webhook_md(&mut o);
+    features_md(&mut o, op);
     o.push_str("\n## Tools\n\n`project` (a name as `projects_list` shows it, or a root path) is optional when only one project is in scope. The request examples use made-up values.\n\n");
     o.push_str("| Tool | Group | Modes | Confirm in control |\n|---|---|---|---|\n");
     let tools: Vec<&Value> = op["tools"].as_array().into_iter().flatten().collect();
@@ -676,6 +678,21 @@ fn webhook_md(o: &mut String) {
             ),
         };
         let _ = writeln!(o, "| `{e}` | {by} | {fields} |");
+    }
+}
+
+/// Every user-facing feature and its API (`operator.features`).
+fn features_md(o: &mut String, op: &Value) {
+    o.push_str("\n## Feature → API\n\nEvery user-facing feature ships with its API in the same change: operator tools in the right mode (read-only for reads, control for actions, a confirm for destructive ones), the SDKs regenerated from this spec, and a row here. What must never be done remotely says so, and why, in the last column.\n\n| Feature | Docs | API | Local only, and why |\n|---|---|---|---|\n");
+    for f in op["features"].as_array().into_iter().flatten() {
+        let page = str_of(f, "docs");
+        let _ = writeln!(
+            o,
+            "| {} | [{page}]({page}) | {} | {} |",
+            cell(str_of(f, "feature")),
+            cell(str_of(f, "api")),
+            cell(str_of(f, "local_only"))
+        );
     }
 }
 

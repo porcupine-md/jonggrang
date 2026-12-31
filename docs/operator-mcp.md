@@ -833,6 +833,14 @@ exist.
 - `host_info` (every mode): host name, jonggrang version, OS, arch,
   uptime; in control and full mode also this tunnel device and the names of
   the other paired devices (names only).
+- The host tools (group `host`) are read-only views of the host's own
+  features: `peer_list`, `peer_status`, `tunnel_status` (never the ticket),
+  `tunnel_devices` (control and full only), `autostart_status`,
+  `disk_status` (what `jonggrang clean` would free, and free disk space)
+  and `settings_get` (`resume_agents`, `jonggrang open`'s link policy).
+  Projects outside the operator's scope are left out. Pairing, revoke,
+  mode, forwarding, autostart enable/disable and clean itself stay local:
+  the [Feature → API](api.md#feature--api) table says why.
 
 ## The log
 

@@ -49,6 +49,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("watching", "Long-poll for what changed."),
     ("files", "Diffs, files, folder listings and search of a project in scope, size-limited."),
     ("git", "A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode."),
+    ("host", "Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API)."),
     ("raw", "The raw candi API escape hatch (off by default)."),
 ];
 
@@ -341,6 +342,7 @@ pub fn docs() -> Vec<ToolDoc> {
           &["candi_call refused: it needs `candi_call: true` in the operator config and --mode full", "candi_call refuses <method>: `<prefix>` is never exposed (docs/agent-control.md)"]),
     ];
     v.extend(crate::operator_files::docs());
+    v.extend(host_docs());
     v
 }
 
@@ -410,6 +412,85 @@ pub fn tools_spec() -> Vec<Value> {
             v
         })
         .collect()
+}
+
+/// The host tools' docs (crate::operator_host).
+fn host_docs() -> Vec<ToolDoc> {
+    use Confirm::Never;
+    let d = |name, returns, example| ToolDoc {
+        name,
+        group: "host",
+        format: "json",
+        returns,
+        example,
+        confirm: Never,
+        errors: &[],
+    };
+    vec![
+        d("peer_list",
+          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).",
+          "[]"),
+        d("peer_status",
+          "`{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.",
+          r#"{"project": "/home/me/code/app", "peers": []}"#),
+        d("tunnel_status",
+          "The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.",
+          r#"{"running": true, "node_id": "1289…", "relay": "default (n0)", "mdns": "on", "lite": ["127.0.0.1:7394"], "connections": [], "pairing_offers": 0, "peers": 0, "ssh": false, "scope": {"projects": [], "sessions": []}}"#),
+        d("tunnel_devices",
+          "The `jonggrang tunnel devices --json` array: id, name, mode, connected, added, expires, expired.",
+          r#"[{"id": "e6db…", "name": "phone", "mode": "control", "connected": false, "added": 1798723244, "expires": 1798809644, "expired": false}]"#),
+        d("autostart_status",
+          "The `jonggrang autostart status --json` document: installed, service (the unit or agent file), projects (only those in scope: path, skip = why it would not start, or null).",
+          r#"{"installed": false, "service": "/home/me/.config/systemd/user/jonggrang-autostart.service", "projects": [{"path": "/home/me/code/app", "skip": null}]}"#),
+        d("disk_status",
+          "The `jonggrang clean --dry-run --json` document (dry_run, target_dir, older_than, gates, units, unit_bytes, skipped_target?, freed_bytes: what clean would free) plus disk {total_bytes, free_bytes} of the project's disk (null where df cannot tell).",
+          r#"{"dry_run": true, "target_dir": "/home/me/code/app/target", "older_than": "3d", "gates": [], "units": 12, "unit_bytes": 1048576, "freed_bytes": 1048576, "disk": {"total_bytes": 500000000000, "free_bytes": 120000000000}}"#),
+        d("settings_get",
+          "`{project, resume_agents, resume_agents_set, open: {local, remote, schemes, max_url_bytes, links_per_minute_per_pane}}`: whether `up` resumes agents' own conversations (jonggrang.yaml, default true) and `jonggrang open`'s link policy (candi's config.toml `[open]`, defaults allow and ask).",
+          r#"{"project": "/home/me/code/app", "resume_agents": true, "resume_agents_set": false, "open": {"local": "allow", "remote": "ask", "schemes": ["http", "https"], "max_url_bytes": 2048, "links_per_minute_per_pane": 5}}"#),
+    ]
+}
+
+/// Every user-facing feature and its API: (feature, docs page, operator
+/// tools or other API, what stays local and why). docs/api.md renders it;
+/// a test checks every tool named here exists. A new feature adds a row in
+/// the same task (AGENTS.md).
+pub const FEATURES: &[(&str, &str, &str, &str)] = &[
+    ("Projects: list, open, clone, create, start, stop", "sessions.md", "projects_list, project_open, project_clone, project_new, team_up, team_down", ""),
+    ("candi sessions", "sessions.md", "session_list, session_create, session_rename, session_kill, session_move", ""),
+    ("The board: tasks, leases, gate", "teams.md", "team_status, task_list, task_get, task_add, task_cancel, task_retry, task_revert, task_import, gate_log", ""),
+    ("Agents (add, stop, restart, prompt; harness, model, usage)", "teams.md", "agent_add, agent_stop, agent_restart, agent_prompt, team_status", ""),
+    ("Reviews and approval lanes", "teams.md", "review_list, review_approve, review_reject", ""),
+    ("Project memory", "memory.md", "memory_search, memory_get", "Adding memory: only agents, through task_done (it is committed with their code)."),
+    ("Team config, layout, board, compact mode", "teams.md", "team_get, team_set, layout, board_hide, board_show, compact", ""),
+    ("Branch teams", "branches.md", "branch", ""),
+    ("Session report", "commands.md", "report", ""),
+    ("candi workspaces, tabs, panes, layout", "sessions.md", "workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, tab_focus, tab_rename, tab_move, layout_get, split_resize, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, pane_focus, pane_zoom, layout_apply, candi_call; pane stream", ""),
+    ("Program status (OSC 7501), activity", "notifications.md", "pane_list (program_status), events_wait (pane.program_status_changed)", ""),
+    ("Notifications, toasts, seen flags", "notifications.md", "notify, notifications, mark_seen, events_wait (host.*, notify.*); webhook", ""),
+    ("Events and history", "operator-mcp.md", "events_wait, events_history, events/subscribe", ""),
+    ("Files and git", "files-and-git.md", "diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch", ""),
+    ("Host info", "operator-mcp.md", "host_info", ""),
+    ("Peers (server-to-server)", "peers.md", "peer_list, peer_status", "Pairing (peer invite, peer add), peer mode, scope, rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."),
+    ("Tunnel and paired devices", "tunnel.md", "tunnel_status, tunnel_devices", "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."),
+    ("Port forwarding, file copy, ssh", "tunnel.md", "tunnel streams (protocol.md), not operator tools", "tunnel forward, cp and connect are client-side commands over their own streams; there is nothing on the host to list."),
+    ("Autostart at login", "sessions.md", "autostart_status", "autostart enable and disable install a user service on the host: done by the user there."),
+    ("Disk use and jonggrang clean", "guards.md", "disk_status", "clean itself deletes build output and gate dirs on the host: run it there."),
+    ("jonggrang open (links to the machine you sit at)", "remote.md", "settings_get (open policy)", "open acts on the machine you sit at; a remote client opens its own links."),
+    ("Automatic agent resume", "teams.md", "settings_get (resume_agents); team_up resumes", ""),
+    ("Agent messages and link bus", "teams.md", "agent_prompt, events_wait", "link_send as a team member: only agents (the operator is not one); agent_prompt types into an agent's pane."),
+];
+
+/// [`FEATURES`] as spec JSON.
+pub fn features_spec() -> Value {
+    Value::Array(
+        FEATURES
+            .iter()
+            .map(|(f, page, api, local)| {
+                json!({"feature": f, "docs": page, "api": api, "local_only": local})
+            })
+            .collect(),
+    )
 }
 
 /// Every `events_wait` event kind: where it comes from and its fields
@@ -603,6 +684,28 @@ mod tests {
         ] {
             let d = docs().into_iter().find(|d| d.name == t).unwrap();
             assert_ne!(d.confirm, Confirm::Never, "{t}");
+        }
+    }
+
+    #[test]
+    fn feature_table_names_real_tools() {
+        let tools: Vec<&str> = tool_defs_all().iter().map(|t| t.name).collect();
+        let mut named = std::collections::HashSet::new();
+        for (f, _, api, _) in FEATURES {
+            for word in api.split([',', ';', '(', ')', ' ']) {
+                let w = word.trim();
+                if tools.contains(&w) {
+                    named.insert(w.to_string());
+                } else if w.contains('_') && !w.contains('.') && !w.contains('/') {
+                    assert!(
+                        matches!(w, "program_status" | "resume_agents"),
+                        "{f}: no tool {w}"
+                    );
+                }
+            }
+        }
+        for t in tools {
+            assert!(named.contains(t), "tool {t} is in no FEATURES row");
         }
     }
 

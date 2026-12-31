@@ -80,6 +80,13 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "git_unstage",
     "git_commit",
     "git_branch_switch",
+    "peer_list",
+    "peer_status",
+    "tunnel_status",
+    "tunnel_devices",
+    "autostart_status",
+    "disk_status",
+    "settings_get",
 };
 
 static void strs(jg_jw *w, const char *key, const char *const *v)
@@ -1285,6 +1292,85 @@ int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, co
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
+}
+
+/* --- host --- */
+
+int jg_op_peer_list(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "peer_list");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_peer_status(jg_client *c, const jg_peer_status_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "peer_status");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_tunnel_status(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "tunnel_status");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_tunnel_devices(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "tunnel_devices");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_autostart_status(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "autostart_status");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_disk_status(jg_client *c, const jg_disk_status_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "disk_status");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->gates_only) {
+            jg_jw_key(&w, "gates_only");
+            jg_jw_bool(&w, a->gates_only > 0);
+        }
+        jg_jw_kstr(&w, "older_than", a->older_than);
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_settings_get(jg_client *c, const jg_settings_get_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "settings_get");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
 }
 
 /* --- raw --- */

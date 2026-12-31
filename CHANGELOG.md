@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+- Operator API `host` group, read-only: `peer_list`, `peer_status`,
+  `tunnel_status` (never the ticket), `tunnel_devices` (control and full),
+  `autostart_status`, `disk_status` (what `jonggrang clean` would free, and
+  free disk space) and `settings_get` (`resume_agents`, `jonggrang open`'s
+  link policy), in every SDK.
+- A "Feature → API" table in the [API reference](docs/api.md#feature--api)
+  (`operator.features` in the spec): every feature, its tools, and what
+  stays local and why.
+
 ## [0.47.0] - 2026-12-31
 
 ### Added

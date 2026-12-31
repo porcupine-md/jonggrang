@@ -17,6 +17,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 - [Common errors](#common-errors)
 - [Events](#events)
 - [Webhook](#webhook)
+- [Feature → API](#feature--api)
 - [Tools](#tools)
   - [projects](#projects)
   - [sessions](#sessions)
@@ -28,6 +29,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
   - [watching](#watching)
   - [files](#files)
   - [git](#git)
+  - [host](#host)
   - [raw](#raw)
 
 ## Spec format
@@ -53,6 +55,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |
 | `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |
 | `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |
+| `operator.features[]` | one per user-facing feature: `feature`, `docs` (its page), `api` (the tools or streams that expose it), `local_only` (what must stay on the host, and why; empty when nothing) |
 
 A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.
 
@@ -205,6 +208,36 @@ An opt-in push for clients that are not connected: with `operator.webhook` set (
 | `program.blocked` | the operator server, while it watches events | pane, workspace, program {state, source, app?, kind?}, project? |
 | `program.error` | the operator server, while it watches events | pane, workspace, program {state, source, app?, kind?}, project? |
 
+## Feature → API
+
+Every user-facing feature ships with its API in the same change: operator tools in the right mode (read-only for reads, control for actions, a confirm for destructive ones), the SDKs regenerated from this spec, and a row here. What must never be done remotely says so, and why, in the last column.
+
+| Feature | Docs | API | Local only, and why |
+|---|---|---|---|
+| Projects: list, open, clone, create, start, stop | [sessions.md](sessions.md) | projects_list, project_open, project_clone, project_new, team_up, team_down |  |
+| candi sessions | [sessions.md](sessions.md) | session_list, session_create, session_rename, session_kill, session_move |  |
+| The board: tasks, leases, gate | [teams.md](teams.md) | team_status, task_list, task_get, task_add, task_cancel, task_retry, task_revert, task_import, gate_log |  |
+| Agents (add, stop, restart, prompt; harness, model, usage) | [teams.md](teams.md) | agent_add, agent_stop, agent_restart, agent_prompt, team_status |  |
+| Reviews and approval lanes | [teams.md](teams.md) | review_list, review_approve, review_reject |  |
+| Project memory | [memory.md](memory.md) | memory_search, memory_get | Adding memory: only agents, through task_done (it is committed with their code). |
+| Team config, layout, board, compact mode | [teams.md](teams.md) | team_get, team_set, layout, board_hide, board_show, compact |  |
+| Branch teams | [branches.md](branches.md) | branch |  |
+| Session report | [commands.md](commands.md) | report |  |
+| candi workspaces, tabs, panes, layout | [sessions.md](sessions.md) | workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, tab_focus, tab_rename, tab_move, layout_get, split_resize, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, pane_focus, pane_zoom, layout_apply, candi_call; pane stream |  |
+| Program status (OSC 7501), activity | [notifications.md](notifications.md) | pane_list (program_status), events_wait (pane.program_status_changed) |  |
+| Notifications, toasts, seen flags | [notifications.md](notifications.md) | notify, notifications, mark_seen, events_wait (host.*, notify.*); webhook |  |
+| Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
+| Files and git | [files-and-git.md](files-and-git.md) | diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch |  |
+| Host info | [operator-mcp.md](operator-mcp.md) | host_info |  |
+| Peers (server-to-server) | [peers.md](peers.md) | peer_list, peer_status | Pairing (peer invite, peer add), peer mode, scope, rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own. |
+| Tunnel and paired devices | [tunnel.md](tunnel.md) | tunnel_status, tunnel_devices | tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel. |
+| Port forwarding, file copy, ssh | [tunnel.md](tunnel.md) | tunnel streams (protocol.md), not operator tools | tunnel forward, cp and connect are client-side commands over their own streams; there is nothing on the host to list. |
+| Autostart at login | [sessions.md](sessions.md) | autostart_status | autostart enable and disable install a user service on the host: done by the user there. |
+| Disk use and jonggrang clean | [guards.md](guards.md) | disk_status | clean itself deletes build output and gate dirs on the host: run it there. |
+| jonggrang open (links to the machine you sit at) | [remote.md](remote.md) | settings_get (open policy) | open acts on the machine you sit at; a remote client opens its own links. |
+| Automatic agent resume | [teams.md](teams.md) | settings_get (resume_agents); team_up resumes |  |
+| Agent messages and link bus | [teams.md](teams.md) | agent_prompt, events_wait | link_send as a team member: only agents (the operator is not one); agent_prompt types into an agent's pane. |
+
 ## Tools
 
 `project` (a name as `projects_list` shows it, or a root path) is optional when only one project is in scope. The request examples use made-up values.
@@ -287,6 +320,13 @@ An opt-in push for clients that are not connected: with `operator.webhook` set (
 | [`git_unstage`](#git_unstage) | git | `control`, `full` | never |
 | [`git_commit`](#git_commit) | git | `control`, `full` | always ("creates a git commit in the project") |
 | [`git_branch_switch`](#git_branch_switch) | git | `control`, `full` | always ("switches the project's git branch") |
+| [`peer_list`](#peer_list) | host | `read-only`, `control`, `full` | never |
+| [`peer_status`](#peer_status) | host | `read-only`, `control`, `full` | never |
+| [`tunnel_status`](#tunnel_status) | host | `read-only`, `control`, `full` | never |
+| [`tunnel_devices`](#tunnel_devices) | host | `control`, `full` | never |
+| [`autostart_status`](#autostart_status) | host | `read-only`, `control`, `full` | never |
+| [`disk_status`](#disk_status) | host | `read-only`, `control`, `full` | never |
+| [`settings_get`](#settings_get) | host | `read-only`, `control`, `full` | never |
 
 ## projects
 
@@ -2891,6 +2931,236 @@ Errors besides the [common ones](#common-errors):
 - `not a branch name: <name>`
 - `refused: the working tree has uncommitted changes (commit or discard them first)`
 - `git switch failed: …`
+
+## host
+
+Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API).
+
+### `peer_list`
+
+The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"peer_list"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[]","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+[]
+```
+
+### `peer_status`
+
+Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"peer_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"peers\": [],\n  \"project\": \"/home/me/code/app\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "peers": [],
+  "project": "/home/me/code/app"
+}
+```
+
+### `tunnel_status`
+
+The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"tunnel_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"connections\": [],\n  \"lite\": [\n    \"127.0.0.1:7394\"\n  ],\n  \"mdns\": \"on\",\n  \"node_id\": \"1289…\",\n  \"pairing_offers\": 0,\n  \"peers\": 0,\n  \"relay\": \"default (n0)\",\n  \"running\": true,\n  \"scope\": {\n    \"projects\": [],\n    \"sessions\": []\n  },\n  \"ssh\": false\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "connections": [],
+  "lite": [
+    "127.0.0.1:7394"
+  ],
+  "mdns": "on",
+  "node_id": "1289…",
+  "pairing_offers": 0,
+  "peers": 0,
+  "relay": "default (n0)",
+  "running": true,
+  "scope": {
+    "projects": [],
+    "sessions": []
+  },
+  "ssh": false
+}
+```
+
+### `tunnel_devices`
+
+The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): The `jonggrang tunnel devices --json` array: id, name, mode, connected, added, expires, expired.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"tunnel_devices"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[\n  {\n    \"added\": 1798723244,\n    \"connected\": false,\n    \"expired\": false,\n    \"expires\": 1798809644,\n    \"id\": \"e6db…\",\n    \"mode\": \"control\",\n    \"name\": \"phone\"\n  }\n]","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+[
+  {
+    "added": 1798723244,
+    "connected": false,
+    "expired": false,
+    "expires": 1798809644,
+    "id": "e6db…",
+    "mode": "control",
+    "name": "phone"
+  }
+]
+```
+
+### `autostart_status`
+
+The autostart user service (`jonggrang autostart status --json`): installed, the service file, and the projects in scope it would start at login (with why one is skipped). enable and disable stay local.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): The `jonggrang autostart status --json` document: installed, service (the unit or agent file), projects (only those in scope: path, skip = why it would not start, or null).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"autostart_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"installed\": false,\n  \"projects\": [\n    {\n      \"path\": \"/home/me/code/app\",\n      \"skip\": null\n    }\n  ],\n  \"service\": \"/home/me/.config/systemd/user/jonggrang-autostart.service\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "installed": false,
+  "projects": [
+    {
+      "path": "/home/me/code/app",
+      "skip": null
+    }
+  ],
+  "service": "/home/me/.config/systemd/user/jonggrang-autostart.service"
+}
+```
+
+### `disk_status`
+
+Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs and unused cargo build units `jonggrang clean` would remove and the bytes it would free, plus the free and total space of the disk holding the project. Removes nothing; clean itself stays local.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `gates_only` | boolean |  | Only the gate dirs; skip the target dir walk (fast). |
+| `older_than` | string |  | Build units unused this long count: a number with s, m, h, d or w (default 3d). |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): The `jonggrang clean --dry-run --json` document (dry_run, target_dir, older_than, gates, units, unit_bytes, skipped_target?, freed_bytes: what clean would free) plus disk {total_bytes, free_bytes} of the project's disk (null where df cannot tell).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"disk_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"disk\": {\n    \"free_bytes\": 120000000000,\n    \"total_bytes\": 500000000000\n  },\n  \"dry_run\": true,\n  \"freed_bytes\": 1048576,\n  \"gates\": [],\n  \"older_than\": \"3d\",\n  \"target_dir\": \"/home/me/code/app/target\",\n  \"unit_bytes\": 1048576,\n  \"units\": 12\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "disk": {
+    "free_bytes": 120000000000,
+    "total_bytes": 500000000000
+  },
+  "dry_run": true,
+  "freed_bytes": 1048576,
+  "gates": [],
+  "older_than": "3d",
+  "target_dir": "/home/me/code/app/target",
+  "unit_bytes": 1048576,
+  "units": 12
+}
+```
+
+### `settings_get`
+
+Settings of features that have no tool of their own: `resume_agents` (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang open`'s link policy (candi's config.toml `[open]` local/remote, the schemes and limits).
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{project, resume_agents, resume_agents_set, open: {local, remote, schemes, max_url_bytes, links_per_minute_per_pane}}`: whether `up` resumes agents' own conversations (jonggrang.yaml, default true) and `jonggrang open`'s link policy (candi's config.toml `[open]`, defaults allow and ask).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"settings_get"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"open\": {\n    \"links_per_minute_per_pane\": 5,\n    \"local\": \"allow\",\n    \"max_url_bytes\": 2048,\n    \"remote\": \"ask\",\n    \"schemes\": [\n      \"http\",\n      \"https\"\n    ]\n  },\n  \"project\": \"/home/me/code/app\",\n  \"resume_agents\": true,\n  \"resume_agents_set\": false\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "open": {
+    "links_per_minute_per_pane": 5,
+    "local": "allow",
+    "max_url_bytes": 2048,
+    "remote": "ask",
+    "schemes": [
+      "http",
+      "https"
+    ]
+  },
+  "project": "/home/me/code/app",
+  "resume_agents": true,
+  "resume_agents_set": false
+}
+```
 
 ## raw
 

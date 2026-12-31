@@ -18,12 +18,14 @@ TOOLS: Dict[str, Any] = {
     'agent_prompt': (True, True, {'agent': 'agent', 'project': 'project', 'text': 'text', 'wait': 'wait'}),
     'agent_restart': (True, True, {'agent': 'agent', 'project': 'project'}),
     'agent_stop': (True, True, {'agent': 'agent', 'project': 'project'}),
+    'autostart_status': (True, False, {}),
     'board_hide': (True, True, {'project': 'project'}),
     'board_show': (True, True, {'project': 'project'}),
     'branch': (True, True, {'action': 'action', 'name': 'name', 'project': 'project', 'push': 'push'}),
     'candi_call': (True, False, {'method': 'method', 'params': 'params'}),
     'compact': (True, True, {'action': 'action', 'project': 'project'}),
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
+    'disk_status': (True, True, {'gates_only': 'gates_only', 'older_than': 'older_than', 'project': 'project'}),
     'events_history': (True, True, {'kinds': 'kinds', 'n': 'n', 'project': 'project', 'projects': 'projects'}),
     'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'projects': 'projects', 'timeout': 'timeout'}),
     'files_list': (True, True, {'depth': 'depth', 'include_hidden': 'include_hidden', 'limit': 'limit', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
@@ -55,6 +57,8 @@ TOOLS: Dict[str, Any] = {
     'pane_send': (False, False, {'enter': 'enter', 'pane': 'pane', 'text': 'text'}),
     'pane_split': (True, False, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane'}),
     'pane_zoom': (False, False, {'mode': 'mode', 'pane': 'pane'}),
+    'peer_list': (True, False, {}),
+    'peer_status': (True, True, {'project': 'project'}),
     'project_clone': (True, False, {'url': 'url'}),
     'project_new': (True, False, {'name': 'name'}),
     'project_open': (True, True, {'project': 'project'}),
@@ -68,6 +72,7 @@ TOOLS: Dict[str, Any] = {
     'session_list': (True, False, {}),
     'session_move': (True, True, {'project': 'project', 'target': 'target'}),
     'session_rename': (True, False, {'name': 'name', 'session': 'session'}),
+    'settings_get': (True, True, {'project': 'project'}),
     'split_resize': (True, False, {'delta': 'delta', 'pane': 'pane', 'ratio': 'ratio'}),
     'tab_close': (False, False, {'tab': 'tab'}),
     'tab_create': (True, False, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'workspace': 'workspace'}),
@@ -87,6 +92,8 @@ TOOLS: Dict[str, Any] = {
     'team_set': (True, True, {'global_': 'global', 'layout': 'layout', 'lead': 'lead', 'max_agents': 'max_agents', 'profile': 'profile', 'project': 'project', 'reviewer': 'reviewer', 'worker': 'worker', 'workers': 'workers'}),
     'team_status': (True, True, {'project': 'project'}),
     'team_up': (True, True, {'project': 'project'}),
+    'tunnel_devices': (True, False, {}),
+    'tunnel_status': (True, False, {}),
     'workspace_close': (False, False, {'workspace': 'workspace'}),
     'workspace_focus': (False, False, {'workspace': 'workspace'}),
     'workspace_list': (True, False, {}),
@@ -134,6 +141,14 @@ class _AgentStopParamsRequired(TypedDict):
 class AgentStopParams(_AgentStopParamsRequired, total=False):
     """Parameters of ``agent_stop``."""
     project: str
+
+
+class _AutostartStatusParamsRequired(TypedDict):
+    pass
+
+
+class AutostartStatusParams(_AutostartStatusParamsRequired, total=False):
+    """Parameters of ``autostart_status``."""
 
 
 class _BoardHideParamsRequired(TypedDict):
@@ -194,6 +209,17 @@ class DiffParams(_DiffParamsRequired, total=False):
     max_bytes: int
     project: str
     task: str
+
+
+class _DiskStatusParamsRequired(TypedDict):
+    pass
+
+
+class DiskStatusParams(_DiskStatusParamsRequired, total=False):
+    """Parameters of ``disk_status``."""
+    gates_only: bool
+    older_than: str
+    project: str
 
 
 class _EventsHistoryParamsRequired(TypedDict):
@@ -518,6 +544,23 @@ class PaneZoomParams(_PaneZoomParamsRequired, total=False):
     mode: Literal["toggle", "on", "off"]
 
 
+class _PeerListParamsRequired(TypedDict):
+    pass
+
+
+class PeerListParams(_PeerListParamsRequired, total=False):
+    """Parameters of ``peer_list``."""
+
+
+class _PeerStatusParamsRequired(TypedDict):
+    pass
+
+
+class PeerStatusParams(_PeerStatusParamsRequired, total=False):
+    """Parameters of ``peer_status``."""
+    project: str
+
+
 class _ProjectCloneParamsRequired(TypedDict):
     url: str
 
@@ -631,6 +674,15 @@ class _SessionRenameParamsRequired(TypedDict):
 
 class SessionRenameParams(_SessionRenameParamsRequired, total=False):
     """Parameters of ``session_rename``."""
+
+
+class _SettingsGetParamsRequired(TypedDict):
+    pass
+
+
+class SettingsGetParams(_SettingsGetParamsRequired, total=False):
+    """Parameters of ``settings_get``."""
+    project: str
 
 
 class _SplitResizeParamsRequired(TypedDict):
@@ -812,6 +864,22 @@ class TeamUpParams(_TeamUpParamsRequired, total=False):
     project: str
 
 
+class _TunnelDevicesParamsRequired(TypedDict):
+    pass
+
+
+class TunnelDevicesParams(_TunnelDevicesParamsRequired, total=False):
+    """Parameters of ``tunnel_devices``."""
+
+
+class _TunnelStatusParamsRequired(TypedDict):
+    pass
+
+
+class TunnelStatusParams(_TunnelStatusParamsRequired, total=False):
+    """Parameters of ``tunnel_status``."""
+
+
 class _WorkspaceCloseParamsRequired(TypedDict):
     workspace: str
 
@@ -913,6 +981,19 @@ class AsyncTools:
         Modes: control, full.
         """
         return await self._tool('agent_stop', {'agent': agent, 'project': project}, True, True)
+
+    async def autostart_status(self) -> Any:
+        """The autostart user service (`jonggrang autostart status --json`): installed, the
+        service file, and the projects in scope it would start at login (with why one is
+        skipped). enable and disable stay local.
+
+        Returns: The `jonggrang autostart status --json` document: installed, service
+        (the unit or agent file), projects (only those in scope: path, skip = why it
+        would not start, or null).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('autostart_status', {}, True, False)
 
     async def board_hide(self, *, project: Optional[str] = None) -> Any:
         """Take the board pane out of the layout; it keeps running (`jonggrang board hide
@@ -1019,6 +1100,28 @@ class AsyncTools:
         Errors: max_bytes must be a positive whole number; cannot run git: …
         """
         return await self._tool('diff', {'max_bytes': max_bytes, 'project': project, 'task': task}, False, True)
+
+    async def disk_status(self, *, gates_only: Optional[bool] = None, older_than: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs
+        and unused cargo build units `jonggrang clean` would remove and the bytes it
+        would free, plus the free and total space of the disk holding the project.
+        Removes nothing; clean itself stays local.
+
+        Args:
+            gates_only: Only the gate dirs; skip the target dir walk (fast).
+            older_than: Build units unused this long count: a number with s, m, h, d or
+                w (default 3d).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: The `jonggrang clean --dry-run --json` document (dry_run, target_dir,
+        older_than, gates, units, unit_bytes, skipped_target?, freed_bytes: what clean
+        would free) plus disk {total_bytes, free_bytes} of the project's disk (null
+        where df cannot tell).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('disk_status', {'gates_only': gates_only, 'older_than': older_than, 'project': project}, True, True)
 
     async def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
         """The last n events of the projects in scope, oldest first: the ledger's (task.*,
@@ -1661,6 +1764,38 @@ class AsyncTools:
         """
         return await self._tool('pane_zoom', {'mode': mode, 'pane': pane}, False, False)
 
+    async def peer_list(self) -> Any:
+        """The servers paired with this one as peers (`jonggrang peer list --json`): name,
+        id, the mode granted and received, scope, transport, online and queued messages.
+        Pairing, mode, scope, rename and remove stay local.
+
+        Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
+        id, granted and received mode, scope, transport, online, last seen, queued,
+        delivered and refused counts).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('peer_list', {}, True, False)
+
+    async def peer_status(self, *, project: Optional[str] = None) -> Any:
+        """Each paired peer's board as seen from a project (`jonggrang status --peers
+        --json`): its tasks and approvals within the scope it gives us, the proxy tasks
+        this project delegated to it, and offline peers with when they were last seen
+        and what is queued for them.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, peers}`: `peers` as `jonggrang status --peers --json` prints
+        it: per peer its board (tasks, approvals; agents only if shared) within the
+        scope it gives us, the proxy tasks delegated to it, or offline with when it was
+        last seen and what is queued.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('peer_status', {'project': project}, True, True)
+
     async def project_clone(self, url: str) -> Any:
         """Clone a git repository into the projects folder (like `jonggrang projects
         clone`) and print its path. A clone of the same remote already there is reused.
@@ -1878,6 +2013,25 @@ class AsyncTools:
         before renaming; session <name> already exists; no session named <name>
         """
         return await self._tool('session_rename', {'name': name, 'session': session}, True, False)
+
+    async def settings_get(self, *, project: Optional[str] = None) -> Any:
+        """Settings of features that have no tool of their own: `resume_agents`
+        (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang
+        open`'s link policy (candi's config.toml `[open]` local/remote, the schemes and
+        limits).
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, resume_agents, resume_agents_set, open: {local, remote,
+        schemes, max_url_bytes, links_per_minute_per_pane}}`: whether `up` resumes
+        agents' own conversations (jonggrang.yaml, default true) and `jonggrang open`'s
+        link policy (candi's config.toml `[open]`, defaults allow and ask).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('settings_get', {'project': project}, True, True)
 
     async def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of
@@ -2209,6 +2363,31 @@ class AsyncTools:
         """
         return await self._tool('team_up', {'project': project}, True, True)
 
+    async def tunnel_devices(self) -> Any:
+        """The devices paired with this host (`jonggrang tunnel devices --json`): id, name,
+        mode, connected, added, expires, expired. Control and full mode only, like
+        host_info's device names. Pairing, revoke and mode stay local.
+
+        Returns: The `jonggrang tunnel devices --json` array: id, name, mode, connected,
+        added, expires, expired.
+
+        Modes: control, full.
+        """
+        return await self._tool('tunnel_devices', {}, True, False)
+
+    async def tunnel_status(self) -> Any:
+        """The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay,
+        mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope
+        (projects outside this operator's scope left out). The ticket is never returned.
+
+        Returns: The `jonggrang tunnel status --json` document without `ticket`:
+        running, node_id, relay, mdns, lite (addresses), connections, pairing_offers,
+        peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('tunnel_status', {}, True, False)
+
     async def workspace_close(self, workspace: str) -> str:
         """Close a workspace and every pane in it (a team's agents included; use team_down
         to stop a team cleanly). Needs the user's confirm in control mode.
@@ -2333,6 +2512,19 @@ class SyncTools:
         """
         return self._run(self._op.agent_stop(agent=agent, project=project))
 
+    def autostart_status(self) -> Any:
+        """The autostart user service (`jonggrang autostart status --json`): installed, the
+        service file, and the projects in scope it would start at login (with why one is
+        skipped). enable and disable stay local.
+
+        Returns: The `jonggrang autostart status --json` document: installed, service
+        (the unit or agent file), projects (only those in scope: path, skip = why it
+        would not start, or null).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.autostart_status())
+
     def board_hide(self, *, project: Optional[str] = None) -> Any:
         """Take the board pane out of the layout; it keeps running (`jonggrang board hide
         --json`).
@@ -2438,6 +2630,28 @@ class SyncTools:
         Errors: max_bytes must be a positive whole number; cannot run git: …
         """
         return self._run(self._op.diff(max_bytes=max_bytes, project=project, task=task))
+
+    def disk_status(self, *, gates_only: Optional[bool] = None, older_than: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs
+        and unused cargo build units `jonggrang clean` would remove and the bytes it
+        would free, plus the free and total space of the disk holding the project.
+        Removes nothing; clean itself stays local.
+
+        Args:
+            gates_only: Only the gate dirs; skip the target dir walk (fast).
+            older_than: Build units unused this long count: a number with s, m, h, d or
+                w (default 3d).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: The `jonggrang clean --dry-run --json` document (dry_run, target_dir,
+        older_than, gates, units, unit_bytes, skipped_target?, freed_bytes: what clean
+        would free) plus disk {total_bytes, free_bytes} of the project's disk (null
+        where df cannot tell).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.disk_status(gates_only=gates_only, older_than=older_than, project=project))
 
     def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
         """The last n events of the projects in scope, oldest first: the ledger's (task.*,
@@ -3080,6 +3294,38 @@ class SyncTools:
         """
         return self._run(self._op.pane_zoom(mode=mode, pane=pane))
 
+    def peer_list(self) -> Any:
+        """The servers paired with this one as peers (`jonggrang peer list --json`): name,
+        id, the mode granted and received, scope, transport, online and queued messages.
+        Pairing, mode, scope, rename and remove stay local.
+
+        Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
+        id, granted and received mode, scope, transport, online, last seen, queued,
+        delivered and refused counts).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.peer_list())
+
+    def peer_status(self, *, project: Optional[str] = None) -> Any:
+        """Each paired peer's board as seen from a project (`jonggrang status --peers
+        --json`): its tasks and approvals within the scope it gives us, the proxy tasks
+        this project delegated to it, and offline peers with when they were last seen
+        and what is queued for them.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, peers}`: `peers` as `jonggrang status --peers --json` prints
+        it: per peer its board (tasks, approvals; agents only if shared) within the
+        scope it gives us, the proxy tasks delegated to it, or offline with when it was
+        last seen and what is queued.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.peer_status(project=project))
+
     def project_clone(self, url: str) -> Any:
         """Clone a git repository into the projects folder (like `jonggrang projects
         clone`) and print its path. A clone of the same remote already there is reused.
@@ -3297,6 +3543,25 @@ class SyncTools:
         before renaming; session <name> already exists; no session named <name>
         """
         return self._run(self._op.session_rename(name=name, session=session))
+
+    def settings_get(self, *, project: Optional[str] = None) -> Any:
+        """Settings of features that have no tool of their own: `resume_agents`
+        (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang
+        open`'s link policy (candi's config.toml `[open]` local/remote, the schemes and
+        limits).
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, resume_agents, resume_agents_set, open: {local, remote,
+        schemes, max_url_bytes, links_per_minute_per_pane}}`: whether `up` resumes
+        agents' own conversations (jonggrang.yaml, default true) and `jonggrang open`'s
+        link policy (candi's config.toml `[open]`, defaults allow and ask).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.settings_get(project=project))
 
     def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of
@@ -3627,6 +3892,31 @@ class SyncTools:
         Modes: control, full.
         """
         return self._run(self._op.team_up(project=project))
+
+    def tunnel_devices(self) -> Any:
+        """The devices paired with this host (`jonggrang tunnel devices --json`): id, name,
+        mode, connected, added, expires, expired. Control and full mode only, like
+        host_info's device names. Pairing, revoke and mode stay local.
+
+        Returns: The `jonggrang tunnel devices --json` array: id, name, mode, connected,
+        added, expires, expired.
+
+        Modes: control, full.
+        """
+        return self._run(self._op.tunnel_devices())
+
+    def tunnel_status(self) -> Any:
+        """The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay,
+        mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope
+        (projects outside this operator's scope left out). The ticket is never returned.
+
+        Returns: The `jonggrang tunnel status --json` document without `ticket`:
+        running, node_id, relay, mdns, lite (addresses), connections, pairing_offers,
+        peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.tunnel_status())
 
     def workspace_close(self, workspace: str) -> str:
         """Close a workspace and every pane in it (a team's agents included; use team_down

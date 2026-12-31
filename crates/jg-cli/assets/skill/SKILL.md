@@ -57,15 +57,14 @@ tools. Both are tool calls, not shell commands. Where Pi has no tool, run the
 2. Before you touch unfamiliar code, call `mem_search` with `path` (and/or `query`).
 3. Edit only inside your leases. Use Edit/Write for project files; `lease_extend` any file
    you change through Bash or a generator, or `task_done` refuses (it would miss the commit).
-4. Run the gate command yourself, from the project root, until it passes.
+4. Meet the project's standing rules (AGENTS.md: docs, an API for every feature …), then run the gate yourself from the project root until it passes.
 5. If messages arrived, call `link_inbox` and act on them.
 6. Call `task_done` with a `commit` object `{context, what, why, tradeoff,
    caveats}` (the repo's commit convention: it becomes the `Context:` …
    `Caveats:` lines of the task commit) and learnings if any (see Memory). Gate
    passed: end your turn; the board prompts you with the next task (fresh session).
 
-You may stop only when you have no claimed or running task: finish it (`task_done`),
-wait (`task_wait`), hand it off (`task_handoff`) or block it (`task_block`).
+You may stop only with no claimed or running task: `task_done`, `task_wait`, `task_handoff` or `task_block`.
 
 **Reviewers** (role `reviewer`): the board prompts you when a task in `approval` needs your lane (your focus: `code`, or e.g. `security`, `e2e`).
 `review_next` claims it, names the lane and says how to see the change (`jonggrang diff tN`); check

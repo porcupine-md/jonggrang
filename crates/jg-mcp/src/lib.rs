@@ -26,6 +26,7 @@ mod operator_candi;
 pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
+mod operator_host;
 pub mod operator_pane_stream;
 mod operator_plan;
 mod operator_seen;
@@ -1534,6 +1535,8 @@ mod tests_note;
 mod tests_operator;
 #[cfg(test)]
 mod tests_operator_candi;
+#[cfg(test)]
+mod tests_operator_host;
 #[cfg(test)]
 mod tests_operator_plan;
 #[cfg(test)]

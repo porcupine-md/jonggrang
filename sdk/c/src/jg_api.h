@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 76
+#define JG_OP_TOOL_COUNT 83
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -629,6 +629,40 @@ typedef struct {
     const char *project; /* Project name or root path. Optional when only one project is in scope. */
 } jg_git_branch_switch_args;
 int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, const char **text, size_t *len);
+
+/* --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). --- */
+
+/* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
+int jg_op_peer_list(jg_client *c, const char **text, size_t *len);
+
+/* peer_status: Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_peer_status_args;
+int jg_op_peer_status(jg_client *c, const jg_peer_status_args *a, const char **text, size_t *len);
+
+/* tunnel_status: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned. Modes: read-only, control, full. */
+int jg_op_tunnel_status(jg_client *c, const char **text, size_t *len);
+
+/* tunnel_devices: The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local. Modes: control, full. */
+int jg_op_tunnel_devices(jg_client *c, const char **text, size_t *len);
+
+/* autostart_status: The autostart user service (`jonggrang autostart status --json`): installed, the service file, and the projects in scope it would start at login (with why one is skipped). enable and disable stay local. Modes: read-only, control, full. */
+int jg_op_autostart_status(jg_client *c, const char **text, size_t *len);
+
+/* disk_status: Disk use of a project (`jonggrang clean --dry-run --json`): the stale gate dirs and unused cargo build units `jonggrang clean` would remove and the bytes it would free, plus the free and total space of the disk holding the project. Removes nothing; clean itself stays local. Modes: read-only, control, full. */
+typedef struct {
+    int gates_only; /* Only the gate dirs; skip the target dir walk (fast). 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *older_than; /* Build units unused this long count: a number with s, m, h, d or w (default 3d). */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_disk_status_args;
+int jg_op_disk_status(jg_client *c, const jg_disk_status_args *a, const char **text, size_t *len);
+
+/* settings_get: Settings of features that have no tool of their own: `resume_agents` (jonggrang.yaml: does `up` resume agents' own conversations), and `jonggrang open`'s link policy (candi's config.toml `[open]` local/remote, the schemes and limits). Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_settings_get_args;
+int jg_op_settings_get(jg_client *c, const jg_settings_get_args *a, const char **text, size_t *len);
 
 /* --- raw: The raw candi API escape hatch (off by default). --- */
 

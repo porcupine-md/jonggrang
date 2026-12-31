@@ -329,7 +329,9 @@ named it.
 granted (`initialize`). `Operator::confirms()` is a broadcast receiver of
 `ConfirmPending {id, request, tool, why, secs}`: a control-mode call that
 waits for the host user's confirm announces itself there before it
-returns. `op.api().host_info()` describes the host.
+returns. `op.api().host_info()` describes the host; the `host` group
+(`peer_list`, `tunnel_status`, `autostart_status`, `disk_status`,
+`settings_get` …) reads its peers, tunnel, autostart, disk use and settings.
 
 The TypeScript and Python SDKs have the same pieces:
 
