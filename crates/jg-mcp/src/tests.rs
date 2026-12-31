@@ -1653,6 +1653,13 @@ fn task_wait_tool() {
         t.contains("task t1 is now waiting on t2") && t.contains("End your turn"),
         "{t}"
     );
+    // Waiting on a task: hinted that its WIP cannot fail the isolated gate.
+    assert!(
+        t.contains("your gate runs isolated")
+            && t.contains("other tasks' WIP doesn't affect it")
+            && t.contains("call task_done instead"),
+        "{t}"
+    );
     assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Waiting);
     assert_eq!(l.leases.borrow().len(), 1);
     assert!(l

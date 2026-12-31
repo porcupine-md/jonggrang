@@ -80,6 +80,7 @@ it against the goal, then `review_approve {task}` (`done` once every lane it nee
 | `lease_request #N: … asks you to release …` (you hold the lease) | No longer need that glob: `lease_release {glob}` (the asker is told). Already touched a file there, such as a shared `main.rs`, and done with it: `lease_release {glob, commit: true}` commits your change to it now as a partial commit, then releases it. Still need it: `link_send` why not and when you will be done. `lease_requests` lists the open ones. |
 | `LEASE GUARD: you have no current task` | Call `task_next` first. |
 | `LEASE VIOLATION` after a Bash command | Undo exactly what your command changed in those files by hand. Never use `git checkout` or `git restore`: the holder may have uncommitted work there. Then handle it as LEASE GUARD. |
+| A local check (fmt, clippy, tests) fails only in files you don't lease | Not yours: a failed gate re-runs in an isolated copy (HEAD + your leased files), so other tasks' WIP never fails it. Call `task_done`; don't `task_wait` for it. To check first: `jonggrang skill hooks` (Gate runs isolated). |
 | You need another task's output (API, type, file) | Call `task_wait {on: "tN", reason}` (or `{path, reason}`), then end your turn. You keep your task and leases. `not waiting: … already done` or `free now`: continue. Refused (cycle, blocked or review target): work around it, `link_send` the lead, or `task_block`. |
 | Prompt `▶ resume tN: …` | The wait is over. Re-read the files the other task touched (listed in the prompt) and the memory shown, then continue. Bad news (blocked, reclaimed, deadlock): work around it, ask the lead, wait again later, or `task_block`. |
 | The task is more than one assignee can finish | `task_split {keep_paths, parts}` keeps what you finish and queues the rest as new tasks (their paths must not overlap the ones you keep). Cannot finish at all: `task_handoff {note, to?}` puts it back with your note for the next assignee (no `note`: your latest `task_note` is reused). `[jonggrang] checkpoint: …` (context filling up): call `task_note {text}` (done, files touched, what is left, how to verify), then keep working; the next holder sees it in `task_next`/`task_get`. |
@@ -150,8 +151,7 @@ tasks outnumber idle workers and stops idle ones (never below `min_workers`);
 you get one `[jonggrang] autoscale:` line per change. A dead pane:
 `agent_restart {agent}` respawns it with the same id, name and task;
 `agent_forget {agent}` or `{all: true}` drops gone agents (names become free);
-`agent_hide` / `agent_show` park or restore a pane without stopping the agent.
-Details: `jonggrang skill lead`.
+`agent_hide` / `agent_show` park or restore a pane without stopping the agent. Details: `jonggrang skill lead`.
 
 ## Inspect state (CLI, read-only)
 

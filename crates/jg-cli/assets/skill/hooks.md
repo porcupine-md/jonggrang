@@ -48,6 +48,17 @@ will not be committed. Git-ignored files are invisible to it.
 It registers you, then prints `[jonggrang] You are agent "<name>" with role …`
 with your current task, its leases, gate and memory, plus any unread messages.
 
+## Gate runs isolated
+
+When the gate fails in the shared tree, `task_done` runs it again in an
+isolated copy: HEAD plus only your task's leased files. Other tasks'
+uncommitted work cannot fail it. A local `cargo fmt`, clippy or test run that
+fails only in files you don't lease is not your failure: call `task_done`, do
+not `task_wait` on that task. To check first, build the same copy in your
+scratch dir: `git archive HEAD | tar -x -C <scratch>/tree`, copy your leased
+files in, and run the gate there with `CARGO_TARGET_DIR=<root>/target` (reuses
+the build cache; never delete `target/`).
+
 ## Refusals from the task tools (not hooks)
 
 - `task_done refused: you had unread messages (now marked read)`: act on them,

@@ -309,6 +309,12 @@ pub(crate) struct Server<'a> {
     pub(crate) watch: stale::ExeWatch,
 }
 
+/// Appended to a `task_wait {on}` reply: the gate re-runs isolated, so
+/// another task's uncommitted work is no reason to wait.
+const WAIT_ISOLATED_HINT: &str = "\nNote: your gate runs isolated; other tasks' WIP doesn't \
+     affect it. If you're waiting only because a local check fails in their files, call \
+     task_done instead.";
+
 impl Server<'_> {
     fn handle(&self, msg: Value) -> Option<Value> {
         let Value::Object(obj) = msg else {
@@ -868,10 +874,17 @@ impl Server<'_> {
                     (None, Some(p)) => format!("`{p}`"),
                     (None, None) => "?".into(),
                 };
+                // A current task has not failed its gate (a failed gate moves it
+                // to review), so waiting on a task may be a misread local check.
+                let hint = if wait.on_task.is_some() {
+                    WAIT_ISOLATED_HINT
+                } else {
+                    ""
+                };
                 Ok(format!(
                     "task {} is now waiting on {what}. Your leases are kept. End your turn now \
                      (stop): you will be woken with a `▶ resume` prompt when the wait ends \
-                     (or if {what} gets blocked or reclaimed). Do not start other work.",
+                     (or if {what} gets blocked or reclaimed). Do not start other work.{hint}",
                     wait.task_id
                 ))
             }
