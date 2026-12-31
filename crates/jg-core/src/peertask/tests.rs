@@ -180,6 +180,112 @@ fn refuse_revoke_and_rate_limit() {
 }
 
 #[test]
+fn offer_paths_must_stay_inside_the_project() {
+    for bad in [
+        "/home/u/.ssh/**",
+        "~/.ssh/id_ed25519",
+        "~u/x",
+        "../other/**",
+        "src/../../etc/passwd",
+        "./../x",
+        "src//..//x",
+        "C:/Windows/**",
+        "src\\..\\x",
+        "{src,/etc}/**",
+        "{src,..}/x",
+        "x{a,~/b}",
+        ".git/hooks/**",
+        "vendor/lib/.git/config",
+        ".jonggrang/memory/**",
+        "src/\nx",
+    ] {
+        assert!(unsafe_offer_path(bad).is_some(), "{bad:?} passed");
+    }
+    for good in [
+        "src/**",
+        "./api/**",
+        "**/*.rs",
+        "docs/a..b.md",
+        ".github/workflows/ci.yml",
+        ".gitignore",
+        "{src,tests}/**",
+        "a~b/c",
+    ] {
+        assert_eq!(unsafe_offer_path(good), None, "{good:?} refused");
+    }
+
+    // The offering side refuses to send one.
+    let (db, da) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let b = SqliteLedger::open(db.path()).unwrap();
+    let a = SqliteLedger::open(da.path()).unwrap();
+    let pa = peer("host-a", "a");
+    let mut t = new_task("evil");
+    t.paths = vec!["src/**".into(), "/home/u/.ssh/**".into()];
+    let e = b.peer_task_offer(&pa, None, "web", "lead", &t).unwrap_err();
+    assert!(e.to_string().contains("relative"), "{e}");
+    t.paths = vec!["src/**".into(), "{x,~/.ssh}/**".into()];
+    let e = b.peer_task_offer(&pa, None, "web", "lead", &t).unwrap_err();
+    assert!(e.to_string().contains("home directory"), "{e}");
+    let e = b
+        .peer_task_offer(&pa, None, "../web", "lead", &new_task("evil"))
+        .unwrap_err();
+    assert!(e.to_string().contains("project name"), "{e}");
+    assert!(b.peer_pending("host-a").unwrap().is_empty());
+
+    // A hostile (or patched) sender skips that check: the receiver refuses
+    // the offer back, never lists it as waiting, and logs it.
+    b.peer_task_offer(&pa, None, "web", "lead", &new_task("evil"))
+        .unwrap();
+    for r in b.peer_pending("host-a").unwrap() {
+        let mut o: Offer = serde_json::from_str(&r.body).unwrap();
+        o.paths = vec!["api/**".into(), "../../.ssh/**".into()];
+        let pt = a
+            .peer_task_offered(
+                "host-b",
+                "b",
+                &r.sender,
+                &serde_json::to_string(&o).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(pt.status, "refused");
+        assert!(pt.reason.contains("../../.ssh/**"), "{}", pt.reason);
+        b.peer_settle("host-a", &r.id, "delivered").unwrap();
+    }
+    assert!(a.peer_task_accept("b/evil", "human").is_err());
+    assert!(a.get_task("evil").is_err());
+    let logged: Vec<_> = a
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "peer.task_refused")
+        .collect();
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].data["reason"]
+        .as_str()
+        .unwrap()
+        .contains("climbs out"));
+    carry(&a, "host-b", &b, "host-a", "a");
+    let p = b.peer_task_get("evil@a").unwrap().unwrap();
+    assert_eq!(p.status, "refused");
+    assert!(p.as_task().note.unwrap().contains("inside the project"));
+
+    // A path-like reply project is refused too (the reply goes to the
+    // peer's only project).
+    let body = serde_json::to_string(&Offer {
+        id: "evil2".into(),
+        title: "x".into(),
+        paths: vec!["src/**".into()],
+        from_project: "../../etc".into(),
+        ..Offer::default()
+    })
+    .unwrap();
+    let pt = a.peer_task_offered("host-b", "b", "lead", &body).unwrap();
+    assert_eq!(pt.status, "refused");
+    assert!(pt.reason.contains("from_project"), "{}", pt.reason);
+    assert_eq!(pt.offer.from_project, "");
+}
+
+#[test]
 fn offers_need_an_id_and_no_deps_and_auto_reads_the_config() {
     let d = tempfile::tempdir().unwrap();
     let b = SqliteLedger::open(d.path()).unwrap();

@@ -56,6 +56,9 @@ pub const SEEN_WINDOW: u64 = 7 * 86_400;
 /// Per-peer limits: messages a minute, messages an hour, task offers an hour.
 pub const MSGS_PER_MIN: usize = 60;
 pub const MSGS_PER_HOUR: usize = 1000;
+/// Board reads (`board_get`) a peer may make in a minute; past it the
+/// answer is the error `rate_limited`.
+pub const BOARD_GETS_PER_MIN: usize = 30;
 pub const OFFERS_PER_HOUR: usize = 10;
 /// Most out-of-order envelopes held back waiting for a gap.
 const MAX_HELD: usize = MAX_IN_FLIGHT;
@@ -732,6 +735,9 @@ pub trait Inbox: Send + Sync {
     }
 }
 
+/// The longest task or approval title a board shows a peer (characters).
+pub const BOARD_TITLE_MAX: usize = 200;
+
 /// How long [`PeerState::board`] waits for the answer by default.
 pub const BOARD_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -741,15 +747,36 @@ pub const BOARD_TIMEOUT: Duration = Duration::from_secs(10);
 /// with `agents` (a peer's agents are not shared yet: `peer scope
 /// --agents` does not exist). Leases, events, memory, paths, gates and
 /// goals never leave. Unknown fields of `full` are dropped, so a richer
-/// board source cannot widen what a peer sees.
+/// board source cannot widen what a peer sees. Every string that leaves
+/// (titles above all: free text an agent or a human wrote) goes through
+/// `jg_hook::security::redact`, as messages do, and titles are cut to
+/// [`BOARD_TITLE_MAX`] characters.
 pub fn board_view(full: &serde_json::Value, project: &str, agents: bool) -> serde_json::Value {
     use serde_json::{json, Map, Value};
+    fn clean(v: &Value, max: usize) -> Value {
+        match v {
+            Value::String(s) => {
+                let r = jg_hook::security::redact(s);
+                Value::String(match r.char_indices().nth(max) {
+                    Some((i, _)) => format!("{}…", &r[..i]),
+                    None => r.into_owned(),
+                })
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|x| clean(x, max)).collect()),
+            // e.g. approval lanes (`{lane, state}`): their strings too.
+            Value::Object(o) => {
+                Value::Object(o.iter().map(|(k, x)| (k.clone(), clean(x, max))).collect())
+            }
+            x => x.clone(),
+        }
+    }
     let pick = |v: &Value, keys: &[&str]| -> Value {
         let mut m = Map::new();
         for k in keys {
-            match v.get(*k) {
+            let max = if *k == "title" { BOARD_TITLE_MAX } else { 256 };
+            match v.get(*k).map(|x| clean(x, max)) {
                 Some(x) if !x.is_null() => {
-                    m.insert((*k).to_string(), x.clone());
+                    m.insert((*k).to_string(), x);
                 }
                 _ => {}
             }
@@ -957,6 +984,8 @@ struct RecvState {
     seen: HashMap<String, (u64, AckStatus)>,
     msgs: Window,
     offers: Window,
+    /// `board_get` lines answered (or refused) from the peer.
+    board_gets: Window,
 }
 
 /// What a link keeps about one peer across reconnects: the receive
@@ -1062,6 +1091,19 @@ impl PeerState {
             };
             let _ = tx.send(res);
         }
+    }
+
+    /// Counts one `board_get` from the peer at `now_i`: false once it made
+    /// [`BOARD_GETS_PER_MIN`] in the last minute (that one is not served).
+    fn board_get_allowed(&self, now_i: Instant) -> bool {
+        let minute = Duration::from_secs(60);
+        let mut st = self.recv.lock().unwrap();
+        st.board_gets.prune(now_i, minute);
+        if st.board_gets.within(now_i, minute) >= BOARD_GETS_PER_MIN {
+            return false;
+        }
+        st.board_gets.0.push_back(now_i);
+        true
     }
 
     /// The grant the last `mode` envelope brought, once.
@@ -1551,7 +1593,11 @@ pub fn serve_board(
 }
 
 fn answer_board_get(ctx: &LinkCtx, g: &BoardGet) -> BoardReply {
-    let res = serve_board(&ctx.peer, ctx.inbox.as_ref(), &g.project);
+    let res = if ctx.state.board_get_allowed(Instant::now()) {
+        serve_board(&ctx.peer, ctx.inbox.as_ref(), &g.project)
+    } else {
+        Err(AckStatus::RateLimited.as_str().to_string())
+    };
     match res {
         Ok(b) => BoardReply {
             id: g.id.clone(),

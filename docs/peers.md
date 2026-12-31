@@ -104,6 +104,9 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   stream, and a peer's key cannot open term, exec, ssh, candi, fwd or
   operator streams. `peer remove` closes live links with `revoked`; a peer
   that was offline learns it on its next dial and stops.
+- **Hardening**: task offers that would lease paths outside the project
+  are refused back to the sender and logged; board reads are limited to
+  30 a minute per peer and their titles redacted ([Security](#security)).
 
 Still open:
 
@@ -356,6 +359,14 @@ B) and cannot have `deps`.
 - **Checks on A.** A's tunnel refuses a `task_offer` from a peer it gave
   only `read-only`, or for a project outside that peer's scope; B's proxy
   then ends as `refused`.
+- **Paths stay inside the project.** A path that is absolute, starts with
+  `~`, has a `..` component, names a drive or uses `\`, or names a `.git`
+  or `.jonggrang` directory (also inside `{a,b}`) is refused by B's
+  `task_add`. If one reaches A anyway, A refuses the offer back with the
+  reason (B's proxy ends `refused`) and logs it (`peer.task_refused`); it
+  is never listed as waiting, so `--yes` and `peer_tasks: auto` cannot
+  accept it. An offer that fails any other task check (a bad glob, no
+  title) is refused back the same way.
 - **Acceptance.** The offer is stored on A and A's lead gets a message
   with the title, the paths and the gate command. Nothing reaches A's
   board until it is accepted, because the `accept` command comes from B and
@@ -425,7 +436,9 @@ board; `--watch` redraws both):
   operator's `team_status` and cuts it to our scope before it leaves:
   **agents, and the assignee names that would reveal them, only when the
   peer shares them**, which no option does yet (`agents: not shared`).
-  Leases, events, goals, paths, gates and memory never leave. A board
+  Leases, events, goals, paths, gates and memory never leave; titles go
+  through the secret redactor and are cut to 200 characters. A peer may
+  read 30 boards a minute (then `rate_limited`). A board
   too large for one line drops its finished tasks first (`finished tasks
   left out`).
 - **Offline peer** (or no daemon here): `offline, last seen …` from the
@@ -568,10 +581,14 @@ peer whose mode or scope changed is closed with `mode changed`.
 - **Revoke.** `peer remove` and `peer mode` close live links at once (QUIC
   close codes as for devices). The outbox for a removed peer is dropped.
 - **Rate limits.** Per peer: 60 messages a minute and 1000 an hour,
-  64 KiB each, 10 task offers an hour. Over the limit: refused with
-  `rate_limited`, and logged.
-- **Redaction.** Message bodies, task goals and results pass the secret
-  redactor on the way out and on the way in.
+  64 KiB each, 10 task offers an hour, 30 board reads a minute. Over the
+  limit: refused with `rate_limited`, and logged.
+- **Redaction.** Message bodies, task titles, goals and results pass the
+  secret redactor on the way out and on the way in; so does every string
+  of a board a peer reads (titles above all).
+- **Task offer paths.** An offer may lease only paths inside the project:
+  absolute, `~`, `..`, drive, `\`, `.git` and `.jonggrang` paths are
+  refused back to the sender and logged, whatever `peer_tasks` says.
 
 ## Threat model additions
 
@@ -587,13 +604,16 @@ the status reached there. In short:
 - **W9** A peer, or an injected agent on it, gets code to run here: an
   `accept` command in a task offer, text in a message that a local agent
   obeys (prompt injection across servers, P1 through P8), or a crafted
-  envelope. Status to aim for: offers need a human yes; messages are
-  marked `From "x@peer"` so agents and leads know where they came from.
+  envelope. Status: offers need a human yes (or `peer_tasks: auto`), and
+  offers that would lease paths outside the project are refused back
+  whatever the setting; messages are marked `From "x@peer"` so agents and
+  leads know where they came from.
 - **W10** A peer reaches a project outside its scope or a stream kind
   outside its mode (address tricks such as `lead@a/../other`, a `*`
   broadcast, a forged `project`).
-- **W11** Floods and replays: message storms, huge bodies, replayed
-  envelopes. Rate limits, size caps and the seen-id window cover it.
+- **W11** Floods and replays: message storms, board-read storms, huge
+  bodies, replayed envelopes. Rate limits (board reads included), size
+  caps and the seen-id window cover it.
 - **W12** A stolen `host.key` makes the thief this server for every peer.
   Revoke the peer on the other side; a new key needs a new pairing.
 

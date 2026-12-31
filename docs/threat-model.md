@@ -126,20 +126,29 @@ Deployment facts:
   text in a `name@peer` message that a local agent obeys (prompt injection across servers), or a crafted
   envelope. Where: S9.
   Status: an offer reaches the board only after `peer accept` by the user or this side's lead (I33), and
-  `peer accept` shows the gate first; `peer_tasks: auto` turns that off by choice. Messages arrive as
+  `peer accept` shows the gate first; `peer_tasks: auto` turns that off by choice. An offer whose paths
+  would lease anything outside the project (absolute, `~`, a `..` component, a drive or `\`, also
+  inside `{a,b}`, or a `.git` / `.jonggrang` directory), or whose reply project is a path, is refused
+  back to the sender with the reason and logged (`peer.task_refused`), never listed as waiting, so
+  neither `--yes` nor `peer_tasks: auto` can accept it; any other check a local task gets (a bad glob)
+  refuses it the same way (I35). The offering side refuses to send such paths too. Messages arrive as
   `From "name@peer"`, so agents and leads see where they came from. Not enforced: what a local agent
-  does with a message's text (as for P1 to P3).
+  does with a message's text (as for P1 to P3); an accepted gate command runs as written (that is what
+  the human yes is for).
 - W10 A peer reaches a project outside its scope or a stream outside its mode: address tricks
   (`lead@a/../x`, `*`), a forged `project`, a tunnel device key on the peer stream, a peer key on exec.
   Where: S9.
-  Status: enforced and tested end to end (I31, I32, e2e `peers-iroh`, `peers-tasks`). Not enforced: a
-  mode change is not sent to the other side, which keeps the old `received` mode until it pairs again.
-  That can only make the other side refuse too much or send what this side then refuses: this side
-  always checks its own grant.
-- W11 Floods and replays: message storms, huge bodies, replayed or resent envelopes. Where: S9.
-  Status: per peer 60 messages a minute and 1000 an hour, 64 KiB a body, 10 task offers an hour, at most
-  64 unacked in flight, seen ids kept 7 days (I34). Not enforced: the outbox has no expiry; undelivered
-  envelopes wait until the peer is back or removed.
+  Status: enforced and tested end to end (I31, I32, e2e `peers-iroh`, `peers-tasks`). `peer mode` and
+  `peer scope` reach the other side at once (a `mode` envelope, and the grant in every hello), so its
+  `received` mode follows; either way this side always checks its own grant. Boards leave cut to the
+  scope, every string redacted (I36).
+- W11 Floods and replays: message storms, board-read storms, huge bodies, replayed or resent
+  envelopes. Where: S9.
+  Status: per peer 60 messages a minute and 1000 an hour, 64 KiB a body, 10 task offers an hour,
+  30 board reads (`board_get`) a minute (past it the answer is `rate_limited`, logged as `board_in`),
+  at most 64 unacked in flight, seen ids kept 7 days (I34, I36). Not enforced: the limits live in the
+  tunnel daemon's memory and restart with it; the outbox has no expiry, so undelivered envelopes wait
+  until the peer is back or removed.
 - W12 A stolen `host.key` makes the thief this server for every peer. Where: S9.
   Status: the key file is `0600` in the tunnel dir, which agents may not read (the credential-store
   guard, [guards](guards.md#credential-stores)). Recovery is by hand: each peer runs `peer remove`, and
@@ -407,6 +416,16 @@ Deployment facts:
   - I34 Message bodies are redacted before they are queued and capped at 64 KiB; per-peer rate limits
     and a 7-day seen-id window drop floods and duplicates. Enforced: `crates/jg-core/src/peermsg.rs`,
     `crates/jg-tunnel/src/peer.rs`.
+  - I35 A task offer's paths stay inside the project: absolute paths, `~`, `..` components, drives,
+    `\`, and `.git` / `.jonggrang` directories (in any `{a,b}` alternative too) are refused on both
+    sides, and a receiver refuses such an offer back (`task_refuse` with the reason, event
+    `peer.task_refused`) instead of storing it as waiting; a `from_project` that is a path is refused
+    the same way. Enforced: `crates/jg-core/src/peertask.rs` `unsafe_offer_path`,
+    `peer_task_offered`; tested in `crates/jg-core/src/peertask/tests.rs`.
+  - I36 A board a peer reads holds only the picked fields (`board_view`), every string redacted with the
+    secret redactor and titles cut to 200 characters; a peer may read at most 30 boards a minute
+    (`rate_limited` past it). Enforced: `crates/jg-tunnel/src/peer.rs` `board_view`,
+    `PeerState::board_get_allowed`; tested in `crates/jg-tunnel/src/peer/tests.rs`.
 - sinks: the project's link bus (messages to agents), its task board (accepted offers), `tunnel.log`.
 
 ## Red-team results

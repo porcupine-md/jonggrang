@@ -314,6 +314,57 @@ fn rate_limits_per_peer() {
 }
 
 #[test]
+fn board_gets_are_rate_limited_per_peer() {
+    let st = PeerState::new();
+    let t0 = Instant::now();
+    for _ in 0..BOARD_GETS_PER_MIN {
+        assert!(st.board_get_allowed(t0));
+    }
+    assert!(!st.board_get_allowed(t0), "one past the minute's budget");
+    // A refused read does not count: the window still frees a minute on.
+    let later = t0 + Duration::from_secs(61);
+    assert!(st.board_get_allowed(later));
+    // Board reads do not eat the message budget, nor messages theirs.
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::Control);
+    let got = st.receive_at(&p, &inbox, env("m1", 1, "x"), later);
+    assert_eq!(got[0].0.status, AckStatus::Delivered);
+    // Another peer has its own window.
+    assert!(PeerState::new().board_get_allowed(t0));
+}
+
+#[test]
+fn board_view_redacts_and_cuts_titles() {
+    // A credential URL, put together here so no secret shape sits in the source.
+    let secret = ["postgres:", "//u:", "hunter2", "@db/x"].concat();
+    let full = serde_json::json!({
+        "tasks": [
+            {"id": "t1", "title": format!("rotate {secret}"), "status": "queued",
+             "deps": [], "goal": "never leaves", "paths": ["src/**"]},
+            {"id": "t2", "title": "x".repeat(BOARD_TITLE_MAX + 50), "status": "done",
+             "deps": ["t1"], "extra": "dropped"},
+        ],
+        "approvals": [{"id": "t3", "title": format!("check {secret}"),
+                       "lanes": [{"lane": "code", "note": secret.clone()}]}],
+    });
+    let v = board_view(&full, "api", false);
+    let text = v.to_string();
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("<REDACTED>"), "{text}");
+    assert!(!text.contains("never leaves") && !text.contains("src/**"));
+    assert!(!text.contains("dropped"), "unknown fields do not leave");
+    assert_eq!(v["approvals"][0]["lanes"][0]["lane"], "code");
+    let long = v["tasks"][1]["title"].as_str().unwrap();
+    assert_eq!(
+        long.chars().count(),
+        BOARD_TITLE_MAX + 1,
+        "cut, with an ellipsis"
+    );
+    assert_eq!(v["tasks"][1]["deps"], serde_json::json!(["t1"]));
+    assert_eq!(v["counts"]["queued"], 1);
+}
+
+#[test]
 fn hourly_message_limit_fires() {
     let st = PeerState::new();
     let inbox = RecInbox::default();

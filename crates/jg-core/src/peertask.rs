@@ -283,6 +283,74 @@ pub fn auto_accept(root: &std::path::Path) -> bool {
         .is_some_and(|m| m.trim() == "auto")
 }
 
+/// Why a path (or glob) in a task offer may not become a local lease:
+/// it is absolute, starts in a home directory (`~`), climbs out with a
+/// `..` component, uses a Windows drive or `\\` separator, or names a
+/// `.git` or `.jonggrang` directory (also inside `{a,b}` alternatives). `None`:
+/// it stays inside the project. Checked on both sides: the offering server
+/// refuses to send it, the receiving one refuses the offer (with a
+/// `task_refuse` back to the sender), even under `--yes` or `peer_tasks: auto`.
+pub fn unsafe_offer_path(path: &str) -> Option<&'static str> {
+    let p = crate::glob::normalize(path);
+    if p.contains('\\') {
+        return Some("uses a `\\` separator");
+    }
+    if p.chars().any(char::is_control) {
+        return Some("contains a control character");
+    }
+    // Every place a path can start: the glob itself and each `{a,b}`
+    // alternative (`{/home/u,src}/**` is absolute too).
+    let starts = std::iter::once(0).chain(
+        p.char_indices()
+            .filter(|(_, c)| matches!(c, '{' | ','))
+            .map(|(i, _)| i + 1),
+    );
+    for i in starts {
+        let rest = &p[i..];
+        if rest.starts_with('/') {
+            return Some("is absolute");
+        }
+        if rest.starts_with('~') {
+            return Some("starts in a home directory (`~`)");
+        }
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            return Some("names a drive");
+        }
+    }
+    if p.split(['/', '{', '}', ',']).any(|c| c == "..") {
+        return Some("climbs out of the project (`..`)");
+    }
+    if p.split(['/', '{', '}', ','])
+        .any(|c| c == ".git" || c == ".jonggrang")
+    {
+        return Some("names the repository's `.git` or jonggrang's `.jonggrang` state");
+    }
+    None
+}
+
+/// The first unsafe path of `paths`, as a refusal reason.
+fn offer_paths_refusal(paths: &[String]) -> Option<String> {
+    paths.iter().find_map(|p| {
+        unsafe_offer_path(p).map(|why| {
+            format!(
+                "path {:?} {why}: a task offer may only lease paths inside the project",
+                cut(p, 120)
+            )
+        })
+    })
+}
+
+/// A project name sent as `from_project` (where replies go): a plain name,
+/// never a path.
+fn valid_project_ref(p: &str) -> bool {
+    p.len() <= 128
+        && !p.contains(['/', '\\', '~'])
+        && p != "."
+        && p != ".."
+        && !p.chars().any(char::is_control)
+}
+
 impl SqliteLedger {
     fn pt_get(&self, dir: &str, peer: &str, task_id: &str) -> Result<Option<PeerTask>> {
         self.read(|tx| {
@@ -404,6 +472,14 @@ impl SqliteLedger {
             ));
         }
         let paths = validate_new_task(t)?;
+        if let Some(why) = offer_paths_refusal(&paths) {
+            return Err(Error::Invalid(why));
+        }
+        if !valid_project_ref(from_project) {
+            return Err(Error::Invalid(format!(
+                "bad project name {from_project:?} for the replies"
+            )));
+        }
         if let Some(old) = self.pt_get("out", &peer.id, &id)? {
             if !old.is_final() {
                 return Err(Error::Conflict(format!(
@@ -634,20 +710,40 @@ impl SqliteLedger {
         if let Some(a) = &o.accept {
             o.accept = Some(jg_hook::security::redact(a).into_owned());
         }
-        validate_new_task(&NewTask {
-            id: Some(o.id.clone()),
-            title: o.title.clone(),
-            goal: o.goal.clone(),
-            role: Role::Worker,
-            paths: o.paths.clone(),
-            deps: vec![],
-            agent: None,
-            profile: None,
-            graph: None,
-            accept: o.accept.clone(),
-            preview: None,
-            reviews: None,
-        })?;
+        // Paths that would lease something outside the project (or a
+        // project name that is a path) are refused back to the sender, not
+        // just dropped: they never reach a human who might `--yes` them.
+        let mut refusal = offer_paths_refusal(&o.paths);
+        if refusal.is_none() && !valid_project_ref(&o.from_project) {
+            refusal = Some(format!(
+                "from_project {:?} is not a project name",
+                cut(&o.from_project, 120)
+            ));
+        }
+        if refusal.is_none() {
+            // Any other check a local task gets (a bad glob, no title):
+            // refused back with its message too, not dropped silently.
+            refusal = validate_new_task(&NewTask {
+                id: Some(o.id.clone()),
+                title: o.title.clone(),
+                goal: o.goal.clone(),
+                role: Role::Worker,
+                paths: o.paths.clone(),
+                deps: vec![],
+                agent: None,
+                profile: None,
+                graph: None,
+                accept: o.accept.clone(),
+                preview: None,
+                reviews: None,
+            })
+            .err()
+            .map(|e| cut(&e.to_string(), 300));
+        }
+        if refusal.is_some() && !valid_project_ref(&o.from_project) {
+            // Not a usable reply address: the peer's only project gets it.
+            o.from_project = String::new();
+        }
         if let Some(old) = self.pt_get("in", peer, &o.id)? {
             if !old.is_final() {
                 return Ok(old);
@@ -684,8 +780,21 @@ impl SqliteLedger {
             )?;
             Ok(())
         })?;
-        self.pt_get("in", peer, &o.id)?
-            .ok_or_else(|| Error::Other("offer not stored".into()))
+        let mut pt = self
+            .pt_get("in", peer, &o.id)?
+            .ok_or_else(|| Error::Other("offer not stored".into()))?;
+        if let Some(reason) = refusal {
+            pt.status = "refused".into();
+            pt.reason = reason.clone();
+            self.pt_send(
+                &pt,
+                "task_refuse",
+                json!({"id": pt.task_id, "reason": reason}),
+            )?;
+            // The event log keeps it (`peer.task_refused`, with the reason).
+            self.pt_set(&pt, "peer.task_refused")?;
+        }
+        Ok(pt)
     }
 
     /// The offer `query` names: `peer/id` (peer by name or host id), or a
