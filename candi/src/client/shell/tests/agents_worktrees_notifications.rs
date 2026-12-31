@@ -1683,3 +1683,68 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn finished_notification_waits_for_snapshot_when_pane_still_projects_blocked() {
+    // An OSC 7501 program goes blocked -> done: the server's Finished event
+    // arrives before the snapshot that shows the pane Done.
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.toast_delivery = crate::config::ToastDelivery::Candi;
+    config.toast_delay_seconds = 0;
+    let mut state = ClientShellState::new(config);
+    let agent = |agent_status, state_change_seq| ClientShellAgent {
+        pane_id: "pane_2".into(),
+        workspace_id: "ws_2".into(),
+        tab_id: "tab_2".into(),
+        name: None,
+        display_agent: Some("agent".into()),
+        agent: None,
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status,
+        state_change_seq,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    };
+    let mut projected = snapshot();
+    projected.agents.push(agent(AgentStatus::Working, 1));
+    state.set_snapshot(Box::new(projected));
+    let mut projected = snapshot();
+    projected.revision = projected.revision.saturating_add(1);
+    projected.agents.push(agent(AgentStatus::Blocked, 2));
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    let now = std::time::Instant::now();
+    state.receive_notification(
+        &ClientEndpointId::Local,
+        SemanticNotification {
+            kind: SemanticNotificationKind::Finished,
+            title: "cargo finished: built ok".into(),
+            body: None,
+            sound: None,
+            agent: None,
+            workspace_id: Some("ws_2".into()),
+            tab_id: Some("tab_2".into()),
+            pane_id: Some("pane_2".into()),
+            position: None,
+        },
+        now,
+    );
+    assert!(state.visible_notification.is_none());
+    assert_eq!(state.pending_notifications.len(), 1, "kept, not dropped");
+
+    let mut projected = snapshot();
+    projected.revision = projected.revision.saturating_add(2);
+    projected.agents.push(agent(AgentStatus::Done, 3));
+    state.set_snapshot(Box::new(projected));
+    state.tick_notifications(now + std::time::Duration::from_millis(500));
+    assert_eq!(
+        state
+            .visible_notification
+            .as_ref()
+            .map(|visible| visible.event.title.as_str()),
+        Some("cargo finished: built ok")
+    );
+}

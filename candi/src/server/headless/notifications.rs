@@ -93,10 +93,15 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
+        let title = self
+            .app
+            .state
+            .program_status_toast_title_for_pane(ws_idx, pane_id, agent_label, kind)
+            .unwrap_or_else(|| format!("{agent_label} {event_text}"));
         self.send_to_client_shells(ServerMessage::SemanticNotification(
             protocol::SemanticNotification {
                 kind: semantic_kind,
-                title: format!("{agent_label} {event_text}"),
+                title,
                 body: non_empty_body(&context),
                 sound,
                 agent,
@@ -165,10 +170,15 @@ impl HeadlessServer {
             update.ws_idx,
             update.pane_id,
         );
+        let title = self
+            .app
+            .state
+            .program_status_toast_title_for_pane(update.ws_idx, update.pane_id, agent_label, kind)
+            .unwrap_or_else(|| format!("{agent_label} {event_text}"));
         self.send_notify_to_foreground_client(
             toast_notify_kind(self.app.state.toast_config.delivery)
                 .expect("toast forwarding requires a client notification kind"),
-            format!("{agent_label} {event_text}"),
+            title,
             non_empty_body(&context),
         );
     }

@@ -120,7 +120,10 @@ is readable through the socket API
 ([agent-control.md](agent-control.md#program-status-osc-7501)).
 
 **Notifications.** blocked raises the "needs attention" toast and done
-raises "finished" (error says "failed"), with the record's message. They go
+raises "finished" (error says "failed"). The toast names the record's `app`
+and carries its message, and a blocked toast adds its kind, for example
+`cargo needs attention (permission): allow rm?` or `cargo finished: built ok`.
+A program a candi agent hook already reports keeps the agent's toast. They go
 through the same toast, sound and terminal notification path and the same
 `[ui.toast]` and sound settings as agent states. Sending the same status
 again changes nothing, so it does not notify twice.

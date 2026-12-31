@@ -355,8 +355,15 @@ impl ClientShellState {
             {
                 NotificationValidation::Current
             }
+            // The server sends the completion before the snapshot that shows it:
+            // a pane coming from Working or Blocked (an OSC 7501 blocked -> done)
+            // still projects that state for a moment.
             SemanticNotificationKind::Finished
-                if agent.agent_status == crate::api::schema::AgentStatus::Working =>
+                if matches!(
+                    agent.agent_status,
+                    crate::api::schema::AgentStatus::Working
+                        | crate::api::schema::AgentStatus::Blocked
+                ) =>
             {
                 NotificationValidation::AwaitingSnapshot
             }

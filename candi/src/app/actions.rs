@@ -134,8 +134,8 @@ fn toast_event_text(kind: ToastKind) -> &'static str {
 }
 
 /// A toast title from the pane's OSC 7501 headline record when a program
-/// status (not an agent hook) decides the pane: names the app, says "failed"
-/// for error, and appends the record's message.
+/// status (not an agent hook) decides the pane: names the app, adds the
+/// blocked kind, says "failed" for error, and appends the record's message.
 fn program_status_toast_title(
     terminal: &crate::terminal::TerminalState,
     agent_label: &str,
@@ -150,9 +150,12 @@ fn program_status_toast_title(
         Some(app) if agent_label == "agent" => app,
         _ => agent_label,
     };
-    let event = match (kind, headline.record.state) {
-        (ToastKind::Finished, ProgramState::Error) => "failed",
-        _ => toast_event_text(kind),
+    let event = match (kind, headline.record.state, headline.record.kind) {
+        (ToastKind::Finished, ProgramState::Error, _) => "failed".to_string(),
+        (ToastKind::NeedsAttention, ProgramState::Blocked, Some(blocked)) => {
+            format!("{} ({})", toast_event_text(kind), blocked.as_str())
+        }
+        _ => toast_event_text(kind).to_string(),
     };
     let text = headline
         .record
@@ -1988,6 +1991,21 @@ impl AppState {
             },
         );
         None
+    }
+
+    /// The toast title for `pane_id` when its OSC 7501 records (not an agent
+    /// hook) decide the pane: app, event and the record's message. `None`
+    /// for every other pane, which keeps the generic "<agent> <event>".
+    pub(crate) fn program_status_toast_title_for_pane(
+        &self,
+        ws_idx: usize,
+        pane_id: PaneId,
+        agent_label: &str,
+        kind: ToastKind,
+    ) -> Option<String> {
+        let pane = self.workspaces.get(ws_idx)?.pane_state(pane_id)?;
+        let terminal = self.terminals.get(&pane.attached_terminal_id)?;
+        program_status_toast_title(terminal, agent_label, kind)
     }
 
     fn agent_notification_delivery(
@@ -4586,6 +4604,70 @@ mod tests {
             state.toast.as_ref().map(|toast| toast.kind),
             Some(ToastKind::Finished)
         ));
+    }
+
+    fn apply_program_status_payload(state: &mut AppState, pane_id: PaneId, payload: &str) {
+        let update =
+            crate::terminal::program_status::parse_program_status_payload(payload.as_bytes())
+                .expect("valid OSC 7501 payload");
+        state.handle_app_event(AppEvent::ProgramStatusChanged {
+            pane_id,
+            update,
+            observed_at: Instant::now(),
+        });
+    }
+
+    #[test]
+    fn program_status_toasts_carry_app_kind_and_message() {
+        use base64::Engine as _;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        let mut state = app_with_workspaces(&["active", "background"]);
+        state.toast_config.delivery = crate::config::ToastDelivery::Candi;
+        state.active = Some(1);
+        state.ensure_test_terminals();
+        let pane_id = state.workspaces[0].tabs[0].root_pane;
+        assert_eq!(
+            state.program_status_toast_title_for_pane(0, pane_id, "agent", ToastKind::Finished),
+            None,
+            "a pane without OSC 7501 records keeps the generic title"
+        );
+
+        apply_program_status_payload(
+            &mut state,
+            pane_id,
+            &format!(
+                "state=blocked:kind=permission:app=cargo:msg={}",
+                b64("allow rm?")
+            ),
+        );
+        let toast = state.toast.clone().expect("blocked toast");
+        assert_eq!(toast.kind, ToastKind::NeedsAttention);
+        assert_eq!(toast.title, "cargo needs attention (permission): allow rm?");
+
+        state.toast = None;
+        apply_program_status_payload(
+            &mut state,
+            pane_id,
+            &format!("state=done:app=cargo:msg={}", b64("built ok")),
+        );
+        let toast = state.toast.clone().expect("finished toast");
+        assert_eq!(toast.kind, ToastKind::Finished);
+        assert_eq!(toast.title, "cargo finished: built ok");
+        assert_eq!(
+            state.program_status_toast_title_for_pane(0, pane_id, "agent", ToastKind::Finished),
+            Some("cargo finished: built ok".to_string())
+        );
+
+        apply_program_status_payload(&mut state, pane_id, "state=working:app=cargo");
+        state.toast = None;
+        apply_program_status_payload(
+            &mut state,
+            pane_id,
+            &format!("state=error:app=cargo:msg={}", b64("2 tests failed")),
+        );
+        let toast = state.toast.clone().expect("failed toast");
+        assert_eq!(toast.kind, ToastKind::Finished);
+        assert_eq!(toast.title, "cargo failed: 2 tests failed");
     }
 
     #[test]
