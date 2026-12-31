@@ -187,8 +187,10 @@ The gate runs over the whole shared tree. Another task's uncommitted work
 can make it fail: a format check, a test, a build error. So when the gate
 fails, `task_done` runs it a second time in an isolated copy.
 
-The copy is a temporary git worktree at HEAD under `.git/jg-gate/`. Jonggrang
-copies in this task's files as they are in the shared tree: its touched
+The copy is a git worktree at HEAD in one of a few fixed slots,
+`.git/jg-gate/slot-0`, `slot-1`, …: one slot per gate running at once. A gate
+takes the first free slot (an exclusive lock on `slot-N.lock`) and resets it
+to HEAD. Jonggrang copies in this task's files as they are in the shared tree: its touched
 files, every changed file under its leases, and the `Cargo.lock` next to a
 changed `Cargo.toml`. Other tasks' changes stay out.
 
@@ -206,9 +208,24 @@ carry `gate_run`: `shared` or `isolated`, the run that decided the outcome.
 The board's event list shows both. The `task_done` reply says when the
 isolated run decided.
 
-The worktree is removed when the run ends, also on a timeout or a panic.
-Jonggrang removes only the worktree it made. It never runs
-`git worktree prune` and never touches your other worktrees.
+When the run ends the slot is reset (tracked files back to its commit,
+untracked and ignored files removed, except a top-level `target/`) and its
+lock is freed, also on a timeout or a panic. A gate that dies hard leaves
+its slot dirty, but the lock goes with the process, so the next gate takes
+the slot and resets it. A slot that is no longer a worktree is made again.
+Slots stay registered (`git worktree list` shows them); jonggrang never
+runs `git worktree prune` and never touches your other worktrees.
+
+Why fixed slots: cargo keeps one build unit per package, profile and flag
+set. A copy dir made fresh for each gate, nested in the project, also read
+the project's `.cargo/config.toml` twice (its own copy and the parent's):
+`rustflags` added up, so every unit, dependencies included, was built a
+second time under a new hash, and `target/` grew by about 100 GB a day with
+several workers. The slot drops its own top-level `.cargo/config*` when the
+shared tree has the same file, so cargo reads it once, as in the shared
+tree, and a gate reuses the shared tree's units. `jonggrang clean` removes
+leftover copy dirs of older versions and prunes units no build used for days
+([commands](commands.md#clean)).
 
 Configure it in the `gate:` block of `jonggrang.yaml`:
 
@@ -230,8 +247,11 @@ gate:
 
 Caveats:
 
-- The isolated run builds from a different path, so the first run in a
-  session recompiles the workspace crates. Dependencies come from the cache.
+- The task's own files are copied in with a new mtime, so their crates are
+  rebuilt; unchanged files keep their mtimes in the slot and stay fresh.
+- A `.cargo/config.toml` that another task changed and left uncommitted
+  differs from the slot's copy; both are read then, and that gate builds a
+  second set of units.
 - With the default `CARGO_TARGET_DIR`, the isolated build writes the
   binaries in the shared `target/`. The next build in the shared tree
   writes them again.

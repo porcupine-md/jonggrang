@@ -245,3 +245,14 @@ fn graphics_check_reports_a_protocol() {
         c.detail
     );
 }
+
+#[test]
+fn doctor_target_size_warns_only_on_a_full_disk_clean_hint() {
+    let out = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n\
+               /dev/nvme0n1p2   490617784 301234567 164383217      87% /\n";
+    assert_eq!(parse_df_used_pct(out), Some(87));
+    assert_eq!(parse_df_used_pct("garbage"), None);
+    assert_eq!(target_level(60 << 30, 90), Level::Warn);
+    assert_eq!(target_level(60 << 30, 70), Level::Ok);
+    assert_eq!(target_level(10 << 30, 95), Level::Ok);
+}

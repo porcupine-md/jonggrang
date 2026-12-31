@@ -16,6 +16,7 @@ mod board;
 mod bot; // `jonggrang bot`: docs/bot.md
 mod ci;
 mod claudetrust; // pre-trust the project for Claude Code: docs/teams.md
+mod clean; // `jonggrang clean`: docs/commands.md
 mod clone;
 mod compact;
 mod doctor;
@@ -341,6 +342,11 @@ enum Cmd {
     /// Exit 1 when a check fails. `--report`: a block to paste into a bug
     /// report.
     Doctor(doctor::DoctorArgs),
+    /// Free disk space: remove stale gate dirs under .git/jg-gate/ and
+    /// prune cargo build units in the target dir that no build used for
+    /// --older-than (default 3d). Refuses while cargo or rustc runs in this
+    /// project unless --force; --dry-run shows what and how much.
+    Clean(clean::CleanArgs),
     /// CI reactions: watch the CI runs of pushed commits (gh) and turn a
     /// failed run into a fix task. `ci status`, `ci watch [--sha SHA]`.
     /// See docs/ci.md.
@@ -889,6 +895,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Tunnel(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
+        Cmd::Clean(a) => clean::run(&root, &a, json),
         Cmd::Ci(c) => ci::run(&root, c, json),
         Cmd::Bot(c) => bot::run(&root, c, json),
         Cmd::Issues(c) => issues::run(&root, c, json),

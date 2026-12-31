@@ -7,10 +7,14 @@
 //! passes, the failure was caused by other work and the task is done. If it
 //! fails, the failure is the task's own.
 //!
-//! The worktree lives under the repository's git dir (`.git/jg-gate/`), so
-//! no tool that scans the shared tree sees it. It is removed when the
+//! The worktree is one of a few fixed slots under the repository's git dir
+//! (`.git/jg-gate/slot-N`, one per concurrent gate, each held through a
+//! lock on `slot-N.lock`), so no tool that scans the shared tree sees it
+//! and its path stays the same from gate to gate: cargo hashes workspace
+//! packages by source path, and a fresh path per gate once grew `target/`
+//! by ~100 GB a day. The slot is reset to HEAD when taken and when the
 //! [`IsolatedTree`] is dropped: after the run, on a timeout and on a panic.
-//! Only the worktree this module made is removed; other worktrees are never
+//! Only slot worktrees are reset or removed; other worktrees are never
 //! touched (no `git worktree prune`).
 
 use super::{cargo_locks, git, git_ok, run_task_gate};
@@ -109,12 +113,29 @@ impl GateConfig {
     }
 }
 
-/// A temporary git worktree at HEAD, removed on drop.
+/// Name of slot `i`'s worktree dir under `.git/jg-gate/`.
+fn slot_name(i: usize) -> String {
+    format!("slot-{i}")
+}
+
+/// The gate-copy base dir, `<git common dir>/jg-gate`.
+pub fn gate_base(shared: &Path) -> Result<PathBuf> {
+    Ok(abs_git_path(shared, &["rev-parse", "--git-common-dir"])?.join("jg-gate"))
+}
+
+/// An isolated gate tree: one of a few fixed slot worktrees
+/// (`.git/jg-gate/slot-N`), held through an exclusive lock on
+/// `slot-N.lock`. The same paths are reused gate after gate, so cargo
+/// (which hashes workspace packages by their source path) reuses its build
+/// artifacts and incremental state instead of growing `target/` by one set
+/// per gate. A free slot is reset to HEAD when taken and after the gate
+/// (on drop: also on a timeout or a panic). A crashed gate's lock goes
+/// with its process, so its slot is simply reset by the next gate.
 pub struct IsolatedTree {
     shared: PathBuf,
     dir: PathBuf,
-    /// The worktree's admin dir (`.git/worktrees/<name>`), once created.
-    admin: Option<PathBuf>,
+    /// Held for the tree's life; dropping it frees the slot.
+    _lock: std::fs::File,
 }
 
 fn abs_git_path(root: &Path, args: &[&str]) -> Result<PathBuf> {
@@ -123,47 +144,141 @@ fn abs_git_path(root: &Path, args: &[&str]) -> Result<PathBuf> {
     Ok(if p.is_relative() { root.join(p) } else { p })
 }
 
+/// Take the first free slot under `base`: its index and held lock file.
+fn take_slot(base: &Path, label: &str) -> Result<(usize, std::fs::File)> {
+    use std::io::Write;
+    for i in 0.. {
+        let p = base.join(format!("{}.lock", slot_name(i)));
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&p)
+            .map_err(|e| Error::Other(format!("open {}: {e}", p.display())))?;
+        match f.try_lock() {
+            Ok(()) => {
+                // Who holds it, for `jonggrang clean` and humans.
+                let _ = f.set_len(0);
+                let _ = writeln!(f, "{label} {}", std::process::id());
+                return Ok((i, f));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(Error::Other(format!("lock {}: {e}", p.display())))
+            }
+        }
+    }
+    unreachable!("slot indexes are unbounded")
+}
+
+/// Whether `dir` is a worktree of the repository whose common dir is
+/// `common` (not a leftover dir, not someone else's checkout).
+fn is_our_worktree(dir: &Path, common: &Path) -> bool {
+    // Without its `.git` file, git run in `dir` would find the main
+    // repository's git dir around it instead.
+    if !dir.join(".git").is_file() {
+        return false;
+    }
+    let Ok(c) = abs_git_path(dir, &["rev-parse", "--git-common-dir"]) else {
+        return false;
+    };
+    match (c.canonicalize(), common.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Make the slot worktree `dir` hold exactly the commit `head`: tracked
+/// files as committed, no untracked or ignored files (but a `target/` at
+/// its top, a build cache when the gate builds there). Unchanged files keep
+/// their mtimes, so cargo still sees them as fresh.
+fn reset_tree(dir: &Path, head: &str) -> Result<()> {
+    git_ok(dir, &["checkout", "--detach", "--force", "--quiet", head])?;
+    git_ok(dir, &["clean", "-ffdxq", "-e", "/target"])?;
+    Ok(())
+}
+
+/// Remove a gate worktree `dir` of `shared`: `git worktree remove`, then
+/// the dir and its admin dir by hand when that failed. Never
+/// `git worktree prune` (it would touch other worktrees).
+pub fn remove_tree(shared: &Path, dir: &Path) {
+    let admin = if dir.join(".git").is_file() {
+        abs_git_path(dir, &["rev-parse", "--absolute-git-dir"]).ok()
+    } else {
+        None
+    };
+    let d = dir.to_string_lossy().into_owned();
+    let _ = git(shared, &["worktree", "remove", "--force", "--force", &d]);
+    if dir.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    if let Some(a) = admin {
+        if a.is_dir() && a.parent().and_then(|p| p.file_name()) == Some("worktrees".as_ref()) {
+            let _ = std::fs::remove_dir_all(&a);
+        }
+    }
+}
+
 impl IsolatedTree {
-    /// Add a detached worktree at HEAD under `.git/jg-gate/`. `label` (a
-    /// task id) goes into its name.
+    /// Take a free slot worktree under `.git/jg-gate/` and reset it to
+    /// HEAD of `shared`. `label` (a task id) is written into the slot's
+    /// lock file.
     pub fn create(shared: &Path, label: &str) -> Result<IsolatedTree> {
         let common = abs_git_path(shared, &["rev-parse", "--git-common-dir"])?;
         let base = common.join("jg-gate");
         std::fs::create_dir_all(&base)
             .map_err(|e| Error::Other(format!("create {}: {e}", base.display())))?;
-        let safe: String = label
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let dir = base.join(format!("{safe}-{}-{nanos}", std::process::id()));
-        // The guard exists before `git worktree add`, so a half-made tree is
-        // cleaned up too.
-        let mut tree = IsolatedTree {
+        let (i, lock) = take_slot(&base, label)?;
+        let dir = base.join(slot_name(i));
+        let head = String::from_utf8_lossy(&git_ok(shared, &["rev-parse", "HEAD"])?.stdout)
+            .trim()
+            .to_string();
+        let reused = is_our_worktree(&dir, &common) && reset_tree(&dir, &head).is_ok();
+        if !reused {
+            remove_tree(shared, &dir);
+            let d = dir.to_string_lossy().into_owned();
+            // `-f`: a slot whose dir is gone but is still registered.
+            git_ok(
+                shared,
+                &["worktree", "add", "-f", "--detach", "--quiet", &d, &head],
+            )?;
+        }
+        Ok(IsolatedTree {
             shared: shared.to_path_buf(),
             dir,
-            admin: None,
-        };
-        let d = tree.dir.to_string_lossy().into_owned();
-        git_ok(
-            shared,
-            &["worktree", "add", "--detach", "--quiet", &d, "HEAD"],
-        )?;
-        tree.admin = abs_git_path(&tree.dir, &["rev-parse", "--absolute-git-dir"]).ok();
-        Ok(tree)
+            _lock: lock,
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.dir
+    }
+
+    /// Drop the slot's top-level cargo config files that the shared tree
+    /// has byte for byte. The slot lies inside the shared tree, so cargo
+    /// (which reads the config of every ancestor dir) would read both
+    /// copies: array values such as `rustflags` add up, the flags differ
+    /// from the shared tree's, and every unit, crates.io dependencies
+    /// included, builds a second time under a new hash. Without its own
+    /// copy the slot reads the shared tree's file once, as the shared run
+    /// does. Call it after [`IsolatedTree::apply`].
+    pub fn dedupe_cargo_config(&self) {
+        let (Ok(shared), Ok(dir)) = (self.shared.canonicalize(), self.dir.canonicalize()) else {
+            return;
+        };
+        if !dir.starts_with(&shared) || dir == shared {
+            return;
+        }
+        for rel in [".cargo/config.toml", ".cargo/config"] {
+            let mine = self.dir.join(rel);
+            let theirs = self.shared.join(rel);
+            match (std::fs::read(&mine), std::fs::read(&theirs)) {
+                (Ok(a), Ok(b)) if a == b => {
+                    let _ = std::fs::remove_file(&mine);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Copy `paths` (root-relative) from the shared tree: a file or symlink
@@ -208,21 +323,11 @@ impl IsolatedTree {
         Ok(())
     }
 
+    /// Reset the slot to its HEAD for the next gate; a slot that cannot
+    /// be reset is removed (the next gate makes it again).
     fn cleanup(&mut self) {
-        let d = self.dir.to_string_lossy().into_owned();
-        let _ = git(
-            &self.shared,
-            &["worktree", "remove", "--force", "--force", &d],
-        );
-        if self.dir.symlink_metadata().is_ok() {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-        // `worktree remove` drops the admin dir. If it failed, drop ours by
-        // hand (never `git worktree prune`: it would touch other worktrees).
-        if let Some(a) = self.admin.take() {
-            if a.is_dir() && a.parent().and_then(|p| p.file_name()) == Some("worktrees".as_ref()) {
-                let _ = std::fs::remove_dir_all(&a);
-            }
+        if reset_tree(&self.dir, "HEAD").is_err() {
+            remove_tree(&self.shared, &self.dir);
         }
     }
 }
@@ -231,6 +336,92 @@ impl Drop for IsolatedTree {
     fn drop(&mut self) {
         self.cleanup();
     }
+}
+
+/// A gate dir under `.git/jg-gate/` that `jonggrang clean` removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleGateDir {
+    pub path: PathBuf,
+    /// Why it is stale, for the report.
+    pub why: String,
+}
+
+/// Gate dirs nobody uses: per-gate copies of older versions
+/// (`<task>-<pid>-<nanos>`) whose process is gone, and free slots that are
+/// no longer a worktree of this repository. A slot in use (its lock held)
+/// and a healthy free slot are kept: the next gate reuses it.
+pub fn stale_gate_dirs(shared: &Path) -> Result<Vec<StaleGateDir>> {
+    let common = abs_git_path(shared, &["rev-parse", "--git-common-dir"])?;
+    let base = common.join("jg-gate");
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = e.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(i) = name.strip_prefix("slot-") {
+            if i.parse::<usize>().is_err() {
+                continue;
+            }
+            let lock = base.join(format!("{name}.lock"));
+            let free = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&lock)
+                .map(|f| f.try_lock().is_ok())
+                .unwrap_or(true);
+            if free && !is_our_worktree(&path, &common) {
+                out.push(StaleGateDir {
+                    path,
+                    why: "broken slot (not a worktree any more)".into(),
+                });
+            }
+            continue;
+        }
+        // `<task>-<pid>-<nanos>`: the per-gate copies of older versions.
+        let mut parts = name.rsplitn(3, '-');
+        let (Some(_nanos), Some(pid), Some(_task)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            out.push(StaleGateDir {
+                path,
+                why: format!("old per-gate copy (process {pid} is gone)"),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Remove a dir [`stale_gate_dirs`] listed. A slot is removed under its
+/// lock, so a gate that took it meanwhile keeps it (false).
+pub fn remove_stale_gate_dir(shared: &Path, d: &StaleGateDir) -> bool {
+    let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let _held = match name.as_deref() {
+        Some(n) if n.starts_with("slot-") => {
+            let lock = d.path.with_file_name(format!("{n}.lock"));
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock);
+            match f {
+                Ok(f) if f.try_lock().is_ok() => Some(f),
+                _ => return false,
+            }
+        }
+        _ => None,
+    };
+    remove_tree(shared, &d.path);
+    d.path.symlink_metadata().is_err()
 }
 
 fn copy_one(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -293,8 +484,8 @@ fn walk(root: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
 
 /// Run `cmd` in an isolated tree holding HEAD plus `own` (this task's files,
 /// root-relative) as they are in the shared tree `root`. The `Cargo.lock`
-/// next to a changed `Cargo.toml` comes along. The tree is removed before
-/// this returns, also when the gate times out.
+/// next to a changed `Cargo.toml` comes along. The slot is reset and freed
+/// before this returns, also when the gate times out.
 pub fn run_isolated(
     root: &Path,
     label: &str,
@@ -308,6 +499,7 @@ pub fn run_isolated(
     paths.extend(cargo_locks(root, own));
     tree.apply(&paths)?;
     tree.copy_globs(&cfg.isolate_copy)?;
+    tree.dedupe_cargo_config();
     let env = cfg.env_for(root);
     let r = run_task_gate(root, tree.path(), label, "isolated", cmd, timeout, &env);
     drop(tree);

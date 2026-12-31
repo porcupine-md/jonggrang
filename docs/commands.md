@@ -51,6 +51,7 @@
 | `jonggrang bot …` | the repository bot on its own forge account: `login` (gh/glab login into the bot's own config dir), `run [--once]` (poll and act), `status`. See [Repository bot](bot.md) |
 | `jonggrang ci …` | CI reactions: `status` shows the watched commits, their runs and fix tasks. `watch [--sha SHA]` watches a pushed commit now. See [CI reactions](ci.md) |
 | `jonggrang doctor` | versions, candi, agent CLIs, hooks, database, stuck leases, gone agents, disk space. `--report` for a bug report. See [below](#doctor) |
+| `jonggrang clean` | free disk: remove stale gate dirs and prune cargo build units no build used for `--older-than` (default `3d`). `--dry-run`, `--force`, `--target-dir DIR`, `--gates-only`. See [below](#clean) |
 | `jonggrang notify` | `test`: send a sample notification through every channel. `show`: the settings in effect and the OS channel. See [Notifications](notifications.md) |
 
 ## Install, update and internals
@@ -102,6 +103,7 @@ What it checks:
 | `graphics` | never: the image protocol of the terminal doctor runs in, e.g. `kitty (detected)` or `none (detected; images off)`. JSON and `--report` read only the environment. See [Images in panes](images.md) |
 | `.gitignore` | `.jonggrang/` is not ignored (warn) |
 | `disk` | less than 1 GB free where `.jonggrang/` lives (warn), less than 100 MB (fail) |
+| `target` | the cargo target dir is over 50 GB on a disk over 85% used (warn): run `jonggrang clean`. Shown only when there is a target dir |
 | `git`, `node`, `security skill` | missing (warn): only the security review lane needs them |
 
 ```bash
@@ -196,6 +198,38 @@ touched. The event log gets a `task.reverted` event.
 
 On the board, `R` on a done task asks, then reverts it
 ([Keybindings](keybindings.md)).
+
+## Clean
+
+`jonggrang clean` frees the disk that gates and builds fill:
+
+- **Gate dirs** under `.git/jg-gate/`: copy dirs of older versions
+  (`<task>-<pid>-<nanos>`) whose process is gone, and free slots that are
+  no longer a worktree. Slots in use and healthy free slots stay: the next
+  gate reuses them ([gates](guards.md#isolated-re-run)).
+- **Build units** in the cargo target dir (`--target-dir`, else
+  `$CARGO_TARGET_DIR`, else `<root>/target`) that no build used for
+  `--older-than` (default `3d`; `s`, `m`, `h`, `d`, `w`). A unit is
+  `build/<pkg>/<hash>` (cargo's newer layout) or `.fingerprint/<pkg>-<hash>`
+  with its `build/` dir and `deps/` files (older layout), plus
+  `incremental/<crate>-<hash>`. "Used" is the newest access or change time
+  of its fingerprint files, which cargo reads whenever a build checks the
+  unit. The target dir is never deleted wholesale.
+
+It refuses to prune the target dir while a `cargo`, `rustc`, `rustdoc` or
+clippy process works in the project (its cwd or command line names the
+project or the target dir) and exits 1; `--force` prunes anyway. Gate dirs
+are still cleaned then.
+
+```bash
+jonggrang clean --dry-run            # what would go, and how much
+jonggrang clean                      # gate dirs + units unused for 3 days
+jonggrang clean --older-than 12h     # a stricter cut
+jonggrang clean --gates-only         # leave the target dir alone
+jonggrang --json clean --dry-run     # {gates, units, unit_bytes, freed_bytes, …}
+```
+
+A pruned unit that is needed again is simply rebuilt.
 
 ## Session report
 

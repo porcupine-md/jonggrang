@@ -150,6 +150,9 @@ pub fn run(root: &Path, a: &DoctorArgs, json: bool) -> anyhow::Result<i32> {
     checks.push(gitignore_check(root));
     checks.push(notify_check(root));
     checks.push(disk_check(&root.join(".jonggrang")));
+    if let Some(c) = target_check(root) {
+        checks.push(c);
+    }
     // The security lane needs git, node and the pinned skill: a missing one
     // only matters to teams that review for security.
     for (n, ok, d) in crate::security::doctor_checks() {
@@ -617,6 +620,72 @@ fn disk_check(dir: &Path) -> Check {
         }
         None => check("disk", Level::Info, "free space unknown (`df` failed)"),
     }
+}
+
+/// The cargo target dir's size, when the disk it is on is filling: warn
+/// over [`TARGET_WARN_BYTES`] on a disk over 85% used, pointing at
+/// `jonggrang clean`. `None` without a target dir; `du` gets 5 s.
+fn target_check(root: &Path) -> Option<Check> {
+    let target = crate::clean::target_dir(root, None);
+    if !target.is_dir() {
+        return None;
+    }
+    let df = run_with_timeout(
+        Command::new("df").arg("-Pk").arg(&target),
+        Duration::from_secs(3),
+    );
+    let used_pct = df.as_deref().and_then(parse_df_used_pct)?;
+    if used_pct < 85 {
+        return Some(check(
+            "target",
+            Level::Ok,
+            format!("{}: disk {used_pct}% used", target.display()),
+        ));
+    }
+    let du = run_with_timeout(
+        Command::new("du").arg("-sk").arg(&target),
+        Duration::from_secs(5),
+    );
+    let kb: u64 = du
+        .as_deref()
+        .and_then(|o| o.split_whitespace().next()?.parse().ok())?;
+    let level = target_level(kb * 1024, used_pct);
+    let c = check(
+        "target",
+        level,
+        format!(
+            "{} is {}; disk {used_pct}% used",
+            target.display(),
+            human_bytes(kb * 1024)
+        ),
+    );
+    Some(if level == Level::Ok {
+        c
+    } else {
+        c.fix("jonggrang clean --dry-run, then jonggrang clean (prunes build units unused for 3 days)")
+    })
+}
+
+/// A target dir over this size on a disk over 85% used is a warning.
+pub const TARGET_WARN_BYTES: u64 = 50 << 30;
+
+pub fn target_level(bytes: u64, used_pct: u8) -> Level {
+    if bytes > TARGET_WARN_BYTES && used_pct >= 85 {
+        Level::Warn
+    } else {
+        Level::Ok
+    }
+}
+
+/// The "Capacity" column of `df -Pk` output, without the `%`.
+pub fn parse_df_used_pct(out: &str) -> Option<u8> {
+    out.lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(4)?
+        .trim_end_matches('%')
+        .parse()
+        .ok()
 }
 
 /// Fail under 100 MiB, warn under 1 GiB.

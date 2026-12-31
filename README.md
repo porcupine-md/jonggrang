@@ -100,7 +100,9 @@ jonggrang task import examples/todo-demo/plan.yaml
 jonggrang task list
 ```
 
-Something looks wrong? Run `jonggrang doctor`.
+Something looks wrong? Run `jonggrang doctor`. Disk filling up with build
+output? `jonggrang clean --dry-run`, then `jonggrang clean`
+([commands](docs/commands.md#clean)).
 
 ## Harnesses
 
