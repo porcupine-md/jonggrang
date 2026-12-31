@@ -163,6 +163,7 @@ pub fn spec() -> Value {
             "groups": ops::groups_spec(),
             "common_errors": ops::common_errors_spec(),
             "tools": ops::tools_spec(),
+            "events": ops::events_spec(),
         },
     })
 }
@@ -402,7 +403,7 @@ pub fn api_md() -> String {
     o.push_str("This is the reference of jonggrang's client API: every operator tool with its parameters, result, modes and confirm rule, and the protocol constants a client needs. It is generated from the server, and a test fails when it drifts. The same content as JSON, for SDK code generators, is [docs/api/jonggrang-api.json](api/jonggrang-api.json).\n\n");
     o.push_str("- New to the API? Read [Build a client](build-a-client.md) first: it walks through a whole SDK step by step.\n- The wire in prose: [Client protocol](protocol.md). The operator server's behaviour (modes, confirm, log): [Operator MCP](operator-mcp.md). Ready-made SDKs: [SDKs](sdk.md).\n\n");
     o.push_str("![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6 and ESP32-S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)\n\n");
-    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Tools](#tools)\n");
+    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Events](#events)\n- [Tools](#tools)\n");
     for g in op["groups"].as_array().into_iter().flatten() {
         let n = str_of(g, "name");
         let _ = writeln!(o, "  - [{n}](#{n})");
@@ -426,7 +427,8 @@ pub fn api_md() -> String {
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |\n\
 | `operator.groups[]` | `name`, `description` |\n\
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |\n\
-| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\n");
+| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\
+| `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |\n\n");
     o.push_str("A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.\n\n");
 
     o.push_str("## Protocol constants\n\n");
@@ -594,6 +596,17 @@ pub fn api_md() -> String {
             "| {} | {} |",
             cell(&code(str_of(e, "text"))),
             cell(str_of(e, "meaning"))
+        );
+    }
+    o.push_str("\n## Events\n\n`events_wait` returns events as JSON objects with a `kind` and the fields below (`?`: optional). Filter them with its `kinds` argument. `source` says where they come from: `candi` (the session's terminal workspace), `host` (the operator connections of the session) or `ledger` (a project's ledger).\n\n| Kind | Source | Fields | Notes |\n|---|---|---|---|\n");
+    for e in op["events"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} |",
+            cell(&code(str_of(e, "kind"))),
+            str_of(e, "source"),
+            cell(str_of(e, "fields")),
+            cell(str_of(e, "notes"))
         );
     }
     o.push_str("\n## Tools\n\n`project` (a name as `projects_list` shows it, or a root path) is optional when only one project is in scope. The request examples use made-up values.\n\n");

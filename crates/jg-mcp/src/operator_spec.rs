@@ -242,8 +242,8 @@ pub fn docs() -> Vec<ToolDoc> {
         d("tab_focus", "candi", "text", "`(ok)`.", "(ok)", Never,
           &["no tab <x> in this operator's scope (see tab_list)"]),
         d("pane_list", "candi", "json",
-          "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project.",
-          r#"{"panes": [{"id": "w1:p1", "workspace": "w1", "tab": "w1:t1", "title": "lead · claude", "cwd": "/home/me/code/app", "focused": true, "kind": "agent", "project": "/home/me/code/app", "agent": {"name": "lead", "role": "lead", "status": "idle", "project": "/home/me/code/app"}}]}"#,
+          "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.",
+          r#"{"panes": [{"id": "w1:p1", "workspace": "w1", "tab": "w1:t1", "title": "lead · claude", "cwd": "/home/me/code/app", "focused": true, "kind": "agent", "project": "/home/me/code/app", "agent": {"name": "lead", "role": "lead", "status": "idle", "project": "/home/me/code/app"}, "program_status": {"state": "idle", "app": "claude", "seen": true, "source": "agent"}}, {"id": "w1:p2", "workspace": "w1", "tab": "w1:t2", "title": "cargo", "cwd": "/home/me/code/app", "focused": false, "kind": "shell", "project": "/home/me/code/app", "program_status": {"state": "working", "app": "cargo", "seen": true, "source": "process"}, "process": {"pid": 4242, "name": "cargo", "cmdline": "cargo test"}}]}"#,
           Never, &[]),
         d("pane_read", "candi", "text",
           "The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.",
@@ -273,7 +273,7 @@ pub fn docs() -> Vec<ToolDoc> {
         d("notify", "candi", "text", "`(ok)`.", "(ok)", Never, &[]),
         // watching
         d("events_wait", "watching", "json",
-          "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`. candi events (workspace.*, tab.*, pane.*, pane.agent_status_changed, pane.output_matched) carry `workspace`, `project` and the ids involved; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
+          "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
           r#"{"cursor": "c2", "events": [{"kind": "pane.agent_status_changed", "workspace": "w1", "project": "/home/me/code/app", "pane": "w1:p3", "tab": "w1:t1", "from": "working", "agent_status": "idle"}, {"kind": "task.done", "project": "/home/me/code/app", "seq": 412, "at": "2026-12-29T06:49:32Z", "task": "login-form", "agent": "a2"}]}"#,
           Never, &["output needs pane: the pane whose output to match"]),
         // files
@@ -362,6 +362,52 @@ pub fn tools_spec() -> Vec<Value> {
             v
         })
         .collect()
+}
+
+/// Every `events_wait` event kind: where it comes from and its fields
+/// (beyond `kind`). (kind, source, fields, notes)
+pub const EVENTS: &[(&str, &str, &str, &str)] = &[
+    ("workspace.created", "candi", "workspace, project?, label", ""),
+    ("workspace.renamed", "candi", "workspace, project?, label", ""),
+    ("workspace.focused", "candi", "workspace, project?", ""),
+    ("workspace.closed", "candi", "workspace, project?", ""),
+    ("tab.created", "candi", "workspace, project?, tab, label", ""),
+    ("tab.renamed", "candi", "workspace, project?, tab, label", ""),
+    ("tab.focused", "candi", "workspace, project?, tab", ""),
+    ("tab.closed", "candi", "workspace, project?, tab", ""),
+    ("pane.created", "candi", "workspace, project?, pane, tab", ""),
+    ("pane.focused", "candi", "workspace, project?, pane, tab", ""),
+    ("pane.closed", "candi", "workspace, project?, pane, tab", ""),
+    ("pane.agent_status_changed", "candi", "workspace, project?, pane, tab, from, agent_status",
+     "Agent status: idle, working, blocked, done or unknown."),
+    ("pane.program_status_changed", "candi", "workspace, project?, pane, tab, from, program_status",
+     "`from` and `program_status` have pane_list's program_status shape. Not sent when both are only the agent's status (pane.agent_status_changed says it)."),
+    ("pane.title", "candi", "workspace, project?, pane, tab, from, title", "The title pane_list shows."),
+    ("pane.cwd", "candi", "workspace, project?, pane, tab, from, cwd", ""),
+    ("pane.process", "candi", "workspace, project?, pane, tab, state, pid, name, cmdline, exit_code?",
+     "state `started` or `exited`: the foreground program other than the shell. A switch from one program to another is an exited then a started. exit_code (exited only) is null: candi does not see a foreground job's exit status."),
+    ("pane.output", "candi", "workspace, project?, pane, tab",
+     "The pane's screen changed: new output, no content (read it with pane_read). At most one per pane per 250 ms; screens are read only when the kinds filter lets pane.output through."),
+    ("pane.output_matched", "candi", "pane, matched_line", "Only with `output` (and `pane`)."),
+    ("host.notify", "host", "title, body?, client, at_ms", "A notify tool call by any operator connection of the session."),
+    ("host.confirm_pending", "host", "id, tool, why, args, client, secs, at_ms",
+     "A control-mode action waits for the user's confirm in candi (from any operator connection of the session); secs is its timeout."),
+    ("host.confirm_resolved", "host", "id, tool, outcome, at_ms",
+     "The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out."),
+    ("task.*, review.*, agent.*, lease.*", "ledger", "project, seq, at, task?, agent?, data?",
+     "The project's ledger events as `jonggrang events --json` shows them."),
+    ("operator.call", "ledger", "project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?}",
+     "One operator tool call (events_wait's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device."),
+];
+
+/// [`EVENTS`] as spec JSON.
+pub fn events_spec() -> Value {
+    Value::Array(
+        EVENTS
+            .iter()
+            .map(|(k, src, f, n)| json!({"kind": k, "source": src, "fields": f, "notes": n}))
+            .collect(),
+    )
 }
 
 /// The groups and common errors, as spec JSON.

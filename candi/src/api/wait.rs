@@ -768,17 +768,35 @@ fn event_match_subscription(
             pane_id,
             agent_status: Some(agent_status),
         }),
+        EventMatch::PaneProgramStatusChanged { pane_id } => {
+            Ok(Subscription::PaneProgramStatusChanged {
+                pane_id: Some(pane_id),
+            })
+        }
         _ => Err(ErrorResponse {
             id: request_id.into(),
             error: ErrorBody {
                 code: "unsupported_event_wait_match".into(),
-                message: "events.wait currently supports pane agent status matches".into(),
+                message:
+                    "events.wait currently supports pane agent status and program status matches"
+                        .into(),
             },
         }),
     }
 }
 
 fn wait_matched_response(request_id: &str, event: serde_json::Value) -> String {
+    // Plain hub events (pane.program_status_changed) come as they were emitted.
+    if let Some(event) = serde_json::from_value::<EventEnvelope>(event.clone())
+        .ok()
+        .filter(|e| e.event == EventKind::PaneProgramStatusChanged)
+    {
+        return serde_json::to_string(&SuccessResponse {
+            id: request_id.into(),
+            result: ResponseResult::WaitMatched { event },
+        })
+        .unwrap();
+    }
     let Ok(event) = serde_json::from_value::<SubscriptionEventEnvelope>(event) else {
         return serde_json::to_string(&ErrorResponse {
             id: request_id.into(),
@@ -850,5 +868,36 @@ mod tests {
         let unavailable: ErrorResponse = serde_json::from_str(&unavailable).unwrap();
         assert_eq!(unavailable.id, "wait");
         assert_eq!(unavailable.error.code, "server_unavailable");
+    }
+
+    #[test]
+    fn program_status_wait_match_is_supported_and_answers_with_the_event() {
+        let sub = event_match_subscription(
+            "r1",
+            EventMatch::PaneProgramStatusChanged {
+                pane_id: "p1".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            sub,
+            Subscription::PaneProgramStatusChanged {
+                pane_id: Some("p1".into())
+            }
+        );
+        let event = serde_json::to_value(EventEnvelope {
+            event: EventKind::PaneProgramStatusChanged,
+            data: EventData::PaneProgramStatusChanged {
+                pane_id: "p1".into(),
+                workspace_id: "w1".into(),
+                records: vec![],
+            },
+        })
+        .unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&wait_matched_response("r1", event)).unwrap();
+        assert_eq!(reply["id"], "r1");
+        assert!(reply.to_string().contains("pane_program_status_changed"));
+        assert!(!reply.to_string().contains("unsupported"));
     }
 }

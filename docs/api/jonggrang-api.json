@@ -56,6 +56,146 @@
         "text": "unexpected output from jonggrang: …"
       }
     ],
+    "events": [
+      {
+        "fields": "workspace, project?, label",
+        "kind": "workspace.created",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, label",
+        "kind": "workspace.renamed",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?",
+        "kind": "workspace.focused",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?",
+        "kind": "workspace.closed",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, tab, label",
+        "kind": "tab.created",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, tab, label",
+        "kind": "tab.renamed",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, tab",
+        "kind": "tab.focused",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, tab",
+        "kind": "tab.closed",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab",
+        "kind": "pane.created",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab",
+        "kind": "pane.focused",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab",
+        "kind": "pane.closed",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab, from, agent_status",
+        "kind": "pane.agent_status_changed",
+        "notes": "Agent status: idle, working, blocked, done or unknown.",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab, from, program_status",
+        "kind": "pane.program_status_changed",
+        "notes": "`from` and `program_status` have pane_list's program_status shape. Not sent when both are only the agent's status (pane.agent_status_changed says it).",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab, from, title",
+        "kind": "pane.title",
+        "notes": "The title pane_list shows.",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab, from, cwd",
+        "kind": "pane.cwd",
+        "notes": "",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab, state, pid, name, cmdline, exit_code?",
+        "kind": "pane.process",
+        "notes": "state `started` or `exited`: the foreground program other than the shell. A switch from one program to another is an exited then a started. exit_code (exited only) is null: candi does not see a foreground job's exit status.",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, pane, tab",
+        "kind": "pane.output",
+        "notes": "The pane's screen changed: new output, no content (read it with pane_read). At most one per pane per 250 ms; screens are read only when the kinds filter lets pane.output through.",
+        "source": "candi"
+      },
+      {
+        "fields": "pane, matched_line",
+        "kind": "pane.output_matched",
+        "notes": "Only with `output` (and `pane`).",
+        "source": "candi"
+      },
+      {
+        "fields": "title, body?, client, at_ms",
+        "kind": "host.notify",
+        "notes": "A notify tool call by any operator connection of the session.",
+        "source": "host"
+      },
+      {
+        "fields": "id, tool, why, args, client, secs, at_ms",
+        "kind": "host.confirm_pending",
+        "notes": "A control-mode action waits for the user's confirm in candi (from any operator connection of the session); secs is its timeout.",
+        "source": "host"
+      },
+      {
+        "fields": "id, tool, outcome, at_ms",
+        "kind": "host.confirm_resolved",
+        "notes": "The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out.",
+        "source": "host"
+      },
+      {
+        "fields": "project, seq, at, task?, agent?, data?",
+        "kind": "task.*, review.*, agent.*, lease.*",
+        "notes": "The project's ledger events as `jonggrang events --json` shows them.",
+        "source": "ledger"
+      },
+      {
+        "fields": "project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?}",
+        "kind": "operator.call",
+        "notes": "One operator tool call (events_wait's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device.",
+        "source": "ledger"
+      }
+    ],
     "groups": [
       {
         "description": "Projects in scope: list, open, clone, create, start and stop their teams.",
@@ -1868,7 +2008,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, and its project.",
+        "description": "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).",
         "errors": [],
         "group": "candi",
         "inputSchema": {
@@ -1890,7 +2030,7 @@
         "name": "pane_list",
         "result": {
           "content": "json",
-          "description": "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project.",
+          "description": "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.",
           "example": {
             "panes": [
               {
@@ -1904,9 +2044,36 @@
                 "focused": true,
                 "id": "w1:p1",
                 "kind": "agent",
+                "program_status": {
+                  "app": "claude",
+                  "seen": true,
+                  "source": "agent",
+                  "state": "idle"
+                },
                 "project": "/home/me/code/app",
                 "tab": "w1:t1",
                 "title": "lead · claude",
+                "workspace": "w1"
+              },
+              {
+                "cwd": "/home/me/code/app",
+                "focused": false,
+                "id": "w1:p2",
+                "kind": "shell",
+                "process": {
+                  "cmdline": "cargo test",
+                  "name": "cargo",
+                  "pid": 4242
+                },
+                "program_status": {
+                  "app": "cargo",
+                  "seen": true,
+                  "source": "process",
+                  "state": "working"
+                },
+                "project": "/home/me/code/app",
+                "tab": "w1:t2",
+                "title": "cargo",
                 "workspace": "w1"
               }
             ]
@@ -2436,7 +2603,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
         "errors": [
           "output needs pane: the pane whose output to match"
         ],
@@ -2483,7 +2650,7 @@
         "name": "events_wait",
         "result": {
           "content": "json",
-          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`. candi events (workspace.*, tab.*, pane.*, pane.agent_status_changed, pane.output_matched) carry `workspace`, `project` and the ids involved; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
+          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
           "example": {
             "cursor": "c2",
             "events": [

@@ -884,10 +884,14 @@ class AsyncTools:
     async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed,
-        pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and
-        the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator
-        actions) of the projects in scope, all behind one cursor. Returns {cursor,
-        events}; pass the cursor to the next call. Without cursor it starts now.
+        pane.created/closed/focused, pane.agent_status_changed,
+        pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground
+        program started/exited), pane.output (new output, no content, at most 4/s per
+        pane), pane.output_matched), host events (host.notify, host.confirm_pending,
+        host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*,
+        lease.*, operator.* — operator actions) of the projects in scope, all behind one
+        cursor. Returns {cursor, events}; pass the cursor to the next call. Without
+        cursor it starts now.
 
         Args:
             cursor: The cursor the previous call returned.
@@ -901,11 +905,12 @@ class AsyncTools:
                 once.
 
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
-        event has `kind`. candi events (workspace.*, tab.*, pane.*,
-        pane.agent_status_changed, pane.output_matched) carry `workspace`, `project` and
-        the ids involved; ledger events (task.*, review.*, agent.*, lease.*, operator.*)
-        carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset:
-        true` when the cursor was unknown and the wait started over.
+        event has `kind`; the data of every kind is in the spec's event list (Events).
+        candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the
+        ids involved; host events (host.notify, host.confirm_pending,
+        host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
+        lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
+        when set. `reset: true` when the cursor was unknown and the wait started over.
 
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match
@@ -1278,15 +1283,25 @@ class AsyncTools:
 
     async def pane_list(self, *, workspace: Optional[str] = None) -> Any:
         """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
-        kind (agent, board, shell), the agent's name, role and status, and its project.
+        kind (agent, board, shell), the agent's name, role and status, its project,
+        program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
+        agent status, or the foreground process) and the foreground program other than
+        the shell (process).
 
         Args:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status
-        and project.
+        agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
+        `agent` has name, role, status and project. `program_status` (every pane):
+        `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the
+        pane's OSC 7501 root record: state idle, working, blocked, done or error; kind
+        permission, question or auth when blocked; progress 0..100; seen false for a
+        done/error nobody looked at), `agent` (the detected agent's status) or `process`
+        (`working` while a program other than the shell runs in the foreground, else
+        `idle`; `unknown` without process info). `process`: the foreground program other
+        than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """
@@ -2003,10 +2018,14 @@ class SyncTools:
     def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed,
-        pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and
-        the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator
-        actions) of the projects in scope, all behind one cursor. Returns {cursor,
-        events}; pass the cursor to the next call. Without cursor it starts now.
+        pane.created/closed/focused, pane.agent_status_changed,
+        pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground
+        program started/exited), pane.output (new output, no content, at most 4/s per
+        pane), pane.output_matched), host events (host.notify, host.confirm_pending,
+        host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*,
+        lease.*, operator.* — operator actions) of the projects in scope, all behind one
+        cursor. Returns {cursor, events}; pass the cursor to the next call. Without
+        cursor it starts now.
 
         Args:
             cursor: The cursor the previous call returned.
@@ -2020,11 +2039,12 @@ class SyncTools:
                 once.
 
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
-        event has `kind`. candi events (workspace.*, tab.*, pane.*,
-        pane.agent_status_changed, pane.output_matched) carry `workspace`, `project` and
-        the ids involved; ledger events (task.*, review.*, agent.*, lease.*, operator.*)
-        carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset:
-        true` when the cursor was unknown and the wait started over.
+        event has `kind`; the data of every kind is in the spec's event list (Events).
+        candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the
+        ids involved; host events (host.notify, host.confirm_pending,
+        host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
+        lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
+        when set. `reset: true` when the cursor was unknown and the wait started over.
 
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match
@@ -2397,15 +2417,25 @@ class SyncTools:
 
     def pane_list(self, *, workspace: Optional[str] = None) -> Any:
         """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
-        kind (agent, board, shell), the agent's name, role and status, and its project.
+        kind (agent, board, shell), the agent's name, role and status, its project,
+        program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
+        agent status, or the foreground process) and the foreground program other than
+        the shell (process).
 
         Args:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status
-        and project.
+        agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
+        `agent` has name, role, status and project. `program_status` (every pane):
+        `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the
+        pane's OSC 7501 root record: state idle, working, blocked, done or error; kind
+        permission, question or auth when blocked; progress 0..100; seen false for a
+        done/error nobody looked at), `agent` (the detected agent's status) or `process`
+        (`working` while a program other than the shell runs in the foreground, else
+        `idle`; `unknown` without process info). `process`: the foreground program other
+        than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """

@@ -95,6 +95,20 @@ impl PanePresentationSnapshot {
 pub(super) struct ActiveEventSubscription {
     event_kind: crate::api::schema::EventKind,
     last_sequence: u64,
+    /// Only events whose data names this pane.
+    pane_id: Option<String>,
+}
+
+impl ActiveEventSubscription {
+    fn matches(&self, event: &crate::api::schema::EventEnvelope) -> bool {
+        event.event == self.event_kind
+            && self.pane_id.as_deref().is_none_or(|want| {
+                serde_json::to_value(&event.data)
+                    .ok()
+                    .and_then(|d| d.get("pane_id").and_then(|p| p.as_str()).map(|p| p == want))
+                    .unwrap_or(false)
+            })
+    }
 }
 
 pub(super) enum ActiveSubscription {
@@ -117,6 +131,7 @@ impl ActiveSubscription {
             Self::Event(ActiveEventSubscription {
                 event_kind,
                 last_sequence: event_start_sequence,
+                pane_id: None,
             })
         };
 
@@ -159,6 +174,13 @@ impl ActiveSubscription {
                 Ok(event_subscription(EventKind::PaneAgentDetected))
             }
             Subscription::LayoutUpdated {} => Ok(event_subscription(EventKind::LayoutUpdated)),
+            Subscription::PaneProgramStatusChanged { pane_id } => {
+                Ok(Self::Event(ActiveEventSubscription {
+                    event_kind: EventKind::PaneProgramStatusChanged,
+                    last_sequence: event_start_sequence,
+                    pane_id,
+                }))
+            }
             Subscription::PaneOutputMatched {
                 pane_id,
                 source,
@@ -290,7 +312,7 @@ impl ActiveSubscription {
                 let mut matching = Vec::new();
                 for (sequence, event) in events {
                     subscription.last_sequence = sequence;
-                    if event.event == subscription.event_kind {
+                    if subscription.matches(&event) {
                         matching.push(serde_json::to_value(event).map_err(event_encoding_error)?);
                     }
                 }
@@ -350,7 +372,7 @@ impl ActiveEventSubscription {
     fn poll(&mut self, event_hub: &EventHub) -> Option<serde_json::Value> {
         for (sequence, event) in event_hub.events_after(self.last_sequence) {
             self.last_sequence = sequence;
-            if event.event == self.event_kind {
+            if self.matches(&event) {
                 return serde_json::to_value(event).ok();
             }
         }
@@ -1010,5 +1032,65 @@ mod tests {
         };
         assert_eq!(data.title.as_deref(), Some("short lived"));
         assert!(subscription.initial_event.is_none());
+    }
+
+    fn program_status_event(pane_id: &str) -> crate::api::schema::EventEnvelope {
+        crate::api::schema::EventEnvelope {
+            event: EventKind::PaneProgramStatusChanged,
+            data: crate::api::schema::EventData::PaneProgramStatusChanged {
+                pane_id: pane_id.into(),
+                workspace_id: "w1".into(),
+                records: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn program_status_subscription_filters_kind_and_pane() {
+        for (pane_id, want) in [(None, vec!["p1", "p2"]), (Some("p2"), vec!["p2"])] {
+            let event_hub = EventHub::default();
+            let (api_tx, _api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let start = event_hub.current_sequence();
+            let mut subscription = ActiveSubscription::new(
+                Subscription::PaneProgramStatusChanged {
+                    pane_id: pane_id.map(String::from),
+                },
+                "ps",
+                0,
+                &api_tx,
+                &event_hub,
+                start,
+            )
+            .unwrap();
+            event_hub.push(program_status_event("p1"));
+            event_hub.push(workspace_focused_event("noise"));
+            event_hub.push(program_status_event("p2"));
+            let events = subscription.poll_batch(&api_tx, &event_hub).unwrap();
+            let got: Vec<&str> = events
+                .iter()
+                .map(|e| e["data"]["pane_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(got, want);
+            assert_eq!(events[0]["event"], "pane_program_status_changed");
+        }
+    }
+
+    #[test]
+    fn program_status_subscription_parses_from_the_wire() {
+        let sub: Subscription =
+            serde_json::from_str(r#"{"type":"pane.program_status_changed","pane_id":"p1"}"#)
+                .unwrap();
+        assert_eq!(
+            sub,
+            Subscription::PaneProgramStatusChanged {
+                pane_id: Some("p1".into())
+            }
+        );
+        let sub: Subscription =
+            serde_json::from_str(r#"{"type":"pane.program_status_changed"}"#).unwrap();
+        assert_eq!(
+            sub,
+            Subscription::PaneProgramStatusChanged { pane_id: None }
+        );
     }
 }

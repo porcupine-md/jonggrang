@@ -80,6 +80,13 @@ pub enum Subscription {
     },
     #[serde(rename = "pane.scroll_changed")]
     PaneScrollChanged { pane_id: String },
+    /// OSC 7501 program status records of a pane changed; `pane_id`
+    /// limits it to one pane.
+    #[serde(rename = "pane.program_status_changed")]
+    PaneProgramStatusChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane_id: Option<String>,
+    },
     #[serde(rename = "layout.updated")]
     LayoutUpdated {},
 }
@@ -186,6 +193,9 @@ pub enum EventMatch {
     PaneAgentStatusChanged {
         pane_id: String,
         agent_status: AgentStatus,
+    },
+    PaneProgramStatusChanged {
+        pane_id: String,
     },
 }
 

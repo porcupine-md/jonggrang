@@ -2222,6 +2222,22 @@
                 "agent_status"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "event": {
+                  "const": "pane_program_status_changed",
+                  "type": "string"
+                },
+                "pane_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event",
+                "pane_id"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -4442,6 +4458,25 @@
               "required": [
                 "type",
                 "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "OSC 7501 program status records of a pane changed; `pane_id`\nlimits it to one pane.",
+              "properties": {
+                "pane_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "pane.program_status_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
               ],
               "type": "object"
             },

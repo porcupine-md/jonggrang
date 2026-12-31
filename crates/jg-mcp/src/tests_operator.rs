@@ -563,3 +563,359 @@ fn live_broker_round_trip() {
         .iter()
         .all(|c| !c.iter().any(|x| x == "down")));
 }
+
+// ---- program status, pane and host events (events_wait, pane_list) ----
+
+use crate::operator_events::{program_status, throttle_output, Snap};
+
+/// A tiny mutable candi: one workspace `w1`, tab `w1:t1`, panes `w1:p1`
+/// (shell) and `w1:p2` (agent `claude`). Per pane: title, cwd, screen
+/// text, OSC 7501 records and the foreground program (None: the shell).
+struct Live {
+    panes: RefCell<Vec<Value>>,
+    screen: RefCell<std::collections::HashMap<String, String>>,
+    records: RefCell<std::collections::HashMap<String, Vec<Value>>>,
+    fg: RefCell<std::collections::HashMap<String, (u64, String)>>,
+    reads: RefCell<usize>,
+}
+
+impl Live {
+    fn new() -> Live {
+        Live {
+            panes: RefCell::new(vec![
+                json!({"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "focused": true,
+                       "agent_status": "unknown", "title": "zsh", "cwd": "/a"}),
+                json!({"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t1", "focused": false,
+                       "agent": "claude", "agent_status": "idle", "title": "claude", "cwd": "/a"}),
+            ]),
+            screen: RefCell::default(),
+            records: RefCell::default(),
+            fg: RefCell::default(),
+            reads: RefCell::new(0),
+        }
+    }
+
+    fn set(&self, pane: &str, key: &str, v: Value) {
+        for p in self.panes.borrow_mut().iter_mut() {
+            if p["pane_id"] == pane {
+                p[key] = v.clone();
+            }
+        }
+    }
+
+    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let pane = params["pane_id"].as_str().unwrap_or("").to_string();
+        match method {
+            "workspace.list" => {
+                Ok(json!({"workspaces": [{"workspace_id": "w1", "label": "w1", "focused": true}]}))
+            }
+            "tab.list" => Ok(
+                json!({"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "t", "focused": true}]}),
+            ),
+            "pane.list" => Ok(json!({"panes": self.panes.borrow().clone()})),
+            "pane.read" => {
+                *self.reads.borrow_mut() += 1;
+                let text = self.screen.borrow().get(&pane).cloned().unwrap_or_default();
+                Ok(json!({"type": "pane_read", "read": {"pane_id": pane, "text": text}}))
+            }
+            "pane.program_status" => {
+                let panes: Vec<Value> = self
+                    .records
+                    .borrow()
+                    .iter()
+                    .map(|(id, r)| json!({"pane_id": id, "workspace_id": "w1", "tab_id": "w1:t1", "records": r}))
+                    .collect();
+                Ok(json!({"type": "pane_program_status", "panes": panes}))
+            }
+            "pane.process_info" => {
+                let mut info =
+                    json!({"pane_id": pane, "shell_pid": 100, "foreground_process_group_id": 100});
+                if let Some((pid, name)) = self.fg.borrow().get(&pane) {
+                    info["foreground_process_group_id"] = json!(pid);
+                    info["foreground_processes"] =
+                        json!([{"pid": pid, "name": name, "cmdline": format!("{name} --watch")}]);
+                }
+                Ok(json!({"type": "pane_process_info", "process_info": info}))
+            }
+            "notification.show" => Ok(json!({"type": "ok"})),
+            _ => Err(format!("unexpected {method}")),
+        }
+    }
+}
+
+fn wait_events(op: &Operator, cursor: &str, extra: Value) -> (String, Vec<Value>) {
+    let mut a = json!({"cursor": cursor, "timeout": 0});
+    if let (Value::Object(o), Value::Object(e)) = (&mut a, extra) {
+        o.extend(e);
+    }
+    let v: Value = serde_json::from_str(&op.call("events_wait", &args(a)).unwrap()).unwrap();
+    (
+        v["cursor"].as_str().unwrap().to_string(),
+        v["events"].as_array().unwrap().clone(),
+    )
+}
+
+fn kinds(evs: &[Value]) -> Vec<String> {
+    evs.iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn program_status_prefers_osc7501_then_agent_then_process() {
+    let rec = json!({"id": "", "state": "blocked", "kind": "permission", "message": "allow rm?",
+                     "app": "tool", "seen": false, "updated_at_ms": 1});
+    let v = program_status(&[rec], "working", "claude", true, None);
+    assert_eq!(
+        v,
+        json!({"state": "blocked", "kind": "permission", "msg": "allow rm?", "app": "tool",
+               "seen": false, "source": "osc7501"})
+    );
+    let v = program_status(&[], "working", "claude", true, None);
+    assert_eq!(
+        v,
+        json!({"state": "working", "app": "claude", "seen": true, "source": "agent"})
+    );
+    let p = (7, "cargo".to_string(), "cargo build".to_string());
+    let v = program_status(&[], "unknown", "", true, Some(&p));
+    assert_eq!(
+        v,
+        json!({"state": "working", "app": "cargo", "seen": true, "source": "process"})
+    );
+    assert_eq!(program_status(&[], "", "", true, None)["state"], "idle");
+    assert_eq!(program_status(&[], "", "", false, None)["state"], "unknown");
+    // Progress passes through.
+    let rec = json!({"id": "", "state": "working", "progress": 40, "seen": true});
+    assert_eq!(program_status(&[rec], "", "", true, None)["progress"], 40);
+}
+
+#[test]
+fn pane_list_carries_program_status_for_every_pane() {
+    let live = Live::new();
+    live.fg
+        .borrow_mut()
+        .insert("w1:p1".into(), (42, "make".into()));
+    let cli = FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![], None), &r).with_candi(&c);
+    let v: Value = serde_json::from_str(&op.call("pane_list", &Map::new()).unwrap()).unwrap();
+    let panes = v["panes"].as_array().unwrap();
+    assert_eq!(panes.len(), 2);
+    assert_eq!(panes[0]["program_status"]["state"], "working");
+    assert_eq!(panes[0]["program_status"]["source"], "process");
+    assert_eq!(
+        panes[0]["process"],
+        json!({"pid": 42, "name": "make", "cmdline": "make --watch"})
+    );
+    assert_eq!(panes[1]["program_status"]["state"], "idle");
+    assert_eq!(panes[1]["program_status"]["source"], "agent");
+    assert!(panes[1].get("process").is_none());
+}
+
+#[test]
+fn events_wait_reports_program_status_title_cwd_and_process() {
+    let live = Live::new();
+    let cli = FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![], None), &r).with_candi(&c);
+    let (cur, evs) = wait_events(&op, "", json!({}));
+    assert!(evs.is_empty(), "{evs:?}");
+
+    live.records.borrow_mut().insert(
+        "w1:p1".into(),
+        vec![json!({"id": "", "state": "working", "progress": 10, "app": "build", "seen": true})],
+    );
+    live.set("w1:p1", "title", json!("vim notes"));
+    live.set("w1:p1", "cwd", json!("/b"));
+    live.fg
+        .borrow_mut()
+        .insert("w1:p1".into(), (42, "vim".into()));
+    let (cur, evs) = wait_events(&op, &cur, json!({}));
+    assert_eq!(
+        kinds(&evs),
+        [
+            "pane.program_status_changed",
+            "pane.title",
+            "pane.cwd",
+            "pane.process"
+        ],
+        "{evs:?}"
+    );
+    assert_eq!(evs[0]["pane"], "w1:p1");
+    assert_eq!(evs[0]["from"]["state"], "idle");
+    assert_eq!(evs[0]["program_status"]["progress"], 10);
+    assert_eq!(evs[1]["title"], "vim notes");
+    assert_eq!(evs[1]["from"], "zsh");
+    assert_eq!(evs[2]["cwd"], "/b");
+    assert_eq!(evs[3]["state"], "started");
+    assert_eq!(evs[3]["pid"], 42);
+    assert_eq!(evs[3]["name"], "vim");
+
+    // The program exits: exited (exit code unknown) and the status idles.
+    live.fg.borrow_mut().clear();
+    live.records.borrow_mut().clear();
+    let (cur, evs) = wait_events(&op, &cur, json!({"kinds": ["pane.process"]}));
+    assert_eq!(kinds(&evs), ["pane.process"], "{evs:?}");
+    assert_eq!(evs[0]["state"], "exited");
+    assert_eq!(evs[0]["name"], "vim");
+    assert!(evs[0]["exit_code"].is_null());
+
+    // An agent status change is pane.agent_status_changed only.
+    live.set("w1:p2", "agent_status", json!("working"));
+    let (_, evs) = wait_events(&op, &cur, json!({"kinds": ["pane"]}));
+    assert_eq!(kinds(&evs), ["pane.agent_status_changed"], "{evs:?}");
+}
+
+#[test]
+fn pane_output_is_signalled_without_content_and_screens_are_read_only_when_wanted() {
+    let live = Live::new();
+    let cli = FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![], None), &r).with_candi(&c);
+    let (cur, _) = wait_events(&op, "", json!({"kinds": ["task"]}));
+    assert_eq!(
+        *live.reads.borrow(),
+        0,
+        "no screen reads unless pane.output is wanted"
+    );
+
+    // A cursor without screens takes today's as the baseline: no event yet.
+    live.screen
+        .borrow_mut()
+        .insert("w1:p1".into(), "$ ls".into());
+    let (cur, evs) = wait_events(&op, &cur, json!({"kinds": ["pane.output"]}));
+    assert!(evs.is_empty(), "{evs:?}");
+    live.screen
+        .borrow_mut()
+        .insert("w1:p1".into(), "$ ls\na b".into());
+    let (_, evs) = wait_events(&op, &cur, json!({"kinds": ["pane.output"]}));
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    assert_eq!(evs[0]["kind"], "pane.output");
+    assert_eq!(evs[0]["pane"], "w1:p1");
+    assert!(!evs[0].to_string().contains("a b"), "no content: {evs:?}");
+}
+
+fn snap_with_output(pane: &str, out: u64) -> Snap {
+    let mut s = Snap::default();
+    s.set_output(pane, out);
+    s
+}
+
+#[test]
+fn pane_output_is_throttled_per_pane() {
+    let mut last = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    let ev = |p: &str| json!({"kind": "pane.output", "pane": p});
+    let base = snap_with_output("p1", 1);
+
+    let mut now = snap_with_output("p1", 2);
+    let mut evs = vec![ev("p1")];
+    throttle_output(&mut last, &base, &mut now, &mut evs, t0);
+    assert_eq!(evs.len(), 1, "first one goes out");
+
+    // 100 ms later: dropped, and the old hash stays so it is not lost.
+    let base = now.clone();
+    let mut now = snap_with_output("p1", 3);
+    let mut evs = vec![
+        ev("p1"),
+        ev("p2"),
+        json!({"kind": "pane.title", "pane": "p1"}),
+    ];
+    throttle_output(
+        &mut last,
+        &base,
+        &mut now,
+        &mut evs,
+        t0 + std::time::Duration::from_millis(100),
+    );
+    assert_eq!(kinds(&evs), ["pane.output", "pane.title"]);
+    assert_eq!(evs[0]["pane"], "p2", "other panes are not throttled");
+    assert_eq!(now.output_of("p1"), Some(2), "kept the reported hash");
+
+    // After OUTPUT_EVERY it goes out again.
+    let mut evs = vec![ev("p1")];
+    throttle_output(
+        &mut last,
+        &base,
+        &mut snap_with_output("p1", 3),
+        &mut evs,
+        t0 + crate::operator_events::OUTPUT_EVERY + std::time::Duration::from_millis(1),
+    );
+    assert_eq!(evs.len(), 1);
+}
+
+#[test]
+fn host_events_notify_and_confirms_reach_events_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d
+        .path()
+        .join("operator-confirm")
+        .join(crate::operator_events::HOST_LOG);
+    crate::operator_events::set_host_log(Some(log.clone()));
+    let live = Live::new();
+    let cli = FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::Full, vec![], None), &r).with_candi(&c);
+    let (cur, _) = wait_events(&op, "", json!({}));
+
+    op.call(
+        "notify",
+        &args(json!({"title": "build done", "body": "ok"})),
+    )
+    .unwrap();
+    // Another operator process's confirm, as its broker logs it.
+    crate::operator_events::host_emit(
+        &log,
+        "confirm_pending",
+        json!({"id": "9-1", "tool": "team_down", "why": "stops a team", "client": "x"}),
+    );
+    let (cur, evs) = wait_events(&op, &cur, json!({"kinds": ["host"]}));
+    assert_eq!(
+        kinds(&evs),
+        ["host.notify", "host.confirm_pending"],
+        "{evs:?}"
+    );
+    assert_eq!(evs[0]["title"], "build done");
+    assert_eq!(evs[0]["body"], "ok");
+    assert_eq!(evs[1]["id"], "9-1");
+    assert!(evs[1]["at_ms"].as_u64().unwrap() > 0);
+
+    crate::operator_events::host_emit(
+        &log,
+        "confirm_resolved",
+        json!({"id": "9-1", "outcome": "denied"}),
+    );
+    let (_, evs) = wait_events(&op, &cur, json!({}));
+    assert_eq!(kinds(&evs), ["host.confirm_resolved"], "{evs:?}");
+    assert_eq!(evs[0]["outcome"], "denied");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    crate::operator_events::set_host_log(None);
+}

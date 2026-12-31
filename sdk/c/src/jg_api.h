@@ -328,7 +328,7 @@ typedef struct {
 } jg_tab_focus_args;
 int jg_op_tab_focus(jg_client *c, const jg_tab_focus_args *a, const char **text, size_t *len);
 
-/* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, and its project. Modes: read-only, control, full. */
+/* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process). Modes: read-only, control, full. */
 typedef struct {
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_pane_list_args;
@@ -406,7 +406,7 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
 
 /* --- watching: Long-poll for what changed. --- */
 
-/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.output_matched) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Modes: read-only, control, full. */
+/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Modes: read-only, control, full. */
 typedef struct {
     const char *cursor; /* The cursor the previous call returned. */
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. NULL-terminated. */

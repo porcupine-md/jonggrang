@@ -101,6 +101,9 @@ impl Fake {
                 json!({"read": {"text": format!("screen of {}\nline 2", params["pane_id"].as_str().unwrap())}}),
             ),
             "pane.wait_for_output" => Ok(json!({"matched_line": "BUILD OK"})),
+            "pane.program_status" => Ok(json!({"type": "pane_program_status", "panes": []})),
+            "pane.process_info" => Ok(json!({"type": "pane_process_info",
+                "process_info": {"pane_id": params["pane_id"], "shell_pid": 10, "foreground_process_group_id": 10}})),
             _ => {
                 self.calls.borrow_mut().push((method.into(), params));
                 Ok(json!({"type": "ok"}))

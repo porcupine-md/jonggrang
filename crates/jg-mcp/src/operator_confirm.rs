@@ -118,6 +118,8 @@ struct Inner {
 pub struct Broker {
     inner: Arc<Inner>,
     dir: PathBuf,
+    /// The session's host event log (`events_wait` host.confirm_*).
+    log: PathBuf,
     timeout: Duration,
     born: Instant,
     stop: Arc<AtomicBool>,
@@ -212,6 +214,7 @@ impl Broker {
         let accept = std::thread::spawn(move || accept_loop(listener, i, s));
         Ok(Broker {
             inner,
+            log: base.join(crate::operator_events::HOST_LOG),
             dir,
             timeout,
             born: Instant::now(),
@@ -275,6 +278,21 @@ impl Broker {
             },
         );
         broadcast(&mut st, &line);
+        // Other operator connections see it in events_wait.
+        // The broker's dir name (`<pid>-<hex>`) keeps ids unique per session.
+        let host_id = format!(
+            "{}-{id}",
+            self.dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("op")
+        );
+        crate::operator_events::host_emit(
+            &self.log,
+            "confirm_pending",
+            json!({"id": host_id, "client": ask.client, "tool": ask.tool, "why": ask.why,
+                   "args": ask.args, "secs": self.timeout.as_secs()}),
+        );
         let verdict = loop {
             if let Some(a) = st.pending.get(&id).and_then(|p| p.answer.clone()) {
                 break match a.as_str() {
@@ -296,6 +314,11 @@ impl Broker {
         };
         st.pending.remove(&id);
         broadcast(&mut st, &format!("{}\n", json!({"op": "gone", "id": id})));
+        crate::operator_events::host_emit(
+            &self.log,
+            "confirm_resolved",
+            json!({"id": host_id, "tool": ask.tool, "outcome": verdict.as_str()}),
+        );
         verdict
     }
 }
@@ -476,6 +499,25 @@ mod tests {
                 && v["tool"] == "team_down"
                 && v["why"] == "stops a team"));
         }
+        // Each confirm is in the session's host log: pending, then resolved
+        // with the same id (events_wait host.confirm_*).
+        let log =
+            std::fs::read_to_string(d.path().join(DIR).join(crate::operator_events::HOST_LOG))
+                .unwrap();
+        let lines: Vec<Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 8, "{log}");
+        assert_eq!(lines[0]["kind"], "host.confirm_pending");
+        assert_eq!(lines[0]["tool"], "team_down");
+        assert_eq!(lines[0]["client"], "hermes");
+        assert_eq!(lines[1]["kind"], "host.confirm_resolved");
+        assert_eq!(lines[1]["id"], lines[0]["id"]);
+        assert_eq!(lines[1]["outcome"], "confirmed");
+        assert_eq!(lines[3]["outcome"], "confirmed_kind");
+        assert_eq!(lines[5]["outcome"], "denied");
+        assert_ne!(lines[2]["id"], lines[0]["id"]);
     }
 
     #[test]

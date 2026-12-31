@@ -322,7 +322,12 @@ the records per pane and exposes them read-only:
   records}`) is emitted whenever a pane's records change (a report, a clear,
   a prompt or the program exiting). Marking records seen sends no event.
 
-The records are not part of `pane.get` / `pane.list` yet.
+Subscribe to it with `events.subscribe` (`{"type":
+"pane.program_status_changed"}`, optionally with `pane_id`) or wait for one
+pane with `events.wait` (`{"match_event": {"event":
+"pane_program_status_changed", "pane_id": "…"}}`). The records are not part
+of `pane.get` / `pane.list` yet; the operator's `pane_list` carries each
+pane's `program_status`.
 
 ## Gaps
 

@@ -651,7 +651,19 @@ starts now.
   answers at once).
 - candi events: `workspace.created` / `closed` / `focused` / `renamed`,
   `tab.created` / `closed` / `focused` / `renamed`, `pane.created` /
-  `closed` / `focused`, `pane.agent_status_changed`.
+  `closed` / `focused`, `pane.agent_status_changed`,
+  `pane.program_status_changed` (pane_list's `program_status`: the OSC 7501
+  record, the agent's status, or busy/idle from the foreground process),
+  `pane.title`, `pane.cwd`, `pane.process` (a foreground program other than
+  the shell `started` or `exited`; `exit_code` is null, candi does not see a
+  job's exit status) and `pane.output` (new output, no content, at most 4 per
+  second per pane; screens are read only when `kinds` lets it through).
+- Host events of the session, from every operator connection: `host.notify`
+  (a `notify` call), `host.confirm_pending` (with an `id`: an action waits
+  for the user's confirm in candi) and `host.confirm_resolved` (same `id`,
+  with the `outcome`). They come from a log next to the confirm brokers
+  (`<session data dir>/operator-confirm/events.jsonl`, 0600, rotated at
+  1 MiB).
 - Board events of the projects in scope, behind the same cursor: the
   ledger's `task.*`, `review.*`, `agent.*`, `lease.*` and `operator.*`
   events (state changes, approvals, agents joining and leaving, leases
@@ -667,6 +679,9 @@ the last 32 cursors in memory. A cursor it does not know (another server
 process, or too old) starts over, and the answer carries `reset: true`. A
 pane that appears and disappears between two looks (every half second) is
 not reported.
+
+Every event kind and its fields are listed in the
+[API reference](api.md#events).
 
 ## candi_call
 

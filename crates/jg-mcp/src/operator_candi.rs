@@ -346,14 +346,7 @@ impl Space {
     /// One pane as `pane_list` shows it.
     pub(crate) fn pane_view(&self, p: &Value) -> Value {
         let id = s(p, "pane_id");
-        let title = [
-            s(p, "label"),
-            s(p, "title"),
-            s(p, "terminal_title_stripped"),
-        ]
-        .into_iter()
-        .find(|t| !t.is_empty())
-        .unwrap_or("");
+        let title = crate::operator_events::pane_title(p);
         let mut v = json!({
             "id": id,
             "workspace": s(p, "workspace_id"),
@@ -422,7 +415,7 @@ pub fn defs() -> Vec<ToolSpec> {
             "tab_focus", "Focus a tab.", json!({"tab": tab}), &["tab"])),
         spec("pane_list", true, tool(
             "pane_list",
-            "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, and its project.",
+            "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).",
             json!({"workspace": ws}), &[])),
         spec("pane_read", true, tool(
             "pane_read",
@@ -554,11 +547,22 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
                 Some(w) => Some(sp.workspace(Some(&w))?),
                 None => None,
             };
-            let panes: Vec<Value> = sp
+            let all: Vec<Value> = sp
                 .panes(op)?
-                .iter()
+                .into_iter()
                 .filter(|p| only.as_deref().is_none_or(|w| s(p, "workspace_id") == w))
-                .map(|p| sp.pane_view(p))
+                .collect();
+            let extras = crate::operator_events::PaneExtras::load(op, &all);
+            let panes: Vec<Value> = all
+                .iter()
+                .map(|p| {
+                    let mut v = sp.pane_view(p);
+                    v["program_status"] = extras.program_status(p);
+                    if let Some((pid, name, cmd)) = extras.process(s(p, "pane_id")) {
+                        v["process"] = json!({"pid": pid, "name": name, "cmdline": cmd});
+                    }
+                    v
+                })
                 .collect();
             Ok(pretty(&json!({"panes": panes})))
         })(),
@@ -589,7 +593,12 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             if let Some(b) = opt_str(args, "body")?.filter(|b| !b.is_empty()) {
                 p["body"] = json!(b);
             }
-            done(op.candi("notification.show", p)?)
+            let out = done(op.candi("notification.show", p.clone())?);
+            if let Some(log) = crate::operator_events::host_log(op) {
+                p["client"] = json!(op.client.borrow().clone());
+                crate::operator_events::host_emit(&log, "notify", p);
+            }
+            out
         })(),
         "events_wait" => crate::operator_events::wait(op, args),
         "diff" => crate::operator_files::diff(op, args),
