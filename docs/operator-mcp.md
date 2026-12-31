@@ -35,13 +35,16 @@ printf '%s\n' \
 
 ## Run it
 
-The transport is stdio only. Run it locally, or on another machine over SSH:
+The transport is stdio only. Run it locally, on another machine over SSH,
+or on another machine over the tunnel with no sshd
+([Over the tunnel](#over-the-tunnel-another-server)):
 
 ```bash
 jonggrang mcp --operator                       # control mode, every project
 jonggrang mcp --operator --mode read-only      # look, never touch
 jonggrang mcp --operator --project ~/code/app --project ~/code/api
 ssh host jonggrang mcp --operator --mode full  # a team on another machine
+jonggrang tunnel connect host --operator       # the same over the tunnel, in the device's paired mode
 ```
 
 Register it in your MCP client as a stdio server with that command line
@@ -209,6 +212,299 @@ Control mode asks in the candi session in scope: `--session`, else
 `operator.session`, else `$CANDI_SESSION`, else `default`. An MCP client
 started outside candi has no `$CANDI_SESSION`, so it asks in `default`.
 When your teams run in a named session, pass `--session <name>`.
+
+## Over the tunnel (another server)
+
+`jonggrang tunnel connect B --operator` runs on machine A (a server or a
+laptop) and connects stdin and stdout to the operator server of jonggrang
+on machine B, over the [tunnel](tunnel.md) (iroh: QUIC between two public
+keys). B needs no sshd and no open port. A needs no SSH key on B. Whatever
+speaks MCP over stdio on A can then drive B's teams with this page's
+tools: you by hand, an MCP client, or a jonggrang agent on A.
+
+On B, the tunnel daemon starts one `jonggrang mcp --operator` for each
+operator stream it accepts. That server runs:
+
+- **in the mode B gave A's device** when it paired it (`tunnel pair --mode
+  read-only|control|full`, later changed with `tunnel mode`), not a mode A
+  picks. `--mode`, `--project` and the other flags of `mcp --operator`
+  are not on `tunnel connect`;
+- **in B's tunnel scope**: `tunnel up --project P` is its project
+  allowlist (else `operator.projects` in B's global team file, else every
+  project), and `tunnel up --session S` gives it `--allow-session S`
+  ([Allowed sessions](#allowed-sessions),
+  [Tunnel: Scope](tunnel.md#scope-sessions-and-projects));
+- in B's candi session `default`, or the first `--session S` when
+  `default` is not shared. Confirm prompts show there
+  ([Confirm over the tunnel](#confirm-over-the-tunnel)).
+
+### Pairing is one-way
+
+A pairing lets **A call B, and not the other way round**. B is the host
+(`tunnel up`, `tunnel pair`); A is a device of B's (`tunnel join`). B
+cannot call A's operator through it, and nothing on B learns about A's
+teams. For both directions, pair a second time the other way: see
+[Both directions](#both-directions-two-pairings).
+
+### Step by step
+
+On B, the machine whose teams you want to drive:
+
+```bash
+jonggrang tunnel up                       # or: tunnel up --service, to keep it running
+jonggrang tunnel pair --mode control      # prints a ticket and a one-time code; approve A here (y/n) or in candi
+```
+
+On A:
+
+```bash
+jonggrang tunnel join <ticket> --code ABCD-EFGH --name B
+jonggrang tunnel machines                 # B  a2c4afa2c5c6  control
+```
+
+`join` waits until you approve A on B: `Pair device "laptop-a" (c88e52d0133e)
+as control? [y/N]`. Pick the narrowest mode that does the job
+([Modes](#modes)): `read-only` to watch, `control` to steer with you
+answering confirms on B. A team agent may not run `tunnel up`, `down`,
+`pair`, `join`, `mode` or `revoke` (`agent … may not run it`): you run them
+in your own terminal. Any process on A may run `tunnel connect`, an agent
+included.
+
+#### By hand
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"me","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"projects_list","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_list","arguments":{"project":"app"}}}' \
+  | jonggrang tunnel connect B --operator
+```
+
+The answers come back one JSON-RPC line each: `initialize` names the mode
+and scope (`Scope: candi session default and every project … Mode:
+control`), then `projects_list` (B's projects, with B's paths) and
+`task_list` (B's board for `app`). The stream ends when stdin closes. A
+transport failure or a refusal (A not paired, revoked, expired) exits 255
+with the reason on stderr.
+
+A control-mode call that needs a confirm and finds nobody attached on B
+fails at once, for example
+`team_down denied: nobody attached to confirm (no candi client is attached to the operator's session; …)`.
+A read-only device lists only the 17 read tools, and a write tool comes
+back as `task_add refused: this operator server runs in read-only mode`.
+
+#### In an MCP client
+
+Register it as a stdio server: the command is `jonggrang`, the arguments
+`tunnel connect B --operator`. Give it the same long tool-call timeout as
+any operator client (300 s, see [Connect an MCP client](#connect-an-mcp-client)).
+The mode is set on B, so there is nothing about it in the entry.
+
+Claude Code:
+
+```bash
+claude mcp add jonggrang-b -- jonggrang tunnel connect B --operator                  # this project, you only (local scope)
+claude mcp add --scope project jonggrang-b -- jonggrang tunnel connect B --operator  # writes the project's .mcp.json
+```
+
+The same entry in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "jonggrang-b": {
+      "command": "jonggrang",
+      "args": ["tunnel", "connect", "B", "--operator"]
+    }
+  }
+}
+```
+
+Hermes Agent (`~/.hermes/config.yaml`):
+
+```yaml
+mcp_servers:
+  jonggrang-b:
+    command: "jonggrang"
+    args: ["tunnel", "connect", "B", "--operator"]
+    timeout: 300
+```
+
+OpenClaw:
+
+```bash
+openclaw mcp add jonggrang-b --command jonggrang \
+  --arg tunnel --arg connect --arg B --arg --operator --timeout 300
+```
+
+`B` is the name you gave `tunnel join --name` (or the host id, a unique
+prefix of it, or the ticket). The MCP client runs as you on A, so it reads
+A's device key from your tunnel dir.
+
+#### From a jonggrang team on A
+
+A lead or worker on A can watch or steer B's team through the same server:
+`team_status`, `task_list` and `events_wait` to watch, and `task_add`,
+`agent_prompt`, `review_approve` to steer in control mode. Ways to give an
+agent on A the server:
+
+- **Claude Code agents** read the project's `.mcp.json` as well as the
+  server list jonggrang passes them (`--mcp-config`, without
+  `--strict-mcp-config`). Add the entry above with
+  `claude mcp add --scope project …` in A's project, or with
+  `claude mcp add --scope user …` for every project. The next agents
+  jonggrang starts there list `jonggrang-b`'s tools. The board answers
+  Claude's "new MCP server found in .mcp.json" dialog on its own. A
+  committed `.mcp.json` reaches everyone who clones the project, so use
+  user scope for a machine name that is yours only.
+- **Codex and opencode agents**: jonggrang adds its own server on top of
+  their config (Codex `-c mcp_servers.…`, opencode
+  `OPENCODE_CONFIG_CONTENT`), so a server in their own MCP config
+  (`~/.codex/config.toml`, opencode's config) is kept. Add the
+  `jonggrang tunnel connect B --operator` command there. This follows
+  from how jonggrang launches them. Only the Claude Code path above was
+  read in the code, and no harness was run end to end against B.
+- **Without an MCP entry**, an agent can pipe JSON-RPC to
+  `jonggrang tunnel connect B --operator` in its shell, as in
+  [By hand](#by-hand).
+
+An agent on A reaches B with **A's device mode**, whichever agent is
+asking. On B every call is logged as A's device, and a confirm prompt says
+`tunnel device <A's name>`. B's own agents do not see A's agents: these
+are operator calls, not team messages.
+
+### Modes over the tunnel
+
+The device's mode on B picks the tool set, as in [Modes](#modes):
+
+| Device mode on B | Operator tools |
+|---|---|
+| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`); other tools are refused |
+| `control` | every tool but `candi_call`; the risky ones wait for a confirm on B |
+| `full` | every tool, no confirm (`candi_call` only with `operator.candi_call: true` in B's global team file). Note that `full` also allows a shell and the ssh stream on B, not bound by the scope ([Tunnel: Modes in practice](tunnel.md#modes-in-practice)) |
+
+`jonggrang tunnel mode <device> read-only|control|full` on B changes it.
+That closes the device's live streams (`mode changed by the host;
+reconnect`), and the next `tunnel connect` runs in the new mode.
+
+### Confirm over the tunnel
+
+In control mode a risky call (see [Modes](#modes)) waits for an answer
+**on B**, in every candi client attached to the session the operator
+server runs in (`default`, or the first shared `--session`). It is the
+same overlay as for a local operator. Its "requested by" line names the
+tunnel device, whatever `clientInfo` A sent:
+
+```text
+operator: pane_send
+requested by me (tunnel device laptop-a (c88e52d013)) (operator
+MCP): input to a pane that is not an agent's
+pane: w1:p1
+text: echo from-a-over-tunnel
+denied in 115s unless you answer
+↵ allow once   a this kind for this connection   esc deny
+```
+
+Nobody sees anything on A: A's client just waits for the answer. With
+nobody attached on B, the call is denied at once. Keep someone (you)
+attached to B's candi, for example with `jonggrang attach --remote B`
+from A ([Tunnel: attach](tunnel.md#attach-over-the-tunnel)), or pair A as
+`read-only`. `a` ("this kind") lasts for one operator stream, which is one
+run of `tunnel connect`. An MCP client that keeps the server running keeps
+it until it restarts.
+
+### Logs on both sides
+
+Everything is recorded on B. A keeps no log of its own (`tunnel log` on A
+is about A's own daemon, if it runs one).
+
+```bash
+# on B
+jonggrang tunnel log
+#   … pair       laptop-a (c88e52d0133e) control
+#   … connect    laptop-a (c88e52d0133e) operator control
+#   … operator   laptop-a (c88e52d0133e) operator control
+#   … disconnect laptop-a (c88e52d0133e) operator: closed by peer: done (code 0)
+cd ~/code/app && jonggrang events | grep '"operator.call"'
+#   {"kind":"operator.call","agent":"operator","data":{"tool":"task_list","device":"laptop-a (c88e52d013)",
+#    "client":"me (tunnel device laptop-a (c88e52d013))","mode":"control","outcome":"ok",…}}
+```
+
+Calls about no one project (`projects_list`, `session_list`, …) go to
+B's `~/.local/state/jonggrang/operator.ndjson`, with the same `device` field
+([The log](#the-log)).
+
+### Revoke
+
+On B, `jonggrang tunnel revoke <device>` removes A's device and closes its
+live streams at once. A's next `tunnel connect` is refused (`not
+paired`, exit 255). `tunnel pair --expires 30d` makes a pairing end by
+itself. `tunnel down` stops every stream.
+
+### Both directions: two pairings
+
+To let B drive A too, pair the other way: A runs `tunnel up` and `tunnel
+pair`, and B runs `tunnel join`. That gives two separate one-way pairings:
+
+| | A → B | B → A |
+|---|---|---|
+| host | B (`tunnel up`, `pair --mode …`) | A (`tunnel up`, `pair --mode …`) |
+| device | A (`tunnel join … --name B`) | B (`tunnel join … --name A`) |
+| call | on A: `tunnel connect B --operator` | on B: `tunnel connect A --operator` |
+| mode, scope, revoke | set on B | set on A |
+
+Each side has its own mode, scope, log and revoke for the other. For
+example, A can be `control` on B while B is only `read-only` on A. Each
+machine then has two keys, its host key and its device key, so on A B
+shows up as a device with an id unlike B's host id. Checked: A as
+`control` on B and B as `read-only` on A, at the same time, each calling
+the other's `projects_list`.
+
+What two pairings still do not give you:
+
+- one identity for "the other server": they are two unrelated
+  pairings, approved, changed and revoked one at a time;
+- agent-to-agent messages across servers: `link_send` reaches only agents
+  on the same machine;
+- tasks across servers: A's lead can `task_add` on B's board, but A's
+  `task_wait` cannot wait on it and B's result (commit, learnings) does not
+  come back to A's board.
+
+[Peers](peers.md) is the design for that: one two-way pairing between two
+jonggrangs, with messages and then tasks across servers. It is planned,
+not built.
+
+### Transports: iroh, LAN, VPN, lite
+
+- **iroh** carries `tunnel connect`. It goes direct when it can (same LAN,
+  a VPN, hole punching) and through a relay when it cannot. `tunnel up
+  --no-relay` allows direct only. On a LAN, mDNS finds B by its id even
+  after its address changes ([Tunnel: mDNS](tunnel.md#finding-the-host-on-the-lan-mdns),
+  [Relays](tunnel.md#relays)).
+- **LAN or VPN (Tailscale, WireGuard)**: use the tunnel as it is. The
+  ticket carries B's LAN and VPN addresses (IPv4 first), and iroh dials
+  them directly. With `tunnel up --no-relay` nothing leaves the LAN or
+  VPN. mDNS usually does not cross a VPN, so a VPN address that changes
+  needs a relay or a new pairing. SSH over the VPN
+  (`ssh B jonggrang mcp --operator`, [above](#run-it)) also works when B
+  runs sshd.
+- **lite** (`tunnel up --lite`) is for embedded and SDK clients
+  ([Tunnel: Lite devices](tunnel.md#lite-devices)). It serves the operator
+  stream, but `jonggrang tunnel connect` and `tunnel join` do not use it:
+  the CLI always dials over iroh, so jonggrang to jonggrang does not run
+  over lite today. A program can use the SDKs to open the operator stream
+  over lite ([Client protocol](protocol.md#lite-transport-embedded-clients)).
+
+### Limits
+
+- One-way per pairing: see [Both directions](#both-directions-two-pairings).
+- The mode and scope are B's, per device and per daemon. There is no
+  per-call or per-agent mode on A.
+- Confirms need someone attached to B's candi.
+- No messages, tasks or memory flow between the two teams on their own:
+  A's agent reads and writes B's board through operator tools, and that
+  is all.
 
 ## Modes
 
@@ -456,6 +752,14 @@ It checks the tools per mode, `project_open`, the board and pane tools,
 `task_retry`, `memory_search`, `team_get` and a read-only refusal of `team_set`,
 the `events_wait` cursor, the file guards, the confirm prompt (allow once,
 deny, nobody attached), full mode, the allowlist and both logs.
+
+[Over the tunnel](#over-the-tunnel-another-server) was checked by hand on
+one machine: two sandboxed jonggrang homes (separate `HOME`,
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`), `tunnel up
+--no-relay`, pairing, the by-hand calls, read-only, a confirmed `pane_send`
+in a sandboxed candi client, both logs and a pairing each way.
+`jonggrang e2e run tunnel` ([e2e/37-tunnel.yaml](../e2e/37-tunnel.yaml))
+covers pairing, modes and revoke over iroh.
 
 ## See also
 

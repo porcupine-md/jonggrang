@@ -144,6 +144,8 @@ with a cursor.
 
 From a shell, `jonggrang tunnel connect <machine> --operator` pipes stdin
 and stdout to this stream, so any stdio MCP client can use a remote host.
+Step by step, with MCP client entries, confirms, logs and two-way setups:
+[Operator MCP: Over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
 
 ## term stream
 
