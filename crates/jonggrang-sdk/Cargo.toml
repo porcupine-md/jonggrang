@@ -116,3 +116,7 @@ required-features = ["iroh"]
 [[test]]
 name = "api_host"
 required-features = ["iroh"]
+
+[[test]]
+name = "events"
+required-features = ["iroh"]

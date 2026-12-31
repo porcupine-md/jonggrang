@@ -28,10 +28,12 @@ steps:
   - name: one jonggrang workspace in the session
     run: "jonggrang e2e api workspace.list | grep -o '\"label\": *\"jonggrang:' | wc -l"
     expect: '^\s*1\s*$'
+  # Count the ledger's agents, not `"name"` keys in `status --json`: its
+  # events carry each agent again in data.delta.
   - name: no new agents in the ledger
-    run: jonggrang --json status
+    run: jonggrang --json agent list
     expect: '"name": "lead"'
-    not_expect: '(?s)"name": "lead".*"name": "lead"'
+    not_expect: '(?s)"name": "lead".*"name":'
   - name: --json reports it
     run: jonggrang --json up --no-files
     expect: '"already_running": true'
