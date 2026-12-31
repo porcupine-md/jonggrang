@@ -7,7 +7,11 @@ use syntect::dumps::dump_to_file;
 use syntect::parsing::{SyntaxDefinition, SyntaxSet};
 
 fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("syntaxes");
+    // Read CARGO_MANIFEST_DIR at run time, not with env!(): the compiled
+    // build-script binary is reused across checkouts sharing one target/
+    // (the gate's isolated copies), and a baked-in path may no longer exist.
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let dir = Path::new(&manifest).join("syntaxes");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut b = SyntaxSet::load_defaults_newlines().into_builder();
     let mut files: Vec<_> = std::fs::read_dir(&dir)
