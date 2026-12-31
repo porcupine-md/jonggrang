@@ -20,6 +20,7 @@ pub mod cancel;
 pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
+pub mod peermsg;
 pub mod review;
 pub mod sessions;
 pub mod stray;
@@ -711,6 +712,7 @@ impl SqliteLedger {
                 .and_then(|_| cancel::migrate(&conn))
                 .and_then(|_| usage::migrate(&conn))
                 .and_then(|_| sessions::migrate(&conn))
+                .and_then(|_| peermsg::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {

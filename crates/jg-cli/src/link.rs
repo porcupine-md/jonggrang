@@ -198,6 +198,37 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
         LinkCmd::Send { to, message, who } => {
             let from = agent_opt(who.agent).unwrap_or_else(|| "human".into());
             let body = message.join(" ");
+            if let Some(addr) = jg_core::peermsg::parse_peer_addr(&to) {
+                // An agent on a paired server: queue it for the tunnel daemon.
+                let addr = addr?;
+                let peers = jg_core::peermsg::default_peers_file()
+                    .map(|f| jg_core::peermsg::load_peers(&f))
+                    .unwrap_or_default();
+                let peer = jg_core::peermsg::find_peer(&peers, &addr.peer)?;
+                let t = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if !peer.active(t) {
+                    anyhow::bail!("peer {} is expired or revoked", peer.name);
+                }
+                let row = p.ledger.peer_queue(&jg_core::peermsg::PeerQueue {
+                    peer,
+                    sender: &from,
+                    recipient: &addr.name,
+                    project: addr.project.as_deref(),
+                    body: &body,
+                })?;
+                if json {
+                    println!("{}", serde_json::to_string(&row)?);
+                } else {
+                    println!(
+                        "queued for {} (message {}): the tunnel daemon sends it when {} is reachable",
+                        peer.name, row.id, peer.name
+                    );
+                }
+                return Ok(0);
+            }
             let to = resolve_lead(p, &to);
             let from_id = canon_agent(&p.ledger, &from);
             let broadcast = to == BROADCAST;

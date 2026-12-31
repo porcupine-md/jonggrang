@@ -2468,7 +2468,12 @@ dependencies = [
 name = "jg-link"
 version = "0.47.0"
 dependencies = [
+ "anyhow",
+ "jg-core",
+ "jg-hook",
+ "jg-link",
  "jg-proto",
+ "jg-tunnel",
  "rusqlite",
  "serde",
  "serde_json",

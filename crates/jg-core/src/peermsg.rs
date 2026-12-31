@@ -1,0 +1,650 @@
+//! Messages to agents on paired servers (docs/peers.md "Messages across
+//! servers"): `name@peer` addresses and the project's `peer_outbox`, the
+//! durable store-and-forward queue behind the tunnel daemon's peer outbox.
+//!
+//! A row goes `queued` (written by `link_send`) → `sent` (numbered for the
+//! peer link by the daemon) → `delivered` (the peer acked it into its
+//! ledger) or `refused` (a final refusal code, or the peer was removed).
+//! Rows survive restarts; the daemon reads every project's queue.
+use crate::{tx_emit, Ctx, SqliteLedger};
+use jg_proto::*;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+
+/// Largest message body to a peer, after redaction (64 KiB, as the peer
+/// stream allows).
+pub const PEER_MAX_BODY: usize = 64 * 1024;
+
+/// Bring this feature's schema up to date (idempotent).
+pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS peer_outbox (
+            id TEXT PRIMARY KEY,
+            peer TEXT NOT NULL,
+            peer_name TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            project TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            seq INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'queued',
+            reason TEXT NOT NULL DEFAULT '',
+            updated INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS peer_outbox_peer_status ON peer_outbox(peer, status);",
+    )
+}
+
+// ---- addresses -------------------------------------------------------------------
+
+/// `name@peer` or `name@peer/project` (`*@peer`: every agent there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerAddr {
+    /// The agent there (name or id), or `*`.
+    pub name: String,
+    /// The peer's local name (or id).
+    pub peer: String,
+    /// The project there; `None`: the peer picks its only project in scope.
+    pub project: Option<String>,
+}
+
+impl std::fmt::Display for PeerAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.name, self.peer)?;
+        if let Some(p) = &self.project {
+            write!(f, "/{p}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A part of an address: not empty, no `..`, no blanks or control
+/// characters, none of `/ \ @`, at most 128 bytes.
+fn clean_part(s: &str, what: &str, star: bool) -> Result<()> {
+    let bad = |why: &str| {
+        Err(Error::Invalid(format!(
+            "bad {what} {s:?} in address: {why}"
+        )))
+    };
+    if s.is_empty() {
+        return bad("empty");
+    }
+    if s.len() > 128 {
+        return bad("too long");
+    }
+    if s.contains("..") || s == "." {
+        return bad("no `.` or `..`");
+    }
+    if s.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
+    {
+        return bad("no blanks, `/`, `\\` or `@`");
+    }
+    if s.contains('*') && !(star && s == "*") {
+        return bad("`*` only alone, as the agent");
+    }
+    Ok(())
+}
+
+/// Parses `to`: `None` for a local address (no `@`), else the peer
+/// address or why it is malformed.
+pub fn parse_peer_addr(to: &str) -> Option<Result<PeerAddr>> {
+    let to = to.trim();
+    let (name, rest) = to.split_once('@')?;
+    Some((|| {
+        let (peer, project) = match rest.split_once('/') {
+            Some((p, proj)) => (p, Some(proj)),
+            None => (rest, None),
+        };
+        clean_part(name, "agent", true)?;
+        clean_part(peer, "peer", false)?;
+        if let Some(p) = project {
+            clean_part(p, "project", false)?;
+        }
+        Ok(PeerAddr {
+            name: name.to_string(),
+            peer: peer.to_string(),
+            project: project.map(str::to_string),
+        })
+    })())
+}
+
+// ---- peers.json (read side) -------------------------------------------------------------
+
+/// The part of a `peers.json` row the messages layer needs (the tunnel
+/// daemon owns the file: `jg_tunnel::peer::PeerStore`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerRef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub expires: Option<u64>,
+    #[serde(default)]
+    pub revoked_by_peer: bool,
+    /// Projects here it may see (not where we may write there).
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+impl PeerRef {
+    pub fn active(&self, now: u64) -> bool {
+        !self.revoked_by_peer && !self.expires.is_some_and(|e| e <= now)
+    }
+}
+
+#[derive(Deserialize)]
+struct PeersFile {
+    #[serde(default)]
+    peers: Vec<PeerRef>,
+}
+
+/// `peers.json` in the tunnel dir: `$XDG_CONFIG_HOME/jonggrang/tunnel`, else
+/// `$HOME/.config/jonggrang/tunnel` (as `jg_tunnel::TunnelDir::default_dir`).
+pub fn default_peers_file() -> Option<PathBuf> {
+    let nonempty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let base = nonempty("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| nonempty("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("jonggrang").join("tunnel").join("peers.json"))
+}
+
+/// The peers in `path` (none when it is missing or unreadable).
+pub fn load_peers(path: &Path) -> Vec<PeerRef> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<PeersFile>(&b).ok())
+        .map(|f| f.peers)
+        .unwrap_or_default()
+}
+
+/// The peer `query` names: its id, its name, or a unique id prefix.
+pub fn find_peer<'a>(peers: &'a [PeerRef], query: &str) -> Result<&'a PeerRef> {
+    if let Some(p) = peers
+        .iter()
+        .find(|p| p.id == query)
+        .or_else(|| peers.iter().find(|p| p.name == query))
+    {
+        return Ok(p);
+    }
+    let pre: Vec<&PeerRef> = if query.len() >= 4 {
+        peers.iter().filter(|p| p.id.starts_with(query)).collect()
+    } else {
+        vec![]
+    };
+    match pre.as_slice() {
+        [p] => Ok(p),
+        [] => Err(Error::Invalid(format!(
+            "unknown peer {query:?} (see `jonggrang peer list`)"
+        ))),
+        _ => Err(Error::Invalid(format!("peer {query:?} is ambiguous"))),
+    }
+}
+
+// ---- the outbox -----------------------------------------------------------------------
+
+/// One row of `peer_outbox`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerOut {
+    /// A ULID: the envelope id (the peer dedupes on it).
+    pub id: String,
+    /// The peer's host id.
+    pub peer: String,
+    /// The peer's local name when it was queued.
+    pub peer_name: String,
+    /// The local sender (agent id).
+    pub sender: String,
+    /// The agent there (`*`: each).
+    pub recipient: String,
+    /// The project there (empty: its only project in scope).
+    pub project: String,
+    pub body: String,
+    pub at: i64,
+    /// Per peer, given when the daemon numbers it (0: not yet).
+    pub seq: u64,
+    /// `queued`, `sent`, `delivered` or `refused`.
+    pub status: String,
+    /// A refusal code or why it was dropped.
+    pub reason: String,
+}
+
+/// Per-peer totals for `link_list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCount {
+    pub peer: String,
+    pub peer_name: String,
+    /// `queued` or `sent` (waiting for an ack).
+    pub queued: u64,
+    pub delivered: u64,
+    pub refused: u64,
+}
+
+const COLS: &str = "id, peer, peer_name, sender, recipient, project, body, at, seq, status, reason";
+
+fn row(r: &Row) -> rusqlite::Result<PeerOut> {
+    Ok(PeerOut {
+        id: r.get(0)?,
+        peer: r.get(1)?,
+        peer_name: r.get(2)?,
+        sender: r.get(3)?,
+        recipient: r.get(4)?,
+        project: r.get(5)?,
+        body: r.get(6)?,
+        at: r.get(7)?,
+        seq: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+        status: r.get(9)?,
+        reason: r.get(10)?,
+    })
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A new ULID (48 bits of milliseconds, 80 random bits, Crockford base32).
+pub fn new_ulid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    const A: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+        & ((1 << 48) - 1);
+    // RandomState is seeded from the OS per process; mix in a counter.
+    let rnd = |salt: u64| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+        h.write_u64(salt);
+        h.write_u32(std::process::id());
+        h.finish()
+    };
+    let r = ((rnd(ms) as u128) << 16) ^ (rnd(!ms) as u128);
+    let v = ((ms as u128) << 80) | (r & ((1u128 << 80) - 1));
+    (0..26)
+        .map(|i| {
+            let shift: i32 = 125 - 5 * i;
+            let c = if shift >= 0 { (v >> shift) & 31 } else { 0 };
+            A[c as usize] as char
+        })
+        .collect()
+}
+
+/// What `link_send` queues for a peer.
+#[derive(Debug, Clone)]
+pub struct PeerQueue<'a> {
+    pub peer: &'a PeerRef,
+    /// The local sender (agent id).
+    pub sender: &'a str,
+    pub recipient: &'a str,
+    pub project: Option<&'a str>,
+    pub body: &'a str,
+}
+
+impl SqliteLedger {
+    /// Queues a message for a peer: redacts the body, refuses it over
+    /// [`PEER_MAX_BODY`], and records `peer.queued`.
+    pub fn peer_queue(&self, q: &PeerQueue) -> Result<PeerOut> {
+        if q.body.trim().is_empty() {
+            return Err(Error::Invalid("message body is empty".into()));
+        }
+        let body = jg_hook::security::redact(q.body).into_owned();
+        if body.len() > PEER_MAX_BODY {
+            return Err(Error::Invalid(format!(
+                "message of {} bytes is over the {} KiB limit for peers",
+                body.len(),
+                PEER_MAX_BODY / 1024
+            )));
+        }
+        let out = PeerOut {
+            id: new_ulid(),
+            peer: q.peer.id.clone(),
+            peer_name: q.peer.name.clone(),
+            sender: q.sender.to_string(),
+            recipient: q.recipient.to_string(),
+            project: q.project.unwrap_or_default().to_string(),
+            body,
+            at: now(),
+            seq: 0,
+            status: "queued".into(),
+            reason: String::new(),
+        };
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO peer_outbox (id, peer, peer_name, sender, recipient, project, body, at, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![
+                    out.id,
+                    out.peer,
+                    out.peer_name,
+                    out.sender,
+                    out.recipient,
+                    out.project,
+                    out.body,
+                    out.at
+                ],
+            )
+            .ctx("peer queue")?;
+            tx_emit(
+                tx,
+                "peer.queued",
+                None,
+                Some(&out.sender),
+                &json!({"id": out.id, "peer": out.peer_name, "to": out.recipient}),
+            )?;
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// One row by envelope id.
+    pub fn peer_get(&self, id: &str) -> Result<Option<PeerOut>> {
+        self.read(|tx| {
+            tx.query_row(
+                &format!("SELECT {COLS} FROM peer_outbox WHERE id = ?1"),
+                [id],
+                row,
+            )
+            .optional()
+            .ctx("peer get")
+        })
+    }
+
+    /// The rows for `peer` still waiting for an ack (`queued`, `sent`):
+    /// numbered ones by seq first, then the rest oldest first.
+    pub fn peer_pending(&self, peer: &str) -> Result<Vec<PeerOut>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare(&format!(
+                    "SELECT {COLS} FROM peer_outbox
+                     WHERE peer = ?1 AND status IN ('queued', 'sent')
+                     ORDER BY seq = 0, seq, at, rowid"
+                ))
+                .ctx("peer pending")?;
+            let rows = st.query_map([peer], row).ctx("peer pending")?;
+            rows.collect::<rusqlite::Result<_>>().ctx("peer pending")
+        })
+    }
+
+    /// Every peer with a waiting row (the daemon dials those).
+    pub fn peer_waiting(&self) -> Result<Vec<String>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT DISTINCT peer FROM peer_outbox WHERE status IN ('queued', 'sent')")
+                .ctx("peer waiting")?;
+            let rows = st.query_map([], |r| r.get(0)).ctx("peer waiting")?;
+            rows.collect::<rusqlite::Result<_>>().ctx("peer waiting")
+        })
+    }
+
+    /// The highest seq ever given to a row for `peer` (0: none).
+    pub fn peer_max_seq(&self, peer: &str) -> Result<u64> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM peer_outbox WHERE peer = ?1",
+                [peer],
+                |r| r.get::<_, i64>(0),
+            )
+            .ctx("peer max seq")
+        })
+        .map(|v| u64::try_from(v).unwrap_or(0))
+    }
+
+    /// Numbers a queued row for the link (`sent`). False when it is not
+    /// queued any more.
+    pub fn peer_number(&self, id: &str, seq: u64) -> Result<bool> {
+        let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE peer_outbox SET seq = ?2, status = 'sent', updated = ?3
+                 WHERE id = ?1 AND status = 'queued'",
+                params![id, seq, now()],
+            )
+            .ctx("peer number")
+            .map(|n| n > 0)
+        })
+    }
+
+    /// The peer answered `status` (`delivered` or a refusal code) for
+    /// envelope `id`: settles a waiting row and records `peer.delivered` or
+    /// `peer.refused`. The row as settled; `None` when it was not waiting.
+    pub fn peer_settle(&self, peer: &str, id: &str, status: &str) -> Result<Option<PeerOut>> {
+        let delivered = status == "delivered";
+        let (st, reason) = if delivered {
+            ("delivered", "")
+        } else {
+            ("refused", status)
+        };
+        self.settle(peer, Some(id), st, reason).map(|mut v| v.pop())
+    }
+
+    /// The peer is gone (removed here, or it removed us): refuses every
+    /// waiting row with `why`. The rows refused.
+    pub fn peer_drop(&self, peer: &str, why: &str) -> Result<Vec<PeerOut>> {
+        self.settle(peer, None, "refused", why)
+    }
+
+    fn settle(
+        &self,
+        peer: &str,
+        id: Option<&str>,
+        status: &str,
+        reason: &str,
+    ) -> Result<Vec<PeerOut>> {
+        self.write(|tx| {
+            let mut rows: Vec<PeerOut> = {
+                let mut st = tx
+                    .prepare(&format!(
+                        "SELECT {COLS} FROM peer_outbox
+                         WHERE peer = ?1 AND (?2 IS NULL OR id = ?2)
+                           AND status IN ('queued', 'sent')
+                         ORDER BY rowid"
+                    ))
+                    .ctx("peer settle")?;
+                let r = st.query_map(params![peer, id], row).ctx("peer settle")?;
+                r.collect::<rusqlite::Result<_>>().ctx("peer settle")?
+            };
+            let kind = if status == "delivered" {
+                "peer.delivered"
+            } else {
+                "peer.refused"
+            };
+            for r in &mut rows {
+                tx.execute(
+                    "UPDATE peer_outbox SET status = ?2, reason = ?3, updated = ?4 WHERE id = ?1",
+                    params![r.id, status, reason, now()],
+                )
+                .ctx("peer settle")?;
+                r.status = status.into();
+                r.reason = reason.into();
+                let mut data = json!({"id": r.id, "peer": r.peer_name, "to": r.recipient});
+                if !reason.is_empty() {
+                    data["reason"] = reason.into();
+                }
+                tx_emit(tx, kind, None, Some(&r.sender), &data)?;
+            }
+            Ok(rows)
+        })
+    }
+
+    /// Queued (waiting), delivered and refused counts per peer.
+    pub fn peer_counts(&self) -> Result<Vec<PeerCount>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare(
+                    "SELECT peer, MAX(peer_name),
+                        SUM(status IN ('queued', 'sent')),
+                        SUM(status = 'delivered'),
+                        SUM(status = 'refused')
+                     FROM peer_outbox GROUP BY peer ORDER BY MAX(peer_name)",
+                )
+                .ctx("peer counts")?;
+            let n = |v: i64| u64::try_from(v).unwrap_or(0);
+            let rows = st
+                .query_map([], |r| {
+                    Ok(PeerCount {
+                        peer: r.get(0)?,
+                        peer_name: r.get(1)?,
+                        queued: n(r.get(2)?),
+                        delivered: n(r.get(3)?),
+                        refused: n(r.get(4)?),
+                    })
+                })
+                .ctx("peer counts")?;
+            rows.collect::<rusqlite::Result<_>>().ctx("peer counts")
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(s: &str) -> Result<PeerAddr> {
+        parse_peer_addr(s).expect("has @")
+    }
+
+    #[test]
+    fn addresses_parse_strictly() {
+        assert!(parse_peer_addr("lead").is_none());
+        assert!(parse_peer_addr("*").is_none());
+        let a = addr("lead@a").unwrap();
+        assert_eq!(
+            (a.name.as_str(), a.peer.as_str(), a.project),
+            ("lead", "a", None)
+        );
+        let a = addr("*@lab/api").unwrap();
+        assert_eq!(
+            (a.name.as_str(), a.peer.as_str(), a.project.as_deref()),
+            ("*", "lab", Some("api"))
+        );
+        assert_eq!(a.to_string(), "*@lab/api");
+        for bad in [
+            "@a",
+            "lead@",
+            "lead@a/",
+            "lead@/api",
+            "le ad@a",
+            "lead@a@b",
+            "lead@a/x/y",
+            "lead@../x",
+            "lead@a/..",
+            "..@a",
+            "w*@a",
+            "lead@*",
+            "lead@a/*",
+            "lead@a\\b",
+        ] {
+            assert!(addr(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn peers_resolve_by_id_name_or_prefix() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("peers.json");
+        assert!(load_peers(&f).is_empty());
+        std::fs::write(
+            &f,
+            r#"{"peers":[
+              {"id":"abcdef01","name":"lab","granted":"read-only","received":"control","added":1},
+              {"id":"abcdff02","name":"ci","added":1,"revoked_by_peer":true},
+              {"id":"99990000","name":"old","added":1,"expires":5}]}"#,
+        )
+        .unwrap();
+        let p = load_peers(&f);
+        assert_eq!(find_peer(&p, "lab").unwrap().id, "abcdef01");
+        assert_eq!(find_peer(&p, "abcdff02").unwrap().name, "ci");
+        assert_eq!(find_peer(&p, "abcde").unwrap().name, "lab");
+        assert!(find_peer(&p, "abcd").is_err(), "ambiguous prefix");
+        assert!(find_peer(&p, "nobody").is_err());
+        assert!(find_peer(&p, "lab").unwrap().active(10));
+        assert!(!find_peer(&p, "ci").unwrap().active(10));
+        assert!(!find_peer(&p, "old").unwrap().active(10));
+    }
+
+    #[test]
+    fn outbox_lifecycle_and_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        let p = PeerRef {
+            id: "host-a".into(),
+            name: "a".into(),
+            expires: None,
+            revoked_by_peer: false,
+            projects: vec![],
+        };
+        let q = |to: &str| {
+            l.peer_queue(&PeerQueue {
+                peer: &p,
+                sender: "worker-2",
+                recipient: to,
+                project: None,
+                body: "hi",
+            })
+            .unwrap()
+        };
+        let (m1, m2, m3) = (q("lead"), q("ghost"), q("lead"));
+        assert_ne!(m1.id, m2.id);
+        assert_eq!(l.peer_waiting().unwrap(), ["host-a"]);
+        assert!(l.peer_number(&m1.id, 1).unwrap());
+        assert!(!l.peer_number(&m1.id, 7).unwrap(), "numbered once");
+        assert_eq!(l.peer_max_seq("host-a").unwrap(), 1);
+        let ids: Vec<String> = l
+            .peer_pending("host-a")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, [m1.id.clone(), m2.id.clone(), m3.id.clone()]);
+        assert_eq!(
+            l.peer_settle("host-a", &m1.id, "delivered")
+                .unwrap()
+                .unwrap()
+                .status,
+            "delivered"
+        );
+        assert!(
+            l.peer_settle("host-a", &m1.id, "delivered")
+                .unwrap()
+                .is_none(),
+            "acks are final"
+        );
+        let r = l
+            .peer_settle("host-a", &m2.id, "unknown_agent")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.reason.as_str()),
+            ("refused", "unknown_agent")
+        );
+        assert_eq!(l.peer_drop("host-a", "peer removed").unwrap().len(), 1);
+        let c = l.peer_counts().unwrap();
+        assert_eq!(
+            (
+                c[0].peer_name.as_str(),
+                c[0].queued,
+                c[0].delivered,
+                c[0].refused
+            ),
+            ("a", 0, 1, 2)
+        );
+        assert!(l.peer_waiting().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ulids_are_unique_and_sortable() {
+        let a: Vec<String> = (0..200).map(|_| new_ulid()).collect();
+        let mut s = a.clone();
+        s.sort();
+        s.dedup();
+        assert_eq!(s.len(), 200);
+        assert!(a.iter().all(|u| u.len() == 26));
+    }
+}

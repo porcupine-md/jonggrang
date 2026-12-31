@@ -35,6 +35,7 @@ mod tools_handoff;
 mod tools_lease;
 mod tools_note;
 mod tools_pane;
+mod tools_peer;
 pub mod tools_review;
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -932,6 +933,9 @@ impl Server<'_> {
         let my_id = self.me_id()?;
         let to = req_str(args, "to")?;
         let body = req_str(args, "message")?;
+        if let Some(addr) = jg_core::peermsg::parse_peer_addr(&to) {
+            return self.link_send_peer(addr.map_err(fmt_err)?, &body);
+        }
         let broadcast = to == BROADCAST;
         // Recipients by id; `to` may be an id, a name or an alias.
         let to_id = canon_agent(self.ledger, &to);
@@ -1008,7 +1012,8 @@ impl Server<'_> {
 
     fn link_list(&self) -> ToolOut {
         let agents = self.ledger.list_agents().map_err(fmt_err)?;
-        if agents.is_empty() {
+        let peers = self.peer_rows();
+        if agents.is_empty() && peers.is_empty() {
             return Ok("no agents registered".into());
         }
         let rt = self.probe.and_then(|p| p());
@@ -1031,6 +1036,7 @@ impl Server<'_> {
             }
             rows.push(row);
         }
+        rows.extend(peers);
         Ok(pretty(&Value::Array(rows)))
     }
 
@@ -1405,7 +1411,7 @@ fn core_tool_defs() -> Vec<Value> {
             "link_send",
             "Send a message to another agent (e.g. to ask for a file another task leases, or to hand over information).",
             json!({
-                "to": {"type": "string", "description": "Recipient agent name (or id or former name), e.g. \"worker-2\" or \"lead\" (see link_list); \"*\" sends one copy to every other agent."},
+                "to": {"type": "string", "description": "Recipient agent name (or id or former name), e.g. \"worker-2\" or \"lead\" (see link_list); \"*\" sends one copy to every other agent. An agent on a paired server: \"name@peer\", \"*@peer\" or \"name@peer/project\" (store and forward)."},
                 "message": {"type": "string", "description": "Message text. Be specific and self-contained."},
             }),
             &["to", "message"],
@@ -1418,7 +1424,7 @@ fn core_tool_defs() -> Vec<Value> {
         ),
         tool(
             "link_list",
-            "List agents with role, status, current task and context use.",
+            "List agents with role, status, current task and context use, then paired servers (peers) with their queued/delivered/refused message counts (a peer's agents are not shared).",
             json!({}),
             &[],
         ),
@@ -1478,6 +1484,8 @@ mod tests_operator_plan;
 mod tests_operator_sessions;
 #[cfg(test)]
 mod tests_pane;
+#[cfg(test)]
+mod tests_peer;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]

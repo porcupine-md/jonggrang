@@ -4,11 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The tunnel daemon's ledger-backed peer outbox and inbox (`jg_link::peer`).
+peer = ["dep:jg-core", "dep:jg-hook", "dep:jg-tunnel", "dep:anyhow"]
+
 [dependencies]
 jg-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
+jg-core = { workspace = true, optional = true }
+jg-hook = { workspace = true, optional = true }
+jg-tunnel = { path = "../jg-tunnel", optional = true }
+anyhow = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Run the `peer` module tests with a plain `cargo test -p jg-link`.
+jg-link = { path = ".", features = ["peer"] }

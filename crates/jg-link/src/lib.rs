@@ -10,6 +10,9 @@ pub const BATCH_MAX_MSGS: usize = 20;
 /// pi-link batch cap: total body chars per batch (also the max single body).
 pub const BATCH_MAX_CHARS: usize = 16000;
 
+#[cfg(feature = "peer")]
+pub mod peer;
+
 pub struct SqliteInbox {
     conn: Mutex<Connection>,
 }
@@ -98,7 +101,9 @@ impl SqliteInbox {
                     sender TEXT, recipient TEXT, body TEXT, at INTEGER,
                     read INTEGER DEFAULT 0);
                  CREATE INDEX IF NOT EXISTS messages_recipient_read
-                    ON messages(recipient, read);",
+                    ON messages(recipient, read);
+                 CREATE TABLE IF NOT EXISTS peer_seen(
+                    id TEXT PRIMARY KEY, at INTEGER NOT NULL);",
             )
         };
         let mut tries = 0;
@@ -246,6 +251,78 @@ impl SqliteInbox {
         let mut v: Vec<Message> = rows.collect::<rusqlite::Result<_>>().map_err(db)?;
         v.reverse();
         Ok(v)
+    }
+}
+
+/// What [`SqliteInbox::deliver_peer`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerDelivery {
+    /// Stored for these message ids (`dup`: this envelope id was stored
+    /// before, nothing new written).
+    Delivered { ids: Vec<i64>, dup: bool },
+    /// No agent here by that name (or no agent at all for `*`).
+    UnknownAgent,
+}
+
+/// How long a delivered envelope id is remembered (the peer stream's
+/// 7-day dedupe window).
+pub const PEER_SEEN_SECS: i64 = 7 * 86_400;
+
+impl SqliteInbox {
+    /// Writes a message that came from a paired server: `from` is
+    /// `name@peer`, `to` an agent here (id, name or alias) or `*` (each
+    /// agent). Idempotent on `envelope_id`, across restarts.
+    pub fn deliver_peer(
+        &self,
+        envelope_id: &str,
+        from: &str,
+        to: &str,
+        body: &str,
+    ) -> Result<PeerDelivery> {
+        let at = now();
+        let mut conn = self.conn();
+        let all = agents(&conn);
+        let tx = conn.transaction().map_err(db)?;
+        tx.execute("DELETE FROM peer_seen WHERE at < ?1", [at - PEER_SEEN_SECS])
+            .map_err(db)?;
+        let seen: bool = tx
+            .prepare("SELECT 1 FROM peer_seen WHERE id = ?1")
+            .and_then(|mut s| s.exists([envelope_id]))
+            .map_err(db)?;
+        if seen {
+            return Ok(PeerDelivery::Delivered {
+                ids: vec![],
+                dup: true,
+            });
+        }
+        let to_ids: Vec<String> = if to == BROADCAST {
+            all.iter().map(|a| a.0.clone()).collect()
+        } else {
+            let id = resolve(&all, to);
+            all.iter()
+                .filter(|a| a.0 == id)
+                .map(|a| a.0.clone())
+                .collect()
+        };
+        if to_ids.is_empty() {
+            return Ok(PeerDelivery::UnknownAgent);
+        }
+        let mut ids = Vec::new();
+        for to_id in &to_ids {
+            tx.execute(
+                "INSERT INTO messages(sender, recipient, body, at, read) VALUES (?1, ?2, ?3, ?4, 0)",
+                params![from, to_id, body, at],
+            )
+            .map_err(db)?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.execute(
+            "INSERT INTO peer_seen(id, at) VALUES (?1, ?2)",
+            params![envelope_id, at],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(PeerDelivery::Delivered { ids, dup: false })
     }
 }
 

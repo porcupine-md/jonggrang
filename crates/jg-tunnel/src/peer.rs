@@ -148,6 +148,18 @@ impl Peer {
     pub fn in_scope(&self, project: &str) -> bool {
         valid_project(project) && self.projects.iter().any(|p| p == project)
     }
+
+    /// The project an envelope's `project` names here: itself, or for an
+    /// empty one (`name@peer` without `/project`) the only project in
+    /// scope. `None`: out of scope, or more than one project to pick from.
+    pub fn scope_project(&self, project: &str) -> Option<String> {
+        match (project, self.projects.as_slice()) {
+            ("", [only]) if valid_project(only) => Some(only.clone()),
+            ("", _) => None,
+            (p, _) if self.in_scope(p) => Some(p.to_string()),
+            _ => None,
+        }
+    }
 }
 
 /// A project name as a peer may give it: no path tricks.
@@ -679,7 +691,7 @@ impl PeerState {
                 Some(AckStatus::TooLarge)
             } else if env.kind == "task_offer" && peer.granted != PeerMode::Control {
                 Some(AckStatus::Mode)
-            } else if !peer.in_scope(&env.project) {
+            } else if peer.scope_project(&env.project).is_none() {
                 Some(AckStatus::OutOfScope)
             } else if env.kind == "task_offer" {
                 st.offers.prune(now_i, hour);
@@ -698,7 +710,14 @@ impl PeerState {
                 None
             }
         };
-        status.unwrap_or_else(|| inbox.deliver(peer, env))
+        status.unwrap_or_else(|| match peer.scope_project(&env.project) {
+            Some(p) if p != env.project => {
+                let mut env = env.clone();
+                env.project = p;
+                inbox.deliver(peer, &env)
+            }
+            _ => inbox.deliver(peer, env),
+        })
     }
 
     /// Takes one received envelope; returns the acks to send, in order.
