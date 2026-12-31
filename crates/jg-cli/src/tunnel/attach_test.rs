@@ -65,6 +65,7 @@ impl Sandbox {
             std::fs::create_dir_all(&real).unwrap();
             std::os::unix::fs::symlink(&real, base.join(d).join("candi")).unwrap();
         }
+        let bin = pin_binary(&bin, &id, &base);
         Sandbox {
             base,
             bin,
@@ -123,6 +124,45 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = self.host(&["runtime", "--session", &self.session, "server", "stop"]);
         let _ = std::fs::remove_dir_all(&self.base);
+        if self.bin.parent().and_then(|d| d.file_name()) == Some(PIN_DIR.as_ref()) {
+            let _ = std::fs::remove_file(&self.bin);
+        }
+    }
+}
+
+/// Where [`pin_binary`] hard-links its copies, beside the built binary.
+const PIN_DIR: &str = "jg-test-bins";
+
+/// A private, stable path to `bin` for this sandbox. A concurrent `cargo
+/// build` replaces `target/debug/jonggrang` (unlink, then link the new
+/// one), so spawning it by name mid-test can fail with ENOENT or ETXTBSY.
+/// A hard link beside it (same filesystem, no copy of the ~300 MB file)
+/// keeps the inode this test started with; a copy into `fallback` is used
+/// when linking fails. Waits up to 2 minutes for a rebuild to put the
+/// binary back.
+fn pin_binary(bin: &std::path::Path, id: &str, fallback: &std::path::Path) -> PathBuf {
+    let start = Instant::now();
+    loop {
+        if bin.is_file() {
+            if let Some(dir) = bin.parent().map(|d| d.join(PIN_DIR)) {
+                let to = dir.join(format!("jonggrang-{id}"));
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::remove_file(&to);
+                if std::fs::hard_link(bin, &to).is_ok() {
+                    return to;
+                }
+            }
+            let to = fallback.join("jonggrang");
+            if std::fs::copy(bin, &to).is_ok() {
+                return to;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "{} is missing or unreadable (a cargo build replacing it?)",
+            bin.display()
+        );
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

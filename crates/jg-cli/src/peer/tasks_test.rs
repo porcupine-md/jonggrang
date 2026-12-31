@@ -158,7 +158,8 @@ fn new_task(id: &str) -> NewTask {
 }
 
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
-    for _ in 0..300 {
+    // 30 s: these run beside the whole suite on loaded machines.
+    for _ in 0..600 {
         if f() {
             return;
         }
@@ -227,12 +228,13 @@ async fn peer_tasks_offer_accept_refuse_auto_and_revoke_across_two_servers() {
     })
     .await;
     assert!(a.ledger().get_task("users-schema").is_err());
-    let told = a.unread("lead");
-    assert!(
-        told.iter()
-            .any(|m| m.contains("b/users-schema") && m.contains("`true`")),
-        "{told:?}"
-    );
+    // The lead's message is sent after the offer row is stored.
+    until("alpha's lead told of the offer", || {
+        a.unread("lead")
+            .iter()
+            .any(|m| m.contains("b/users-schema") && m.contains("`true`"))
+    })
+    .await;
 
     let (_, task) = accept(&a.root, "b/users-schema", "user").unwrap();
     assert_eq!(task.id, "users-schema");
@@ -253,8 +255,11 @@ async fn peer_tasks_offer_accept_refuse_auto_and_revoke_across_two_servers() {
     assert!(gate.passed, "{gate:?}");
     assert_eq!(done.status, TaskStatus::Done);
 
+    // The peer sends `task_event` (status done) and `task_result` as two
+    // envelopes: the proxy can read `done` before its result lands.
     until("result on beta", || {
-        b.proxy("users-schema@a").status == "done"
+        let p = b.proxy("users-schema@a");
+        p.status == "done" && p.result.is_some()
     })
     .await;
     let p = b.proxy("users-schema@a");
