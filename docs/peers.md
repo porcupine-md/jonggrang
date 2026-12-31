@@ -334,6 +334,29 @@ A new stream kind over the existing tunnel, both transports:
   `task_event`, `task_result`, `board_get`, `board` (phase 2).
 - Flow control: at most 64 unacked envelopes in flight.
 
+The pairing exchange rides the tunnel's `pair` stream (iroh, or lite on
+port 7394), one JSON line each step, B being the side that runs `peer add`:
+
+1. B → A: `{"code": "ABCD-EFGH", "name": "b", "peer": true}`. Only a peer
+   invite's code matches a request with `peer`, and only a device offer's
+   code matches one without it. A mismatch counts as a wrong code (same rate
+   limits).
+2. A's user approves. A → B:
+   `{"ok": true, "peer": true, "mode": "control", "host": "<A's id>", "name": "a", "iroh": "jgt1…", "lite": ["10.0.0.5:7394"]}`
+   (or `{"ok": false, "peer": true, "error": "…"}`).
+3. B's user decides what A may do on B. B → A:
+   `{"ok": true, "granted": "read-only", "iroh": "jgt1…", "lite": […]}`
+   (or `{"ok": false, "error": "…"}`, and A saves nothing).
+4. A saves its `peers.json` row for B and answers `{"ok": true}`. Then B
+   saves its row for A.
+
+A daemon dials a peer when it has queued envelopes for it and no link is
+up: iroh first (the saved ticket, else by id alone), then lite when lite
+addresses are saved, unless `transport` pins one. A failed dial is retried
+with backoff from 1 s up to 60 s. On every tick (2 s) the daemon re-reads
+`peers.json`: a removed or expired peer's link closes with `revoked`, and a
+peer whose mode or scope changed is closed with `mode changed`.
+
 ## Security
 
 - **Who can talk.** Only keys in `peers.json`, paired with a code and a

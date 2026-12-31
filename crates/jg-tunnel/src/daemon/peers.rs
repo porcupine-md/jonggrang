@@ -1,0 +1,1029 @@
+//! Peers in the daemon (design: `docs/peers.md`): the peer pairing
+//! exchange on the pair stream, serving the peer stream (iroh on
+//! [`PEER_ALPN`], and lite), one live link per peer, `peers.json` reloads
+//! that close the links of removed or changed peers, and the dialer that
+//! reaches each peer with queued envelopes (with backoff).
+//!
+//! Pairing, one code exchange for both directions:
+//!
+//! 1. B → A: [`PeerPairRequest`] (`{code, name, peer: true}`) on the pair
+//!    stream. The code must belong to a peer offer
+//!    ([`Daemon::offer_peer_pair`]); a tunnel device offer does not match.
+//! 2. A's user approves B ([`super::Approval`] with `peer: true`).
+//! 3. A → B: [`PeerPairReply`]: what B may do on A, A's host id, name and
+//!    addresses.
+//! 4. B's user is asked what A may do on B (the `decide` callback); B → A:
+//!    [`PeerGrant`] with that mode and B's addresses.
+//! 5. A writes its `peers.json` row for B, A → B: [`PeerSaved`]; then B
+//!    writes its row for A.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{anyhow, bail, Context, Result};
+use iroh::endpoint::{Connection, VarInt};
+use iroh::{EndpointAddr, EndpointId};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{oneshot, Notify};
+
+use super::{mtime, Answer, Approval, Daemon, CLOSE_DONE, CLOSE_REFUSED, CLOSE_SHUTDOWN};
+use crate::mode::Mode;
+use crate::peer::{
+    accept_iroh, check_peer_alpn, clean_peer_name, open_iroh, peers_path, run_link, write_header,
+    AckStatus, Backoff, Envelope, Hello, Inbox, LinkCtx, LinkEnd, Links, MemOutbox, Outbox, Peer,
+    PeerMode, PeerState, PeerStore, PEER_ALPN,
+};
+use crate::store::{now, Event};
+use crate::{wire, StreamKind, Ticket, Tunnel};
+
+/// How long a dial (connect and stream open) may take.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a link waits for the other side to read its bye.
+const BYE_GRACE: Duration = Duration::from_secs(2);
+/// How long the pairing side waits for the other user's answer.
+const PAIR_ANSWER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Most lite addresses kept from a pairing.
+const MAX_LITE_ADDRS: usize = 8;
+
+// ---- where envelopes come from and go to ----------------------------------------
+
+/// The daemon's peer outbox and inbox ([`DaemonConfig::peer_io`](super::DaemonConfig)).
+/// The messages layer backs them with the project ledger; the default is
+/// in memory ([`MemOutbox`], [`MemInbox`]).
+#[derive(Clone)]
+pub struct PeerIo {
+    pub outbox: Arc<dyn Outbox>,
+    pub inbox: Arc<dyn Inbox>,
+    /// Woken when the outbox queued something (every link waits on it).
+    pub wake: Arc<Notify>,
+}
+
+impl PeerIo {
+    /// In-memory outbox and inbox; the inbox is returned too (tests).
+    pub fn memory() -> (PeerIo, Arc<MemOutbox>, Arc<MemInbox>) {
+        let outbox = Arc::new(MemOutbox::default());
+        let inbox = Arc::new(MemInbox::default());
+        let io = PeerIo {
+            outbox: outbox.clone(),
+            inbox: inbox.clone(),
+            wake: outbox.wake.clone(),
+        };
+        (io, outbox, inbox)
+    }
+}
+
+impl Default for PeerIo {
+    fn default() -> Self {
+        PeerIo::memory().0
+    }
+}
+
+impl std::fmt::Debug for PeerIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PeerIo")
+    }
+}
+
+/// An in-memory [`Inbox`]: keeps what it got (once per envelope id).
+#[derive(Default)]
+pub struct MemInbox {
+    /// `(peer id, envelope)` in delivery order.
+    pub got: Mutex<Vec<(String, Envelope)>>,
+}
+
+impl Inbox for MemInbox {
+    fn deliver(&self, peer: &Peer, env: &Envelope) -> AckStatus {
+        let mut g = self.got.lock().unwrap();
+        if !g.iter().any(|(_, e)| e.id == env.id) {
+            g.push((peer.id.clone(), env.clone()));
+        }
+        AckStatus::Delivered
+    }
+}
+
+/// This machine's name as a peer name (the hostname, cleaned), or
+/// `jonggrang`.
+pub fn local_name() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .unwrap_or_default();
+    let host = host.trim().split('.').next().unwrap_or("");
+    peer_name_from(host, "jonggrang")
+}
+
+/// A peer name from any text: lower case, other characters as `-`, at
+/// most 32; `fallback` when nothing is left.
+fn peer_name_from(text: &str, fallback: &str) -> String {
+    let n: String = text
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(32)
+        .collect();
+    let n = n.trim_matches('-').to_string();
+    clean_peer_name(&n).unwrap_or_else(|_| fallback.to_string())
+}
+
+// ---- the daemon's peer state ----------------------------------------------------------
+
+/// A dial in progress or waiting for its backoff.
+#[derive(Default)]
+struct Dial {
+    busy: bool,
+    backoff: Backoff,
+    next: Option<Instant>,
+}
+
+/// The daemon's peers: `peers.json`, the live links, per-peer state.
+pub(crate) struct PeerHub {
+    store: Mutex<(PeerStore, Option<SystemTime>)>,
+    links: Links,
+    /// The row each live link started with, and its token.
+    started: Mutex<HashMap<String, (u64, Peer)>>,
+    states: Mutex<HashMap<String, Arc<PeerState>>>,
+    dials: Mutex<HashMap<String, Dial>>,
+}
+
+impl PeerHub {
+    pub(crate) fn load(path: &Path) -> Result<PeerHub> {
+        Ok(PeerHub {
+            store: Mutex::new((PeerStore::load(path)?, mtime(path))),
+            links: Links::default(),
+            started: Mutex::new(HashMap::new()),
+            states: Mutex::new(HashMap::new()),
+            dials: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+// ---- the pairing exchange --------------------------------------------------------------
+
+/// B's first line on the pair stream: a tunnel [`wire::PairRequest`] plus
+/// `peer`. A device sends no `peer` (false).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerPairRequest {
+    pub code: String,
+    /// What A should call B.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peer: bool,
+}
+
+/// A → B after A's user decided.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerPairReply {
+    pub ok: bool,
+    /// Always true: tells a peer reply from a device one.
+    #[serde(default)]
+    pub peer: bool,
+    /// What B may do on A.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PeerMode>,
+    /// Unix seconds the pairing ends (`None`: never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    /// A's host id.
+    #[serde(default)]
+    pub host: String,
+    /// A's own name (a suggestion; B names A itself).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl PeerPairReply {
+    fn refused(why: impl Into<String>) -> Self {
+        PeerPairReply {
+            peer: true,
+            error: Some(why.into()),
+            ..Default::default()
+        }
+    }
+}
+
+/// B → A: what B's user lets A do on B, and B's addresses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerGrant {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<PeerMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A → B: A saved its row (or why not).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSaved {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What `peer add` sends and saves on B.
+#[derive(Debug, Clone, Default)]
+pub struct PeerJoin {
+    /// The one-time code from `peer invite`.
+    pub code: String,
+    /// What A should call us.
+    pub name_there: String,
+    /// What we call A (`name@peer` here).
+    pub name_here: String,
+    /// Our iroh ticket for A to dial us (`None`: by id alone).
+    pub iroh: Option<String>,
+    /// Our lite addresses for A to dial us.
+    pub lite: Vec<String>,
+    /// A's lite addresses we were given (`peer add --lite`), dialed first.
+    pub peer_lite: Vec<String>,
+    /// A's iroh ticket we were given.
+    pub peer_iroh: Option<String>,
+    /// `iroh` or `lite` to pin a transport for A.
+    pub transport: Option<String>,
+}
+
+/// What A offered, shown to B's user before B grants anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offered {
+    /// A's host id.
+    pub host: String,
+    /// A's own name.
+    pub name: String,
+    /// What we may do on A.
+    pub mode: PeerMode,
+    pub expires: Option<u64>,
+}
+
+/// B's user's answer: what A may do here, in which projects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub granted: PeerMode,
+    pub projects: Vec<String>,
+}
+
+fn clean_addrs(v: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in v {
+        let a = a.trim().to_string();
+        if !a.is_empty() && a.len() <= 128 && !a.chars().any(char::is_control) && !out.contains(&a)
+        {
+            out.push(a);
+        }
+        if out.len() >= MAX_LITE_ADDRS {
+            break;
+        }
+    }
+    out
+}
+
+/// A ticket whose id is `id`, else `None`.
+fn ticket_for(t: Option<String>, id: &str) -> Option<String> {
+    let t = t?;
+    let ok = Ticket::decode(&t).is_ok_and(|k| k.id().to_string() == id);
+    ok.then_some(t)
+}
+
+fn mode_of(m: PeerMode) -> Mode {
+    match m {
+        PeerMode::ReadOnly => Mode::ReadOnly,
+        PeerMode::Control => Mode::Control,
+    }
+}
+
+/// A's side of a peer pairing on the pair stream, after the request line
+/// (any transport). Writes `peers.json` only after both humans said yes.
+pub(crate) async fn host_pair<R, W>(
+    d: &Daemon,
+    from: EndpointId,
+    req: PeerPairRequest,
+    r: &mut R,
+    w: &mut W,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let id = from.to_string();
+    let refuse = |why: &str| {
+        d.log(
+            Event::new("refuse")
+                .device(&id)
+                .name(&req.name)
+                .kind("peer")
+                .reason(format!("peer pairing: {why}")),
+        );
+    };
+    let claim = match d.claim_offer(from, &req.code, true) {
+        Ok(c) => c,
+        Err(why) => {
+            refuse(&why);
+            let _ = wire::write_json(w, &PeerPairReply::refused(why)).await;
+            return;
+        }
+    };
+    let (offer, _, expires, peer_offer, tx) = claim;
+    let (granted, projects) = peer_offer.unwrap_or_default();
+    let name = {
+        let n = peer_name_from(&req.name, "peer");
+        let store = d.inner.peers.store.lock().unwrap().0.clone();
+        if store.peers.iter().any(|p| p.name == n && p.id != id) {
+            peer_name_from(&format!("{n}-{}", &id[..6.min(id.len())]), "peer")
+        } else {
+            n
+        }
+    };
+    let (otx, orx) = oneshot::channel();
+    let asked = tx
+        .send(Approval {
+            device: id.clone(),
+            name: name.clone(),
+            mode: mode_of(granted),
+            expires,
+            peer: true,
+            projects: projects.clone(),
+            respond: otx,
+        })
+        .await
+        .is_ok();
+    let answer = if !asked {
+        Answer::Deny("nobody on the host to approve the pairing".into())
+    } else {
+        match tokio::time::timeout(d.inner.cfg.approve_timeout, orx).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(_)) => Answer::Deny("nobody on the host to approve the pairing".into()),
+            Err(_) => Answer::Deny("timed out waiting for the host's approval".into()),
+        }
+    };
+    d.cancel_offer(offer);
+    if let Answer::Deny(why) = answer {
+        refuse(&why);
+        let _ = wire::write_json(w, &PeerPairReply::refused(why)).await;
+        return;
+    }
+    let expires_at = expires.map(|e| now() + e);
+    let reply = PeerPairReply {
+        ok: true,
+        peer: true,
+        mode: Some(granted),
+        expires: expires_at,
+        host: d.id().to_string(),
+        name: d.inner.cfg.peer_name.clone(),
+        iroh: Some(d.ticket().encode()),
+        lite: d.lite_dial_addrs().iter().map(|a| a.to_string()).collect(),
+        error: None,
+    };
+    if wire::write_json(w, &reply).await.is_err() {
+        return;
+    }
+    let grant: PeerGrant = match tokio::time::timeout(PAIR_ANSWER_TIMEOUT, wire::read_json(r)).await
+    {
+        Ok(Ok(g)) => g,
+        _ => return refuse("no answer from the other side"),
+    };
+    let received = match (grant.ok, grant.granted) {
+        (true, Some(m)) => m,
+        _ => {
+            let why = grant.error.unwrap_or_else(|| "declined".into());
+            return refuse(&format!("the other side declined: {why}"));
+        }
+    };
+    let peer = Peer {
+        id: id.clone(),
+        name: name.clone(),
+        iroh: ticket_for(grant.iroh, &id),
+        lite: clean_addrs(grant.lite),
+        transport: None,
+        granted,
+        received,
+        projects,
+        added: now(),
+        expires: expires_at,
+        revoked_by_peer: false,
+    };
+    let saved = PeerStore::update(&peers_path(&d.inner.cfg.dir), |s| s.upsert(peer));
+    let reply = match saved {
+        Ok(()) => {
+            let _ = d.reload_peers();
+            d.log(
+                Event::new("pair")
+                    .device(&id)
+                    .name(&name)
+                    .kind("peer")
+                    .reason(format!("granted {granted}, received {received}")),
+            );
+            PeerSaved {
+                ok: true,
+                error: None,
+            }
+        }
+        Err(e) => {
+            let why = format!("host could not save the peer: {e:#}");
+            refuse(&why);
+            PeerSaved {
+                ok: false,
+                error: Some(why),
+            }
+        }
+    };
+    let _ = wire::write_json(w, &reply).await;
+    let _ = w.flush().await;
+}
+
+/// B's side of a peer pairing over an open pair stream to A (`host`: A's
+/// authenticated id), after the stream header: sends the request, asks
+/// `decide` what A may do here, and saves the row for A in `peers`.
+pub async fn pair_over<R, W, F, Fut>(
+    r: R,
+    mut w: W,
+    host: &str,
+    join: &PeerJoin,
+    decide: F,
+    peers: &Path,
+) -> Result<Peer>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: FnOnce(Offered) -> Fut,
+    Fut: Future<Output = std::result::Result<Decision, String>>,
+{
+    let name_here = clean_peer_name(&join.name_here)?;
+    let mut r = BufReader::new(r);
+    wire::write_json(
+        &mut w,
+        &PeerPairRequest {
+            code: join.code.clone(),
+            name: join.name_there.clone(),
+            peer: true,
+        },
+    )
+    .await?;
+    let reply: PeerPairReply = wire::read_json(&mut r)
+        .await
+        .context("reading the other server's answer")?;
+    if !reply.peer {
+        bail!("that code is a tunnel device pairing, not a peer invite (`jonggrang peer invite`)");
+    }
+    if !reply.ok {
+        bail!(
+            "the other server refused: {}",
+            reply.error.unwrap_or_else(|| "no reason given".into())
+        );
+    }
+    if reply.host != host {
+        bail!("the other server answered with another host id");
+    }
+    let mode = reply
+        .mode
+        .ok_or_else(|| anyhow!("the other server sent no mode"))?;
+    let offered = Offered {
+        host: host.to_string(),
+        name: reply.name.clone(),
+        mode,
+        expires: reply.expires,
+    };
+    let decision = match decide(offered).await {
+        Ok(d) => d,
+        Err(why) => {
+            let _ = wire::write_json(
+                &mut w,
+                &PeerGrant {
+                    error: Some(why.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            bail!("pairing declined: {why}");
+        }
+    };
+    wire::write_json(
+        &mut w,
+        &PeerGrant {
+            ok: true,
+            granted: Some(decision.granted),
+            iroh: join.iroh.clone(),
+            lite: join.lite.clone(),
+            error: None,
+        },
+    )
+    .await?;
+    let saved: PeerSaved = wire::read_json(&mut r)
+        .await
+        .context("reading the other server's confirmation")?;
+    if !saved.ok {
+        bail!(
+            "the other server could not save the pairing: {}",
+            saved.error.unwrap_or_default()
+        );
+    }
+    let mut lite = join.peer_lite.clone();
+    lite.extend(reply.lite);
+    let peer = Peer {
+        id: host.to_string(),
+        name: name_here,
+        iroh: ticket_for(reply.iroh, host).or_else(|| ticket_for(join.peer_iroh.clone(), host)),
+        lite: clean_addrs(lite),
+        transport: join.transport.clone(),
+        granted: decision.granted,
+        received: mode,
+        projects: decision.projects,
+        added: now(),
+        expires: reply.expires,
+        revoked_by_peer: false,
+    };
+    PeerStore::update(peers, |s| s.upsert(peer.clone()))?;
+    Ok(peer)
+}
+
+/// [`pair_over`] on an iroh pair stream to `addr`, from `tunnel` (its key
+/// is the identity A saves: use the host key).
+pub async fn pair_iroh<F, Fut>(
+    tunnel: &Tunnel,
+    addr: EndpointAddr,
+    join: &PeerJoin,
+    decide: F,
+    peers: &Path,
+) -> Result<Peer>
+where
+    F: FnOnce(Offered) -> Fut,
+    Fut: Future<Output = std::result::Result<Decision, String>>,
+{
+    let host = addr.id.to_string();
+    let s = tunnel.open(addr, StreamKind::Pair).await?;
+    let out = pair_over(s.recv, s.send, &host, join, decide, peers).await;
+    let out = out.map_err(|e| match s.conn.close_reason() {
+        Some(w) if format!("{e:#}").contains("reading") => anyhow!("the other server refused: {w}"),
+        _ => e,
+    });
+    s.conn.close(VarInt::from_u32(CLOSE_DONE), b"paired");
+    out
+}
+
+/// [`pair_over`] on a lite pair stream to `addr` (A's id: `host`), with
+/// the ed25519 seed `seed` (the host key).
+pub async fn pair_lite<F, Fut>(
+    addr: SocketAddr,
+    seed: &[u8; 32],
+    host: EndpointId,
+    join: &PeerJoin,
+    decide: F,
+    peers: &Path,
+) -> Result<Peer>
+where
+    F: FnOnce(Offered) -> Fut,
+    Fut: Future<Output = std::result::Result<Decision, String>>,
+{
+    let mut s =
+        crate::lite::dial_stream(addr, seed, host.as_bytes(), StreamKind::Pair.alpn()).await?;
+    write_header(&mut s).await?;
+    let (r, w) = tokio::io::split(s);
+    pair_over(r, w, &host.to_string(), join, decide, peers).await
+}
+
+// ---- the daemon's side -------------------------------------------------------------------
+
+impl Daemon {
+    /// Opens a peer invite: a one-time code valid for `ttl`; the peer gets
+    /// `granted` on `projects` here, for `expires` seconds (`None`: no
+    /// expiry). Requests come as [`Approval`]s with `peer: true`.
+    pub fn offer_peer_pair(
+        &self,
+        granted: PeerMode,
+        projects: Vec<String>,
+        expires: Option<u64>,
+        ttl: Duration,
+    ) -> super::PairOffer {
+        self.open_offer(mode_of(granted), expires, ttl, Some((granted, projects)))
+    }
+
+    /// Pairs with the peer at `addr` over iroh, as this daemon (its host
+    /// key), and saves it in `peers.json`.
+    pub async fn pair_peer_iroh<F, Fut>(
+        &self,
+        addr: EndpointAddr,
+        join: &PeerJoin,
+        decide: F,
+    ) -> Result<Peer>
+    where
+        F: FnOnce(Offered) -> Fut,
+        Fut: Future<Output = std::result::Result<Decision, String>>,
+    {
+        let p = pair_iroh(&self.inner.tunnel, addr, join, decide, &self.peers_file()).await?;
+        self.after_pair(&p);
+        Ok(p)
+    }
+
+    /// Pairs with the peer `host` at the lite address `addr`, as this
+    /// daemon (its host key), and saves it in `peers.json`.
+    pub async fn pair_peer_lite<F, Fut>(
+        &self,
+        addr: SocketAddr,
+        host: EndpointId,
+        join: &PeerJoin,
+        decide: F,
+    ) -> Result<Peer>
+    where
+        F: FnOnce(Offered) -> Fut,
+        Fut: Future<Output = std::result::Result<Decision, String>>,
+    {
+        let p = pair_lite(
+            addr,
+            &self.inner.host_seed,
+            host,
+            join,
+            decide,
+            &self.peers_file(),
+        )
+        .await?;
+        self.after_pair(&p);
+        Ok(p)
+    }
+
+    fn after_pair(&self, p: &Peer) {
+        let _ = self.reload_peers();
+        self.log(
+            Event::new("pair")
+                .device(&p.id)
+                .name(&p.name)
+                .kind("peer")
+                .reason(format!("granted {}, received {}", p.granted, p.received)),
+        );
+    }
+
+    fn peers_file(&self) -> std::path::PathBuf {
+        peers_path(&self.inner.cfg.dir)
+    }
+
+    /// `peers.json` as the daemon last read it.
+    pub fn peer_store(&self) -> PeerStore {
+        self.inner.peers.store.lock().unwrap().0.clone()
+    }
+
+    /// Re-reads `peers.json` and closes the links of peers that are gone
+    /// (revoked: the peer is told), expired, or whose mode or scope changed.
+    pub fn reload_peers(&self) -> Result<()> {
+        let path = self.peers_file();
+        let store = PeerStore::load(&path)?;
+        *self.inner.peers.store.lock().unwrap() = (store, mtime(&path));
+        self.enforce_peers();
+        Ok(())
+    }
+
+    pub(crate) fn enforce_peers(&self) {
+        let hub = &self.inner.peers;
+        let store = self.peer_store();
+        let started: HashMap<String, Peer> = hub
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, (_, p))| (k.clone(), p.clone()))
+            .collect();
+        for id in hub.links.enforce(&store, &started) {
+            let name = started.get(&id).map(|p| p.name.clone()).unwrap_or_default();
+            let (event, why) = match store.get(&id) {
+                None => ("revoke", "removed here: link closed".to_string()),
+                Some(p) if p.expired(now()) => ("revoke", "pairing expired".to_string()),
+                Some(_) => ("disconnect", "mode or scope changed".to_string()),
+            };
+            self.log(
+                Event::new(event)
+                    .device(&id)
+                    .name(name)
+                    .kind("peer")
+                    .reason(why),
+            );
+        }
+    }
+
+    /// Queues `env` for the peer `peer` (its id) and dials it when no link
+    /// is up. The envelope as queued (seq, id).
+    pub fn peer_send(&self, peer: &str, env: Envelope) -> Result<Envelope> {
+        let p = self
+            .peer_store()
+            .get(peer)
+            .cloned()
+            .ok_or_else(|| anyhow!("no peer {peer}"))?;
+        if !p.active(now()) {
+            bail!("peer {} is expired or revoked", p.name);
+        }
+        let env = self.inner.cfg.peer_io.outbox.push(peer, env)?;
+        self.inner.cfg.peer_io.wake.notify_waiters();
+        self.dial_due(Some(peer));
+        Ok(env)
+    }
+
+    /// The transport of the live link to `peer`, if one is up.
+    pub fn peer_online(&self, peer: &str) -> Option<&'static str> {
+        self.inner.peers.links.online(peer)
+    }
+
+    /// Closes every live peer link (daemon shutdown).
+    pub(crate) fn close_peer_links(&self) {
+        let ids: Vec<String> = self
+            .inner
+            .peers
+            .started
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for id in ids {
+            self.inner
+                .peers
+                .links
+                .close(&id, CLOSE_SHUTDOWN, "host daemon stopped");
+        }
+    }
+
+    /// The tick's peer work: reload `peers.json` when it changed (else
+    /// check expiry), then dial peers with queued envelopes.
+    pub(crate) fn tick_peers(&self) {
+        let path = self.peers_file();
+        let changed = self.inner.peers.store.lock().unwrap().1 != mtime(&path);
+        if changed {
+            let _ = self.reload_peers();
+        } else {
+            self.enforce_peers();
+        }
+        self.dial_due(None);
+    }
+
+    /// Starts a dial to each active peer (or just `only`) that has queued
+    /// envelopes, no live link, no dial running and no backoff pending.
+    fn dial_due(&self, only: Option<&str>) {
+        let store = self.peer_store();
+        let t = now();
+        let now_i = Instant::now();
+        for p in store.peers {
+            if only.is_some_and(|o| o != p.id) || !p.active(t) {
+                continue;
+            }
+            if self.peer_online(&p.id).is_some()
+                || self.inner.cfg.peer_io.outbox.unacked(&p.id).is_empty()
+            {
+                continue;
+            }
+            {
+                let mut dials = self.inner.peers.dials.lock().unwrap();
+                let dial = dials.entry(p.id.clone()).or_default();
+                if dial.busy || dial.next.is_some_and(|n| n > now_i) {
+                    continue;
+                }
+                dial.busy = true;
+            }
+            let d = self.clone();
+            tokio::spawn(async move {
+                let came_up = match d.dial(&p).await {
+                    // The link came up (and ended): redial at the next tick.
+                    Ok(_) => true,
+                    Err(e) => {
+                        d.log(
+                            Event::new("refuse")
+                                .device(&p.id)
+                                .name(&p.name)
+                                .kind("peer")
+                                .reason(format!("dialing the peer: {e:#}")),
+                        );
+                        false
+                    }
+                };
+                let mut dials = d.inner.peers.dials.lock().unwrap();
+                let dial = dials.entry(p.id.clone()).or_default();
+                dial.busy = false;
+                if came_up {
+                    dial.backoff.reset();
+                    dial.next = None;
+                } else {
+                    dial.next = Some(Instant::now() + dial.backoff.next_delay());
+                }
+            });
+        }
+    }
+
+    /// Dials `p` (iroh, then lite; or the pinned transport) and runs the
+    /// link until it ends. `Err`: no link came up.
+    async fn dial(&self, p: &Peer) -> Result<LinkEnd> {
+        let lite_ok = !p.lite.is_empty();
+        let order: &[&str] = match p.transport.as_deref() {
+            Some("iroh") => &["iroh"],
+            Some("lite") => &["lite"],
+            _ if lite_ok => &["iroh", "lite"],
+            _ => &["iroh"],
+        };
+        let mut errors = Vec::new();
+        for t in order {
+            let r = match *t {
+                "iroh" => self.dial_iroh(p).await,
+                _ => self.dial_lite(p).await,
+            };
+            match r {
+                Ok(end) => return Ok(end),
+                Err(e) => errors.push(format!("{t}: {e:#}")),
+            }
+        }
+        bail!(errors.join("; "))
+    }
+
+    async fn dial_iroh(&self, p: &Peer) -> Result<LinkEnd> {
+        let id: EndpointId = p.id.parse().map_err(|e| anyhow!("bad peer id: {e}"))?;
+        let addr = p
+            .iroh
+            .as_deref()
+            .and_then(|t| Ticket::decode(t).ok())
+            .filter(|t| t.id() == id)
+            .map(|t| t.addr)
+            .unwrap_or_else(|| EndpointAddr::new(id));
+        let (conn, send, recv) =
+            tokio::time::timeout(DIAL_TIMEOUT, open_iroh(&self.inner.tunnel, addr))
+                .await
+                .map_err(|_| anyhow!("timed out"))??;
+        let local = self.id().to_string();
+        let end = self.serve_link(p.clone(), recv, send, &local, "iroh").await;
+        finish_conn(&conn).await;
+        end
+    }
+
+    async fn dial_lite(&self, p: &Peer) -> Result<LinkEnd> {
+        let id: EndpointId = p.id.parse().map_err(|e| anyhow!("bad peer id: {e}"))?;
+        let mut errors = Vec::new();
+        for a in &p.lite {
+            let addrs: Vec<SocketAddr> = match tokio::net::lookup_host(a.as_str()).await {
+                Ok(it) => it.collect(),
+                Err(e) => {
+                    errors.push(format!("{a}: {e}"));
+                    continue;
+                }
+            };
+            for sa in addrs {
+                let dialed = tokio::time::timeout(
+                    DIAL_TIMEOUT,
+                    crate::lite::dial_stream(sa, &self.inner.host_seed, id.as_bytes(), PEER_ALPN),
+                )
+                .await
+                .map_err(|_| anyhow!("timed out"))
+                .and_then(|r| r);
+                match dialed {
+                    Ok(mut s) => {
+                        write_header(&mut s).await?;
+                        let (r, w) = tokio::io::split(s);
+                        let local = self.id().to_string();
+                        return self.serve_link(p.clone(), r, w, &local, "lite").await;
+                    }
+                    Err(e) => errors.push(format!("{sa}: {e:#}")),
+                }
+            }
+        }
+        bail!(errors.join("; "))
+    }
+
+    /// Runs one link to `peer` over `r`/`w` (stream header already
+    /// exchanged), dialed by `dialer`. A second link loses to the one dialed
+    /// by the lower host id. `Err`: the link did not come up (hello).
+    pub(crate) async fn serve_link<R, W>(
+        &self,
+        peer: Peer,
+        r: R,
+        w: W,
+        dialer: &str,
+        transport: &'static str,
+    ) -> Result<LinkEnd>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send,
+    {
+        let hub = &self.inner.peers;
+        let local = self.id().to_string();
+        let Some(reg) = hub.links.register(&peer.id, dialer, &local, transport) else {
+            self.log(
+                Event::new("refuse")
+                    .device(&peer.id)
+                    .name(&peer.name)
+                    .kind("peer")
+                    .reason("another link to this peer is up"),
+            );
+            return Ok(LinkEnd::Closed(CLOSE_DONE, "another link is up".into()));
+        };
+        hub.started
+            .lock()
+            .unwrap()
+            .insert(peer.id.clone(), (reg.token, peer.clone()));
+        // A change between the lookup and the register: enforce once more.
+        self.enforce_peers();
+        let state = hub
+            .states
+            .lock()
+            .unwrap()
+            .entry(peer.id.clone())
+            .or_default()
+            .clone();
+        let io = &self.inner.cfg.peer_io;
+        let ctx = LinkCtx {
+            local: Hello::local(&local, &self.inner.cfg.peer_name),
+            peer: peer.clone(),
+            outbox: io.outbox.clone(),
+            inbox: io.inbox.clone(),
+            state,
+            wake: io.wake.clone(),
+            close: reg.close,
+            log: Some(self.inner.cfg.dir.log()),
+        };
+        let end = run_link(r, w, ctx).await;
+        hub.links.unregister(&peer.id, reg.token);
+        {
+            let mut started = hub.started.lock().unwrap();
+            if started.get(&peer.id).is_some_and(|(t, _)| *t == reg.token) {
+                started.remove(&peer.id);
+            }
+        }
+        if let Ok(LinkEnd::Revoked(_)) = &end {
+            let marked = PeerStore::update(&self.peers_file(), |s| {
+                if let Some(p) = s.get_mut(&peer.id) {
+                    p.revoked_by_peer = true;
+                }
+                Ok(())
+            });
+            if marked.is_ok() {
+                let _ = self.reload_peers();
+            }
+        }
+        end
+    }
+}
+
+/// Lets the other side read a bye, then closes `conn`.
+async fn finish_conn(conn: &Connection) {
+    let _ = tokio::time::timeout(BYE_GRACE, conn.closed()).await;
+    conn.close(VarInt::from_u32(CLOSE_DONE), b"done");
+}
+
+/// A connection that came in on [`PEER_ALPN`]: only an active
+/// `peers.json` key may open it (a tunnel device may not).
+pub(crate) async fn handle_peer_conn(d: Daemon, conn: Connection) {
+    let id = conn.remote_id().to_string();
+    let verdict = d.check_peer(&id);
+    let peer = match verdict {
+        Ok(p) => p,
+        Err(why) => {
+            d.log(
+                Event::new("refuse")
+                    .device(&id)
+                    .kind("peer")
+                    .reason(why.clone()),
+            );
+            conn.close(VarInt::from_u32(CLOSE_REFUSED), why.as_bytes());
+            return;
+        }
+    };
+    let (send, recv) = match accept_iroh(&conn).await {
+        Ok(s) => s,
+        Err(e) => {
+            conn.close(VarInt::from_u32(CLOSE_REFUSED), format!("{e:#}").as_bytes());
+            return;
+        }
+    };
+    let _ = d.serve_link(peer, recv, send, &id, "iroh").await;
+    finish_conn(&conn).await;
+}
+
+impl Daemon {
+    /// May the key `id` open the peer stream ([`check_peer_alpn`])?
+    pub(crate) fn check_peer(&self, id: &str) -> std::result::Result<Peer, String> {
+        let peers = self.peer_store();
+        let devices = self.inner.devices.lock().unwrap().0.clone();
+        check_peer_alpn(&peers, &devices, id)
+    }
+
+    /// May the key `id` open a device stream of `kind` (a peer key may
+    /// open only pair)?
+    pub(crate) fn check_not_peer(
+        &self,
+        id: &str,
+        kind: StreamKind,
+    ) -> std::result::Result<(), String> {
+        crate::peer::check_device_kind(&self.peer_store(), id, kind)
+    }
+}
+
+/// Reads the first line of a pair stream: a device's request, or a peer's.
+pub(crate) async fn read_pair_line<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<PeerPairRequest> {
+    wire::read_json(r).await
+}

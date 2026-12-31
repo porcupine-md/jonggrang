@@ -858,4 +858,5 @@ async fn no_mdns_leaves_discovery_off() {
 }
 
 mod fwdcp;
+mod peers;
 mod ports;

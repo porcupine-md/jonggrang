@@ -181,6 +181,8 @@ fn refuse_event(d: &Daemon, device: &str, kind: Option<StreamKind>, why: &str) {
 enum Accepted {
     Pair(iroh::EndpointId),
     Operator(Device),
+    /// The peer stream of a paired server ([`crate::peer::PEER_ALPN`]).
+    Peer(crate::peer::Peer),
 }
 
 async fn handle(d: Daemon, s: TcpStream, from: SocketAddr) {
@@ -320,6 +322,7 @@ async fn handshake(
         return Ok(None);
     }
     let verdict: Result<Accepted, String> = match hello.kind() {
+        None if hello.alpn == crate::peer::PEER_ALPN => d.check_peer(&device).map(Accepted::Peer),
         None => Err("unknown stream kind".into()),
         Some(StreamKind::Pair) => match iroh::EndpointId::from_bytes(&hello.device_id) {
             Err(_) => Err("bad device key".into()),
@@ -332,10 +335,12 @@ async fn handshake(
                 .map(|()| Accepted::Pair(peer)),
         },
         Some(StreamKind::Operator) => {
-            let dev = d.device(&device);
+            let peer_key = d.check_not_peer(&device, StreamKind::Operator);
+            let dev = d.device(&device).filter(|_| peer_key.is_ok());
             let known = d.inner.devices_has(&device);
             match dev {
                 None if known => Err("this device's pairing expired; pair it again".into()),
+                _ if peer_key.is_err() => Err(peer_key.unwrap_err()),
                 dev => check_kind(dev.as_ref().map(|x| x.mode), StreamKind::Operator, false)
                     .and_then(|()| dev.ok_or_else(|| "not paired".to_string()))
                     .map(Accepted::Operator),
@@ -399,12 +404,43 @@ async fn pump(
             tokio::spawn(async move {
                 let (r, mut w) = tokio::io::split(handler_side);
                 let mut r = BufReader::new(r);
-                let reply = match read_request(&mut r).await {
-                    Ok(req) => decide_pair(&d, peer, req).await,
-                    Err(_) => PairReply::refused("bad pair request"),
-                };
-                let _ = wire::write_json(&mut w, &reply).await;
+                match read_request(&mut r).await {
+                    Ok(req) if req.peer => {
+                        crate::daemon::host_pair(&d, peer, req, &mut r, &mut w).await;
+                    }
+                    Ok(req) => {
+                        let req = PairRequest {
+                            code: req.code,
+                            name: req.name,
+                        };
+                        let reply = decide_pair(&d, peer, req).await;
+                        let _ = wire::write_json(&mut w, &reply).await;
+                    }
+                    Err(_) => {
+                        let _ =
+                            wire::write_json(&mut w, &PairReply::refused("bad pair request")).await;
+                    }
+                }
                 let _ = w.shutdown().await;
+            });
+        }
+        Accepted::Peer(peer) => {
+            d.log(
+                Event::new("connect")
+                    .device(&peer.id)
+                    .name(&peer.name)
+                    .kind("peer")
+                    .reason(format!("lite from {from}")),
+            );
+            let d = d.clone();
+            tokio::spawn(async move {
+                let (mut r, mut w) = tokio::io::split(handler_side);
+                if read_header(&mut r).await.is_ok() {
+                    let id = peer.id.clone();
+                    let _ = d.serve_link(peer, r, w, &id, "lite").await;
+                } else {
+                    let _ = w.shutdown().await;
+                }
             });
         }
         Accepted::Operator(dev) => {
@@ -535,11 +571,15 @@ async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> Result<()> {
     Ok(())
 }
 
-async fn read_request<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<PairRequest> {
+async fn read_request<R: tokio::io::AsyncBufRead + Unpin>(
+    r: &mut R,
+) -> Result<crate::daemon::PeerPairRequest> {
     read_header(r).await?;
-    let mut req: PairRequest =
+    let mut req: crate::daemon::PeerPairRequest =
         tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::read_json(r)).await??;
-    req.name = clean_name(&req.name);
+    if !req.peer {
+        req.name = clean_name(&req.name);
+    }
     Ok(req)
 }
 
@@ -680,6 +720,100 @@ async fn ws_read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<(u8
         }
     }
     Ok(Some((op, p)))
+}
+
+// ---- a stream to a lite host (peers) ------------------------------------
+
+/// Dials the lite host `host_id` at `addr` (raw TCP) with the ed25519 seed
+/// `seed`, asking for the stream `alpn` (a [`StreamKind`]'s, or
+/// [`crate::peer::PEER_ALPN`]), and returns the stream's bytes: write the
+/// stream header first. A pump task seals and opens the records; dropping
+/// the stream (or shutting its write side) sends a close record. A refusal
+/// is an error with the host's close code and reason.
+pub async fn dial_stream(
+    addr: SocketAddr,
+    seed: &[u8; 32],
+    host_id: &[u8; 32],
+    alpn: &[u8],
+) -> Result<tokio::io::DuplexStream> {
+    let (mut reader, mut writer) = connect_raw(addr, false).await?;
+    let mut init = Initiator::new(seed, host_id, random_bytes()).map_err(|e| anyhow!("{e}"))?;
+    let msg = init
+        .hello_alpn(alpn, HOST_MAX_RECORD)
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut framed = Vec::new();
+    frame_message(&msg, &mut framed).map_err(|e| anyhow!("{e}"))?;
+    writer.send(&framed).await?;
+    let reply = tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next())
+        .await
+        .map_err(|_| anyhow!("no handshake answer from the host"))??
+        .ok_or_else(|| anyhow!("the host closed the connection during the handshake"))?;
+    let transport = init.finish(&reply).map_err(|e| anyhow!("{e}"))?;
+    let (mine, theirs) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(client_pump(reader, writer, transport, theirs));
+    Ok(mine)
+}
+
+/// Moves bytes between a [`dial_stream`] and the connection.
+async fn client_pump(
+    mut reader: MsgReader,
+    mut writer: MsgWriter,
+    mut transport: Transport,
+    side: tokio::io::DuplexStream,
+) {
+    let (mut pr, mut pw) = tokio::io::split(side);
+    let (net_tx, mut net_rx) = mpsc::channel::<io::Result<Option<Vec<u8>>>>(8);
+    let read_task = tokio::spawn(async move {
+        loop {
+            let m = reader.next().await;
+            let end = !matches!(m, Ok(Some(_)));
+            if net_tx.send(m).await.is_err() || end {
+                return;
+            }
+        }
+    });
+    let mut buf = vec![0u8; transport.max_data().min(16 * 1024)];
+    let mut out = Vec::new();
+    let mut close = None;
+    loop {
+        tokio::select! {
+            m = net_rx.recv() => match m {
+                Some(Ok(Some(mut msg))) => match transport.open(&mut msg) {
+                    Ok(Record::Data(b)) => {
+                        if pw.write_all(b).await.is_err() {
+                            close = Some(CLOSE_DONE);
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+                _ => break,
+            },
+            n = pr.read(&mut buf) => match n {
+                Ok(0) | Err(_) => {
+                    close = Some(CLOSE_DONE);
+                    break;
+                }
+                Ok(n) => {
+                    out.clear();
+                    let sent = transport.seal_data(&buf[..n], &mut out).is_ok()
+                        && writer.send(&out).await.is_ok();
+                    if !sent {
+                        break;
+                    }
+                }
+            },
+        }
+    }
+    if let Some(code) = close {
+        out.clear();
+        if transport.seal_close(code, "done", &mut out).is_ok() {
+            let _ = writer.send(&out).await;
+        }
+    }
+    let _ = pw.shutdown().await;
+    writer.close().await;
+    read_task.abort();
 }
 
 // ---- a minimal client (tests and tools) --------------------------------

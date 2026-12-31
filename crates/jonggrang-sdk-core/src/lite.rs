@@ -459,10 +459,17 @@ impl Initiator {
     /// The first message (`-> e, es, s, ss` with the Hello), asking for
     /// `kind` and announcing `max_record`.
     pub fn hello(&mut self, kind: StreamKind, max_record: u16) -> Result<Vec<u8>> {
+        self.hello_alpn(kind.alpn(), max_record)
+    }
+
+    /// Like [`Initiator::hello`], for a stream that is no [`StreamKind`]
+    /// (the peer stream of two servers, `jonggrang/peer/1`): asks for the
+    /// raw `alpn` (at most 255 bytes).
+    pub fn hello_alpn(&mut self, alpn: &[u8], max_record: u16) -> Result<Vec<u8>> {
         let payload = Hello {
             device_id: self.device_id,
             max_record,
-            alpn: kind.alpn().to_vec(),
+            alpn: alpn.to_vec(),
         }
         .encode()?;
         self.max_record = max_record;
@@ -764,6 +771,20 @@ mod tests {
         let r = Reply::refuse(1, "not paired");
         assert_eq!(Reply::decode(&r.encode()).unwrap(), r);
         assert!(Reply::decode(&[0, 0, 0, 0, 0, 1]).is_err(), "tiny max");
+    }
+
+    #[test]
+    fn hello_with_a_raw_alpn() {
+        let host = [3u8; 32];
+        let dev = [5u8; 32];
+        let mut init = Initiator::new(&dev, &ed25519_public(&host), [9; 32]).unwrap();
+        let msg = init.hello_alpn(b"jonggrang/peer/1", 4096).unwrap();
+        let mut resp = Responder::new(&host, [11; 32]);
+        let h = resp.read_hello(&msg).unwrap();
+        assert_eq!(h.alpn, b"jonggrang/peer/1");
+        assert_eq!(h.kind(), None);
+        assert_eq!(h.device_id, ed25519_public(&dev));
+        assert!(init.hello_alpn(&[0u8; 256], 4096).is_err(), "alpn over 255");
     }
 
     #[test]

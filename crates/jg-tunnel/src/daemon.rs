@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
+use crate::peer::{PeerMode, PEER_ALPN};
 use crate::scope::{RuntimePlan, Scope};
 use crate::store::{log_event, now, Device, Devices, Event, Ports, TunnelDir};
 use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
@@ -93,6 +94,10 @@ pub struct DaemonConfig {
     /// `-R` forwards may listen on non-loopback addresses
     /// (`tunnel up --forward-allow-bind`).
     pub forward_allow_bind: bool,
+    /// The peer links' outbox and inbox (default: in memory).
+    pub peer_io: PeerIo,
+    /// This server's name in the peer hello (default: the hostname).
+    pub peer_name: String,
 }
 
 impl DaemonConfig {
@@ -124,6 +129,8 @@ impl DaemonConfig {
             lite: Vec::new(),
             forward_allow: Vec::new(),
             forward_allow_bind: false,
+            peer_io: PeerIo::default(),
+            peer_name: peers::local_name(),
         }
     }
 }
@@ -143,6 +150,10 @@ pub struct Approval {
     pub mode: Mode,
     /// Seconds the pairing will last (`None`: no expiry).
     pub expires: Option<u64>,
+    /// A peer invite (`peer add`): the other server pairs both ways.
+    pub peer: bool,
+    /// A peer invite's projects (empty for a device).
+    pub projects: Vec<String>,
     respond: oneshot::Sender<Answer>,
 }
 
@@ -172,6 +183,8 @@ struct Offer {
     deadline: Instant,
     fails: u32,
     used: bool,
+    /// A peer invite: the mode and projects the peer gets.
+    peer: Option<(PeerMode, Vec<String>)>,
     tx: mpsc::Sender<Approval>,
 }
 
@@ -259,6 +272,7 @@ pub(crate) struct Inner {
     /// The addresses the lite listeners are bound to.
     pub(crate) lite_addrs: Mutex<Vec<SocketAddr>>,
     pub(crate) lite: crate::lite::LiteState,
+    pub(crate) peers: peers::PeerHub,
 }
 
 impl Inner {
@@ -361,7 +375,8 @@ const PORT_RETRY: Duration = Duration::from_secs(2);
 async fn bind_retrying(key: &iroh::SecretKey, config: &Config, ports: Ports) -> Result<Tunnel> {
     let until = Instant::now() + PORT_RETRY;
     loop {
-        match Tunnel::bind_ports(key.clone(), config.clone(), ports).await {
+        match Tunnel::bind_alpns(key.clone(), config.clone(), ports, vec![PEER_ALPN.to_vec()]).await
+        {
             Err(_) if !ports.is_zero() && Instant::now() < until => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -379,6 +394,7 @@ impl Daemon {
         let key = iroh::SecretKey::from_bytes(&host_seed);
         let path = cfg.dir.devices();
         let devices = Devices::load(&path)?;
+        let peer_hub = peers::PeerHub::load(&crate::peer::peers_path(&cfg.dir))?;
         let config = Config {
             relay: cfg.relay.clone(),
             accept: StreamKind::ALL.to_vec(),
@@ -399,7 +415,8 @@ impl Daemon {
         let tunnel = match bind_retrying(&key, &config, want).await {
             Ok(t) => t,
             Err(e) if cfg.port.is_none() && !want.is_zero() => {
-                let t = Tunnel::bind_ports(key, config, Ports::default()).await?;
+                let t = Tunnel::bind_alpns(key, config, Ports::default(), vec![PEER_ALPN.to_vec()])
+                    .await?;
                 port_note = Some(format!(
                     "the saved UDP port {} is taken ({e:#}); bound a new one: clients \
                      without a relay or mDNS need a fresh ticket (`tunnel pair`)",
@@ -453,6 +470,7 @@ impl Daemon {
             host_seed,
             lite_addrs: Mutex::new(lite_addrs),
             lite: crate::lite::LiteState::default(),
+            peers: peer_hub,
         });
         let d = Daemon { inner };
         d.log(Event::new("up").device(d.id().to_string()));
@@ -557,6 +575,16 @@ impl Daemon {
     /// Opens a pairing offer: a fresh one-time code valid for `ttl`; the
     /// device gets `mode`, for `expires` seconds (`None`: no expiry).
     pub fn offer_pair(&self, mode: Mode, expires: Option<u64>, ttl: Duration) -> PairOffer {
+        self.open_offer(mode, expires, ttl, None)
+    }
+
+    fn open_offer(
+        &self,
+        mode: Mode,
+        expires: Option<u64>,
+        ttl: Duration,
+        peer: Option<(PeerMode, Vec<String>)>,
+    ) -> PairOffer {
         let (tx, requests) = mpsc::channel(1);
         let id = self.inner.next_offer.fetch_add(1, Ordering::SeqCst);
         let code = new_code();
@@ -568,6 +596,7 @@ impl Daemon {
             deadline: Instant::now() + ttl,
             fails: 0,
             used: false,
+            peer,
             tx,
         });
         PairOffer {
@@ -628,6 +657,7 @@ impl Daemon {
         for c in self.inner.conns.lock().unwrap().values() {
             c.closer.close(CLOSE_SHUTDOWN, "host daemon stopped");
         }
+        self.close_peer_links();
         self.log(Event::new("down"));
         self.inner.tunnel.close().await;
         let _ = self.inner.stopped.send(true);
@@ -643,18 +673,19 @@ impl Daemon {
         }
     }
 
-    fn claim_offer(
-        &self,
-        peer: EndpointId,
-        code: &str,
-    ) -> Result<(u64, Mode, Option<u64>, mpsc::Sender<Approval>), String> {
+    /// Claims the open offer with `code`: a peer invite when `want_peer`,
+    /// else a device offer (the other kind does not match).
+    fn claim_offer(&self, peer: EndpointId, code: &str, want_peer: bool) -> Result<Claim, String> {
         let code = norm_code(code);
         let now_i = Instant::now();
         let mut offers = self.inner.offers.lock().unwrap();
         offers.retain(|o| o.deadline > now_i);
-        if let Some(o) = offers.iter_mut().find(|o| !o.used && same(&o.code, &code)) {
+        if let Some(o) = offers
+            .iter_mut()
+            .find(|o| !o.used && o.peer.is_some() == want_peer && same(&o.code, &code))
+        {
             o.used = true;
-            return Ok((o.id, o.mode, o.expires, o.tx.clone()));
+            return Ok((o.id, o.mode, o.expires, o.peer.clone(), o.tx.clone()));
         }
         self.inner.limiter.lock().unwrap().fail(peer, now_i);
         for o in offers.iter_mut() {
@@ -674,6 +705,15 @@ impl Daemon {
         Ok(())
     }
 }
+
+/// A claimed offer: id, mode, expiry, the peer invite's terms, approvals.
+type Claim = (
+    u64,
+    Mode,
+    Option<u64>,
+    Option<(PeerMode, Vec<String>)>,
+    mpsc::Sender<Approval>,
+);
 
 async fn accept_loop(d: Daemon) {
     while let Some(incoming) = d.inner.tunnel.endpoint().accept().await {
@@ -704,6 +744,7 @@ async fn tick_loop(d: Daemon) {
         } else {
             d.enforce();
         }
+        d.tick_peers();
         let now_i = Instant::now();
         d.inner
             .offers
@@ -724,6 +765,9 @@ fn refuse(d: &Daemon, conn: &Connection, kind: StreamKind, why: &str) {
 }
 
 async fn handle_conn(d: Daemon, conn: Connection) {
+    if conn.alpn() == PEER_ALPN {
+        return peers::handle_peer_conn(d, conn).await;
+    }
     let Some(kind) = StreamKind::from_alpn(conn.alpn()) else {
         conn.close(VarInt::from_u32(CLOSE_REFUSED), b"unknown stream kind");
         return;
@@ -733,6 +777,9 @@ async fn handle_conn(d: Daemon, conn: Connection) {
         return;
     }
     let peer = conn.remote_id().to_string();
+    if let Err(why) = d.check_not_peer(&peer, kind) {
+        return refuse(&d, &conn, kind, &why);
+    }
     let dev = d.device(&peer);
     if dev.is_none() && d.inner.devices.lock().unwrap().0.get(&peer).is_some() {
         return refuse(
@@ -1560,13 +1607,20 @@ async fn handle_pair(d: &Daemon, conn: Connection) {
         return refuse(d, &conn, StreamKind::Pair, "bad pair stream");
     }
     let mut r = BufReader::new(recv);
-    let req: PairRequest =
-        match tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await {
-            Ok(Ok(req)) => req,
-            _ => return refuse(d, &conn, StreamKind::Pair, "bad pair request"),
+    let req = match tokio::time::timeout(REQUEST_TIMEOUT, peers::read_pair_line(&mut r)).await {
+        Ok(Ok(req)) => req,
+        _ => return refuse(d, &conn, StreamKind::Pair, "bad pair request"),
+    };
+    if req.peer {
+        peers::host_pair(d, peer, req, &mut r, &mut send).await;
+    } else {
+        let req = PairRequest {
+            code: req.code,
+            name: req.name,
         };
-    let reply = decide_pair(d, peer, req).await;
-    let _ = wire::write_json(&mut send, &reply).await;
+        let reply = decide_pair(d, peer, req).await;
+        let _ = wire::write_json(&mut send, &reply).await;
+    }
     let _ = send.finish();
     // Let the device read the reply and close first.
     let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
@@ -1577,7 +1631,7 @@ async fn handle_pair(d: &Daemon, conn: Connection) {
 pub(crate) async fn decide_pair(d: &Daemon, peer: EndpointId, req: PairRequest) -> PairReply {
     let peer_s = peer.to_string();
     let name = clean_name(&req.name);
-    match d.claim_offer(peer, &req.code) {
+    match d.claim_offer(peer, &req.code, false) {
         Err(why) => {
             d.log(
                 Event::new("refuse")
@@ -1588,7 +1642,7 @@ pub(crate) async fn decide_pair(d: &Daemon, peer: EndpointId, req: PairRequest) 
             );
             PairReply::refused(why)
         }
-        Ok((offer, mode, expires, tx)) => {
+        Ok((offer, mode, expires, _, tx)) => {
             let (otx, orx) = oneshot::channel();
             let asked = tx
                 .send(Approval {
@@ -1596,6 +1650,8 @@ pub(crate) async fn decide_pair(d: &Daemon, peer: EndpointId, req: PairRequest) 
                     name: name.clone(),
                     mode,
                     expires,
+                    peer: false,
+                    projects: Vec::new(),
                     respond: otx,
                 })
                 .await
@@ -1707,6 +1763,13 @@ pub async fn exec_on(
         }),
     }
 }
+
+mod peers;
+pub(crate) use peers::host_pair;
+pub use peers::{
+    pair_iroh, pair_lite, pair_over, Decision, MemInbox, Offered, PeerGrant, PeerIo, PeerJoin,
+    PeerPairReply, PeerPairRequest, PeerSaved,
+};
 
 #[cfg(test)]
 mod tests;
