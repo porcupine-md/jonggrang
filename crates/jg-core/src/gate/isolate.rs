@@ -392,7 +392,7 @@ pub fn stale_gate_dirs(shared: &Path) -> Result<Vec<StaleGateDir>> {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        if !Path::new(&format!("/proc/{pid}")).exists() {
+        if !pid_alive(pid) {
             out.push(StaleGateDir {
                 path,
                 why: format!("old per-gate copy (process {pid} is gone)"),
@@ -401,6 +401,33 @@ pub fn stale_gate_dirs(shared: &Path) -> Result<Vec<StaleGateDir>> {
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
+}
+
+/// Whether process `pid` exists, portably (Linux and macOS): `kill(pid, 0)`
+/// succeeds, or fails with EPERM (alive, owned by another user). `/proc`
+/// does not exist on macOS, so never test for `/proc/<pid>`.
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            // 0 and negatives address process groups, not one process.
+            return false;
+        }
+        // SAFETY: signal 0 only checks that the process can be signalled.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        // No portable check: treat as alive so nothing live is removed.
+        let _ = pid;
+        true
+    }
 }
 
 /// Remove a dir [`stale_gate_dirs`] listed. A slot is removed under its
@@ -537,6 +564,16 @@ pub fn dirty_outside(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pid_alive_portable() {
+        assert!(super::pid_alive(std::process::id()));
+        assert!(!super::pid_alive(0));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!super::pid_alive(pid));
+    }
+
     use super::*;
 
     #[test]

@@ -2444,6 +2444,7 @@ dependencies = [
  "globset",
  "jg-hook",
  "jg-proto",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
