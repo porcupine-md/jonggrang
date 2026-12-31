@@ -266,6 +266,11 @@ mod tests {
             actual.remove("jonggrang.root").as_deref(),
             Some("bbf61f9d5671c6285964a16bbbbf33fc9c636591b45e66a11f9f156579bf7215")
         );
+        // Read-only program status for the Activity popup (OSC 7501).
+        assert_eq!(
+            actual.remove("pane.program_status").as_deref(),
+            Some("d004ddaf24077625bb99f0f39bbca70776c418d8555ec0ce7b3612ddb71c3cb0")
+        );
         assert_eq!(
             actual.remove("session.list").as_deref(),
             Some("a7b179d3558d3c545282b547a029d90027fc57a6b622e3a40a80c0adeaf056e1")
