@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 470" width="1100" height="470" role="img" aria-labelledby="t d">
+  <title id="t">Operator over the tunnel: one-way control (works today)</title>
+  <desc id="d">Machine A joined machine B's tunnel as a device. On A, you, an MCP client or a jonggrang agent run jonggrang tunnel connect B --operator. The call goes over iroh (QUIC between two public keys, relay sees only ciphertext) to B's tunnel daemon, which checks A's key and mode in devices.json and starts one jonggrang mcp --operator in the mode B gave A, inside B's scope. That server drives B's teams. The other direction is blocked: B cannot call A over this pairing; for that, pair a second time the other way.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#dc2626"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .x{stroke:#dc2626;stroke-width:1.8;fill:none;stroke-dasharray:7 5}
+      .red{fill:#b91c1c}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="470" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">Today: one pairing = one direction of control (A drives B)</text>
+
+  <!-- machine A -->
+  <rect x="20" y="52" width="290" height="300" rx="12" fill="#ffffff" stroke="#0284c7" stroke-width="1.6"/>
+  <text x="38" y="78" class="h">Machine A</text>
+  <text x="38" y="96" class="s">the device: ran tunnel join</text>
+  <rect x="40" y="112" width="250" height="92" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="56" y="136" class="k">whoever speaks MCP on A</text>
+  <text x="56" y="156" class="s">you by hand, an MCP client,</text>
+  <text x="56" y="174" class="s">or a jonggrang agent on A</text>
+  <rect x="40" y="220" width="250" height="56" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="56" y="244" class="k">stdin / stdout</text>
+  <text x="56" y="264" class="m">tunnel connect B --operator</text>
+  <line x1="165" y1="204" x2="165" y2="218" class="l" marker-end="url(#a)"/>
+  <text x="40" y="304" class="s">device.key · machines: B</text>
+  <text x="40" y="322" class="s">A's own teams: not reachable from B</text>
+
+  <!-- iroh -->
+  <rect x="360" y="190" width="300" height="100" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="376" y="214" class="k">iroh (QUIC between two keys)</text>
+  <text x="376" y="234" class="s">mDNS on the LAN → direct path</text>
+  <text x="376" y="252" class="s">→ relay (sees only ciphertext)</text>
+  <text x="376" y="272" class="s">no sshd, no open port on B</text>
+  <line x1="290" y1="248" x2="356" y2="248" class="l" marker-end="url(#a)"/>
+  <text x="510" y="178" class="m" text-anchor="middle">ALPN jonggrang/operator/1</text>
+
+  <!-- machine B -->
+  <rect x="730" y="52" width="350" height="300" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="748" y="78" class="h">Machine B</text>
+  <text x="748" y="96" class="s">the host: ran tunnel up + tunnel pair</text>
+  <rect x="750" y="110" width="310" height="62" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="766" y="134" class="k">tunnel daemon</text>
+  <text x="766" y="154" class="s">checks A's key + mode in devices.json</text>
+  <rect x="750" y="190" width="310" height="76" rx="10" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="766" y="214" class="k">jonggrang mcp --operator</text>
+  <text x="766" y="234" class="s">one per stream, in the mode B gave A</text>
+  <text x="766" y="252" class="s">(read-only / control / full), B's scope</text>
+  <rect x="750" y="284" width="310" height="54" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="766" y="308" class="k">B's teams</text>
+  <text x="766" y="326" class="s">boards, tasks, panes; confirms on B</text>
+  <line x1="905" y1="172" x2="905" y2="190" class="l" marker-end="url(#a)"/>
+  <line x1="905" y1="266" x2="905" y2="284" class="l" marker-end="url(#a)"/>
+
+  <path d="M660 240 H700 V141 H746" class="l" marker-end="url(#a)"/>
+
+  <!-- blocked direction -->
+  <path d="M905 352 V400 H170 V356" class="x" marker-end="url(#r)"/>
+  <circle cx="530" cy="400" r="13" fill="#fee2e2" stroke="#dc2626" stroke-width="1.8"/>
+  <path d="M523 393 L537 407 M537 393 L523 407" stroke="#dc2626" stroke-width="2.2"/>
+  <text x="550" y="430" class="k red" text-anchor="middle">B → A is blocked: B cannot call A over this pairing</text>
+  <text x="550" y="450" class="s" text-anchor="middle">For both directions, pair a second time the other way (A runs tunnel up + pair, B joins).</text>
+</svg>

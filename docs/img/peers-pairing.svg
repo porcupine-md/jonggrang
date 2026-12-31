@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 800" width="1100" height="800" role="img" aria-labelledby="t d">
+  <title id="t">Planned peer pairing: one code, both directions</title>
+  <desc id="d">Planned design, not built. A's user runs peer invite with a mode and a project and gets a ticket and a one-time code. The code goes to B's user out of band. B's user runs peer add with the ticket and the code. B's daemon dials A and sends the code and B's name. A's user is asked to approve B as a peer, in the invited mode and scope, and says yes. A replies with ok and the mode B has on A. B sends its own host id, addresses and name over the same stream. B's user is asked what A may do on B, mode and projects, and answers. B sends that grant to A. Both sides write one row for the other in peers.json, holding the mode in each direction.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#475569}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#0f172a}
+      .life{stroke:#94a3b8;stroke-width:1.2;stroke-dasharray:5 4}
+      .msg{stroke:#334155;stroke-width:1.5;fill:none}
+      .ret{stroke:#334155;stroke-width:1.5;fill:none;stroke-dasharray:6 4}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="800" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="24" y="34" class="h">Peer pairing (planned: none of this exists yet)</text>
+
+  <rect x="35" y="50" width="170" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="120" y="72" class="h" text-anchor="middle">A's user</text>
+  <text x="120" y="90" class="s" text-anchor="middle">a human, not an agent</text>
+  <line class="life" x1="120" y1="100" x2="120" y2="700"/>
+  <rect x="315" y="50" width="170" height="48" rx="9" fill="#fef3c7" stroke="#d97706"/>
+  <text x="400" y="72" class="h" text-anchor="middle">A's daemon</text>
+  <text x="400" y="90" class="s" text-anchor="middle">tunnel daemon on A</text>
+  <line class="life" x1="400" y1="100" x2="400" y2="700"/>
+  <rect x="615" y="50" width="170" height="48" rx="9" fill="#fef3c7" stroke="#d97706"/>
+  <text x="700" y="72" class="h" text-anchor="middle">B's daemon</text>
+  <text x="700" y="90" class="s" text-anchor="middle">tunnel daemon on B</text>
+  <line class="life" x1="700" y1="100" x2="700" y2="700"/>
+  <rect x="895" y="50" width="170" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="980" y="72" class="h" text-anchor="middle">B's user</text>
+  <text x="980" y="90" class="s" text-anchor="middle">a human, not an agent</text>
+  <line class="life" x1="980" y1="100" x2="980" y2="700"/>
+
+  <!-- 1 invite -->
+  <path class="msg" d="M124 140H394" marker-end="url(#a)"/>
+  <text x="259" y="114" class="m" text-anchor="middle">peer invite</text>
+  <text x="259" y="131" class="m" text-anchor="middle">--mode control --project api</text>
+  <path class="ret" d="M396 168H126" marker-end="url(#a)"/>
+  <text x="259" y="186" class="s" text-anchor="middle">ticket + one-time code (10 min) + QR</text>
+
+  <!-- 2 out of band -->
+  <path class="ret" d="M124 216H974" marker-end="url(#a)"/>
+  <rect x="350" y="196" width="400" height="16" fill="#f8fafc"/>
+  <text x="550" y="208" class="s" text-anchor="middle">1 · the ticket and code go to B's user out of band (chat, QR, in person)</text>
+
+  <!-- 3 add -->
+  <path class="msg" d="M976 262H706" marker-end="url(#a)"/>
+  <text x="841" y="254" class="m" text-anchor="middle">peer add &lt;ticket&gt; --code … --name a</text>
+
+  <!-- 4 dial -->
+  <path class="msg" d="M696 300H406" marker-end="url(#a)"/>
+  <text x="551" y="292" class="s" text-anchor="middle">2 · dial A (iroh, or lite): code + B's name</text>
+
+  <!-- 5 approve on A -->
+  <path class="msg" d="M396 340H126" marker-end="url(#a)"/>
+  <text x="259" y="332" class="m" text-anchor="middle">Pair peer "b" as control (api)? [y/N]</text>
+  <path class="ret" d="M124 366H394" marker-end="url(#a)"/>
+  <text x="259" y="384" class="s" text-anchor="middle">3 · y: a human yes on A</text>
+
+  <!-- 6 ok -->
+  <path class="msg" d="M404 412H694" marker-end="url(#a)"/>
+  <text x="549" y="404" class="s" text-anchor="middle">ok · B may do on A: control, project api</text>
+
+  <!-- 7 B's identity -->
+  <path class="msg" d="M696 450H406" marker-end="url(#a)"/>
+  <text x="551" y="442" class="s" text-anchor="middle">B's host id, addresses, name (same stream)</text>
+
+  <!-- 8 ask B -->
+  <path class="msg" d="M704 496H974" marker-end="url(#a)"/>
+  <text x="839" y="488" class="m" text-anchor="middle">What may "a" do here? mode, projects</text>
+  <path class="ret" d="M976 522H706" marker-end="url(#a)"/>
+  <text x="841" y="540" class="s" text-anchor="middle">4 · B's user: read-only, project web</text>
+
+  <!-- 9 grant -->
+  <path class="msg" d="M696 572H406" marker-end="url(#a)"/>
+  <text x="551" y="564" class="s" text-anchor="middle">A may do on B: read-only, project web</text>
+
+  <!-- 10 write -->
+  <rect x="330" y="600" width="140" height="56" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="400" y="622" class="m" text-anchor="middle">peers.json += b</text>
+  <text x="400" y="642" class="s" text-anchor="middle">on A</text>
+  <rect x="630" y="600" width="140" height="56" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.4"/>
+  <text x="700" y="622" class="m" text-anchor="middle">peers.json += a</text>
+  <text x="700" y="642" class="s" text-anchor="middle">on B</text>
+
+  <rect x="16" y="714" width="1068" height="70" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="32" y="738" class="k">Result: one pairing, a mode per direction, each set by the side that grants it</text>
+  <text x="32" y="758" class="s">B → A: control on A's project api (A's user chose)  ·  A → B: read-only on B's project web (B's user chose)</text>
+  <text x="32" y="775" class="s">Neither side grants anything it was not asked about. Agents cannot run peer invite, add, remove or mode.</text>
+</svg>

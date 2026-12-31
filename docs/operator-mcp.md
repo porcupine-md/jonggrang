@@ -222,6 +222,11 @@ keys). B needs no sshd and no open port. A needs no SSH key on B. Whatever
 speaks MCP over stdio on A can then drive B's teams with this page's
 tools: you by hand, an MCP client, or a jonggrang agent on A.
 
+![One-way control over the tunnel. On machine A (the device, which ran tunnel join), you, an MCP client or a jonggrang agent run jonggrang tunnel connect B --operator. The call goes over iroh (QUIC between two keys; the relay sees only ciphertext) to B's tunnel daemon, which checks A's key and mode in devices.json and starts one jonggrang mcp --operator in the mode B gave A, inside B's scope; that server drives B's teams. The way back is blocked: B cannot call A over this pairing.](img/operator-tunnel.svg)
+
+*A drives B; B cannot drive A over the same pairing. The mode is the one B
+chose when it paired A, not one A picks.*
+
 On B, the tunnel daemon starts one `jonggrang mcp --operator` for each
 operator stream it accepts. That server runs:
 

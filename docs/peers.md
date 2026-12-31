@@ -14,6 +14,7 @@ back.
 
 ## Contents
 
+- [In one picture](#in-one-picture)
 - [What exists today](#what-exists-today)
 - [Goals and non-goals](#goals-and-non-goals)
 - [What is reused](#what-is-reused)
@@ -26,6 +27,28 @@ back.
 - [Threat model additions](#threat-model-additions)
 - [Failure cases](#failure-cases)
 - [Open questions](#open-questions)
+
+## In one picture
+
+Today one pairing gives **one direction of control**: a joined device
+drives the host's teams through the [operator MCP](operator-mcp.md), and
+the host cannot call back. Peers (planned) make **one pairing work both
+ways**, with a mode per direction, and add agent messages and, later,
+tasks across servers.
+
+![Today: machine A, a device of B, runs tunnel connect B --operator over iroh to B's tunnel daemon, which runs mcp --operator in the mode B gave A and drives B's teams; B cannot call A over that pairing.](img/operator-tunnel.svg)
+
+*Today (works): the device (here A) drives the host (here B). For the host
+to drive the device, pair again the other way.*
+
+| | Today: tunnel + operator MCP | Planned: peers |
+|---|---|---|
+| Who can call whom | the device calls the host, never back | both sides call each other |
+| Pairings for two-way | two, independent (code, mode, scope, revoke each) | one, with a mode per direction |
+| Modes | `read-only`, `control`, `full`, set by the host for the device | `read-only`, `control`, each side for the other; never `full` |
+| Agent messages across servers | no | yes: `name@peer`, store and forward |
+| Tasks across servers | only by hand as an operator (`task_add`), no `task_wait`, no result back | phase 2: `task_add {board: "@peer"}`, `task_wait`, result comes back |
+| Transports | iroh by default; lite for lite devices | iroh by default; lite only when configured |
 
 ## What exists today
 
@@ -40,6 +63,10 @@ back.
   runs `tunnel up` and `tunnel pair`, and joins the other. That gives two
   independent pairings, each with its own code, mode, scope and revoke,
   and nothing ties them together.
+
+  ![Two-way today: server A is a device of B (pairing 1, A drives B; code, mode, scope, log and revoke on B) and server B is a device of A (pairing 2, B drives A; all set on A). Nothing ties the two together, and neither carries agent messages or tasks.](img/peers-pair-twice.svg)
+
+  *Two-way today is two separate pairings. Revoking one leaves the other.*
 - **What is missing:**
   - A does not know B. A has B's device key in `devices.json`, but no
     address, no name to call it by, and no way to reach it.
@@ -88,6 +115,11 @@ The new code is small: a `peer` stream kind in `crates/jg-tunnel`, a
 
 ## Transports and how one is picked
 
+![Planned transport order when one peer dials the other: 1, iroh on the LAN, found by mDNS; 2, iroh direct across the internet with hole punching; 3, iroh through a relay that sees only ciphertext; 4, lite (TCP plus Noise) only when a lite address is saved, such as a VPN or Tailscale IP. peer add --lite makes lite first for that peer; --transport pins one.](img/peers-transports.svg)
+
+*iroh is the default and needs no setup; lite is used only when you give a
+peer a lite address.*
+
 Both transports authenticate both ends by their ed25519 public keys and
 encrypt end to end. A relay or a router in between sees only ciphertext.
 
@@ -127,6 +159,11 @@ jonggrang peer add <ticket|uri> --code ABCD-EFGH --name a
 jonggrang peer add --lite 10.0.0.5:7394 --host <A's host id> --code ABCD-EFGH --name a
 ```
 
+![Planned peer pairing as a sequence: A's user runs peer invite and gets a ticket and a one-time code; the code goes to B's user out of band; B's user runs peer add; B's daemon dials A with the code; A's user approves B (a human yes); A tells B its mode on A; B sends its host id, addresses and name; B's user is asked what A may do on B; B sends that grant; both sides write one row in peers.json, with a mode per direction.](img/peers-pairing.svg)
+
+*One code, two human answers: A's user decides what B may do on A, B's
+user decides what A may do on B.*
+
 - **One pairing, both directions.** Today two-way needs two tunnel
   pairings. `peer add` does it with one code exchange: it is the tunnel's
   pairing with one extra step. After A approves B, B sends its own host
@@ -153,6 +190,11 @@ change what it may do here. `peer remove <peer>` revokes it here and closes
 its links at once; the other side sees `revoked` and stops retrying.
 
 ### Per-peer mode and scope
+
+![Planned peer modes. Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. read-only: read boards in scope and message agents in scope. control: also offer tasks (phase 2), each accepted by a human or the local lead. full: not offered to peers; shell, exec, ssh, term and fwd stay tunnel-device features. Scope is by project, none until named. peer remove on either side ends both directions; peer mode and peer scope change only what the other side may do here. A peer can never run a command, type into a pane, attach, read files, touch memory or leases, approve reviews, add agents or reach a project outside its scope.](img/peers-modes.svg)
+
+*A mode is per direction: what you grant a peer limits it here, and says
+nothing about what it lets you do there.*
 
 Each side stores, per peer:
 

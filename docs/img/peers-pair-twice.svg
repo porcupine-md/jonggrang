@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 480" width="1100" height="480" role="img" aria-labelledby="t d">
+  <title id="t">Two-way control today: two independent tunnel pairings</title>
+  <desc id="d">Works today. To control in both directions, server A and server B pair twice. Pairing 1: B is the host (tunnel up, tunnel pair) and A joins as a device, so A can drive B; code, mode, scope, log and revoke for it live on B. Pairing 2: A is the host and B joins, so B can drive A; its code, mode, scope, log and revoke live on A. Nothing ties the two together: revoking one leaves the other, and neither carries agent messages or delegated tasks.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.8;fill:none}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="480" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">Two-way today = two separate one-way pairings</text>
+
+  <!-- servers -->
+  <rect x="20" y="56" width="230" height="330" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="38" y="82" class="h">Server A</text>
+  <text x="38" y="100" class="s">teams, tunnel daemon</text>
+  <rect x="36" y="118" width="198" height="72" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="50" y="140" class="k">device of B</text>
+  <text x="50" y="160" class="m">tunnel join … --name B</text>
+  <text x="50" y="178" class="m">connect B --operator</text>
+  <rect x="36" y="252" width="198" height="90" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="50" y="274" class="k">host for B</text>
+  <text x="50" y="294" class="m">tunnel up · tunnel pair</text>
+  <text x="50" y="312" class="s">devices.json: B's key</text>
+  <text x="50" y="330" class="s">B's mode, scope, revoke</text>
+
+  <rect x="850" y="56" width="230" height="330" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="868" y="82" class="h">Server B</text>
+  <text x="868" y="100" class="s">teams, tunnel daemon</text>
+  <rect x="866" y="118" width="198" height="90" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="880" y="140" class="k">host for A</text>
+  <text x="880" y="160" class="m">tunnel up · tunnel pair</text>
+  <text x="880" y="178" class="s">devices.json: A's key</text>
+  <text x="880" y="196" class="s">A's mode, scope, revoke</text>
+  <rect x="866" y="252" width="198" height="72" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="880" y="274" class="k">device of A</text>
+  <text x="880" y="294" class="m">tunnel join … --name A</text>
+  <text x="880" y="312" class="m">connect A --operator</text>
+
+  <!-- pairing 1 -->
+  <line x1="234" y1="154" x2="862" y2="154" class="l" marker-end="url(#a)"/>
+  <rect x="320" y="70" width="460" height="64" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="336" y="92" class="k">Pairing 1: A drives B</text>
+  <text x="336" y="112" class="s">its own code · mode set on B · scope on B · revoke on B</text>
+  <text x="336" y="128" class="s">log: tunnel log on B</text>
+
+  <!-- pairing 2 -->
+  <line x1="866" y1="288" x2="238" y2="288" class="l" marker-end="url(#a)"/>
+  <rect x="320" y="306" width="460" height="64" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="336" y="328" class="k">Pairing 2: B drives A</text>
+  <text x="336" y="348" class="s">its own code · mode set on A · scope on A · revoke on A</text>
+  <text x="336" y="364" class="s">log: tunnel log on A</text>
+
+  <rect x="380" y="190" width="340" height="62" rx="10" fill="#ffffff" stroke="#64748b" stroke-dasharray="5 4"/>
+  <text x="550" y="214" class="k" text-anchor="middle">nothing ties them together</text>
+  <text x="550" y="234" class="s" text-anchor="middle">revoke one, the other keeps working</text>
+
+  <text x="550" y="420" class="s" text-anchor="middle">Each arrow is operator control (the operator MCP tools in that pairing's mode).</text>
+  <text x="550" y="440" class="s" text-anchor="middle">Neither pairing carries agent messages or delegated tasks: that is what planned peers add.</text>
+</svg>

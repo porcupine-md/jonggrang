@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 640" width="1100" height="640" role="img" aria-labelledby="t d">
+  <title id="t">Planned peer modes, scope and revoke, per direction</title>
+  <desc id="d">Planned design, not built. Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. Mode read-only lets the peer read the boards in scope and message agents in scope. Mode control also lets it offer tasks (phase 2), each accepted by a human or the local lead before it runs. Full is not offered to peers: shell, exec, ssh, term and port forwarding stay tunnel-device features. Scope: projects, none until named at approval. Revoke: peer remove on either side ends both directions at once; peer mode and peer scope change only what the other side may do here. In no mode can a peer run a command or shell, type into a pane, attach, read files, read or write memory, edit leases, approve reviews, add agents, change this side's peer settings, or reach a project outside its scope.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .yes{font-size:12px;font-weight:700;fill:#15803d}
+      .no{font-size:12px;font-weight:700;fill:#b91c1c}
+      .g{stroke:#e2e8f0;stroke-width:1}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="640" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">Peer modes (planned): each side decides what the other may do here</text>
+
+  <!-- direction strip -->
+  <rect x="20" y="50" width="200" height="110" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="120" y="78" class="h" text-anchor="middle">Server A</text>
+  <text x="120" y="100" class="m" text-anchor="middle">peers.json: b</text>
+  <text x="120" y="120" class="s" text-anchor="middle">B's mode + scope here</text>
+  <text x="120" y="140" class="s" text-anchor="middle">e.g. control · api</text>
+  <rect x="880" y="50" width="200" height="110" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="980" y="78" class="h" text-anchor="middle">Server B</text>
+  <text x="980" y="100" class="m" text-anchor="middle">peers.json: a</text>
+  <text x="980" y="120" class="s" text-anchor="middle">A's mode + scope here</text>
+  <text x="980" y="140" class="s" text-anchor="middle">e.g. read-only · web</text>
+  <line x1="224" y1="88" x2="876" y2="88" class="l" marker-end="url(#a)"/>
+  <rect x="330" y="68" width="440" height="20" fill="#f8fafc"/>
+  <text x="550" y="82" class="s" text-anchor="middle">A → B: what A may do on B, set and stored by B (read-only · web)</text>
+  <line x1="876" y1="128" x2="224" y2="128" class="l" marker-end="url(#a)"/>
+  <rect x="330" y="108" width="440" height="20" fill="#f8fafc"/>
+  <text x="550" y="122" class="s" text-anchor="middle">B → A: what B may do on A, set and stored by A (control · api)</text>
+
+  <!-- mode table -->
+  <rect x="20" y="180" width="640" height="300" rx="12" fill="#ffffff" stroke="#64748b"/>
+  <text x="36" y="206" class="k">What a peer may do, by the mode you grant it</text>
+  <text x="380" y="236" class="k" text-anchor="middle">read-only</text>
+  <text x="380" y="252" class="s" text-anchor="middle">(default)</text>
+  <text x="480" y="236" class="k" text-anchor="middle">control</text>
+  <text x="590" y="236" class="k" text-anchor="middle">full</text>
+  <line x1="36" y1="262" x2="644" y2="262" class="g"/>
+  <text x="36" y="284" class="s">read boards in scope (team_status, task_list)</text>
+  <text x="380" y="284" class="yes" text-anchor="middle">yes</text>
+  <text x="480" y="284" class="yes" text-anchor="middle">yes</text>
+  <line x1="36" y1="298" x2="540" y2="298" class="g"/>
+  <text x="36" y="320" class="s">message agents in scope (name@peer)</text>
+  <text x="380" y="320" class="yes" text-anchor="middle">yes</text>
+  <text x="480" y="320" class="yes" text-anchor="middle">yes</text>
+  <line x1="36" y1="334" x2="540" y2="334" class="g"/>
+  <text x="36" y="356" class="s">offer tasks to this board (phase 2)</text>
+  <text x="36" y="374" class="s">each needs a human or lead yes here</text>
+  <text x="380" y="356" class="no" text-anchor="middle">no</text>
+  <text x="480" y="356" class="yes" text-anchor="middle">yes</text>
+  <line x1="36" y1="390" x2="540" y2="390" class="g"/>
+  <text x="36" y="412" class="s">shell, exec, ssh, term, fwd streams</text>
+  <text x="380" y="412" class="no" text-anchor="middle">no</text>
+  <text x="480" y="412" class="no" text-anchor="middle">no</text>
+  <rect x="545" y="268" width="100" height="160" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="595" y="318" class="s" text-anchor="middle">not offered</text>
+  <text x="595" y="336" class="s" text-anchor="middle">to peers</text>
+  <text x="595" y="362" class="s" text-anchor="middle">tunnel</text>
+  <text x="595" y="380" class="s" text-anchor="middle">devices</text>
+  <text x="595" y="398" class="s" text-anchor="middle">only</text>
+  <text x="36" y="460" class="m">peer mode &lt;peer&gt; read-only|control</text>
+  <text x="300" y="460" class="s">changes it here; live links close at once</text>
+
+  <!-- scope -->
+  <rect x="680" y="180" width="400" height="140" rx="12" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="696" y="206" class="k">Scope: which of your projects</text>
+  <text x="696" y="228" class="s">none until named at approval</text>
+  <text x="696" y="248" class="m">peer scope &lt;peer&gt; --project api</text>
+  <text x="696" y="270" class="s">a message or task for another project</text>
+  <text x="696" y="288" class="s">is refused (out_of_scope)</text>
+  <text x="696" y="308" class="s">per peer, not per daemon</text>
+
+  <!-- revoke -->
+  <rect x="680" y="336" width="400" height="144" rx="12" fill="#fef3c7" stroke="#d97706"/>
+  <text x="696" y="362" class="k">Revoke from either side</text>
+  <text x="696" y="384" class="m">peer remove &lt;peer&gt;</text>
+  <text x="696" y="404" class="s">ends both directions at once; the other</text>
+  <text x="696" y="422" class="s">side sees revoked and stops retrying</text>
+  <text x="696" y="446" class="s">peer mode / peer scope change only</text>
+  <text x="696" y="464" class="s">what the other side may do here</text>
+
+  <!-- never -->
+  <rect x="20" y="500" width="1060" height="120" rx="12" fill="#fee2e2" stroke="#dc2626"/>
+  <text x="36" y="526" class="k" fill="#991b1b">A peer can never, in any mode:</text>
+  <text x="36" y="550" class="s">run a command or a shell · type into a pane · attach · read files · read or write memory · edit leases</text>
+  <text x="36" y="572" class="s">approve reviews · add agents · change this side's peer settings · reach a project outside its scope</text>
+  <text x="36" y="598" class="s">Agents cannot pair, revoke or change peers, and cannot read peers.json. They reach a peer only through link_send, inside its scope.</text>
+</svg>

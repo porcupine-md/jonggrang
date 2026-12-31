@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 450" width="1100" height="450" role="img" aria-labelledby="t d">
+  <title id="t">Planned peer transports: iroh by default, lite only when configured</title>
+  <desc id="d">Planned design, not built. When B dials its peer A, it tries in order: 1, iroh on the local network, found by mDNS, direct; 2, iroh direct across networks, using the saved addresses and DNS lookup with hole punching; 3, iroh through a relay when no direct path works, where the relay sees only ciphertext; 4, lite, plain TCP with a Noise handshake, optionally WebSocket, only when the peer was added with a lite address such as a VPN or Tailscale IP. iroh is the default. peer add --lite makes lite the first choice for that peer; --transport iroh or lite pins one and turns the fallback off. Every transport authenticates both ends by their keys and encrypts end to end.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="450" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">How a peer link picks its transport (planned): iroh first, lite only when configured</text>
+
+  <!-- iroh band -->
+  <rect x="20" y="52" width="790" height="26" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="415" y="70" class="k" text-anchor="middle">iroh: the default (QUIC + TLS 1.3 between the two keys)</text>
+  <rect x="845" y="52" width="235" height="26" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="962" y="70" class="k" text-anchor="middle">lite: opt-in</text>
+
+  <!-- cards -->
+  <rect x="20" y="94" width="230" height="180" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="36" y="120" class="h">1 · LAN, direct</text>
+  <text x="36" y="144" class="s">finds the peer by mDNS on</text>
+  <text x="36" y="162" class="s">the local network</text>
+  <text x="36" y="186" class="s">works with no internet</text>
+  <text x="36" y="232" class="k">e.g.</text>
+  <text x="36" y="252" class="s">same Wi-Fi or office LAN</text>
+
+  <rect x="300" y="94" width="230" height="180" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="316" y="120" class="h">2 · internet, direct</text>
+  <text x="316" y="144" class="s">saved addresses, DNS lookup</text>
+  <text x="316" y="162" class="s">by key, hole punching</text>
+  <text x="316" y="186" class="s">through NAT</text>
+  <text x="316" y="232" class="k">e.g.</text>
+  <text x="316" y="252" class="s">two servers, two clouds</text>
+
+  <rect x="580" y="94" width="230" height="180" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="596" y="120" class="h">3 · relay</text>
+  <text x="596" y="144" class="s">when no direct path works</text>
+  <text x="596" y="162" class="s">and relays are on</text>
+  <text x="596" y="186" class="s">relay sees only ciphertext</text>
+  <text x="596" y="232" class="k">e.g.</text>
+  <text x="596" y="252" class="s">strict NAT or firewall</text>
+
+  <rect x="850" y="94" width="230" height="180" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+  <text x="866" y="120" class="h">4 · lite</text>
+  <text x="866" y="144" class="s">TCP + Noise_IK (port 7394),</text>
+  <text x="866" y="162" class="s">optional WebSocket</text>
+  <text x="866" y="186" class="s">only with a saved lite address</text>
+  <text x="866" y="232" class="k">e.g.</text>
+  <text x="866" y="252" class="s">VPN or Tailscale, UDP blocked</text>
+
+  <line x1="250" y1="200" x2="296" y2="200" class="l" marker-end="url(#a)"/>
+  <line x1="530" y1="200" x2="576" y2="200" class="l" marker-end="url(#a)"/>
+  <line x1="810" y1="200" x2="846" y2="200" class="l" marker-end="url(#a)"/>
+  <text x="275" y="292" class="s" text-anchor="middle">no path?</text>
+  <text x="555" y="292" class="s" text-anchor="middle">no path?</text>
+  <text x="830" y="292" class="s" text-anchor="middle">failed?</text>
+  <line x1="275" y1="280" x2="275" y2="208" class="l" stroke-dasharray="3 3"/>
+  <line x1="555" y1="280" x2="555" y2="208" class="l" stroke-dasharray="3 3"/>
+  <line x1="830" y1="280" x2="830" y2="208" class="l" stroke-dasharray="3 3"/>
+
+  <!-- knobs -->
+  <rect x="20" y="316" width="1060" height="114" rx="12" fill="#ffffff" stroke="#64748b"/>
+  <text x="36" y="340" class="k">Change the order for one peer</text>
+  <text x="36" y="362" class="m">peer add --lite 100.64.0.5:7394 …</text>
+  <text x="330" y="362" class="s">lite becomes that peer's first choice (e.g. a Tailscale IP)</text>
+  <text x="36" y="384" class="m">--transport iroh|lite</text>
+  <text x="330" y="384" class="s">pins one transport and turns the fallback off</text>
+  <text x="36" y="410" class="s">Every step authenticates both ends by their ed25519 keys and encrypts end to end; peer list shows the transport each live link uses.</text>
+</svg>
