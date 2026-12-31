@@ -65,8 +65,10 @@ steps:
     run: cat "$E2E_SANDBOX/two/.jonggrang/runtime.json"
     expect: '"session": "default"'
     not_expect: '"workspace"'
+  # `agent list`, not `status --json`: status's events repeat each agent's
+  # earlier status in data.delta.
   - name: project two's agents are gone
-    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang --json status
+    run: unset CANDI_SESSION JG_ROOT; cd "$E2E_SANDBOX/two" && jonggrang --json agent list
     expect: '"status": "gone"'
     not_expect: '"status": "(idle|working|starting)"'
   - name: -s with a session that does not exist yet creates it

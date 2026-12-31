@@ -1,0 +1,338 @@
+# What a native desktop client (jonggrang-desktop) needs from a host, end to
+# end, driven the way such a client drives it: the Rust SDK's `native`
+# example (crates/jonggrang-sdk/examples/native.rs) against a real
+# `jonggrang tunnel up` on this machine, relays and mDNS off, iroh on
+# 127.0.0.1-style direct addresses and the lite transport on
+# 127.0.0.1:<free port>.
+#
+# Everything is the sandbox's: its XDG dirs (plus XDG_RUNTIME_DIR), its candi
+# session jg-e2e-<id> (the team's workspace, plus shell tabs `nc` and
+# `two`), its team (`up`: a fake lead, no workers) and two devices, each with its own config dir:
+# - "nc-iroh" ($C), paired over iroh in mode full (no confirms: nobody is
+#   attached to answer them);
+# - "nc-lite" ($L), paired over lite in mode read-only.
+# The webhook goes to e2e/webhook_listener.py on 127.0.0.1, configured in
+# the sandbox's global team file. OSC 7501 records come from
+# e2e/program_status_osc.py typed into pane two.
+#
+# Checks: initialize shows the granted mode (full over iroh, read-only over
+# lite) and server push; host_info; pane_list with program_status; the
+# pane stream over iroh and lite: a snapshot, then the new ANSI bytes after
+# a pane_send, and the pane keeps its size; pane_read with ansi and offset;
+# layout_get, then split_resize, tab_rename and tab_move show in layout_get
+# and tab_list; push events (events/subscribe): pane.program_status_changed,
+# pane.output and a ledger task.added with its data.delta; an unknown
+# cursor gives a reset; events_history; a program.blocked webhook signed
+# with the secret; mark_seen clears unseen; files_list, git_status, grep,
+# diff; error codes of refused calls (read-only write, unknown tool,
+# unknown JSON-RPC method, a tool not in read-only); session_create,
+# session_rename, session_kill on a sandbox session; peer_list,
+# tunnel_devices, disk_status; `tunnel down` leaves nothing behind and the
+# real tunnel dir is untouched.
+name: native-client-api
+description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
+timeout: 420
+covers:
+  - "crates/jonggrang-sdk/examples/native.rs"
+  - "crates/jonggrang-sdk/src/pane.rs"
+  - "crates/jonggrang-sdk/src/operator.rs"
+  - "crates/jg-mcp/src/operator_pane_stream.rs"
+  - "crates/jg-mcp/src/operator*.rs"
+  - "crates/jg-mcp/src/webhook.rs"
+  - "e2e/50-native-client-api.yaml"
+  - "e2e/webhook_listener.py"
+  - "e2e/panes_summary.py"
+requires:
+  - {run: "command -v script && command -v python3 && command -v cargo", reason: "needs script(1), python3 and cargo (the SDK example is built here)"}
+files:
+  notes.txt: "native client notes\n"
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/iroh XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
+  L: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/lite XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun'
+  S: '${E2E_SESSION}'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+  OSC: 'python3 ${E2E_DIR}/program_status_osc.py'
+  PANES: 'python3 ${E2E_DIR}/panes_summary.py'
+  REAL: '${HOME}/.config/jonggrang/tunnel'
+  G: '${E2E_SANDBOX}/gate'
+  JG_E2E_HOOK_SECRET: 'nc-${E2E_ID}-webhook-signing'
+steps:
+  - name: sandbox dirs and a fingerprint of the real tunnel dir
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/iroh" "$E2E_SANDBOX/lite" "$E2E_SANDBOX/crun" "$G"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
+      { find "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.before"
+      echo ok
+    expect: ok
+
+  - name: the SDK examples (native, status, lite) are built
+    run: |
+      set -e
+      cd "$E2E_DIR/.."
+      cargo build -q -p jonggrang-sdk --example native --example status --example lite
+      X="${CARGO_TARGET_DIR:-$E2E_DIR/../target}"; case "$X" in /*) ;; *) X="$E2E_DIR/../$X";; esac
+      echo "EX=$(cd "$X/debug/examples" && pwd)"
+    expect: 'EX=(\S+)'
+    save: EX
+    timeout: 600
+
+  - name: two free ports (lite, webhook)
+    run: python3 -c 'import socket; a=socket.socket(); a.bind(("127.0.0.1",0)); print("PORT=%d" % a.getsockname()[1])'
+    expect: 'PORT=(\d+)'
+    save: PORT
+  - run: python3 -c 'import socket; b=socket.socket(); b.bind(("127.0.0.1",0)); print("HOOK=%d" % b.getsockname()[1])'
+    expect: 'HOOK=(\d+)'
+    save: HOOK
+
+  - name: the board; the webhook in the sandbox's global team file
+    run: |
+      set -e
+      $INIT >/dev/null
+      F="$XDG_CONFIG_HOME/jonggrang/jonggrang.yaml"; mkdir -p "$(dirname "$F")"
+      printf 'operator:\n  webhook:\n    url: http://127.0.0.1:%s/hook\n    secret_env: JG_E2E_HOOK_SECRET\n    retries: 0\n    events: [program.blocked, program.error]\n' "$HOOK" >> "$F"
+      cat "$F"
+    expect: 'secret_env: JG_E2E_HOOK_SECRET'
+  - name: the webhook listener
+    spawn: exec python3 "$E2E_DIR/webhook_listener.py" "$HOOK" JG_E2E_HOOK_SECRET "$E2E_SANDBOX/hook.log" > "$E2E_SANDBOX/hook.out" 2>&1
+
+  - name: the sandbox team (fake lead, no workers) up in the sandbox session; tabs nc and two in its workspace
+    run: jonggrang up -s "$S" --no-files --no-git --settle-secs 1 >/dev/null && echo up
+    expect: up
+    timeout: 120
+  - run: jonggrang e2e api tab.create '{"cwd":"'"$E2E_ROOT"'","label":"nc","focus":true}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P1
+  - run: jonggrang e2e api tab.create '{"cwd":"'"$E2E_ROOT"'","label":"two","focus":false}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P2
+  - wait: jonggrang e2e screen "$P1"
+    expect: '\$\s*$'
+  - wait: jonggrang e2e screen "$P2"
+    expect: '\$\s*$'
+
+  # ---- tunnel up and the two devices -----------------------------------------------
+  - name: tunnel up --no-relay --no-mdns --lite 127.0.0.1:PORT, scoped to the sandbox project
+    spawn: echo $$ > "$E2E_SANDBOX/up.pid"; exec jonggrang tunnel up --no-relay --no-mdns --no-ssh --project "$E2E_ROOT" --lite "127.0.0.1:$PORT" > "$E2E_SANDBOX/up.log" 2>&1
+  - wait: jonggrang tunnel status
+    expect: '(?s)running.*127\.0\.0\.1:${PORT}'
+    timeout: 30
+
+  - name: tunnel pair (full, iroh) in a pty
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p1.in" && (sleep 600 > "$E2E_SANDBOX/p1.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode full --session $S --json" "$E2E_SANDBOX/p1.log" < "$E2E_SANDBOX/p1.in"
+  - wait: cat "$E2E_SANDBOX/p1.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/p1.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - spawn: exec env $C "$EX/status" pair "$TICKET" "$CODE" nc-iroh > "$E2E_SANDBOX/ipair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p1.log"
+    expect: 'Pair device "nc-iroh" \([0-9a-f]+\) as full\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p1.in"
+  - wait: cat "$E2E_SANDBOX/ipair.log"
+    expect: 'paired with [0-9a-f]+ as (\S+) \(mode full\)'
+    save: M
+    timeout: 20
+
+  - name: tunnel pair --lite (read-only) in a pty
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/p2.in" && (sleep 600 > "$E2E_SANDBOX/p2.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --lite --mode read-only --session $S --json" "$E2E_SANDBOX/p2.log" < "$E2E_SANDBOX/p2.in"
+  - wait: cat "$E2E_SANDBOX/p2.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: LCODE
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/p2.log"
+    expect: '"host_id":"([0-9a-f]{64})"'
+    save: HOSTID
+  - spawn: exec env $L "$EX/lite" pair "127.0.0.1:$PORT" "$HOSTID" "$LCODE" nc-lite > "$E2E_SANDBOX/lpair.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/p2.log"
+    expect: 'Pair device "nc-lite" \([0-9a-f]+\) as read-only\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/p2.in"
+  - wait: cat "$E2E_SANDBOX/lpair.log"
+    expect: 'paired with [0-9a-f]+ as (\S+) over lite \(mode read-only\)'
+    save: LM
+    timeout: 20
+
+  # ---- initialize, host_info, pane_list ---------------------------------------------
+  - name: over iroh, initialize grants full and offers push; host_info
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" info
+    expect: '(?s)transport=iroh\ngrant mode=full session=${E2E_SESSION} device=nc-iroh.*\npush=true\ntools=\d+\nhost_info \{.*"mode":"full".*"os":"\w+"'
+    timeout: 30
+  - name: over lite, initialize grants read-only
+    run: env $L "$EX/native" "$LM" "$E2E_ROOT" info
+    expect: '(?s)transport=lite\ngrant mode=read-only session=${E2E_SESSION} .*\npush=true\n.*host_info \{.*"mode":"read-only"'
+    timeout: 30
+  - name: pane_list has both panes with their program_status
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list | $PANES
+    expect: '(?s)${P1} tab=(\S+) kind=shell state=\w+ source=\w+ .*unseen=false.*${P2} tab=\S+ kind=shell'
+    save: T1
+
+  # ---- the pane stream over iroh and lite --------------------------------------------
+  - name: over iroh, a snapshot, then the bytes a pane_send causes (ANSI kept), size unchanged
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" stream "$P1" "NCiroh-${E2E_ID}" "printf '\\033[1mNC%s\\033[0m\\n' iroh-${E2E_ID}"
+    expect: '(?s)snapshot cols=\d+ rows=\d+ .*ready\nsent\nmatched bytes=\d+ ansi=yes\nsize unchanged cols=\d+ rows=\d+'
+    not_expect: 'resize cols'
+    timeout: 45
+  - name: over lite (read-only), a viewer
+    spawn: exec env $L "$EX/native" "$LM" "$E2E_ROOT" stream "$P1" "NClite-${E2E_ID}" > "$E2E_SANDBOX/lstream.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/lstream.log"
+    expect: '(?s)snapshot cols=\d+ rows=\d+ .*ready'
+    timeout: 30
+  - name: the iroh device types; the lite viewer sees the new bytes
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_send '{"pane":"'"$P1"'","text":"printf '"'"'\\033[4mNC%s\\033[0m\\n'"'"' lite-${E2E_ID}","enter":true}'
+    expect: 'ok'
+  - wait: cat "$E2E_SANDBOX/lstream.log"
+    expect: '(?s)matched bytes=\d+ ansi=yes\nsize unchanged'
+    timeout: 30
+
+  # ---- pane_read: ansi and offset -----------------------------------------------------
+  - name: pane_read ansi keeps the escapes
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_read '{"pane":"'"$P1"'","ansi":true,"lines":40}'
+    expect: '\x1b\[[0-9;]*m.*NCiroh-${E2E_ID}'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_send '{"pane":"'"$P1"'","text":"seq -f L-%02g 1 30","enter":true}'
+  - wait: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_read '{"pane":"'"$P1"'","lines":5}'
+    expect: 'L-30'
+  - name: pane_read offset pages back past the newest lines
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_read '{"pane":"'"$P1"'","offset":10,"lines":5}'
+    expect: 'L-2\d'
+    not_expect: 'L-30'
+
+  # ---- the layout tree ------------------------------------------------------------------
+  - name: pane_split, then layout_get shows the split
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_split '{"pane":"'"$P1"'","direction":"right"}'
+    expect: '"pane(?:_id)?": "([^"]+)"'
+    save: P3
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call layout_get '{"tab":"'"$T1"'"}'
+    expect: '(?s)"panes": \[\s*"${P1}",\s*"${P3}"\s*\].*"direction": "right"'
+  - name: split_resize to 0.7 shows in layout_get
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call split_resize '{"pane":"'"$P1"'","ratio":0.7}'
+    expect: '"ratio": 0.7'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call layout_get '{"tab":"'"$T1"'"}'
+    expect: '"ratio": 0.7'
+  - name: tab_rename and tab_move show in tab_list
+    run: |
+      env $C "$EX/native" "$M" "$E2E_ROOT" call tab_rename '{"tab":"'"$T1"'","label":"main-${E2E_ID}"}'
+      env $C "$EX/native" "$M" "$E2E_ROOT" call tab_move '{"tab":"two","position":1}'
+      env $C "$EX/native" "$M" "$E2E_ROOT" call tab_list
+    expect: '(?s)"label": "two".*"label": "main-${E2E_ID}"'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call layout_get '{"tab":"main-${E2E_ID}"}'
+    expect: '"label": "main-${E2E_ID}"'
+
+  # ---- push events, the webhook, mark_seen --------------------------------------------------
+  - name: a push subscription (program status, output, tasks)
+    spawn: >-
+      exec env $C "$EX/native" "$M" "$E2E_ROOT" push pane.program_status_changed,pane.output,task
+      '"kind":"pane.program_status_changed"' '"state":"blocked"' '"kind":"pane.output"' "nc-push-${E2E_ID}" --secs 120
+      > "$E2E_SANDBOX/push.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/push.log"
+    expect: 'subscribed push=true'
+    timeout: 30
+  - name: pane two reports blocked, then done (OSC 7501); a task is added
+    run: |
+      sleep 1
+      $OSC type "$P2" "$OSC emit 'state=blocked:kind=permission:app=ncapp:msg+allow?' @wait:$G/d 'state=done:app=ncapp:msg+ok' --hold-file $G/x"
+      jonggrang task add --id nc-push-${E2E_ID} --title "seen by push" --role lead --accept true
+    expect: 'nc-push-${E2E_ID}'
+  - name: pushed - program_status_changed (blocked), pane.output, task.added with its delta
+    wait: cat "$E2E_SANDBOX/push.log"
+    expect: '(?s)all seen cursor=\S+'
+    timeout: 60
+  - run: grep -E 'task.added' "$E2E_SANDBOX/push.log"
+    expect: '"delta":\{.*"id":"nc-push-${E2E_ID}"'
+  - name: the webhook got program.blocked, signed with the secret
+    wait: cat "$E2E_SANDBOX/hook.log"
+    expect: 'event=program\.blocked sig=ok id=\S+ body=.*"event":"program\.blocked".*"pane":"${P2}"'
+    timeout: 30
+  - name: an unknown cursor starts over with a reset
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" push task '"kind":"reset"' --cursor nc-gone-cursor --secs 20
+    expect: '(?s)subscribed push=true\nevent \{.*"kind":"reset".*all seen'
+    timeout: 30
+  - name: events_history has the task
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call events_history '{"kinds":["task"],"n":20}'
+    expect: '"task": "nc-push-${E2E_ID}"'
+  - name: done -> pane two unseen; mark_seen clears it
+    run: touch "$G/d"
+  - wait: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list | $PANES
+    expect: '${P2} tab=\S+ kind=\S+ state=done source=osc7501 app=ncapp unseen=true'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call mark_seen '{"pane":"'"$P2"'"}'
+    expect: '(?s)"panes": \[\s*"${P2}"'
+  - wait: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list | $PANES
+    expect: '${P2} tab=\S+ .*unseen=false'
+  - run: touch "$G/x"
+
+  # ---- files and git ------------------------------------------------------------------------
+  - name: a change and a new file in the project
+    run: printf 'changed-%s\n' "$E2E_ID" >> "$E2E_ROOT/notes.txt"; printf 'needle-%s\n' "$E2E_ID" > "$E2E_ROOT/nc-new.txt"
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call files_list
+    expect: '"git": "\?\?",\s*"mtime": \d+,\s*"name": "nc-new.txt"'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call git_status
+    expect: '(?s)"unstaged": \[.*"path": "notes.txt".*"untracked": \[[^\]]*"nc-new.txt"'
+  - run: env $L "$EX/native" "$LM" "$E2E_ROOT" call grep '{"pattern":"needle-${E2E_ID}"}'
+    expect: '"path": "nc-new.txt"'
+  - run: env $L "$EX/native" "$LM" "$E2E_ROOT" call diff
+    expect: '\+changed-${E2E_ID}'
+
+  # ---- error codes of refused calls ------------------------------------------------------------
+  - name: read-only refuses a write tool (the SDK's typed ModeTooLow)
+    run: env $L "$EX/native" "$LM" "$E2E_ROOT" call pane_send '{"pane":"'"$P1"'","text":"no"}'
+    exit: 1
+    expect: 'error mode_too_low: .*pane_send refused: this operator server runs in read-only mode'
+  - name: read-only does not list tunnel_devices (control and full only)
+    run: env $L "$EX/native" "$LM" "$E2E_ROOT" call tunnel_devices
+    exit: 1
+    expect: 'error (mode_too_low: |tool tunnel_devices: code=\S+ ).*tunnel_devices'
+  - name: an unknown tool
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call no_such_tool
+    exit: 1
+    expect: 'error tool no_such_tool: code=\S+ unknown tool'
+  - name: an unknown JSON-RPC method
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" raw nc/nothing
+    exit: 1
+    expect: 'error rpc: code=-32601 method not found'
+
+  # ---- sessions -------------------------------------------------------------------------------
+  - name: session_create, session_rename, session_kill (delete) on a sandbox session
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call session_create '{"name":"${E2E_SESSION}-a"}'
+    expect: '(?s)"created": true.*"name": "${E2E_SESSION}-a"'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call session_rename '{"session":"${E2E_SESSION}-a","name":"${E2E_SESSION}-b"}'
+    expect: '(?s)"renamed": true.*"name": "${E2E_SESSION}-b"'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call session_list
+    expect: '"${E2E_SESSION}-b"'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call session_kill '{"session":"${E2E_SESSION}-b","delete":true}'
+    expect: '"deleted": true'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call session_list
+    not_expect: '${E2E_SESSION}-[ab]'
+
+  # ---- host tools added by the API audit ----------------------------------------------------------
+  - name: peer_list (none), tunnel_devices (both devices), disk_status
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call peer_list
+    expect: '^\[\s*\]'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call tunnel_devices
+    expect: '(?s)"name": "nc-(iroh|lite)".*"name": "nc-(iroh|lite)"'
+  - run: env $L "$EX/native" "$LM" "$E2E_ROOT" call disk_status '{"gates_only":true}'
+    expect: '(?s)"disk": \{.*"dry_run": true'
+
+  # ---- down -------------------------------------------------------------------------------------
+  - name: tunnel down; no daemon; the real tunnel dir untouched
+    run: jonggrang tunnel down
+    expect: 'stopped'
+  - wait: >-
+      case "$(ps -o stat= -p "$(cat "$E2E_SANDBOX/up.pid")")" in ""|Z*) echo gone;; *) echo alive;; esac
+    expect: '^gone'
+    timeout: 15
+  - run: |
+      { find "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.after"
+      diff "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
+    expect: same
+teardown:
+  - run: touch "$E2E_SANDBOX/gate/d" "$E2E_SANDBOX/gate/x"; true
+  - run: jonggrang tunnel down; true
+  - run: jonggrang down --yes; true

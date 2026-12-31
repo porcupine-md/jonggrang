@@ -109,6 +109,10 @@ required-features = ["iroh"]
 name = "term"
 required-features = ["iroh"]
 
+[[example]]
+name = "native"
+required-features = ["iroh"]
+
 [[test]]
 name = "daemon"
 required-features = ["iroh"]

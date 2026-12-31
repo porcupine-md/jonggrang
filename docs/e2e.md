@@ -228,6 +228,34 @@ toolchain is missing.
 | revoke | revoke cuts a running `watch` and the firmware's session (iroh) and `events_wait` long-polls from C, TypeScript and Python (lite); each revoked device is then refused |
 | cleanup | after `tunnel down`: no daemon, no `ctl.sock`, nothing listening on the lite port, keys only in the sandbox, `~/.ssh` and the real tunnel dir unchanged |
 
+**Native client API.** `native-client-api` (`e2e/50-native-client-api.yaml`)
+makes the calls a native desktop client makes, through the Rust SDK's
+`native` example (`crates/jonggrang-sdk/examples/native.rs`). It runs
+against a sandboxed `tunnel up --no-relay --no-mdns --lite 127.0.0.1:<free
+port> --project $E2E_ROOT` and a sandbox team (`up`, a fake lead, no
+workers) with two shell tabs, `nc` and `two`. It builds the `native`,
+`status` and `lite` examples itself (`cargo build -p jonggrang-sdk
+--example …`) and takes about 15 s once they are built. There are two
+devices, each with its own store in the sandbox: `iroh/`, paired over iroh
+in mode full (nobody is attached to answer confirms), and `lite/`, paired
+over lite in mode read-only. The webhook goes to `e2e/webhook_listener.py`
+on 127.0.0.1, configured in the sandbox's global team file.
+`e2e/panes_summary.py` turns `pane_list` into one line per pane.
+
+| Area | Checks |
+|---|---|
+| connection | `initialize` grants full (iroh) and read-only (lite) and offers push; `host_info` reports the mode |
+| panes | `pane_list` has `program_status` and `unseen`. The pane stream over iroh and over lite: a snapshot, then the ANSI bytes a `pane_send` causes; the pane keeps its size. `pane_read` with `ansi` and `offset` |
+| layout | `pane_split`, then `layout_get`; `split_resize`, `tab_rename` and `tab_move` show in `layout_get` and `tab_list` |
+| events | an `events/subscribe` push gets `pane.program_status_changed` (an OSC 7501 blocked), `pane.output` and `task.added` with its `data.delta`. An unknown cursor gives a reset. `events_history` has the task |
+| webhook | `program.blocked` reaches the local listener, with a signature that matches the secret |
+| seen | an OSC 7501 done in the background tab leaves the pane `unseen`; `mark_seen` clears it |
+| files and git | `files_list` (git `??`), `git_status` (unstaged and untracked), `grep`, `diff` (the last two over lite) |
+| errors | read-only `pane_send` and `tunnel_devices` are refused (the SDK's `ModeTooLow`); an unknown tool and an unknown JSON-RPC method (-32601) |
+| sessions | `session_create`, `session_rename`, `session_kill` with `delete` on a sandbox session |
+| host tools | `peer_list` (empty), `tunnel_devices` (both devices), `disk_status` |
+| cleanup | after `tunnel down`: no daemon, and the real tunnel dir unchanged |
+
 ## Feature scenarios
 
 These scenarios drive the real binary through a feature end to end. Run one

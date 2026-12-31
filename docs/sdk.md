@@ -468,7 +468,13 @@ cargo run -p jonggrang-sdk --example watch -- <machine> task review  # stream ev
 cargo run -p jonggrang-sdk --example term -- <machine> [session]     # the candi UI
 cargo run -p jonggrang-sdk --example lite -- pair <addr> <host-id> <code>  # pair over lite
 cargo run -p jonggrang-sdk --example lite -- <machine> [project]     # team_status over lite
+cargo run -p jonggrang-sdk --example native -- <machine> <project> info   # grant, push, host_info
+cargo run -p jonggrang-sdk --example native -- <machine> <project> stream <pane> <match> [text]  # pane stream
 ```
+
+`native` makes the calls a desktop client makes (`info`, `call TOOL
+[JSON]`, `raw METHOD [JSON]`, `stream`, `push KINDS WANT…`). The
+`native-client-api` e2e scenario drives it.
 
 ## Platforms
 

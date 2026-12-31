@@ -16,6 +16,47 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - A "Feature → API" table in the [API reference](docs/api.md#feature--api)
   (`operator.features` in the spec): every feature, its tools, and what
   stays local and why.
+- **Pane stream** (`jonggrang/pane/1`, iroh and lite): watch one pane live,
+  a snapshot (size, cursor, scrollback, screen as ANSI rows) then its raw
+  output, resizes and exit. Read-only devices may watch; watching never
+  resizes the pane. SDK: `Session::pane_stream`. See
+  [Client protocol](docs/protocol.md).
+- The lite transport also serves the term and pane streams
+  (`Session::terminal` and `Session::pane_stream` over lite).
+- `initialize` returns the device's grant (mode, session, projects,
+  device); tool errors carry a machine-readable code (`Error::code` in the
+  Rust SDK, typed errors in TypeScript and Python). New tool `host_info`.
+- **Server-push events**: a client that opts in at `initialize` calls
+  `events/subscribe` and gets `notifications/jonggrang/events` instead of
+  long-polling; an unknown cursor answers `reset: true`. `events_history`
+  returns recent ledger and host events; `events_wait` takes `projects`.
+  Ledger events carry `data.delta` (the task, its leases, the agent), and
+  `ci.*` and `notify.*` events are forwarded. The SDKs' `events` use push
+  when offered and surface a reset. New tool `gate_log`.
+- Program status in the API: `pane_list` shows `program_status` (OSC 7501,
+  agent status or the foreground process) and `unseen`; events
+  `pane.program_status_changed`, `pane.output`, `pane.process`,
+  `pane.title`, `pane.cwd`.
+- Layout tools: `layout_get` (a tab's split tree), `split_resize`,
+  `tab_rename`, `tab_move`; events `layout.changed` and `tab.moved`.
+- `pane_read` takes `ansi` and `offset` (page back through the history).
+- Files and git tools: `files_list`, `grep`, `git_status` (with untracked
+  files), `git_log`, `git_branches`.
+- Session tools: `session_create`, `session_rename`, `session_kill`
+  (always confirmed in control mode), and `jonggrang runtime session
+  create|rename`.
+- `mark_seen` (panes and toasts) and the `host.seen` event;
+  `workspace_list` shows each workspace's git `branch`.
+- `review_list`; typed results in the SDKs, and agent summaries with
+  task, harness, model and usage.
+- **Push webhook** (opt-in, `operator.webhook` in the global team file):
+  one signed JSON POST per needs-you event (`task.blocked`, `task.done`,
+  `task.failed`, `confirm.pending`, `program.blocked`, `program.error`).
+  See [Notifications](docs/notifications.md#webhook).
+- SDK pairing progress and cancel (`PairProgress`, `PairCancel`); lite
+  addresses saved in `machines.json`.
+- The Rust SDK example `native` and the e2e scenario `native-client-api`:
+  the calls a native desktop client makes, over iroh and lite.
 
 ## [0.47.0] - 2026-12-31
 
