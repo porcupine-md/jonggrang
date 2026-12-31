@@ -22,6 +22,62 @@ pub type CandiFn<'a> = &'a dyn Fn(&str, Value) -> Result<Value, String>;
 pub const READ_LINES: u32 = 200;
 pub const READ_LINES_MAX: u32 = 2000;
 
+/// The named keys `pane_keys` takes (candi's `pane.send_keys` parser,
+/// candi/src/config/keybinds.rs `parse_key_combo`): name and aliases.
+pub const PANE_KEYS: &[(&str, &[&str])] = &[
+    ("enter", &["return"]),
+    ("esc", &["escape"]),
+    ("tab", &[]),
+    ("backspace", &["bs"]),
+    ("space", &[]),
+    ("up", &[]),
+    ("down", &[]),
+    ("left", &[]),
+    ("right", &[]),
+    ("menu", &[]),
+    ("plus", &["+"]),
+    ("minus", &[]),
+    ("comma", &[]),
+    ("period", &[]),
+    ("slash", &[]),
+    ("backslash", &[]),
+    ("quote", &[]),
+    ("double_quote", &["double-quote"]),
+    ("semicolon", &[]),
+    ("colon", &[]),
+    ("percent", &[]),
+    ("ampersand", &[]),
+    ("backtick", &[]),
+];
+
+/// The modifiers a `pane_keys` key combines with (`ctrl+c`): name and aliases.
+pub const PANE_KEY_MODIFIERS: &[(&str, &[&str])] = &[
+    ("ctrl", &["control"]),
+    ("shift", &[]),
+    ("alt", &["option", "meta"]),
+    ("cmd", &["command", "super"]),
+    ("hyper", &[]),
+];
+
+/// How `pane_keys` names are built, for the spec and the tool description.
+pub const PANE_KEY_RULES: &str = "A key is a named key, a single character (`a`, `7`, `?`; an uppercase letter means shift+letter) or a function key `f1` to `f12`, optionally after modifiers joined with `+` (`ctrl+c`, `alt+left`, `shift+tab`, `ctrl+shift+a`). Names are case-insensitive. `C-c` is an alias of `ctrl+c`. There is no home, end, page up/down, insert or delete key. An unknown name fails the whole call before anything is sent.";
+
+/// The `pane_keys` key names as spec JSON (`key_names` on the tool).
+pub fn pane_key_names() -> Value {
+    let rows = |t: &[(&str, &[&str])]| -> Value {
+        t.iter()
+            .map(|(n, a)| json!({"name": n, "aliases": a}))
+            .collect()
+    };
+    json!({
+        "keys": rows(PANE_KEYS),
+        "modifiers": rows(PANE_KEY_MODIFIERS),
+        "function_keys": "f1 to f12",
+        "characters": "any single character",
+        "rules": PANE_KEY_RULES,
+    })
+}
+
 /// What a pane is, for the confirm rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneKind {
@@ -370,10 +426,12 @@ pub fn defs() -> Vec<ToolSpec> {
             json!({"workspace": ws}), &[])),
         spec("pane_read", true, tool(
             "pane_read",
-            "Read a pane: its recent output with scrollback (default) or only the screen.",
+            "Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.",
             json!({"pane": pane,
-                   "lines": {"type": "integer", "description": "Last N lines. Default 200, at most 2000."},
-                   "screen": {"type": "boolean", "description": "Only the visible screen. Default false."}}), &["pane"])),
+                   "lines": {"type": "integer", "description": "Last N lines (after skipping offset). Default 200, at most 2000."},
+                   "offset": {"type": "integer", "description": "Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen."},
+                   "screen": {"type": "boolean", "description": "Only the visible screen. Default false."},
+                   "ansi": {"type": "boolean", "description": "Keep ANSI escapes (colours, attributes) instead of plain text. Default false."}}), &["pane"])),
         spec("pane_send", false, tool(
             "pane_send",
             "Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.",
@@ -381,7 +439,7 @@ pub fn defs() -> Vec<ToolSpec> {
                    "enter": {"type": "boolean", "description": "Press Enter after the text. Default true."}}), &["pane", "text"])),
         spec("pane_keys", false, tool(
             "pane_keys",
-            "Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.",
+            "Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.",
             json!({"pane": pane, "keys": {"type": "array", "items": {"type": "string"}, "description": "Keys in order, e.g. [\"ctrl+c\"]."}}), &["pane", "keys"])),
         spec("pane_split", false, tool(
             "pane_split", "Split a pane: a new shell beside it.",
@@ -575,24 +633,58 @@ fn pane_read(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     let id = req_str(args, "pane")?;
     let p = sp.pane(op, &id)?;
     sp.touch(op, s(&p, "workspace_id"));
-    let lines = match args.get("lines") {
-        None | Some(Value::Null) => READ_LINES,
-        Some(v) => v
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or("lines must be a positive whole number")?
-            .min(READ_LINES_MAX as u64) as u32,
+    let num = |k: &str, zero_ok: bool| -> Result<Option<u64>, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| zero_ok || *n > 0)
+                .map(Some)
+                .ok_or_else(|| {
+                    if zero_ok {
+                        format!("{k} must be a whole number, 0 or more")
+                    } else {
+                        format!("{k} must be a positive whole number")
+                    }
+                }),
+        }
     };
+    let max = READ_LINES_MAX as u64;
+    let offset = num("offset", true)?.unwrap_or(0);
     let screen = args.get("screen").and_then(Value::as_bool).unwrap_or(false);
+    if screen && offset > 0 {
+        return Err("offset pages the scrollback: not with screen".into());
+    }
+    if offset >= max {
+        return Err(format!("offset must be below {READ_LINES_MAX}"));
+    }
+    let lines = num("lines", false)?
+        .unwrap_or(READ_LINES as u64)
+        .min(max - offset) as usize;
+    let offset = offset as usize;
+    let ansi = args.get("ansi").and_then(Value::as_bool).unwrap_or(false);
     let r = op.candi(
         "pane.read",
-        json!({"pane_id": id, "source": if screen { "visible" } else { "recent" }, "lines": lines}),
+        json!({"pane_id": id, "source": if screen { "visible" } else { "recent" },
+               "lines": lines + offset + if screen { 0 } else { READ_SLACK },
+               "format": if ansi { "ansi" } else { "text" }, "strip_ansi": !ansi}),
     )?;
     let text = r
         .pointer("/read/text")
         .and_then(Value::as_str)
         .unwrap_or("");
-    Ok(crate::tail(text, lines as usize, 256 * 1024))
+    Ok(crate::tail(&page(text, offset), lines, 256 * 1024))
+}
+
+/// Extra lines `pane_read` asks candi for, so blank rows below the
+/// cursor (trimmed away) do not shorten a page.
+const READ_SLACK: usize = 256;
+
+/// `text` without trailing blank lines, then without its last `offset`
+/// lines (as `crate::tail` counts them).
+fn page(text: &str, offset: usize) -> String {
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    all[..all.len().saturating_sub(offset)].join("\n")
 }
 
 fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {

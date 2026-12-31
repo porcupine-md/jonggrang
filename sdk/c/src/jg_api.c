@@ -678,8 +678,15 @@ int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text,
     jg_call_begin(c, &w, "pane_read");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "pane", a->pane);
+    if (a->ansi) {
+        jg_jw_key(&w, "ansi");
+        jg_jw_bool(&w, a->ansi > 0);
+    }
     if (a->lines || a->has_lines) {
         jg_jw_kint(&w, "lines", a->lines);
+    }
+    if (a->offset || a->has_offset) {
+        jg_jw_kint(&w, "offset", a->offset);
     }
     if (a->screen) {
         jg_jw_key(&w, "screen");

@@ -1913,7 +1913,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Read a pane: its recent output with scrollback (default) or only the screen.",
+        "description": "Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.",
         "errors": [
           "no pane <id> in this operator's scope (see pane_list)"
         ],
@@ -1921,8 +1921,16 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "ansi": {
+              "description": "Keep ANSI escapes (colours, attributes) instead of plain text. Default false.",
+              "type": "boolean"
+            },
             "lines": {
-              "description": "Last N lines. Default 200, at most 2000.",
+              "description": "Last N lines (after skipping offset). Default 200, at most 2000.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.",
               "type": "integer"
             },
             "pane": {
@@ -1947,7 +1955,7 @@
         "name": "pane_read",
         "result": {
           "content": "text",
-          "description": "The pane's last `lines` lines of output with scrollback (or only the visible screen with `screen: true`), plain text, at most 256 KiB.",
+          "description": "The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.",
           "example": "$ cargo test\n   Compiling app v0.1.0\ntest result: ok. 12 passed"
         }
       },
@@ -1999,9 +2007,10 @@
           "control": "conditional",
           "when": "the pane is not an agent's (input to a shell pane or the board)"
         },
-        "description": "Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.",
+        "description": "Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "unsupported key <key>"
         ],
         "group": "candi",
         "inputSchema": {
@@ -2024,6 +2033,145 @@
             "keys"
           ],
           "type": "object"
+        },
+        "key_names": {
+          "characters": "any single character",
+          "function_keys": "f1 to f12",
+          "keys": [
+            {
+              "aliases": [
+                "return"
+              ],
+              "name": "enter"
+            },
+            {
+              "aliases": [
+                "escape"
+              ],
+              "name": "esc"
+            },
+            {
+              "aliases": [],
+              "name": "tab"
+            },
+            {
+              "aliases": [
+                "bs"
+              ],
+              "name": "backspace"
+            },
+            {
+              "aliases": [],
+              "name": "space"
+            },
+            {
+              "aliases": [],
+              "name": "up"
+            },
+            {
+              "aliases": [],
+              "name": "down"
+            },
+            {
+              "aliases": [],
+              "name": "left"
+            },
+            {
+              "aliases": [],
+              "name": "right"
+            },
+            {
+              "aliases": [],
+              "name": "menu"
+            },
+            {
+              "aliases": [
+                "+"
+              ],
+              "name": "plus"
+            },
+            {
+              "aliases": [],
+              "name": "minus"
+            },
+            {
+              "aliases": [],
+              "name": "comma"
+            },
+            {
+              "aliases": [],
+              "name": "period"
+            },
+            {
+              "aliases": [],
+              "name": "slash"
+            },
+            {
+              "aliases": [],
+              "name": "backslash"
+            },
+            {
+              "aliases": [],
+              "name": "quote"
+            },
+            {
+              "aliases": [
+                "double-quote"
+              ],
+              "name": "double_quote"
+            },
+            {
+              "aliases": [],
+              "name": "semicolon"
+            },
+            {
+              "aliases": [],
+              "name": "colon"
+            },
+            {
+              "aliases": [],
+              "name": "percent"
+            },
+            {
+              "aliases": [],
+              "name": "ampersand"
+            },
+            {
+              "aliases": [],
+              "name": "backtick"
+            }
+          ],
+          "modifiers": [
+            {
+              "aliases": [
+                "control"
+              ],
+              "name": "ctrl"
+            },
+            {
+              "aliases": [],
+              "name": "shift"
+            },
+            {
+              "aliases": [
+                "option",
+                "meta"
+              ],
+              "name": "alt"
+            },
+            {
+              "aliases": [
+                "command",
+                "super"
+              ],
+              "name": "cmd"
+            },
+            {
+              "aliases": [],
+              "name": "hyper"
+            }
+          ],
+          "rules": "A key is a named key, a single character (`a`, `7`, `?`; an uppercase letter means shift+letter) or a function key `f1` to `f12`, optionally after modifiers joined with `+` (`ctrl+c`, `alt+left`, `shift+tab`, `ctrl+shift+a`). Names are case-insensitive. `C-c` is an alias of `ctrl+c`. There is no home, end, page up/down, insert or delete key. An unknown name fails the whole call before anything is sent."
         },
         "modes": [
           "control",

@@ -2197,15 +2197,21 @@ impl Call<'_, PaneListArgs> {
     }
 }
 
-/// The arguments of `pane_read` (candi): Read a pane: its recent output with scrollback (default) or only the screen.
+/// The arguments of `pane_read` (candi): Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneReadArgs {
     /// Pane id (see pane_list).
     pub pane: String,
-    /// Last N lines. Default 200, at most 2000.
+    /// Keep ANSI escapes (colours, attributes) instead of plain text. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ansi: Option<bool>,
+    /// Last N lines (after skipping offset). Default 200, at most 2000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<u64>,
+    /// Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
     /// Only the visible screen. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<bool>,
@@ -2219,9 +2225,19 @@ impl PaneReadArgs {
             ..Default::default()
         }
     }
-    /// Sets `lines`: Last N lines. Default 200, at most 2000.
+    /// Sets `ansi`: Keep ANSI escapes (colours, attributes) instead of plain text. Default false.
+    pub fn ansi(mut self, ansi: bool) -> Self {
+        self.ansi = Some(ansi);
+        self
+    }
+    /// Sets `lines`: Last N lines (after skipping offset). Default 200, at most 2000.
     pub fn lines(mut self, lines: u64) -> Self {
         self.lines = Some(lines);
+        self
+    }
+    /// Sets `offset`: Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = Some(offset);
         self
     }
     /// Sets `screen`: Only the visible screen. Default false.
@@ -2240,9 +2256,17 @@ impl Tool for PaneReadArgs {
 }
 
 impl Call<'_, PaneReadArgs> {
-    /// Sets `lines`: Last N lines. Default 200, at most 2000.
+    /// Sets `ansi`: Keep ANSI escapes (colours, attributes) instead of plain text. Default false.
+    pub fn ansi(self, ansi: bool) -> Self {
+        self.map(|p| p.ansi(ansi))
+    }
+    /// Sets `lines`: Last N lines (after skipping offset). Default 200, at most 2000.
     pub fn lines(self, lines: u64) -> Self {
         self.map(|p| p.lines(lines))
+    }
+    /// Sets `offset`: Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.
+    pub fn offset(self, offset: u64) -> Self {
+        self.map(|p| p.offset(offset))
     }
     /// Sets `screen`: Only the visible screen. Default false.
     pub fn screen(self, screen: bool) -> Self {
@@ -2294,7 +2318,7 @@ impl Call<'_, PaneSendArgs> {
     }
 }
 
-/// The arguments of `pane_keys` (candi): Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.
+/// The arguments of `pane_keys` (candi): Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneKeysArgs {
@@ -3141,9 +3165,9 @@ impl<'a> Tools<'a> {
         Call::new(self.op, PaneListArgs::new())
     }
 
-    /// `pane_read`: Read a pane: its recent output with scrollback (default) or only the screen.
+    /// `pane_read`: Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
     ///
-    /// Modes: read-only, control, full. Optional: `lines`, `screen`.
+    /// Modes: read-only, control, full. Optional: `ansi`, `lines`, `offset`, `screen`.
     pub fn pane_read(&self, pane: impl Into<String>) -> Call<'a, PaneReadArgs> {
         Call::new(self.op, PaneReadArgs::new(pane))
     }
@@ -3159,7 +3183,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, PaneSendArgs::new(pane, text))
     }
 
-    /// `pane_keys`: Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.
+    /// `pane_keys`: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
     ///
     /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board).
     pub fn pane_keys(
@@ -3627,7 +3651,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["lines", "pane", "screen"],
+        args: &["ansi", "lines", "offset", "pane", "screen"],
         required: &["pane"],
         output: "String",
     },

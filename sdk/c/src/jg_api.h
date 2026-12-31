@@ -334,11 +334,14 @@ typedef struct {
 } jg_pane_list_args;
 int jg_op_pane_list(jg_client *c, const jg_pane_list_args *a, const char **text, size_t *len);
 
-/* pane_read: Read a pane: its recent output with scrollback (default) or only the screen. Modes: read-only, control, full. */
+/* pane_read: Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset. Modes: read-only, control, full. */
 typedef struct {
     const char *pane; /* Pane id (see pane_list). Required. */
-    long long lines; /* Last N lines. Default 200, at most 2000. Sent when nonzero or has_lines is set. */
+    int ansi; /* Keep ANSI escapes (colours, attributes) instead of plain text. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    long long lines; /* Last N lines (after skipping offset). Default 200, at most 2000. Sent when nonzero or has_lines is set. */
     int has_lines;
+    long long offset; /* Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen. Sent when nonzero or has_offset is set. */
+    int has_offset;
     int screen; /* Only the visible screen. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
 } jg_pane_read_args;
 int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text, size_t *len);
@@ -351,7 +354,7 @@ typedef struct {
 } jg_pane_send_args;
 int jg_op_pane_send(jg_client *c, const jg_pane_send_args *a, const char **text, size_t *len);
 
-/* pane_keys: Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
+/* pane_keys: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
 typedef struct {
     const char *const *keys; /* Keys in order, e.g. ["ctrl+c"]. Required. NULL-terminated. */
     const char *pane; /* Pane id (see pane_list). Required. */

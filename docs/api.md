@@ -47,7 +47,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |
 | `operator.groups[]` | `name`, `description` |
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |
-| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply |
+| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |
 
 A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.
 
@@ -1397,18 +1397,20 @@ The result text, parsed:
 
 ### `pane_read`
 
-Read a pane: its recent output with scrollback (default) or only the screen.
+Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `lines` | integer |  | Last N lines. Default 200, at most 2000. |
+| `ansi` | boolean |  | Keep ANSI escapes (colours, attributes) instead of plain text. Default false. |
+| `lines` | integer |  | Last N lines (after skipping offset). Default 200, at most 2000. |
+| `offset` | integer |  | Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen. |
 | `pane` | string | yes | Pane id (see pane_list). |
 | `screen` | boolean |  | Only the visible screen. Default false. |
 
-**Result** (text): The pane's last `lines` lines of output with scrollback (or only the visible screen with `screen: true`), plain text, at most 256 KiB.
+**Result** (text): The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_read"}}
@@ -1445,7 +1447,7 @@ Errors besides the [common ones](#common-errors):
 
 ### `pane_keys`
 
-Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.
+Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
 
 - **Modes**: `control`, `full`
 - **Confirm in control mode**: conditional: the pane is not an agent's (input to a shell pane or the board)
@@ -1454,6 +1456,17 @@ Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as
 |---|---|---|---|
 | `keys` | array of string | yes | Keys in order, e.g. ["ctrl+c"]. |
 | `pane` | string | yes | Pane id (see pane_list). |
+
+**Key names** (`key_names` in the spec):
+
+| | |
+|---|---|
+| Named keys (aliases) | `enter` (`return`), `esc` (`escape`), `tab`, `backspace` (`bs`), `space`, `up`, `down`, `left`, `right`, `menu`, `plus` (`+`), `minus`, `comma`, `period`, `slash`, `backslash`, `quote`, `double_quote` (`double-quote`), `semicolon`, `colon`, `percent`, `ampersand`, `backtick` |
+| Modifiers (aliases) | `ctrl` (`control`), `shift`, `alt` (`option`, `meta`), `cmd` (`command`, `super`), `hyper` |
+| Function keys | f1 to f12 |
+| Characters | any single character |
+
+A key is a named key, a single character (`a`, `7`, `?`; an uppercase letter means shift+letter) or a function key `f1` to `f12`, optionally after modifiers joined with `+` (`ctrl+c`, `alt+left`, `shift+tab`, `ctrl+shift+a`). Names are case-insensitive. `C-c` is an alias of `ctrl+c`. There is no home, end, page up/down, insert or delete key. An unknown name fails the whole call before anything is sent.
 
 **Result** (text): `(ok)`.
 
@@ -1465,6 +1478,7 @@ Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `unsupported key <key>`
 
 ### `pane_split`
 

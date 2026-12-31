@@ -245,7 +245,7 @@ pub fn docs() -> Vec<ToolDoc> {
           r#"{"panes": [{"id": "w1:p1", "workspace": "w1", "tab": "w1:t1", "title": "lead · claude", "cwd": "/home/me/code/app", "focused": true, "kind": "agent", "project": "/home/me/code/app", "agent": {"name": "lead", "role": "lead", "status": "idle", "project": "/home/me/code/app"}}]}"#,
           Never, &[]),
         d("pane_read", "candi", "text",
-          "The pane's last `lines` lines of output with scrollback (or only the visible screen with `screen: true`), plain text, at most 256 KiB.",
+          "The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.",
           "$ cargo test\n   Compiling app v0.1.0\ntest result: ok. 12 passed",
           Never, &["no pane <id> in this operator's scope (see pane_list)"]),
         d("pane_send", "candi", "text", "`(ok)`.", "(ok)",
@@ -253,7 +253,7 @@ pub fn docs() -> Vec<ToolDoc> {
           &["no pane <id> in this operator's scope (see pane_list)"]),
         d("pane_keys", "candi", "text", "`(ok)`.", "(ok)",
           When("the pane is not an agent's (input to a shell pane or the board)"),
-          &["no pane <id> in this operator's scope (see pane_list)"]),
+          &["no pane <id> in this operator's scope (see pane_list)", "unsupported key <key>"]),
         d("pane_split", "candi", "json",
           "candi's `pane.split` result: the new pane.",
           "",
@@ -349,6 +349,9 @@ pub fn tools_spec() -> Vec<Value> {
             });
             if t.name == "branch" {
                 v["read_only_note"] = json!("read-only mode allows only action list and show");
+            }
+            if t.name == "pane_keys" {
+                v["key_names"] = crate::operator_candi::pane_key_names();
             }
             if t.name == "candi_call" {
                 v["listed_when"] = json!("operator.candi_call: true and mode full");

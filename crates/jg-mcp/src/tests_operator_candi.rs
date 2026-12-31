@@ -702,3 +702,110 @@ fn candi_actions_are_logged_in_the_owning_projects_event_log() {
         ]
     );
 }
+
+/// A pane with `n` history lines (`l1` … `ln`) plus blank rows below the
+/// cursor; pane.read returns the last `lines` rows and records its params.
+fn history_fake(n: usize) -> impl Fn(&str, Value) -> Result<Value, String> {
+    let fake = Fake::new();
+    let reads: RefCell<Vec<Value>> = RefCell::new(vec![]);
+    move |m: &str, p: Value| {
+        if m != "pane.read" {
+            return fake.call(m, p);
+        }
+        reads.borrow_mut().push(p.clone());
+        let mut rows: Vec<String> = (1..=n).map(|i| format!("\x1b[1ml{i}\x1b[0m")).collect();
+        rows.extend(std::iter::repeat_n(String::new(), 5));
+        let want = p["lines"].as_u64().unwrap() as usize;
+        let rows = &rows[rows.len().saturating_sub(want)..];
+        let ansi = p["format"] == "ansi" && p["strip_ansi"] == false;
+        let text = rows
+            .iter()
+            .map(|r| {
+                if ansi {
+                    r.clone()
+                } else {
+                    r.replace("\x1b[1m", "").replace("\x1b[0m", "")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(json!({"read": {"text": text}, "params": p}))
+    }
+}
+
+#[test]
+fn pane_read_pages_back_and_keeps_ansi_on_request() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let cli = Cli::new(vec![alpha.clone()]);
+    let c = history_fake(10);
+    let r = |a: &[String]| cli.run(a);
+    let op = Operator::new(cfg(Mode::Full, vec![alpha.clone()]), &r).with_candi(&c);
+    let read = |a: Value| op.call("pane_read", &args(a));
+
+    assert_eq!(
+        read(json!({"pane": "w1:p1", "lines": 3})).unwrap(),
+        "l8\nl9\nl10"
+    );
+    assert_eq!(
+        read(json!({"pane": "w1:p1", "lines": 3, "offset": 3})).unwrap(),
+        "l5\nl6\nl7"
+    );
+    // Past the top: fewer lines than asked.
+    assert_eq!(
+        read(json!({"pane": "w1:p1", "lines": 3, "offset": 8})).unwrap(),
+        "l1\nl2"
+    );
+    assert_eq!(
+        read(json!({"pane": "w1:p1", "lines": 3, "offset": 10})).unwrap(),
+        ""
+    );
+    assert_eq!(
+        read(json!({"pane": "w1:p1", "lines": 2, "ansi": true})).unwrap(),
+        "\x1b[1ml9\x1b[0m\n\x1b[1ml10\x1b[0m"
+    );
+    for (a, want) in [
+        (
+            json!({"pane": "w1:p1", "offset": -1}),
+            "offset must be a whole number",
+        ),
+        (
+            json!({"pane": "w1:p1", "offset": 2000}),
+            "offset must be below 2000",
+        ),
+        (
+            json!({"pane": "w1:p1", "lines": 0}),
+            "lines must be a positive",
+        ),
+        (
+            json!({"pane": "w1:p1", "screen": true, "offset": 1}),
+            "not with screen",
+        ),
+    ] {
+        let e = read(a.clone()).unwrap_err();
+        assert!(e.contains(want), "{a}: {e}");
+    }
+    // offset + lines is capped at READ_LINES_MAX.
+    let out = read(json!({"pane": "w1:p1", "lines": 2000, "offset": 1990})).unwrap();
+    assert_eq!(out, "", "only 10 lines exist");
+}
+
+#[test]
+fn pane_keys_names_match_the_spec_and_description() {
+    use crate::operator_candi::{pane_key_names, PANE_KEYS, PANE_KEY_MODIFIERS};
+    let def = crate::operator_candi::defs()
+        .into_iter()
+        .find(|t| t.name == "pane_keys")
+        .unwrap();
+    let desc = def.def["description"].as_str().unwrap().to_string();
+    for (k, _) in PANE_KEYS.iter().chain(PANE_KEY_MODIFIERS) {
+        assert!(desc.contains(k), "pane_keys description misses {k}");
+    }
+    let v = pane_key_names();
+    assert_eq!(v["keys"].as_array().unwrap().len(), PANE_KEYS.len());
+    assert_eq!(
+        v["keys"][0],
+        json!({"name": "enter", "aliases": ["return"]})
+    );
+    assert!(v["rules"].as_str().unwrap().contains("ctrl+c"));
+}

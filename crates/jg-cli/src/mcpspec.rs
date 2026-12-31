@@ -289,6 +289,38 @@ fn tool_md(out: &mut String, t: &Value) {
         }
         out.push('\n');
     }
+    if let Some(k) = t.get("key_names") {
+        let row = |rows: &Value| -> String {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    let al: Vec<String> = r["aliases"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|a| format!("`{a}`"))
+                        .collect();
+                    if al.is_empty() {
+                        format!("`{}`", str_of(r, "name"))
+                    } else {
+                        format!("`{}` ({})", str_of(r, "name"), al.join(", "))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            out,
+            "**Key names** (`key_names` in the spec):\n\n| | |\n|---|---|\n| Named keys (aliases) | {} |\n| Modifiers (aliases) | {} |\n| Function keys | {} |\n| Characters | {} |\n\n{}\n",
+            cell(&row(&k["keys"])),
+            cell(&row(&k["modifiers"])),
+            cell(str_of(k, "function_keys")),
+            cell(str_of(k, "characters")),
+            str_of(k, "rules")
+        );
+    }
     let r = &t["result"];
     let _ = writeln!(
         out,
@@ -373,7 +405,7 @@ pub fn api_md() -> String {
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |\n\
 | `operator.groups[]` | `name`, `description` |\n\
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |\n\
-| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply |\n\n");
+| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\n");
     o.push_str("A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.\n\n");
 
     o.push_str("## Protocol constants\n\n");

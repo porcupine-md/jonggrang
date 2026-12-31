@@ -34,6 +34,7 @@ ENUMS = {
     ("toggle", "on", "off"): ("ZoomMode", "Zoom a pane in, out, or toggle it."),
     ("on", "off", "status"): ("CompactAction", "Turn compact view on, off, or ask its status."),
     ("list", "show", "create", "close"): ("BranchAction", "What `branch` does."),
+    ("head", "staged", "unstaged"): ("DiffAgainst", "What `git_diff` compares."),
 }
 
 # Typed Rust results (structs in src/api/mod.rs) where the spec gives a shape.
