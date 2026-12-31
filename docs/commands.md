@@ -264,9 +264,13 @@ It refuses to prune the target dir while a `cargo`, `rustc`, `rustdoc` or
 clippy process works in the project (its cwd or command line names the
 project or the target dir) and exits 1; `--force` prunes anyway. Gate dirs
 are still cleaned then. Linux reads `/proc`; macOS and other systems ask
-`ps` (and `lsof` for a process's cwd). When the process list cannot be read
-at all, or a build process's cwd cannot be, `clean` treats the project as
-busy (fail safe), and the board's automatic prune skips the round.
+`ps` (and one `lsof` run for the cwds). When the process list cannot be
+read at all, `lsof` is missing, or a live build process of your own user
+has a cwd that cannot be read, `clean` treats the project as busy (fail
+safe), and the board's automatic prune skips the round. A process that
+exited between `ps` and `lsof`, or another user's process whose cwd `lsof`
+cannot read, does not count. The refusal names each process found and why,
+e.g. `cargo 4242 (cwd /src/app)`.
 
 ```bash
 jonggrang clean --dry-run            # what would go, and how much
