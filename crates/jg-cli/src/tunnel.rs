@@ -117,6 +117,12 @@ pub enum TunnelCmd {
         /// addresses (default: 127.0.0.1/::1 only), for every mode.
         #[arg(long)]
         forward_allow_bind: bool,
+        /// Bind this UDP port (IPv4 and IPv6) and fail if it is taken.
+        /// Without it the daemon binds the port it had last time (saved in
+        /// `ports.json`) when free, else a new one, so devices joined
+        /// without a relay or mDNS still find it after a restart.
+        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
     },
     /// Stop the daemon; with --service also stop and remove the user service.
     Down {
@@ -327,6 +333,7 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             lite,
             forward_allow,
             forward_allow_bind,
+            port,
         } => {
             refuse_agent("up")?;
             // Parsed now so a bad entry fails before a service is installed.
@@ -356,11 +363,12 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
                     lite.as_deref(),
                 );
                 args.extend(forward_args(&forward_allow, forward_allow_bind));
+                args.extend(port_args(port));
                 return service::install(&args, json);
             }
             let fwd = (allow, forward_allow_bind);
             up(
-                relay, no_relay, no_mdns, ssh, projects, sessions, lite_addrs, fwd, json,
+                relay, no_relay, no_mdns, ssh, projects, sessions, lite_addrs, fwd, port, json,
             )
         }
         TunnelCmd::Down { service: svc } => {
@@ -497,6 +505,12 @@ pub fn up_args(
         }
     }
     v
+}
+
+/// The `tunnel up --port` flag a service runs with.
+pub fn port_args(port: Option<u16>) -> Vec<String> {
+    port.map(|p| vec!["--port".to_string(), p.to_string()])
+        .unwrap_or_default()
 }
 
 /// The `tunnel up` forward-policy flags a service runs with.
@@ -648,9 +662,11 @@ fn up(
     sessions: Vec<String>,
     lite: Vec<std::net::SocketAddr>,
     (forward_allow, forward_allow_bind): (Vec<jg_tunnel::portfwd::AllowEntry>, bool),
+    port: Option<u16>,
     json: bool,
 ) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
+    cfg.port = port;
     cfg.forward_allow = forward_allow;
     cfg.forward_allow_bind = forward_allow_bind;
     discovery(&mut cfg, &relay, no_relay, no_mdns)?;
@@ -1346,6 +1362,29 @@ mod tests {
             up_args(&[], false, false, Some(22), &[], &[], Some("10.0.0.2")),
             ["tunnel", "up", "--lite", "10.0.0.2"]
         );
+    }
+
+    #[test]
+    fn tunnel_up_port_for_the_service() {
+        assert!(port_args(None).is_empty());
+        assert_eq!(port_args(Some(41641)), ["--port", "41641"]);
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: TunnelCmd,
+        }
+        let t = T::try_parse_from(["t", "up", "--port", "41641"]).unwrap();
+        assert!(matches!(
+            t.c,
+            TunnelCmd::Up {
+                port: Some(41641),
+                ..
+            }
+        ));
+        let t = T::try_parse_from(["t", "up"]).unwrap();
+        assert!(matches!(t.c, TunnelCmd::Up { port: None, .. }));
+        assert!(T::try_parse_from(["t", "up", "--port", "0"]).is_err());
     }
 
     #[test]

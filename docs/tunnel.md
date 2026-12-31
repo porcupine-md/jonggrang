@@ -39,7 +39,7 @@ everything for now ([Modes](#modes-in-practice)).
 
 | Command | What |
 |---|---|
-| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--session S]… [--lite [ADDR[:PORT]]] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--session` and `--project` (repeatable) limit what the tunnel exposes to those candi sessions and projects, on every stream ([Scope](#scope-sessions-and-projects)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
+| `jonggrang tunnel up [--relay URL]… [--no-relay] [--no-mdns] [--no-ssh] [--ssh-port P] [--project P]… [--session S]… [--lite [ADDR[:PORT]]] [--port PORT] [--service]` | start the daemon in the foreground (Ctrl-C stops it); prints the node id and a ticket. `--relay` (repeatable) uses self-hosted iroh-relays and turns off n0's DNS address lookup, `--no-relay` allows direct connections only. `--no-mdns` stops announcing the host on the LAN ([mDNS](#finding-the-host-on-the-lan-mdns)). The ssh stream to this host's sshd (`127.0.0.1:22`, another port with `--ssh-port`) is served to devices with mode `full`; `--no-ssh` turns it off. `--session` and `--project` (repeatable) limit what the tunnel exposes to those candi sessions and projects, on every stream ([Scope](#scope-sessions-and-projects)). `--lite [ADDR[:PORT]]` also serves the lite transport for embedded devices ([Lite devices](#lite-devices)). The daemon binds the UDP port it had last time (`ports.json`) when free, so a restart keeps its direct address; `--port` pins one (IPv4 and IPv6) and fails when it is taken ([Relays](#relays)). `--service` installs and starts it as a user service instead ([below](#as-a-user-service)) |
 | `jonggrang tunnel down [--service]` | stop the daemon; with `--service` also stop and remove the user service |
 | `jonggrang tunnel status` | is the daemon running: node id, relay, mDNS (`on`, `off` or `unavailable (…)`), connected devices |
 | `jonggrang tunnel pair [--mode read-only\|control\|full] [--expires 30d] [--session S] [--lite] [--no-qr]` | on the host: print a ticket and a one-time code, the same as a `jonggrang://pair` URI and, on a terminal, as a QR code for phone apps (`--no-qr` hides the QR code), then ask you to approve the device that uses it ([Pairing](#pairing-in-practice)). `--mode` defaults to `control`; `--expires` (e.g. `30d`, `12h`) defaults to no expiry. `--lite`: for a lite device, print the code, the host id and the lite addresses instead of a ticket ([Lite devices](#lite-devices)) |
@@ -77,6 +77,7 @@ The dir is `0700`, every file `0600`, and files are written atomically
 | `device.key` | this machine's key as a client (`join`) |
 | `devices.json` | the allowlist: paired devices, their name, mode, added and expiry time |
 | `machines.json` | the hosts this machine joined, with their tickets (`transport: "iroh"`) |
+| `ports.json` | the daemon's UDP ports from its last start (`{"v4": P, "v6": P}`), bound again on restart when free |
 | `tunnel.log` | the event log `tunnel log` reads |
 | `ctl.sock` | the daemon's control socket (`status`, `pair`, `revoke`, `mode`, `down` talk to it) |
 
@@ -518,7 +519,14 @@ enough to dial.
   A service keeps the flags: `tunnel up --service --relay URL`.
 - `tunnel up --no-relay` allows direct connections only: same LAN, VPN, or
   a reachable address. The ticket then lists the host's direct addresses
-  (the e2e scenario runs this way on one machine).
+  (the e2e scenario runs this way on one machine). Since a saved ticket
+  is all such a client knows, the daemon keeps its UDP port across
+  restarts: it saves the ports it bound in `ports.json` and binds them
+  again on the next start (retrying for 2 seconds while a stopped daemon
+  lets go). When another program took the port it binds a new one, prints
+  a warning and logs a `port` event; such clients then need a fresh ticket.
+  `tunnel up --port PORT` pins the port instead (also kept by
+  `--service`), and fails when it is taken, which suits a firewall rule.
 - `tunnel status` shows the relay in use (`off` with `--no-relay`).
 
 Pair again (a new ticket) after changing relays: an old ticket names the
@@ -571,6 +579,7 @@ UDP multicast on the local network) is **on by default** on both ends.
 | the attach ends with `this device's mode changed` / `was revoked` | the host changed or removed the device; reattach (mode change) or pair again (revoke) |
 | `tunnel up --service` stops at logout (Linux) | enable lingering: `loginctl enable-linger $USER` |
 | a paired laptop cannot find the host after its IP changed, no internet | both must be on the same LAN with multicast allowed and mDNS on (`tunnel status`: `mdns: on`; no `--no-mdns`, no `JONGGRANG_NO_MDNS`); otherwise pair again for a fresh ticket ([mDNS](#finding-the-host-on-the-lan-mdns)) |
+| `the host did not answer` from a device joined with `--no-relay` and no mDNS, after the host daemon restarted | the daemon could not bind its saved UDP port (`tunnel log` on the host shows a `port` event: another program took it) and the ticket names the old one: free the port and restart the daemon, pin one with `tunnel up --port PORT`, or pair again for a fresh ticket |
 | `fwd streams are off on this host` | the host has no local MCP runtime dir (`XDG_RUNTIME_DIR` unset and no `~/.local/state`); local MCP is not forwarded, the attach still works |
 
 `tunnel log` on the host shows each refusal with its reason; `tunnel

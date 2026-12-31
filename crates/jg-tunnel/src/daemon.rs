@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
 use crate::scope::{RuntimePlan, Scope};
-use crate::store::{log_event, now, Device, Devices, Event, TunnelDir};
+use crate::store::{log_event, now, Device, Devices, Event, Ports, TunnelDir};
 use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
 use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
 
@@ -53,6 +53,10 @@ pub struct DaemonConfig {
     pub address_lookup: bool,
     /// Bind here instead of all interfaces (tests: 127.0.0.1:0).
     pub bind_addr: Option<SocketAddr>,
+    /// The UDP port to bind, IPv4 and IPv6 (`tunnel up --port`); taken is
+    /// an error. `None`: the ports in `ports.json` from the last run when
+    /// free, else random ones (see [`Daemon::start`]).
+    pub port: Option<u16>,
     /// Announce the host on the LAN (local network discovery, see
     /// [`crate::Config::mdns`]); `tunnel up --no-mdns` turns it off.
     pub mdns: bool,
@@ -106,6 +110,7 @@ impl DaemonConfig {
             relay: Relay::Default,
             address_lookup: true,
             bind_addr: None,
+            port: None,
             mdns: true,
             ssh: false,
             ssh_addr: "127.0.0.1:22".parse().expect("addr"),
@@ -348,6 +353,23 @@ pub(crate) fn clean_name(n: &str) -> String {
     }
 }
 
+/// How long [`Daemon::start`] retries a saved or given UDP port: a daemon
+/// that just stopped (`tunnel down`, a service restart) may hold it a moment.
+const PORT_RETRY: Duration = Duration::from_secs(2);
+
+/// Binds on `ports`, retrying for [`PORT_RETRY`] while they are taken.
+async fn bind_retrying(key: &iroh::SecretKey, config: &Config, ports: Ports) -> Result<Tunnel> {
+    let until = Instant::now() + PORT_RETRY;
+    loop {
+        match Tunnel::bind_ports(key.clone(), config.clone(), ports).await {
+            Err(_) if !ports.is_zero() && Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
 impl Daemon {
     /// Binds the endpoint (the host key in `cfg.dir`, created if missing)
     /// and starts accepting.
@@ -357,17 +379,51 @@ impl Daemon {
         let key = iroh::SecretKey::from_bytes(&host_seed);
         let path = cfg.dir.devices();
         let devices = Devices::load(&path)?;
-        let tunnel = Tunnel::bind(
-            key,
-            Config {
-                relay: cfg.relay.clone(),
-                accept: StreamKind::ALL.to_vec(),
-                address_lookup: cfg.address_lookup,
-                bind_addr: cfg.bind_addr,
-                mdns: cfg.mdns,
-            },
-        )
-        .await?;
+        let config = Config {
+            relay: cfg.relay.clone(),
+            accept: StreamKind::ALL.to_vec(),
+            address_lookup: cfg.address_lookup,
+            bind_addr: cfg.bind_addr,
+            mdns: cfg.mdns,
+        };
+        // Keep the UDP ports across restarts: a client whose saved ticket
+        // has only a direct address (no relay, no mDNS) finds a restarted
+        // daemon only on the same port.
+        let ports_path = cfg.dir.ports();
+        let saved = Ports::load(&ports_path);
+        let want = match cfg.port {
+            Some(p) => Ports { v4: p, v6: p },
+            None => saved,
+        };
+        let mut port_note = None;
+        let tunnel = match bind_retrying(&key, &config, want).await {
+            Ok(t) => t,
+            Err(e) if cfg.port.is_none() && !want.is_zero() => {
+                let t = Tunnel::bind_ports(key, config, Ports::default()).await?;
+                port_note = Some(format!(
+                    "the saved UDP port {} is taken ({e:#}); bound a new one: clients \
+                     without a relay or mDNS need a fresh ticket (`tunnel pair`)",
+                    want.v4
+                ));
+                t
+            }
+            Err(e) => {
+                return Err(e.context(match cfg.port {
+                    Some(p) => format!("binding UDP port {p} (`tunnel up --port`)"),
+                    None => "binding the tunnel endpoint".into(),
+                }))
+            }
+        };
+        let mut bound = Ports::of(&tunnel.endpoint().bound_sockets());
+        if bound.v6 == 0 {
+            // No IPv6 socket this time: keep the saved one for the next run.
+            bound.v6 = want.v6;
+        }
+        if bound != saved {
+            if let Err(e) = bound.save(&ports_path) {
+                eprintln!("jonggrang tunnel: saving the UDP ports: {e:#}");
+            }
+        }
         if cfg.relay != Relay::Disabled {
             // The ticket should carry the home relay; go on without it
             // when the relays cannot be reached.
@@ -400,6 +456,10 @@ impl Daemon {
         });
         let d = Daemon { inner };
         d.log(Event::new("up").device(d.id().to_string()));
+        if let Some(note) = port_note {
+            eprintln!("jonggrang tunnel: warning: {note}");
+            d.log(Event::new("port").reason(note));
+        }
         tokio::spawn(accept_loop(d.clone()));
         for l in listeners {
             tokio::spawn(crate::lite::listen(d.clone(), l));

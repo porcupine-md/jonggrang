@@ -67,9 +67,56 @@ impl TunnelDir {
     pub fn log(&self) -> PathBuf {
         self.path.join("tunnel.log")
     }
+    /// The UDP ports the daemon bound last ([`Ports`]), bound again on
+    /// restart so clients with only a direct address still find it.
+    pub fn ports(&self) -> PathBuf {
+        self.path.join("ports.json")
+    }
     /// The daemon's control socket.
     pub fn ctl_socket(&self) -> PathBuf {
         self.path.join("ctl.sock")
+    }
+}
+
+/// The daemon's UDP ports (`ports.json`): `0` means none saved (random).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ports {
+    #[serde(default)]
+    pub v4: u16,
+    #[serde(default)]
+    pub v6: u16,
+}
+
+impl Ports {
+    /// Missing or unreadable file: none saved (a bad file must not keep
+    /// the daemon from starting).
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        write_private_atomic(path, &serde_json::to_vec(self)?)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.v4 == 0 && self.v6 == 0
+    }
+
+    /// The ports of bound sockets (the first of each family).
+    pub fn of(addrs: &[std::net::SocketAddr]) -> Self {
+        let first = |v4: bool| {
+            addrs
+                .iter()
+                .find(|a| a.is_ipv4() == v4)
+                .map_or(0, |a| a.port())
+        };
+        Ports {
+            v4: first(true),
+            v6: first(false),
+        }
     }
 }
 
@@ -234,7 +281,8 @@ impl Machines {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub ts: u64,
-    /// `pair`, `connect`, `disconnect`, `refuse`, `revoke`, `mode`, `up`, `down`.
+    /// `pair`, `connect`, `disconnect`, `refuse`, `revoke`, `mode`, `up`, `down`,
+    /// `port` (the saved UDP port was taken).
     pub event: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,

@@ -276,6 +276,14 @@ pub struct Tunnel {
 impl Tunnel {
     /// Binds an endpoint with `key` (see [`load_or_create_secret_key`]).
     pub async fn bind(key: SecretKey, config: Config) -> Result<Self> {
+        Self::bind_ports(key, config, store::Ports::default()).await
+    }
+
+    /// [`Tunnel::bind`] on these UDP ports (`0`: random): on all
+    /// interfaces, or as the port of a `bind_addr` whose port is `0`. The
+    /// IPv6 socket may fail to bind, as iroh's default one may; the IPv4
+    /// one must (a taken port is an error).
+    pub async fn bind_ports(key: SecretKey, config: Config, ports: store::Ports) -> Result<Self> {
         let mut b = if config.address_lookup {
             Endpoint::builder(presets::N0)
         } else {
@@ -285,10 +293,25 @@ impl Tunnel {
             .secret_key(key)
             .relay_mode(config.relay.mode())
             .alpns(config.accept.iter().map(|k| k.alpn().to_vec()).collect());
-        if let Some(addr) = config.bind_addr {
+        if let Some(mut addr) = config.bind_addr {
+            if addr.port() == 0 {
+                addr.set_port(if addr.is_ipv4() { ports.v4 } else { ports.v6 });
+            }
             b = b
                 .clear_ip_transports()
                 .bind_addr(addr)
+                .map_err(|e| anyhow!("{e}"))?;
+        } else if !ports.is_zero() {
+            let v4 = SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, ports.v4));
+            let v6 = SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, ports.v6));
+            b = b
+                .clear_ip_transports()
+                .bind_addr(v4)
+                .map_err(|e| anyhow!("{e}"))?
+                .bind_addr_with_opts(
+                    v6,
+                    iroh::endpoint::BindOpts::default().set_is_required(false),
+                )
                 .map_err(|e| anyhow!("{e}"))?;
         }
         let ep = b
