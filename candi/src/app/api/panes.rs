@@ -2395,6 +2395,25 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
+pub(crate) fn program_status_record_infos(
+    records: &crate::terminal::program_status::ProgramStatusRecords,
+) -> Vec<crate::api::schema::ProgramStatusRecordInfo> {
+    records
+        .iter()
+        .map(|stored| crate::api::schema::ProgramStatusRecordInfo {
+            id: stored.record.id.clone(),
+            state: stored.record.state.as_str().to_string(),
+            kind: stored.record.kind.map(|kind| kind.as_str().to_string()),
+            app: stored.record.app.clone(),
+            progress: stored.record.progress,
+            message: stored.record.message.clone(),
+            title: stored.record.title.clone(),
+            seen: stored.seen,
+            updated_at_ms: stored.updated_at_ms,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4762,23 +4781,4 @@ mod tests {
             assert_eq!(metadata_error_code(&response), "invalid_metadata_ttl");
         }
     }
-}
-
-pub(crate) fn program_status_record_infos(
-    records: &crate::terminal::program_status::ProgramStatusRecords,
-) -> Vec<crate::api::schema::ProgramStatusRecordInfo> {
-    records
-        .iter()
-        .map(|stored| crate::api::schema::ProgramStatusRecordInfo {
-            id: stored.record.id.clone(),
-            state: stored.record.state.as_str().to_string(),
-            kind: stored.record.kind.map(|kind| kind.as_str().to_string()),
-            app: stored.record.app.clone(),
-            progress: stored.record.progress,
-            message: stored.record.message.clone(),
-            title: stored.record.title.clone(),
-            seen: stored.seen,
-            updated_at_ms: stored.updated_at_ms,
-        })
-        .collect()
 }

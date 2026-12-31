@@ -744,6 +744,8 @@ pub(super) struct ClipboardWrite {
     pub(super) bytes: Vec<u8>,
 }
 
+// Short-lived UI state; boxing ConfirmClose would touch every overlay site.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(super) enum ClientShellOverlay {
     Onboarding,

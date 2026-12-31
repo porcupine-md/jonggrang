@@ -98,6 +98,8 @@ impl Drop for Reservation {
 }
 
 const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+/// Bounded retries when an exclusively created name already exists.
+const MAX_CREATE_ATTEMPTS: usize = 64;
 
 #[derive(Debug)]
 struct Lease {
@@ -145,9 +147,7 @@ impl FileStore {
         })?;
         let reservation = Reservation::acquire(budget, expected_len)?;
         let generation = self.generation()?;
-        let id = self.next_fingerprint.fetch_add(1, Ordering::Relaxed);
-        let path = generation.source.join(format!("native-{id}.rgba"));
-        let destination = create_export(&path)?;
+        let (path, destination) = self.create_unique_export(&generation.source, "native")?;
         let file = ExportFile {
             path,
             _generation: generation,
@@ -201,11 +201,7 @@ impl FileStore {
             .map(|budget| Reservation::acquire(budget, data.len()))
             .transpose()?;
         let generation = self.generation()?;
-        // Share the lease identity allocator; create_new also protects against
-        // collisions with producer files. Never overwrite or remove a collision.
-        let id = self.next_fingerprint.fetch_add(1, Ordering::Relaxed);
-        let path = generation.source.join(format!("decoded-{id}.rgba"));
-        let mut writer = create_export(&path)?;
+        let (path, mut writer) = self.create_unique_export(&generation.source, "decoded")?;
         let file = ExportFile {
             path,
             _generation: generation,
@@ -218,6 +214,26 @@ impl FileStore {
             _file: file,
             _reservation: reservation,
         })
+    }
+
+    /// Atomically create a new export file: `create_new` (O_EXCL) never opens an
+    /// existing file, and a collision (a producer file, or anything else already
+    /// holding the name) is skipped for the next id. Never overwrite or remove a
+    /// collision. Ids share the lease identity allocator.
+    fn create_unique_export(&self, directory: &Path, prefix: &str) -> io::Result<(PathBuf, File)> {
+        let mut last_collision = None;
+        for _ in 0..MAX_CREATE_ATTEMPTS {
+            let id = self.next_fingerprint.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!("{prefix}-{id}.rgba"));
+            match create_export(&path) {
+                Ok(file) => return Ok((path, file)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    last_collision = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_collision.unwrap_or_else(|| io::Error::other("no export name available")))
     }
 
     fn generation(&self) -> io::Result<Arc<Generation>> {
@@ -405,13 +421,7 @@ fn create_generation(base: &Path) -> io::Result<Generation> {
         }
         validate_directory(base)?;
         remove_stale_generations(base);
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let root = base.join(format!("server-{}-{nonce}", std::process::id()));
-        fs::create_dir(&root)?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(DIRECTORY_MODE))?;
+        let root = create_unique_generation_root(base)?;
         let source = root.join("source");
         fs::create_dir(&source)?;
         fs::set_permissions(&source, fs::Permissions::from_mode(DIRECTORY_MODE))?;
@@ -419,6 +429,33 @@ fn create_generation(base: &Path) -> io::Result<Generation> {
         validate_directory(&source)?;
         Ok(Generation { root, source })
     }
+}
+
+/// Every store (several per process, e.g. parallel tests) gets its own root.
+/// pid + time alone collide within one process and across PID namespaces, so a
+/// process-wide sequence is added and an existing name is retried, never reused.
+/// The stale sweep reads only the pid segment after `server-`.
+#[cfg(unix)]
+fn create_unique_generation_root(base: &Path) -> io::Result<PathBuf> {
+    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+    let mut last_collision = None;
+    for _ in 0..MAX_CREATE_ATTEMPTS {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let root = base.join(format!("server-{}-{nonce}-{sequence}", std::process::id()));
+        match fs::DirBuilder::new().mode(DIRECTORY_MODE).create(&root) {
+            Ok(()) => {
+                fs::set_permissions(&root, fs::Permissions::from_mode(DIRECTORY_MODE))?;
+                return Ok(root);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => last_collision = Some(err),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_collision.unwrap_or_else(|| io::Error::other("no generation name available")))
 }
 
 fn runtime_base() -> PathBuf {
@@ -610,8 +647,13 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn store() -> (FileStore, PathBuf) {
+        // pid alone repeats across PID namespaces (sandboxed concurrent runs).
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let base = PathBuf::from(format!(
-            "/var/tmp/candi-graphics-test-{}-{}",
+            "/var/tmp/candi-graphics-test-{}-{nonce}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -855,18 +897,21 @@ mod tests {
         let (store, base) = store();
         assert!(store.export(&vec![0; MAX_EXPORT_BYTES + 1]).is_err());
         assert!(!store.is_initialized());
+        // A file already holding the next name (a producer, another process) is
+        // skipped for the next free name, never overwritten or removed.
         let collision = frame(&store, "decoded-1.rgba", &[7, 8]);
-        assert!(store.export(&[1, 2, 3, 4]).is_err());
+        let export = store.export(&[1, 2, 3, 4]).unwrap();
+        assert_ne!(export.path(), collision);
+        assert_eq!(export.copy_rgba().unwrap(), [1, 2, 3, 4]);
         assert_eq!(fs::read(&collision).unwrap(), [7, 8]);
         assert_eq!(
             fs::read_dir(store.source_directory().unwrap())
                 .unwrap()
                 .count(),
-            1
+            2
         );
-        let export = store.export(&[1, 2, 3, 4]).unwrap();
-        assert_ne!(export.path(), collision);
         drop(export);
+        assert_eq!(fs::read(&collision).unwrap(), [7, 8]);
         drop(store);
         let _ = fs::remove_dir(base);
     }
@@ -1037,5 +1082,44 @@ mod tests {
         drop(lease);
         drop(store);
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn concurrent_stores_and_exports_never_collide() {
+        // Live exports on the shared store stay under its 64-object budget.
+        const THREADS: usize = 8;
+        const EXPORTS: usize = 6;
+        let shared = Arc::new(FileStore::native_sources());
+        let handles: Vec<_> = (0..THREADS)
+            .map(|thread| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    // A fresh store per thread races generation creation too.
+                    let own = FileStore::native_sources();
+                    let mut exports = Vec::new();
+                    for index in 0..EXPORTS {
+                        let data = [thread as u8, index as u8, 0, 255];
+                        for store in [&*shared, &own] {
+                            let export = store.export(&data).unwrap();
+                            assert_eq!(export.copy_rgba().unwrap(), data);
+                            exports.push(export);
+                        }
+                    }
+                    let paths: Vec<PathBuf> = exports.iter().map(|e| e.path().to_owned()).collect();
+                    drop(exports);
+                    (own.source_directory().unwrap(), paths)
+                })
+            })
+            .collect();
+        let mut paths = std::collections::HashSet::new();
+        let mut directories = std::collections::HashSet::new();
+        for handle in handles {
+            let (directory, thread_paths) = handle.join().unwrap();
+            assert!(directories.insert(directory));
+            for path in thread_paths {
+                assert!(paths.insert(path), "export path reused");
+            }
+        }
+        assert_eq!(paths.len(), THREADS * EXPORTS * 2);
     }
 }
