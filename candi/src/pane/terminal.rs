@@ -224,6 +224,8 @@ pub(crate) struct GhosttyPaneCore {
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
     windows_powershell_prompt_cwd_reporting: bool,
+    /// Viewers of this pane's raw output (`pane.subscribe`).
+    pub(crate) taps: super::tap::Taps,
 }
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
@@ -557,6 +559,18 @@ impl PaneTerminal {
 
     pub fn alternate_screen_active(&self) -> bool {
         self.ghostty.alternate_screen_active()
+    }
+
+    pub(crate) fn subscribe_output(
+        &self,
+        scrollback_lines: usize,
+    ) -> Option<(
+        super::tap::PaneTapSnapshot,
+        std::sync::mpsc::Receiver<super::tap::PaneTapEvent>,
+    )> {
+        let (mut snapshot, rx) = self.ghostty.subscribe_output(scrollback_lines)?;
+        snapshot.title = self.ghostty.terminal_title();
+        Some((snapshot, rx))
     }
 
     pub fn wheel_routing(&self) -> Option<crate::pane::WheelRouting> {
@@ -1298,6 +1312,7 @@ impl GhosttyPaneTerminal {
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
                 windows_powershell_prompt_cwd_reporting: false,
+                taps: super::tap::Taps::default(),
             }),
             key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
@@ -1677,6 +1692,10 @@ impl GhosttyPaneTerminal {
         if !core.child_default_foreground_changed && !core.child_default_background_changed {
             core.transient_default_color_owner_pgid = None;
         }
+        if !core.taps.is_empty() && !bytes.is_empty() {
+            core.taps
+                .send(&super::tap::PaneTapEvent::Data(bytes.to_vec()));
+        }
     }
 
     fn drain_pending_pty_responses(&self) -> Vec<Bytes> {
@@ -1797,6 +1816,13 @@ impl GhosttyPaneTerminal {
         cell_height_px: u32,
     ) -> Vec<Bytes> {
         if let Ok(mut core) = self.core.lock() {
+            if !core.taps.is_empty()
+                && (core.terminal.cols().ok(), core.terminal.rows().ok())
+                    != (Some(cols), Some(rows))
+            {
+                core.taps
+                    .send(&super::tap::PaneTapEvent::Resize { cols, rows });
+            }
             let synchronized_output_before = core
                 .terminal
                 .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
@@ -2006,6 +2032,22 @@ impl GhosttyPaneTerminal {
             .mode_get(crate::ghostty::MODE_BRACKETED_PASTE)
             .ok()?;
         Some(!alternate_screen && !mouse_reporting && (!application_cursor || bracketed_paste))
+    }
+
+    /// A snapshot of the screen and a new output tap, taken under one
+    /// lock: the tap's bytes start where the snapshot ends. Never resizes.
+    pub(crate) fn subscribe_output(
+        &self,
+        scrollback_lines: usize,
+    ) -> Option<(
+        super::tap::PaneTapSnapshot,
+        std::sync::mpsc::Receiver<super::tap::PaneTapEvent>,
+    )> {
+        let mut core = self.core.lock().ok()?;
+        let snapshot = ghostty_tap_snapshot(&mut core, scrollback_lines).ok()?;
+        let rx = core.taps.add();
+        drop(core);
+        Some((snapshot, rx))
     }
 
     pub fn alternate_screen_active(&self) -> bool {
@@ -2938,6 +2980,41 @@ fn ghostty_visible_text(core: &mut GhosttyPaneCore) -> Result<String, crate::gho
     }
     trim_trailing_blank_rows(&mut lines);
     Ok(lines_to_text(lines))
+}
+
+fn ghostty_tap_snapshot(
+    core: &mut GhosttyPaneCore,
+    scrollback_lines: usize,
+) -> Result<super::tap::PaneTapSnapshot, crate::ghostty::Error> {
+    let cols = core.terminal.cols()?;
+    let rows = core.terminal.rows()?;
+    let total = core.terminal.total_rows()?;
+    let alternate_screen =
+        core.terminal.active_screen()? == crate::ghostty::ActiveScreen::Alternate;
+    let cursor = current_cursor_state(core);
+    let screen_start = total.saturating_sub(usize::from(rows));
+    let read = |start: usize, end: usize| -> Result<String, crate::ghostty::Error> {
+        if cols == 0 || end <= start {
+            return Ok(String::new());
+        }
+        core.terminal.read_ansi_screen(
+            (0, start as u32),
+            (cols.saturating_sub(1), (end - 1) as u32),
+            false,
+            false,
+        )
+    };
+    let screen = read(screen_start, total)?;
+    let scrollback = read(screen_start.saturating_sub(scrollback_lines), screen_start)?;
+    Ok(super::tap::PaneTapSnapshot {
+        cols,
+        rows,
+        alternate_screen,
+        cursor,
+        scrollback,
+        screen,
+        title: None,
+    })
 }
 
 fn ghostty_visible_ansi(core: &GhosttyPaneCore) -> Result<String, crate::ghostty::Error> {

@@ -369,6 +369,17 @@ impl TerminalRuntime {
         self.0.alternate_screen_active()
     }
 
+    /// A screen snapshot and a raw-output tap (`pane.subscribe`); never resizes.
+    pub(crate) fn subscribe_output(
+        &self,
+        scrollback_lines: usize,
+    ) -> Option<(
+        crate::pane::tap::PaneTapSnapshot,
+        std::sync::mpsc::Receiver<crate::pane::tap::PaneTapEvent>,
+    )> {
+        self.0.subscribe_output(scrollback_lines)
+    }
+
     pub fn cursor_state(
         &self,
         area: Rect,

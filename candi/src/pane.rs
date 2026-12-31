@@ -32,6 +32,7 @@ mod input;
 mod kitty_keyboard;
 mod osc;
 mod state;
+pub(crate) mod tap;
 mod terminal;
 mod xtgettcap;
 
@@ -3671,6 +3672,17 @@ impl PaneRuntime {
 
     pub fn alternate_screen_active(&self) -> bool {
         self.terminal.alternate_screen_active()
+    }
+
+    /// A screen snapshot and a raw-output tap (`pane.subscribe`); never resizes.
+    pub(crate) fn subscribe_output(
+        &self,
+        scrollback_lines: usize,
+    ) -> Option<(
+        tap::PaneTapSnapshot,
+        std::sync::mpsc::Receiver<tap::PaneTapEvent>,
+    )> {
+        self.terminal.subscribe_output(scrollback_lines)
     }
 
     pub fn cursor_state(&self, area: Rect, show_cursor: bool) -> Option<TerminalCursorState> {

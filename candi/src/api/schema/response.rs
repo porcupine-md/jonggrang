@@ -9,7 +9,8 @@ use super::integrations::{
 use super::panes::{
     LayoutDescription, PaneEdgesResult, PaneFocusDirectionResult, PaneInfo, PaneLayoutSnapshot,
     PaneMoveResult, PaneNeighborResult, PaneProcessInfo, PaneProgramStatus, PaneReadResult,
-    PaneResizeResult, PaneSwapResult, PaneTextPoint, PaneTextRange, PaneZoomResult,
+    PaneResizeResult, PaneSubscribeResult, PaneSwapResult, PaneTextPoint, PaneTextRange,
+    PaneZoomResult,
 };
 use super::plugins::{
     InstalledPluginInfo, PluginActionInfo, PluginCommandLogInfo, PluginInvocationContext,
@@ -164,6 +165,9 @@ pub enum ResponseResult {
     },
     PaneRead {
         read: PaneReadResult,
+    },
+    PaneSubscribe {
+        subscribe: PaneSubscribeResult,
     },
     PaneSelection {
         pane_id: String,

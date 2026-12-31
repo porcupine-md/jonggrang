@@ -256,6 +256,7 @@ lists the methods that tool refuses.
 | `pane.list` / `pane.get` / `pane.current` | `pane list` | `pane_list` | `pane_list` | |
 | `pane.read` | `pane read` | `pane_read` | `pane_read` | |
 | `pane.wait_for_output` | `pane wait` | `pane_wait_output` | `events_wait` | |
+| `pane.subscribe` | — | — | — | a stream, not a call: a viewer of one pane (below); the tunnel's pane stream will carry it |
 | `pane.send_text` | `pane send` | `pane_send` | `pane_send` | |
 | `pane.send_keys` | `pane keys` | `pane_keys` | `pane_keys` | |
 | `pane.send_input` | `pane send`, the board (message delivery), `files` | — | `pane_send` | |
@@ -290,6 +291,18 @@ lists the methods that tool refuses.
 | `jonggrang.exec` / `jonggrang.exec.result` | the candi pickers (Sessions…, New project…) | — | dangerous: runs a jonggrang command as the user; the operator MCP calls jonggrang directly |
 | `jonggrang.root` | the candi pickers | `candi_call` | |
 | `pane.program_status` | — | `candi_call` | |
+
+### Watching one pane (`pane.subscribe`)
+
+`{"method":"pane.subscribe","params":{"pane_id":"…","scrollback_lines":1000}}`
+answers with a snapshot (`result.subscribe`: `cols`, `rows`,
+`alternate_screen`, `cursor` {x, y, visible, shape}, `scrollback` and
+`screen` as ANSI rows separated by `\n`, `title`). The connection then stays
+open, one JSON line per event: `{"event":"data","b64":…}` (raw PTY bytes,
+ANSI included, starting exactly where the snapshot ends),
+`{"event":"resize","cols":…,"rows":…}`, `{"event":"lagged"}` (the viewer fell
+behind and was cut off: subscribe again) or `{"event":"exit"}` (the pane is
+gone). A viewer never resizes the pane; send input with `pane.send_*`.
 
 ### Program status (OSC 7501)
 

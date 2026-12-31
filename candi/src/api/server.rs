@@ -448,6 +448,21 @@ fn handle_connection_with_stop(
             }
             result
         }
+        Method::PaneSubscribe(params) => {
+            let result = stream_pane(stream, request_id.clone(), params, api_tx, running);
+            match &result {
+                Ok(()) => crate::logging::api_request_completed(
+                    &request_id,
+                    method,
+                    "stream_closed",
+                    changes_ui,
+                ),
+                Err(err) => {
+                    crate::logging::api_request_failed(&request_id, method, &err.to_string())
+                }
+            }
+            result
+        }
         Method::EventsWait(params) => {
             let response = wait_for_event(
                 request_id.clone(),
@@ -889,6 +904,144 @@ fn stream_subscriptions(
         }
         std::thread::sleep(CONNECTION_POLL_INTERVAL);
     }
+}
+
+/// How often a pane stream checks that its pane still exists.
+const PANE_STREAM_ALIVE_CHECK: Duration = Duration::from_secs(1);
+
+/// `pane.subscribe`: the snapshot reply, then one [`PaneStreamEvent`] line
+/// per output chunk or resize until the pane is gone ([`PaneStreamEvent::Exit`]),
+/// the viewer lags ([`PaneStreamEvent::Lagged`]) or the client hangs up.
+fn stream_pane(
+    mut stream: LocalStream,
+    request_id: String,
+    params: crate::api::schema::PaneSubscribeParams,
+    api_tx: &ApiRequestSender,
+    running: &Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    use crate::api::schema::PaneStreamEvent;
+    use base64::Engine as _;
+    let pane_id = params.pane_id.clone();
+    let reply = handle_request(
+        Request {
+            id: request_id.clone(),
+            method: Method::PaneSubscribe(params),
+        },
+        api_tx,
+        None,
+        None,
+        None,
+        None,
+    );
+    let mut value: serde_json::Value = match serde_json::from_str(&reply) {
+        Ok(v) => v,
+        Err(_) => return write_text_line_allow_disconnect(&mut stream, &reply),
+    };
+    let token = value
+        .pointer_mut("/result/subscribe")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|o| o.remove("tap"))
+        .and_then(|t| t.as_u64());
+    let Some(rx) = token.and_then(crate::pane::tap::take) else {
+        // An error reply (no such pane …): send it as is.
+        return write_text_line_allow_disconnect(&mut stream, &reply);
+    };
+    let write = |stream: &mut LocalStream, line: &str| match write_text_line(stream, line) {
+        Ok(()) => Ok(true),
+        Err(err) if is_connection_closed_error(&err) => Ok(false),
+        Err(err) => Err(err),
+    };
+    let event_line = |event: &PaneStreamEvent| serde_json::to_string(event).unwrap_or_default();
+    if !write(&mut stream, &value.to_string())? {
+        return Ok(());
+    }
+    let mut last_check = Instant::now();
+    loop {
+        if should_stop_connection(&mut stream, running)? {
+            return Ok(());
+        }
+        let event = match rx.recv_timeout(CONNECTION_POLL_INTERVAL) {
+            Ok(crate::pane::tap::PaneTapEvent::Data(mut bytes)) => {
+                // Coalesce what is already queued into one line.
+                while bytes.len() < 64 * 1024 {
+                    match rx.try_recv() {
+                        Ok(crate::pane::tap::PaneTapEvent::Data(more)) => {
+                            bytes.extend_from_slice(&more)
+                        }
+                        Ok(other) => {
+                            let data = PaneStreamEvent::Data {
+                                b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            };
+                            if !write(&mut stream, &event_line(&data))? {
+                                return Ok(());
+                            }
+                            bytes.clear();
+                            if let crate::pane::tap::PaneTapEvent::Resize { cols, rows } = other {
+                                let resize = PaneStreamEvent::Resize { cols, rows };
+                                if !write(&mut stream, &event_line(&resize))? {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if bytes.is_empty() {
+                    continue;
+                }
+                PaneStreamEvent::Data {
+                    b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                }
+            }
+            Ok(crate::pane::tap::PaneTapEvent::Resize { cols, rows }) => {
+                PaneStreamEvent::Resize { cols, rows }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if last_check.elapsed() < PANE_STREAM_ALIVE_CHECK {
+                    continue;
+                }
+                last_check = Instant::now();
+                if pane_exists(api_tx, &pane_id) {
+                    continue;
+                }
+                let _ = write(&mut stream, &event_line(&PaneStreamEvent::Exit {}))?;
+                return Ok(());
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // Cut off as too slow, or the pane's terminal is gone.
+                let last = if pane_exists(api_tx, &pane_id) {
+                    PaneStreamEvent::Lagged {}
+                } else {
+                    PaneStreamEvent::Exit {}
+                };
+                let _ = write(&mut stream, &event_line(&last))?;
+                return Ok(());
+            }
+        };
+        if !write(&mut stream, &event_line(&event))? {
+            return Ok(());
+        }
+    }
+}
+
+fn pane_exists(api_tx: &ApiRequestSender, pane_id: &str) -> bool {
+    let reply = handle_request(
+        Request {
+            id: "pane-stream-alive".into(),
+            method: Method::PaneGet(crate::api::schema::PaneTarget {
+                pane_id: pane_id.to_string(),
+            }),
+        },
+        api_tx,
+        None,
+        None,
+        None,
+        None,
+    );
+    serde_json::from_str::<serde_json::Value>(&reply)
+        .map(|v| v.get("result").is_some())
+        // Unknown: keep streaming.
+        .unwrap_or(true)
 }
 
 fn write_text_line(stream: &mut LocalStream, value: &str) -> std::io::Result<()> {
@@ -1642,6 +1795,92 @@ mod tests {
         assert_eq!(response["error"]["code"], "pane_not_found");
         assert_eq!(response["error"]["message"], "pane pane_1 not found");
         drop(api_tx);
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn pane_subscribe_streams_snapshot_bytes_resize_then_exit() {
+        use crate::pane::tap::{PaneTapEvent, Taps};
+        let (api_tx, mut api_rx) = mpsc::unbounded_channel::<ApiRequestMessage>();
+        let event_hub = EventHub::default();
+        let (taps_tx, taps_rx) = std::sync::mpsc::channel::<Taps>();
+        let responder = std::thread::spawn(move || {
+            while let Some(msg) = api_rx.blocking_recv() {
+                let response = match msg.request.method {
+                    Method::PaneSubscribe(params) => {
+                        assert_eq!(params.pane_id, "pane_1");
+                        let mut taps = Taps::default();
+                        let tap = crate::pane::tap::park(taps.add());
+                        taps.send(&PaneTapEvent::Data(b"\x1b[1mhi".to_vec()));
+                        taps.send(&PaneTapEvent::Data(b"!".to_vec()));
+                        taps.send(&PaneTapEvent::Resize { cols: 90, rows: 30 });
+                        taps_tx.send(taps).unwrap();
+                        serde_json::to_string(&SuccessResponse {
+                            id: msg.request.id,
+                            result: ResponseResult::PaneSubscribe {
+                                subscribe: crate::api::schema::PaneSubscribeResult {
+                                    pane_id: "pane_1".into(),
+                                    workspace_id: "ws_1".into(),
+                                    tab_id: "tab_1".into(),
+                                    cols: 80,
+                                    rows: 24,
+                                    alternate_screen: false,
+                                    cursor: None,
+                                    scrollback: "old".into(),
+                                    screen: "$ ".into(),
+                                    title: None,
+                                    tap,
+                                },
+                            },
+                        })
+                        .unwrap()
+                    }
+                    _ => error_response_json(msg.request.id, "pane_not_found", "gone".into()),
+                };
+                msg.respond_to.send(response).unwrap();
+            }
+        });
+
+        let (mut client, server, _path) = local_stream_pair("pane-subscribe");
+        client
+            .write_all(br#"{"id":"s","method":"pane.subscribe","params":{"pane_id":"pane_1"}}"#)
+            .unwrap();
+        client.write_all(b"\n").unwrap();
+        client.flush().unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let conn = std::thread::spawn(move || {
+            handle_connection(server, &api_tx, &event_hub, &running, None).unwrap();
+        });
+
+        // One reader for the whole stream: lines arrive back to back.
+        let mut reader = BufReader::new(&mut client);
+        let mut next = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            line
+        };
+        let reply: serde_json::Value = serde_json::from_str(&next()).unwrap();
+        assert_eq!(reply["id"], "s");
+        assert_eq!(reply["result"]["subscribe"]["cols"], 80);
+        assert_eq!(reply["result"]["subscribe"]["screen"], "$ ");
+        assert!(reply["result"]["subscribe"].get("tap").is_none(), "{reply}");
+        let data: serde_json::Value = serde_json::from_str(&next()).unwrap();
+        assert_eq!(data["event"], "data");
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data["b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, b"\x1b[1mhi!", "queued chunks coalesce");
+        let resize: serde_json::Value = serde_json::from_str(&next()).unwrap();
+        assert_eq!(
+            resize,
+            serde_json::json!({"event": "resize", "cols": 90, "rows": 30})
+        );
+        // The pane goes away (pane.get fails, its taps drop): exit.
+        drop(taps_rx.recv().unwrap());
+        let exit: serde_json::Value = serde_json::from_str(&next()).unwrap();
+        assert_eq!(exit, serde_json::json!({"event": "exit"}));
+        conn.join().unwrap();
         responder.join().unwrap();
     }
 

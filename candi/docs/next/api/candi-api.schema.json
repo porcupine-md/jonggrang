@@ -3431,6 +3431,27 @@
           ],
           "type": "object"
         },
+        "PaneSubscribeParams": {
+          "description": "`pane.subscribe`: watch one pane's output as a viewer. The reply is a\n[`PaneSubscribeResult`] snapshot; the connection then stays open and\ncarries [`PaneStreamEvent`] lines (one JSON object each) until the pane\ncloses or the client goes. Viewing never resizes the pane.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "scrollback_lines": {
+              "description": "History rows above the screen to include in the snapshot (default\n1000, at most 10000).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
         "PaneSwapParams": {
           "properties": {
             "direction": {
@@ -6077,6 +6098,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneReadParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.subscribe",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSubscribeParams"
             }
           },
           "required": [
@@ -8818,6 +8855,102 @@
           ],
           "type": "object"
         },
+        "PaneStreamCursor": {
+          "description": "A pane's cursor in a [`PaneSubscribeResult`] (0-based, on the screen).",
+          "properties": {
+            "shape": {
+              "description": "DECSCUSR shape (0 = terminal default).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "x": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "visible",
+            "shape"
+          ],
+          "type": "object"
+        },
+        "PaneSubscribeResult": {
+          "description": "The snapshot `pane.subscribe` answers with: replay `scrollback` then\n`screen` (ANSI, rows separated by `\\n`) into a `cols` x `rows`\nterminal, place the cursor, then apply the stream's bytes.",
+          "properties": {
+            "alternate_screen": {
+              "type": "boolean"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneStreamCursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "screen": {
+              "type": "string"
+            },
+            "scrollback": {
+              "type": "string"
+            },
+            "tab_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "workspace_id",
+            "tab_id",
+            "cols",
+            "rows",
+            "alternate_screen",
+            "scrollback",
+            "screen"
+          ],
+          "type": "object"
+        },
         "PaneSwapReason": {
           "enum": [
             "no_neighbor",
@@ -10250,6 +10383,22 @@
               "required": [
                 "type",
                 "read"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "subscribe": {
+                  "$ref": "#/schemas/success_response/$defs/PaneSubscribeResult"
+                },
+                "type": {
+                  "const": "pane_subscribe",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "subscribe"
               ],
               "type": "object"
             },

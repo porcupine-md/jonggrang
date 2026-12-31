@@ -1626,6 +1626,66 @@ impl App {
         )
     }
 
+    /// Default and most history rows in a `pane.subscribe` snapshot.
+    const SUBSCRIBE_SCROLLBACK: (u32, u32) = (1000, 10_000);
+
+    pub(super) fn handle_pane_subscribe(
+        &mut self,
+        id: String,
+        params: crate::api::schema::PaneSubscribeParams,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(tab_idx) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.find_tab_index_for_pane(pane_id))
+        else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some((pane, workspace_id)) = self.lookup_runtime(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let (default, max) = Self::SUBSCRIBE_SCROLLBACK;
+        let lines = params.scrollback_lines.unwrap_or(default).min(max) as usize;
+        let Some((snap, rx)) = pane.subscribe_output(lines) else {
+            return encode_error(
+                id,
+                "pane_unavailable",
+                format!("pane {} cannot be watched now", params.pane_id),
+            );
+        };
+        let tap = crate::pane::tap::park(rx);
+        encode_success(
+            id,
+            ResponseResult::PaneSubscribe {
+                subscribe: crate::api::schema::PaneSubscribeResult {
+                    pane_id: public_pane_id,
+                    workspace_id,
+                    tab_id: self.public_tab_id(ws_idx, tab_idx).unwrap_or_default(),
+                    cols: snap.cols,
+                    rows: snap.rows,
+                    alternate_screen: snap.alternate_screen,
+                    cursor: snap.cursor.map(|c| crate::api::schema::PaneStreamCursor {
+                        x: c.x,
+                        y: c.y,
+                        visible: c.visible,
+                        shape: c.shape,
+                    }),
+                    scrollback: snap.scrollback,
+                    screen: snap.screen,
+                    title: snap.title,
+                    tap,
+                },
+            },
+        )
+    }
+
     pub(super) fn handle_pane_report_agent(
         &mut self,
         id: String,
@@ -2908,6 +2968,69 @@ mod tests {
         };
         assert!(read.text.contains("line 19"));
         assert!(read.truncated);
+    }
+
+    #[tokio::test]
+    async fn api_pane_subscribe_snapshots_then_streams_without_resizing() {
+        use crate::pane::tap::PaneTapEvent;
+        let (mut app, public_pane_id, pane_id) = app_with_scrollback_runtime();
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::PaneSubscribe(
+                crate::api::schema::PaneSubscribeParams {
+                    pane_id: public_pane_id.clone(),
+                    scrollback_lines: Some(100),
+                },
+            ),
+        });
+        let v: serde_json::Value = serde_json::from_str(&response).unwrap();
+        let snap = &v["result"]["subscribe"];
+        assert_eq!(snap["pane_id"], public_pane_id.as_str());
+        assert_eq!(
+            (snap["cols"].as_u64(), snap["rows"].as_u64()),
+            (Some(20), Some(5))
+        );
+        assert_eq!(snap["alternate_screen"], false);
+        let screen = snap["screen"].as_str().unwrap();
+        let scrollback = snap["scrollback"].as_str().unwrap();
+        assert!(screen.contains("line 19"), "{screen:?}");
+        assert!(scrollback.contains("line 00"), "{scrollback:?}");
+        assert!(!scrollback.contains("line 19"), "{scrollback:?}");
+        assert!(snap["cursor"]["y"].is_u64());
+        let rx = crate::pane::tap::take(snap["tap"].as_u64().unwrap()).unwrap();
+
+        let runtime = app.lookup_runtime_sender(0, pane_id).unwrap();
+        runtime.test_process_pty_bytes(b"\x1b[31mred\x1b[0m");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            PaneTapEvent::Data(b"\x1b[31mred\x1b[0m".to_vec())
+        );
+        // Subscribing never resized the pane.
+        let resizes: Vec<_> = rx.try_iter().collect();
+        assert!(resizes.is_empty(), "{resizes:?}");
+        runtime.resize(8, 30, 8, 16);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            PaneTapEvent::Resize { cols: 30, rows: 8 }
+        );
+        runtime.resize(8, 30, 8, 16);
+        assert!(rx.try_recv().is_err(), "same size: no event");
+    }
+
+    #[tokio::test]
+    async fn api_pane_subscribe_unknown_pane_is_an_error() {
+        let (mut app, _public_pane_id, _pane_id) = app_with_scrollback_runtime();
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::PaneSubscribe(
+                crate::api::schema::PaneSubscribeParams {
+                    pane_id: "w9:p9".into(),
+                    scrollback_lines: None,
+                },
+            ),
+        });
+        let response: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert!(!response.error.code.is_empty());
     }
 
     #[tokio::test]

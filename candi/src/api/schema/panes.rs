@@ -788,3 +788,68 @@ pub struct PaneLinkRegion {
     pub start_col: u16,
     pub end_col: u16,
 }
+
+/// `pane.subscribe`: watch one pane's output as a viewer. The reply is a
+/// [`PaneSubscribeResult`] snapshot; the connection then stays open and
+/// carries [`PaneStreamEvent`] lines (one JSON object each) until the pane
+/// closes or the client goes. Viewing never resizes the pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneSubscribeParams {
+    pub pane_id: String,
+    /// History rows above the screen to include in the snapshot (default
+    /// 1000, at most 10000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrollback_lines: Option<u32>,
+}
+
+/// A pane's cursor in a [`PaneSubscribeResult`] (0-based, on the screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneStreamCursor {
+    pub x: u16,
+    pub y: u16,
+    pub visible: bool,
+    /// DECSCUSR shape (0 = terminal default).
+    pub shape: u8,
+}
+
+/// The snapshot `pane.subscribe` answers with: replay `scrollback` then
+/// `screen` (ANSI, rows separated by `\n`) into a `cols` x `rows`
+/// terminal, place the cursor, then apply the stream's bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneSubscribeResult {
+    pub pane_id: String,
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub alternate_screen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<PaneStreamCursor>,
+    pub scrollback: String,
+    pub screen: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Internal: the tap the socket connection streams from; removed
+    /// before the reply reaches the client.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schemars(skip)]
+    pub(crate) tap: u64,
+}
+
+/// One line after a `pane.subscribe` reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum PaneStreamEvent {
+    /// Raw PTY output (ANSI included), base64.
+    Data { b64: String },
+    /// The pane now has this size.
+    Resize { cols: u16, rows: u16 },
+    /// The viewer fell too far behind and was cut off: subscribe again.
+    Lagged {},
+    /// The pane is gone; the connection closes.
+    Exit {},
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
