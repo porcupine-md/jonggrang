@@ -63,6 +63,8 @@ export const TOOL_NAMES = [
   "pane_zoom",
   "layout_apply",
   "notify",
+  "notifications",
+  "mark_seen",
   "events_wait",
   "events_history",
   "gate_log",
@@ -143,6 +145,8 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   pane_zoom: { json: false, modes: ["control","full"], project: false },
   layout_apply: { json: true, modes: ["control","full"], project: true },
   notify: { json: false, modes: ["control","full"], project: false },
+  notifications: { json: true, modes: ["read-only","control","full"], project: false },
+  mark_seen: { json: true, modes: ["control","full"], project: false },
   events_wait: { json: true, modes: ["read-only","control","full"], project: true },
   events_history: { json: true, modes: ["read-only","control","full"], project: true },
   gate_log: { json: true, modes: ["read-only","control","full"], project: true },
@@ -1050,6 +1054,42 @@ export interface NotifyArgs {
 }
 
 /**
+ * Arguments of `notifications`.
+ */
+export interface NotificationsArgs {
+  /**
+   * How many toasts. Default 50, at most 500.
+   */
+  n?: number;
+  /**
+   * Only unseen toasts. Default false.
+   */
+  unseen_only?: boolean;
+}
+
+/**
+ * Arguments of `mark_seen`.
+ */
+export interface MarkSeenArgs {
+  /**
+   * Every unseen pane in scope and every toast. Default false.
+   */
+  all?: boolean;
+  /**
+   * Every toast in scope up to now. Default false.
+   */
+  notifications?: boolean;
+  /**
+   * One pane (see pane_list).
+   */
+  pane?: string;
+  /**
+   * Every unseen pane of this workspace (id or label).
+   */
+  workspace?: string;
+}
+
+/**
  * Arguments of `events_wait`.
  */
 export interface EventsWaitArgs {
@@ -1745,10 +1785,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.
+   * Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
    *
    * Tool `workspace_list`; modes: read-only, control, full.
-   * @returns `{session, workspaces: [{id, number, label, focused, tabs, panes, project}]}`.
+   * @returns `{session, workspaces: [{id, number, label, focused, tabs, panes, project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent outside a repo or on a detached HEAD).
    */
   workspaceList(args?: WorkspaceListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("workspace_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1855,10 +1895,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
+   * Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
    *
    * Tool `pane_list`; modes: read-only, control, full.
-   * @returns `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+   * @returns `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
    */
   paneList(args?: PaneListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1955,17 +1995,37 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
+   * What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
+   *
+   * Tool `notifications`; modes: read-only, control, full.
+   * @returns `{panes: [...], notifications: [...], unseen_notifications}`. `panes`: the unseen panes in scope in pane_list's shape plus `agent_status` and `records` (their unseen OSC 7501 done/error records). `notifications`: the last `n` toasts, oldest first: host.notify (`title, body?, client, at_ms`) and the board's notify.* ledger events (`project, seq, at, title?, data`), each with `seen` (true once a mark_seen with notifications covering it came after it). `unseen_notifications` counts the unseen ones among them (before `unseen_only` drops the rest).
+   */
+  notifications(args?: NotificationsArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("notifications", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
+   *
+   * Tool `mark_seen`; modes: control, full.
+   * @returns `{panes: [ids], notifications: n}`: the panes marked seen (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.
+   */
+  markSeen(args?: MarkSeenArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("mark_seen", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
    *
    * Tool `events_wait`; modes: read-only, control, full.
-   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
    */
   eventsWait(args?: EventsWaitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("events_wait", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**
-   * The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+   * The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
    *
    * Tool `events_history`; modes: read-only, control, full.
    * @returns `{events: [...]}`: the last `n` events of the projects in scope, oldest first, in events_wait's shapes: ledger events (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own operator.call entries left out) and host events (host.*) the operator may see. No cursor: start events_wait or events/subscribe without one to go on from now.

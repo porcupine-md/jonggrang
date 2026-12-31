@@ -189,6 +189,7 @@ mod tests {
             "pane.edit_scrollback",
             "pane.focus",
             "pane.input.set",
+            "pane.mark_seen",
             "pane.rename",
             "pane.report_agent",
             "pane.report_agent_session",

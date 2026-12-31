@@ -183,6 +183,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `pane.output` | candi | workspace, project?, pane, tab | The pane's screen changed: new output, no content (read it with pane_read). At most one per pane per 250 ms; screens are read only when the kinds filter lets pane.output through. |
 | `pane.output_matched` | candi | pane, matched_line | Only with `output` (and `pane`). |
 | `host.notify` | host | title, body?, client, at_ms | A notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one). |
+| `host.seen` | host | panes, notifications, client, at_ms | A mark_seen call: the panes it marked seen and whether it marked toasts seen (notifications: true covers every toast in its caller's scope up to at_ms). Same scope rule as host.notify. |
 | `host.confirm_pending` | host | id, tool, why, pane?, client, secs, at_ms | A control-mode action waits for the user's confirm in candi; secs is its timeout, pane the target pane id when the tool has one. Shown only when its project (the call's target, else the asking operator's allowlist) is in your scope; a whole-session operator sees every one. The call's arguments are never included. |
 | `host.confirm_resolved` | host | id, tool, outcome, at_ms | The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out. Same scope rule as host.confirm_pending. |
 | `task.*, review.*, agent.*, lease.*` | ledger | project, seq, at, task?, agent?, data? | The project's ledger events as `jonggrang events --json` shows them. data.delta is the state the event's write left behind: {task (id, title, status, assignee, role, paths, deps, updated_at; null when deleted), leases (that task's: glob, holder, acquired_at), agent (id, name, role, kind, status, pane_id, context_used, last_seen; when the event names one)}, so a client need not re-read team_status. |
@@ -254,6 +255,8 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`pane_zoom`](#pane_zoom) | candi | `control`, `full` | never |
 | [`layout_apply`](#layout_apply) | candi | `control`, `full` | never |
 | [`notify`](#notify) | candi | `control`, `full` | never |
+| [`notifications`](#notifications) | candi | `read-only`, `control`, `full` | never |
+| [`mark_seen`](#mark_seen) | candi | `control`, `full` | never |
 | [`events_wait`](#events_wait) | watching | `read-only`, `control`, `full` | never |
 | [`events_history`](#events_history) | watching | `read-only`, `control`, `full` | never |
 | [`gate_log`](#gate_log) | board | `read-only`, `control`, `full` | never |
@@ -1540,18 +1543,18 @@ The operator's candi session: workspaces, tabs and panes of the projects in scop
 
 ### `workspace_list`
 
-Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.
+Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 No parameters.
 
-**Result** (json): `{session, workspaces: [{id, number, label, focused, tabs, panes, project}]}`.
+**Result** (json): `{session, workspaces: [{id, number, label, focused, tabs, panes, project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent outside a repo or on a detached HEAD).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"workspace_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"session\": \"default\",\n  \"workspaces\": [\n    {\n      \"focused\": true,\n      \"id\": \"w1\",\n      \"label\": \"jonggrang:app\",\n      \"number\": 1,\n      \"panes\": 6,\n      \"project\": \"/home/me/code/app\",\n      \"tabs\": 4\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"session\": \"default\",\n  \"workspaces\": [\n    {\n      \"branch\": \"main\",\n      \"focused\": true,\n      \"id\": \"w1\",\n      \"label\": \"jonggrang:app\",\n      \"number\": 1,\n      \"panes\": 6,\n      \"project\": \"/home/me/code/app\",\n      \"tabs\": 4\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -1561,6 +1564,7 @@ The result text, parsed:
   "session": "default",
   "workspaces": [
     {
+      "branch": "main",
       "focused": true,
       "id": "w1",
       "label": "jonggrang:app",
@@ -1892,7 +1896,7 @@ Errors besides the [common ones](#common-errors):
 
 ### `pane_list`
 
-Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
+Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
@@ -1901,11 +1905,11 @@ Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, ki
 |---|---|---|---|
 | `workspace` | string |  | Workspace id or label (see workspace_list). Optional when only one is in scope. |
 
-**Result** (json): `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+**Result** (json): `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"pane_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -1935,6 +1939,7 @@ The result text, parsed:
       "project": "/home/me/code/app",
       "tab": "w1:t1",
       "title": "lead · claude",
+      "unseen": false,
       "workspace": "w1"
     },
     {
@@ -1956,6 +1961,7 @@ The result text, parsed:
       "project": "/home/me/code/app",
       "tab": "w1:t2",
       "title": "cargo",
+      "unseen": false,
       "workspace": "w1"
     }
   ]
@@ -2180,13 +2186,106 @@ Show a candi notification (toast) to the user.
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
+### `notifications`
+
+What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `n` | integer |  | How many toasts. Default 50, at most 500. |
+| `unseen_only` | boolean |  | Only unseen toasts. Default false. |
+
+**Result** (json): `{panes: [...], notifications: [...], unseen_notifications}`. `panes`: the unseen panes in scope in pane_list's shape plus `agent_status` and `records` (their unseen OSC 7501 done/error records). `notifications`: the last `n` toasts, oldest first: host.notify (`title, body?, client, at_ms`) and the board's notify.* ledger events (`project, seq, at, title?, data`), each with `seen` (true once a mark_seen with notifications covering it came after it). `unseen_notifications` counts the unseen ones among them (before `unseen_only` drops the rest).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"notifications"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"notifications\": [\n    {\n      \"at_ms\": 1798786150000,\n      \"client\": \"an MCP client\",\n      \"kind\": \"host.notify\",\n      \"seen\": false,\n      \"title\": \"Build done\"\n    }\n  ],\n  \"panes\": [\n    {\n      \"agent_status\": \"done\",\n      \"focused\": false,\n      \"id\": \"w1:p3\",\n      \"kind\": \"agent\",\n      \"project\": \"/home/me/code/app\",\n      \"records\": [],\n      \"tab\": \"w1:t1\",\n      \"title\": \"worker-1 · claude\",\n      \"unseen\": true,\n      \"workspace\": \"w1\"\n    }\n  ],\n  \"unseen_notifications\": 1\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "notifications": [
+    {
+      "at_ms": 1798786150000,
+      "client": "an MCP client",
+      "kind": "host.notify",
+      "seen": false,
+      "title": "Build done"
+    }
+  ],
+  "panes": [
+    {
+      "agent_status": "done",
+      "focused": false,
+      "id": "w1:p3",
+      "kind": "agent",
+      "project": "/home/me/code/app",
+      "records": [],
+      "tab": "w1:t1",
+      "title": "worker-1 · claude",
+      "unseen": true,
+      "workspace": "w1"
+    }
+  ],
+  "unseen_notifications": 1
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `n must be a positive whole number`
+- `unseen_only must be true or false`
+
+### `mark_seen`
+
+Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `all` | boolean |  | Every unseen pane in scope and every toast. Default false. |
+| `notifications` | boolean |  | Every toast in scope up to now. Default false. |
+| `pane` | string |  | One pane (see pane_list). |
+| `workspace` | string |  | Every unseen pane of this workspace (id or label). |
+
+**Result** (json): `{panes: [ids], notifications: n}`: the panes marked seen (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"mark_seen"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"notifications\": 2,\n  \"panes\": [\n    \"w1:p3\"\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "notifications": 2,
+  "panes": [
+    "w1:p3"
+  ]
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `pass pane, workspace, notifications: true or all: true`
+- `no pane <id> in this operator's scope (see pane_list)`
+- `no workspace <x> in this operator's scope (see workspace_list)`
+
 ## watching
 
 Long-poll for what changed.
 
 ### `events_wait`
 
-Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
+Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
@@ -2201,7 +2300,7 @@ Wait (long-poll) for what changed since `cursor`: candi events (workspace.create
 | `projects` | array of string |  | Only events of these projects (names or root paths); with project, of any of them. |
 | `timeout` | integer |  | Seconds to wait for an event. Default 30, at most 60; 0 returns at once. |
 
-**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"events_wait"}}
@@ -2241,7 +2340,7 @@ Errors besides the [common ones](#common-errors):
 
 ### `events_history`
 
-The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never

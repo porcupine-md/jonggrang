@@ -364,7 +364,7 @@ generated files are checked in: `crates/jonggrang-sdk/src/api/generated.rs`,
 | agents | `agent_add`, `agent_stop`, `agent_restart`, `agent_prompt` |
 | reviews | `review_approve`, `review_reject` |
 | planning | `task_retry`, `task_revert`, `task_import`, `memory_search`, `memory_get`, `team_get`, `team_set`, `layout`, `board_hide`, `board_show`, `compact`, `branch`, `report` |
-| candi | `workspace_list`, `workspace_focus`, `workspace_close`, `tab_list`, `tab_create`, `tab_close`, `tab_focus`, `tab_rename`, `tab_move`, `layout_get`, `split_resize`, `pane_list`, `pane_read`, `pane_send`, `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `layout_apply`, `notify` |
+| candi | `workspace_list`, `workspace_focus`, `workspace_close`, `tab_list`, `tab_create`, `tab_close`, `tab_focus`, `tab_rename`, `tab_move`, `layout_get`, `split_resize`, `pane_list`, `pane_read`, `pane_send`, `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `layout_apply`, `notify`, `notifications`, `mark_seen` |
 | watching | `events_wait` |
 | files | `diff`, `files_read` |
 | raw | `candi_call` (full mode, when the host enables it) |

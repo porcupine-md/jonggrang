@@ -222,6 +222,9 @@ lists the methods that tool refuses.
 | `workspace.close` | `down`, `session move` | `workspace_close` | |
 | `worktree.list` / `worktree.create` / `worktree.open` / `worktree.remove` | — (`branch` makes its own worktrees) | `candi_call` | |
 
+A workspace's info (`workspace.list`, `workspace.get`) carries `branch`:
+the git branch of its repo, absent outside a repo or on a detached HEAD.
+
 ### Tabs
 
 | Method | jonggrang uses | Team MCP | Operator MCP |
@@ -291,6 +294,7 @@ lists the methods that tool refuses.
 | `jonggrang.exec` / `jonggrang.exec.result` | the candi pickers (Sessions…, New project…) | — | dangerous: runs a jonggrang command as the user; the operator MCP calls jonggrang directly |
 | `jonggrang.root` | the candi pickers | `candi_call` | |
 | `pane.program_status` | — | `candi_call` | |
+| `pane.mark_seen` | — | `mark_seen` | |
 
 ### Watching one pane (`pane.subscribe`)
 
@@ -320,7 +324,13 @@ the records per pane and exposes them read-only:
   for a done/error record nobody has looked at) and `updated_at_ms`.
 - The event `pane.program_status_changed` (`{pane_id, workspace_id,
   records}`) is emitted whenever a pane's records change (a report, a clear,
-  a prompt or the program exiting). Marking records seen sends no event.
+  a prompt or the program exiting). Records the UI marks seen (the pane
+  became visible) send no event.
+- `pane.mark_seen` with `{"pane_id": "..."}` counts the pane as looked at,
+  as focusing it would: a finished-unseen agent status (`done`) becomes
+  `idle` and its unseen done/error records become seen. It answers the
+  pane's `pane.get` info and emits `pane.agent_status_changed` and
+  `pane.program_status_changed` for what changed.
 
 Subscribe to it with `events.subscribe` (`{"type":
 "pane.program_status_changed"}`, optionally with `pane_id`) or wait for one

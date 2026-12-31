@@ -393,7 +393,7 @@ pub fn defs() -> Vec<ToolSpec> {
     vec![
         spec("workspace_list", true, tool(
             "workspace_list",
-            "Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.",
+            "Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).",
             json!({}), &[])),
         spec("workspace_focus", false, tool(
             "workspace_focus", "Focus a workspace.",
@@ -433,7 +433,7 @@ pub fn defs() -> Vec<ToolSpec> {
                    "delta": {"type": "number", "description": "Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio."}}), &["pane"])),
         spec("pane_list", true, tool(
             "pane_list",
-            "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).",
+            "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).",
             json!({"workspace": ws}), &[])),
         spec("pane_read", true, tool(
             "pane_read",
@@ -475,6 +475,8 @@ pub fn defs() -> Vec<ToolSpec> {
         spec("notify", false, tool(
             "notify", "Show a candi notification (toast) to the user.",
             json!({"title": prop("Title."), "body": prop("Body text.")}), &["title"])),
+        spec("notifications", true, crate::operator_seen::notifications_def()),
+        spec("mark_seen", false, crate::operator_seen::mark_seen_def()),
         spec("events_wait", true, crate::operator_events::def()),
         spec("events_history", true, crate::operator_events::history_def()),
         spec("gate_log", true, crate::operator_events::gate_log_def()),
@@ -621,6 +623,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
                 .map(|p| {
                     let mut v = sp.pane_view(p);
                     v["program_status"] = extras.program_status(p);
+                    v["unseen"] = json!(extras.unseen(p));
                     if let Some((pid, name, cmd)) = extras.process(s(p, "pane_id")) {
                         v["process"] = json!({"pid": pid, "name": name, "cmdline": cmd});
                     }
@@ -664,6 +667,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             }
             out
         })(),
+        "notifications" => crate::operator_seen::notifications(op, args),
+        "mark_seen" => crate::operator_seen::mark_seen(op, args),
         "events_wait" => crate::operator_events::wait(op, args),
         "events_history" => crate::operator_events::history(op, args),
         "gate_log" => crate::operator_events::gate_log(op, args),
@@ -832,6 +837,9 @@ fn workspace_list(op: &Operator) -> ToolOut {
                                "focused": w.get("focused"), "tabs": w.get("tab_count"), "panes": w.get("pane_count")});
             if let Some(root) = sp.project_of.get(s(w, "workspace_id")) {
                 v["project"] = json!(root.display().to_string());
+            }
+            if let Some(b) = w.get("branch").and_then(Value::as_str) {
+                v["branch"] = json!(b);
             }
             v
         })

@@ -146,7 +146,7 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
@@ -180,6 +180,23 @@ pub(crate) struct PaneExtras {
 }
 
 impl PaneExtras {
+    /// Only the OSC 7501 records (no process info).
+    pub(crate) fn load_records(op: &Operator) -> PaneExtras {
+        let mut x = PaneExtras::load(op, &[]);
+        x.procs.clear();
+        x
+    }
+
+    /// One pane's OSC 7501 records.
+    pub(crate) fn records(&self, pane: &str) -> &[Value] {
+        self.records.get(pane).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// `pane_list`'s `unseen` of one candi pane.
+    pub(crate) fn unseen(&self, pane: &Value) -> bool {
+        crate::operator_seen::pane_unseen(pane, self.records(s(pane, "pane_id")))
+    }
+
     pub(crate) fn load(op: &Operator, panes: &[Value]) -> PaneExtras {
         let mut records = HashMap::new();
         if let Ok(r) = op.candi("pane.program_status", json!({})) {
@@ -413,6 +430,15 @@ pub(crate) fn host_visible(mine: &[String], e: &Value) -> bool {
 
 /// Host events from byte `from` to `upto` of the log (a shorter file was
 /// rotated: read it from the start).
+/// Every host event in the log at `path` (the `.old` one first), oldest
+/// first, with `scope` kept.
+pub(crate) fn host_events_all(path: &std::path::Path) -> Vec<Value> {
+    let old = path.with_extension("jsonl.old");
+    let mut out = host_events(&old, 0, u64::MAX);
+    out.extend(host_events(path, 0, u64::MAX));
+    out
+}
+
 fn host_events(path: &std::path::Path, from: u64, upto: u64) -> Vec<Value> {
     use std::io::{Read, Seek, SeekFrom};
     let from = if upto < from { 0 } else { from };
@@ -518,7 +544,7 @@ pub(crate) fn snapshot_with(
 
 /// The project roots in scope that have a board: the session's projects
 /// and the allowlist.
-fn scope_roots(op: &Operator, sp: &Space) -> Vec<PathBuf> {
+pub(crate) fn scope_roots(op: &Operator, sp: &Space) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = sp.project_of.values().cloned().collect();
     roots.extend(op.cfg.projects.iter().cloned());
     roots.sort();
@@ -1111,7 +1137,7 @@ pub(crate) fn pump(op: &Operator) -> Vec<Value> {
 pub(crate) fn history_def() -> Value {
     tool(
         "events_history",
-        "The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.",
+        "The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.",
         json!({
             "n": {"type": "integer", "description": "How many events. Default 50, at most 500."},
             "project": {"type": "string", "description": "Only events of this project (name or root path)."},

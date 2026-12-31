@@ -2111,7 +2111,7 @@ impl Call<'_, ReportArgs> {
     }
 }
 
-/// The arguments of `workspace_list` (candi): Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.
+/// The arguments of `workspace_list` (candi): Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceListArgs {}
@@ -2471,7 +2471,7 @@ impl Call<'_, SplitResizeArgs> {
     }
 }
 
-/// The arguments of `pane_list` (candi): Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
+/// The arguments of `pane_list` (candi): Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneListArgs {
@@ -2907,7 +2907,131 @@ impl Call<'_, NotifyArgs> {
     }
 }
 
-/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
+/// The arguments of `notifications` (candi): What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NotificationsArgs {
+    /// How many toasts. Default 50, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    /// Only unseen toasts. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen_only: Option<bool>,
+}
+
+impl NotificationsArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        NotificationsArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `n`: How many toasts. Default 50, at most 500.
+    pub fn n(mut self, n: u64) -> Self {
+        self.n = Some(n);
+        self
+    }
+    /// Sets `unseen_only`: Only unseen toasts. Default false.
+    pub fn unseen_only(mut self, unseen_only: bool) -> Self {
+        self.unseen_only = Some(unseen_only);
+        self
+    }
+}
+
+impl Tool for NotificationsArgs {
+    const NAME: &'static str = "notifications";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, NotificationsArgs> {
+    /// Sets `n`: How many toasts. Default 50, at most 500.
+    pub fn n(self, n: u64) -> Self {
+        self.map(|p| p.n(n))
+    }
+    /// Sets `unseen_only`: Only unseen toasts. Default false.
+    pub fn unseen_only(self, unseen_only: bool) -> Self {
+        self.map(|p| p.unseen_only(unseen_only))
+    }
+}
+
+/// The arguments of `mark_seen` (candi): Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MarkSeenArgs {
+    /// Every unseen pane in scope and every toast. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    /// Every toast in scope up to now. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<bool>,
+    /// One pane (see pane_list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    /// Every unseen pane of this workspace (id or label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+impl MarkSeenArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        MarkSeenArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `all`: Every unseen pane in scope and every toast. Default false.
+    pub fn all(mut self, all: bool) -> Self {
+        self.all = Some(all);
+        self
+    }
+    /// Sets `notifications`: Every toast in scope up to now. Default false.
+    pub fn notifications(mut self, notifications: bool) -> Self {
+        self.notifications = Some(notifications);
+        self
+    }
+    /// Sets `pane`: One pane (see pane_list).
+    pub fn pane(mut self, pane: impl Into<String>) -> Self {
+        self.pane = Some(pane.into());
+        self
+    }
+    /// Sets `workspace`: Every unseen pane of this workspace (id or label).
+    pub fn workspace(mut self, workspace: impl Into<String>) -> Self {
+        self.workspace = Some(workspace.into());
+        self
+    }
+}
+
+impl Tool for MarkSeenArgs {
+    const NAME: &'static str = "mark_seen";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, MarkSeenArgs> {
+    /// Sets `all`: Every unseen pane in scope and every toast. Default false.
+    pub fn all(self, all: bool) -> Self {
+        self.map(|p| p.all(all))
+    }
+    /// Sets `notifications`: Every toast in scope up to now. Default false.
+    pub fn notifications(self, notifications: bool) -> Self {
+        self.map(|p| p.notifications(notifications))
+    }
+    /// Sets `pane`: One pane (see pane_list).
+    pub fn pane(self, pane: impl Into<String>) -> Self {
+        self.map(|p| p.pane(pane))
+    }
+    /// Sets `workspace`: Every unseen pane of this workspace (id or label).
+    pub fn workspace(self, workspace: impl Into<String>) -> Self {
+        self.map(|p| p.workspace(workspace))
+    }
+}
+
+/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct EventsWaitArgs {
@@ -3020,7 +3144,7 @@ impl Call<'_, EventsWaitArgs> {
     }
 }
 
-/// The arguments of `events_history` (watching): The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+/// The arguments of `events_history` (watching): The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct EventsHistoryArgs {
@@ -4265,7 +4389,7 @@ impl<'a> Tools<'a> {
 
     // --- candi: The operator's candi session: workspaces, tabs and panes of the projects in scope. ---
 
-    /// `workspace_list`: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to.
+    /// `workspace_list`: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
     ///
     /// Modes: read-only, control, full.
     pub fn workspace_list(&self) -> Call<'a, WorkspaceListArgs> {
@@ -4346,7 +4470,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, SplitResizeArgs::new(pane))
     }
 
-    /// `pane_list`: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
+    /// `pane_list`: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
     ///
     /// Modes: read-only, control, full. Optional: `workspace`.
     pub fn pane_list(&self) -> Call<'a, PaneListArgs> {
@@ -4424,16 +4548,30 @@ impl<'a> Tools<'a> {
         Call::new(self.op, NotifyArgs::new(title))
     }
 
+    /// `notifications`: What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
+    ///
+    /// Modes: read-only, control, full. Optional: `n`, `unseen_only`.
+    pub fn notifications(&self) -> Call<'a, NotificationsArgs> {
+        Call::new(self.op, NotificationsArgs::new())
+    }
+
+    /// `mark_seen`: Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
+    ///
+    /// Modes: control, full. Optional: `all`, `notifications`, `pane`, `workspace`.
+    pub fn mark_seen(&self) -> Call<'a, MarkSeenArgs> {
+        Call::new(self.op, MarkSeenArgs::new())
+    }
+
     // --- watching: Long-poll for what changed. ---
 
-    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
+    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
     ///
     /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `projects`, `timeout`.
     pub fn events_wait(&self) -> Call<'a, EventsWaitArgs> {
         Call::new(self.op, EventsWaitArgs::new())
     }
 
-    /// `events_history`: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+    /// `events_history`: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
     ///
     /// Modes: read-only, control, full. Optional: `kinds`, `n`, `project`, `projects`.
     pub fn events_history(&self) -> Call<'a, EventsHistoryArgs> {
@@ -5082,6 +5220,24 @@ pub static TOOLS: &[ToolInfo] = &[
         output: "String",
     },
     ToolInfo {
+        name: "notifications",
+        group: "candi",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["n", "unseen_only"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "mark_seen",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["all", "notifications", "pane", "workspace"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
         name: "events_wait",
         group: "watching",
         modes: &["read-only", "control", "full"],
@@ -5305,6 +5461,8 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "pane_zoom" => PaneZoomArgs::decode(text).map(|_| ()),
         "layout_apply" => LayoutApplyArgs::decode(text).map(|_| ()),
         "notify" => NotifyArgs::decode(text).map(|_| ()),
+        "notifications" => NotificationsArgs::decode(text).map(|_| ()),
+        "mark_seen" => MarkSeenArgs::decode(text).map(|_| ()),
         "events_wait" => EventsWaitArgs::decode(text).map(|_| ()),
         "events_history" => EventsHistoryArgs::decode(text).map(|_| ()),
         "gate_log" => GateLogArgs::decode(text).map(|_| ()),

@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 74
+#define JG_OP_TOOL_COUNT 76
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -324,7 +324,7 @@ int jg_op_report(jg_client *c, const jg_report_args *a, const char **text, size_
 
 /* --- candi: The operator's candi session: workspaces, tabs and panes of the projects in scope. --- */
 
-/* workspace_list: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, and the project each belongs to. Modes: read-only, control, full. */
+/* workspace_list: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD). Modes: read-only, control, full. */
 int jg_op_workspace_list(jg_client *c, const char **text, size_t *len);
 
 /* workspace_focus: Focus a workspace. Modes: control, full. */
@@ -397,7 +397,7 @@ typedef struct {
 } jg_split_resize_args;
 int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char **text, size_t *len);
 
-/* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process). Modes: read-only, control, full. */
+/* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process). Modes: read-only, control, full. */
 typedef struct {
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_pane_list_args;
@@ -473,9 +473,26 @@ typedef struct {
 } jg_notify_args;
 int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_t *len);
 
+/* notifications: What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen. Modes: read-only, control, full. */
+typedef struct {
+    long long n; /* How many toasts. Default 50, at most 500. Sent when nonzero or has_n is set. */
+    int has_n;
+    int unseen_only; /* Only unseen toasts. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+} jg_notifications_args;
+int jg_op_notifications(jg_client *c, const jg_notifications_args *a, const char **text, size_t *len);
+
+/* mark_seen: Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all. Modes: control, full. */
+typedef struct {
+    int all; /* Every unseen pane in scope and every toast. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    int notifications; /* Every toast in scope up to now. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *pane; /* One pane (see pane_list). */
+    const char *workspace; /* Every unseen pane of this workspace (id or label). */
+} jg_mark_seen_args;
+int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text, size_t *len);
+
 /* --- watching: Long-poll for what changed. --- */
 
-/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe). Modes: read-only, control, full. */
+/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe). Modes: read-only, control, full. */
 typedef struct {
     const char *cursor; /* The cursor the previous call returned. */
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. NULL-terminated. */
@@ -488,7 +505,7 @@ typedef struct {
 } jg_events_wait_args;
 int jg_op_events_wait(jg_client *c, const jg_events_wait_args *a, const char **text, size_t *len);
 
-/* events_history: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting. Modes: read-only, control, full. */
+/* events_history: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting. Modes: read-only, control, full. */
 typedef struct {
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["task", "ci"]. NULL-terminated. */
     long long n; /* How many events. Default 50, at most 500. Sent when nonzero or has_n is set. */

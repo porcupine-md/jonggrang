@@ -166,6 +166,14 @@ pub struct PaneProgramStatusParams {
     pub pane_id: Option<String>,
 }
 
+/// `pane.mark_seen`: count a pane as looked at, as focusing it would: its
+/// finished-unseen agent status (`done`) becomes `idle` and its unseen
+/// OSC 7501 done/error records become seen. Answers the pane's info.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneMarkSeenParams {
+    pub pane_id: String,
+}
+
 /// One OSC 7501 program status record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProgramStatusRecordInfo {

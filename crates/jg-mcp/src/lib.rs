@@ -28,6 +28,7 @@ mod operator_events;
 mod operator_files;
 pub mod operator_pane_stream;
 mod operator_plan;
+mod operator_seen;
 pub mod operator_spec;
 mod operator_tools;
 mod tools_agent;
@@ -1488,6 +1489,8 @@ mod tests_operator;
 mod tests_operator_candi;
 #[cfg(test)]
 mod tests_operator_plan;
+#[cfg(test)]
+mod tests_operator_seen;
 #[cfg(test)]
 mod tests_operator_sessions;
 #[cfg(test)]

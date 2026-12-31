@@ -62,6 +62,8 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "pane_zoom",
     "layout_apply",
     "notify",
+    "notifications",
+    "mark_seen",
     "events_wait",
     "events_history",
     "gate_log",
@@ -984,6 +986,45 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "title", a->title);
     jg_jw_kstr(&w, "body", a->body);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_notifications(jg_client *c, const jg_notifications_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "notifications");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->n || a->has_n) {
+            jg_jw_kint(&w, "n", a->n);
+        }
+        if (a->unseen_only) {
+            jg_jw_key(&w, "unseen_only");
+            jg_jw_bool(&w, a->unseen_only > 0);
+        }
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "mark_seen");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->all) {
+            jg_jw_key(&w, "all");
+            jg_jw_bool(&w, a->all > 0);
+        }
+        if (a->notifications) {
+            jg_jw_key(&w, "notifications");
+            jg_jw_bool(&w, a->notifications > 0);
+        }
+        jg_jw_kstr(&w, "pane", a->pane);
+        jg_jw_kstr(&w, "workspace", a->workspace);
+    }
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }

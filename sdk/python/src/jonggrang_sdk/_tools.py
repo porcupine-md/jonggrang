@@ -42,8 +42,10 @@ TOOLS: Dict[str, Any] = {
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
     'layout_get': (True, False, {'tab': 'tab'}),
+    'mark_seen': (True, False, {'all': 'all', 'notifications': 'notifications', 'pane': 'pane', 'workspace': 'workspace'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
     'memory_search': (True, True, {'limit': 'limit', 'path': 'path', 'project': 'project', 'query': 'query'}),
+    'notifications': (True, False, {'n': 'n', 'unseen_only': 'unseen_only'}),
     'notify': (False, False, {'body': 'body', 'title': 'title'}),
     'pane_close': (False, False, {'pane': 'pane'}),
     'pane_focus': (False, False, {'pane': 'pane'}),
@@ -389,6 +391,18 @@ class LayoutGetParams(_LayoutGetParamsRequired, total=False):
     """Parameters of ``layout_get``."""
 
 
+class _MarkSeenParamsRequired(TypedDict):
+    pass
+
+
+class MarkSeenParams(_MarkSeenParamsRequired, total=False):
+    """Parameters of ``mark_seen``."""
+    all: bool
+    notifications: bool
+    pane: str
+    workspace: str
+
+
 class _MemoryGetParamsRequired(TypedDict):
     id: str
 
@@ -408,6 +422,16 @@ class MemorySearchParams(_MemorySearchParamsRequired, total=False):
     path: str
     project: str
     query: str
+
+
+class _NotificationsParamsRequired(TypedDict):
+    pass
+
+
+class NotificationsParams(_NotificationsParamsRequired, total=False):
+    """Parameters of ``notifications``."""
+    n: int
+    unseen_only: bool
 
 
 class _NotifyParamsRequired(TypedDict):
@@ -999,8 +1023,8 @@ class AsyncTools:
     async def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
         """The last n events of the projects in scope, oldest first: the ledger's (task.*,
         review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's
-        (host.notify, host.confirm_*), in the shapes events_wait returns. For a client
-        that opens and wants recent history before it starts waiting.
+        (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For
+        a client that opens and wants recent history before it starts waiting.
 
         Args:
             kinds: Only these kinds or kind prefixes, e.g. ["task", "ci"].
@@ -1028,13 +1052,13 @@ class AsyncTools:
         pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd,
         pane.process (foreground program started/exited), pane.output (new output, no
         content, at most 4/s per pane), pane.output_matched), host events (host.notify,
-        host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
-        review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the
-        board's toasts) of the projects in scope, all behind one cursor. Returns
-        {cursor, events}; pass the cursor to the next call. Without cursor it starts
-        now. Cursors live in this server process (the last 32); an unknown one starts
-        over with reset: true. A client that opted in at initialize can get the same
-        events pushed instead (events/subscribe).
+        host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events
+        (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*,
+        notify.* — the board's toasts) of the projects in scope, all behind one cursor.
+        Returns {cursor, events}; pass the cursor to the next call. Without cursor it
+        starts now. Cursors live in this server process (the last 32); an unknown one
+        starts over with reset: true. A client that opted in at initialize can get the
+        same events pushed instead (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -1052,7 +1076,7 @@ class AsyncTools:
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
         event has `kind`; the data of every kind is in the spec's event list (Events).
         candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project`
-        and the ids involved; host events (host.notify, host.confirm_pending,
+        and the ids involved; host events (host.notify, host.seen, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over.
@@ -1386,6 +1410,32 @@ class AsyncTools:
         """
         return await self._tool('layout_get', {'tab': tab}, True, False)
 
+    async def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+        """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
+        finished status becomes idle and its done/error records seen
+        (pane.agent_status_changed / pane.program_status_changed follow), toasts up to
+        now become seen (a host.seen event follows). Pass pane, workspace, notifications
+        or all.
+
+        Args:
+            all: Every unseen pane in scope and every toast. Default false.
+            notifications: Every toast in scope up to now. Default false.
+            pane: One pane (see pane_list).
+            workspace: Every unseen pane of this workspace (id or label).
+
+        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (the one
+        named, or the unseen ones of the workspace / in scope) and how many unseen
+        toasts became seen. candi then emits pane.agent_status_changed (done → idle) and
+        pane.program_status_changed for each pane that changed; a host.seen event
+        records the call.
+
+        Modes: control, full.
+        Errors: pass pane, workspace, notifications: true or all: true; no pane <id> in
+        this operator's scope (see pane_list); no workspace <x> in this operator's scope
+        (see workspace_list)
+        """
+        return await self._tool('mark_seen', {'all': all, 'notifications': notifications, 'pane': pane, 'workspace': workspace}, True, False)
+
     async def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
         --json`).
@@ -1423,6 +1473,30 @@ class AsyncTools:
         Errors: pass query and/or path
         """
         return await self._tool('memory_search', {'limit': limit, 'path': path, 'project': project, 'query': query}, True, True)
+
+    async def notifications(self, *, n: Optional[int] = None, unseen_only: Optional[bool] = None) -> Any:
+        """What the user has not looked at yet: unseen panes (an agent that finished, or an
+        OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify
+        tool's host.notify and the board's notify.*), each with a seen flag. mark_seen
+        marks them seen.
+
+        Args:
+            n: How many toasts. Default 50, at most 500.
+            unseen_only: Only unseen toasts. Default false.
+
+        Returns: `{panes: [...], notifications: [...], unseen_notifications}`. `panes`:
+        the unseen panes in scope in pane_list's shape plus `agent_status` and `records`
+        (their unseen OSC 7501 done/error records). `notifications`: the last `n`
+        toasts, oldest first: host.notify (`title, body?, client, at_ms`) and the
+        board's notify.* ledger events (`project, seq, at, title?, data`), each with
+        `seen` (true once a mark_seen with notifications covering it came after it).
+        `unseen_notifications` counts the unseen ones among them (before `unseen_only`
+        drops the rest).
+
+        Modes: read-only, control, full.
+        Errors: n must be a positive whole number; unseen_only must be true or false
+        """
+        return await self._tool('notifications', {'n': n, 'unseen_only': unseen_only}, True, False)
 
     async def notify(self, title: str, *, body: Optional[str] = None) -> str:
         """Show a candi notification (toast) to the user.
@@ -1490,24 +1564,27 @@ class AsyncTools:
         """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
         kind (agent, board, shell), the agent's name, role and status, its project,
         program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
-        agent status, or the foreground process) and the foreground program other than
-        the shell (process).
+        agent status, or the foreground process), unseen (an agent that finished or a
+        done/error record nobody has looked at; mark_seen clears it) and the foreground
+        program other than the shell (process).
 
         Args:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
-        `agent` (kind agent): a team agent has id, name, role, harness, status and
-        project; an agent candi detected outside a team has only name, harness and
-        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
-        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
-        idle, working, blocked, done or error; kind permission, question or auth when
-        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
-        (the detected agent's status) or `process` (`working` while a program other than
-        the shell runs in the foreground, else `idle`; `unknown` without process info).
-        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+        agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent
+        finished, or it holds an OSC 7501 done/error record, and nobody has looked at it
+        yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind
+        agent): a team agent has id, name, role, harness, status and project; an agent
+        candi detected outside a team has only name, harness and status.
+        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
+        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
+        blocked, done or error; kind permission, question or auth when blocked; progress
+        0..100; seen false for a done/error nobody looked at), `agent` (the detected
+        agent's status) or `process` (`working` while a program other than the shell
+        runs in the foreground, else `idle`; `unknown` without process info). `process`:
+        the foreground program other than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """
@@ -2164,10 +2241,12 @@ class AsyncTools:
 
     async def workspace_list(self) -> Any:
         """Workspaces of the operator's candi session in scope: id, number, label, focused,
-        tab and pane counts, and the project each belongs to.
+        tab and pane counts, the project each belongs to and the git branch of its repo
+        (branch; absent outside a repo or on a detached HEAD).
 
         Returns: `{session, workspaces: [{id, number, label, focused, tabs, panes,
-        project}]}`.
+        project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent
+        outside a repo or on a detached HEAD).
 
         Modes: read-only, control, full.
         """
@@ -2363,8 +2442,8 @@ class SyncTools:
     def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
         """The last n events of the projects in scope, oldest first: the ledger's (task.*,
         review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's
-        (host.notify, host.confirm_*), in the shapes events_wait returns. For a client
-        that opens and wants recent history before it starts waiting.
+        (host.notify, host.seen, host.confirm_*), in the shapes events_wait returns. For
+        a client that opens and wants recent history before it starts waiting.
 
         Args:
             kinds: Only these kinds or kind prefixes, e.g. ["task", "ci"].
@@ -2392,13 +2471,13 @@ class SyncTools:
         pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd,
         pane.process (foreground program started/exited), pane.output (new output, no
         content, at most 4/s per pane), pane.output_matched), host events (host.notify,
-        host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
-        review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the
-        board's toasts) of the projects in scope, all behind one cursor. Returns
-        {cursor, events}; pass the cursor to the next call. Without cursor it starts
-        now. Cursors live in this server process (the last 32); an unknown one starts
-        over with reset: true. A client that opted in at initialize can get the same
-        events pushed instead (events/subscribe).
+        host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events
+        (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*,
+        notify.* — the board's toasts) of the projects in scope, all behind one cursor.
+        Returns {cursor, events}; pass the cursor to the next call. Without cursor it
+        starts now. Cursors live in this server process (the last 32); an unknown one
+        starts over with reset: true. A client that opted in at initialize can get the
+        same events pushed instead (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -2416,7 +2495,7 @@ class SyncTools:
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
         event has `kind`; the data of every kind is in the spec's event list (Events).
         candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project`
-        and the ids involved; host events (host.notify, host.confirm_pending,
+        and the ids involved; host events (host.notify, host.seen, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over.
@@ -2750,6 +2829,32 @@ class SyncTools:
         """
         return self._run(self._op.layout_get(tab=tab))
 
+    def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+        """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
+        finished status becomes idle and its done/error records seen
+        (pane.agent_status_changed / pane.program_status_changed follow), toasts up to
+        now become seen (a host.seen event follows). Pass pane, workspace, notifications
+        or all.
+
+        Args:
+            all: Every unseen pane in scope and every toast. Default false.
+            notifications: Every toast in scope up to now. Default false.
+            pane: One pane (see pane_list).
+            workspace: Every unseen pane of this workspace (id or label).
+
+        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (the one
+        named, or the unseen ones of the workspace / in scope) and how many unseen
+        toasts became seen. candi then emits pane.agent_status_changed (done → idle) and
+        pane.program_status_changed for each pane that changed; a host.seen event
+        records the call.
+
+        Modes: control, full.
+        Errors: pass pane, workspace, notifications: true or all: true; no pane <id> in
+        this operator's scope (see pane_list); no workspace <x> in this operator's scope
+        (see workspace_list)
+        """
+        return self._run(self._op.mark_seen(all=all, notifications=notifications, pane=pane, workspace=workspace))
+
     def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
         --json`).
@@ -2787,6 +2892,30 @@ class SyncTools:
         Errors: pass query and/or path
         """
         return self._run(self._op.memory_search(limit=limit, path=path, project=project, query=query))
+
+    def notifications(self, *, n: Optional[int] = None, unseen_only: Optional[bool] = None) -> Any:
+        """What the user has not looked at yet: unseen panes (an agent that finished, or an
+        OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify
+        tool's host.notify and the board's notify.*), each with a seen flag. mark_seen
+        marks them seen.
+
+        Args:
+            n: How many toasts. Default 50, at most 500.
+            unseen_only: Only unseen toasts. Default false.
+
+        Returns: `{panes: [...], notifications: [...], unseen_notifications}`. `panes`:
+        the unseen panes in scope in pane_list's shape plus `agent_status` and `records`
+        (their unseen OSC 7501 done/error records). `notifications`: the last `n`
+        toasts, oldest first: host.notify (`title, body?, client, at_ms`) and the
+        board's notify.* ledger events (`project, seq, at, title?, data`), each with
+        `seen` (true once a mark_seen with notifications covering it came after it).
+        `unseen_notifications` counts the unseen ones among them (before `unseen_only`
+        drops the rest).
+
+        Modes: read-only, control, full.
+        Errors: n must be a positive whole number; unseen_only must be true or false
+        """
+        return self._run(self._op.notifications(n=n, unseen_only=unseen_only))
 
     def notify(self, title: str, *, body: Optional[str] = None) -> str:
         """Show a candi notification (toast) to the user.
@@ -2854,24 +2983,27 @@ class SyncTools:
         """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
         kind (agent, board, shell), the agent's name, role and status, its project,
         program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
-        agent status, or the foreground process) and the foreground program other than
-        the shell (process).
+        agent status, or the foreground process), unseen (an agent that finished or a
+        done/error record nobody has looked at; mark_seen clears it) and the foreground
+        program other than the shell (process).
 
         Args:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
-        `agent` (kind agent): a team agent has id, name, role, harness, status and
-        project; an agent candi detected outside a team has only name, harness and
-        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
-        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
-        idle, working, blocked, done or error; kind permission, question or auth when
-        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
-        (the detected agent's status) or `process` (`working` while a program other than
-        the shell runs in the foreground, else `idle`; `unknown` without process info).
-        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+        agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent
+        finished, or it holds an OSC 7501 done/error record, and nobody has looked at it
+        yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind
+        agent): a team agent has id, name, role, harness, status and project; an agent
+        candi detected outside a team has only name, harness and status.
+        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
+        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
+        blocked, done or error; kind permission, question or auth when blocked; progress
+        0..100; seen false for a done/error nobody looked at), `agent` (the detected
+        agent's status) or `process` (`working` while a program other than the shell
+        runs in the foreground, else `idle`; `unknown` without process info). `process`:
+        the foreground program other than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """
@@ -3528,10 +3660,12 @@ class SyncTools:
 
     def workspace_list(self) -> Any:
         """Workspaces of the operator's candi session in scope: id, number, label, focused,
-        tab and pane counts, and the project each belongs to.
+        tab and pane counts, the project each belongs to and the git branch of its repo
+        (branch; absent outside a repo or on a detached HEAD).
 
         Returns: `{session, workspaces: [{id, number, label, focused, tabs, panes,
-        project}]}`.
+        project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent
+        outside a repo or on a detached HEAD).
 
         Modes: read-only, control, full.
         """

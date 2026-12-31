@@ -801,6 +801,10 @@ pub struct WorkspaceInfo {
     /// The project root it shows.
     #[serde(default)]
     pub project: Option<String>,
+    /// The git branch of its repo (none outside a repo or on a detached
+    /// HEAD).
+    #[serde(default)]
+    pub branch: Option<String>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -885,6 +889,10 @@ pub struct PaneInfo {
     /// The agent in it, for kind `agent`.
     #[serde(default)]
     pub agent: Option<PaneAgent>,
+    /// Its agent finished, or it holds an OSC 7501 done/error record, and
+    /// nobody has looked at it yet (`mark_seen` clears it).
+    #[serde(default)]
+    pub unseen: bool,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

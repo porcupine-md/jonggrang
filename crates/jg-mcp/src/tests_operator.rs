@@ -88,6 +88,7 @@ fn read_only_lists_only_read_tools() {
             "layout_get",
             "pane_list",
             "pane_read",
+            "notifications",
             "events_wait",
             "events_history",
             "gate_log",

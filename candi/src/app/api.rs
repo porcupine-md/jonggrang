@@ -1139,6 +1139,9 @@ impl App {
             Method::PaneProgramStatus(params) => {
                 return self.handle_pane_program_status(request.id, params);
             }
+            Method::PaneMarkSeen(params) => {
+                return self.handle_pane_mark_seen(request.id, params);
+            }
             Method::LayoutExport(params) => return self.handle_layout_export(request.id, params),
             Method::LayoutApply(params) => return self.handle_layout_apply(request.id, params),
             Method::LayoutSetSplitRatio(params) => {

@@ -1175,6 +1175,13 @@
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus"
             },
+            "branch": {
+              "description": "The git branch of the workspace's repo (its cached identity cwd);\nabsent outside a repo or on a detached HEAD.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "focused": {
               "type": "boolean"
             },
@@ -2846,6 +2853,18 @@
               ]
             }
           },
+          "type": "object"
+        },
+        "PaneMarkSeenParams": {
+          "description": "`pane.mark_seen`: count a pane as looked at, as focusing it would: its\nfinished-unseen agent status (`done`) becomes `idle` and its unseen\nOSC 7501 done/error records become seen. Answers the pane's info.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
           "type": "object"
         },
         "PaneMoveDestination": {
@@ -5733,6 +5752,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneProgramStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.mark_seen",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneMarkSeenParams"
             }
           },
           "required": [
@@ -11501,6 +11536,13 @@
             },
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
+            },
+            "branch": {
+              "description": "The git branch of the workspace's repo (its cached identity cwd);\nabsent outside a repo or on a detached HEAD.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "focused": {
               "type": "boolean"

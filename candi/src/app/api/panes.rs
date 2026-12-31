@@ -6,8 +6,8 @@ use crate::api::schema::{
     PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
     PaneLayoutPane, PaneLayoutParams, PaneLayoutRect, PaneLayoutSnapshot, PaneLayoutSplit,
-    PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason, PaneMoveResult,
-    PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
+    PaneListParams, PaneMarkSeenParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason,
+    PaneMoveResult, PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
     PaneProcessInfoProcess, PaneReadParams, PaneReadResult, PaneReleaseAgentParams,
     PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
     PaneReportMetadataParams, PaneResizeParams, PaneResizeReason, PaneResizeResult,
@@ -618,6 +618,60 @@ impl App {
             tab_id: self.public_tab_id(ws_idx, tab_idx)?,
             records: program_status_record_infos(&terminal.program_records),
         })
+    }
+
+    /// `pane.mark_seen`: the pane counts as looked at (as focusing it
+    /// would): its unseen finished status and its unseen OSC 7501
+    /// done/error records become seen. Emits `pane.agent_status_changed`
+    /// and `pane.program_status_changed` for what changed.
+    pub(super) fn handle_pane_mark_seen(
+        &mut self,
+        id: String,
+        params: PaneMarkSeenParams,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(before) = self.pane_metadata(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let records_before = self.program_records_revision(pane_id);
+        let mut changed = false;
+        if let Some(pane) = self.state.workspaces[ws_idx].pane_state_mut(pane_id) {
+            changed |= !pane.seen;
+            pane.seen = true;
+            let terminal_id = pane.attached_terminal_id.clone();
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                if !terminal.program_records.is_empty() {
+                    changed |= terminal.mark_program_records_seen();
+                }
+            }
+        }
+        let Some(after) = self.pane_metadata(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        if self.program_records_revision(pane_id) != records_before {
+            self.emit_pane_program_status_changed(pane_id);
+        }
+        if before.agent_status != after.agent_status {
+            self.emit_event(EventEnvelope {
+                event: EventKind::PaneAgentStatusChanged,
+                data: EventData::PaneAgentStatusChanged {
+                    pane_id: after.pane_id.clone(),
+                    workspace_id: after.workspace_id.clone(),
+                    agent_status: after.agent_status,
+                    agent: after.agent.clone(),
+                    title: after.title.clone(),
+                    display_agent: after.display_agent.clone(),
+                    state_labels: after.state_labels.clone(),
+                },
+            });
+        }
+        if changed {
+            self.state.mark_session_dirty();
+            self.render_dirty.request_generic();
+        }
+        encode_success(id, ResponseResult::PaneInfo { pane: after })
     }
 
     pub(crate) fn program_records_revision(&self, pane_id: PaneId) -> Option<u64> {
@@ -2498,6 +2552,66 @@ mod tests {
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let public_pane_id = app.public_pane_id(0, pane_id).unwrap();
         (app, public_pane_id)
+    }
+
+    #[test]
+    fn pane_mark_seen_turns_done_into_idle_and_emits_the_change() {
+        let (mut app, public_pane_id) = app_with_test_workspace();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .pane_state(pane_id)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+        app.state.terminals.get_mut(&terminal_id).unwrap().state = AgentState::Idle;
+        app.state.workspaces[0]
+            .pane_state_mut(pane_id)
+            .unwrap()
+            .seen = false;
+        let start = app.event_hub.current_sequence();
+
+        let response = app.handle_pane_mark_seen(
+            "req".into(),
+            PaneMarkSeenParams {
+                pane_id: public_pane_id.clone(),
+            },
+        );
+
+        let response: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneInfo { pane } = response.result else {
+            panic!("expected pane info");
+        };
+        assert_eq!(pane.agent_status, crate::api::schema::AgentStatus::Idle);
+        assert!(app.state.workspaces[0].pane_state(pane_id).unwrap().seen);
+        let events = app.event_hub.events_after(start);
+        assert!(events.iter().any(|(_, e)| matches!(
+            &e.data,
+            EventData::PaneAgentStatusChanged { pane_id, agent_status: crate::api::schema::AgentStatus::Idle, .. }
+                if *pane_id == public_pane_id
+        )));
+
+        // Already seen: nothing changes, no event.
+        let start = app.event_hub.current_sequence();
+        app.handle_pane_mark_seen(
+            "req2".into(),
+            PaneMarkSeenParams {
+                pane_id: public_pane_id,
+            },
+        );
+        assert!(app.event_hub.events_after(start).is_empty());
+    }
+
+    #[test]
+    fn pane_mark_seen_refuses_an_unknown_pane() {
+        let (mut app, _) = app_with_test_workspace();
+        let response = app.handle_pane_mark_seen(
+            "req".into(),
+            PaneMarkSeenParams {
+                pane_id: "w_9:p9".into(),
+            },
+        );
+        let response: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(response.error.code, "pane_not_found");
     }
 
     #[test]

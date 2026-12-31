@@ -97,6 +97,7 @@ operations::define_operations! {
     PaneLayout(PaneLayoutParams) => "pane.layout", false, false;
     PaneProcessInfo(PaneProcessInfoParams) => "pane.process_info", false, false;
     PaneProgramStatus(PaneProgramStatusParams) => "pane.program_status", false, true;
+    PaneMarkSeen(PaneMarkSeenParams) => "pane.mark_seen", true, false;
     LayoutExport(LayoutExportParams) => "layout.export", false, false;
     LayoutApply(LayoutApplyParams) => "layout.apply", true, false;
     LayoutSetSplitRatio(LayoutSetSplitRatioParams) => "layout.set_split_ratio", true, true;

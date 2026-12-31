@@ -632,6 +632,8 @@ then watch the team with `team_status` and `events_wait`.
 | | `pane_close` | an agent's pane closes; any other pane needs a **confirm** |
 | | `layout_apply` | `tab` and `preset` (like `jonggrang layout`), or tab `apply` / `reset` |
 | | `notify` | `title`, `body`: a candi toast |
+| | `notifications` | unseen panes (`agent_status` done, or an unseen OSC 7501 done/error record) and the last `n` toasts (host.notify, notify.*) with `seen`; `unseen_only` |
+| | `mark_seen` | `pane`, `workspace`, `notifications`, `all`: mark them seen (candi `pane.mark_seen`; toasts through a `host.seen` event) |
 | watching | `events_wait` | see [Watching](#watching) |
 | | `events_history` | `n` (default 50, at most 500), `project` / `projects`, `kinds`: the last ledger and host events in scope, oldest first; see [History](#history) |
 | files | `diff` | the working-tree diff against HEAD, or `task`: that task's changeset; `max_bytes` (default 64 KiB, at most 512 KiB) |
