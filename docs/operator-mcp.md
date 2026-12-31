@@ -612,8 +612,8 @@ then watch the team with `team_status` and `events_wait`.
 | | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
 | | `tab_close` | **confirm** when it holds a shell pane or the board |
 | | `pane_list` | panes in scope: id, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), the agent's name, role and status |
-| | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200, at most 2000), or `screen: true` |
-| | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm** |
+| | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200), or `screen: true`. `offset` skips the newest lines to page back (`offset` 0 `lines` 200, then `offset` 200 …; `offset` + `lines` at most 2000; a short page is the top of the history). `ansi: true` keeps colours and attributes as ANSI escapes |
+| | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm**. Key names: `enter`, `esc`, `tab`, `backspace`, `space`, arrows `up`/`down`/`left`/`right`, `f1`…`f12`, any single character, and punctuation names (`plus`, `minus`, `slash`, …), after modifiers `ctrl`, `shift`, `alt`, `cmd`, `hyper` joined with `+` (`ctrl+c`, `shift+tab`). The full list with aliases is `key_names` on `pane_keys` in [the API reference](api.md#pane_keys) |
 | | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane; focus; zoom `toggle`/`on`/`off` |
 | | `pane_close` | an agent's pane closes; any other pane needs a **confirm** |
 | | `layout_apply` | `tab` and `preset` (like `jonggrang layout`), or tab `apply` / `reset` |
