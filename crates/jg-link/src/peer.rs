@@ -27,6 +27,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+/// The refusal reason of a numbered row whose project the daemon stopped
+/// serving before it was sent.
+pub const PROJECT_GONE: &str = "project_gone";
+
 /// Lists the project roots the daemon serves (newest first): the recent
 /// projects list in the CLI, temp dirs in tests.
 pub type Roots = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
@@ -223,10 +227,27 @@ impl LedgerPeerIo {
     }
 
     /// The served roots that hold a ledger, with it open (never creates one).
+    /// A root that left the list is closed and its numbered rows refused
+    /// ([`LedgerPeerIo::flush_gone`]).
     fn ledgers(&self) -> Vec<(PathBuf, Arc<SqliteLedger>)> {
+        let roots = (self.roots)();
+        let gone: Vec<(PathBuf, Arc<SqliteLedger>)> = {
+            let mut cache = self.ledgers.lock().unwrap_or_else(|p| p.into_inner());
+            let keys: Vec<PathBuf> = cache
+                .keys()
+                .filter(|k| !roots.contains(k))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| cache.remove(&k).map(|l| (k, l)))
+                .collect()
+        };
+        for (root, l) in gone {
+            Self::flush_gone(&root, &l);
+        }
         let mut out = Vec::new();
         let mut cache = self.ledgers.lock().unwrap_or_else(|p| p.into_inner());
-        for root in (self.roots)() {
+        for root in roots {
             if out.iter().any(|(r, _)| *r == root) {
                 continue;
             }
@@ -244,6 +265,25 @@ impl LedgerPeerIo {
             }
         }
         out
+    }
+
+    /// `root` is no longer served: refuses its rows already numbered for a
+    /// link (`sent`), and tells each sender. Their seqs will not be sent;
+    /// the link resyncs past them (`jg_tunnel::peer::run_link`), and
+    /// refusing them keeps them from coming back at an old seq if the
+    /// root is served again. Rows not numbered yet stay queued: they get
+    /// fresh seqs if it comes back.
+    fn flush_gone(root: &Path, l: &SqliteLedger) {
+        for peer in l.peer_waiting().unwrap_or_default() {
+            for r in l.peer_pending(&peer).unwrap_or_default() {
+                if r.seq == 0 {
+                    continue;
+                }
+                if let Ok(Some(r)) = l.peer_settle(&peer, &r.id, PROJECT_GONE) {
+                    Self::tell_refused(root, &r);
+                }
+            }
+        }
     }
 
     /// Every waiting row for `peer` across projects, with its root.
@@ -297,6 +337,11 @@ impl LedgerPeerIo {
             "mode" => "the mode they gave us does not allow it".to_string(),
             "too_large" => "the message is too large".to_string(),
             "rate_limited" => "rate limited by the peer; send it again later".to_string(),
+            PROJECT_GONE => {
+                "this project left the tunnel daemon's served projects before it was sent; \
+                 send it again"
+                    .to_string()
+            }
             other => other.to_string(),
         };
         if let Ok(inbox) = SqliteInbox::open(root) {

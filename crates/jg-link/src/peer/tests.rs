@@ -335,3 +335,75 @@ fn outgoing_body_is_redacted_and_capped() {
         .unwrap_err();
     assert!(err.to_string().contains("64 KiB"), "{err}");
 }
+
+/// A project root that leaves the served roots after its row was
+/// numbered (seq 2) must not block later seqs: its row is refused back to
+/// its sender, and A takes seq 3 on the next link, not held behind 2.
+#[test]
+fn a_dropped_root_does_not_leave_a_seq_gap() {
+    let (a, mut b) = servers();
+    let root2 = b._tmp.path().join("web2");
+    std::fs::create_dir_all(&root2).unwrap();
+    let l2 = SqliteLedger::open(&root2).unwrap();
+    agent(&l2, "worker-2", Role::Worker);
+    let roots = Arc::new(std::sync::Mutex::new(vec![b.root.clone(), root2.clone()]));
+    let r = roots.clone();
+    b.io = LedgerPeerIo::new(Box::new(move || r.lock().unwrap().clone()));
+    b.io.spawn_poller(Duration::from_millis(30));
+    rt().block_on(async {
+        let (ca, ea, cb, eb) = link(&a, &b);
+        let m1 = b.queue("worker-2", "lead", None, "one");
+        until("m1 delivered", || b.status(&m1.id).0 == "delivered").await;
+        ca.send(Some((jg_tunnel::daemon::CLOSE_DONE, "done".into())))
+            .unwrap();
+        let _ = ea.await;
+        let _ = eb.await;
+        drop(cb);
+
+        // Offline: a row in web2 gets seq 2, one in web seq 3.
+        let p = PeerRef {
+            id: "host-a".into(),
+            name: "a".into(),
+            expires: None,
+            revoked_by_peer: false,
+            projects: vec![],
+        };
+        let gone = l2
+            .peer_queue(&PeerQueue {
+                peer: &p,
+                sender: "worker-2",
+                recipient: "lead",
+                project: None,
+                body: "from web2",
+            })
+            .unwrap();
+        assert_eq!(b.io.unacked("host-a").len(), 1);
+        let m3 = b.queue("worker-2", "lead", None, "three");
+        let seqs: Vec<u64> = b.io.unacked("host-a").iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [2, 3]);
+
+        // web2 leaves the roots: its numbered row is refused.
+        roots.lock().unwrap().retain(|x| *x != root2);
+        let seqs: Vec<u64> = b.io.unacked("host-a").iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [3]);
+        let r = l2.peer_get(&gone.id).unwrap().unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.reason.as_str()),
+            ("refused", PROJECT_GONE)
+        );
+
+        let (_ca, _ea, _cb, _eb) = link(&a, &b);
+        until("m3 delivered", || b.status(&m3.id).0 == "delivered").await;
+    });
+    let got: Vec<String> = unread(&a, "lead").into_iter().map(|(_, b)| b).collect();
+    assert_eq!(got, ["one", "three"]);
+    let back = SqliteInbox::open(&root2)
+        .unwrap()
+        .unread("worker-2")
+        .unwrap();
+    assert!(
+        back[0].body.contains("left the tunnel daemon"),
+        "{:?}",
+        back[0].body
+    );
+}

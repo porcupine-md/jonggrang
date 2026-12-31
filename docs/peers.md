@@ -187,7 +187,12 @@ user decides what A may do on B.*
 the mode it granted you, scope, transport, online or not, and queued
 messages. `peer mode <peer> <mode>` and `peer scope <peer> --project P`
 change what it may do here. `peer remove <peer>` revokes it here and closes
-its links at once; the other side sees `revoked` and stops retrying.
+its links at once; the other side sees `revoked` and stops retrying. If
+the other side was offline at the time, its next dial is refused with the
+`revoked` close code (`peers.json` remembers removed keys, until the key is
+paired again), so it still learns it, marks the peer `revoked by peer`
+and stops dialing. If B's user declines a pairing, A's `peer invite` reports
+`declined` (not `no answer`) on either transport.
 
 ### Per-peer mode and scope
 
@@ -396,6 +401,13 @@ A new stream kind over the existing tunnel, both transports:
 - `seq`: per direction, per peer, increasing. The receiver delivers in
   `seq` order and acks each; the sender keeps everything unacked in its
   outbox and resends from the lowest unacked `seq` after a reconnect.
+  So the receiver takes the first envelope of each new link as its new
+  position: seqs below it are settled or gone on the sender's side. When a
+  seq goes missing during a link (a project left the daemon's served
+  projects after its message got a seq), the sender stops before the gap,
+  waits for the acks of everything before it, then reconnects. The gone
+  project's numbered messages are refused (`project_gone`), and each
+  sender is told to send again.
 - `ack.status`: `delivered`, or a refusal (`unknown_agent`,
   `out_of_scope`, `mode`, `too_large`, `rate_limited`). A refusal is final:
   the sender gets it as a link message from `jonggrang`.
@@ -491,7 +503,8 @@ To add to the [threat model](threat-model.md) when this is built:
 |---|---|
 | peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. After 7 days undelivered, the sender gets a `jonggrang` message and the envelope is dropped |
 | peer revoked us | the link closes with code `revoked`; the outbox for it is dropped and each waiting sender is told; `peer list` shows `revoked by peer` |
-| we revoked the peer | its links close at once; its next dial is refused and logged |
+| we revoked the peer | its links close at once; its next dial is refused with code `revoked` and logged, so a peer that was offline still learns it and stops dialing |
+| a project leaves the daemon's served projects | its messages that already had a `seq` are refused (`project_gone`) and the sender is told; later seqs are not held behind them (the link resyncs). Unnumbered ones wait for the project to come back |
 | version mismatch | the hello carries `v` and `features`. A higher `v`: refused with `upgrade jonggrang on <peer>`. A missing feature (`task` on an older peer): the tools that need it say so; messages still work |
 | peer's address changed | iroh finds it again by id (mDNS, DNS, relay); a lite peer needs `peer add --lite NEWADDR` again, or a saved iroh path |
 | recipient agent unknown or gone | refused with `unknown_agent`; the sender is told |

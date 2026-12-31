@@ -181,7 +181,24 @@ pub fn valid_project(p: &str) -> bool {
 pub struct PeerStore {
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// Peers removed here (`peer remove`), newest last: a removed key that
+    /// dials again is told it was revoked ([`crate::daemon::CLOSE_REVOKED`])
+    /// instead of a plain refusal, so it stops redialing even when it was
+    /// offline at the removal. Pairing the key again drops its row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<RemovedPeer>,
 }
+
+/// A peer removed here, remembered so its key learns it was revoked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedPeer {
+    pub id: String,
+    pub name: String,
+    pub at: u64,
+}
+
+/// Most removed peers [`PeerStore`] remembers (the oldest are forgotten).
+pub const MAX_REMOVED: usize = 1000;
 
 impl PeerStore {
     /// Missing file: empty.
@@ -243,13 +260,41 @@ impl PeerStore {
             );
         }
         self.peers.retain(|x| x.id != p.id);
+        self.removed.retain(|x| x.id != p.id);
         self.peers.push(p);
         Ok(())
     }
 
+    /// Removes the peer `id` and remembers it as removed (see
+    /// [`PeerStore::removed`]).
     pub fn remove(&mut self, id: &str) -> Option<Peer> {
         let i = self.peers.iter().position(|p| p.id == id)?;
-        Some(self.peers.remove(i))
+        let p = self.peers.remove(i);
+        self.removed.retain(|x| x.id != p.id);
+        self.removed.push(RemovedPeer {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            at: now(),
+        });
+        let extra = self.removed.len().saturating_sub(MAX_REMOVED);
+        self.removed.drain(..extra);
+        Some(p)
+    }
+
+    /// Was `id` a peer here that was removed (and not paired again)?
+    pub fn was_removed(&self, id: &str) -> bool {
+        self.get(id).is_none() && self.removed.iter().any(|x| x.id == id)
+    }
+
+    /// The close code for refusing the key `id` on the peer stream:
+    /// [`crate::daemon::CLOSE_REVOKED`] for a removed peer (it stops
+    /// redialing), else [`crate::daemon::CLOSE_REFUSED`].
+    pub fn refusal_code(&self, id: &str) -> u32 {
+        if self.was_removed(id) {
+            crate::daemon::CLOSE_REVOKED
+        } else {
+            crate::daemon::CLOSE_REFUSED
+        }
     }
 }
 
@@ -280,6 +325,7 @@ pub fn check_peer_alpn(peers: &PeerStore, devices: &Devices, id: &str) -> Result
         None if devices.get(id).is_some() => {
             Err("a tunnel device is not a peer: the peer stream is for paired servers".into())
         }
+        None if peers.was_removed(id) => Err("revoked: this peer was removed here".into()),
         None => Err("not a paired peer".into()),
     }
 }
@@ -799,6 +845,13 @@ struct RecvState {
     last_seq: u64,
     /// Envelopes that arrived ahead of a gap.
     held: BTreeMap<u64, Envelope>,
+    /// A link just came up: its first envelope is the sender's lowest
+    /// unacked seq ([`run_link`] resends from there), so anything below
+    /// it is settled or gone on the sender's side and a gap there will
+    /// never fill (a project dropped from the sender's served roots, a
+    /// seq number given out and never used). The receive position
+    /// rebases to it.
+    resync: bool,
     /// Ids processed, with when and the status they got.
     seen: HashMap<String, (u64, AckStatus)>,
     msgs: Window,
@@ -876,6 +929,7 @@ impl PeerState {
     fn link_up(&self, features: &[String]) -> u64 {
         let token = LINK_TOKENS.fetch_add(1, Ordering::SeqCst);
         self.boards.lock().unwrap().live = Some((token, features.to_vec()));
+        self.recv.lock().unwrap().resync = true;
         token
     }
 
@@ -977,6 +1031,12 @@ impl PeerState {
             let mut st = self.recv.lock().unwrap();
             st.seen
                 .retain(|_, (at, _)| t.saturating_sub(*at) < SEEN_WINDOW);
+            if std::mem::take(&mut st.resync) && st.last_seq != 0 && env.seq > st.last_seq + 1 {
+                // The first envelope of a link: the seqs below it will not come.
+                let base = env.seq - 1;
+                st.last_seq = base;
+                st.held.retain(|seq, _| *seq > base);
+            }
             if let Some((_, status)) = st.seen.get(&env.id) {
                 let status = *status;
                 out.push((
@@ -1034,6 +1094,19 @@ impl PeerState {
 }
 
 // ---- one live link -----------------------------------------------------------------
+
+/// A dial the other side refused with [`crate::daemon::CLOSE_REVOKED`]:
+/// it removed us (maybe while we were offline). Stop dialing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevokedByPeer(pub String);
+
+impl std::fmt::Display for RevokedByPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "revoked by the peer: {}", self.0)
+    }
+}
+
+impl std::error::Error for RevokedByPeer {}
 
 /// How a link ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1180,6 +1253,11 @@ where
     // Envelopes sent on this link and not acked yet, by seq.
     let mut in_flight: BTreeMap<u64, String> = BTreeMap::new();
     let mut sent_upto = 0u64;
+    // A seq was skipped on this link (given out, then gone from the
+    // outbox): the receiver would hold everything after it. Send nothing
+    // past it; once all before it is acked, end the link so the next one
+    // starts at the lowest unacked seq and the receiver resyncs there.
+    let mut gap = None;
     let end = loop {
         // Send what fits.
         let gets = ctx.state.take_board_gets();
@@ -1204,6 +1282,10 @@ where
                 if e.seq <= sent_upto {
                     continue;
                 }
+                if sent_upto > 0 && e.seq > sent_upto + 1 {
+                    gap = Some(sent_upto + 1);
+                    break;
+                }
                 if in_flight.len() >= MAX_IN_FLIGHT {
                     break;
                 }
@@ -1225,6 +1307,13 @@ where
                     break LinkEnd::Lost(format!("writing: {e}"));
                 }
             }
+        }
+        if let (Some(missing), true) = (gap, in_flight.is_empty()) {
+            ctx.log(
+                "disconnect",
+                format!("seq {missing} is gone from the outbox; resyncing"),
+            );
+            break LinkEnd::Lost(format!("seq {missing} is gone from the outbox; resync"));
         }
         let wake = ctx.wake.clone();
         let state = ctx.state.clone();
@@ -1362,12 +1451,21 @@ pub async fn open_iroh(
         .connect(to, PEER_ALPN)
         .await
         .map_err(|e| anyhow!("connecting (peer): {e}"))?;
+    let (send, recv) = open_peer_stream(&conn).await?;
+    Ok((conn, send, recv))
+}
+
+/// Opens the peer stream on a connection dialed on [`PEER_ALPN`] (header
+/// written).
+pub async fn open_peer_stream(
+    conn: &iroh::endpoint::Connection,
+) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
     let (mut send, recv) = conn
         .open_bi()
         .await
         .map_err(|e| anyhow!("opening the peer stream: {e}"))?;
     write_header(&mut send).await?;
-    Ok((conn, send, recv))
+    Ok((send, recv))
 }
 
 /// Accepts the peer stream on a connection that came in on

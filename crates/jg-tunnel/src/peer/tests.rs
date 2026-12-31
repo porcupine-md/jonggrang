@@ -405,6 +405,53 @@ async fn reconnect_resends_unacked() {
     assert_eq!(seqs, [1, 2, 3]);
 }
 
+/// Seqs given out and then gone from the outbox (a project root dropped
+/// from the sender's served roots) must not block later seqs: the link
+/// with the gap ends once all before it is acked, and the next link's
+/// first envelope rebases the receiver.
+#[tokio::test]
+async fn a_seq_gone_from_the_outbox_does_not_block_later_ones() {
+    let (a, b) = pair();
+    a.outbox.push("host-b", msg("lead", "api", "m1")).unwrap();
+    let (_ca, ea, _cb, eb) = link(&a, &b);
+    until("m1 acked", || a.outbox.unacked("host-b").is_empty()).await;
+    // Seqs 2 and 3 were numbered in a project that left the roots.
+    a.outbox.queues.lock().unwrap().get_mut("host-b").unwrap().0 += 2;
+    let m4 = a.outbox.push("host-b", msg("lead", "api", "m4")).unwrap();
+    assert_eq!(m4.seq, 4);
+    let end = ea.await.unwrap().unwrap();
+    assert!(
+        matches!(&end, LinkEnd::Lost(w) if w.contains("seq 2")),
+        "{end:?}"
+    );
+    let _ = eb.await;
+    // The redial: delivered at once, not held behind 2 and 3.
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("m4 acked", || a.outbox.unacked("host-b").is_empty()).await;
+    let seqs: Vec<u64> = b.inbox.got.lock().unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 4]);
+}
+
+#[test]
+fn the_first_envelope_of_a_link_rebases_the_receiver() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::ReadOnly);
+    st.link_up(&[]);
+    st.receive(&p, &inbox, env("f1", 1, "1"));
+    // Same link: a gap holds.
+    assert!(st.receive(&p, &inbox, env("f3", 3, "3")).is_empty());
+    // A new link starts at 5 (2 to 4 are settled or gone at the sender).
+    st.link_up(&[]);
+    let acks = st.receive(&p, &inbox, env("f5", 5, "5"));
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0].0.status, AckStatus::Delivered);
+    // The held 3 is gone; 6 follows in order.
+    assert_eq!(st.receive(&p, &inbox, env("f6", 6, "6")).len(), 1);
+    let got: Vec<u64> = inbox.got.lock().unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(got, [1, 5, 6]);
+}
+
 #[tokio::test]
 async fn in_flight_is_capped() {
     let (a, _b) = pair();

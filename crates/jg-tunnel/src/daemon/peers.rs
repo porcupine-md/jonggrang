@@ -31,12 +31,14 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Notify};
 
-use super::{mtime, Answer, Approval, Daemon, CLOSE_DONE, CLOSE_REFUSED, CLOSE_SHUTDOWN};
+use super::{
+    mtime, Answer, Approval, Daemon, CLOSE_DONE, CLOSE_REFUSED, CLOSE_REVOKED, CLOSE_SHUTDOWN,
+};
 use crate::mode::Mode;
 use crate::peer::{
-    accept_iroh, check_peer_alpn, clean_peer_name, open_iroh, peers_path, run_link, write_header,
-    AckStatus, Backoff, Envelope, Hello, Inbox, LinkCtx, LinkEnd, Links, MemOutbox, Outbox, Peer,
-    PeerMode, PeerState, PeerStore, PEER_ALPN,
+    accept_iroh, check_peer_alpn, clean_peer_name, open_peer_stream, peers_path, run_link,
+    write_header, AckStatus, Backoff, Envelope, Hello, Inbox, LinkCtx, LinkEnd, Links, MemOutbox,
+    Outbox, Peer, PeerMode, PeerState, PeerStore, RevokedByPeer, PEER_ALPN,
 };
 use crate::store::{now, Event};
 use crate::{wire, StreamKind, Ticket, Tunnel};
@@ -47,6 +49,9 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const BYE_GRACE: Duration = Duration::from_secs(2);
 /// How long the pairing side waits for the other user's answer.
 const PAIR_ANSWER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long a failed iroh pairing waits for the other side to read its
+/// last line before closing.
+const PAIR_LINGER: Duration = Duration::from_secs(5);
 /// Most lite addresses kept from a pairing.
 const MAX_LITE_ADDRS: usize = 8;
 
@@ -566,12 +571,23 @@ where
     Fut: Future<Output = std::result::Result<Decision, String>>,
 {
     let host = addr.id.to_string();
-    let s = tunnel.open(addr, StreamKind::Pair).await?;
-    let out = pair_over(s.recv, s.send, &host, join, decide, peers).await;
+    let mut s = tunnel.open(addr, StreamKind::Pair).await?;
+    let out = pair_over(&mut s.recv, &mut s.send, &host, join, decide, peers).await;
     let out = out.map_err(|e| match s.conn.close_reason() {
         Some(w) if format!("{e:#}").contains("reading") => anyhow!("the other server refused: {w}"),
         _ => e,
     });
+    if out.is_err() && s.conn.close_reason().is_none() {
+        // Linger until A has read our last line (a decline): it finishes
+        // its side once it is done. Closing at once drops the unsent
+        // grant and A would report "no answer" instead of "declined".
+        let _ = s.send.finish();
+        let _ = tokio::time::timeout(PAIR_LINGER, async {
+            let mut sink = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut s.recv, &mut sink).await;
+        })
+        .await;
+    }
     s.conn.close(VarInt::from_u32(CLOSE_DONE), b"paired");
     out
 }
@@ -866,10 +882,47 @@ impl Daemon {
             };
             match r {
                 Ok(end) => return Ok(end),
-                Err(e) => errors.push(format!("{t}: {e:#}")),
+                Err(e) => {
+                    if let Some(RevokedByPeer(why)) = revoked_by_peer(&e) {
+                        self.peer_revoked_us(p, &why);
+                        return Ok(LinkEnd::Revoked(why));
+                    }
+                    errors.push(format!("{t}: {e:#}"))
+                }
             }
         }
         bail!(errors.join("; "))
+    }
+
+    /// `p` told us it removed us (a bye, or a dial refused with
+    /// CLOSE_REVOKED): mark it revoked by peer (no more dialing), drop
+    /// its queue (each waiting sender is told) and log it.
+    fn peer_revoked_us(&self, p: &Peer, why: &str) {
+        self.inner
+            .cfg
+            .peer_io
+            .outbox
+            .drop_peer(&p.id, &format!("revoked by peer: {why}"));
+        self.log(
+            Event::new("revoke")
+                .device(&p.id)
+                .name(&p.name)
+                .kind("peer")
+                .reason(format!("revoked by the peer: {why}")),
+        );
+        self.mark_revoked_by_peer(&p.id);
+    }
+
+    fn mark_revoked_by_peer(&self, id: &str) {
+        let marked = PeerStore::update(&self.peers_file(), |s| {
+            if let Some(p) = s.get_mut(id) {
+                p.revoked_by_peer = true;
+            }
+            Ok(())
+        });
+        if marked.is_ok() {
+            let _ = self.reload_peers();
+        }
     }
 
     async fn dial_iroh(&self, p: &Peer) -> Result<LinkEnd> {
@@ -881,12 +934,24 @@ impl Daemon {
             .filter(|t| t.id() == id)
             .map(|t| t.addr)
             .unwrap_or_else(|| EndpointAddr::new(id));
-        let (conn, send, recv) =
-            tokio::time::timeout(DIAL_TIMEOUT, open_iroh(&self.inner.tunnel, addr))
-                .await
-                .map_err(|_| anyhow!("timed out"))??;
+        let conn = tokio::time::timeout(
+            DIAL_TIMEOUT,
+            self.inner.tunnel.endpoint().connect(addr, PEER_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out"))?
+        .map_err(|e| anyhow!("connecting (peer): {e}"))?;
         let local = self.id().to_string();
-        let end = self.serve_link(p.clone(), recv, send, &local, "iroh").await;
+        let end = match open_peer_stream(&conn).await {
+            Ok((send, recv)) => self.serve_link(p.clone(), recv, send, &local, "iroh").await,
+            Err(e) => Err(e),
+        };
+        if end.is_err() {
+            // A removed key is closed with CLOSE_REVOKED: say so, typed.
+            if let Some(why) = revoked_close(&conn).await {
+                return Err(anyhow::Error::new(RevokedByPeer(why)));
+            }
+        }
         finish_conn(&conn).await;
         end
     }
@@ -917,6 +982,8 @@ impl Daemon {
                         let local = self.id().to_string();
                         return self.serve_link(p.clone(), r, w, &local, "lite").await;
                     }
+                    // It removed us: no other address will say otherwise.
+                    Err(e) if revoked_by_peer(&e).is_some() => return Err(e),
                     Err(e) => errors.push(format!("{sa}: {e:#}")),
                 }
             }
@@ -984,18 +1051,45 @@ impl Daemon {
             }
         }
         if let Ok(LinkEnd::Revoked(_)) = &end {
-            let marked = PeerStore::update(&self.peers_file(), |s| {
-                if let Some(p) = s.get_mut(&peer.id) {
-                    p.revoked_by_peer = true;
-                }
-                Ok(())
-            });
-            if marked.is_ok() {
-                let _ = self.reload_peers();
-            }
+            self.mark_revoked_by_peer(&peer.id);
         }
         end
     }
+}
+
+/// The reason, when the other side closed `conn` with CLOSE_REVOKED (it
+/// waits a moment for the close to arrive).
+async fn revoked_close(conn: &Connection) -> Option<String> {
+    let e = match conn.close_reason() {
+        Some(e) => e,
+        None => tokio::time::timeout(BYE_GRACE, conn.closed()).await.ok()?,
+    };
+    match e {
+        iroh::endpoint::ConnectionError::ApplicationClosed(c)
+            if c.error_code == VarInt::from_u32(CLOSE_REVOKED) =>
+        {
+            Some(String::from_utf8_lossy(&c.reason).into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// A dial error that says the other side removed us: an iroh close or a
+/// lite refusal with CLOSE_REVOKED.
+fn revoked_by_peer(e: &anyhow::Error) -> Option<RevokedByPeer> {
+    e.chain().find_map(|c| {
+        if let Some(r) = c.downcast_ref::<RevokedByPeer>() {
+            return Some(r.clone());
+        }
+        match c.downcast_ref::<jonggrang_sdk_core::lite::LiteError>() {
+            Some(jonggrang_sdk_core::lite::LiteError::Refused { code, reason })
+                if *code == CLOSE_REVOKED =>
+            {
+                Some(RevokedByPeer(reason.clone()))
+            }
+            _ => None,
+        }
+    })
 }
 
 /// Lets the other side read a bye, then closes `conn`.
@@ -1018,7 +1112,8 @@ pub(crate) async fn handle_peer_conn(d: Daemon, conn: Connection) {
                     .kind("peer")
                     .reason(why.clone()),
             );
-            conn.close(VarInt::from_u32(CLOSE_REFUSED), why.as_bytes());
+            let code = d.peer_store().refusal_code(&id);
+            conn.close(VarInt::from_u32(code), why.as_bytes());
             return;
         }
     };

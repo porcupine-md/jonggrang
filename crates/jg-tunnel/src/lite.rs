@@ -354,7 +354,13 @@ async fn handshake(
         Ok(a) => a,
         Err(why) => {
             refuse_event(d, &device, hello.kind(), &why);
-            if let Ok((out, _)) = resp.reply(&Reply::refuse(CLOSE_REFUSED, why)) {
+            // A removed peer is told it was revoked, so it stops redialing.
+            let code = if hello.kind().is_none() && hello.alpn == crate::peer::PEER_ALPN {
+                d.peer_store().refusal_code(&device)
+            } else {
+                CLOSE_REFUSED
+            };
+            if let Ok((out, _)) = resp.reply(&Reply::refuse(code, why)) {
                 let mut framed = Vec::new();
                 if frame_message(&out, &mut framed).is_ok() {
                     let _ = writer.send(&framed).await;
@@ -748,7 +754,8 @@ pub async fn dial_stream(
         .await
         .map_err(|_| anyhow!("no handshake answer from the host"))??
         .ok_or_else(|| anyhow!("the host closed the connection during the handshake"))?;
-    let transport = init.finish(&reply).map_err(|e| anyhow!("{e}"))?;
+    // Keep the LiteError: a peer dialer reads a CLOSE_REVOKED refusal.
+    let transport = init.finish(&reply).map_err(anyhow::Error::new)?;
     let (mine, theirs) = tokio::io::duplex(64 * 1024);
     tokio::spawn(client_pump(reader, writer, transport, theirs));
     Ok(mine)

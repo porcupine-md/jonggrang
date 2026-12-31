@@ -162,6 +162,139 @@ async fn send_ack_revoke(a: &PeerHost, b: &PeerHost, transport: &str) {
     assert!(b.h.d.peer_send(&aid, msg("lead", "again")).is_err());
 }
 
+/// A removes B while no link is up (B offline); B dials later and must
+/// learn it was revoked (not a plain refusal): it marks A revoked by
+/// peer, drops its queue, logs it and stops dialing.
+async fn offline_revoke(a: &PeerHost, b: &PeerHost) {
+    let (aid, bid) = (a.h.d.id().to_string(), b.h.d.id().to_string());
+    assert!(a.h.d.peer_online(&bid).is_none());
+    PeerStore::update(&crate::peer::peers_path(&a.h.dir), |s| {
+        s.remove(&bid);
+        Ok(())
+    })
+    .unwrap();
+    a.h.d.reload_peers().unwrap();
+    assert!(store(a).was_removed(&bid));
+
+    let env =
+        b.h.d
+            .peer_send(&aid, msg("lead", "after the revoke"))
+            .unwrap();
+    until("B learns it was revoked", || {
+        store(b).get(&aid).is_some_and(|p| p.revoked_by_peer)
+    })
+    .await;
+    until("B drops its queue", || b.outbox.unacked(&aid).is_empty()).await;
+    assert!(b
+        .outbox
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, id, st)| *id == env.id && st.contains("revoked by peer")));
+    assert!(events(&b.h, "revoke")
+        .iter()
+        .any(|e| e.device.as_deref() == Some(aid.as_str())));
+    assert!(a.inbox.got.lock().unwrap().is_empty());
+    assert!(b.h.d.peer_send(&aid, msg("lead", "again")).is_err());
+    // No more dials: A logs no further refusal of B's key.
+    let refused = events(&a.h, "refuse").len();
+    b.h.d.tick_peers();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(events(&a.h, "refuse").len(), refused);
+
+    // Pairing the key again forgets the removal.
+    let mut s = store(a);
+    s.upsert(
+        store(b)
+            .get(&aid)
+            .cloned()
+            .map(|mut p| {
+                p.id = bid.clone();
+                p
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!s.was_removed(&bid));
+}
+
+#[tokio::test]
+async fn offline_revoke_is_learned_over_iroh() {
+    let a = peer_host("alpha", false).await;
+    let b = peer_host("beta", false).await;
+    let (code, approver) = invite(&a);
+    b.h.d
+        .pair_peer_iroh(
+            a.h.d.ticket().addr,
+            &join(&code, Some("iroh"), vec![]),
+            grant,
+        )
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    offline_revoke(&a, &b).await;
+    a.h.d.shutdown().await;
+    b.h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_revoke_is_learned_over_lite() {
+    let a = peer_host("alpha", true).await;
+    let b = peer_host("beta", true).await;
+    let addr = a.h.d.lite_addrs()[0];
+    let (code, approver) = invite(&a);
+    b.h.d
+        .pair_peer_lite(
+            addr,
+            a.h.d.id(),
+            &join(&code, Some("lite"), vec![addr.to_string()]),
+            grant,
+        )
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    offline_revoke(&a, &b).await;
+    a.h.d.shutdown().await;
+    b.h.d.shutdown().await;
+}
+
+/// B's user declines over iroh: A must log (and `peer invite` print)
+/// "declined", not "no answer" (B lingers until A read the decline).
+#[tokio::test]
+async fn a_decline_over_iroh_reaches_the_inviter() {
+    let a = peer_host("alpha", false).await;
+    let b = peer_host("beta", false).await;
+    let (code, approver) = invite(&a);
+    let err =
+        b.h.d
+            .pair_peer_iroh(
+                a.h.d.ticket().addr,
+                &join(&code, Some("iroh"), vec![]),
+                |_o| async { Err::<Decision, String>("not today".into()) },
+            )
+            .await
+            .unwrap_err();
+    assert!(format!("{err:#}").contains("declined"), "{err:#}");
+    approver.await.unwrap();
+    let bid = b.h.d.id().to_string();
+    until("A logs the decline", || {
+        events(&a.h, "refuse").iter().any(|e| {
+            e.device.as_deref() == Some(bid.as_str())
+                && e.reason.as_deref().unwrap_or("").contains("declined")
+        })
+    })
+    .await;
+    assert!(!events(&a.h, "refuse").iter().any(|e| e
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("no answer")));
+    assert!(store(&a).get(&bid).is_none());
+    a.h.d.shutdown().await;
+    b.h.d.shutdown().await;
+}
+
 #[tokio::test]
 async fn peers_pair_link_and_revoke_over_iroh() {
     let a = peer_host("alpha", false).await;
