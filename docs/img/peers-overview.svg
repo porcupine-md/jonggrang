@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 520" width="1100" height="520" role="img" aria-labelledby="t d">
+  <title id="t">jonggrang peers overview (planned)</title>
+  <desc id="d">Planned design. Server A and server B each run a jonggrang tunnel daemon with a team, a ledger and a link bus. They are joined by one peer link: iroh first (mDNS on the LAN, direct QUIC, relay fallback), or lite (TCP plus Noise, optional WebSocket) to a configured LAN or VPN address. Over the peer stream flow agent messages (name@peer, store and forward, acks), and in phase 2 delegated tasks, task_wait results (commit, learnings) and board status. Both directions are authenticated by public keys and encrypted end to end; each side keeps its own mode and project scope for the other.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .d{stroke:#475569;stroke-width:1.6;fill:none;stroke-dasharray:6 4}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="520" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">jonggrang peers (planned: none of this exists yet)</text>
+
+  <!-- server A -->
+  <rect x="20" y="50" width="300" height="400" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="38" y="76" class="h">Server A</text>
+  <rect x="40" y="90" width="260" height="90" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="56" y="114" class="k">team in candi</text>
+  <text x="56" y="134" class="s">lead, worker-1, worker-2 …</text>
+  <text x="56" y="154" class="m">link_send {to: "worker-2@b"}</text>
+  <rect x="40" y="192" width="260" height="70" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="56" y="216" class="k">ledger + link bus</text>
+  <text x="56" y="236" class="m">state.db · peer_outbox</text>
+  <rect x="40" y="274" width="260" height="96" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="56" y="298" class="k">tunnel daemon</text>
+  <text x="56" y="318" class="m">host.key · peers.json</text>
+  <text x="56" y="338" class="s">B's mode + project scope here</text>
+  <text x="56" y="356" class="s">log · revoke · rate limits</text>
+  <text x="40" y="400" class="s">devices (laptop, phone, SDK)</text>
+  <text x="40" y="418" class="s">keep using the tunnel as today</text>
+  <line x1="170" y1="180" x2="170" y2="192" class="l"/>
+  <line x1="170" y1="262" x2="170" y2="274" class="l"/>
+
+  <!-- server B -->
+  <rect x="780" y="50" width="300" height="400" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="798" y="76" class="h">Server B</text>
+  <rect x="800" y="90" width="260" height="90" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="816" y="114" class="k">team in candi</text>
+  <text x="816" y="134" class="s">lead, worker-1, worker-2 …</text>
+  <text x="816" y="154" class="m">task_wait {on: "t7@a"}</text>
+  <rect x="800" y="192" width="260" height="70" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="816" y="216" class="k">ledger + link bus</text>
+  <text x="816" y="236" class="m">state.db · peer_outbox</text>
+  <rect x="800" y="274" width="260" height="96" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="816" y="298" class="k">tunnel daemon</text>
+  <text x="816" y="318" class="m">host.key · peers.json</text>
+  <text x="816" y="338" class="s">A's mode + project scope here</text>
+  <text x="816" y="356" class="s">log · revoke · rate limits</text>
+  <line x1="930" y1="180" x2="930" y2="192" class="l"/>
+  <line x1="930" y1="262" x2="930" y2="274" class="l"/>
+
+  <!-- transports -->
+  <rect x="360" y="60" width="380" height="140" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="376" y="84" class="k">1. iroh (default)</text>
+  <text x="376" y="104" class="s">mDNS on the LAN → direct QUIC (hole punching)</text>
+  <text x="376" y="122" class="s">→ relay fallback (sees only ciphertext)</text>
+  <text x="376" y="146" class="k">2. lite (LAN / VPN, no iroh)</text>
+  <text x="376" y="166" class="s">TCP + Noise_IK, optional WebSocket</text>
+  <text x="376" y="184" class="m">peer add --lite 10.0.0.5:7394</text>
+
+  <line x1="300" y1="322" x2="800" y2="322" class="l" marker-start="url(#a)" marker-end="url(#a)"/>
+  <rect x="400" y="300" width="300" height="24" rx="6" fill="#f8fafc" stroke="none"/>
+  <text x="550" y="317" class="m" text-anchor="middle">peer stream · ALPN jonggrang/peer/1</text>
+  <line x1="550" y1="200" x2="550" y2="300" class="d"/>
+
+  <!-- what flows -->
+  <rect x="360" y="340" width="380" height="110" rx="10" fill="#ffffff" stroke="#64748b"/>
+  <text x="376" y="362" class="k">What flows (both ways)</text>
+  <text x="376" y="382" class="s">phase 1: messages name@peer, store and forward, acks</text>
+  <text x="376" y="402" class="s">phase 2: delegated tasks, task_wait results</text>
+  <text x="376" y="420" class="s">(commit, learnings), board status (status --peers)</text>
+  <text x="376" y="440" class="s">never: shell, exec, term, files, memory writes</text>
+
+  <text x="550" y="490" class="s" text-anchor="middle">Both ends authenticated by ed25519 keys, encrypted end to end. Each side grants the other its own mode and scope.</text>
+</svg>

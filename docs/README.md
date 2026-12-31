@@ -59,6 +59,7 @@ Reach a team on another machine, from a laptop or a phone.
 | [Remote teams](remote.md) | attach to a team on another machine over SSH or the tunnel, saved machines |
 | [Tunnel](tunnel.md) | `jonggrang tunnel`: remote access over iroh without sshd; quick start, `up`/`pair`/`join`/`revoke`/`mode`, the security model, ssh through the tunnel, relays (self-hosted), user service, troubleshooting; then the design (stream kinds, the ssh-shim, browser and embedded clients, binary size) |
 | [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes |
+| [Peers (planned)](peers.md) | design only, not built yet: `jonggrang peer`, two-way links between jonggrang servers over iroh (mDNS, direct, relay) or lite (LAN/VPN); agent messages `name@peer` with store and forward, then delegated tasks and a combined board; security and threat model |
 | [Local MCP servers](local-mcp.md) | `jonggrang machine mcp`: MCP servers kept on your machine for your remote teams' agents; add, list, import from Claude Code, test |
 
 ## Build on jonggrang

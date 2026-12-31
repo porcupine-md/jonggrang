@@ -12,6 +12,10 @@ and plain `ssh`, `scp`, `rsync` and `git` through it
 stays exactly as it is. Not built yet: tunnel machines in `jonggrang
 machine`, and browser or embedded clients ([Plan](#plan)).
 
+To drive another server's teams from an MCP client over the tunnel, see
+[Operator MCP: over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
+Planned: [peers](peers.md), two-way links between jonggrang servers (a design; not built yet).
+
 ## Quick start
 
 ```bash
