@@ -47,7 +47,8 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("planning", "The lead's planning commands; each returns the matching `jonggrang <command> --json` document unchanged."),
     ("candi", "The operator's candi session: workspaces, tabs and panes of the projects in scope."),
     ("watching", "Long-poll for what changed."),
-    ("files", "Diffs and files of a project in scope, size-limited."),
+    ("files", "Diffs, files, folder listings and search of a project in scope, size-limited."),
+    ("git", "A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode."),
     ("raw", "The raw candi API escape hatch (off by default)."),
 ];
 
@@ -81,7 +82,7 @@ pub fn docs() -> Vec<ToolDoc> {
         confirm,
         errors,
     };
-    vec![
+    let mut v = vec![
         // projects
         d("projects_list", "projects", "json",
           "`{session, projects: [...]}`: the projects in scope, newest first, each as `jonggrang projects --json` prints it (name, path, running, status, session, workspace, last_used, last_session).",
@@ -290,7 +291,9 @@ pub fn docs() -> Vec<ToolDoc> {
           "",
           Never,
           &["candi_call refused: it needs `candi_call: true` in the operator config and --mode full", "candi_call refuses <method>: `<prefix>` is never exposed (docs/agent-control.md)"]),
-    ]
+    ];
+    v.extend(crate::operator_files::docs());
+    v
 }
 
 fn modes(t: &ToolSpec) -> Value {

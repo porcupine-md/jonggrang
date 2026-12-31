@@ -90,8 +90,12 @@
         "name": "watching"
       },
       {
-        "description": "Diffs and files of a project in scope, size-limited.",
+        "description": "Diffs, files, folder listings and search of a project in scope, size-limited.",
         "name": "files"
+      },
+      {
+        "description": "A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode.",
+        "name": "git"
       },
       {
         "description": "The raw candi API escape hatch (off by default).",
@@ -2628,6 +2632,580 @@
         "result": {
           "content": "json",
           "description": "candi's own result for `method` (docs/agent-control.md), or `(ok)`.",
+          "example": null
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.",
+        "errors": [
+          "no directory <path> in <root>",
+          "<path> is not a directory",
+          "refused: <path> is a protected file",
+          "refused: <path> is outside the project",
+          "path must be relative to the project root"
+        ],
+        "group": "files",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "depth": {
+              "description": "Levels to walk. Default 1, at most 8.",
+              "type": "integer"
+            },
+            "include_hidden": {
+              "description": "Include dot files and folders (never .git).",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "Entries per page. Default 500, at most 2000.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Skip this many entries (the previous page's next_offset).",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Folder relative to the project root. Default: the root.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "files_list",
+        "result": {
+          "content": "json",
+          "description": "`{path, depth, total, offset, entries: [{path, name, type: file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`. `git` is git's two-letter status (`\" M\"`, `\"A \"`, `\"??\"` …); `git_changed: true` marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk stopped at 20000 entries.",
+          "example": {
+            "depth": 1,
+            "entries": [
+              {
+                "git_changed": true,
+                "mtime": 1798000000,
+                "name": "login",
+                "path": "src/login",
+                "type": "dir"
+              },
+              {
+                "git": " M",
+                "mtime": 1798000000,
+                "name": "main.ts",
+                "path": "src/main.ts",
+                "size": 812,
+                "type": "file"
+              }
+            ],
+            "offset": 0,
+            "path": "src",
+            "total": 2
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches.",
+        "errors": [
+          "pattern is empty",
+          "grep failed: …",
+          "refused: <path> is a protected file"
+        ],
+        "group": "files",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "fixed": {
+              "description": "pattern is a literal string.",
+              "type": "boolean"
+            },
+            "ignore_case": {
+              "description": "Case-insensitive.",
+              "type": "boolean"
+            },
+            "max": {
+              "description": "Most matches returned. Default 100, at most 1000.",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Folder or file to search, relative to the project root. Default: the root.",
+              "type": "string"
+            },
+            "pattern": {
+              "description": "Extended regular expression (or a fixed string with fixed).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pattern"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "grep",
+        "result": {
+          "content": "json",
+          "description": "`{pattern, path, matches: [{path, line, text}], truncated}`; `truncated`: more matches than `max`. Lines longer than 400 characters are shortened.",
+          "example": {
+            "matches": [
+              {
+                "line": 1,
+                "path": "src/login/form.ts",
+                "text": "export const MIN = 8;"
+              }
+            ],
+            "path": "",
+            "pattern": "MIN",
+            "truncated": false
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files.",
+        "errors": [
+          "<root> is not a git repository"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "git_status",
+        "result": {
+          "content": "json",
+          "description": "`{branch, detached, commit, upstream, ahead, behind, staged: [{path, status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`; `status` is modified, added, deleted, renamed, copied or typechange. Secret files are left out.",
+          "example": {
+            "ahead": 1,
+            "behind": 0,
+            "branch": "main",
+            "commit": "9f2c…",
+            "conflicted": [],
+            "detached": false,
+            "staged": [
+              {
+                "path": "src/login/form.ts",
+                "status": "modified"
+              }
+            ],
+            "unstaged": [],
+            "untracked": [
+              "notes.txt"
+            ],
+            "upstream": "origin/main"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "A project's recent commits (newest first), optionally only those touching a path. Paged.",
+        "errors": [
+          "<root> is not a git repository",
+          "refused: <path> is a protected file"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "n": {
+              "description": "Commits per page. Default 30, at most 500.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Skip this many commits (the previous page's next_offset).",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Only commits touching this path.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "git_log",
+        "result": {
+          "content": "json",
+          "description": "`{offset, commits: [{commit, short, author, date, parents, subject}], next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no commits.",
+          "example": {
+            "commits": [
+              {
+                "author": "Dev",
+                "commit": "9f2c3e…",
+                "date": "2026-12-29T06:49:32+00:00",
+                "parents": [
+                  "41d0…"
+                ],
+                "short": "9f2c3e1",
+                "subject": "login-form: Login form"
+              }
+            ],
+            "next_offset": 30,
+            "offset": 0
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit.",
+        "errors": [
+          "<root> is not a git repository"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            },
+            "remotes": {
+              "description": "Include remote-tracking branches.",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "git_branches",
+        "result": {
+          "content": "json",
+          "description": "`{current, branches: [{name, remote, current, commit, upstream, upstream_gone, ahead, behind, date, subject}]}`; `current` is null when detached.",
+          "example": {
+            "branches": [
+              {
+                "ahead": 1,
+                "behind": 0,
+                "commit": "9f2c3e1",
+                "current": true,
+                "date": "2026-12-29T06:49:32+00:00",
+                "name": "main",
+                "remote": false,
+                "subject": "login-form: Login form",
+                "upstream": "origin/main",
+                "upstream_gone": false
+              }
+            ],
+            "current": "main"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status).",
+        "errors": [
+          "<root> is not a git repository",
+          "against must be head, staged or unstaged, not <x>",
+          "git diff failed: …",
+          "refused: <path> is a protected file"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "against": {
+              "description": "head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.",
+              "enum": [
+                "head",
+                "staged",
+                "unstaged"
+              ],
+              "type": "string"
+            },
+            "max_bytes": {
+              "description": "Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).",
+              "type": "integer"
+            },
+            "max_files": {
+              "description": "Most files per page. Default 100, at most 500.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "First file (the previous page's next_offset).",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Only this folder or file.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "git_diff",
+        "result": {
+          "content": "json",
+          "description": "`{against, total_files, offset, files: [{path, from?, status, binary, additions, deletions, hunks: [{header, old_start, old_lines, new_start, new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its ` `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is the next call's `offset`. Env files, keys and local-mcp.toml are left out.",
+          "example": {
+            "against": "head",
+            "files": [
+              {
+                "additions": 1,
+                "binary": false,
+                "deletions": 0,
+                "hunks": [
+                  {
+                    "header": "@@ -1 +1,2 @@",
+                    "lines": [
+                      " export {};",
+                      "+export const MIN = 8;"
+                    ],
+                    "new_lines": 2,
+                    "new_start": 1,
+                    "old_lines": 1,
+                    "old_start": 1
+                  }
+                ],
+                "path": "src/login/form.ts",
+                "status": "modified"
+              }
+            ],
+            "offset": 0,
+            "total_files": 1
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused.",
+        "errors": [
+          "<root> is not a git repository",
+          "missing required argument `paths`",
+          "git add failed: …",
+          "refused: <path> is a protected file",
+          "refused: <path> is outside the project",
+          "path must be relative to the project root"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "description": "Paths relative to the project root (a folder means everything in it).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "git_stage",
+        "result": {
+          "content": "json",
+          "description": "The git_status document after staging.",
+          "example": null
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Unstage paths of a project (the working tree is kept). Returns git_status.",
+        "errors": [
+          "<root> is not a git repository",
+          "missing required argument `paths`",
+          "git restore failed: …",
+          "refused: <path> is a protected file",
+          "refused: <path> is outside the project",
+          "path must be relative to the project root"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "description": "Paths relative to the project root (a folder means everything in it).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "git_unstage",
+        "result": {
+          "content": "json",
+          "description": "The git_status document after unstaging.",
+          "example": null
+        }
+      },
+      {
+        "confirm": {
+          "control": "always",
+          "reason": "creates a git commit in the project"
+        },
+        "description": "Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode.",
+        "errors": [
+          "<root> is not a git repository",
+          "message is empty",
+          "nothing staged: git_stage files first",
+          "git commit failed: …"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "description": "The commit message.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "git_commit",
+        "result": {
+          "content": "json",
+          "description": "`{commit, short, subject, branch}` of the new commit.",
+          "example": {
+            "branch": "main",
+            "commit": "a1b2c3…",
+            "short": "a1b2c3d",
+            "subject": "Fix the login form"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "always",
+          "reason": "switches the project's git branch"
+        },
+        "description": "Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode.",
+        "errors": [
+          "<root> is not a git repository",
+          "not a branch name: <name>",
+          "refused: the working tree has uncommitted changes (commit or discard them first)",
+          "git switch failed: …"
+        ],
+        "group": "git",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "description": "Branch name.",
+              "type": "string"
+            },
+            "create": {
+              "description": "Create the branch.",
+              "type": "boolean"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "git_branch_switch",
+        "result": {
+          "content": "json",
+          "description": "The git_status document on the new branch.",
           "example": null
         }
       }

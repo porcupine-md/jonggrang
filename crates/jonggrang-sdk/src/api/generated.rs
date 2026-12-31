@@ -179,6 +179,32 @@ impl BranchAction {
     }
 }
 
+/// What `git_diff` compares.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum DiffAgainst {
+    /// `head`
+    #[default]
+    #[serde(rename = "head")]
+    Head,
+    /// `staged`
+    #[serde(rename = "staged")]
+    Staged,
+    /// `unstaged`
+    #[serde(rename = "unstaged")]
+    Unstaged,
+}
+
+impl DiffAgainst {
+    /// The value on the wire.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DiffAgainst::Head => "head",
+            DiffAgainst::Staged => "staged",
+            DiffAgainst::Unstaged => "unstaged",
+        }
+    }
+}
+
 /// The arguments of `projects_list` (projects): Projects in scope, newest first: name, path, running/stopped, session and workspace (like `jonggrang projects --json`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -2858,6 +2884,659 @@ impl Call<'_, CandiCallArgs> {
     }
 }
 
+/// The arguments of `files_list` (files): List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FilesListArgs {
+    /// Levels to walk. Default 1, at most 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u64>,
+    /// Include dot files and folders (never .git).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
+    /// Entries per page. Default 500, at most 2000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// Skip this many entries (the previous page's next_offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// Folder relative to the project root. Default: the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl FilesListArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        FilesListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `depth`: Levels to walk. Default 1, at most 8.
+    pub fn depth(mut self, depth: u64) -> Self {
+        self.depth = Some(depth);
+        self
+    }
+    /// Sets `include_hidden`: Include dot files and folders (never .git).
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
+        self
+    }
+    /// Sets `limit`: Entries per page. Default 500, at most 2000.
+    pub fn limit(mut self, limit: u64) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+    /// Sets `offset`: Skip this many entries (the previous page's next_offset).
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+    /// Sets `path`: Folder relative to the project root. Default: the root.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for FilesListArgs {
+    const NAME: &'static str = "files_list";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, FilesListArgs> {
+    /// Sets `depth`: Levels to walk. Default 1, at most 8.
+    pub fn depth(self, depth: u64) -> Self {
+        self.map(|p| p.depth(depth))
+    }
+    /// Sets `include_hidden`: Include dot files and folders (never .git).
+    pub fn include_hidden(self, include_hidden: bool) -> Self {
+        self.map(|p| p.include_hidden(include_hidden))
+    }
+    /// Sets `limit`: Entries per page. Default 500, at most 2000.
+    pub fn limit(self, limit: u64) -> Self {
+        self.map(|p| p.limit(limit))
+    }
+    /// Sets `offset`: Skip this many entries (the previous page's next_offset).
+    pub fn offset(self, offset: u64) -> Self {
+        self.map(|p| p.offset(offset))
+    }
+    /// Sets `path`: Folder relative to the project root. Default: the root.
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.map(|p| p.path(path))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `grep` (files): Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GrepArgs {
+    /// Extended regular expression (or a fixed string with fixed).
+    pub pattern: String,
+    /// pattern is a literal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<bool>,
+    /// Case-insensitive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_case: Option<bool>,
+    /// Most matches returned. Default 100, at most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+    /// Folder or file to search, relative to the project root. Default: the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GrepArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(pattern: impl Into<String>) -> Self {
+        GrepArgs {
+            pattern: pattern.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `fixed`: pattern is a literal string.
+    pub fn fixed(mut self, fixed: bool) -> Self {
+        self.fixed = Some(fixed);
+        self
+    }
+    /// Sets `ignore_case`: Case-insensitive.
+    pub fn ignore_case(mut self, ignore_case: bool) -> Self {
+        self.ignore_case = Some(ignore_case);
+        self
+    }
+    /// Sets `max`: Most matches returned. Default 100, at most 1000.
+    pub fn max(mut self, max: u64) -> Self {
+        self.max = Some(max);
+        self
+    }
+    /// Sets `path`: Folder or file to search, relative to the project root. Default: the root.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GrepArgs {
+    const NAME: &'static str = "grep";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GrepArgs> {
+    /// Sets `fixed`: pattern is a literal string.
+    pub fn fixed(self, fixed: bool) -> Self {
+        self.map(|p| p.fixed(fixed))
+    }
+    /// Sets `ignore_case`: Case-insensitive.
+    pub fn ignore_case(self, ignore_case: bool) -> Self {
+        self.map(|p| p.ignore_case(ignore_case))
+    }
+    /// Sets `max`: Most matches returned. Default 100, at most 1000.
+    pub fn max(self, max: u64) -> Self {
+        self.map(|p| p.max(max))
+    }
+    /// Sets `path`: Folder or file to search, relative to the project root. Default: the root.
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.map(|p| p.path(path))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_status` (git): A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitStatusArgs {
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        GitStatusArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitStatusArgs {
+    const NAME: &'static str = "git_status";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitStatusArgs> {
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_log` (git): A project's recent commits (newest first), optionally only those touching a path. Paged.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitLogArgs {
+    /// Commits per page. Default 30, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    /// Skip this many commits (the previous page's next_offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// Only commits touching this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitLogArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        GitLogArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `n`: Commits per page. Default 30, at most 500.
+    pub fn n(mut self, n: u64) -> Self {
+        self.n = Some(n);
+        self
+    }
+    /// Sets `offset`: Skip this many commits (the previous page's next_offset).
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+    /// Sets `path`: Only commits touching this path.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitLogArgs {
+    const NAME: &'static str = "git_log";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitLogArgs> {
+    /// Sets `n`: Commits per page. Default 30, at most 500.
+    pub fn n(self, n: u64) -> Self {
+        self.map(|p| p.n(n))
+    }
+    /// Sets `offset`: Skip this many commits (the previous page's next_offset).
+    pub fn offset(self, offset: u64) -> Self {
+        self.map(|p| p.offset(offset))
+    }
+    /// Sets `path`: Only commits touching this path.
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.map(|p| p.path(path))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_branches` (git): A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitBranchesArgs {
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Include remote-tracking branches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remotes: Option<bool>,
+}
+
+impl GitBranchesArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        GitBranchesArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `remotes`: Include remote-tracking branches.
+    pub fn remotes(mut self, remotes: bool) -> Self {
+        self.remotes = Some(remotes);
+        self
+    }
+}
+
+impl Tool for GitBranchesArgs {
+    const NAME: &'static str = "git_branches";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitBranchesArgs> {
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `remotes`: Include remote-tracking branches.
+    pub fn remotes(self, remotes: bool) -> Self {
+        self.map(|p| p.remotes(remotes))
+    }
+}
+
+/// The arguments of `git_diff` (git): A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitDiffArgs {
+    /// head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<DiffAgainst>,
+    /// Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// Most files per page. Default 100, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_files: Option<u64>,
+    /// First file (the previous page's next_offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// Only this folder or file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitDiffArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        GitDiffArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `against`: head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.
+    pub fn against(mut self, against: DiffAgainst) -> Self {
+        self.against = Some(against);
+        self
+    }
+    /// Sets `max_bytes`: Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).
+    pub fn max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
+    }
+    /// Sets `max_files`: Most files per page. Default 100, at most 500.
+    pub fn max_files(mut self, max_files: u64) -> Self {
+        self.max_files = Some(max_files);
+        self
+    }
+    /// Sets `offset`: First file (the previous page's next_offset).
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+    /// Sets `path`: Only this folder or file.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitDiffArgs {
+    const NAME: &'static str = "git_diff";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitDiffArgs> {
+    /// Sets `against`: head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.
+    pub fn against(self, against: DiffAgainst) -> Self {
+        self.map(|p| p.against(against))
+    }
+    /// Sets `max_bytes`: Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).
+    pub fn max_bytes(self, max_bytes: u64) -> Self {
+        self.map(|p| p.max_bytes(max_bytes))
+    }
+    /// Sets `max_files`: Most files per page. Default 100, at most 500.
+    pub fn max_files(self, max_files: u64) -> Self {
+        self.map(|p| p.max_files(max_files))
+    }
+    /// Sets `offset`: First file (the previous page's next_offset).
+    pub fn offset(self, offset: u64) -> Self {
+        self.map(|p| p.offset(offset))
+    }
+    /// Sets `path`: Only this folder or file.
+    pub fn path(self, path: impl Into<String>) -> Self {
+        self.map(|p| p.path(path))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_stage` (git): Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitStageArgs {
+    /// Paths relative to the project root (a folder means everything in it).
+    pub paths: Vec<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitStageArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        GitStageArgs {
+            paths: paths.into_iter().map(Into::into).collect(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitStageArgs {
+    const NAME: &'static str = "git_stage";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitStageArgs> {
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_unstage` (git): Unstage paths of a project (the working tree is kept). Returns git_status.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitUnstageArgs {
+    /// Paths relative to the project root (a folder means everything in it).
+    pub paths: Vec<String>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitUnstageArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        GitUnstageArgs {
+            paths: paths.into_iter().map(Into::into).collect(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitUnstageArgs {
+    const NAME: &'static str = "git_unstage";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitUnstageArgs> {
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_commit` (git): Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitCommitArgs {
+    /// The commit message.
+    pub message: String,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitCommitArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(message: impl Into<String>) -> Self {
+        GitCommitArgs {
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitCommitArgs {
+    const NAME: &'static str = "git_commit";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitCommitArgs> {
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `git_branch_switch` (git): Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitBranchSwitchArgs {
+    /// Branch name.
+    pub branch: String,
+    /// Create the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<bool>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GitBranchSwitchArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(branch: impl Into<String>) -> Self {
+        GitBranchSwitchArgs {
+            branch: branch.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `create`: Create the branch.
+    pub fn create(mut self, create: bool) -> Self {
+        self.create = Some(create);
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GitBranchSwitchArgs {
+    const NAME: &'static str = "git_branch_switch";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GitBranchSwitchArgs> {
+    /// Sets `create`: Create the branch.
+    pub fn create(self, create: bool) -> Self {
+        self.map(|p| p.create(create))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
 impl<'a> Tools<'a> {
     // --- projects: Projects in scope: list, open, clone, create, start and stop their teams. ---
 
@@ -3245,7 +3924,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, EventsWaitArgs::new())
     }
 
-    // --- files: Diffs and files of a project in scope, size-limited. ---
+    // --- files: Diffs, files, folder listings and search of a project in scope, size-limited. ---
 
     /// `diff`: A project's working-tree diff against HEAD, or with task the diff of everything that task touched. Size-limited.
     ///
@@ -3259,6 +3938,84 @@ impl<'a> Tools<'a> {
     /// Modes: read-only, control, full. Optional: `max_bytes`, `project`.
     pub fn files_read(&self, path: impl Into<String>) -> Call<'a, FilesReadArgs> {
         Call::new(self.op, FilesReadArgs::new(path))
+    }
+
+    /// `files_list`: List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.
+    ///
+    /// Modes: read-only, control, full. Optional: `depth`, `include_hidden`, `limit`, `offset`, `path`, `project`.
+    pub fn files_list(&self) -> Call<'a, FilesListArgs> {
+        Call::new(self.op, FilesListArgs::new())
+    }
+
+    /// `grep`: Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches.
+    ///
+    /// Modes: read-only, control, full. Optional: `fixed`, `ignore_case`, `max`, `path`, `project`.
+    pub fn grep(&self, pattern: impl Into<String>) -> Call<'a, GrepArgs> {
+        Call::new(self.op, GrepArgs::new(pattern))
+    }
+
+    // --- git: A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode. ---
+
+    /// `git_status`: A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn git_status(&self) -> Call<'a, GitStatusArgs> {
+        Call::new(self.op, GitStatusArgs::new())
+    }
+
+    /// `git_log`: A project's recent commits (newest first), optionally only those touching a path. Paged.
+    ///
+    /// Modes: read-only, control, full. Optional: `n`, `offset`, `path`, `project`.
+    pub fn git_log(&self) -> Call<'a, GitLogArgs> {
+        Call::new(self.op, GitLogArgs::new())
+    }
+
+    /// `git_branches`: A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`, `remotes`.
+    pub fn git_branches(&self) -> Call<'a, GitBranchesArgs> {
+        Call::new(self.op, GitBranchesArgs::new())
+    }
+
+    /// `git_diff`: A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status).
+    ///
+    /// Modes: read-only, control, full. Optional: `against`, `max_bytes`, `max_files`, `offset`, `path`, `project`.
+    pub fn git_diff(&self) -> Call<'a, GitDiffArgs> {
+        Call::new(self.op, GitDiffArgs::new())
+    }
+
+    /// `git_stage`: Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused.
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn git_stage(
+        &self,
+        paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Call<'a, GitStageArgs> {
+        Call::new(self.op, GitStageArgs::new(paths))
+    }
+
+    /// `git_unstage`: Unstage paths of a project (the working tree is kept). Returns git_status.
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn git_unstage(
+        &self,
+        paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Call<'a, GitUnstageArgs> {
+        Call::new(self.op, GitUnstageArgs::new(paths))
+    }
+
+    /// `git_commit`: Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode.
+    ///
+    /// Modes: control, full. Control mode: the host user confirms it (creates a git commit in the project). Optional: `project`.
+    pub fn git_commit(&self, message: impl Into<String>) -> Call<'a, GitCommitArgs> {
+        Call::new(self.op, GitCommitArgs::new(message))
+    }
+
+    /// `git_branch_switch`: Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode.
+    ///
+    /// Modes: control, full. Control mode: the host user confirms it (switches the project's git branch). Optional: `create`, `project`.
+    pub fn git_branch_switch(&self, branch: impl Into<String>) -> Call<'a, GitBranchSwitchArgs> {
+        Call::new(self.op, GitBranchSwitchArgs::new(branch))
     }
 
     // --- raw: The raw candi API escape hatch (off by default). ---
@@ -3763,6 +4520,110 @@ pub static TOOLS: &[ToolInfo] = &[
         required: &["method"],
         output: "Value",
     },
+    ToolInfo {
+        name: "files_list",
+        group: "files",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[
+            "depth",
+            "include_hidden",
+            "limit",
+            "offset",
+            "path",
+            "project",
+        ],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "grep",
+        group: "files",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["fixed", "ignore_case", "max", "path", "pattern", "project"],
+        required: &["pattern"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_status",
+        group: "git",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_log",
+        group: "git",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["n", "offset", "path", "project"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_branches",
+        group: "git",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project", "remotes"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_diff",
+        group: "git",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[
+            "against",
+            "max_bytes",
+            "max_files",
+            "offset",
+            "path",
+            "project",
+        ],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_stage",
+        group: "git",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["paths", "project"],
+        required: &["paths"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_unstage",
+        group: "git",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["paths", "project"],
+        required: &["paths"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_commit",
+        group: "git",
+        modes: &["control", "full"],
+        confirm: "always",
+        args: &["message", "project"],
+        required: &["message"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "git_branch_switch",
+        group: "git",
+        modes: &["control", "full"],
+        confirm: "always",
+        args: &["branch", "create", "project"],
+        required: &["branch"],
+        output: "Value",
+    },
 ];
 
 /// Decodes `text` as `tool`'s result type (for the coverage test).
@@ -3822,6 +4683,16 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "diff" => DiffArgs::decode(text).map(|_| ()),
         "files_read" => FilesReadArgs::decode(text).map(|_| ()),
         "candi_call" => CandiCallArgs::decode(text).map(|_| ()),
+        "files_list" => FilesListArgs::decode(text).map(|_| ()),
+        "grep" => GrepArgs::decode(text).map(|_| ()),
+        "git_status" => GitStatusArgs::decode(text).map(|_| ()),
+        "git_log" => GitLogArgs::decode(text).map(|_| ()),
+        "git_branches" => GitBranchesArgs::decode(text).map(|_| ()),
+        "git_diff" => GitDiffArgs::decode(text).map(|_| ()),
+        "git_stage" => GitStageArgs::decode(text).map(|_| ()),
+        "git_unstage" => GitUnstageArgs::decode(text).map(|_| ()),
+        "git_commit" => GitCommitArgs::decode(text).map(|_| ()),
+        "git_branch_switch" => GitBranchSwitchArgs::decode(text).map(|_| ()),
         _ => return None,
     })
 }

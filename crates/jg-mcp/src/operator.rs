@@ -27,6 +27,7 @@ pub fn tool_defs_all() -> Vec<ToolSpec> {
     let mut v = crate::operator_tools::defs();
     v.extend(crate::operator_plan::defs());
     v.extend(crate::operator_candi::defs());
+    v.extend(crate::operator_files::defs());
     v
 }
 
@@ -309,6 +310,7 @@ pub fn confirm_reason(tool: &str, args: &Map<String, Value>) -> Option<&'static 
         .find(|(t, _)| *t == tool)
         .map(|(_, why)| *why)
         .or_else(|| crate::operator_plan::confirm_reason(tool, args))
+        .or_else(|| crate::operator_files::confirm_reason(tool, args))
 }
 
 /// Does this action always need the user's confirm in control mode?
@@ -647,7 +649,10 @@ impl<'a> Operator<'a> {
              (workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, \
              tab_focus, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, \
              pane_focus, pane_zoom, layout_apply, notify), watching (events_wait: pass the \
-             cursor each call returns to the next) and files (diff, files_read). Typing into an \
+             cursor each call returns to the next), files (diff, files_read, files_list, grep) and \
+             git (git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, \
+             git_branch_switch: git_commit and git_branch_switch need the user's confirm in control \
+             mode). Typing into an \
              agent's pane is allowed; typing into a shell pane, closing a non-agent pane or a \
              tab holding one, and workspace_close need the user's confirm in control mode. \
              Team tools take \

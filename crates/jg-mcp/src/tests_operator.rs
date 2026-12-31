@@ -87,7 +87,13 @@ fn read_only_lists_only_read_tools() {
             "pane_read",
             "events_wait",
             "diff",
-            "files_read"
+            "files_read",
+            "files_list",
+            "grep",
+            "git_status",
+            "git_log",
+            "git_branches",
+            "git_diff"
         ]
     );
     let all = names(&list_tools(Mode::Control));
@@ -390,7 +396,10 @@ fn serve_answers_initialize_and_tools_list() {
         instr.contains("operator") && instr.contains("read-only"),
         "{instr}"
     );
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(
+        lines[1]["result"]["tools"].as_array().unwrap().len(),
+        list_tools(Mode::ReadOnly).len()
+    );
     assert_eq!(lines[2]["result"]["isError"], true);
 }
 

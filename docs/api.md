@@ -25,6 +25,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
   - [candi](#candi)
   - [watching](#watching)
   - [files](#files)
+  - [git](#git)
   - [raw](#raw)
 
 ## Spec format
@@ -196,6 +197,16 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`diff`](#diff) | files | `read-only`, `control`, `full` | never |
 | [`files_read`](#files_read) | files | `read-only`, `control`, `full` | never |
 | [`candi_call`](#candi_call) | raw | `full` (listed only with operator.candi_call: true and mode full) | never |
+| [`files_list`](#files_list) | files | `read-only`, `control`, `full` | never |
+| [`grep`](#grep) | files | `read-only`, `control`, `full` | never |
+| [`git_status`](#git_status) | git | `read-only`, `control`, `full` | never |
+| [`git_log`](#git_log) | git | `read-only`, `control`, `full` | never |
+| [`git_branches`](#git_branches) | git | `read-only`, `control`, `full` | never |
+| [`git_diff`](#git_diff) | git | `read-only`, `control`, `full` | never |
+| [`git_stage`](#git_stage) | git | `control`, `full` | never |
+| [`git_unstage`](#git_unstage) | git | `control`, `full` | never |
+| [`git_commit`](#git_commit) | git | `control`, `full` | always ("creates a git commit in the project") |
+| [`git_branch_switch`](#git_branch_switch) | git | `control`, `full` | always ("switches the project's git branch") |
 
 ## projects
 
@@ -1673,7 +1684,7 @@ Errors besides the [common ones](#common-errors):
 
 ## files
 
-Diffs and files of a project in scope, size-limited.
+Diffs, files, folder listings and search of a project in scope, size-limited.
 
 ### `diff`
 
@@ -1729,6 +1740,438 @@ Errors besides the [common ones](#common-errors):
 - `<path> is a directory`
 - `<path> is not a text file`
 - `max_bytes must be a positive whole number`
+
+### `files_list`
+
+List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `depth` | integer |  | Levels to walk. Default 1, at most 8. |
+| `include_hidden` | boolean |  | Include dot files and folders (never .git). |
+| `limit` | integer |  | Entries per page. Default 500, at most 2000. |
+| `offset` | integer |  | Skip this many entries (the previous page's next_offset). |
+| `path` | string |  | Folder relative to the project root. Default: the root. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{path, depth, total, offset, entries: [{path, name, type: file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`. `git` is git's two-letter status (`" M"`, `"A "`, `"??"` …); `git_changed: true` marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk stopped at 20000 entries.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"files_list"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"depth\": 1,\n  \"entries\": [\n    {\n      \"git_changed\": true,\n      \"mtime\": 1798000000,\n      \"name\": \"login\",\n      \"path\": \"src/login\",\n      \"type\": \"dir\"\n    },\n    {\n      \"git\": \" M\",\n      \"mtime\": 1798000000,\n      \"name\": \"main.ts\",\n      \"path\": \"src/main.ts\",\n      \"size\": 812,\n      \"type\": \"file\"\n    }\n  ],\n  \"offset\": 0,\n  \"path\": \"src\",\n  \"total\": 2\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "depth": 1,
+  "entries": [
+    {
+      "git_changed": true,
+      "mtime": 1798000000,
+      "name": "login",
+      "path": "src/login",
+      "type": "dir"
+    },
+    {
+      "git": " M",
+      "mtime": 1798000000,
+      "name": "main.ts",
+      "path": "src/main.ts",
+      "size": 812,
+      "type": "file"
+    }
+  ],
+  "offset": 0,
+  "path": "src",
+  "total": 2
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no directory <path> in <root>`
+- `<path> is not a directory`
+- `refused: <path> is a protected file`
+- `refused: <path> is outside the project`
+- `path must be relative to the project root`
+
+### `grep`
+
+Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `fixed` | boolean |  | pattern is a literal string. |
+| `ignore_case` | boolean |  | Case-insensitive. |
+| `max` | integer |  | Most matches returned. Default 100, at most 1000. |
+| `path` | string |  | Folder or file to search, relative to the project root. Default: the root. |
+| `pattern` | string | yes | Extended regular expression (or a fixed string with fixed). |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{pattern, path, matches: [{path, line, text}], truncated}`; `truncated`: more matches than `max`. Lines longer than 400 characters are shortened.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pattern":"…","project":"app"},"name":"grep"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"matches\": [\n    {\n      \"line\": 1,\n      \"path\": \"src/login/form.ts\",\n      \"text\": \"export const MIN = 8;\"\n    }\n  ],\n  \"path\": \"\",\n  \"pattern\": \"MIN\",\n  \"truncated\": false\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "matches": [
+    {
+      "line": 1,
+      "path": "src/login/form.ts",
+      "text": "export const MIN = 8;"
+    }
+  ],
+  "path": "",
+  "pattern": "MIN",
+  "truncated": false
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `pattern is empty`
+- `grep failed: …`
+- `refused: <path> is a protected file`
+
+## git
+
+A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode.
+
+### `git_status`
+
+A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{branch, detached, commit, upstream, ahead, behind, staged: [{path, status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`; `status` is modified, added, deleted, renamed, copied or typechange. Secret files are left out.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"git_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"ahead\": 1,\n  \"behind\": 0,\n  \"branch\": \"main\",\n  \"commit\": \"9f2c…\",\n  \"conflicted\": [],\n  \"detached\": false,\n  \"staged\": [\n    {\n      \"path\": \"src/login/form.ts\",\n      \"status\": \"modified\"\n    }\n  ],\n  \"unstaged\": [],\n  \"untracked\": [\n    \"notes.txt\"\n  ],\n  \"upstream\": \"origin/main\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "ahead": 1,
+  "behind": 0,
+  "branch": "main",
+  "commit": "9f2c…",
+  "conflicted": [],
+  "detached": false,
+  "staged": [
+    {
+      "path": "src/login/form.ts",
+      "status": "modified"
+    }
+  ],
+  "unstaged": [],
+  "untracked": [
+    "notes.txt"
+  ],
+  "upstream": "origin/main"
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+
+### `git_log`
+
+A project's recent commits (newest first), optionally only those touching a path. Paged.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `n` | integer |  | Commits per page. Default 30, at most 500. |
+| `offset` | integer |  | Skip this many commits (the previous page's next_offset). |
+| `path` | string |  | Only commits touching this path. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{offset, commits: [{commit, short, author, date, parents, subject}], next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no commits.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"git_log"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"commits\": [\n    {\n      \"author\": \"Dev\",\n      \"commit\": \"9f2c3e…\",\n      \"date\": \"2026-12-29T06:49:32+00:00\",\n      \"parents\": [\n        \"41d0…\"\n      ],\n      \"short\": \"9f2c3e1\",\n      \"subject\": \"login-form: Login form\"\n    }\n  ],\n  \"next_offset\": 30,\n  \"offset\": 0\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "commits": [
+    {
+      "author": "Dev",
+      "commit": "9f2c3e…",
+      "date": "2026-12-29T06:49:32+00:00",
+      "parents": [
+        "41d0…"
+      ],
+      "short": "9f2c3e1",
+      "subject": "login-form: Login form"
+    }
+  ],
+  "next_offset": 30,
+  "offset": 0
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `refused: <path> is a protected file`
+
+### `git_branches`
+
+A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+| `remotes` | boolean |  | Include remote-tracking branches. |
+
+**Result** (json): `{current, branches: [{name, remote, current, commit, upstream, upstream_gone, ahead, behind, date, subject}]}`; `current` is null when detached.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"git_branches"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"branches\": [\n    {\n      \"ahead\": 1,\n      \"behind\": 0,\n      \"commit\": \"9f2c3e1\",\n      \"current\": true,\n      \"date\": \"2026-12-29T06:49:32+00:00\",\n      \"name\": \"main\",\n      \"remote\": false,\n      \"subject\": \"login-form: Login form\",\n      \"upstream\": \"origin/main\",\n      \"upstream_gone\": false\n    }\n  ],\n  \"current\": \"main\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "branches": [
+    {
+      "ahead": 1,
+      "behind": 0,
+      "commit": "9f2c3e1",
+      "current": true,
+      "date": "2026-12-29T06:49:32+00:00",
+      "name": "main",
+      "remote": false,
+      "subject": "login-form: Login form",
+      "upstream": "origin/main",
+      "upstream_gone": false
+    }
+  ],
+  "current": "main"
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+
+### `git_diff`
+
+A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status).
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `against` | string: `head`, `staged`, `unstaged` |  | head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index. |
+| `max_bytes` | integer |  | Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true). |
+| `max_files` | integer |  | Most files per page. Default 100, at most 500. |
+| `offset` | integer |  | First file (the previous page's next_offset). |
+| `path` | string |  | Only this folder or file. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{against, total_files, offset, files: [{path, from?, status, binary, additions, deletions, hunks: [{header, old_start, old_lines, new_start, new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its ` `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is the next call's `offset`. Env files, keys and local-mcp.toml are left out.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"git_diff"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"against\": \"head\",\n  \"files\": [\n    {\n      \"additions\": 1,\n      \"binary\": false,\n      \"deletions\": 0,\n      \"hunks\": [\n        {\n          \"header\": \"@@ -1 +1,2 @@\",\n          \"lines\": [\n            \" export {};\",\n            \"+export const MIN = 8;\"\n          ],\n          \"new_lines\": 2,\n          \"new_start\": 1,\n          \"old_lines\": 1,\n          \"old_start\": 1\n        }\n      ],\n      \"path\": \"src/login/form.ts\",\n      \"status\": \"modified\"\n    }\n  ],\n  \"offset\": 0,\n  \"total_files\": 1\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "against": "head",
+  "files": [
+    {
+      "additions": 1,
+      "binary": false,
+      "deletions": 0,
+      "hunks": [
+        {
+          "header": "@@ -1 +1,2 @@",
+          "lines": [
+            " export {};",
+            "+export const MIN = 8;"
+          ],
+          "new_lines": 2,
+          "new_start": 1,
+          "old_lines": 1,
+          "old_start": 1
+        }
+      ],
+      "path": "src/login/form.ts",
+      "status": "modified"
+    }
+  ],
+  "offset": 0,
+  "total_files": 1
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `against must be head, staged or unstaged, not <x>`
+- `git diff failed: …`
+- `refused: <path> is a protected file`
+
+### `git_stage`
+
+Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `paths` | array of string | yes | Paths relative to the project root (a folder means everything in it). |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): The git_status document after staging.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"paths":["…"],"project":"app"},"name":"git_stage"}}
+```
+
+No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `` missing required argument `paths` ``
+- `git add failed: …`
+- `refused: <path> is a protected file`
+- `refused: <path> is outside the project`
+- `path must be relative to the project root`
+
+### `git_unstage`
+
+Unstage paths of a project (the working tree is kept). Returns git_status.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `paths` | array of string | yes | Paths relative to the project root (a folder means everything in it). |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): The git_status document after unstaging.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"paths":["…"],"project":"app"},"name":"git_unstage"}}
+```
+
+No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `` missing required argument `paths` ``
+- `git restore failed: …`
+- `refused: <path> is a protected file`
+- `refused: <path> is outside the project`
+- `path must be relative to the project root`
+
+### `git_commit`
+
+Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: always ("creates a git commit in the project")
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `message` | string | yes | The commit message. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{commit, short, subject, branch}` of the new commit.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"message":"…","project":"app"},"name":"git_commit"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"branch\": \"main\",\n  \"commit\": \"a1b2c3…\",\n  \"short\": \"a1b2c3d\",\n  \"subject\": \"Fix the login form\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "branch": "main",
+  "commit": "a1b2c3…",
+  "short": "a1b2c3d",
+  "subject": "Fix the login form"
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `message is empty`
+- `nothing staged: git_stage files first`
+- `git commit failed: …`
+
+### `git_branch_switch`
+
+Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: always ("switches the project's git branch")
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `branch` | string | yes | Branch name. |
+| `create` | boolean |  | Create the branch. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+
+**Result** (json): The git_status document on the new branch.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"branch":"…","project":"app"},"name":"git_branch_switch"}}
+```
+
+No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
+
+Errors besides the [common ones](#common-errors):
+
+- `<root> is not a git repository`
+- `not a branch name: <name>`
+- `refused: the working tree has uncommitted changes (commit or discard them first)`
+- `git switch failed: …`
 
 ## raw
 

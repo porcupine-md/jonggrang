@@ -55,6 +55,16 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "diff",
     "files_read",
     "candi_call",
+    "files_list",
+    "grep",
+    "git_status",
+    "git_log",
+    "git_branches",
+    "git_diff",
+    "git_stage",
+    "git_unstage",
+    "git_commit",
+    "git_branch_switch",
 };
 
 static void strs(jg_jw *w, const char *key, const char *const *v)
@@ -867,6 +877,190 @@ int jg_op_files_read(jg_client *c, const jg_files_read_args *a, const char **tex
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_files_list(jg_client *c, const jg_files_list_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "files_list");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->depth || a->has_depth) {
+            jg_jw_kint(&w, "depth", a->depth);
+        }
+        if (a->include_hidden) {
+            jg_jw_key(&w, "include_hidden");
+            jg_jw_bool(&w, a->include_hidden > 0);
+        }
+        if (a->limit || a->has_limit) {
+            jg_jw_kint(&w, "limit", a->limit);
+        }
+        if (a->offset || a->has_offset) {
+            jg_jw_kint(&w, "offset", a->offset);
+        }
+        jg_jw_kstr(&w, "path", a->path);
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_grep(jg_client *c, const jg_grep_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->pattern) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "grep");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "pattern", a->pattern);
+    if (a->fixed) {
+        jg_jw_key(&w, "fixed");
+        jg_jw_bool(&w, a->fixed > 0);
+    }
+    if (a->ignore_case) {
+        jg_jw_key(&w, "ignore_case");
+        jg_jw_bool(&w, a->ignore_case > 0);
+    }
+    if (a->max || a->has_max) {
+        jg_jw_kint(&w, "max", a->max);
+    }
+    jg_jw_kstr(&w, "path", a->path);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+/* --- git --- */
+
+int jg_op_git_status(jg_client *c, const jg_git_status_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "git_status");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_log(jg_client *c, const jg_git_log_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "git_log");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->n || a->has_n) {
+            jg_jw_kint(&w, "n", a->n);
+        }
+        if (a->offset || a->has_offset) {
+            jg_jw_kint(&w, "offset", a->offset);
+        }
+        jg_jw_kstr(&w, "path", a->path);
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_branches(jg_client *c, const jg_git_branches_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "git_branches");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+        if (a->remotes) {
+            jg_jw_key(&w, "remotes");
+            jg_jw_bool(&w, a->remotes > 0);
+        }
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_diff(jg_client *c, const jg_git_diff_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "git_diff");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "against", a->against);
+        if (a->max_bytes || a->has_max_bytes) {
+            jg_jw_kint(&w, "max_bytes", a->max_bytes);
+        }
+        if (a->max_files || a->has_max_files) {
+            jg_jw_kint(&w, "max_files", a->max_files);
+        }
+        if (a->offset || a->has_offset) {
+            jg_jw_kint(&w, "offset", a->offset);
+        }
+        jg_jw_kstr(&w, "path", a->path);
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_stage(jg_client *c, const jg_git_stage_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->paths) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "git_stage");
+    jg_jw_open(&w, '{');
+    strs(&w, "paths", a->paths);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_unstage(jg_client *c, const jg_git_unstage_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->paths) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "git_unstage");
+    jg_jw_open(&w, '{');
+    strs(&w, "paths", a->paths);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_git_commit(jg_client *c, const jg_git_commit_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->message) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "git_commit");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "message", a->message);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 150000u, text, len);
+}
+
+int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->branch) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "git_branch_switch");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "branch", a->branch);
+    if (a->create) {
+        jg_jw_key(&w, "create");
+        jg_jw_bool(&w, a->create > 0);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 150000u, text, len);
 }
 
 /* --- raw --- */

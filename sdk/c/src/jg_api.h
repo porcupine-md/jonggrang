@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 53
+#define JG_OP_TOOL_COUNT 63
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -418,7 +418,7 @@ typedef struct {
 } jg_events_wait_args;
 int jg_op_events_wait(jg_client *c, const jg_events_wait_args *a, const char **text, size_t *len);
 
-/* --- files: Diffs and files of a project in scope, size-limited. --- */
+/* --- files: Diffs, files, folder listings and search of a project in scope, size-limited. --- */
 
 /* diff: A project's working-tree diff against HEAD, or with task the diff of everything that task touched. Size-limited. Modes: read-only, control, full. */
 typedef struct {
@@ -437,6 +437,101 @@ typedef struct {
     const char *project; /* Project name or root path. Optional when only one project is in scope. */
 } jg_files_read_args;
 int jg_op_files_read(jg_client *c, const jg_files_read_args *a, const char **text, size_t *len);
+
+/* files_list: List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out. Modes: read-only, control, full. */
+typedef struct {
+    long long depth; /* Levels to walk. Default 1, at most 8. Sent when nonzero or has_depth is set. */
+    int has_depth;
+    int include_hidden; /* Include dot files and folders (never .git). 0: not sent, JG_TRUE, JG_FALSE. */
+    long long limit; /* Entries per page. Default 500, at most 2000. Sent when nonzero or has_limit is set. */
+    int has_limit;
+    long long offset; /* Skip this many entries (the previous page's next_offset). Sent when nonzero or has_offset is set. */
+    int has_offset;
+    const char *path; /* Folder relative to the project root. Default: the root. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_files_list_args;
+int jg_op_files_list(jg_client *c, const jg_files_list_args *a, const char **text, size_t *len);
+
+/* grep: Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches. Modes: read-only, control, full. */
+typedef struct {
+    const char *pattern; /* Extended regular expression (or a fixed string with fixed). Required. */
+    int fixed; /* pattern is a literal string. 0: not sent, JG_TRUE, JG_FALSE. */
+    int ignore_case; /* Case-insensitive. 0: not sent, JG_TRUE, JG_FALSE. */
+    long long max; /* Most matches returned. Default 100, at most 1000. Sent when nonzero or has_max is set. */
+    int has_max;
+    const char *path; /* Folder or file to search, relative to the project root. Default: the root. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_grep_args;
+int jg_op_grep(jg_client *c, const jg_grep_args *a, const char **text, size_t *len);
+
+/* --- git: A project's git: status, log, branches and a structured paged diff; staging, commit and branch switch in control mode. --- */
+
+/* git_status: A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_status_args;
+int jg_op_git_status(jg_client *c, const jg_git_status_args *a, const char **text, size_t *len);
+
+/* git_log: A project's recent commits (newest first), optionally only those touching a path. Paged. Modes: read-only, control, full. */
+typedef struct {
+    long long n; /* Commits per page. Default 30, at most 500. Sent when nonzero or has_n is set. */
+    int has_n;
+    long long offset; /* Skip this many commits (the previous page's next_offset). Sent when nonzero or has_offset is set. */
+    int has_offset;
+    const char *path; /* Only commits touching this path. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_log_args;
+int jg_op_git_log(jg_client *c, const jg_git_log_args *a, const char **text, size_t *len);
+
+/* git_branches: A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+    int remotes; /* Include remote-tracking branches. 0: not sent, JG_TRUE, JG_FALSE. */
+} jg_git_branches_args;
+int jg_op_git_branches(jg_client *c, const jg_git_branches_args *a, const char **text, size_t *len);
+
+/* git_diff: A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status). Modes: read-only, control, full. */
+typedef struct {
+    const char *against; /* head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index. One of: head, staged, unstaged. */
+    long long max_bytes; /* Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true). Sent when nonzero or has_max_bytes is set. */
+    int has_max_bytes;
+    long long max_files; /* Most files per page. Default 100, at most 500. Sent when nonzero or has_max_files is set. */
+    int has_max_files;
+    long long offset; /* First file (the previous page's next_offset). Sent when nonzero or has_offset is set. */
+    int has_offset;
+    const char *path; /* Only this folder or file. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_diff_args;
+int jg_op_git_diff(jg_client *c, const jg_git_diff_args *a, const char **text, size_t *len);
+
+/* git_stage: Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused. Modes: control, full. */
+typedef struct {
+    const char *const *paths; /* Paths relative to the project root (a folder means everything in it). Required. NULL-terminated. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_stage_args;
+int jg_op_git_stage(jg_client *c, const jg_git_stage_args *a, const char **text, size_t *len);
+
+/* git_unstage: Unstage paths of a project (the working tree is kept). Returns git_status. Modes: control, full. */
+typedef struct {
+    const char *const *paths; /* Paths relative to the project root (a folder means everything in it). Required. NULL-terminated. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_unstage_args;
+int jg_op_git_unstage(jg_client *c, const jg_git_unstage_args *a, const char **text, size_t *len);
+
+/* git_commit: Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it (creates a git commit in the project). */
+typedef struct {
+    const char *message; /* The commit message. Required. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_commit_args;
+int jg_op_git_commit(jg_client *c, const jg_git_commit_args *a, const char **text, size_t *len);
+
+/* git_branch_switch: Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it (switches the project's git branch). */
+typedef struct {
+    const char *branch; /* Branch name. Required. */
+    int create; /* Create the branch. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_git_branch_switch_args;
+int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, const char **text, size_t *len);
 
 /* --- raw: The raw candi API escape hatch (off by default). --- */
 
