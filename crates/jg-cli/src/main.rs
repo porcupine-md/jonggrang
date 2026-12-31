@@ -44,6 +44,7 @@ mod onboard;
 mod open; // `jonggrang open`: docs/remote.md "Opening links on this machine"
 mod orchestrate;
 mod pane;
+mod peer; // `jonggrang peer`: docs/peers.md
 mod placement;
 mod project;
 mod projects; // `jonggrang projects`: docs/sessions.md "Recent projects"
@@ -451,6 +452,11 @@ enum Cmd {
     /// `machines`, `log`. See docs/tunnel.md.
     #[command(subcommand)]
     Tunnel(tunnel::TunnelCmd),
+    /// Pair this server with another jonggrang server (needs the tunnel
+    /// daemon): `invite`, `add`, `list`, `remove`, `mode`, `scope`, `log`.
+    /// See docs/peers.md.
+    #[command(subcommand)]
+    Peer(peer::PeerCmd),
     /// A tiny stdio MCP server, for tests and e2e only.
     #[command(name = "__fake-mcp", hide = true)]
     FakeMcp {
@@ -856,6 +862,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     let cli = match cli.cmd {
         Cmd::Update(a) => return update::run(a, json),
         Cmd::Tunnel(c) => return tunnel::run(c, json),
+        Cmd::Peer(c) => return peer::run(c, json),
         Cmd::Projects { action } => return projects::run(action, json),
         Cmd::Autostart(c) => return autostart::run(c, json),
         cmd => Cli { cmd, ..cli },
@@ -892,7 +899,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
     }
     match cmd {
         Cmd::Onboard(_) => unreachable!("handled above"),
-        Cmd::Tunnel(_) => unreachable!("handled above"),
+        Cmd::Tunnel(_) | Cmd::Peer(_) => unreachable!("handled above"),
         Cmd::Team(c) => wizard::team_cmd(&root, c, json),
         Cmd::Doctor(a) => doctor::run(&root, &a, json),
         Cmd::Clean(a) => clean::run(&root, &a, json),

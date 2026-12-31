@@ -22,7 +22,7 @@ pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
 mod forward;
-mod qr;
+pub(crate) mod qr;
 #[cfg(all(test, unix))]
 mod sdk_test;
 pub mod service;
@@ -291,7 +291,7 @@ pub enum TunnelCmd {
     },
 }
 
-fn dir() -> Result<TunnelDir> {
+pub(crate) fn dir() -> Result<TunnelDir> {
     TunnelDir::default_dir()
 }
 
@@ -310,7 +310,7 @@ fn refuse_agent_with(agent: Option<&str>, what: &str) -> Result<()> {
     }
 }
 
-fn print(json: bool, v: &Value, text: impl FnOnce() -> String) {
+pub(crate) fn print(json: bool, v: &Value, text: impl FnOnce() -> String) {
     if json {
         println!("{v}");
     } else {
@@ -732,15 +732,18 @@ fn host_id(d: &TunnelDir) -> Option<String> {
 fn status(json: bool) -> Result<i32> {
     let d = dir()?;
     let sock = d.ctl_socket();
+    let peers = jg_tunnel::peer::PeerStore::load(&jg_tunnel::peer::peers_path(&d))
+        .map_or(0, |s| s.peers.len());
     if !ctl::running(&sock) {
-        let v = json!({"running": false, "node_id": host_id(&d)});
+        let v = json!({"running": false, "node_id": host_id(&d), "peers": peers});
         print(json, &v, || match host_id(&d) {
-            Some(id) => format!("tunnel daemon: not running (node id {id})"),
+            Some(id) => format!("tunnel daemon: not running (node id {id}); peers: {peers}"),
             None => "tunnel daemon: not running (never started)".into(),
         });
         return Ok(0);
     }
-    let v = ctl::request(&sock, &json!({"op": "status"}))?;
+    let mut v = ctl::request(&sock, &json!({"op": "status"}))?;
+    v["peers"] = json!(peers);
     print(json, &v, || {
         let mut s =
             format!(
@@ -759,6 +762,7 @@ fn status(json: bool) -> Result<i32> {
         if !lite.is_empty() {
             s.push_str(&format!("\n  lite:    {}", lite.join(", ")));
         }
+        s.push_str(&format!("\n  peers:   {peers} (`jonggrang peer list`)"));
         let conns = v["connections"].as_array().cloned().unwrap_or_default();
         s.push_str(&format!("\n  connected: {}", conns.len()));
         for c in conns {
@@ -795,7 +799,7 @@ fn scope_text(v: &Value) -> String {
     .describe()
 }
 
-fn short(id: &str) -> &str {
+pub(crate) fn short(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
@@ -906,7 +910,7 @@ const PAIR_URI_IPS: usize = 2;
 /// The `jonggrang://pair?…` URI (docs/protocol.md, "Pairing URI") for the
 /// daemon's pair offer: a compact ticket (iroh), or the host id with its
 /// lite addresses and one WebSocket URL; `expires` is the code's expiry.
-fn pair_uri(offer: &Value, mode: Mode, lite: bool, host: &str) -> Result<String> {
+pub(crate) fn pair_uri(offer: &Value, mode: Mode, lite: bool, host: &str) -> Result<String> {
     use jg_tunnel::pair_uri::{PairTarget, PairUri};
     let strs = |v: &Value| -> Vec<String> {
         v.as_array()
@@ -947,7 +951,7 @@ fn pair_uri(offer: &Value, mode: Mode, lite: bool, host: &str) -> Result<String>
     .to_uri())
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: buf is valid for its length; gethostname NUL-terminates or truncates.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };

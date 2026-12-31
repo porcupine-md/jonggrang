@@ -15,6 +15,9 @@
 //!   `"lite"` (the addresses a lite device dials); refused when the daemon
 //!   runs without `--lite`.
 //!
+//! - `{"op":"reload"}` also re-reads `peers.json`; the peer ops
+//!   (`peers`, `peer_invite`, `peer_add`) are in [`peers`].
+//!
 //! Errors: `{"error":"…"}`.
 
 use std::io::{BufRead, BufReader as StdBufReader, Write};
@@ -29,6 +32,8 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::daemon::{Answer, Daemon, DaemonConfig};
 use crate::mode::Mode;
+
+mod peers;
 
 /// Is a daemon listening on `path`?
 pub fn running(path: &Path) -> bool {
@@ -78,7 +83,7 @@ async fn handle(d: Daemon, s: UnixStream) -> Result<()> {
     let req: Value = serde_json::from_str(&line)?;
     match req["op"].as_str().unwrap_or("") {
         "status" => send(&mut w, &serde_json::to_value(d.status())?).await,
-        "reload" => match d.reload() {
+        "reload" => match d.reload().and_then(|()| d.reload_peers()) {
             Ok(()) => send(&mut w, &json!({"ok": true})).await,
             Err(e) => send(&mut w, &json!({"error": format!("{e:#}")})).await,
         },
@@ -168,6 +173,9 @@ async fn handle(d: Daemon, s: UnixStream) -> Result<()> {
             d.cancel_offer(id);
             result
         }
+        "peers" => peers::list(&d, &mut w).await,
+        "peer_invite" => peers::invite(&d, &req, &mut r, &mut w).await,
+        "peer_add" => peers::add(&d, &req, &mut r, &mut w).await,
         other => send(&mut w, &json!({"error": format!("unknown op {other:?}")})).await,
     }
 }
