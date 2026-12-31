@@ -516,6 +516,20 @@ impl Usage {
     }
 }
 
+/// An agent's own harness session, as its hooks reported it: what
+/// `agent restart --resume` and automatic resume on `up` bring back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSession {
+    /// The harness that runs it (`claude`, `codex`, `pi`, `opencode`).
+    pub harness: String,
+    /// `id` (a session id) or `path` (a session file).
+    pub kind: String,
+    /// The id or the file path.
+    pub value: String,
+    /// The project root the agent ran in.
+    pub root: String,
+}
+
 /// Usage summed for one agent (by id) and the task it held then (`None`:
 /// no task).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1013,6 +1027,18 @@ pub trait Ledger {
     /// Every agent/task total.
     fn usage_totals(&self) -> Result<Vec<UsageRow>> {
         Ok(vec![])
+    }
+
+    // harness sessions (automatic resume). The defaults are for fakes.
+    /// Record `agent`'s current harness session (from its hooks), so a
+    /// restart can resume exactly that conversation. Unchanged: no write.
+    fn record_agent_session(&self, _agent: &str, _s: &AgentSession) -> Result<()> {
+        Ok(())
+    }
+    /// `agent`'s recorded harness session; `None` when none is recorded or
+    /// it was forgotten (the agent started fresh since).
+    fn agent_session(&self, _agent: &str) -> Result<Option<AgentSession>> {
+        Ok(None)
     }
 
     // events
