@@ -19,6 +19,13 @@
 //! carries the emitter's `scope.projects`; an operator with a project
 //! allowlist sees only lines whose scope overlaps it ([`host_visible`]),
 //! and `scope` is stripped before the event is returned.
+//!
+//! The same events can be pushed: a client that sent
+//! `capabilities.experimental["jonggrang/events"]` at initialize may
+//! `events/subscribe`; the serve loop then looks every [`Operator::poll`]
+//! and writes `notifications/jonggrang/events` ([`subscribe`], [`pump`]).
+//! `events_history` returns the last ledger and host events, and
+//! `gate_log` a task's gate log tail.
 use crate::operator::Operator;
 use crate::operator_candi::Space;
 use crate::operator_tools::resolve;
@@ -35,7 +42,26 @@ pub const KEEP: usize = 32;
 pub const TIMEOUT: u64 = 30;
 pub const TIMEOUT_MAX: u64 = 60;
 /// Board event kinds `events_wait` reports (prefixes).
-pub const BOARD_KINDS: &[&str] = &["task.", "review.", "agent.", "lease.", "operator."];
+pub const BOARD_KINDS: &[&str] = &[
+    "task.",
+    "review.",
+    "agent.",
+    "lease.",
+    "operator.",
+    "ci.",
+    "notify.",
+];
+/// The operator tools whose own `operator.call` log entries are left out
+/// of the events (they would wake every next wait).
+pub const QUIET_TOOLS: &[&str] = &["events_wait", "events_history"];
+/// Most subscriptions (`events/subscribe`) one connection may hold.
+pub const MAX_SUBS: usize = 8;
+/// `events_history`: default and largest `n`.
+pub const HISTORY_N: u64 = 50;
+pub const HISTORY_MAX: u64 = 500;
+/// `gate_log`: default and largest `max_bytes`.
+pub const GATE_LOG_BYTES: u64 = 65536;
+pub const GATE_LOG_MAX: u64 = 524288;
 /// At most one `pane.output` per pane this often (4 per second).
 pub const OUTPUT_EVERY: Duration = Duration::from_millis(250);
 /// The host event log's file name, in the session's operator dir.
@@ -120,11 +146,12 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
             "project": {"type": "string", "description": "Only events of this project (name or root path)."},
+            "projects": {"type": "array", "items": {"type": "string"}, "description": "Only events of these projects (names or root paths); with project, of any of them."},
             "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds or kind prefixes, e.g. [\"pane.agent_status_changed\", \"task\"]."},
             "pane": {"type": "string", "description": "Only events of this pane."},
             "output": {"type": "string", "description": "With pane: wait until the pane's recent output matches this regular expression (pane.output_matched)."}
@@ -481,16 +508,23 @@ pub(crate) fn snapshot_with(
         );
     }
     snap.host_off = host_log(op).map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0));
-    let mut roots: Vec<PathBuf> = sp.project_of.values().cloned().collect();
-    roots.extend(op.cfg.projects.iter().cloned());
-    roots.sort();
-    roots.dedup();
-    for root in roots.into_iter().filter(|r| r.join(".jonggrang").is_dir()) {
+    for root in scope_roots(op, &sp) {
         let after = prev.and_then(|p| p.seqs.get(&root).copied()).unwrap_or(0);
         let seq = last_seq(&root, after);
         snap.seqs.insert(root, seq);
     }
     Ok(snap)
+}
+
+/// The project roots in scope that have a board: the session's projects
+/// and the allowlist.
+fn scope_roots(op: &Operator, sp: &Space) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = sp.project_of.values().cloned().collect();
+    roots.extend(op.cfg.projects.iter().cloned());
+    roots.sort();
+    roots.dedup();
+    roots.retain(|r| r.join(".jonggrang").is_dir());
+    roots
 }
 
 /// The longest run of `b` that keeps `a`'s order (the tabs that did not
@@ -676,30 +710,40 @@ fn board_events(a: &Snap, b: &Snap) -> Vec<Value> {
             continue;
         };
         for e in l.events_since(from).unwrap_or_default() {
-            if e.seq > *upto || !BOARD_KINDS.iter().any(|k| e.kind.starts_with(k)) {
-                continue;
+            if e.seq <= *upto {
+                out.extend(board_event(root, e));
             }
-            // events_wait's own log entries would wake every next wait.
-            if e.kind == crate::operator::CALL_EVENT
-                && e.data.get("tool").and_then(Value::as_str) == Some("events_wait")
-            {
-                continue;
-            }
-            let mut v = json!({"kind": e.kind, "project": root.display().to_string(),
-                               "seq": e.seq, "at": e.at});
-            if let Some(t) = e.task_id {
-                v["task"] = json!(t);
-            }
-            if let Some(ag) = e.agent {
-                v["agent"] = json!(ag);
-            }
-            if !e.data.is_null() {
-                v["data"] = e.data;
-            }
-            out.push(v);
         }
     }
     out
+}
+
+/// One ledger event as returned, if it is a board kind and not a quiet
+/// tool's own log entry.
+fn board_event(root: &std::path::Path, e: jg_proto::Event) -> Option<Value> {
+    if !BOARD_KINDS.iter().any(|k| e.kind.starts_with(k)) {
+        return None;
+    }
+    if e.kind == crate::operator::CALL_EVENT
+        && e.data
+            .get("tool")
+            .and_then(Value::as_str)
+            .is_some_and(|t| QUIET_TOOLS.contains(&t))
+    {
+        return None;
+    }
+    let mut v = json!({"kind": e.kind, "project": root.display().to_string(),
+                       "seq": e.seq, "at": e.at});
+    if let Some(t) = e.task_id {
+        v["task"] = json!(t);
+    }
+    if let Some(ag) = e.agent {
+        v["agent"] = json!(ag);
+    }
+    if !e.data.is_null() {
+        v["data"] = e.data;
+    }
+    Some(v)
 }
 
 /// Drop `pane.output` events of panes that had one less than
@@ -731,13 +775,26 @@ pub(crate) fn throttle_output(
     });
 }
 
-struct Filter {
-    project: Option<String>,
+/// Which events a wait or a subscription wants.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Filter {
+    /// Project roots (empty: every project in scope).
+    projects: Vec<String>,
     kinds: Vec<String>,
     pane: Option<String>,
 }
 
 impl Filter {
+    /// The filter `args` names: `project` and/or `projects` (each resolved
+    /// in scope), `kinds`, `pane`.
+    pub(crate) fn from_args(op: &Operator, args: &Map<String, Value>) -> Result<Filter, String> {
+        Ok(Filter {
+            projects: projects_arg(op, args)?,
+            kinds: str_list(args, "kinds")?,
+            pane: opt_str(args, "pane")?.filter(|p| !p.trim().is_empty()),
+        })
+    }
+
     /// Would an event of `kind` pass the kinds filter?
     fn wants(&self, kind: &str) -> bool {
         self.kinds.is_empty()
@@ -749,36 +806,82 @@ impl Filter {
 
     fn keep(&self, e: &Value) -> bool {
         let kind = s(e, "kind");
-        self.project.as_deref().is_none_or(|p| s(e, "project") == p)
+        (self.projects.is_empty() || self.projects.iter().any(|p| s(e, "project") == p))
             && self.pane.as_deref().is_none_or(|p| s(e, "pane") == p)
             && self.wants(kind)
     }
+
+    /// Does this filter read screens (`pane.output`)?
+    pub(crate) fn wants_output(&self) -> bool {
+        self.wants("pane.output")
+    }
 }
 
-pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
-    let timeout = match args.get("timeout") {
-        None | Some(Value::Null) => TIMEOUT,
-        Some(v) => v
-            .as_u64()
-            .ok_or("timeout must be a whole number of seconds")?
-            .min(TIMEOUT_MAX),
-    };
-    let project = match opt_str(args, "project")?.filter(|p| !p.trim().is_empty()) {
-        Some(_) => Some(resolve(op, args, false)?.display().to_string()),
-        None => None,
-    };
-    let filter = Filter {
-        project,
-        kinds: str_list(args, "kinds")?,
-        pane: opt_str(args, "pane")?.filter(|p| !p.trim().is_empty()),
-    };
-    let output = opt_str(args, "output")?.filter(|o| !o.is_empty());
-    let start = Instant::now();
-    let deadline = start + Duration::from_secs(timeout);
-    let cursor = opt_str(args, "cursor")?.filter(|c| !c.trim().is_empty());
-    let known = cursor.as_deref().and_then(|c| op.events.borrow().get(c));
-    let reset = cursor.is_some() && known.is_none();
-    let want_output = filter.wants("pane.output");
+/// The roots `project` (one) and `projects` (a list) name, resolved in
+/// scope; empty when neither is given.
+fn projects_arg(op: &Operator, args: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let mut names = str_list(args, "projects")?;
+    if let Some(p) = opt_str(args, "project")? {
+        names.insert(0, p);
+    }
+    let mut out = vec![];
+    for name in names.into_iter().filter(|n| !n.trim().is_empty()) {
+        let mut one = Map::new();
+        one.insert("project".into(), json!(name));
+        let root = resolve(op, &one, false)?.display().to_string();
+        if !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    Ok(out)
+}
+
+/// Everything that changed from `base` to now that `filter` keeps: candi,
+/// board and host events (the throttled `pane.output` included), with
+/// the new snapshot to read on from.
+pub(crate) fn collect(
+    op: &Operator,
+    base: &Snap,
+    filter: &Filter,
+    want_output: bool,
+) -> Result<(Snap, Vec<Value>), String> {
+    let mut now = snapshot_with(op, Some(base), want_output)?;
+    let mut events: Vec<Value> = diff(base, &now);
+    events.extend(board_events(base, &now));
+    if let (Some(path), Some(from), Some(upto)) = (host_log(op), base.host_off, now.host_off) {
+        if upto != from {
+            let mine = op_projects(op);
+            events.extend(
+                host_events(&path, from, upto)
+                    .into_iter()
+                    .filter(|e| host_visible(&mine, e))
+                    .map(strip_host),
+            );
+        }
+    }
+    events.retain(|e| filter.keep(e));
+    throttle_output(
+        &mut op.events.borrow_mut().last_output,
+        base,
+        &mut now,
+        &mut events,
+        Instant::now(),
+    );
+    Ok((now, events))
+}
+
+/// A host event as returned: its `scope` and `args` removed.
+fn strip_host(mut e: Value) -> Value {
+    if let Value::Object(o) = &mut e {
+        o.remove("scope");
+        o.remove("args");
+    }
+    e
+}
+
+/// A snapshot of now to start a wait or subscription from; with
+/// `want_output` every pane's screen is hashed.
+fn baseline(op: &Operator, known: Option<Snap>, want_output: bool) -> Result<Snap, String> {
     let mut base = match known {
         Some(b) => b,
         None => snapshot_with(op, None, want_output)?,
@@ -793,7 +896,26 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             }
         }
     }
-    let log = host_log(op);
+    Ok(base)
+}
+
+pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let timeout = match args.get("timeout") {
+        None | Some(Value::Null) => TIMEOUT,
+        Some(v) => v
+            .as_u64()
+            .ok_or("timeout must be a whole number of seconds")?
+            .min(TIMEOUT_MAX),
+    };
+    let filter = Filter::from_args(op, args)?;
+    let output = opt_str(args, "output")?.filter(|o| !o.is_empty());
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(timeout);
+    let cursor = opt_str(args, "cursor")?.filter(|c| !c.trim().is_empty());
+    let known = cursor.as_deref().and_then(|c| op.events.borrow().get(c));
+    let reset = cursor.is_some() && known.is_none();
+    let want_output = filter.wants_output();
+    let base = baseline(op, known, want_output)?;
     let mut matched = vec![];
     if let Some(re) = output {
         let pane = filter
@@ -817,34 +939,7 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         }
     }
     loop {
-        let mut now = snapshot_with(op, Some(&base), want_output)?;
-        let mut events: Vec<Value> = diff(&base, &now);
-        events.extend(board_events(&base, &now));
-        if let (Some(path), Some(from), Some(upto)) = (&log, base.host_off, now.host_off) {
-            if upto != from {
-                let mine = op_projects(op);
-                events.extend(
-                    host_events(path, from, upto)
-                        .into_iter()
-                        .filter(|e| host_visible(&mine, e))
-                        .map(|mut e| {
-                            if let Value::Object(o) = &mut e {
-                                o.remove("scope");
-                                o.remove("args");
-                            }
-                            e
-                        }),
-                );
-            }
-        }
-        events.retain(|e| filter.keep(e));
-        throttle_output(
-            &mut op.events.borrow_mut().last_output,
-            &base,
-            &mut now,
-            &mut events,
-            Instant::now(),
-        );
+        let (now, mut events) = collect(op, &base, &filter, want_output)?;
         events.append(&mut matched);
         let timed_out = Instant::now() >= deadline;
         if !events.is_empty() || timed_out {
@@ -858,4 +953,275 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         let left = deadline.saturating_duration_since(Instant::now());
         std::thread::sleep(op.poll.min(left));
     }
+}
+
+// ---- server push: events/subscribe ----
+
+/// One `events/subscribe` subscription: what it wants and the snapshot it
+/// reads on from (kept here, so it outlives the [`KEEP`] cursor ring).
+#[derive(Debug)]
+struct Sub {
+    id: String,
+    filter: Filter,
+    want_output: bool,
+    base: Snap,
+    /// The next notification says `reset: true` (the cursor was unknown).
+    reset: bool,
+}
+
+/// A connection's push state.
+#[derive(Debug, Default)]
+pub struct Subs {
+    /// The client opted in at initialize (`capabilities.experimental
+    /// ["jonggrang/events"]`).
+    pub push: bool,
+    next: u64,
+    list: Vec<Sub>,
+}
+
+impl Subs {
+    /// Are any subscriptions open (the serve loop then polls)?
+    pub fn active(&self) -> bool {
+        !self.list.is_empty()
+    }
+}
+
+/// The notification method push events come as.
+pub const EVENTS_NOTIFICATION: &str = "notifications/jonggrang/events";
+/// The experimental capability that turns push on.
+pub const EVENTS_CAPABILITY: &str = "jonggrang/events";
+
+/// A JSON-RPC error: (code, message).
+pub(crate) type RpcErr = (i64, String);
+
+fn bad(msg: impl Into<String>) -> RpcErr {
+    (crate::INVALID_PARAMS, msg.into())
+}
+
+/// `events/subscribe {subscription?, cursor?, project?, projects?, kinds?,
+/// pane?}` → `{subscription, cursor, reset?}`.
+pub(crate) fn subscribe(op: &Operator, params: &Value) -> Result<Value, RpcErr> {
+    if !op.subs.borrow().push {
+        return Err((
+            crate::METHOD_NOT_FOUND,
+            format!(
+                "events/subscribe needs capabilities.experimental[\"{EVENTS_CAPABILITY}\"] at initialize"
+            ),
+        ));
+    }
+    let empty = Map::new();
+    let args = match params {
+        Value::Object(o) => o,
+        Value::Null => &empty,
+        _ => return Err(bad("events/subscribe: params must be an object")),
+    };
+    let filter = Filter::from_args(op, args).map_err(bad)?;
+    let id = opt_str(args, "subscription")
+        .map_err(bad)?
+        .filter(|s| !s.trim().is_empty());
+    {
+        let subs = op.subs.borrow();
+        if subs.list.len() >= MAX_SUBS {
+            return Err(bad(format!(
+                "too many subscriptions: at most {MAX_SUBS} per connection (events/unsubscribe one)"
+            )));
+        }
+        if let Some(id) = &id {
+            if subs.list.iter().any(|s| &s.id == id) {
+                return Err(bad(format!("subscription {id} already exists")));
+            }
+        }
+    }
+    let cursor = opt_str(args, "cursor")
+        .map_err(bad)?
+        .filter(|c| !c.trim().is_empty());
+    let known = cursor.as_deref().and_then(|c| op.events.borrow().get(c));
+    let reset = cursor.is_some() && known.is_none();
+    let want_output = filter.wants_output();
+    let from_cursor = known.is_some();
+    let base = baseline(op, known, want_output).map_err(|e| (crate::INVALID_PARAMS, e))?;
+    let cursor = match cursor.filter(|_| from_cursor) {
+        Some(c) => c,
+        None => op.events.borrow_mut().store(base.clone()),
+    };
+    let mut subs = op.subs.borrow_mut();
+    let id = id.unwrap_or_else(|| {
+        subs.next += 1;
+        format!("s{}", subs.next)
+    });
+    subs.list.push(Sub {
+        id: id.clone(),
+        filter,
+        want_output,
+        base,
+        reset,
+    });
+    let mut out = json!({"subscription": id, "cursor": cursor});
+    if reset {
+        out["reset"] = json!(true);
+    }
+    Ok(out)
+}
+
+/// `events/unsubscribe {subscription}` → `{}`.
+pub(crate) fn unsubscribe(op: &Operator, params: &Value) -> Result<Value, RpcErr> {
+    let id = params
+        .get("subscription")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("events/unsubscribe: missing subscription"))?;
+    let mut subs = op.subs.borrow_mut();
+    let before = subs.list.len();
+    subs.list.retain(|s| s.id != id);
+    if subs.list.len() == before {
+        return Err(bad(format!("no subscription {id}")));
+    }
+    Ok(json!({}))
+}
+
+/// Look once for every subscription: the notifications to send (one per
+/// subscription with events). A failed look (candi gone) is tried again
+/// on the next pump.
+pub(crate) fn pump(op: &Operator) -> Vec<Value> {
+    let mut subs = std::mem::take(&mut op.subs.borrow_mut().list);
+    let mut out = vec![];
+    for sub in subs.iter_mut() {
+        let Ok((now, events)) = collect(op, &sub.base, &sub.filter, sub.want_output) else {
+            continue;
+        };
+        // A quiet look moves the base on too: what the filter dropped is
+        // not wanted, and a throttled screen keeps its old hash in `now`.
+        let quiet = events.is_empty();
+        sub.base = now;
+        if quiet {
+            continue;
+        }
+        let cursor = op.events.borrow_mut().store(sub.base.clone());
+        let mut params = json!({"subscription": sub.id, "cursor": cursor, "events": events});
+        if std::mem::take(&mut sub.reset) {
+            params["reset"] = json!(true);
+        }
+        out.push(json!({"jsonrpc": "2.0", "method": EVENTS_NOTIFICATION, "params": params}));
+    }
+    op.subs.borrow_mut().list = subs;
+    out
+}
+
+// ---- events_history ----
+
+pub(crate) fn history_def() -> Value {
+    tool(
+        "events_history",
+        "The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.",
+        json!({
+            "n": {"type": "integer", "description": "How many events. Default 50, at most 500."},
+            "project": {"type": "string", "description": "Only events of this project (name or root path)."},
+            "projects": {"type": "array", "items": {"type": "string"}, "description": "Only events of these projects (names or root paths)."},
+            "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds or kind prefixes, e.g. [\"task\", \"ci\"]."}
+        }),
+        &[],
+    )
+}
+
+/// Milliseconds since the epoch an event happened (ledger `at` is
+/// seconds, host `at_ms` milliseconds).
+fn event_ms(e: &Value) -> u64 {
+    e.get("at_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| e.get("at").and_then(Value::as_u64).map(|s| s * 1000))
+        .unwrap_or(0)
+}
+
+pub(crate) fn history(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let n = match args.get("n") {
+        None | Some(Value::Null) => HISTORY_N,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("n must be a positive whole number")?
+            .min(HISTORY_MAX),
+    } as usize;
+    if args.contains_key("pane") {
+        return Err("events_history takes no pane: it returns ledger and host events".into());
+    }
+    let filter = Filter::from_args(op, args)?;
+    let sp = Space::load(op)?;
+    let mut events: Vec<Value> = vec![];
+    for root in scope_roots(op, &sp) {
+        let root_s = root.display().to_string();
+        if !filter.projects.is_empty() && !filter.projects.contains(&root_s) {
+            continue;
+        }
+        let Ok(l) = jg_core::SqliteLedger::open(&root) else {
+            continue;
+        };
+        // Page back until n kept events (or the start of the log).
+        let (mut before, mut kept) = (None, vec![]);
+        while kept.len() < n {
+            let page = l.events_page(before, 200).map_err(|e| e.to_string())?;
+            let Some(last) = page.last() else { break };
+            before = Some(last.seq);
+            for e in page {
+                if let Some(v) = board_event(&root, e).filter(|v| filter.keep(v)) {
+                    kept.push(v);
+                }
+            }
+        }
+        kept.truncate(n);
+        kept.reverse();
+        events.extend(kept);
+    }
+    if let Some(path) = host_log(op) {
+        let mine = op_projects(op);
+        let upto = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let mut host: Vec<Value> = host_events(&path, 0, upto)
+            .into_iter()
+            .filter(|e| host_visible(&mine, e))
+            .map(strip_host)
+            .filter(|e| filter.keep(e))
+            .collect();
+        let skip = host.len().saturating_sub(n);
+        events.extend(host.drain(skip..));
+    }
+    // Stable: same-millisecond events keep their per-source order.
+    events.sort_by_key(event_ms);
+    let skip = events.len().saturating_sub(n);
+    Ok(pretty(&json!({"events": events.split_off(skip)})))
+}
+
+// ---- gate_log ----
+
+pub(crate) fn gate_log_def() -> Value {
+    tool(
+        "gate_log",
+        "The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.",
+        json!({
+            "task": {"type": "string", "description": "Task id."},
+            "project": {"type": "string", "description": "Project name or root path. Optional when only one project is in scope."},
+            "max_bytes": {"type": "integer", "description": "Read at most this much of the log's end. Default 65536, at most 524288."}
+        }),
+        &["task"],
+    )
+}
+
+pub(crate) fn gate_log(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let task = crate::req_str(args, "task")?;
+    let max = match args.get("max_bytes") {
+        None | Some(Value::Null) => GATE_LOG_BYTES,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("max_bytes must be a positive whole number")?
+            .min(GATE_LOG_MAX),
+    };
+    let root = resolve(op, args, false)?;
+    let board = crate::operator_tools::Board::open(&root)?;
+    let tail = jg_core::gate::summary::tail_log(&board.root, &task, max)
+        .ok_or_else(|| format!("no gate log for task {task}"))?;
+    Ok(pretty(&json!({
+        "task": task,
+        "path": tail.path,
+        "bytes": tail.bytes,
+        "truncated": tail.truncated,
+        "text": jg_hook::security::redact(&tail.text),
+    })))
 }

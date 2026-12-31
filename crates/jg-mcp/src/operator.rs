@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, Target};
 pub use crate::operator_confirm::{Ask, Broker, ConfirmFn, Verdict};
-pub use crate::operator_events::EventsState;
+pub use crate::operator_events::{EventsState, Subs};
 
 /// Every operator tool: the project and board tools, then the candi tools.
 pub fn tool_defs_all() -> Vec<ToolSpec> {
@@ -673,6 +673,8 @@ pub struct Operator<'a> {
     pub(crate) touched: RefCell<Option<PathBuf>>,
     /// `events_wait` cursors.
     pub(crate) events: RefCell<EventsState>,
+    /// `events/subscribe` subscriptions of this connection.
+    pub(crate) subs: RefCell<Subs>,
     /// Asks the user in candi; `None`: nobody can answer (denied).
     pub confirmer: Option<ConfirmFn<'a>>,
     /// The MCP client's name (`initialize` clientInfo), shown in prompts.
@@ -711,6 +713,7 @@ impl<'a> Operator<'a> {
             poll: std::time::Duration::from_millis(500),
             touched: RefCell::new(None),
             events: RefCell::new(EventsState::default()),
+            subs: RefCell::new(Subs::default()),
             confirmer: None,
             client: RefCell::new(client),
             granted: RefCell::new(Default::default()),
@@ -1051,11 +1054,21 @@ impl<'a> Operator<'a> {
                 let version = requested
                     .filter(|v| crate::PROTOCOL_VERSIONS.contains(v))
                     .unwrap_or(crate::PROTOCOL_VERSIONS[0]);
+                let push = params
+                    .pointer("/capabilities/experimental")
+                    .and_then(|x| x.get(crate::operator_events::EVENTS_CAPABILITY))
+                    .is_some_and(Value::is_object);
+                self.subs.borrow_mut().push = push;
+                let mut caps = json!({"tools": {}});
+                if push {
+                    caps["experimental"] =
+                        json!({ crate::operator_events::EVENTS_CAPABILITY: {"push": true} });
+                }
                 ok_reply(
                     rpc_id,
                     json!({
                         "protocolVersion": version,
-                        "capabilities": {"tools": {}},
+                        "capabilities": caps,
                         "serverInfo": {"name": "jonggrang-operator", "version": env!("CARGO_PKG_VERSION")},
                         "instructions": self.instructions(),
                         "jonggrang": self.grant(),
@@ -1063,6 +1076,17 @@ impl<'a> Operator<'a> {
                 )
             }
             "ping" => ok_reply(rpc_id, json!({})),
+            "events/subscribe" | "events/unsubscribe" => {
+                let r = if method == "events/subscribe" {
+                    crate::operator_events::subscribe(self, &params)
+                } else {
+                    crate::operator_events::unsubscribe(self, &params)
+                };
+                match r {
+                    Ok(v) => ok_reply(rpc_id, v),
+                    Err((code, msg)) => error_reply(rpc_id, code, &jg_hook::security::redact(&msg)),
+                }
+            }
             "tools/list" => ok_reply(rpc_id, json!({ "tools": list_tools_for(&self.cfg) })),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
@@ -1106,7 +1130,9 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Serve JSON-RPC until EOF on `input`.
+    /// Serve JSON-RPC until EOF on `input`. Subscriptions are looked at
+    /// once after each message (a blocking reader cannot wait for both);
+    /// [`Operator::serve_channel`] pushes while the client is quiet.
     pub fn serve(&self, input: &mut dyn BufRead, output: &mut dyn Write) -> std::io::Result<()> {
         let mut line = String::new();
         loop {
@@ -1114,23 +1140,71 @@ impl<'a> Operator<'a> {
             if input.read_line(&mut line)? == 0 {
                 return Ok(());
             }
-            let text = line.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let reply = match serde_json::from_str::<Value>(text) {
-                Ok(msg) => self.handle(msg),
-                Err(e) => Some(error_reply(
-                    Value::Null,
-                    PARSE_ERROR,
-                    &format!("parse error: {e}"),
-                )),
+            self.serve_line(&line, output)?;
+        }
+    }
+
+    /// Serve JSON-RPC lines from `input` (a reader thread's channel) until
+    /// it closes. While subscriptions exist it waits at most
+    /// [`Operator::poll`] for a message and pushes their events between
+    /// messages.
+    pub fn serve_channel(
+        &self,
+        input: &std::sync::mpsc::Receiver<String>,
+        output: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            let line = if self.subs.borrow().active() {
+                match input.recv_timeout(self.poll) {
+                    Ok(l) => Some(l),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            } else {
+                match input.recv() {
+                    Ok(l) => Some(l),
+                    Err(_) => return Ok(()),
+                }
             };
-            if let Some(reply) = reply {
-                writeln!(output, "{reply}")?;
-                output.flush()?;
+            match line {
+                Some(l) => self.serve_line(&l, output)?,
+                None => self.push(output)?,
             }
         }
+    }
+
+    /// Handle one line, write its reply, then push subscription events.
+    fn serve_line(&self, line: &str, output: &mut dyn Write) -> std::io::Result<()> {
+        let text = line.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        let reply = match serde_json::from_str::<Value>(text) {
+            Ok(msg) => self.handle(msg),
+            Err(e) => Some(error_reply(
+                Value::Null,
+                PARSE_ERROR,
+                &format!("parse error: {e}"),
+            )),
+        };
+        if let Some(reply) = reply {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
+        }
+        self.push(output)
+    }
+
+    /// Write the subscriptions' pending notifications.
+    fn push(&self, output: &mut dyn Write) -> std::io::Result<()> {
+        if !self.subs.borrow().active() {
+            return Ok(());
+        }
+        for n in crate::operator_events::pump(self) {
+            writeln!(output, "{}", jg_hook::security::redact(&n.to_string()))?;
+            output.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -1185,8 +1259,24 @@ pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
     let op = Operator::new(cfg, &run_cli)
         .with_confirmer(&ask)
         .with_notifier(&notify);
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
+    // stdin is read on its own thread so the serve loop can push
+    // subscription events while the client is quiet.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
     let mut output = std::io::stdout();
-    op.serve(&mut input, &mut output)
+    op.serve_channel(&rx, &mut output)
 }

@@ -198,13 +198,25 @@
       {
         "fields": "project, seq, at, task?, agent?, data?",
         "kind": "task.*, review.*, agent.*, lease.*",
-        "notes": "The project's ledger events as `jonggrang events --json` shows them.",
+        "notes": "The project's ledger events as `jonggrang events --json` shows them. data.delta is the state the event's write left behind: {task (id, title, status, assignee, role, paths, deps, updated_at; null when deleted), leases (that task's: glob, holder, acquired_at), agent (id, name, role, kind, status, pane_id, context_used, last_seen; when the event names one)}, so a client need not re-read team_status.",
+        "source": "ledger"
+      },
+      {
+        "fields": "project, seq, at, task?, agent?, data?",
+        "kind": "ci.*",
+        "notes": "The project's CI watch: ci.watch (a pushed commit is watched: sha, branch), ci.run (a workflow run's state), ci.settled (every run of sha finished), ci.fix (a fix task was added for a red run), ci.limit (the fix limit was hit).",
+        "source": "ledger"
+      },
+      {
+        "fields": "project, seq, at, task?, agent?, data?",
+        "kind": "notify.*",
+        "notes": "notify.sent: a notification the board sent the user (its toast): data {kinds, title, channel, results (channel → sent / not sent: why)}.",
         "source": "ledger"
       },
       {
         "fields": "project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?}",
         "kind": "operator.call",
-        "notes": "One operator tool call (events_wait's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device.",
+        "notes": "One operator tool call (events_wait's and events_history's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device.",
         "source": "ledger"
       }
     ],
@@ -281,9 +293,9 @@
       "methods": [
         {
           "method": "initialize",
-          "notes": "An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged.",
+          "notes": "An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged. A client that sends capabilities.experimental[\"jonggrang/events\"] = {} opts in to server push: the reply advertises it and events/subscribe is accepted.",
           "params": "{protocolVersion, capabilities, clientInfo: {name, version}}",
-          "result": "{protocolVersion, capabilities: {tools: {}}, serverInfo: {name, version}, instructions}"
+          "result": "{protocolVersion, capabilities: {tools: {}, experimental?: {\"jonggrang/events\": {push: true}}}, serverInfo: {name, version}, instructions}"
         },
         {
           "method": "notifications/initialized",
@@ -296,6 +308,24 @@
           "notes": "",
           "params": "none",
           "result": "{}"
+        },
+        {
+          "method": "events/subscribe",
+          "notes": "Push opt-in only (else a JSON-RPC error -32601). Subscribes to events_wait's events with its filters: the server then sends notifications/jonggrang/events whenever some pass. subscription is the client's id for it (the server assigns s<n> when absent); with a known cursor the events since it come first, an unknown one sets reset: true. At most 8 per connection (-32602 past that, for a duplicate id or a bad filter).",
+          "params": "{subscription?, cursor?, project?, projects?, kinds?, pane?}",
+          "result": "{subscription, cursor, reset?}"
+        },
+        {
+          "method": "events/unsubscribe",
+          "notes": "Ends a subscription; -32602 for an unknown one.",
+          "params": "{subscription}",
+          "result": "{}"
+        },
+        {
+          "method": "notifications/jonggrang/events",
+          "notes": "Sent by the server for a subscription, between replies: events and cursor exactly as events_wait returns them (the cursor works for events_wait too). Polled every 500 ms while subscriptions exist; not while a tools/call runs.",
+          "params": "{subscription, cursor, events, reset?}",
+          "result": "none (a server notification)"
         },
         {
           "method": "tools/list",
@@ -2874,7 +2904,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         "errors": [
           "output needs pane: the pane whose output to match"
         ],
@@ -2904,6 +2934,13 @@
             "project": {
               "description": "Only events of this project (name or root path).",
               "type": "string"
+            },
+            "projects": {
+              "description": "Only events of these projects (names or root paths); with project, of any of them.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "timeout": {
               "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once.",
@@ -2943,6 +2980,123 @@
                 "task": "login-form"
               }
             ]
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.",
+        "errors": [
+          "n must be a positive whole number",
+          "events_history takes no pane: it returns ledger and host events"
+        ],
+        "group": "watching",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "kinds": {
+              "description": "Only these kinds or kind prefixes, e.g. [\"task\", \"ci\"].",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "n": {
+              "description": "How many events. Default 50, at most 500.",
+              "type": "integer"
+            },
+            "project": {
+              "description": "Only events of this project (name or root path).",
+              "type": "string"
+            },
+            "projects": {
+              "description": "Only events of these projects (names or root paths).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "events_history",
+        "result": {
+          "content": "json",
+          "description": "`{events: [...]}`: the last `n` events of the projects in scope, oldest first, in events_wait's shapes: ledger events (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own operator.call entries left out) and host events (host.*) the operator may see. No cursor: start events_wait or events/subscribe without one to go on from now.",
+          "example": {
+            "events": [
+              {
+                "agent": "a2",
+                "at": 1798786100,
+                "kind": "task.claimed",
+                "project": "/home/me/code/app",
+                "seq": 410,
+                "task": "login-form"
+              },
+              {
+                "at_ms": 1798786150000,
+                "client": "an MCP client",
+                "kind": "host.notify",
+                "title": "Build done"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.",
+        "errors": [
+          "no gate log for task <id>",
+          "max_bytes must be a positive whole number"
+        ],
+        "group": "board",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "max_bytes": {
+              "description": "Read at most this much of the log's end. Default 65536, at most 524288.",
+              "type": "integer"
+            },
+            "project": {
+              "description": "Project name or root path. Optional when only one project is in scope.",
+              "type": "string"
+            },
+            "task": {
+              "description": "Task id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "gate_log",
+        "result": {
+          "content": "json",
+          "description": "`{task, path, bytes, truncated, text}`: the end of the task's newest gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the whole log's size, `truncated` when only the last `max_bytes` (from a line start) are in `text`. Secrets in `text` are redacted.",
+          "example": {
+            "bytes": 1834,
+            "path": ".jonggrang/gates/login-form-2.log",
+            "task": "login-form",
+            "text": "$ npm test\n1 failing\n",
+            "truncated": false
           }
         }
       },

@@ -385,7 +385,7 @@ The device's mode on B picks the tool set, as in [Modes](#modes):
 
 | Device mode on B | Operator tools |
 |---|---|
-| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
+| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
 | `control` | every tool but `candi_call`; the risky ones wait for a confirm on B |
 | `full` | every tool, no confirm (`candi_call` only with `operator.candi_call: true` in B's global team file). Note that `full` also allows a shell and the ssh stream on B, not bound by the scope ([Tunnel: Modes in practice](tunnel.md#modes-in-practice)) |
 
@@ -515,7 +515,7 @@ not built.
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
 | `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
@@ -607,6 +607,7 @@ then watch the team with `team_status` and `events_wait`.
 | | `compact` | `action`: `on`, `off` or `status` (default) (`compact`) |
 | | `branch` | `action`: `list` (default), `show` (`name`: one row of `branch list`), `create` (`name`: a branch team in the operator's session), `close` (`name`, `push` true/false; **confirm** in control mode) |
 | | `report` | the session report since the last `up` (`report`); `since`, `all` |
+| | `gate_log` | `task`, `max_bytes` (default 64 KiB, at most 512 KiB): the end of the task's newest gate log (`{task, path, bytes, truncated, text}`, cut at a line start, secrets redacted), e.g. why a task failed its gate |
 | candi | `workspace_list`, `workspace_focus` | workspaces in scope (id, label, counts, project); focus one |
 | | `workspace_close` | close a workspace and its panes; **confirm** in control mode |
 | | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
@@ -622,6 +623,7 @@ then watch the team with `team_status` and `events_wait`.
 | | `layout_apply` | `tab` and `preset` (like `jonggrang layout`), or tab `apply` / `reset` |
 | | `notify` | `title`, `body`: a candi toast |
 | watching | `events_wait` | see [Watching](#watching) |
+| | `events_history` | `n` (default 50, at most 500), `project` / `projects`, `kinds`: the last ledger and host events in scope, oldest first; see [History](#history) |
 | files | `diff` | the working-tree diff against HEAD, or `task`: that task's changeset; `max_bytes` (default 64 KiB, at most 512 KiB) |
 | | `files_read` | `path` inside the project; `max_bytes` as above. Env files, credentials, the bot store and `local-mcp.toml` are refused, also through a symlink |
 | | `files_list` | `path` (a folder, default the root), `depth` (default 1, at most 8), `include_hidden`, `offset`/`limit` (default 500, at most 2000): entries, folders first, with `type`, `size`, `mtime` (Unix seconds), `git` (git's two-letter status, `??` untracked) and `git_changed` on a folder holding a change. `.git` and secret files are left out; the walk stops at 20000 entries (`capped`) |
@@ -677,11 +679,17 @@ starts now.
   different projects never see each other's notifies or confirms); a
   whole-session operator sees them all.
 - Board events of the projects in scope, behind the same cursor: the
-  ledger's `task.*`, `review.*`, `agent.*`, `lease.*` and `operator.*`
-  events (state changes, approvals, agents joining and leaving, leases
-  taken and released, operator actions). `events_wait`'s own
-  `operator.call` entries are left out, so a wait never wakes the next.
-- Filters: `project`, `kinds` (kinds or prefixes, e.g. `["task",
+  ledger's `task.*`, `review.*`, `agent.*`, `lease.*`, `operator.*`,
+  `ci.*` and `notify.*` events (state changes, approvals, agents joining
+  and leaving, leases taken and released, operator actions, the CI watch,
+  `notify.sent`: a toast the board sent the user). `events_wait`'s and
+  `events_history`'s own `operator.call` entries are left out, so a wait
+  never wakes the next. `task.*`, `review.*`, `agent.*` and `lease.*`
+  events carry `data.delta`: the task row, its leases and the agent row
+  as the event's write left them, so a client can update its board
+  without calling `team_status` again.
+- Filters: `project` and/or `projects` (a list: events of any of them),
+  `kinds` (kinds or prefixes, e.g. `["task",
   "pane.agent_status_changed"]`), `pane`, and `output` (a regular
   expression; needs `pane`): waits until that pane's output matches
   (`pane.output_matched`, through candi's `pane.wait_for_output`).
@@ -694,6 +702,44 @@ not reported.
 
 Every event kind and its fields are listed in the
 [API reference](api.md#events).
+
+### Push (events/subscribe)
+
+A client can have the same events pushed instead of long-polling. It
+opts in at `initialize` with
+`capabilities.experimental["jonggrang/events"] = {}`; the reply then
+carries `capabilities.experimental["jonggrang/events"] = {"push": true}`
+and two more JSON-RPC methods work:
+
+- `events/subscribe` `{subscription?, cursor?, project?, projects?,
+  kinds?, pane?}` → `{subscription, cursor, reset?}`. `subscription` is
+  the client's id for it (the server assigns `s1`, `s2`, … when absent).
+  With a cursor the events since it come first; an unknown cursor starts
+  now with `reset: true`. At most 8 subscriptions per connection.
+- `events/unsubscribe` `{subscription}` → `{}`.
+
+While subscriptions exist the server looks every half second (not while a
+`tools/call` runs) and sends one notification per subscription with
+events:
+
+```json
+{"jsonrpc": "2.0", "method": "notifications/jonggrang/events",
+ "params": {"subscription": "s1", "cursor": "c7", "events": [{"kind": "task.done", "project": "/home/me/code/app", "seq": 412, "at": 1798786100, "task": "login-form"}]}}
+```
+
+The events and cursors are `events_wait`'s: a notification's cursor works
+for `events_wait` too. Without the opt-in `events/subscribe` is a JSON-RPC
+error (-32601); a bad filter, a duplicate id, a ninth subscription or an
+unknown id to unsubscribe is -32602. `events_wait` keeps working either
+way.
+
+### History
+
+`events_history` returns the last `n` events (default 50, at most 500)
+of the projects in scope, oldest first: the ledger's board events as
+above and the host events this operator may see, in the same shapes. It
+has no cursor; start `events_wait` or `events/subscribe` without one to
+go on from now. Filters: `project`, `projects`, `kinds`.
 
 ## candi_call
 

@@ -59,6 +59,8 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "layout_apply",
     "notify",
     "events_wait",
+    "events_history",
+    "gate_log",
     "diff",
     "files_read",
     "candi_call",
@@ -271,6 +273,23 @@ int jg_op_task_cancel(jg_client *c, const jg_task_cancel_args *a, const char **t
     jg_jw_kstr(&w, "task", a->task);
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_kstr(&w, "replaced_by", a->replaced_by);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_gate_log(jg_client *c, const jg_gate_log_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->task) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "gate_log");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "task", a->task);
+    if (a->max_bytes || a->has_max_bytes) {
+        jg_jw_kint(&w, "max_bytes", a->max_bytes);
+    }
+    jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -922,12 +941,30 @@ int jg_op_events_wait(jg_client *c, const jg_events_wait_args *a, const char **t
         jg_jw_kstr(&w, "output", a->output);
         jg_jw_kstr(&w, "pane", a->pane);
         jg_jw_kstr(&w, "project", a->project);
+        strs(&w, "projects", a->projects);
         if (a->timeout || a->has_timeout) {
             jg_jw_kint(&w, "timeout", a->timeout);
         }
     }
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, ((a && a->timeout > 0 ? (uint32_t)a->timeout : 30u) * 1000u + 15000u), text, len);
+}
+
+int jg_op_events_history(jg_client *c, const jg_events_history_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "events_history");
+    jg_jw_open(&w, '{');
+    if (a) {
+        strs(&w, "kinds", a->kinds);
+        if (a->n || a->has_n) {
+            jg_jw_kint(&w, "n", a->n);
+        }
+        jg_jw_kstr(&w, "project", a->project);
+        strs(&w, "projects", a->projects);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
 }
 
 /* --- files --- */

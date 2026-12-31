@@ -88,6 +88,8 @@ fn read_only_lists_only_read_tools() {
             "pane_list",
             "pane_read",
             "events_wait",
+            "events_history",
+            "gate_log",
             "diff",
             "files_read",
             "files_list",

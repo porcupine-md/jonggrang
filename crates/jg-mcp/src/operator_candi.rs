@@ -476,6 +476,8 @@ pub fn defs() -> Vec<ToolSpec> {
             "notify", "Show a candi notification (toast) to the user.",
             json!({"title": prop("Title."), "body": prop("Body text.")}), &["title"])),
         spec("events_wait", true, crate::operator_events::def()),
+        spec("events_history", true, crate::operator_events::history_def()),
+        spec("gate_log", true, crate::operator_events::gate_log_def()),
         spec("diff", true, tool(
             "diff",
             "A project's working-tree diff against HEAD, or with task the diff of everything that task touched. Size-limited.",
@@ -663,6 +665,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             out
         })(),
         "events_wait" => crate::operator_events::wait(op, args),
+        "events_history" => crate::operator_events::history(op, args),
+        "gate_log" => crate::operator_events::gate_log(op, args),
         "diff" => crate::operator_files::diff(op, args),
         "files_read" => crate::operator_files::read(op, args),
         "candi_call" => candi_call(op, args),

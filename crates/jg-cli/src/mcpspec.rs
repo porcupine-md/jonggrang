@@ -607,7 +607,7 @@ pub fn api_md() -> String {
             cell(str_of(e, "meaning"))
         );
     }
-    o.push_str("\n## Events\n\n`events_wait` returns events as JSON objects with a `kind` and the fields below (`?`: optional). Filter them with its `kinds` argument. `source` says where they come from: `candi` (the session's terminal workspace), `host` (the operator connections of the session) or `ledger` (a project's ledger).\n\n| Kind | Source | Fields | Notes |\n|---|---|---|---|\n");
+    o.push_str("\n## Events\n\n`events_wait`, `events_history` and push notifications (`notifications/jonggrang/events`, after `events/subscribe`) return events as JSON objects with a `kind` and the fields below (`?`: optional). Filter them with its `kinds` argument. `source` says where they come from: `candi` (the session's terminal workspace), `host` (the operator connections of the session) or `ledger` (a project's ledger).\n\n| Kind | Source | Fields | Notes |\n|---|---|---|---|\n");
     for e in op["events"].as_array().into_iter().flatten() {
         let _ = writeln!(
             o,

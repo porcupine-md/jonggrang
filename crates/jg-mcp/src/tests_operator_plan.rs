@@ -436,3 +436,259 @@ fn events_wait_merges_the_ledgers_events_behind_one_cursor() {
     let quiet = wait(json!({"timeout": 0, "cursor": next, "project": proj}));
     assert_eq!(quiet["events"], json!([]), "{quiet}");
 }
+
+// ---- t27: projects filter, ci./notify., events_history, gate_log, push ----
+
+fn empty_candi(m: &str, _: Value) -> Result<Value, String> {
+    Ok(match m {
+        "workspace.list" => json!({"workspaces": []}),
+        "tab.list" => json!({"tabs": []}),
+        "pane.list" => json!({"panes": []}),
+        _ => json!({}),
+    })
+}
+
+fn kinds_of(v: &Value) -> Vec<String> {
+    v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn events_wait_filters_by_a_list_of_projects_and_forwards_ci_and_notify() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b, c) = (
+        project(d.path(), "alpha"),
+        project(d.path(), "beta"),
+        project(d.path(), "gamma"),
+    );
+    let cli = Cli::new();
+    let run = |x: &[String]| cli.run(x);
+    let op = Operator::new(cfg(Mode::Full, vec![a.clone(), b.clone(), c.clone()]), &run)
+        .with_candi(&empty_candi);
+    let wait = |x: Value| -> Value {
+        serde_json::from_str(&op.call("events_wait", &args(x)).unwrap()).unwrap()
+    };
+    let (pa, pb) = (a.display().to_string(), b.display().to_string());
+    let filt = json!({"timeout": 0, "project": pa, "projects": [pb]});
+    let cur = wait(filt.clone())["cursor"].as_str().unwrap().to_string();
+    for (root, kind) in [
+        (&a, "ci.run"),
+        (&b, "notify.sent"),
+        (&c, "task.added"),
+        (&a, "link.sent"),
+    ] {
+        jg_core::SqliteLedger::open(root)
+            .unwrap()
+            .emit(kind, None, Some("a2"), json!({}))
+            .unwrap();
+    }
+    let mut next = filt;
+    next["cursor"] = json!(cur);
+    let got = wait(next);
+    let mut kinds = kinds_of(&got);
+    kinds.sort();
+    // gamma is filtered out; link.sent is not a board kind.
+    assert_eq!(kinds, ["ci.run", "notify.sent"], "{got}");
+    // An unknown project in the list is refused like project.
+    let err = op
+        .call(
+            "events_wait",
+            &args(json!({"timeout": 0, "projects": ["/nope/none"]})),
+        )
+        .unwrap_err();
+    assert!(err.contains("no project"), "{err}");
+}
+
+#[test]
+fn events_history_returns_the_last_events_oldest_first() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let log = d.path().join("host/events.jsonl");
+    crate::operator_events::set_host_log(Some(log.clone()));
+    let cli = Cli::new();
+    let run = |x: &[String]| cli.run(x);
+    let op = Operator::new(cfg(Mode::Full, vec![p.clone()]), &run).with_candi(&empty_candi);
+    let l = jg_core::SqliteLedger::open(&p).unwrap();
+    for k in ["task.added", "link.sent", "task.claimed", "ci.run"] {
+        l.emit(k, Some("t1"), Some("a2"), json!({})).unwrap();
+    }
+    // events_wait's own operator.call entry is left out.
+    op.call(
+        "events_wait",
+        &args(json!({"timeout": 0, "project": p.display().to_string()})),
+    )
+    .unwrap();
+    crate::operator_events::host_emit(
+        &log,
+        "notify",
+        json!({"title": "hi", "scope": {"projects": [p.display().to_string()]}}),
+    );
+    let hist = |x: Value| -> Value {
+        serde_json::from_str(&op.call("events_history", &args(x)).unwrap()).unwrap()
+    };
+    let all = hist(json!({}));
+    assert_eq!(
+        kinds_of(&all),
+        ["task.added", "task.claimed", "ci.run", "host.notify"],
+        "{all}"
+    );
+    assert!(all["events"][3].get("scope").is_none(), "{all}");
+    let two = hist(json!({"n": 2, "kinds": ["task"]}));
+    assert_eq!(kinds_of(&two), ["task.added", "task.claimed"], "{two}");
+    let last = hist(json!({"n": 1}));
+    assert_eq!(kinds_of(&last), ["host.notify"], "{last}");
+    // events_history's own calls do not show up either.
+    assert_eq!(
+        kinds_of(&hist(json!({"kinds": ["operator"]}))),
+        Vec::<String>::new()
+    );
+    assert!(op
+        .call("events_history", &args(json!({"n": 0})))
+        .unwrap_err()
+        .contains("positive"));
+    crate::operator_events::set_host_log(None);
+}
+
+#[test]
+fn gate_log_returns_the_redacted_tail_of_the_newest_log() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let cli = Cli::new();
+    let run = |x: &[String]| cli.run(x);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![p.clone()]), &run).with_candi(&empty_candi);
+    let missing = op
+        .call("gate_log", &args(json!({"task": "t1"})))
+        .unwrap_err();
+    assert!(missing.contains("no gate log for task t1"), "{missing}");
+    let secret = "hunter2hunter2";
+    let body = format!("line one\nline two\ndb postgres://app:{secret}@db/x\nfinal line\n");
+    jg_core::gate::summary::save_log(&p, "t1", "$ cargo test\n", body.as_bytes()).unwrap();
+    let v: Value =
+        serde_json::from_str(&op.call("gate_log", &args(json!({"task": "t1"}))).unwrap()).unwrap();
+    assert_eq!(v["task"], "t1");
+    assert!(
+        v["path"].as_str().unwrap().starts_with(".jonggrang/gates/"),
+        "{v}"
+    );
+    assert_eq!(v["truncated"], false);
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.contains("line one") && text.contains("final line"),
+        "{v}"
+    );
+    assert!(!text.contains(secret), "{v}");
+    let tail: Value = serde_json::from_str(
+        &op.call("gate_log", &args(json!({"task": "t1", "max_bytes": 15})))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tail["truncated"], true);
+    assert_eq!(tail["text"], "final line\n", "{tail}");
+}
+
+#[test]
+fn events_subscribe_needs_the_opt_in_and_pushes_notifications() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let cli = Cli::new();
+    let run = |x: &[String]| cli.run(x);
+    let init = |caps: Value| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": caps,
+                          "clientInfo": {"name": "t", "version": "0"}}})
+        .to_string()
+    };
+    let lines = |out: &[u8]| -> Vec<Value> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let proj = p.display().to_string();
+    let sub = json!({"jsonrpc": "2.0", "id": 2, "method": "events/subscribe",
+                     "params": {"subscription": "board", "project": proj, "kinds": ["lease"]}})
+    .to_string();
+
+    // Without the opt-in: no capability, subscribe is a JSON-RPC error.
+    let op = Operator::new(cfg(Mode::Full, vec![p.clone()]), &run).with_candi(&empty_candi);
+    let input = format!("{}\n{sub}\n", init(json!({})));
+    let mut out = vec![];
+    op.serve(&mut input.as_bytes(), &mut out).unwrap();
+    let r = lines(&out);
+    assert!(
+        r[0]["result"]["capabilities"].get("experimental").is_none(),
+        "{}",
+        r[0]
+    );
+    assert_eq!(r[1]["error"]["code"], crate::METHOD_NOT_FOUND, "{}", r[1]);
+
+    // With it: the reply advertises push; events come as notifications
+    // while the client is quiet.
+    let mut op = Operator::new(cfg(Mode::Full, vec![p.clone()]), &run).with_candi(&empty_candi);
+    op.poll = std::time::Duration::from_millis(10);
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let root = p.clone();
+    let first = init(json!({"experimental": {"jonggrang/events": {}}}));
+    let feeder = std::thread::spawn(move || {
+        let pace = std::time::Duration::from_millis(150);
+        tx.send(first).unwrap();
+        tx.send(sub.clone()).unwrap();
+        // A duplicate id is refused.
+        tx.send(sub).unwrap();
+        std::thread::sleep(pace);
+        let l = jg_core::SqliteLedger::open(&root).unwrap();
+        l.emit("task.added", Some("t9"), None, json!({})).unwrap();
+        l.emit(
+            "lease.released",
+            Some("t9"),
+            Some("a2"),
+            json!({"glob": "x/**"}),
+        )
+        .unwrap();
+        std::thread::sleep(pace * 2);
+        let unsub = json!({"jsonrpc": "2.0", "id": 4, "method": "events/unsubscribe",
+                           "params": {"subscription": "board"}});
+        tx.send(unsub.to_string()).unwrap();
+        let again = json!({"jsonrpc": "2.0", "id": 5, "method": "events/unsubscribe",
+                           "params": {"subscription": "board"}});
+        tx.send(again.to_string()).unwrap();
+    });
+    let mut out = vec![];
+    op.serve_channel(&rx, &mut out).unwrap();
+    feeder.join().unwrap();
+    let r = lines(&out);
+    assert_eq!(
+        r[0]["result"]["capabilities"]["experimental"]["jonggrang/events"]["push"], true,
+        "{}",
+        r[0]
+    );
+    assert_eq!(r[1]["result"]["subscription"], "board", "{}", r[1]);
+    assert!(r[1]["result"]["cursor"].as_str().unwrap().starts_with('c'));
+    assert_eq!(r[2]["error"]["code"], crate::INVALID_PARAMS, "{}", r[2]);
+    let method = crate::operator_events::EVENTS_NOTIFICATION;
+    let notes: Vec<&Value> = r.iter().filter(|m| m["method"] == method).collect();
+    assert_eq!(notes.len(), 1, "{r:?}");
+    let n = &notes[0]["params"];
+    assert_eq!(n["subscription"], "board");
+    assert_eq!(kinds_of(n), ["lease.released"], "{n}");
+    // The notification's cursor works for events_wait.
+    let cur = n["cursor"].as_str().unwrap();
+    let w: Value = serde_json::from_str(
+        &op.call("events_wait", &args(json!({"timeout": 0, "cursor": cur})))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(w.get("reset").is_none(), "{w}");
+    let replies: Vec<&Value> = r.iter().filter(|m| m.get("id").is_some()).collect();
+    let last = replies.len() - 1;
+    assert_eq!(replies[last - 1]["result"], json!({}), "{r:?}");
+    assert_eq!(
+        replies[last]["error"]["code"],
+        crate::INVALID_PARAMS,
+        "{r:?}"
+    );
+}

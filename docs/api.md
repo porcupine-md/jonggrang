@@ -118,9 +118,12 @@ One JSON-RPC 2.0 message per line (newline-delimited JSON), both directions, as 
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `initialize` | `{protocolVersion, capabilities, clientInfo: {name, version}}` | `{protocolVersion, capabilities: {tools: {}}, serverInfo: {name, version}, instructions}` | An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged. |
+| `initialize` | `{protocolVersion, capabilities, clientInfo: {name, version}}` | `{protocolVersion, capabilities: {tools: {}, experimental?: {"jonggrang/events": {push: true}}}, serverInfo: {name, version}, instructions}` | An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged. A client that sends capabilities.experimental["jonggrang/events"] = {} opts in to server push: the reply advertises it and events/subscribe is accepted. |
 | `notifications/initialized` | `none` | `none (a notification: no reply)` | Send it after initialize, as MCP clients do; the server ignores notifications. |
 | `ping` | `none` | `{}` |  |
+| `events/subscribe` | `{subscription?, cursor?, project?, projects?, kinds?, pane?}` | `{subscription, cursor, reset?}` | Push opt-in only (else a JSON-RPC error -32601). Subscribes to events_wait's events with its filters: the server then sends notifications/jonggrang/events whenever some pass. subscription is the client's id for it (the server assigns s<n> when absent); with a known cursor the events since it come first, an unknown one sets reset: true. At most 8 per connection (-32602 past that, for a duplicate id or a bad filter). |
+| `events/unsubscribe` | `{subscription}` | `{}` | Ends a subscription; -32602 for an unknown one. |
+| `notifications/jonggrang/events` | `{subscription, cursor, events, reset?}` | `none (a server notification)` | Sent by the server for a subscription, between replies: events and cursor exactly as events_wait returns them (the cursor works for events_wait too). Polled every 500 ms while subscriptions exist; not while a tools/call runs. |
 | `tools/list` | `none` | `{tools: [{name, description, inputSchema}]}` | Only the tools the server's mode allows. |
 | `tools/call` | `{name, arguments}` | `{content: [{type: "text", text}], isError}` | A refusal or failure is isError: true with the reason in text, never a JSON-RPC error. |
 
@@ -155,7 +158,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 
 ## Events
 
-`events_wait` returns events as JSON objects with a `kind` and the fields below (`?`: optional). Filter them with its `kinds` argument. `source` says where they come from: `candi` (the session's terminal workspace), `host` (the operator connections of the session) or `ledger` (a project's ledger).
+`events_wait`, `events_history` and push notifications (`notifications/jonggrang/events`, after `events/subscribe`) return events as JSON objects with a `kind` and the fields below (`?`: optional). Filter them with its `kinds` argument. `source` says where they come from: `candi` (the session's terminal workspace), `host` (the operator connections of the session) or `ledger` (a project's ledger).
 
 | Kind | Source | Fields | Notes |
 |---|---|---|---|
@@ -182,8 +185,10 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `host.notify` | host | title, body?, client, at_ms | A notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one). |
 | `host.confirm_pending` | host | id, tool, why, pane?, client, secs, at_ms | A control-mode action waits for the user's confirm in candi; secs is its timeout, pane the target pane id when the tool has one. Shown only when its project (the call's target, else the asking operator's allowlist) is in your scope; a whole-session operator sees every one. The call's arguments are never included. |
 | `host.confirm_resolved` | host | id, tool, outcome, at_ms | The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out. Same scope rule as host.confirm_pending. |
-| `task.*, review.*, agent.*, lease.*` | ledger | project, seq, at, task?, agent?, data? | The project's ledger events as `jonggrang events --json` shows them. |
-| `operator.call` | ledger | project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?} | One operator tool call (events_wait's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device. |
+| `task.*, review.*, agent.*, lease.*` | ledger | project, seq, at, task?, agent?, data? | The project's ledger events as `jonggrang events --json` shows them. data.delta is the state the event's write left behind: {task (id, title, status, assignee, role, paths, deps, updated_at; null when deleted), leases (that task's: glob, holder, acquired_at), agent (id, name, role, kind, status, pane_id, context_used, last_seen; when the event names one)}, so a client need not re-read team_status. |
+| `ci.*` | ledger | project, seq, at, task?, agent?, data? | The project's CI watch: ci.watch (a pushed commit is watched: sha, branch), ci.run (a workflow run's state), ci.settled (every run of sha finished), ci.fix (a fix task was added for a red run), ci.limit (the fix limit was hit). |
+| `notify.*` | ledger | project, seq, at, task?, agent?, data? | notify.sent: a notification the board sent the user (its toast): data {kinds, title, channel, results (channel → sent / not sent: why)}. |
+| `operator.call` | ledger | project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?} | One operator tool call (events_wait's and events_history's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device. |
 
 ## Tools
 
@@ -246,6 +251,8 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`layout_apply`](#layout_apply) | candi | `control`, `full` | never |
 | [`notify`](#notify) | candi | `control`, `full` | never |
 | [`events_wait`](#events_wait) | watching | `read-only`, `control`, `full` | never |
+| [`events_history`](#events_history) | watching | `read-only`, `control`, `full` | never |
+| [`gate_log`](#gate_log) | board | `read-only`, `control`, `full` | never |
 | [`diff`](#diff) | files | `read-only`, `control`, `full` | never |
 | [`files_read`](#files_read) | files | `read-only`, `control`, `full` | never |
 | [`candi_call`](#candi_call) | raw | `full` (listed only with operator.candi_call: true and mode full) | never |
@@ -693,6 +700,43 @@ Drop a task that is no longer needed: its leases are released, its agent goes id
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app","reason":"the form needs validation","task":"login-form"},"name":"task_cancel"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"⊘ login-form cancelled (was running); 1 lease(s) released.","type":"text"}],"isError":false}}
 ```
+
+### `gate_log`
+
+The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `max_bytes` | integer |  | Read at most this much of the log's end. Default 65536, at most 524288. |
+| `project` | string |  | Project name or root path. Optional when only one project is in scope. |
+| `task` | string | yes | Task id. |
+
+**Result** (json): `{task, path, bytes, truncated, text}`: the end of the task's newest gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the whole log's size, `truncated` when only the last `max_bytes` (from a line start) are in `text`. Secrets in `text` are redacted.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app","task":"login-form"},"name":"gate_log"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"bytes\": 1834,\n  \"path\": \".jonggrang/gates/login-form-2.log\",\n  \"task\": \"login-form\",\n  \"text\": \"$ npm test\\n1 failing\\n\",\n  \"truncated\": false\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "bytes": 1834,
+  "path": ".jonggrang/gates/login-form-2.log",
+  "task": "login-form",
+  "text": "$ npm test\n1 failing\n",
+  "truncated": false
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no gate log for task <id>`
+- `max_bytes must be a positive whole number`
 
 ## agents
 
@@ -1918,7 +1962,7 @@ Long-poll for what changed.
 
 ### `events_wait`
 
-Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
@@ -1930,6 +1974,7 @@ Wait (long-poll) for what changed since `cursor`: candi events (workspace.create
 | `output` | string |  | With pane: wait until the pane's recent output matches this regular expression (pane.output_matched). |
 | `pane` | string |  | Only events of this pane. |
 | `project` | string |  | Only events of this project (name or root path). |
+| `projects` | array of string |  | Only events of these projects (names or root paths); with project, of any of them. |
 | `timeout` | integer |  | Seconds to wait for an event. Default 30, at most 60; 0 returns at once. |
 
 **Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
@@ -1969,6 +2014,55 @@ The result text, parsed:
 Errors besides the [common ones](#common-errors):
 
 - `output needs pane: the pane whose output to match`
+
+### `events_history`
+
+The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `kinds` | array of string |  | Only these kinds or kind prefixes, e.g. ["task", "ci"]. |
+| `n` | integer |  | How many events. Default 50, at most 500. |
+| `project` | string |  | Only events of this project (name or root path). |
+| `projects` | array of string |  | Only events of these projects (names or root paths). |
+
+**Result** (json): `{events: [...]}`: the last `n` events of the projects in scope, oldest first, in events_wait's shapes: ledger events (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own operator.call entries left out) and host events (host.*) the operator may see. No cursor: start events_wait or events/subscribe without one to go on from now.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"events_history"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"events\": [\n    {\n      \"agent\": \"a2\",\n      \"at\": 1798786100,\n      \"kind\": \"task.claimed\",\n      \"project\": \"/home/me/code/app\",\n      \"seq\": 410,\n      \"task\": \"login-form\"\n    },\n    {\n      \"at_ms\": 1798786150000,\n      \"client\": \"an MCP client\",\n      \"kind\": \"host.notify\",\n      \"title\": \"Build done\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "events": [
+    {
+      "agent": "a2",
+      "at": 1798786100,
+      "kind": "task.claimed",
+      "project": "/home/me/code/app",
+      "seq": 410,
+      "task": "login-form"
+    },
+    {
+      "at_ms": 1798786150000,
+      "client": "an MCP client",
+      "kind": "host.notify",
+      "title": "Build done"
+    }
+  ]
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `n must be a positive whole number`
+- `events_history takes no pane: it returns ledger and host events`
 
 ## files
 

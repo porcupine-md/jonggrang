@@ -2773,7 +2773,7 @@ impl Call<'_, NotifyArgs> {
     }
 }
 
-/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct EventsWaitArgs {
@@ -2792,6 +2792,9 @@ pub struct EventsWaitArgs {
     /// Only events of this project (name or root path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Only events of these projects (names or root paths); with project, of any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
     /// Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
@@ -2827,6 +2830,11 @@ impl EventsWaitArgs {
     /// Sets `project`: Only events of this project (name or root path).
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
+        self
+    }
+    /// Sets `projects`: Only events of these projects (names or root paths); with project, of any of them.
+    pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.projects = Some(projects.into_iter().map(Into::into).collect());
         self
     }
     /// Sets `timeout`: Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
@@ -2868,9 +2876,146 @@ impl Call<'_, EventsWaitArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
+    /// Sets `projects`: Only events of these projects (names or root paths); with project, of any of them.
+    pub fn projects(self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.map(|p| p.projects(projects))
+    }
     /// Sets `timeout`: Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
     pub fn timeout(self, timeout: u64) -> Self {
         self.map(|p| p.timeout(timeout))
+    }
+}
+
+/// The arguments of `events_history` (watching): The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct EventsHistoryArgs {
+    /// Only these kinds or kind prefixes, e.g. \["task", "ci"\].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    /// How many events. Default 50, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    /// Only events of this project (name or root path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Only events of these projects (names or root paths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
+}
+
+impl EventsHistoryArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        EventsHistoryArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `kinds`: Only these kinds or kind prefixes, e.g. \["task", "ci"\].
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    /// Sets `n`: How many events. Default 50, at most 500.
+    pub fn n(mut self, n: u64) -> Self {
+        self.n = Some(n);
+        self
+    }
+    /// Sets `project`: Only events of this project (name or root path).
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `projects`: Only events of these projects (names or root paths).
+    pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.projects = Some(projects.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+impl Tool for EventsHistoryArgs {
+    const NAME: &'static str = "events_history";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, EventsHistoryArgs> {
+    /// Sets `kinds`: Only these kinds or kind prefixes, e.g. \["task", "ci"\].
+    pub fn kinds(self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.map(|p| p.kinds(kinds))
+    }
+    /// Sets `n`: How many events. Default 50, at most 500.
+    pub fn n(self, n: u64) -> Self {
+        self.map(|p| p.n(n))
+    }
+    /// Sets `project`: Only events of this project (name or root path).
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `projects`: Only events of these projects (names or root paths).
+    pub fn projects(self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.map(|p| p.projects(projects))
+    }
+}
+
+/// The arguments of `gate_log` (board): The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateLogArgs {
+    /// Task id.
+    pub task: String,
+    /// Read at most this much of the log's end. Default 65536, at most 524288.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// Project name or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl GateLogArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(task: impl Into<String>) -> Self {
+        GateLogArgs {
+            task: task.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `max_bytes`: Read at most this much of the log's end. Default 65536, at most 524288.
+    pub fn max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for GateLogArgs {
+    const NAME: &'static str = "gate_log";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, GateLogArgs> {
+    /// Sets `max_bytes`: Read at most this much of the log's end. Default 65536, at most 524288.
+    pub fn max_bytes(self, max_bytes: u64) -> Self {
+        self.map(|p| p.max_bytes(max_bytes))
+    }
+    /// Sets `project`: Project name or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
     }
 }
 
@@ -3798,6 +3943,13 @@ impl<'a> Tools<'a> {
         Call::new(self.op, TaskCancelArgs::new(reason, task))
     }
 
+    /// `gate_log`: The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.
+    ///
+    /// Modes: read-only, control, full. Optional: `max_bytes`, `project`.
+    pub fn gate_log(&self, task: impl Into<String>) -> Call<'a, GateLogArgs> {
+        Call::new(self.op, GateLogArgs::new(task))
+    }
+
     // --- agents: One project's agents: size the team and prompt agents. ---
 
     /// `agent_add`: Add an agent to a project's running team.
@@ -4108,11 +4260,18 @@ impl<'a> Tools<'a> {
 
     // --- watching: Long-poll for what changed. ---
 
-    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
     ///
-    /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `timeout`.
+    /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `projects`, `timeout`.
     pub fn events_wait(&self) -> Call<'a, EventsWaitArgs> {
         Call::new(self.op, EventsWaitArgs::new())
+    }
+
+    /// `events_history`: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+    ///
+    /// Modes: read-only, control, full. Optional: `kinds`, `n`, `project`, `projects`.
+    pub fn events_history(&self) -> Call<'a, EventsHistoryArgs> {
+        Call::new(self.op, EventsHistoryArgs::new())
     }
 
     // --- files: Diffs, files, folder listings and search of a project in scope, size-limited. ---
@@ -4725,9 +4884,29 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "watching",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["cursor", "kinds", "output", "pane", "project", "timeout"],
+        args: &[
+            "cursor", "kinds", "output", "pane", "project", "projects", "timeout",
+        ],
         required: &[],
         output: "EventsPage",
+    },
+    ToolInfo {
+        name: "events_history",
+        group: "watching",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["kinds", "n", "project", "projects"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "gate_log",
+        group: "board",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["max_bytes", "project", "task"],
+        required: &["task"],
+        output: "Value",
     },
     ToolInfo {
         name: "diff",
@@ -4921,6 +5100,8 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "layout_apply" => LayoutApplyArgs::decode(text).map(|_| ()),
         "notify" => NotifyArgs::decode(text).map(|_| ()),
         "events_wait" => EventsWaitArgs::decode(text).map(|_| ()),
+        "events_history" => EventsHistoryArgs::decode(text).map(|_| ()),
+        "gate_log" => GateLogArgs::decode(text).map(|_| ()),
         "diff" => DiffArgs::decode(text).map(|_| ()),
         "files_read" => FilesReadArgs::decode(text).map(|_| ()),
         "candi_call" => CandiCallArgs::decode(text).map(|_| ()),

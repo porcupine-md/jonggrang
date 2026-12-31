@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 68
+#define JG_OP_TOOL_COUNT 70
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -120,6 +120,15 @@ typedef struct {
     const char *replaced_by; /* The task that replaces it, if any. */
 } jg_task_cancel_args;
 int jg_op_task_cancel(jg_client *c, const jg_task_cancel_args *a, const char **text, size_t *len);
+
+/* gate_log: The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate. Modes: read-only, control, full. */
+typedef struct {
+    const char *task; /* Task id. Required. */
+    long long max_bytes; /* Read at most this much of the log's end. Default 65536, at most 524288. Sent when nonzero or has_max_bytes is set. */
+    int has_max_bytes;
+    const char *project; /* Project name or root path. Optional when only one project is in scope. */
+} jg_gate_log_args;
+int jg_op_gate_log(jg_client *c, const jg_gate_log_args *a, const char **text, size_t *len);
 
 /* --- agents: One project's agents: size the team and prompt agents. --- */
 
@@ -440,17 +449,28 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
 
 /* --- watching: Long-poll for what changed. --- */
 
-/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Modes: read-only, control, full. */
+/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe). Modes: read-only, control, full. */
 typedef struct {
     const char *cursor; /* The cursor the previous call returned. */
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. NULL-terminated. */
     const char *output; /* With pane: wait until the pane's recent output matches this regular expression (pane.output_matched). */
     const char *pane; /* Only events of this pane. */
     const char *project; /* Only events of this project (name or root path). */
+    const char *const *projects; /* Only events of these projects (names or root paths); with project, of any of them. NULL-terminated. */
     long long timeout; /* Seconds to wait for an event. Default 30, at most 60; 0 returns at once. Sent when nonzero or has_timeout is set. */
     int has_timeout;
 } jg_events_wait_args;
 int jg_op_events_wait(jg_client *c, const jg_events_wait_args *a, const char **text, size_t *len);
+
+/* events_history: The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting. Modes: read-only, control, full. */
+typedef struct {
+    const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["task", "ci"]. NULL-terminated. */
+    long long n; /* How many events. Default 50, at most 500. Sent when nonzero or has_n is set. */
+    int has_n;
+    const char *project; /* Only events of this project (name or root path). */
+    const char *const *projects; /* Only events of these projects (names or root paths). NULL-terminated. */
+} jg_events_history_args;
+int jg_op_events_history(jg_client *c, const jg_events_history_args *a, const char **text, size_t *len);
 
 /* --- files: Diffs, files, folder listings and search of a project in scope, size-limited. --- */
 
