@@ -10,8 +10,9 @@ use serde_json::Value;
 use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};
 #[allow(unused_imports)]
 use super::{
-    BoardStatus, EventsPage, LayoutInfo, PaneList, ProjectList, SessionList, TabList, TaskDetail,
-    TaskSummary, WorkspaceList,
+    AgentLaunch, AgentStopped, BoardStatus, EventsPage, LayoutInfo, MemoryHit, MemoryView,
+    PaneList, ProjectList, PromptResult, ReviewQueue, SessionList, TabList, TaskDetail,
+    TaskSummary, TeamConfig, WorkspaceList,
 };
 use crate::error::Result;
 
@@ -856,12 +857,12 @@ impl AgentAddArgs {
 
 impl Tool for AgentAddArgs {
     const NAME: &'static str = "agent_add";
-    type Output = Value;
+    type Output = AgentLaunch;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -920,12 +921,12 @@ impl AgentStopArgs {
 
 impl Tool for AgentStopArgs {
     const NAME: &'static str = "agent_stop";
-    type Output = Value;
+    type Output = AgentStopped;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -964,12 +965,12 @@ impl AgentRestartArgs {
 
 impl Tool for AgentRestartArgs {
     const NAME: &'static str = "agent_restart";
-    type Output = Value;
+    type Output = AgentLaunch;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1019,12 +1020,12 @@ impl AgentPromptArgs {
 
 impl Tool for AgentPromptArgs {
     const NAME: &'static str = "agent_prompt";
-    type Output = Value;
+    type Output = PromptResult;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1036,6 +1037,47 @@ impl Call<'_, AgentPromptArgs> {
     /// Sets `wait`: Seconds to wait for a starting agent. Default 20.
     pub fn wait(self, wait: u64) -> Self {
         self.map(|p| p.wait(wait))
+    }
+}
+
+/// The arguments of `review_list` (reviews): A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ReviewListArgs {
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl ReviewListArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        ReviewListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for ReviewListArgs {
+    const NAME: &'static str = "review_list";
+    type Output = ReviewQueue;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, ReviewListArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
     }
 }
 
@@ -1190,12 +1232,12 @@ impl TaskRetryArgs {
 
 impl Tool for TaskRetryArgs {
     const NAME: &'static str = "task_retry";
-    type Output = Value;
+    type Output = TaskDetail;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1367,12 +1409,12 @@ impl MemorySearchArgs {
 
 impl Tool for MemorySearchArgs {
     const NAME: &'static str = "memory_search";
-    type Output = Value;
+    type Output = Vec<MemoryHit>;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1423,12 +1465,12 @@ impl MemoryGetArgs {
 
 impl Tool for MemoryGetArgs {
     const NAME: &'static str = "memory_get";
-    type Output = Value;
+    type Output = MemoryView;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1472,12 +1514,12 @@ impl TeamGetArgs {
 
 impl Tool for TeamGetArgs {
     const NAME: &'static str = "team_get";
-    type Output = Value;
+    type Output = TeamConfig;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -3986,6 +4028,13 @@ impl<'a> Tools<'a> {
 
     // --- reviews: Tasks awaiting approval: approve or reject with the user's authority. ---
 
+    /// `review_list`: A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn review_list(&self) -> Call<'a, ReviewListArgs> {
+        Call::new(self.op, ReviewListArgs::new())
+    }
+
     /// `review_approve`: Approve a task awaiting approval: it becomes done (every lane counted approved), with the user's authority.
     ///
     /// Modes: control, full. Optional: `note`, `project`.
@@ -4507,7 +4556,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["effort", "harness", "model", "name", "project", "role"],
         required: &[],
-        output: "Value",
+        output: "AgentLaunch",
     },
     ToolInfo {
         name: "agent_stop",
@@ -4516,7 +4565,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["agent", "project"],
         required: &["agent"],
-        output: "Value",
+        output: "AgentStopped",
     },
     ToolInfo {
         name: "agent_restart",
@@ -4525,7 +4574,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["agent", "project"],
         required: &["agent"],
-        output: "Value",
+        output: "AgentLaunch",
     },
     ToolInfo {
         name: "agent_prompt",
@@ -4534,7 +4583,16 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["agent", "project", "text", "wait"],
         required: &["agent", "text"],
-        output: "Value",
+        output: "PromptResult",
+    },
+    ToolInfo {
+        name: "review_list",
+        group: "reviews",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "ReviewQueue",
     },
     ToolInfo {
         name: "review_approve",
@@ -4570,7 +4628,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["project", "task"],
         required: &["task"],
-        output: "Value",
+        output: "TaskDetail",
     },
     ToolInfo {
         name: "task_revert",
@@ -4597,7 +4655,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["limit", "path", "project", "query"],
         required: &[],
-        output: "Value",
+        output: "Vec<MemoryHit>",
     },
     ToolInfo {
         name: "memory_get",
@@ -4606,7 +4664,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["id", "project"],
         required: &["id"],
-        output: "Value",
+        output: "MemoryView",
     },
     ToolInfo {
         name: "team_get",
@@ -4615,7 +4673,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["global", "project"],
         required: &[],
-        output: "Value",
+        output: "TeamConfig",
     },
     ToolInfo {
         name: "team_set",
@@ -5062,6 +5120,7 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "agent_stop" => AgentStopArgs::decode(text).map(|_| ()),
         "agent_restart" => AgentRestartArgs::decode(text).map(|_| ()),
         "agent_prompt" => AgentPromptArgs::decode(text).map(|_| ()),
+        "review_list" => ReviewListArgs::decode(text).map(|_| ()),
         "review_approve" => ReviewApproveArgs::decode(text).map(|_| ()),
         "review_reject" => ReviewRejectArgs::decode(text).map(|_| ()),
         "host_info" => HostInfoArgs::decode(text).map(|_| ()),

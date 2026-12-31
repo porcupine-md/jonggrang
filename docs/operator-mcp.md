@@ -385,7 +385,7 @@ The device's mode on B picks the tool set, as in [Modes](#modes):
 
 | Device mode on B | Operator tools |
 |---|---|
-| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
+| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
 | `control` | every tool but `candi_call`; the risky ones wait for a confirm on B |
 | `full` | every tool, no confirm (`candi_call` only with `operator.candi_call: true` in B's global team file). Note that `full` also allows a shell and the ssh stream on B, not bound by the scope ([Tunnel: Modes in practice](tunnel.md#modes-in-practice)) |
 
@@ -515,7 +515,7 @@ not built.
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
 | `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
@@ -589,12 +589,13 @@ then watch the team with `team_status` and `events_wait`.
 | | `team_down` | stop a project's team; **confirm** in control mode |
 | sessions | `session_list` | candi sessions on this machine and the one in scope |
 | | `session_move` | `target`: move a team to another session; **confirm** in control mode |
-| board | `team_status` | tasks, agents, leases and tasks awaiting approval with their lanes, as JSON |
+| board | `team_status` | tasks, agents (each with its current task, harness, model, effort, context use and token/cost `usage`), leases and tasks awaiting approval with their lanes, as JSON |
 | | `task_list`, `task_get` | the board's tasks, one task in full |
 | | `task_add`, `task_cancel` | add a task, drop one (its agent is told) |
 | agents | `agent_add`, `agent_stop`, `agent_restart` | size the team, as the lead does |
 | | `agent_prompt` | `agent`, `text`: send an agent a prompt |
-| reviews | `review_approve` | a task in `approval` becomes done, with your authority (every lane counts as approved) |
+| reviews | `review_list` | the approval queue (oldest first): each task's review lanes with the reviewer that claimed or approved each, and the team's reviewers with the lane each works |
+| | `review_approve` | a task in `approval` becomes done, with your authority (every lane counts as approved) |
 | | `review_reject` | `reason`: back to its assignee, who is told |
 | planning | `task_retry` | `task`: a task in review or blocked back in the queue (`task retry`) |
 | | `task_revert` | `task`: revert a done task's commit (`task revert --yes`); `dry_run` only shows it. **confirm** in control mode, unless `dry_run` |

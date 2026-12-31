@@ -395,9 +395,16 @@ op.run(TaskCancelArgs::new("duplicate", "t7").replaced_by("t3")).await?;
   `WorkspaceList`, `TabList`, `PaneList` (each pane's `agent` a typed
   `PaneAgent`: id, name, role, harness, status, project), `LayoutInfo`
   (`layout_get`, `split_resize`: a tree of `LayoutNode`s and the preset),
-  `EventsPage`; `AgentSummary::pane` names an agent's pane; fields the SDK
-  does not know yet land in `extra`), `String` for tools that answer plain
-  text (`task_add`, reviews, `pane_read`, `diff`, `files_read`, the
+  `EventsPage`, `ReviewQueue` (`review_list`: `Approval`s with their
+  `LaneStatus` lanes and reviewer per lane, and the `ReviewerInfo`s),
+  `Vec<MemoryHit>` / `MemoryView` (`memory_search`, `memory_get`),
+  `AgentLaunch` (`agent_add`, `agent_restart`), `AgentStopped`,
+  `PromptResult`, `TaskDetail` (`task_retry`), `TeamConfig` (`team_get`);
+  `BoardStatus::approvals` are `Approval`s; `AgentSummary` has the agent's
+  pane, current `task`, `harness`, `model`, `effort`, `profile`, `focus`
+  and `usage` (`AgentUsage`: tokens and cost); fields the SDK does not know
+  yet land in `extra`), `String` for tools that answer plain
+  text (`task_add`, review approve/reject, `pane_read`, `diff`, `files_read`, the
   `(ok)` tools), and `serde_json::Value` for the rest.
 - `api::TOOLS` lists every tool with its group, modes, confirm rule and
   arguments (`ToolInfo::get("team_down")`).

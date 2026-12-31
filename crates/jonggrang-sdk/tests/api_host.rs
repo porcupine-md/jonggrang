@@ -166,7 +166,7 @@ async fn one_call_per_group_in_control_mode() {
         .limit(3)
         .await
         .unwrap();
-    assert!(m.is_array(), "{m}");
+    assert!(m.len() <= 3, "{m:?}");
     let b = p.api().branch().action(BranchAction::List).await.unwrap();
     assert!(!b.is_null());
     let e = p.api().team_set().workers(2).await.unwrap_err();

@@ -22,6 +22,7 @@ export const TOOL_NAMES = [
   "agent_stop",
   "agent_restart",
   "agent_prompt",
+  "review_list",
   "review_approve",
   "review_reject",
   "host_info",
@@ -98,6 +99,7 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   agent_stop: { json: true, modes: ["control","full"], project: true },
   agent_restart: { json: true, modes: ["control","full"], project: true },
   agent_prompt: { json: true, modes: ["control","full"], project: true },
+  review_list: { json: true, modes: ["read-only","control","full"], project: true },
   review_approve: { json: false, modes: ["control","full"], project: true },
   review_reject: { json: false, modes: ["control","full"], project: true },
   host_info: { json: true, modes: ["read-only","control","full"], project: false },
@@ -417,6 +419,16 @@ export interface AgentPromptArgs {
    * Seconds to wait for a starting agent. Default 20.
    */
   wait?: number;
+}
+
+/**
+ * Arguments of `review_list`.
+ */
+export interface ReviewListArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
 }
 
 /**
@@ -1402,7 +1414,7 @@ export abstract class ToolMethods {
    * A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
    *
    * Tool `team_status`; modes: read-only, control, full.
-   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind (the harness), status, context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
+   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
    */
   teamStatus(args?: TeamStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1452,7 +1464,7 @@ export abstract class ToolMethods {
    * Add an agent to a project's running team.
    *
    * Tool `agent_add`; modes: control, full.
-   * @returns The `jonggrang agent add --json` document: the new agent (id, name, role, harness, model, effort, profile, tab, pane_id, ...).
+   * @returns The `jonggrang agent add --json` document: the new agent (id, name, role, harness, model, effort, profile, focus, tab, pane_id, saved, reused). `reused: true` when a gone agent was restarted instead (then also `task`, the task it holds).
    */
   agentAdd(args?: AgentAddArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_add", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1462,7 +1474,7 @@ export abstract class ToolMethods {
    * Stop an agent of a project: its pane closes, its task goes back to the queue.
    *
    * Tool `agent_stop`; modes: control, full.
-   * @returns The `jonggrang agent stop --json` document: id, name and the tasks put back in the queue (`requeued`).
+   * @returns The `jonggrang agent stop --json` document: id, name and `requeued`, the task put back in the queue (null: none).
    */
   agentStop(args: AgentStopArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_stop", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1472,7 +1484,7 @@ export abstract class ToolMethods {
    * Re-spawn a gone agent with the same id, name, harness and role; a task it holds stays its own.
    *
    * Tool `agent_restart`; modes: control, full.
-   * @returns The `jonggrang agent restart --json` document: id, name, role, harness, tab, pane_id, task.
+   * @returns The `jonggrang agent restart --json` document: id, name, role, harness, tab, pane_id and task (the task it holds, or null).
    */
   agentRestart(args: AgentRestartArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_restart", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1482,10 +1494,20 @@ export abstract class ToolMethods {
    * Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).
    *
    * Tool `agent_prompt`; modes: control, full.
-   * @returns The `jonggrang pane prompt --json` document: the pane and how the prompt was delivered.
+   * @returns The `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered.
    */
   agentPrompt(args: AgentPromptArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_prompt", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works.
+   *
+   * Tool `review_list`; modes: read-only, control, full.
+   * @returns `{project, approvals, reviewers}`: approvals are the tasks awaiting approval, oldest first: task, title, assignee, commit (the task's note: its commit) and lanes `[{lane, approved, reviewer, since}]` (reviewer: the agent that claimed or approved the lane, null while open; since: unix seconds of that, null while open). reviewers: the team's live reviewers (id, name, lane: the review lane each works, harness, status, task: the task it reviews or works on, or null).
+   */
+  reviewList(args?: ReviewListArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("review_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**
@@ -1522,7 +1544,7 @@ export abstract class ToolMethods {
    * Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
    *
    * Tool `task_retry`; modes: control, full.
-   * @returns The `jonggrang task retry --json` document.
+   * @returns The `jonggrang task retry --json` document: the task, queued again, as task_get shows it.
    */
   taskRetry(args: TaskRetryArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("task_retry", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1552,7 +1574,7 @@ export abstract class ToolMethods {
    * Search a project's memory by text and/or path (`jonggrang memory search --json`).
    *
    * Tool `memory_search`; modes: read-only, control, full.
-   * @returns The `jonggrang memory search --json` document: an array of `{node}` matches (id, kind, title, body, about, links, supersedes, by, created).
+   * @returns The `jonggrang memory search --json` document: an array of `{node, via?}` hits: node (id, kind, title, body, about, links, supersedes, by `{agent?, task?, branch?}`, created: RFC 3339); via: for a node linked to a match rather than matching, the match's id.
    */
   memorySearch(args?: MemorySearchArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("memory_search", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1572,7 +1594,7 @@ export abstract class ToolMethods {
    * The team config (lead, workers, reviewer, profiles, max_agents, tabs) as `jonggrang team show --json` prints it.
    *
    * Tool `team_get`; modes: read-only, control, full.
-   * @returns The `jonggrang team show --json` document: path, scope, exists, the resolved `team` and the wizard `answers`.
+   * @returns The `jonggrang team show --json` document: path, scope (project or global), exists, the resolved `team` (the jonggrang.yaml structure) and the wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles, max_agents, layout, board, files, changes, git, reuse_gone, placement).
    */
   teamGet(args?: TeamGetArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_get", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

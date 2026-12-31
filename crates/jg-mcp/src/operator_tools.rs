@@ -126,6 +126,10 @@ pub fn defs() -> Vec<ToolSpec> {
                 "text": s("The prompt."),
                 "wait": {"type": "integer", "description": "Seconds to wait for a starting agent. Default 20."}
             })), &["agent", "text"])),
+        spec("review_list", true, tool(
+            "review_list",
+            "A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works.",
+            with_project(json!({})), &[])),
         spec("review_approve", false, tool(
             "review_approve",
             "Approve a task awaiting approval: it becomes done (every lane counted approved), with the user's authority.",
@@ -205,6 +209,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             )
         }
         "team_status" => board(op, args, |p| team_status(&p.ledger)),
+        "review_list" => board(op, args, |p| review_list(&p.ledger)),
         "task_list" | "task_get" | "task_add" | "task_cancel" => {
             board(op, args, |p| p.with_server(|srv| reuse(srv, name, args)))
         }
@@ -465,16 +470,26 @@ fn board(op: &Operator, args: &Map<String, Value>, f: impl FnOnce(&Board) -> Too
 }
 
 /// The board as JSON: tasks, agents, leases, approvals.
-pub(crate) fn team_status(l: &dyn Ledger) -> ToolOut {
+pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
     let names = AgentNames::of(l);
     let tasks = l.list_tasks(None).map_err(fmt_err)?;
+    let usage = agent_usage(l)?;
     let agents: Vec<Value> = l
         .list_agents()
         .map_err(fmt_err)?
         .iter()
         .map(|a| {
+            let m = l.agent_model(&a.id).unwrap_or_default();
+            let task = tasks
+                .iter()
+                .find(|t| t.status.is_active() && t.assignee.as_deref() == Some(a.id.as_str()))
+                .map(|t| t.id.clone());
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
-                   "status": a.status, "context_used": a.context_used, "pane": a.pane_id})
+                   "harness": a.kind, "model": m.model, "effort": m.effort,
+                   "profile": m.profile, "focus": m.focus,
+                   "status": a.status, "context_used": a.context_used, "pane": a.pane_id,
+                   "task": task, "last_seen": a.last_seen,
+                   "usage": usage.get(&a.id).map(usage_json)})
         })
         .collect();
     let leases: Vec<Value> = l
@@ -503,6 +518,51 @@ pub(crate) fn team_status(l: &dyn Ledger) -> ToolOut {
         "agents": agents,
         "leases": leases,
         "approvals": approvals,
+    })))
+}
+
+/// Tokens and cost per agent id, summed over its tasks.
+fn agent_usage(
+    l: &dyn Ledger,
+) -> Result<std::collections::HashMap<String, jg_proto::Usage>, String> {
+    let mut m: std::collections::HashMap<String, jg_proto::Usage> = Default::default();
+    for r in l.usage_totals().map_err(fmt_err)? {
+        let e = m.entry(r.agent).or_default();
+        *e = e.add(&r.usage);
+    }
+    Ok(m)
+}
+
+fn usage_json(u: &jg_proto::Usage) -> Value {
+    json!({"input": u.input, "output": u.output, "cache_read": u.cache_read,
+           "cache_write": u.cache_write, "tokens": u.tokens(), "cost_usd": u.cost_usd})
+}
+
+/// `review_list`: the approval queue (oldest first, each task's lanes with
+/// the reviewer that claimed or approved each) and the team's reviewers
+/// with the lane each works.
+pub(crate) fn review_list(l: &jg_core::SqliteLedger) -> ToolOut {
+    let approvals = crate::tools_review::awaiting(l)?;
+    let tasks = l.list_tasks(None).map_err(fmt_err)?;
+    let reviewers: Vec<Value> = l
+        .list_agents()
+        .map_err(fmt_err)?
+        .iter()
+        .filter(|a| a.role == Role::Reviewer && a.status != "gone")
+        .map(|a| {
+            let m = l.agent_model(&a.id).unwrap_or_default();
+            let task = tasks
+                .iter()
+                .find(|t| t.status.is_active() && t.assignee.as_deref() == Some(a.id.as_str()))
+                .map(|t| t.id.clone());
+            json!({"id": a.id, "name": a.name, "lane": m.focus(), "harness": a.kind,
+                   "status": a.status, "task": task})
+        })
+        .collect();
+    Ok(pretty(&json!({
+        "project": l.root().display().to_string(),
+        "approvals": approvals,
+        "reviewers": reviewers,
     })))
 }
 

@@ -59,6 +59,7 @@ TOOLS: Dict[str, Any] = {
     'projects_list': (True, False, {}),
     'report': (True, True, {'all': 'all', 'project': 'project', 'since': 'since'}),
     'review_approve': (False, True, {'note': 'note', 'project': 'project', 'task': 'task'}),
+    'review_list': (True, True, {'project': 'project'}),
     'review_reject': (False, True, {'project': 'project', 'reason': 'reason', 'task': 'task'}),
     'session_list': (True, False, {}),
     'session_move': (True, True, {'project': 'project', 'target': 'target'}),
@@ -543,6 +544,15 @@ class ReviewApproveParams(_ReviewApproveParamsRequired, total=False):
     project: str
 
 
+class _ReviewListParamsRequired(TypedDict):
+    pass
+
+
+class ReviewListParams(_ReviewListParamsRequired, total=False):
+    """Parameters of ``review_list``."""
+    project: str
+
+
 class _ReviewRejectParamsRequired(TypedDict):
     reason: str
     task: str
@@ -792,7 +802,9 @@ class AsyncTools:
             role: worker (default) or reviewer.
 
         Returns: The `jonggrang agent add --json` document: the new agent (id, name,
-        role, harness, model, effort, profile, tab, pane_id, ...).
+        role, harness, model, effort, profile, focus, tab, pane_id, saved, reused).
+        `reused: true` when a gone agent was restarted instead (then also `task`, the
+        task it holds).
 
         Modes: control, full.
         Errors: role must be worker or reviewer; harness must be …
@@ -810,8 +822,8 @@ class AsyncTools:
             text: The prompt.
             wait: Seconds to wait for a starting agent. Default 20.
 
-        Returns: The `jonggrang pane prompt --json` document: the pane and how the
-        prompt was delivered.
+        Returns: The `jonggrang pane prompt --json` document: `pane_id`, `prompted`
+        (true) and `via`, how the prompt was delivered.
 
         Modes: control, full.
         Errors: wait must be a whole number of seconds
@@ -828,7 +840,7 @@ class AsyncTools:
                 when only one project is in scope.
 
         Returns: The `jonggrang agent restart --json` document: id, name, role, harness,
-        tab, pane_id, task.
+        tab, pane_id and task (the task it holds, or null).
 
         Modes: control, full.
         """
@@ -842,8 +854,8 @@ class AsyncTools:
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
 
-        Returns: The `jonggrang agent stop --json` document: id, name and the tasks put
-        back in the queue (`requeued`).
+        Returns: The `jonggrang agent stop --json` document: id, name and `requeued`,
+        the task put back in the queue (null: none).
 
         Modes: control, full.
         """
@@ -1373,8 +1385,10 @@ class AsyncTools:
                 when only one project is in scope.
             query: Words to search for.
 
-        Returns: The `jonggrang memory search --json` document: an array of `{node}`
-        matches (id, kind, title, body, about, links, supersedes, by, created).
+        Returns: The `jonggrang memory search --json` document: an array of `{node,
+        via?}` hits: node (id, kind, title, body, about, links, supersedes, by `{agent?,
+        task?, branch?}`, created: RFC 3339); via: for a node linked to a match rather
+        than matching, the match's id.
 
         Modes: read-only, control, full.
         Errors: pass query and/or path
@@ -1635,6 +1649,27 @@ class AsyncTools:
         """
         return await self._tool('review_approve', {'note': note, 'project': project, 'task': task}, False, True)
 
+    async def review_list(self, *, project: Optional[str] = None) -> Any:
+        """A project's approval queue: tasks awaiting approval (oldest first) with their
+        review lanes and the reviewer of each lane, and the team's reviewers with the
+        lane each works.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, approvals, reviewers}`: approvals are the tasks awaiting
+        approval, oldest first: task, title, assignee, commit (the task's note: its
+        commit) and lanes `[{lane, approved, reviewer, since}]` (reviewer: the agent
+        that claimed or approved the lane, null while open; since: unix seconds of that,
+        null while open). reviewers: the team's live reviewers (id, name, lane: the
+        review lane each works, harness, status, task: the task it reviews or works on,
+        or null).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('review_list', {'project': project}, True, True)
+
     async def review_reject(self, task: str, reason: str, *, project: Optional[str] = None) -> str:
         """Reject a task awaiting approval: it is queued again for its assignee (commit
         kept), who is told the reason.
@@ -1888,7 +1923,8 @@ class AsyncTools:
                 when only one project is in scope.
             task: Task id.
 
-        Returns: The `jonggrang task retry --json` document.
+        Returns: The `jonggrang task retry --json` document: the task, queued again, as
+        task_get shows it.
 
         Modes: control, full.
         """
@@ -1937,8 +1973,10 @@ class AsyncTools:
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
 
-        Returns: The `jonggrang team show --json` document: path, scope, exists, the
-        resolved `team` and the wizard `answers`.
+        Returns: The `jonggrang team show --json` document: path, scope (project or
+        global), exists, the resolved `team` (the jonggrang.yaml structure) and the
+        wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles,
+        max_agents, layout, board, files, changes, git, reuse_gone, placement).
 
         Modes: read-only, control, full.
         """
@@ -1979,9 +2017,14 @@ class AsyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind (the harness), status,
-        context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder)
-        and tasks awaiting approval with their review lanes.
+        status, assignee, deps), agents (id, name, role, kind and harness (both the
+        harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
+        was started, status, context_used 0..1, pane: its candi pane id or null, task:
+        its current (claimed, running or waiting) task or null, last_seen unix seconds,
+        usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over
+        its tasks, or null before any was recorded; cost_usd null when the harness gives
+        no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        review_list shows them.
 
         Modes: read-only, control, full.
         """
@@ -2064,7 +2107,9 @@ class SyncTools:
             role: worker (default) or reviewer.
 
         Returns: The `jonggrang agent add --json` document: the new agent (id, name,
-        role, harness, model, effort, profile, tab, pane_id, ...).
+        role, harness, model, effort, profile, focus, tab, pane_id, saved, reused).
+        `reused: true` when a gone agent was restarted instead (then also `task`, the
+        task it holds).
 
         Modes: control, full.
         Errors: role must be worker or reviewer; harness must be …
@@ -2082,8 +2127,8 @@ class SyncTools:
             text: The prompt.
             wait: Seconds to wait for a starting agent. Default 20.
 
-        Returns: The `jonggrang pane prompt --json` document: the pane and how the
-        prompt was delivered.
+        Returns: The `jonggrang pane prompt --json` document: `pane_id`, `prompted`
+        (true) and `via`, how the prompt was delivered.
 
         Modes: control, full.
         Errors: wait must be a whole number of seconds
@@ -2100,7 +2145,7 @@ class SyncTools:
                 when only one project is in scope.
 
         Returns: The `jonggrang agent restart --json` document: id, name, role, harness,
-        tab, pane_id, task.
+        tab, pane_id and task (the task it holds, or null).
 
         Modes: control, full.
         """
@@ -2114,8 +2159,8 @@ class SyncTools:
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
 
-        Returns: The `jonggrang agent stop --json` document: id, name and the tasks put
-        back in the queue (`requeued`).
+        Returns: The `jonggrang agent stop --json` document: id, name and `requeued`,
+        the task put back in the queue (null: none).
 
         Modes: control, full.
         """
@@ -2645,8 +2690,10 @@ class SyncTools:
                 when only one project is in scope.
             query: Words to search for.
 
-        Returns: The `jonggrang memory search --json` document: an array of `{node}`
-        matches (id, kind, title, body, about, links, supersedes, by, created).
+        Returns: The `jonggrang memory search --json` document: an array of `{node,
+        via?}` hits: node (id, kind, title, body, about, links, supersedes, by `{agent?,
+        task?, branch?}`, created: RFC 3339); via: for a node linked to a match rather
+        than matching, the match's id.
 
         Modes: read-only, control, full.
         Errors: pass query and/or path
@@ -2907,6 +2954,27 @@ class SyncTools:
         """
         return self._run(self._op.review_approve(note=note, project=project, task=task))
 
+    def review_list(self, *, project: Optional[str] = None) -> Any:
+        """A project's approval queue: tasks awaiting approval (oldest first) with their
+        review lanes and the reviewer of each lane, and the team's reviewers with the
+        lane each works.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, approvals, reviewers}`: approvals are the tasks awaiting
+        approval, oldest first: task, title, assignee, commit (the task's note: its
+        commit) and lanes `[{lane, approved, reviewer, since}]` (reviewer: the agent
+        that claimed or approved the lane, null while open; since: unix seconds of that,
+        null while open). reviewers: the team's live reviewers (id, name, lane: the
+        review lane each works, harness, status, task: the task it reviews or works on,
+        or null).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.review_list(project=project))
+
     def review_reject(self, task: str, reason: str, *, project: Optional[str] = None) -> str:
         """Reject a task awaiting approval: it is queued again for its assignee (commit
         kept), who is told the reason.
@@ -3160,7 +3228,8 @@ class SyncTools:
                 when only one project is in scope.
             task: Task id.
 
-        Returns: The `jonggrang task retry --json` document.
+        Returns: The `jonggrang task retry --json` document: the task, queued again, as
+        task_get shows it.
 
         Modes: control, full.
         """
@@ -3209,8 +3278,10 @@ class SyncTools:
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
 
-        Returns: The `jonggrang team show --json` document: path, scope, exists, the
-        resolved `team` and the wizard `answers`.
+        Returns: The `jonggrang team show --json` document: path, scope (project or
+        global), exists, the resolved `team` (the jonggrang.yaml structure) and the
+        wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles,
+        max_agents, layout, board, files, changes, git, reuse_gone, placement).
 
         Modes: read-only, control, full.
         """
@@ -3251,9 +3322,14 @@ class SyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind (the harness), status,
-        context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder)
-        and tasks awaiting approval with their review lanes.
+        status, assignee, deps), agents (id, name, role, kind and harness (both the
+        harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
+        was started, status, context_used 0..1, pane: its candi pane id or null, task:
+        its current (claimed, running or waiting) task or null, last_seen unix seconds,
+        usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over
+        its tasks, or null before any was recorded; cost_usd null when the harness gives
+        no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        review_list shows them.
 
         Modes: read-only, control, full.
         """

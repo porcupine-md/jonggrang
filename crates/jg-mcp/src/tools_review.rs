@@ -248,7 +248,8 @@ pub fn reject(
 }
 
 /// Tasks awaiting approval, oldest first, as JSON: id, title, assignee
-/// (by name), commit and lanes ({lane, approved, reviewer}).
+/// (by name), commit and lanes ({lane, approved, reviewer, since}: since is
+/// the unix seconds of the claim or approval, null while open).
 pub fn awaiting(ledger: &dyn Ledger) -> std::result::Result<Vec<Value>, String> {
     let names = AgentNames::of(ledger);
     let mut tasks = ledger
@@ -264,7 +265,8 @@ pub fn awaiting(ledger: &dyn Ledger) -> std::result::Result<Vec<Value>, String> 
                 .iter()
                 .map(|s| {
                     json!({"lane": s.lane, "approved": s.approved,
-                           "reviewer": s.reviewer.as_deref().map(|r| names.name(r))})
+                           "reviewer": s.reviewer.as_deref().map(|r| names.name(r)),
+                           "since": (s.since > 0).then_some(s.since)})
                 })
                 .collect();
             json!({"task": t.id, "title": t.title,

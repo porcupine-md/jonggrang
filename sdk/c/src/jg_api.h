@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 70
+#define JG_OP_TOOL_COUNT 71
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -168,6 +168,12 @@ typedef struct {
 int jg_op_agent_prompt(jg_client *c, const jg_agent_prompt_args *a, const char **text, size_t *len);
 
 /* --- reviews: Tasks awaiting approval: approve or reject with the user's authority. --- */
+
+/* review_list: A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_review_list_args;
+int jg_op_review_list(jg_client *c, const jg_review_list_args *a, const char **text, size_t *len);
 
 /* review_approve: Approve a task awaiting approval: it becomes done (every lane counted approved), with the user's authority. Modes: control, full. */
 typedef struct {

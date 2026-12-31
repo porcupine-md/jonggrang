@@ -76,6 +76,7 @@ fn read_only_lists_only_read_tools() {
             "team_status",
             "task_list",
             "task_get",
+            "review_list",
             "host_info",
             "memory_search",
             "memory_get",
@@ -1179,4 +1180,130 @@ fn refusal_texts_map_to_codes() {
     for (code, _) in ERROR_CODES {
         assert!(!code.is_empty());
     }
+}
+
+fn team_agent(l: &jg_core::SqliteLedger, id: &str, role: jg_proto::Role) {
+    l.register_agent(jg_proto::AgentInfo {
+        id: id.into(),
+        name: format!("{id}-name"),
+        aliases: vec![],
+        role,
+        kind: "claude".into(),
+        pane_id: Some(format!("w1:{id}")),
+        status: "idle".into(),
+        context_used: Some(0.25),
+        last_seen: 0,
+    })
+    .unwrap();
+}
+
+#[test]
+fn team_status_shows_agent_task_model_usage_and_review_list_the_queue() {
+    use jg_proto::{NewTask, Role, Usage};
+    let d = tempfile::tempdir().unwrap();
+    let a = project(d.path(), "alpha");
+    let l = jg_core::SqliteLedger::open(&a).unwrap();
+    team_agent(&l, "w1", Role::Worker);
+    team_agent(&l, "r1", Role::Reviewer);
+    l.set_agent_model(
+        "w1",
+        &jg_core::AgentModel {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for id in ["t1", "t2"] {
+        l.add_task(NewTask {
+            id: Some(id.into()),
+            title: format!("title {id}"),
+            goal: String::new(),
+            role: Role::Worker,
+            paths: vec![format!("src/{id}/**")],
+            deps: vec![],
+            agent: None,
+            profile: None,
+            graph: None,
+            accept: None,
+            preview: None,
+            reviews: None,
+        })
+        .unwrap();
+    }
+    // t1 waits in approval; w1 then works on t2.
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t1");
+    l.finish("t1", "w1").unwrap();
+    // A reviewer that joins later, on another lane.
+    team_agent(&l, "r2", Role::Reviewer);
+    l.set_agent_model(
+        "r2",
+        &jg_core::AgentModel {
+            focus: Some("security".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t2");
+    let u = |input, cost| Usage {
+        input,
+        output: 10,
+        cache_read: 0,
+        cache_write: 0,
+        cost_usd: cost,
+    };
+    assert!(l
+        .record_usage("w1", Some("t1"), "s", None, "c1", &u(100, Some(0.5)))
+        .unwrap());
+    assert!(l
+        .record_usage("w1", Some("t2"), "s", Some("c1"), "c2", &u(50, None))
+        .unwrap());
+
+    let fake = FakeCli {
+        projects: vec![a.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![], None), &run);
+    let v: Value = serde_json::from_str(&op.call("team_status", &Map::new()).unwrap()).unwrap();
+    let agents = v["agents"].as_array().unwrap();
+    let w = agents.iter().find(|x| x["id"] == "w1").unwrap();
+    assert_eq!(w["task"], "t2");
+    assert_eq!(w["harness"], "claude");
+    assert_eq!(w["model"], "opus");
+    assert_eq!(w["effort"], "high");
+    assert_eq!(w["usage"]["input"], 150);
+    assert_eq!(w["usage"]["output"], 20);
+    assert_eq!(w["usage"]["tokens"], 170);
+    assert_eq!(w["usage"]["cost_usd"], 0.5);
+    let r = agents.iter().find(|x| x["id"] == "r1").unwrap();
+    assert_eq!(r["task"], Value::Null);
+    assert_eq!(r["usage"], Value::Null);
+    assert_eq!(r["focus"], Value::Null);
+    let r2 = agents.iter().find(|x| x["id"] == "r2").unwrap();
+    assert_eq!(r2["focus"], "security");
+    assert_eq!(v["approvals"][0]["task"], "t1");
+    assert_eq!(v["approvals"][0]["assignee"], "w1-name");
+
+    let q: Value = serde_json::from_str(&op.call("review_list", &Map::new()).unwrap()).unwrap();
+    assert_eq!(q["approvals"], v["approvals"]);
+    let lanes = q["approvals"][0]["lanes"].as_array().unwrap();
+    assert_eq!(
+        lanes,
+        &[json!({"lane": "code", "approved": false, "reviewer": null, "since": null})],
+        "{q}"
+    );
+    assert_eq!(
+        q["reviewers"],
+        json!([
+            {"id": "r1", "name": "r1-name", "lane": "code", "harness": "claude", "status": "idle", "task": null},
+            {"id": "r2", "name": "r2-name", "lane": "security", "harness": "claude", "status": "idle", "task": null}
+        ])
+    );
+    // A claimed lane names its reviewer and since when.
+    assert_eq!(l.review_next("r1").unwrap().unwrap().id, "t1");
+    let q: Value = serde_json::from_str(&op.call("review_list", &Map::new()).unwrap()).unwrap();
+    let lane = &q["approvals"][0]["lanes"][0];
+    assert_eq!(lane["reviewer"], "r1-name");
+    assert!(lane["since"].as_i64().unwrap() > 0, "{q}");
 }

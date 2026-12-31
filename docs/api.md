@@ -213,6 +213,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`agent_stop`](#agent_stop) | agents | `control`, `full` | never |
 | [`agent_restart`](#agent_restart) | agents | `control`, `full` | never |
 | [`agent_prompt`](#agent_prompt) | agents | `control`, `full` | never |
+| [`review_list`](#review_list) | reviews | `read-only`, `control`, `full` | never |
 | [`review_approve`](#review_approve) | reviews | `control`, `full` | never |
 | [`review_reject`](#review_reject) | reviews | `control`, `full` | never |
 | [`host_info`](#host_info) | sessions | `read-only`, `control`, `full` | never |
@@ -534,11 +535,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind (the harness), status, context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_used\": 0.38,\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"role\": \"worker\",\n      \"status\": \"working\"\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -548,12 +549,27 @@ The result text, parsed:
   "agents": [
     {
       "context_used": 0.38,
+      "effort": "high",
+      "focus": null,
+      "harness": "claude",
       "id": "a2",
       "kind": "claude",
+      "last_seen": 1798786100,
+      "model": "opus",
       "name": "worker-1",
       "pane": "w1:p2",
+      "profile": null,
       "role": "worker",
-      "status": "working"
+      "status": "working",
+      "task": "login-form",
+      "usage": {
+        "cache_read": 52000,
+        "cache_write": 8000,
+        "cost_usd": 0.42,
+        "input": 1200,
+        "output": 3400,
+        "tokens": 64600
+      }
     }
   ],
   "approvals": [],
@@ -758,7 +774,7 @@ Add an agent to a project's running team.
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `role` | string |  | worker (default) or reviewer. |
 
-**Result** (json): The `jonggrang agent add --json` document: the new agent (id, name, role, harness, model, effort, profile, tab, pane_id, ...).
+**Result** (json): The `jonggrang agent add --json` document: the new agent (id, name, role, harness, model, effort, profile, focus, tab, pane_id, saved, reused). `reused: true` when a gone agent was restarted instead (then also `task`, the task it holds).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"agent_add"}}
@@ -801,11 +817,11 @@ Stop an agent of a project: its pane closes, its task goes back to the queue.
 | `agent` | string | yes | Agent name or id. |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): The `jonggrang agent stop --json` document: id, name and the tasks put back in the queue (`requeued`).
+**Result** (json): The `jonggrang agent stop --json` document: id, name and `requeued`, the task put back in the queue (null: none).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app"},"name":"agent_stop"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"id\": \"a7\",\n  \"name\": \"worker-3\",\n  \"requeued\": [\n    \"login-form\"\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"id\": \"a7\",\n  \"name\": \"worker-3\",\n  \"requeued\": \"login-form\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -814,9 +830,7 @@ The result text, parsed:
 {
   "id": "a7",
   "name": "worker-3",
-  "requeued": [
-    "login-form"
-  ]
+  "requeued": "login-form"
 }
 ```
 
@@ -832,13 +846,26 @@ Re-spawn a gone agent with the same id, name, harness and role; a task it holds 
 | `agent` | string | yes | Agent name or id. |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): The `jonggrang agent restart --json` document: id, name, role, harness, tab, pane_id, task.
+**Result** (json): The `jonggrang agent restart --json` document: id, name, role, harness, tab, pane_id and task (the task it holds, or null).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app"},"name":"agent_restart"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"harness\": \"claude\",\n  \"id\": \"a7\",\n  \"name\": \"worker-3\",\n  \"pane_id\": \"w1:p9\",\n  \"role\": \"worker\",\n  \"tab\": \"worker-3\",\n  \"task\": \"login-form\"\n}","type":"text"}],"isError":false}}
 ```
 
-No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
+The result text, parsed:
+
+```json
+{
+  "harness": "claude",
+  "id": "a7",
+  "name": "worker-3",
+  "pane_id": "w1:p9",
+  "role": "worker",
+  "tab": "worker-3",
+  "task": "login-form"
+}
+```
 
 ### `agent_prompt`
 
@@ -854,7 +881,7 @@ Send a prompt to an agent of a project (typed once it waits idle at its prompt; 
 | `text` | string | yes | The prompt. |
 | `wait` | integer |  | Seconds to wait for a starting agent. Default 20. |
 
-**Result** (json): The `jonggrang pane prompt --json` document: the pane and how the prompt was delivered.
+**Result** (json): The `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app","text":"run the tests"},"name":"agent_prompt"}}
@@ -878,6 +905,64 @@ Errors besides the [common ones](#common-errors):
 ## reviews
 
 Tasks awaiting approval: approve or reject with the user's authority.
+
+### `review_list`
+
+A project's approval queue: tasks awaiting approval (oldest first) with their review lanes and the reviewer of each lane, and the team's reviewers with the lane each works.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{project, approvals, reviewers}`: approvals are the tasks awaiting approval, oldest first: task, title, assignee, commit (the task's note: its commit) and lanes `[{lane, approved, reviewer, since}]` (reviewer: the agent that claimed or approved the lane, null while open; since: unix seconds of that, null while open). reviewers: the team's live reviewers (id, name, lane: the review lane each works, harness, status, task: the task it reviews or works on, or null).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"review_list"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"approvals\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"commit\": \"login-form: Login form\",\n      \"lanes\": [\n        {\n          \"approved\": false,\n          \"lane\": \"code\",\n          \"reviewer\": \"reviewer-1\",\n          \"since\": 1798786100\n        },\n        {\n          \"approved\": false,\n          \"lane\": \"security\",\n          \"reviewer\": null,\n          \"since\": null\n        }\n      ],\n      \"task\": \"login-form\",\n      \"title\": \"Login form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"reviewers\": [\n    {\n      \"harness\": \"claude\",\n      \"id\": \"a5\",\n      \"lane\": \"code\",\n      \"name\": \"reviewer-1\",\n      \"status\": \"working\",\n      \"task\": null\n    }\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "approvals": [
+    {
+      "assignee": "worker-1",
+      "commit": "login-form: Login form",
+      "lanes": [
+        {
+          "approved": false,
+          "lane": "code",
+          "reviewer": "reviewer-1",
+          "since": 1798786100
+        },
+        {
+          "approved": false,
+          "lane": "security",
+          "reviewer": null,
+          "since": null
+        }
+      ],
+      "task": "login-form",
+      "title": "Login form"
+    }
+  ],
+  "project": "/home/me/code/app",
+  "reviewers": [
+    {
+      "harness": "claude",
+      "id": "a5",
+      "lane": "code",
+      "name": "reviewer-1",
+      "status": "working",
+      "task": null
+    }
+  ]
+}
+```
 
 ### `review_approve`
 
@@ -935,13 +1020,30 @@ Put a task in review or blocked back in the queue (`jonggrang task retry --json`
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `task` | string | yes | Task id. |
 
-**Result** (json): The `jonggrang task retry --json` document.
+**Result** (json): The `jonggrang task retry --json` document: the task, queued again, as task_get shows it.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app","task":"login-form"},"name":"task_retry"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"accept\": \"npm test\",\n  \"assignee\": \"worker-1\",\n  \"deps\": [],\n  \"goal\": \"A login form with validation.\",\n  \"id\": \"login-form\",\n  \"paths\": [\n    \"src/login/**\"\n  ],\n  \"role\": \"worker\",\n  \"status\": \"queued\",\n  \"title\": \"Login form\"\n}","type":"text"}],"isError":false}}
 ```
 
-No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
+The result text, parsed:
+
+```json
+{
+  "accept": "npm test",
+  "assignee": "worker-1",
+  "deps": [],
+  "goal": "A login form with validation.",
+  "id": "login-form",
+  "paths": [
+    "src/login/**"
+  ],
+  "role": "worker",
+  "status": "queued",
+  "title": "Login form"
+}
+```
 
 ### `task_revert`
 
@@ -1004,7 +1106,7 @@ Search a project's memory by text and/or path (`jonggrang memory search --json`)
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `query` | string |  | Words to search for. |
 
-**Result** (json): The `jonggrang memory search --json` document: an array of `{node}` matches (id, kind, title, body, about, links, supersedes, by, created).
+**Result** (json): The `jonggrang memory search --json` document: an array of `{node, via?}` hits: node (id, kind, title, body, about, links, supersedes, by `{agent?, task?, branch?}`, created: RFC 3339); via: for a node linked to a match rather than matching, the match's id.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"memory_search"}}
@@ -1057,7 +1159,7 @@ One memory node with its links and older versions (`jonggrang memory show --json
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"id":"login-form","project":"app"},"name":"memory_get"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"chain\": [],\n  \"head\": true,\n  \"links\": [],\n  \"node\": {\n    \"about\": [\n      \"todo/store.py\"\n    ],\n    \"body\": \"Tests must use a temp TODO_FILE.\",\n    \"by\": \"worker-1\",\n    \"created\": 1798500000,\n    \"id\": \"01MB0DYTQ648FEGQB2YP48XBS4\",\n    \"kind\": \"gotcha\",\n    \"links\": [],\n    \"supersedes\": [],\n    \"title\": \"Store writes the JSON file on every call\"\n  },\n  \"superseded_by\": []\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"chain\": [],\n  \"head\": true,\n  \"links\": [],\n  \"node\": {\n    \"about\": [\n      \"todo/store.py\"\n    ],\n    \"body\": \"Tests must use a temp TODO_FILE.\",\n    \"by\": {\n      \"agent\": \"a2\",\n      \"task\": \"store-tests\"\n    },\n    \"created\": \"2026-12-29T06:49:32Z\",\n    \"id\": \"01MB0DYTQ648FEGQB2YP48XBS4\",\n    \"kind\": \"gotcha\",\n    \"links\": [],\n    \"supersedes\": [],\n    \"title\": \"Store writes the JSON file on every call\"\n  },\n  \"superseded_by\": []\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -1072,8 +1174,11 @@ The result text, parsed:
       "todo/store.py"
     ],
     "body": "Tests must use a temp TODO_FILE.",
-    "by": "worker-1",
-    "created": 1798500000,
+    "by": {
+      "agent": "a2",
+      "task": "store-tests"
+    },
+    "created": "2026-12-29T06:49:32Z",
     "id": "01MB0DYTQ648FEGQB2YP48XBS4",
     "kind": "gotcha",
     "links": [],
@@ -1096,7 +1201,7 @@ The team config (lead, workers, reviewer, profiles, max_agents, tabs) as `jonggr
 | `global` | boolean |  | The global config instead of the project's. |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): The `jonggrang team show --json` document: path, scope, exists, the resolved `team` and the wizard `answers`.
+**Result** (json): The `jonggrang team show --json` document: path, scope (project or global), exists, the resolved `team` (the jonggrang.yaml structure) and the wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles, max_agents, layout, board, files, changes, git, reuse_gone, placement).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_get"}}

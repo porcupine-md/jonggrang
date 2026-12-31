@@ -21,6 +21,7 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "agent_stop",
     "agent_restart",
     "agent_prompt",
+    "review_list",
     "review_approve",
     "review_reject",
     "host_info",
@@ -360,6 +361,18 @@ int jg_op_agent_prompt(jg_client *c, const jg_agent_prompt_args *a, const char *
 }
 
 /* --- reviews --- */
+
+int jg_op_review_list(jg_client *c, const jg_review_list_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "review_list");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
 
 int jg_op_review_approve(jg_client *c, const jg_review_approve_args *a, const char **text, size_t *len)
 {

@@ -129,3 +129,53 @@ fn generated_code_matches_the_spec() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The spec example of `tool`, as its result text.
+fn example(tool: &str) -> String {
+    let spec = spec();
+    let t = spec["operator"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == tool)
+        .unwrap()
+        .clone();
+    t["result"]["example"].to_string()
+}
+
+#[test]
+fn typed_results_carry_the_spec_example_fields() {
+    use api::Tool;
+    let b = api::TeamStatusArgs::decode(example("team_status")).unwrap();
+    let a = &b.agents[0];
+    assert_eq!(a.task.as_deref(), Some("login-form"));
+    assert_eq!(a.harness.as_deref(), Some("claude"));
+    assert_eq!(a.model.as_deref(), Some("opus"));
+    let u = a.usage.as_ref().unwrap();
+    assert_eq!((u.tokens, u.cost_usd), (64600, Some(0.42)));
+
+    let q = api::ReviewListArgs::decode(example("review_list")).unwrap();
+    assert_eq!(q.approvals[0].task, "login-form");
+    let lanes = &q.approvals[0].lanes;
+    assert_eq!(lanes[0].reviewer.as_deref(), Some("reviewer-1"));
+    assert_eq!(lanes[1].reviewer, None);
+    assert_eq!(q.reviewers[0].lane, "code");
+
+    let m = api::MemoryGetArgs::decode(example("memory_get")).unwrap();
+    assert!(m.head);
+    assert_eq!(m.node.by.task.as_deref(), Some("store-tests"));
+    let hits = api::MemorySearchArgs::decode(example("memory_search")).unwrap();
+    assert_eq!(hits[0].node.kind, "gotcha");
+
+    let s = api::AgentStopArgs::decode(example("agent_stop")).unwrap();
+    assert_eq!(s.requeued.as_deref(), Some("login-form"));
+    let l = api::AgentAddArgs::decode(example("agent_add")).unwrap();
+    assert_eq!(l.pane_id.as_deref(), Some("w1:p9"));
+    let p = api::AgentPromptArgs::decode(example("agent_prompt")).unwrap();
+    assert!(p.prompted);
+    let r = api::TaskRetryArgs::decode(example("task_retry")).unwrap();
+    assert_eq!(r.status.as_deref(), Some("queued"));
+    let t = api::TeamGetArgs::decode(example("team_get")).unwrap();
+    assert_eq!(t.answers.max_agents, Some(6));
+    assert_eq!(t.answers.lead, "claude");
+}

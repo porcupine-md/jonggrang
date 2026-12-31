@@ -21,7 +21,8 @@
 //! Each tool also has an argument struct (`<Tool>Args`, e.g.
 //! [`AgentPromptArgs`]) implementing [`Tool`]; [`Operator::run`] calls one
 //! directly. A tool's result is a typed struct where the spec gives its
-//! shape ([`BoardStatus`], [`TaskDetail`], [`PaneList`], [`LayoutInfo`], ...), a `String`
+//! shape ([`BoardStatus`], [`TaskDetail`], [`PaneList`], [`LayoutInfo`],
+//! [`ReviewQueue`], [`MemoryView`], [`TeamConfig`], ...), a `String`
 //! for tools that answer plain text (`pane_read`, `diff`, `(ok)`, ...), and
 //! a [`Value`] otherwise. [`TOOLS`] lists every tool with its group, modes
 //! and argument names.
@@ -253,9 +254,9 @@ pub struct BoardStatus {
     /// The leases held.
     #[serde(default)]
     pub leases: Vec<LeaseInfo>,
-    /// Tasks awaiting approval.
+    /// Tasks awaiting approval, oldest first (as [`ReviewQueue::approvals`]).
     #[serde(default)]
-    pub approvals: Vec<Value>,
+    pub approvals: Vec<Approval>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -350,6 +351,393 @@ pub struct AgentSummary {
     /// Its candi pane id (see [`PaneInfo`]), when it has one.
     #[serde(default)]
     pub pane: Option<String>,
+    /// The harness (as `kind`).
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The model it was started with.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The thinking effort it was started with.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The jonggrang.yaml profile it came from.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// A reviewer's review lane (`None`: `code`).
+    #[serde(default)]
+    pub focus: Option<String>,
+    /// Its current (claimed, running or waiting) task.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Unix seconds it was last seen.
+    #[serde(default)]
+    pub last_seen: Option<i64>,
+    /// Tokens and cost summed over its tasks (`None`: nothing recorded).
+    #[serde(default)]
+    pub usage: Option<AgentUsage>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Tokens an agent's harness used and their cost ([`AgentSummary::usage`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentUsage {
+    /// Input tokens.
+    #[serde(default)]
+    pub input: u64,
+    /// Output tokens.
+    #[serde(default)]
+    pub output: u64,
+    /// Cache-read tokens.
+    #[serde(default)]
+    pub cache_read: u64,
+    /// Cache-write tokens.
+    #[serde(default)]
+    pub cache_write: u64,
+    /// All of them.
+    #[serde(default)]
+    pub tokens: u64,
+    /// US dollars (`None`: the harness gives no cost).
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `review_list`: the approval queue and the team's reviewers.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ReviewQueue {
+    /// The project's root.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Tasks awaiting approval, oldest first.
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
+    /// The live reviewers.
+    #[serde(default)]
+    pub reviewers: Vec<ReviewerInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A task awaiting approval ([`ReviewQueue::approvals`], [`BoardStatus::approvals`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Approval {
+    /// The task's id.
+    #[serde(default)]
+    pub task: String,
+    /// Its title.
+    #[serde(default)]
+    pub title: String,
+    /// The agent that did it.
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// The task's note: its commit.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Its review lanes.
+    #[serde(default)]
+    pub lanes: Vec<LaneStatus>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One review lane of an [`Approval`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LaneStatus {
+    /// The lane, e.g. `code` or `security`.
+    #[serde(default)]
+    pub lane: String,
+    /// Whether it is approved.
+    #[serde(default)]
+    pub approved: bool,
+    /// The reviewer that claimed or approved it (`None`: open).
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    /// Unix seconds of the claim or approval (`None`: open).
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A reviewer of [`ReviewQueue::reviewers`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ReviewerInfo {
+    /// Its stable id.
+    #[serde(default)]
+    pub id: String,
+    /// Its display name.
+    #[serde(default)]
+    pub name: String,
+    /// The review lane it works.
+    #[serde(default)]
+    pub lane: String,
+    /// Its harness.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// `working`, `idle`, ...
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Its current task.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `agent_add` and `agent_restart`: the agent that started.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentLaunch {
+    /// Its stable id.
+    #[serde(default)]
+    pub id: String,
+    /// Its display name.
+    #[serde(default)]
+    pub name: String,
+    /// `worker`, `reviewer` or `lead`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The harness.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// Its model (`agent_add`).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Its effort (`agent_add`).
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Its profile (`agent_add`).
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// A reviewer's lane (`agent_add`).
+    #[serde(default)]
+    pub focus: Option<String>,
+    /// Its tab.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// Its candi pane.
+    #[serde(default)]
+    pub pane_id: Option<String>,
+    /// Whether it was saved to jonggrang.yaml (`agent_add`).
+    #[serde(default)]
+    pub saved: bool,
+    /// `agent_add`: a gone agent was restarted instead of a new one.
+    #[serde(default)]
+    pub reused: bool,
+    /// The task it holds (restarts).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `agent_stop`: the agent stopped.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentStopped {
+    /// Its stable id.
+    #[serde(default)]
+    pub id: String,
+    /// Its display name.
+    #[serde(default)]
+    pub name: String,
+    /// The task put back in the queue.
+    #[serde(default)]
+    pub requeued: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `agent_prompt`: how the prompt reached the agent.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PromptResult {
+    /// The agent's pane.
+    #[serde(default)]
+    pub pane_id: String,
+    /// Whether it was delivered.
+    #[serde(default)]
+    pub prompted: bool,
+    /// How it was delivered, e.g. `typed`.
+    #[serde(default)]
+    pub via: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory_search`: one hit.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MemoryHit {
+    /// The node.
+    #[serde(default)]
+    pub node: MemoryNode,
+    /// For a node linked to a match rather than matching: the match's id.
+    #[serde(default)]
+    pub via: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One project memory node.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MemoryNode {
+    /// Its id (a ULID).
+    #[serde(default)]
+    pub id: String,
+    /// `decision`, `gotcha`, `convention`, `fact`, `module`, ...
+    #[serde(default)]
+    pub kind: String,
+    /// One line.
+    #[serde(default)]
+    pub title: String,
+    /// Paths or globs it is about.
+    #[serde(default)]
+    pub about: Vec<String>,
+    /// Ids of related nodes.
+    #[serde(default)]
+    pub links: Vec<String>,
+    /// Ids of the nodes it replaces.
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+    /// Who wrote it.
+    #[serde(default)]
+    pub by: MemoryBy,
+    /// When, RFC 3339.
+    #[serde(default)]
+    pub created: String,
+    /// The text.
+    #[serde(default)]
+    pub body: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Who wrote a [`MemoryNode`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MemoryBy {
+    /// The agent's id.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// The task.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// The git branch.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `memory_get`: one node with its neighbourhood.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MemoryView {
+    /// The node.
+    #[serde(default)]
+    pub node: MemoryNode,
+    /// Whether it is current (no node supersedes it).
+    #[serde(default)]
+    pub head: bool,
+    /// The nodes that supersede it.
+    #[serde(default)]
+    pub superseded_by: Vec<String>,
+    /// Older versions it replaces, newest first.
+    #[serde(default)]
+    pub chain: Vec<MemoryNode>,
+    /// Nodes it links to and nodes linking to it.
+    #[serde(default)]
+    pub links: Vec<MemoryNode>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `team_get`: the team config.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TeamConfig {
+    /// The jonggrang.yaml it reads.
+    #[serde(default)]
+    pub path: String,
+    /// `project` or `global`.
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Whether that file exists (false: the built-in team).
+    #[serde(default)]
+    pub exists: bool,
+    /// The wizard's view of it.
+    #[serde(default)]
+    pub answers: TeamAnswers,
+    /// The resolved team, as jonggrang.yaml holds it.
+    #[serde(default)]
+    pub team: Value,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// [`TeamConfig::answers`]: agents as `KIND[:MODEL][@EFFORT]`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TeamAnswers {
+    /// The lead.
+    #[serde(default)]
+    pub lead: String,
+    /// The starter workers.
+    #[serde(default)]
+    pub workers: Vec<String>,
+    /// The reviewer, if any.
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    /// Profiles by name.
+    #[serde(default)]
+    pub profiles: std::collections::BTreeMap<String, String>,
+    /// The most agents, the lead included.
+    #[serde(default)]
+    pub max_agents: Option<u64>,
+    /// The team tab layout.
+    #[serde(default)]
+    pub layout: Option<String>,
+    /// Where the board goes (`right`, `bottom`, `none`, `tab`).
+    #[serde(default)]
+    pub board: Option<String>,
+    /// Whether the files viewer opens.
+    #[serde(default)]
+    pub files: Option<bool>,
+    /// Whether the changes viewer opens.
+    #[serde(default)]
+    pub changes: Option<bool>,
+    /// Whether the git viewer opens.
+    #[serde(default)]
+    pub git: Option<bool>,
+    /// Whether `agent add` reuses gone agents first.
+    #[serde(default)]
+    pub reuse_gone: Option<bool>,
+    /// Where agents' panes go (`tab`, `role`, `pane`).
+    #[serde(default)]
+    pub placement: Option<String>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

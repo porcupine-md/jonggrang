@@ -50,6 +50,15 @@ TYPED = {
     "layout_get": "LayoutInfo",
     "split_resize": "LayoutInfo",
     "events_wait": "EventsPage",
+    "review_list": "ReviewQueue",
+    "memory_search": "Vec<MemoryHit>",
+    "memory_get": "MemoryView",
+    "agent_add": "AgentLaunch",
+    "agent_restart": "AgentLaunch",
+    "agent_stop": "AgentStopped",
+    "agent_prompt": "PromptResult",
+    "task_retry": "TaskDetail",
+    "team_get": "TeamConfig",
 }
 
 # The C SDK's receive timeout per tool, in seconds (the default is the
@@ -71,6 +80,14 @@ SLOW = {
 # A control-mode confirm waits for the host user (operator.confirm_timeout,
 # default 120 s).
 CONFIRM_S = 150
+
+
+def typed_imports():
+    """The result types TYPED names, for generated.rs's `use super::{…}`."""
+    names = set()
+    for t in TYPED.values():
+        names.add(t[4:-1] if t.startswith("Vec<") else t)
+    return sorted(names)
 
 
 def camel(name):
@@ -198,7 +215,7 @@ def gen_rust(groups, tools):
          "#[allow(unused_imports)]\n",
          "use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};\n",
          "#[allow(unused_imports)]\n",
-         "use super::{BoardStatus, EventsPage, LayoutInfo, PaneList, ProjectList, SessionList, TabList, TaskDetail, TaskSummary, WorkspaceList};\n",
+         "use super::{" + ", ".join(typed_imports()) + "};\n",
          "use crate::error::Result;\n\n"]
 
     # enums
