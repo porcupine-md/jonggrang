@@ -273,17 +273,57 @@ pub fn stale_units(profile: &Path, cutoff: SystemTime) -> Vec<Unit> {
     out
 }
 
+const BUILD_NAMES: &[&str] = &["cargo", "rustc", "rustdoc", "clippy-driver", "cargo-clippy"];
+
+/// The pid [`builds_running`] reports when it cannot list processes: the
+/// caller then sees a busy project and leaves the target dir alone (fail
+/// safe; `--force` overrides).
+pub const UNKNOWN_PID: u32 = 0;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: pretend the process list is unavailable.
+    static NO_PROCESS_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// cargo / rustc processes (pid, name) working in `root` or `target`:
-/// their cwd lies there, or their command line names either.
+/// their cwd lies there, or their command line names either. Linux reads
+/// /proc; elsewhere (macOS) it asks `ps` and `lsof`. When neither works it
+/// returns one [`UNKNOWN_PID`] entry, so callers refuse to prune.
 pub fn builds_running(root: &Path, target: &Path) -> Vec<(u32, String)> {
-    const NAMES: &[&str] = &["cargo", "rustc", "rustdoc", "clippy-driver", "cargo-clippy"];
-    let me = std::process::id();
+    #[cfg(test)]
+    if NO_PROCESS_LIST.with(|c| c.get()) {
+        return vec![(UNKNOWN_PID, "unknown (no process list)".into())];
+    }
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let (root, target) = (canon(root), canon(target));
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else {
-        return out;
+    let dirs = [
+        canon(root),
+        canon(target),
+        root.to_path_buf(),
+        target.to_path_buf(),
+    ];
+    let found = if cfg!(target_os = "linux") {
+        builds_from_proc(&dirs).or_else(|| builds_from_ps(&dirs))
+    } else {
+        builds_from_ps(&dirs)
     };
+    let mut out = found.unwrap_or_else(|| vec![(UNKNOWN_PID, "unknown (no process list)".into())]);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether `s` names one of `dirs` (a cwd or a command line).
+fn names_dir(s: &str, dirs: &[PathBuf]) -> bool {
+    dirs.iter()
+        .any(|d| !d.as_os_str().is_empty() && s.contains(&*d.to_string_lossy()))
+}
+
+/// [`builds_running`] from /proc; `None` without a readable /proc.
+fn builds_from_proc(dirs: &[PathBuf]) -> Option<Vec<(u32, String)>> {
+    let me = std::process::id();
+    let rd = std::fs::read_dir("/proc").ok()?;
+    let mut out = Vec::new();
     for e in rd.flatten() {
         let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
             continue;
@@ -295,25 +335,87 @@ pub fn builds_running(root: &Path, target: &Path) -> Vec<(u32, String)> {
             continue;
         };
         let comm = comm.trim().to_string();
-        if !NAMES.contains(&comm.as_str()) {
+        if !BUILD_NAMES.contains(&comm.as_str()) {
             continue;
         }
         let here = std::fs::read_link(e.path().join("cwd"))
-            .is_ok_and(|c| c.starts_with(&root) || c.starts_with(&target));
-        let named = std::fs::read(e.path().join("cmdline")).is_ok_and(|c| {
-            let c = String::from_utf8_lossy(&c);
-            c.contains(&*root.to_string_lossy()) || c.contains(&*target.to_string_lossy())
-        });
+            .is_ok_and(|c| dirs.iter().any(|d| c.starts_with(d)));
+        let named = std::fs::read(e.path().join("cmdline"))
+            .is_ok_and(|c| names_dir(&String::from_utf8_lossy(&c), dirs));
         if here || named {
             out.push((pid, comm));
         }
     }
-    out.sort();
-    out
+    Some(out)
+}
+
+/// The build tool a `ps` args line runs: the base name of its first word,
+/// or of its second for a script run by an interpreter (`/bin/sh .../cargo`).
+fn ps_build_name(args: &str) -> Option<String> {
+    args.split_whitespace().take(2).find_map(|w| {
+        let base = w.rsplit('/').next().unwrap_or(w);
+        BUILD_NAMES.contains(&base).then(|| base.to_string())
+    })
+}
+
+/// The cwd of `pid` from `lsof`; `None` when lsof cannot tell.
+fn lsof_cwd(pid: u32) -> Option<PathBuf> {
+    let o = std::process::Command::new("lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix('n').map(PathBuf::from))
+}
+
+/// [`builds_running`] from `ps` (and `lsof` for the cwd); `None` when ps
+/// fails. A build process whose cwd lsof cannot read counts as working
+/// here (fail safe).
+fn builds_from_ps(dirs: &[PathBuf]) -> Option<Vec<(u32, String)>> {
+    let me = std::process::id();
+    let o = std::process::Command::new("ps")
+        .args(["-axww", "-o", "pid=", "-o", "args="])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let line = line.trim_start();
+        let (pid, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Some(name) = ps_build_name(args) else {
+            continue;
+        };
+        let here = names_dir(args, dirs)
+            || lsof_cwd(pid).is_none_or(|c| dirs.iter().any(|d| c.starts_with(d)));
+        if here {
+            out.push((pid, name));
+        }
+    }
+    Some(out)
 }
 
 fn busy_list(busy: &[(u32, String)]) -> String {
-    let v: Vec<String> = busy.iter().map(|(p, n)| format!("{n} {p}")).collect();
+    let v: Vec<String> = busy
+        .iter()
+        .map(|(p, n)| {
+            if *p == UNKNOWN_PID {
+                n.clone()
+            } else {
+                format!("{n} {p}")
+            }
+        })
+        .collect();
     v.join(", ")
 }
 
@@ -936,6 +1038,74 @@ mod tests {
             .contains("a build is running"));
         assert_eq!(o.units, 0);
         assert!(old.exists(), "pruned during a build");
+    }
+
+    #[test]
+    fn clean_ps_build_name_reads_args() {
+        assert_eq!(ps_build_name("cargo build -p x"), Some("cargo".into()));
+        assert_eq!(
+            ps_build_name("/home/u/.rustup/toolchains/s/bin/rustc --crate-name x"),
+            Some("rustc".into())
+        );
+        assert_eq!(
+            ps_build_name("/bin/sh /tmp/p/bin/cargo"),
+            Some("cargo".into())
+        );
+        assert_eq!(ps_build_name("vim cargo.toml"), None);
+        assert_eq!(ps_build_name("bash -c cargo test"), None);
+        assert_eq!(ps_build_name(""), None);
+    }
+
+    /// The `ps` path (the one macOS uses) finds a build in the project, and
+    /// not one elsewhere.
+    #[test]
+    fn clean_ps_finds_a_build() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let (mut child, _) = fake_cargo(root);
+        let other = tempfile::tempdir().unwrap();
+        let dirs = [root.canonicalize().unwrap(), root.join("target")];
+        let seen = builds_from_ps(&dirs).expect("ps runs");
+        let elsewhere = builds_from_ps(&[other.path().canonicalize().unwrap()]).unwrap();
+        // Without lsof a build's cwd is unknown and counts everywhere.
+        let has_lsof = lsof_cwd(child.id()).is_some();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            seen.iter().any(|(p, n)| *p == child.id() && n == "cargo"),
+            "{seen:?}"
+        );
+        assert!(!has_lsof || !elsewhere.iter().any(|(p, _)| *p == child.id()));
+    }
+
+    /// Without a process list, clean refuses to prune (and the board's
+    /// auto prune skips) unless --force.
+    #[test]
+    fn clean_fails_safe_without_a_process_list() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let (target, old, _) = auto_project(root);
+        NO_PROCESS_LIST.with(|c| c.set(true));
+        let mut args = CleanArgs {
+            older_than: "3d".into(),
+            dry_run: false,
+            force: false,
+            target_dir: Some(target.clone()),
+            gates_only: false,
+        };
+        let code = run(root, &args, true).unwrap();
+        let o = auto_prune(root, &target, Duration::from_secs(7200), "2h");
+        let mut st = AutoState::default();
+        let step = auto_tick(root, &target, 85, "2h", &mut st, |_| Some(95));
+        assert_eq!(code, 1);
+        assert!(old.exists(), "pruned without knowing whether a build runs");
+        assert!(o.skipped.as_deref().unwrap_or("").contains("unknown"));
+        assert_eq!(step, AutoStep::Idle);
+        args.force = true;
+        let code = run(root, &args, true).unwrap();
+        NO_PROCESS_LIST.with(|c| c.set(false));
+        assert_eq!(code, 0);
+        assert!(!old.exists(), "--force did not prune");
     }
 
     #[test]
