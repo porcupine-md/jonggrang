@@ -1,3 +1,5 @@
+import { DEVICE_MODES, type Mode } from "./proto.js";
+
 /** What went wrong, mirroring the Rust SDK's `Error` variants. */
 export type ErrorKind =
   | "NotPaired"
@@ -14,7 +16,8 @@ export type ErrorKind =
   | "Protocol"
   | "Closed"
   | "Invalid"
-  | "Io";
+  | "Io"
+  | "Cancelled";
 
 /**
  * Every failure of the SDK. Show `message` to the user: it carries the
@@ -29,11 +32,17 @@ export class JonggrangError extends Error {
   readonly rpcCode?: number;
   /** The tool's name, for `Tool`. */
   readonly tool?: string;
+  /**
+   * For `Tool` (and `ModeTooLow` from a tool): the host's machine-readable
+   * code (`confirm_denied`, `project_not_found`, `bad_argument`, ...:
+   * docs/operator-mcp.md); undefined from a host that sends none.
+   */
+  readonly toolCode?: string;
 
   constructor(
     kind: ErrorKind,
     message: string,
-    extra: { code?: number; rpcCode?: number; tool?: string; cause?: unknown } = {},
+    extra: { code?: number; rpcCode?: number; tool?: string; toolCode?: string; cause?: unknown } = {},
   ) {
     super(message, extra.cause === undefined ? undefined : { cause: extra.cause });
     this.name = "JonggrangError";
@@ -41,6 +50,36 @@ export class JonggrangError extends Error {
     this.code = extra.code;
     this.rpcCode = extra.rpcCode;
     this.tool = extra.tool;
+    this.toolCode = extra.toolCode;
+  }
+
+  /**
+   * A stable machine-readable code, as the Rust SDK's `Error::code()`:
+   * `not_paired`, `revoked`, `mode` (mode too low), `mode_changed`,
+   * `host_stopped`, `refused`, `pair_refused`, `version_mismatch`,
+   * `unreachable`, `closed`, `protocol`, `invalid`, `io`, `rpc`,
+   * `cancelled`; for `Tool` the host's code (`failed` when it sent none).
+   * (`code` is the numeric close code.)
+   */
+  get errorCode(): string {
+    if (this.kind === "Tool") return this.toolCode ?? "failed";
+    return ERROR_CODES[this.kind];
+  }
+
+  /**
+   * For `ModeChanged`: the device's new mode when the host named it
+   * (`mode=<mode>` in the close reason); reconnect to use it.
+   */
+  get newMode(): Mode | undefined {
+    if (this.kind !== "ModeChanged") return undefined;
+    for (const w of this.message.split(/[;\s]+/)) {
+      const m = w.trim();
+      if (m.startsWith("mode=")) {
+        const v = m.slice(5) as Mode;
+        if (DEVICE_MODES.includes(v)) return v;
+      }
+    }
+    return undefined;
   }
 
   /** True for `ModeChanged`, `Closed` and `Unreachable`: reconnect and retry. */
@@ -48,6 +87,25 @@ export class JonggrangError extends Error {
     return this.kind === "ModeChanged" || this.kind === "Closed" || this.kind === "Unreachable";
   }
 }
+
+const ERROR_CODES: Record<ErrorKind, string> = {
+  NotPaired: "not_paired",
+  Revoked: "revoked",
+  ModeTooLow: "mode",
+  ModeChanged: "mode_changed",
+  HostStopped: "host_stopped",
+  PairRefused: "pair_refused",
+  Refused: "refused",
+  VersionMismatch: "version_mismatch",
+  Unreachable: "unreachable",
+  Tool: "failed",
+  Rpc: "rpc",
+  Protocol: "protocol",
+  Closed: "closed",
+  Invalid: "invalid",
+  Io: "io",
+  Cancelled: "cancelled",
+};
 
 /** Maps a host close code (refused in the handshake or closed later) to an error. */
 export function closeError(code: number, reason: string): JonggrangError {
@@ -83,10 +141,10 @@ function classifyRefusal(reason: string, code: number): JonggrangError {
   return new JonggrangError(kind, `refused: ${reason}`, { code });
 }
 
-/** The error for a tool that answered `isError: true`. */
-export function toolError(tool: string, message: string): JonggrangError {
-  if (message.includes("runs in read-only mode")) {
-    return new JonggrangError("ModeTooLow", message, { tool });
+/** The error for a tool that answered `isError: true`, with the host's code if it sent one. */
+export function toolError(tool: string, message: string, toolCode?: string): JonggrangError {
+  if (toolCode === "mode" || message.includes("runs in read-only mode")) {
+    return new JonggrangError("ModeTooLow", message, { tool, toolCode });
   }
-  return new JonggrangError("Tool", message, { tool });
+  return new JonggrangError("Tool", message, { tool, toolCode });
 }

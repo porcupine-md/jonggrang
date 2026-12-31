@@ -279,9 +279,19 @@ match client.pair_from_uri_with(scanned, "my phone", &on, &cancel).await {
   `Error::Cancelled` (code `cancelled`). A handle that already fired
   stops the call before it dials. No wire change: the host sees the
   connection close and drops the request.
-- The TypeScript, Python and C SDKs speak lite: on an iroh URI (one with
-  a `ticket`) they fail with a "needs an iroh client" error (`Invalid`,
-  `InvalidError`, `JG_EIROH`). Ask the user to run `tunnel pair --lite`.
+- The TypeScript and Python SDKs mirror this: `pairLite(…, {onProgress,
+  signal})` and `pairFromUri` (TypeScript; aborting the `AbortSignal`
+  throws a `Cancelled` error) and `pair_lite(…, on_progress=cb,
+  cancel=event)` and `pair_from_uri` (Python; `cb(state, detail)`, setting
+  the `asyncio.Event` raises `Cancelled`). The states are the strings
+  `connecting`, `waiting_for_approval`, `approved`, `denied` and `expired`.
+- The TypeScript, Python and C SDKs speak lite. TypeScript and Python pair
+  from an iroh URI over its `addr`/`ws` addresses (host id from its `host`
+  parameter or the ticket) and return an iroh `Machine` with them in
+  `lite`, which `connect` / `operator` then try in order. An iroh URI
+  without lite addresses fails with a "needs an iroh client" error
+  (`Invalid`, `InvalidError`, `JG_EIROH`): ask the user to run
+  `tunnel pair --lite`, or to run the daemon with `--lite`.
 - `expires` is when the code expires: show a "this QR code expired, run
   `tunnel pair` again" message instead of dialing after it.
 - Every SDK checks the same vectors,
@@ -320,6 +330,21 @@ granted (`initialize`). `Operator::confirms()` is a broadcast receiver of
 `ConfirmPending {id, request, tool, why, secs}`: a control-mode call that
 waits for the host user's confirm announces itself there before it
 returns. `op.api().host_info()` describes the host.
+
+The TypeScript and Python SDKs have the same pieces:
+
+| | TypeScript | Python |
+|---|---|---|
+| stable code | `err.errorCode` (for `Tool` also `err.toolCode`) | `e.error_code` (a `ToolError`'s host code also in `e.code`) |
+| new mode after `ModeChanged` | `err.newMode` | `e.new_mode` |
+| pairing cancelled | kind `Cancelled` (code `cancelled`) | `Cancelled` |
+| granted mode and scope | `op.mode`, `op.grant` | `op.mode`, `op.grant` |
+| confirm notices | `op.onConfirmPending(cb)` | `op.on_confirm_pending(cb)` (both return an unsubscribe function) |
+| host description | `await op.hostInfo()` | `await op.host_info()` |
+
+The granted mode and scope are undefined (`None`) from a host older than
+the `initialize` grant. A tool error without a host code has the code
+`failed`.
 
 ## API coverage
 
@@ -742,6 +767,11 @@ Every spec tool has a typed method (`task_add` becomes `taskAdd`),
 generated into `src/tools.gen.ts` by `npm run gen`. `npm run build`
 fails while that file is out of date with the spec. Errors are
 `JonggrangError` values whose `kind` mirrors the Rust SDK's variants.
+Granted mode, error codes, confirm notices and `hostInfo()`:
+[Errors](#errors). `pairLite` and `pairFromUri` take `{onProgress, signal}`
+([Pairing progress and cancel](#pairing-progress-and-cancel)); a machine
+paired from an iroh URI with lite addresses keeps them in `lite`, and
+`connect` reaches the host over them.
 `client.connectWith(transport, hostId)` accepts any `ClientTransport`,
 which is where iroh in wasm will plug in. The package's
 [README](../sdk/ts/README.md) covers the stores, events and the examples
@@ -805,8 +835,13 @@ seed as hex) and `machines.json`, both 0600, in the Rust SDK's layout, and
 refuses a key file that others can read; `MemoryStore()` keeps them in
 memory. Errors are `JonggrangError` subclasses (`NotPaired`, `Revoked`,
 `ModeTooLow`, `ModeChanged`, `HostStopped`, `PairRefused`, `ToolError`,
-`RpcError`, `Unreachable`, `Closed`, …) that mirror the Rust SDK's
-variants, and `with_backoff(fn)` retries the retryable ones. The package's
+`RpcError`, `Unreachable`, `Closed`, `Cancelled`, …) that mirror the Rust SDK's
+variants, and `with_backoff(fn)` retries the retryable ones. Granted mode,
+`error_code`, `on_confirm_pending` and `host_info()`: [Errors](#errors).
+`pair_lite` and `pair_from_uri` take `on_progress` and `cancel`
+([Pairing progress and cancel](#pairing-progress-and-cancel)); a machine
+paired from an iroh URI with lite addresses keeps them in `lite`, and
+`operator` reaches the host over them. The package's
 [README](../sdk/python/README.md) covers the stores, the transport
 interface and the full error table.
 

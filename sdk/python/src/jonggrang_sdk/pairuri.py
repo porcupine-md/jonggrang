@@ -1,10 +1,13 @@
 """The pairing URI (docs/protocol.md, "Pairing URI"): the text of the QR code
 ``jonggrang tunnel pair --lite`` shows. This SDK speaks lite only: an iroh URI
-(one with a ticket) raises :class:`InvalidError` saying it needs an iroh
+(one with a ticket) is read only when it also carries lite addresses
+(``addr``/``ws``); without them it raises :class:`InvalidError` saying it needs an iroh
 client."""
 
 from __future__ import annotations
 
+import base64
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -22,7 +25,9 @@ _PCT = re.compile(r"%(?![0-9a-fA-F]{2})")
 
 @dataclass
 class PairUri:
-    """A parsed lite pairing URI."""
+    """A parsed pairing URI: a lite one, or an iroh one that also carries lite
+    addresses (``transport == "iroh"``: pair over those; the machine keeps
+    ``ticket``)."""
 
     host: str
     """The host id: 64 lower-case hex digits."""
@@ -39,6 +44,8 @@ class PairUri:
     expires: Optional[int] = None
     """When the one-time code expires, Unix seconds."""
     transport: str = "lite"
+    ticket: Optional[str] = None
+    """iroh: the host's ticket (``jgt1…``)."""
 
 
 def _decode(v: str, key: str) -> str:
@@ -100,21 +107,28 @@ def parse_pair_uri(text: str) -> PairUri:
     exp = get("expires")
     if exp is not None and not exp.isdigit():
         raise InvalidError("pairing URI with a bad expires")
+    ticket: Optional[str] = None
     if get("lite") != "1":
-        if get("ticket") is None:
+        ticket = get("ticket")
+        if ticket is None:
             raise InvalidError("pairing URI without ticket")
-        raise InvalidError(
-            "this pairing URI names an iroh host: it needs an iroh client (this SDK "
-            "speaks lite; run `jonggrang tunnel pair --lite` on the host)"
-        )
-    host = get("host")
-    if host is None:
-        raise InvalidError("pairing URI without host")
+        if not addrs and not ws:
+            raise InvalidError(
+                "this pairing URI names an iroh host: it needs an iroh client (this SDK "
+                "speaks lite; run `jonggrang tunnel pair --lite` on the host)"
+            )
+        host = get("host") or ticket_host_id(ticket)
+    else:
+        host = get("host")
+        if host is None:
+            raise InvalidError("pairing URI without host")
     if not _HEX64.fullmatch(host):
         raise InvalidError("pairing URI with a bad host")
     if not addrs and not ws:
         raise InvalidError("pairing URI without addr")
     return PairUri(
+        transport="iroh" if ticket is not None else "lite",
+        ticket=ticket,
         host=host.lower(),
         code=code,
         addrs=addrs,
@@ -123,3 +137,21 @@ def parse_pair_uri(text: str) -> PairUri:
         name=get("name"),
         expires=int(exp) if exp is not None else None,
     )
+
+
+def ticket_host_id(ticket: str) -> str:
+    """The host id inside an iroh ticket (``jgt1`` + base32 of the JSON
+    ``EndpointAddr``, whose ``id`` is the host's ed25519 key in hex: the same
+    key the lite transport authenticates). Raises :class:`InvalidError`."""
+    t = ticket.strip().lower()
+    if not t.startswith("jgt1"):
+        raise InvalidError("not a jonggrang tunnel ticket (want jgt1…)")
+    body = t[4:].upper()
+    try:
+        raw = base64.b32decode(body + "=" * (-len(body) % 8))
+        hid = json.loads(raw).get("id")
+    except (ValueError, AttributeError):
+        raise InvalidError("bad ticket contents") from None
+    if not isinstance(hid, str) or not _HEX64.fullmatch(hid):
+        raise InvalidError("ticket without a hex host id")
+    return hid.lower()

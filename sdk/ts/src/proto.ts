@@ -12,6 +12,7 @@ export const ALPN = {
   pair: "jonggrang/pair/1",
   operator: "jonggrang/operator/1",
   term: "jonggrang/term/1",
+  pane: "jonggrang/pane/1",
 } as const;
 
 export type StreamKind = keyof typeof ALPN;
@@ -37,7 +38,7 @@ export const LITE = {
   minRecord: 1024,
   maxRecord: 65535,
   handshakeTimeoutSecs: 30,
-  kinds: [ALPN.operator, ALPN.pair] as string[],
+  kinds: [ALPN.operator, ALPN.pair, ALPN.pane, ALPN.term] as string[],
 } as const;
 
 /** MCP protocol versions the operator server speaks, newest first. */

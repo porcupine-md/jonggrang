@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Any, Awaitable, Dict, Iterator, List, Optional, Sequence, TypeVar, Union
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Sequence, TypeVar, Union
 
 from ._tools import SyncTools
 from .client import Client
@@ -45,6 +45,24 @@ class SyncOperator(SyncTools):
     @property
     def server_info(self) -> Dict[str, Any]:
         return self._op.server_info
+
+    @property
+    def grant(self) -> Optional[Dict[str, Any]]:
+        """What the host granted (``Operator.grant``)."""
+        return self._op.grant
+
+    @property
+    def mode(self) -> Optional[str]:
+        """The granted mode (``Operator.mode``)."""
+        return self._op.mode
+
+    def on_confirm_pending(self, callback: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+        """``Operator.on_confirm_pending``; the callback runs on the SDK's
+        event-loop thread."""
+        return self._op.on_confirm_pending(callback)
+
+    def call_raw(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self._run(self._op.call_raw(name, arguments))
 
     def with_project(self, project: Optional[str]) -> "SyncOperator":
         return SyncOperator(self._op.with_project(project), self._loop)

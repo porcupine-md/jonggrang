@@ -17,8 +17,9 @@ The blocking API is :class:`SyncClient`. See sdk/python/README.md.
 """
 
 from ._tools import TOOLS
-from .client import Client, parse_host_id, with_backoff
+from .client import PAIR_STATES, Client, parse_host_id, with_backoff
 from .errors import (
+    Cancelled,
     Closed,
     HostStopped,
     InvalidError,
@@ -36,13 +37,17 @@ from .errors import (
     VersionMismatch,
     classify_close,
 )
-from .operator import Operator, __version__
-from .pairuri import PAIR_URI_PREFIX, PAIR_URI_VERSION, PairUri, parse_pair_uri
+from .operator import CONFIRM_PENDING, Operator, __version__
+from .pairuri import PAIR_URI_PREFIX, PAIR_URI_VERSION, PairUri, parse_pair_uri, ticket_host_id
 from .store import DeviceKey, FileStore, Machine, MemoryStore
 from .sync import SyncClient, SyncOperator
 from .transport import ByteStream, LiteAddr, LiteStream, Link, TcpLink, WebSocketLink
 
 __all__ = [
+    "CONFIRM_PENDING",
+    "Cancelled",
+    "PAIR_STATES",
+    "ticket_host_id",
     "TOOLS",
     "ByteStream",
     "Client",

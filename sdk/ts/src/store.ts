@@ -65,6 +65,12 @@ export interface Machine {
   expires?: number;
   /** `lite` or `iroh`. */
   transport: string;
+  /**
+   * For `iroh`: lite addresses of the same host (`HOST:PORT` or
+   * `ws://…/jonggrang-lite/1`), tried in order by `Client.connect` (this
+   * SDK speaks lite). Absent or empty: none.
+   */
+  lite?: string[];
 }
 
 /**

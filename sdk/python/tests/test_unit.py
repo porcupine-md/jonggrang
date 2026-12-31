@@ -292,8 +292,12 @@ PAIR_VECTORS = json.loads((REPO / "docs/api/pair-uri-vectors.json").read_text())
 def test_pair_uri_valid_vectors(case):
     w = case["want"]
     if w["transport"] == "iroh":
-        with pytest.raises(jg.InvalidError, match="needs an iroh client"):
-            jg.parse_pair_uri(case["uri"])
+        if "addr=" not in case["uri"] and "ws=" not in case["uri"]:
+            with pytest.raises(jg.InvalidError, match="needs an iroh client"):
+                jg.parse_pair_uri(case["uri"])
+            return
+        u = jg.parse_pair_uri(case["uri"])
+        assert (u.transport, u.ticket) == ("iroh", w["ticket"])
         return
     u = jg.parse_pair_uri(case["uri"])
     assert u.transport == "lite"
@@ -316,3 +320,144 @@ def test_pair_from_uri_tries_every_address():
     c = jg.Client(jg.MemoryStore())
     with pytest.raises(jg.Unreachable, match="127.0.0.1:2"):
         asyncio.run(c.pair_from_uri(uri, "t"))
+
+
+# --- op-connection-info mirror: codes, grant, confirms, pair progress, lite addrs ---
+
+TICKET = PAIR_VECTORS["valid"][0]["want"]["ticket"]
+TICKET_HOST = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+
+
+class ServeStream(jg.ByteStream):
+    """The far side is ``serve(msg, push)``, called per JSON line."""
+
+    def __init__(self, serve):
+        self.serve = serve
+        self.q: "asyncio.Queue[bytes]" = asyncio.Queue()
+        self.buf = b""
+
+    async def write(self, data: bytes) -> None:
+        self.buf += data
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            self.serve(json.loads(line), lambda o: self.q.put_nowait(json.dumps(o).encode() + b"\n"))
+
+    async def read(self) -> bytes:
+        return await self.q.get()
+
+    async def close(self) -> None:
+        self.q.put_nowait(b"")
+
+
+def test_error_codes_and_new_mode():
+    c = jg.classify_close
+    e = c(3, "mode changed by the host; reconnect; mode=read-only")
+    assert e.error_code == "mode_changed" and e.new_mode == "read-only"
+    assert c(3, "mode changed by the host; reconnect").new_mode is None
+    assert c(2, "x").error_code == "revoked"
+    from jonggrang_sdk.errors import tool_error
+
+    t = tool_error("task_get", "no task x", "not_found")
+    assert isinstance(t, jg.ToolError) and t.code == "not_found" == t.error_code
+    assert tool_error("x", "y").error_code == "failed"
+    m = tool_error("x", "y", "mode")
+    assert isinstance(m, jg.ModeTooLow) and m.error_code == "mode" and m.code == "mode"
+    assert jg.Cancelled("c").error_code == "cancelled"
+    assert jg.Unreachable("u").error_code == "unreachable"
+
+
+def test_operator_grant_codes_and_confirm_pending():
+    def serve(m, push):
+        if m.get("method") == "initialize":
+            push({"jsonrpc": "2.0", "id": m["id"], "result": {
+                "protocolVersion": m["params"]["protocolVersion"],
+                "serverInfo": {"name": "jonggrang-operator"},
+                "jonggrang": {"mode": "control", "session": "s", "confirm_timeout": 60}}})
+        elif m.get("method") == "tools/call":
+            push({"jsonrpc": "2.0", "method": jg.CONFIRM_PENDING,
+                  "params": {"id": "c1", "request": m["id"], "tool": "pane_send", "why": "w", "secs": 60}})
+            push({"jsonrpc": "2.0", "id": m["id"], "result": {
+                "content": [{"type": "text", "text": "pane_send refused: denied by the user"}],
+                "isError": True,
+                "jonggrang": {"code": "confirm_denied", "confirm": {"id": "c1", "outcome": "denied"}}}})
+
+    async def go():
+        op = await jg.Operator.start(ServeStream(serve))
+        assert op.mode == "control" and op.grant["confirm_timeout"] == 60
+        seen = []
+        off = op.on_confirm_pending(seen.append)
+        with pytest.raises(jg.ToolError) as e:
+            await op.call("pane_send", {"pane": "1"})
+        assert e.value.code == "confirm_denied"
+        assert [c["id"] for c in seen] == ["c1"]
+        off()
+        raw = await op.call_raw("pane_send", {})
+        assert raw["jonggrang"]["confirm"]["id"] == "c1" and len(seen) == 1
+        await op.close()
+
+    asyncio.run(go())
+
+
+def test_operator_from_older_host_has_no_grant():
+    def serve(m, push):
+        if m.get("method") == "initialize":
+            push({"jsonrpc": "2.0", "id": m["id"], "result": {
+                "protocolVersion": m["params"]["protocolVersion"], "serverInfo": {"name": "old"}}})
+        elif m.get("method") == "tools/call":
+            push({"jsonrpc": "2.0", "id": m["id"], "result": {
+                "content": [{"type": "text", "text": "nope"}], "isError": True}})
+
+    async def go():
+        op = await jg.Operator.start(ServeStream(serve))
+        assert op.grant is None and op.mode is None
+        with pytest.raises(jg.ToolError) as e:
+            await op.call("task_get", {"id": "x"})
+        assert e.value.code is None and e.value.error_code == "failed"
+        await op.close()
+
+    asyncio.run(go())
+
+
+def test_iroh_uri_with_lite_addrs():
+    assert jg.ticket_host_id(TICKET) == TICKET_HOST
+    with pytest.raises(jg.InvalidError):
+        jg.ticket_host_id("jgt1!!")
+    u = jg.parse_pair_uri(
+        f"jonggrang://pair?v=1&ticket={TICKET}&addr=127.0.0.1:1"
+        "&ws=ws://127.0.0.1:2/jonggrang-lite/1&code=A"
+    )
+    assert (u.transport, u.ticket, u.host) == ("iroh", TICKET, TICKET_HOST)
+    assert u.addrs == ["127.0.0.1:1"] and u.ws == ["ws://127.0.0.1:2/jonggrang-lite/1"]
+    h = "ab" * 32
+    assert jg.parse_pair_uri(f"jonggrang://pair?v=1&ticket={TICKET}&host={h}&addr=1.2.3.4&code=A").host == h
+    with pytest.raises(jg.InvalidError, match="needs an iroh client"):
+        jg.parse_pair_uri(f"jonggrang://pair?v=1&ticket={TICKET}&code=A")
+    states = []
+    c = jg.Client(jg.MemoryStore())
+    with pytest.raises(jg.Unreachable):
+        asyncio.run(c.pair_from_uri(
+            f"jonggrang://pair?v=1&ticket={TICKET}&addr=127.0.0.1:1&addr=127.0.0.1:2&code=A",
+            "t", on_progress=lambda s, d: states.append((s, d))))
+    assert states == [("connecting", "127.0.0.1:1"), ("connecting", "127.0.0.1:2")]
+
+
+def test_pair_cancel_and_machine_lite_roundtrip(tmp_path):
+    c = jg.Client(jg.MemoryStore())
+
+    async def go():
+        ev = asyncio.Event()
+        ev.set()
+        await c.pair_lite("127.0.0.1:1", TICKET_HOST, "A", "n", cancel=ev)
+
+    with pytest.raises(jg.Cancelled):
+        asyncio.run(go())
+    m = jg.Machine(name="m", id=TICKET_HOST, ticket=TICKET, mode="control",
+                   transport="iroh", lite=["127.0.0.1:7", "ws://127.0.0.1:8/jonggrang-lite/1"])
+    s = jg.FileStore(tmp_path / "d")
+    s.save_machine(m)
+    got = s.machine("m")
+    assert got.lite == m.lite and got.lite_addrs == m.lite
+    assert "lite" not in jg.Machine(name="x", id=TICKET_HOST, ticket="1.2.3.4:5", mode="control").to_json()
+    assert jg.Machine.from_json({"name": "o", "id": TICKET_HOST, "ticket": TICKET, "mode": "full"}).lite == []
+    with pytest.raises(jg.InvalidError, match="lite only"):
+        asyncio.run(c.operator(jg.Machine(name="o", id=TICKET_HOST, ticket=TICKET, mode="full", transport="iroh")))

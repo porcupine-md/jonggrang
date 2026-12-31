@@ -7,7 +7,7 @@ import asyncio
 import copy
 import itertools
 import json
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence
 
 from ._tools import AsyncTools
 from .errors import Closed, JonggrangError, ProtocolError, RpcError, tool_error
@@ -15,6 +15,10 @@ from .protocol import MAX_LINE_BYTES, MCP_PROTOCOL_VERSIONS
 from .transport import ByteStream
 
 __version__ = "0.47.0"
+
+#: The notification an operator server sends when a call starts waiting for
+#: the host user's confirm (control mode).
+CONFIRM_PENDING = "notifications/jonggrang/confirm_pending"
 
 
 class Operator(AsyncTools):
@@ -35,6 +39,12 @@ class Operator(AsyncTools):
         self.server_info: Dict[str, Any] = {}
         self.protocol_version = ""
         self.instructions = ""
+        #: What the host granted: the ``jonggrang`` block of the
+        #: ``initialize`` result (``mode``, ``session``, ``projects``,
+        #: ``sessions``, ``candi_call``, ``confirm_timeout``, ``device``);
+        #: ``None`` from an older host that does not say.
+        self.grant: Optional[Dict[str, Any]] = None
+        self._confirm_listeners: List[Callable[[Dict[str, Any]], None]] = []
 
     # --- lifecycle ---
 
@@ -58,6 +68,8 @@ class Operator(AsyncTools):
             op.server_info = r.get("serverInfo") or {}
             op.protocol_version = r.get("protocolVersion", "")
             op.instructions = r.get("instructions", "")
+            g = r.get("jonggrang")
+            op.grant = g if isinstance(g, dict) else None
             await op.send_notification("notifications/initialized")
         except BaseException:
             await op.close()
@@ -76,6 +88,33 @@ class Operator(AsyncTools):
 
     async def __aexit__(self, *exc: Any) -> None:
         await self.close()
+
+    @property
+    def mode(self) -> Optional[str]:
+        """The granted mode (``read-only``, ``control``, ``full``), ``None``
+        from an older host. After a :class:`~jonggrang_sdk.errors.ModeChanged`
+        close its ``new_mode`` has the new one; reconnect to use it."""
+        m = (self.grant or {}).get("mode")
+        return m if isinstance(m, str) else None
+
+    def on_confirm_pending(
+        self, callback: Callable[[Dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Calls ``callback`` with ``{id, request, tool, why, secs}`` whenever
+        a call on this stream starts waiting for the host user's confirm
+        (control mode; ``id`` is also the id of the host's
+        ``host.confirm_pending`` / ``host.confirm_resolved`` events). The call
+        itself returns once the user answers: done, or a
+        :class:`~jonggrang_sdk.errors.ToolError` with code ``confirm_denied``,
+        ``confirm_timeout`` or ``confirm_nobody``. Returns a function that
+        unsubscribes."""
+        self._confirm_listeners.append(callback)
+
+        def off() -> None:
+            if callback in self._confirm_listeners:
+                self._confirm_listeners.remove(callback)
+
+        return off
 
     def with_project(self, project: Optional[str]) -> "Operator":
         """A view on the same stream that passes ``project`` to every tool
@@ -123,8 +162,17 @@ class Operator(AsyncTools):
             msg = json.loads(line)
         except ValueError:
             return
-        if not isinstance(msg, dict) or "id" not in msg:
-            return  # a notification
+        if not isinstance(msg, dict):
+            return
+        if "id" not in msg:
+            p = msg.get("params")
+            if msg.get("method") == CONFIRM_PENDING and isinstance(p, dict) and "id" in p:
+                for cb in list(self._confirm_listeners):
+                    try:
+                        cb(p)
+                    except Exception:  # noqa: BLE001 - a listener's error is its own
+                        pass
+            return  # another notification
         f = self._pending.pop(msg["id"], None) if isinstance(msg["id"], int) else None
         if f is None or f.done():
             return
@@ -180,19 +228,29 @@ class Operator(AsyncTools):
 
     # --- tools ---
 
-    async def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
-        """Calls any tool by name; its result text. ``isError`` raises
-        :class:`~jonggrang_sdk.errors.ToolError` (or ``ModeTooLow``)."""
+    async def call_raw(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """``tools/call`` without interpretation: the raw result (``content``,
+        ``isError``, and the host's ``jonggrang`` extras: ``code`` on a
+        refusal, ``confirm`` after a control-mode confirm)."""
         r = await self.request("tools/call", {"name": name, "arguments": arguments or {}})
         if not isinstance(r, dict):
             raise ProtocolError(f"{name}: tools/call result is not an object")
+        return r
+
+    async def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
+        """Calls any tool by name; its result text. ``isError`` raises
+        :class:`~jonggrang_sdk.errors.ToolError` (or ``ModeTooLow``) with the
+        host's machine-readable ``code``."""
+        r = await self.call_raw(name, arguments)
         text = "".join(
             c.get("text", "")
             for c in r.get("content") or []
             if isinstance(c, dict) and c.get("type") == "text"
         )
         if r.get("isError"):
-            raise tool_error(name, text)
+            j = r.get("jonggrang")
+            code = j.get("code") if isinstance(j, dict) else None
+            raise tool_error(name, text, code if isinstance(code, str) else None)
         return text
 
     async def call_json(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Any:

@@ -8,6 +8,7 @@ import random
 from typing import Any, Awaitable, Callable, Optional, Union
 
 from .errors import (
+    Cancelled,
     InvalidError,
     JonggrangError,
     PairRefused,
@@ -21,6 +22,30 @@ from .store import DeviceKey, FileStore, Machine, MemoryStore
 from .transport import LiteAddr, LiteStream, Link
 
 PAIR_TIMEOUT = 600.0
+
+#: Pairing progress states passed to ``on_progress(state, detail)``:
+#: ``connecting`` (detail: the address), ``waiting_for_approval`` (the
+#: request is sent; the host user decides), then ``approved`` (detail: the
+#: mode), ``denied`` (detail: the host's reason: wrong or used code, the user
+#: said no) or ``expired`` (detail: why: no answer in time, or the code
+#: expired). A cancelled pairing reports nothing more.
+PAIR_STATES = ("connecting", "waiting_for_approval", "approved", "denied", "expired")
+
+ProgressCallback = Callable[[str, Optional[str]], None]
+
+
+def _report(cb: Optional[ProgressCallback], state: str, detail: Optional[str] = None) -> None:
+    if cb is None:
+        return
+    try:
+        cb(state, detail)
+    except Exception:  # noqa: BLE001 - a callback's error is its own
+        pass
+
+
+def _is_expiry(reason: str) -> bool:
+    r = reason.lower()
+    return "timed out" in r or "expired" in r
 
 
 def parse_host_id(host_id: Union[str, bytes]) -> bytes:
@@ -76,20 +101,54 @@ class Client:
         *,
         machine_name: Optional[str] = None,
         timeout: float = PAIR_TIMEOUT,
+        on_progress: Optional[ProgressCallback] = None,
+        cancel: Optional[asyncio.Event] = None,
+        save: bool = True,
     ) -> Machine:
         """Pairs with a host over lite: sends the one-time ``code`` (any case,
         dashes and spaces ignored) and this device's ``name``, waits for the
         host user to approve (up to ``timeout`` seconds) and saves the host.
-        Raises :class:`PairRefused` with the host's reason."""
+        Raises :class:`PairRefused` with the host's reason.
+
+        ``on_progress(state, detail)`` is called as the pairing moves on (see
+        :data:`PAIR_STATES`). Setting ``cancel`` closes the stream and raises
+        :class:`Cancelled`."""
         a = addr if isinstance(addr, LiteAddr) else LiteAddr.parse(addr)
         hid = parse_host_id(host_id)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("pairing cancelled")
+        _report(on_progress, "connecting", str(a))
         s = await LiteStream.open(a, self.key.seed, hid, ALPN_PAIR, connect=self._connect)
+
+        def refused(reason: str) -> PairRefused:
+            _report(on_progress, "expired" if _is_expiry(reason) else "denied", reason)
+            return PairRefused(reason)
+
         try:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("pairing cancelled")
             req = {"code": code, "name": name or self.name}
             await s.write(json.dumps(req).encode() + b"\n")
-            line = await asyncio.wait_for(_read_line(s), timeout)
-        except asyncio.TimeoutError:
-            raise PairRefused("no answer from the host (timed out)") from None
+            _report(on_progress, "waiting_for_approval")
+            read = asyncio.ensure_future(_read_line(s))
+            waits = {read}
+            stop = asyncio.ensure_future(cancel.wait()) if cancel is not None else None
+            if stop is not None:
+                waits.add(stop)
+            try:
+                done, _ = await asyncio.wait(
+                    waits, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for f in waits:
+                    if not f.done():
+                        f.cancel()
+            if read in done:
+                line = read.result()
+            elif stop is not None and stop in done:
+                raise Cancelled("pairing cancelled")
+            else:
+                raise refused("no answer from the host (timed out)")
         finally:
             await s.close()
         try:
@@ -97,7 +156,8 @@ class Client:
         except ValueError:
             raise ProtocolError(f"bad pair reply: {line[:200]!r}") from None
         if not reply.get("ok"):
-            raise PairRefused(str(reply.get("error") or "pairing refused"))
+            raise refused(str(reply.get("error") or "pairing refused"))
+        _report(on_progress, "approved", str(reply.get("mode", "")))
         m = Machine(
             name=machine_name or hid.hex()[:10],
             id=hid.hex(),
@@ -106,7 +166,8 @@ class Client:
             expires=reply.get("expires"),
             transport="lite",
         )
-        self.store.save_machine(m)
+        if save:
+            self.store.save_machine(m)
         return m
 
     async def pair_from_uri(
@@ -119,15 +180,26 @@ class Client:
         text of the QR code ``jonggrang tunnel pair --lite`` shows. Tries its
         TCP addresses, then its WebSocket URLs, in order, moving on only while
         one is :class:`Unreachable` (the code is one-time, so a refusal ends
-        it). Keyword arguments go to :meth:`pair_lite`. An iroh URI raises
-        :class:`InvalidError` (it needs an iroh client)."""
+        it). Keyword arguments go to :meth:`pair_lite` (``on_progress``,
+        ``cancel`` ...). An iroh URI that carries lite addresses pairs over
+        those and saves an ``iroh`` machine (its ticket, plus the addresses in
+        ``lite``); one without raises :class:`InvalidError` (it needs an iroh
+        client)."""
         u = parse_pair_uri(uri)
         last: Exception = InvalidError("pairing URI without an address")
-        for a in [*u.addrs, *u.ws]:
+        addrs = [*u.addrs, *u.ws]
+        save = kw.pop("save", True)
+        for a in addrs:
             try:
-                return await self.pair_lite(a, u.host, u.code, name, **kw)
+                m = await self.pair_lite(a, u.host, u.code, name, save=False, **kw)
             except Unreachable as e:
                 last = e
+                continue
+            if u.transport == "iroh" and u.ticket:
+                m.transport, m.ticket, m.lite = "iroh", u.ticket, addrs
+            if save:
+                self.store.save_machine(m)
+            return m
         raise last
 
     async def operator(
@@ -138,13 +210,22 @@ class Client:
         max_record: int = 16384,
     ) -> Operator:
         """Opens and initialises an operator stream to a saved lite host
-        (``machine``: a :class:`Machine`, or its name, id or address)."""
+        (``machine``: a :class:`Machine`, or its name, id or address). An
+        iroh host with lite addresses (``Machine.lite``) is reached over
+        those, in order, moving on only while one is unreachable."""
         m = machine if isinstance(machine, Machine) else self.store.machine(machine)
-        if not m.is_lite:
+        addrs = m.lite_addrs
+        if not addrs:
             raise InvalidError(
                 f"{m.name} is reached over {m.transport}; this SDK speaks lite only"
             )
-        return await self.operator_lite(m.ticket, m.id, project=project, max_record=max_record)
+        last: Exception = InvalidError("no lite address")
+        for a in addrs:
+            try:
+                return await self.operator_lite(a, m.id, project=project, max_record=max_record)
+            except Unreachable as e:
+                last = e
+        raise last
 
     async def operator_lite(
         self,

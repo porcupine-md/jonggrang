@@ -1,6 +1,8 @@
 // The pairing URI (docs/protocol.md, "Pairing URI"): the text of the QR
-// code `jonggrang tunnel pair --lite` shows. This SDK speaks lite only: an
-// iroh URI (one with a ticket) is refused with a "needs an iroh client" error.
+// code `jonggrang tunnel pair` shows. This SDK speaks lite only: an iroh URI
+// (one with a ticket) is read only when it also carries lite addresses
+// (`addr`/`ws`); without them it is refused with a "needs an iroh client"
+// error.
 
 import { JonggrangError } from "./errors.js";
 import { DEVICE_MODES, type Mode } from "./proto.js";
@@ -10,10 +12,15 @@ export const PAIR_URI_PREFIX = "jonggrang://pair";
 /** The URI version this SDK reads (`v=1`). */
 export const PAIR_URI_VERSION = 1;
 
-/** A parsed lite pairing URI. */
+/**
+ * A parsed pairing URI: a lite one, or an iroh one that also carries lite
+ * addresses (pair over those; the machine keeps the ticket).
+ */
 export interface PairUri {
-  transport: "lite";
-  /** The host id: 64 lower-case hex digits. */
+  transport: "lite" | "iroh";
+  /** iroh: the host's ticket (`jgt1…`). */
+  ticket?: string;
+  /** The host id: 64 lower-case hex digits (iroh: from `host` or the ticket). */
   host: string;
   /** TCP addresses (`HOST:PORT`), in the host's order. */
   addrs: string[];
@@ -85,18 +92,60 @@ export function parsePairUri(text: string): PairUri {
   if (mode !== undefined && !(DEVICE_MODES as readonly string[]).includes(mode)) throw bad("pairing URI with a bad mode");
   const exp = get("expires");
   if (exp !== undefined && !/^\d+$/.test(exp)) throw bad("pairing URI with a bad expires");
+  let u: PairUri;
   if (get("lite") !== "1") {
-    if (get("ticket") === undefined) throw bad("pairing URI without ticket");
-    throw bad("this pairing URI names an iroh host: it needs an iroh client (this SDK speaks lite; run `jonggrang tunnel pair --lite` on the host)");
+    const ticket = get("ticket");
+    if (ticket === undefined) throw bad("pairing URI without ticket");
+    if (addrs.length === 0 && ws.length === 0) {
+      throw bad("this pairing URI names an iroh host: it needs an iroh client (this SDK speaks lite; run `jonggrang tunnel pair --lite` on the host)");
+    }
+    const host = get("host") ?? ticketHostId(ticket);
+    if (!/^[0-9a-fA-F]{64}$/.test(host)) throw bad("pairing URI with a bad host");
+    u = { transport: "iroh", ticket, host: host.toLowerCase(), addrs, ws, code };
+  } else {
+    const host = get("host");
+    if (host === undefined) throw bad("pairing URI without host");
+    if (!/^[0-9a-fA-F]{64}$/.test(host)) throw bad("pairing URI with a bad host");
+    if (addrs.length === 0 && ws.length === 0) throw bad("pairing URI without addr");
+    u = { transport: "lite", host: host.toLowerCase(), addrs, ws, code };
   }
-  const host = get("host");
-  if (host === undefined) throw bad("pairing URI without host");
-  if (!/^[0-9a-fA-F]{64}$/.test(host)) throw bad("pairing URI with a bad host");
-  if (addrs.length === 0 && ws.length === 0) throw bad("pairing URI without addr");
-  const u: PairUri = { transport: "lite", host: host.toLowerCase(), addrs, ws, code };
   if (mode !== undefined) u.mode = mode as Mode;
   const name = get("name");
   if (name !== undefined) u.name = name;
   if (exp !== undefined) u.expires = Number(exp);
   return u;
+}
+
+const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+/**
+ * The host id inside an iroh ticket (`jgt1` + base32 of the JSON
+ * `EndpointAddr`, whose `id` is the host's ed25519 key in hex: the same key
+ * the lite transport authenticates). Throws `Invalid` for a bad ticket.
+ */
+export function ticketHostId(ticket: string): string {
+  const t = ticket.trim().toLowerCase();
+  if (!t.startsWith("jgt1")) throw bad("not a jonggrang tunnel ticket (want jgt1…)");
+  const out: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const ch of t.slice(4)) {
+    const v = B32.indexOf(ch);
+    if (v < 0) throw bad("bad ticket encoding");
+    acc = (acc << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((acc >> bits) & 0xff);
+    }
+    acc &= (1 << bits) - 1;
+  }
+  let id: unknown;
+  try {
+    id = (JSON.parse(new TextDecoder().decode(new Uint8Array(out))) as { id?: unknown }).id;
+  } catch {
+    throw bad("bad ticket contents");
+  }
+  if (typeof id !== "string" || !/^[0-9a-fA-F]{64}$/.test(id)) throw bad("ticket without a hex host id");
+  return id.toLowerCase();
 }

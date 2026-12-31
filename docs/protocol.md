@@ -104,8 +104,12 @@ jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url
   wide enough), a lite one about 230 (version 11 at medium, 61 modules).
   Byte mode: the URI has lower-case letters.
 - **Clients**: the Rust SDK reads both kinds (`PairUri::parse`,
-  `Client::pair_from_uri`); the TypeScript, Python and C SDKs speak lite
-  and refuse an iroh URI with a "needs an iroh client" error. Shared test
+  `Client::pair_from_uri`). The TypeScript and Python SDKs speak lite: they
+  pair from an iroh URI over its `addr`/`ws` parameters (the host id comes
+  from a `host` parameter, else from the ticket's endpoint id) and save an
+  iroh machine with those addresses as its `lite` list; an iroh URI without
+  them fails with a "needs an iroh client" error, as it does in the C SDK.
+  Shared test
   vectors: [`docs/api/pair-uri-vectors.json`](api/pair-uri-vectors.json).
 
 ## Stream kinds

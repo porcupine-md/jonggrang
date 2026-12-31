@@ -2,7 +2,7 @@ import { type ByteChannel, Reader } from "./channel.js";
 import { utf8, utf8d } from "./bytes.js";
 import { JonggrangError, toolError } from "./errors.js";
 import type { JsonValue } from "./json.js";
-import { MAX_LINE_BYTES, MCP_VERSIONS, STREAM_HEADER } from "./proto.js";
+import { MAX_LINE_BYTES, MCP_VERSIONS, type Mode, STREAM_HEADER } from "./proto.js";
 import { type CallOptions, TOOL_INFO, ToolMethods } from "./tools.gen.js";
 
 /** `tools/list` entry. */
@@ -16,7 +16,53 @@ export interface ToolInfo {
 export interface ToolResult {
   content: { type: string; text?: string }[];
   isError?: boolean;
+  /**
+   * The host's machine-readable extras: `code` on a refusal
+   * (`confirm_denied`, `project_not_found`, ...), `confirm` after a
+   * control-mode confirm. Absent from older hosts.
+   */
+  jonggrang?: { code?: string; confirm?: { id: string; outcome?: string }; [key: string]: JsonValue | undefined };
 }
+
+/** What the host granted this connection: the `jonggrang` block of `initialize`'s result. */
+export interface Grant {
+  /** `read-only`, `control` or `full`. */
+  mode: Mode;
+  /** The candi session in scope. */
+  session?: string;
+  /** Allowed project roots; empty: every project. */
+  projects?: string[];
+  /** Allowed candi sessions; empty: no limit. */
+  sessions?: string[];
+  /** Whether the raw `candi_call` tool is listed. */
+  candi_call?: boolean;
+  /** Seconds a control-mode confirm waits for the user. */
+  confirm_timeout?: number;
+  /** This device, as the host names it (`name (id prefix)`), over the tunnel. */
+  device?: string | null;
+}
+
+/**
+ * A call waiting for the host user's confirm (control mode): the
+ * `notifications/jonggrang/confirm_pending` notification. The call returns
+ * once the user answers: done, or a `Tool` error with code
+ * `confirm_denied`, `confirm_timeout` or `confirm_nobody`. `id` is also the
+ * id of the host's `host.confirm_pending` / `host.confirm_resolved` events.
+ */
+export interface ConfirmPending {
+  id: string;
+  /** The JSON-RPC id of the waiting `tools/call`. */
+  request?: number;
+  /** The tool waiting. */
+  tool?: string;
+  /** Why it needs a confirm. */
+  why?: string;
+  /** How long the host waits for the answer, in seconds. */
+  secs?: number;
+}
+
+/** The notification an operator server sends when a call starts waiting for the host user's confirm. */
+export const CONFIRM_PENDING = "notifications/jonggrang/confirm_pending";
 
 /** `initialize`'s result. */
 export interface InitializeResult {
@@ -24,6 +70,8 @@ export interface InitializeResult {
   serverInfo: { name: string; version?: string };
   instructions?: string;
   capabilities?: JsonValue;
+  /** The granted mode and scope (absent from older hosts). */
+  jonggrang?: Grant;
 }
 
 /** Options of the event stream. */
@@ -55,6 +103,8 @@ class Rpc {
   private waiters = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
   private failed: JonggrangError | null = null;
   private writing: Promise<void> = Promise.resolve();
+  /** Callbacks for `CONFIRM_PENDING` notifications. */
+  readonly confirmListeners = new Set<(c: ConfirmPending) => void>();
 
   constructor(private ch: ByteChannel) {
     void this.pump();
@@ -68,13 +118,27 @@ class Rpc {
         const line = await r.line(MAX_LINE_BYTES);
         if (line === null) break;
         if (line.length === 0) continue;
-        let m: { id?: unknown; result?: unknown; error?: { code?: number; message?: string } };
+        let m: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
         try {
           m = JSON.parse(utf8d.decode(line));
         } catch {
           continue;
         }
-        if (typeof m !== "object" || m === null || typeof m.id !== "number") continue;
+        if (typeof m !== "object" || m === null) continue;
+        if (m.id === undefined && m.method === CONFIRM_PENDING) {
+          const p = m.params as ConfirmPending | undefined;
+          if (p && typeof p === "object" && typeof p.id === "string") {
+            for (const f of this.confirmListeners) {
+              try {
+                f(p);
+              } catch {
+                // A listener's error is its own.
+              }
+            }
+          }
+          continue;
+        }
+        if (typeof m.id !== "number") continue;
         const w = this.waiters.get(m.id);
         if (!w) continue;
         this.waiters.delete(m.id);
@@ -190,6 +254,28 @@ export class Operator extends ToolMethods {
     return new Operator(rpc, info);
   }
 
+  /** What the host granted: mode and scope (undefined from an older host that does not say). */
+  get grant(): Grant | undefined {
+    return this.info.jonggrang;
+  }
+
+  /**
+   * The granted mode (undefined from an older host). After a `ModeChanged`
+   * close, the error's `newMode` has the new one; reconnect to use it.
+   */
+  get mode(): Mode | undefined {
+    return this.info.jonggrang?.mode;
+  }
+
+  /**
+   * Calls `f` whenever a call on this stream starts waiting for the host
+   * user's confirm (control mode). Returns a function that unsubscribes.
+   */
+  onConfirmPending(f: (c: ConfirmPending) => void): () => void {
+    this.rpc.confirmListeners.add(f);
+    return () => this.rpc.confirmListeners.delete(f);
+  }
+
   /** A view that names `project` on every project-scoped call (same stream). */
   withProject(project: string): Operator {
     return new Operator(this.rpc, this.info, project);
@@ -236,7 +322,7 @@ export class Operator extends ToolMethods {
       .filter((c) => c.type === "text")
       .map((c) => c.text ?? "")
       .join("");
-    if (r.isError) throw toolError(name, text);
+    if (r.isError) throw toolError(name, text, typeof r.jonggrang?.code === "string" ? r.jonggrang.code : undefined);
     if (info && !info.json) return text;
     try {
       return JSON.parse(text) as JsonValue;

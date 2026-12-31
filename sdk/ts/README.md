@@ -80,8 +80,25 @@ op.close();
   mirrors the Rust SDK: `NotPaired`, `Revoked`, `ModeTooLow`,
   `ModeChanged`, `HostStopped`, `PairRefused`, `Refused`,
   `VersionMismatch`, `Unreachable`, `Tool`, `Rpc`, `Protocol`, `Closed`,
-  `Invalid` or `Io`. `err.retryable` is true for `ModeChanged`, `Closed`
-  and `Unreachable`.
+  `Invalid`, `Io` or `Cancelled`. `err.retryable` is true for
+  `ModeChanged`, `Closed` and `Unreachable`. `err.errorCode` is a stable
+  machine-readable code (`not_paired`, `mode_changed`, ...; for `Tool` the
+  host's code such as `confirm_denied` or `project_not_found`, also in
+  `err.toolCode`). After a `ModeChanged` close, `err.newMode` is the new
+  mode when the host named it.
+- **Granted mode and confirms**: `op.mode` and `op.grant` are the mode and
+  scope the host granted (`initialize`'s `jonggrang` block; undefined from
+  older hosts). `op.onConfirmPending(cb)` is called with
+  `{id, request, tool, why, secs}` when a control-mode call starts waiting
+  for the host user's confirm. `op.hostInfo()` describes the host.
+- **Pairing progress and cancel**: `pairLite(…, {onProgress, signal})`
+  (also `pairFromUri`) reports `connecting`, `waiting_for_approval`, then
+  `approved`, `denied` or `expired`; aborting `signal` closes the stream
+  and throws `Cancelled`.
+- **Lite addresses of an iroh host**: a `Machine` with transport `iroh`
+  may list `lite` addresses; `client.connect` reaches it over them, in
+  order. An iroh pairing URI that carries `addr`/`ws` parameters pairs
+  over those (the host id comes from the ticket) and returns such a machine.
 - **Other transports**: `client.connectWith(transport, hostId)` takes any
   `ClientTransport`, an object with `open(kind)` that returns a byte
   channel. iroh in wasm will plug in there.

@@ -56,15 +56,25 @@ class Machine:
     added: int = field(default_factory=lambda: int(time.time()))
     expires: Optional[int] = None
     transport: str = "lite"
+    lite: List[str] = field(default_factory=list)
+    """For an iroh host: lite addresses of the same host (``HOST:PORT`` or
+    ``ws://…/jonggrang-lite/1``), tried in order by ``Client.operator``."""
 
     @property
     def is_lite(self) -> bool:
         return self.transport == "lite"
 
+    @property
+    def lite_addrs(self) -> List[str]:
+        """The lite addresses this SDK can reach the host at, in order."""
+        return [self.ticket] if self.is_lite else list(self.lite)
+
     def to_json(self) -> Dict[str, Any]:
         d = asdict(self)
         if d["expires"] is None:
             del d["expires"]
+        if not d["lite"]:
+            del d["lite"]
         return d
 
     @classmethod
@@ -77,6 +87,7 @@ class Machine:
             added=int(d.get("added", 0)),
             expires=d.get("expires"),
             transport=d.get("transport", "iroh"),
+            lite=[str(a) for a in d.get("lite") or []],
         )
 
 

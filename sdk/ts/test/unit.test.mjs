@@ -189,7 +189,13 @@ test("pairing URI vectors (shared with the Rust, Python and C SDKs)", () => {
   const v = JSON.parse(readFileSync(join(repo, "docs/api/pair-uri-vectors.json"), "utf8"));
   for (const c of v.valid) {
     if (c.want.transport === "iroh") {
-      assert.throws(() => sdk.parsePairUri(c.uri), (e) => e.kind === "Invalid" && /needs an iroh client/.test(e.message), c.about);
+      if (!/[?&](addr|ws)=/.test(c.uri)) {
+        assert.throws(() => sdk.parsePairUri(c.uri), (e) => e.kind === "Invalid" && /needs an iroh client/.test(e.message), c.about);
+        continue;
+      }
+      const u = sdk.parsePairUri(c.uri);
+      assert.equal(u.transport, "iroh", c.about);
+      assert.equal(u.ticket, c.want.ticket, c.about);
       continue;
     }
     const u = sdk.parsePairUri(c.uri);
@@ -216,4 +222,184 @@ test("pairFromUri tries every address and reports the host unreachable", async (
     c.pairFromUri(`jonggrang://pair?v=1&lite=1&host=${host}&addr=127.0.0.1:1&addr=127.0.0.1:2&code=A`, "t"),
     (e) => e.kind === "Unreachable" && /127\.0\.0\.1:2/.test(e.message),
   );
+});
+
+// --- op-connection-info mirror: codes, grant, confirms, pair progress, lite addrs ---
+
+const TICKET =
+  "jgt1pmrgszbchirgkyjume3ggnrtmuzdsyzvgiygcytfmy2tkmbxmiytgmtfmm2wmojzgu2donzwmfswezlcmu3weojsgqzdczlfme3dsmjugq3gimrsmmrcyitbmrshe4zchjnxwissmvwgc6jchirgq5duobztulzpmv2wgmjngexhezlmmf4s43rqfzuxe33ifvrwc3tboj4s42lsn5uc43djnzvs4lzcpuwhwisjoarduirrgayc4mjqgexdcmbsfyytamz2gqytmnbrej6sy6zcjfyceorcge4telrrgy4c4mjogiztunbrgy2dcit5fr5seslqei5cewzsgaydcotemi4duobvmeztuorymezgkortg4ydunztgm2f2oruge3dimjcpvox2";
+const TICKET_HOST = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+
+/** A ByteChannel whose far side is `serve(line, push)`, called per JSON line after the header. */
+function fakeChannel(serve) {
+  const inbox = new sdk.Inbox();
+  let buf = Buffer.alloc(0);
+  let header = false;
+  const ch = {
+    closed: false,
+    async write(b) {
+      buf = Buffer.concat([buf, Buffer.from(b)]);
+      if (!header && buf.length >= 4) {
+        header = true;
+        buf = buf.subarray(4);
+      }
+      let i;
+      while ((i = buf.indexOf(10)) >= 0) {
+        const line = buf.subarray(0, i).toString();
+        buf = buf.subarray(i + 1);
+        serve(JSON.parse(line), (obj) => inbox.push(new TextEncoder().encode(JSON.stringify(obj) + "\n")));
+      }
+    },
+    read: () => inbox.read(),
+    close() {
+      ch.closed = true;
+      inbox.end();
+    },
+  };
+  return ch;
+}
+
+test("errorCode, toolCode and newMode mirror the Rust SDK's Error::code / new_mode", () => {
+  const e = sdk.closeError(3, "mode changed by the host; reconnect; mode=read-only");
+  assert.equal(e.errorCode, "mode_changed");
+  assert.equal(e.newMode, "read-only");
+  assert.equal(sdk.closeError(3, "mode changed by the host; reconnect").newMode, undefined);
+  assert.equal(sdk.closeError(2, "mode=full").newMode, undefined);
+  assert.equal(sdk.closeError(2, "x").errorCode, "revoked");
+  const t = sdk.toolError("task_get", "no task x", "not_found");
+  assert.equal(t.kind, "Tool");
+  assert.equal(t.errorCode, "not_found");
+  assert.equal(t.toolCode, "not_found");
+  assert.equal(sdk.toolError("x", "y").errorCode, "failed");
+  const m = sdk.toolError("x", "y", "mode");
+  assert.equal(m.kind, "ModeTooLow");
+  assert.equal(m.errorCode, "mode");
+  assert.equal(new sdk.JonggrangError("Cancelled", "c").errorCode, "cancelled");
+});
+
+test("operator: grant from initialize, jonggrang.code on refusals, confirm_pending notifications", async () => {
+  const ch = fakeChannel((m, push) => {
+    if (m.method === "initialize") {
+      push({
+        jsonrpc: "2.0",
+        id: m.id,
+        result: {
+          protocolVersion: m.params.protocolVersion,
+          serverInfo: { name: "jonggrang" },
+          jonggrang: { mode: "control", session: "s", projects: [], sessions: [], candi_call: false, confirm_timeout: 60 },
+        },
+      });
+    } else if (m.method === "tools/call" && m.params.name === "pane_send") {
+      push({ jsonrpc: "2.0", method: "notifications/jonggrang/confirm_pending", params: { id: "c1", request: m.id, tool: "pane_send", why: "types", secs: 60 } });
+      push({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "pane_send refused: denied by the user" }], isError: true, jonggrang: { code: "confirm_denied", confirm: { id: "c1", outcome: "denied" } } } });
+    } else if (m.method === "tools/call" && m.params.name === "host_info") {
+      push({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: '{"host":"h","version":"1"}' }] } });
+    }
+  });
+  const op = await sdk.Operator.open(ch, { name: "t", version: "0" });
+  assert.equal(op.mode, "control");
+  assert.equal(op.grant.confirm_timeout, 60);
+  const seen = [];
+  const off = op.onConfirmPending((c) => seen.push(c));
+  await assert.rejects(op.call("pane_send", { pane: "1", text: "x" }), (e) => e.kind === "Tool" && e.errorCode === "confirm_denied");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].id, "c1");
+  assert.equal(seen[0].tool, "pane_send");
+  off();
+  const raw = await op.callRaw("pane_send", {});
+  assert.equal(raw.jonggrang.confirm.id, "c1");
+  assert.equal(seen.length, 1);
+  assert.equal(typeof op.hostInfo, "function");
+  assert.deepEqual(await op.hostInfo(), { host: "h", version: "1" });
+  op.close();
+});
+
+test("operator from an older host: no grant, codes fall back to failed", async () => {
+  const ch = fakeChannel((m, push) => {
+    if (m.method === "initialize") push({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: "old" } } });
+    else if (m.method === "tools/call") push({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "nope" }], isError: true } });
+  });
+  const op = await sdk.Operator.open(ch, { name: "t", version: "0" });
+  assert.equal(op.mode, undefined);
+  assert.equal(op.grant, undefined);
+  await assert.rejects(op.call("task_get", { id: "x" }), (e) => e.errorCode === "failed");
+  op.close();
+});
+
+test("pairOn reports progress: waiting, approved / denied / expired", async () => {
+  const run = async (reply, timeoutMs = 5000) => {
+    const states = [];
+    const ch = fakeChannel((m, push) => reply && push(reply));
+    const p = sdk.pairOn(ch, "C", "n", timeoutMs, { onProgress: (s) => states.push(s) });
+    return { p, states };
+  };
+  let r = await run({ ok: true, mode: "control" });
+  assert.equal((await r.p).mode, "control");
+  assert.deepEqual(r.states.map((s) => s.state), ["waiting_for_approval", "approved"]);
+  r = await run({ ok: false, error: "denied by the host user" });
+  await assert.rejects(r.p, (e) => e.kind === "PairRefused" && e.errorCode === "pair_refused");
+  assert.deepEqual(r.states.map((s) => s.state), ["waiting_for_approval", "denied"]);
+  assert.equal(r.states[1].reason, "denied by the host user");
+  r = await run({ ok: false, error: "the code expired" });
+  await assert.rejects(r.p, (e) => e.kind === "PairRefused");
+  assert.equal(r.states[1].state, "expired");
+  r = await run(null, 50);
+  await assert.rejects(r.p, (e) => e.kind === "PairRefused" && /timed out/.test(e.message));
+  assert.equal(r.states[1].state, "expired");
+});
+
+test("pairOn cancels on abort: Cancelled, stream closed", async () => {
+  const states = [];
+  const ch = fakeChannel(() => {});
+  const ac = new AbortController();
+  const p = sdk.pairOn(ch, "C", "n", 60_000, { onProgress: (s) => states.push(s), signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 10));
+  ac.abort();
+  await assert.rejects(p, (e) => e.kind === "Cancelled" && e.errorCode === "cancelled");
+  assert.ok(ch.closed);
+  assert.deepEqual(states.map((s) => s.state), ["waiting_for_approval"]);
+  const c = new sdk.Client(sdk.DeviceKey.generate());
+  await assert.rejects(
+    c.pairLite("127.0.0.1:1", TICKET_HOST, "C", "n", { signal: AbortSignal.abort() }),
+    (e) => e.kind === "Cancelled",
+  );
+});
+
+test("iroh pairing URI with lite addrs: host from the ticket; without them it needs an iroh client", async () => {
+  assert.equal(sdk.ticketHostId(TICKET), TICKET_HOST);
+  assert.throws(() => sdk.ticketHostId("jgt1!!"), (e) => e.kind === "Invalid");
+  const u = sdk.parsePairUri(`jonggrang://pair?v=1&ticket=${TICKET}&addr=127.0.0.1:1&ws=ws://127.0.0.1:2/jonggrang-lite/1&code=A&mode=control`);
+  assert.equal(u.transport, "iroh");
+  assert.equal(u.ticket, TICKET);
+  assert.equal(u.host, TICKET_HOST);
+  assert.deepEqual(u.addrs, ["127.0.0.1:1"]);
+  assert.deepEqual(u.ws, ["ws://127.0.0.1:2/jonggrang-lite/1"]);
+  const h = "ab".repeat(32);
+  assert.equal(sdk.parsePairUri(`jonggrang://pair?v=1&ticket=${TICKET}&host=${h}&addr=127.0.0.1:1&code=A`).host, h);
+  assert.throws(() => sdk.parsePairUri(`jonggrang://pair?v=1&ticket=${TICKET}&code=A`), /needs an iroh client/);
+  const states = [];
+  const c = new sdk.Client(sdk.DeviceKey.generate());
+  await assert.rejects(
+    c.pairFromUri(`jonggrang://pair?v=1&ticket=${TICKET}&addr=127.0.0.1:1&addr=127.0.0.1:2&code=A`, "t", { onProgress: (s) => states.push(s) }),
+    (e) => e.kind === "Unreachable",
+  );
+  assert.deepEqual(states.map((s) => s.addr), ["127.0.0.1:1", "127.0.0.1:2"]);
+});
+
+test("connect: an iroh machine with lite addrs is reached over them, in order", async () => {
+  const dialed = [];
+  const dial = async (a) => {
+    dialed.push(a.text);
+    throw new sdk.JonggrangError("Unreachable", `host unreachable: ${a.text}`);
+  };
+  const c = new sdk.Client(sdk.DeviceKey.generate(), { dial });
+  const m = { name: "m", id: TICKET_HOST, ticket: TICKET, mode: "control", added: 0, transport: "iroh", lite: ["127.0.0.1:7", "127.0.0.1:8"] };
+  const s = await c.connect(m);
+  assert.equal(s.transport, "lite");
+  await assert.rejects(s.operator(), (e) => e.kind === "Unreachable");
+  assert.deepEqual(dialed, ["127.0.0.1:7", "127.0.0.1:8"]);
+  await assert.rejects(c.connect({ ...m, lite: [] }), (e) => e.kind === "Invalid");
+  const store = new sdk.MemoryStore();
+  await store.saveMachine(m);
+  assert.deepEqual((await store.machine("m")).lite, m.lite);
 });

@@ -115,10 +115,17 @@ def pair(host: Host, client: jg.Client, mode: str, addr: str) -> jg.Machine:
     assert offer["event"] == "offer", offer
     code = offer["code"].replace("-", " ").lower()  # any case, spaces ok
 
+    states: list = []
+
     async def go() -> jg.Machine:
-        return await client.pair_lite(addr, host.host_id, code, f"py {mode}")
+        return await client.pair_lite(
+            addr, host.host_id, code, f"py {mode}",
+            on_progress=lambda s, d: states.append((s, d)),
+        )
 
     m = asyncio.run(go())
+    assert [s for s, _ in states] == ["connecting", "waiting_for_approval", "approved"]
+    assert states[-1][1] == mode
     ev = host.next()
     assert ev["event"] == "approved" and ev["name"] == f"py {mode}", ev
     assert ev["device"] == client.device_id
@@ -134,6 +141,9 @@ def test_control_device_over_tcp(host: Host, tmp_path: Path) -> None:
     async def go() -> None:
         async with await c.operator(m.name) as op:
             assert op.server_info["name"] == "jonggrang-operator"
+            assert op.mode == "control" and op.grant is not None
+            info = await op.host_info()
+            assert isinstance(info, dict), info
             await op.ping()
             names = {t["name"] for t in await op.tools_list()}
             assert {"task_add", "team_status", "events_wait"} <= names
@@ -157,10 +167,22 @@ def test_control_device_over_tcp(host: Host, tmp_path: Path) -> None:
             with pytest.raises(jg.ToolError, match="candi"):
                 await op.events_wait(timeout=0)
             await op.ping()
-            with pytest.raises(jg.ToolError):
+            with pytest.raises(jg.ToolError) as e:
                 await op.call("no_such_tool")
+            assert e.value.code == "unknown_tool" == e.value.error_code
 
     asyncio.run(go())
+
+    # The same host stored as an iroh machine with lite addresses: reached
+    # over them, past an unreachable one.
+    im = jg.Machine(name="as-iroh", id=m.id, ticket="jgt1x", mode=m.mode,
+                    transport="iroh", lite=["127.0.0.1:1", host.addr])
+
+    async def via_lite() -> None:
+        async with await c.operator(im) as op:
+            await op.ping()
+
+    asyncio.run(via_lite())
 
 
 def test_read_only_device_over_websocket(host: Host, tmp_path: Path) -> None:
@@ -186,10 +208,12 @@ def test_sync_client_and_mode_change_and_revoke(host: Host, tmp_path: Path) -> N
     m = c.pair_lite(host.addr, host.host_id, offer["code"], "py sync")
     assert host.next()["event"] == "approved"
     op = c.operator(m.name)
+    assert op.mode == "full"
     assert "projects" in op.projects_list()
     assert host.cmd(f"mode {c.device_id} read-only")["event"] == "ok"
-    with pytest.raises(jg.ModeChanged):
+    with pytest.raises(jg.ModeChanged) as mc:
         op.projects_list()
+    assert mc.value.new_mode == "read-only" and mc.value.error_code == "mode_changed"
     op = c.operator(m.name)
     assert "task_add" not in {t["name"] for t in op.tools_list()}
     assert host.cmd(f"revoke {c.device_id}")["event"] == "ok"
@@ -207,8 +231,15 @@ def test_pairing_refusals(host: Host) -> None:
     async def go(code: str) -> None:
         await c.pair_lite(host.addr, host.host_id, code, "denied one")
 
+    states: list = []
+
+    async def go_progress(code: str) -> None:
+        await c.pair_lite(host.addr, host.host_id, code, "denied one",
+                          on_progress=lambda s, d: states.append(s))
+
     with pytest.raises(jg.PairRefused, match="denied"):
-        asyncio.run(go(offer["code"]))
+        asyncio.run(go_progress(offer["code"]))
+    assert states == ["connecting", "waiting_for_approval", "denied"]
     assert host.next()["event"] == "denied"
     with pytest.raises(jg.PairRefused):
         asyncio.run(go(offer["code"]))  # used once already

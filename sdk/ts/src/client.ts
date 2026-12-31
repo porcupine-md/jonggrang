@@ -7,6 +7,29 @@ import { Operator } from "./operator.js";
 import { parsePairUri } from "./pairuri.js";
 import { DEVICE_MODES, type Mode, STREAM_HEADER } from "./proto.js";
 import { DeviceKey, type Machine } from "./store.js";
+import type { StreamKind } from "./proto.js";
+
+/**
+ * Where a pairing is (`PairOptions.onProgress`): `connecting` (dialing the
+ * host), `waiting_for_approval` (the request is sent; the host user
+ * decides), then `approved`, `denied` (the host refused: wrong or used
+ * code, the user said no) or `expired` (no answer in time, or the code
+ * expired). A cancelled pairing reports nothing more.
+ */
+export type PairProgress =
+  | { state: "connecting"; addr: string }
+  | { state: "waiting_for_approval" }
+  | { state: "approved"; mode: string }
+  | { state: "denied"; reason: string }
+  | { state: "expired"; reason: string };
+
+/** Options of `pairLite` / `pairFromUri`. */
+export interface PairOptions {
+  /** Called as the pairing moves on. */
+  onProgress?: (p: PairProgress) => void;
+  /** Aborting it cancels the pairing: the stream closes and the call throws `Cancelled`. */
+  signal?: AbortSignal;
+}
 
 /** SDK version, sent as `clientInfo.version`. */
 export const SDK_VERSION = "0.47.0";
@@ -80,10 +103,17 @@ export class Client {
    * printed them, with its one-time `code`. Waits for the host user to
    * approve. Store the returned Machine.
    */
-  async pairLite(addr: string, hostId: string, code: string, name: string): Promise<Machine> {
+  async pairLite(addr: string, hostId: string, code: string, name: string, opts: PairOptions = {}): Promise<Machine> {
     const t = this.liteTransport(addr, hostId);
+    const cancelled = () => new JonggrangError("Cancelled", "pairing cancelled");
+    if (opts.signal?.aborted) throw cancelled();
+    report(opts, { state: "connecting", addr: t.addr.text });
     const ch = await t.open("pair");
-    const reply = await pairOn(ch, code, name, this.opts.pairTimeoutMs ?? 300_000);
+    if (opts.signal?.aborted) {
+      ch.close();
+      throw cancelled();
+    }
+    const reply = await pairOn(ch, code, name, this.opts.pairTimeoutMs ?? 300_000, opts);
     const mode = reply.mode as Mode;
     if (!DEVICE_MODES.includes(mode)) throw new JonggrangError("Protocol", `pair: unknown mode ${JSON.stringify(reply.mode)}`);
     const m: Machine = {
@@ -103,14 +133,23 @@ export class Client {
    * of the QR code `jonggrang tunnel pair --lite` shows. Tries its TCP
    * addresses, then its WebSocket URLs, in order, moving on only while one
    * is unreachable (the code is one-time, so a refusal ends it). An iroh
-   * URI throws `Invalid` (it needs an iroh client).
+   * URI that carries lite addresses pairs over those and returns an `iroh`
+   * machine (its ticket, plus the addresses in `lite`); one without throws
+   * `Invalid` (it needs an iroh client).
    */
-  async pairFromUri(uri: string, name: string): Promise<Machine> {
+  async pairFromUri(uri: string, name: string, opts: PairOptions = {}): Promise<Machine> {
     const u = parsePairUri(uri);
     let last: unknown = new JonggrangError("Invalid", "pairing URI without an address");
-    for (const a of [...u.addrs, ...u.ws]) {
+    const all = [...u.addrs, ...u.ws];
+    for (const a of all) {
       try {
-        return await this.pairLite(a, u.host, u.code, name);
+        const m = await this.pairLite(a, u.host, u.code, name, opts);
+        if (u.transport === "iroh" && u.ticket !== undefined) {
+          m.transport = "iroh";
+          m.ticket = u.ticket;
+          m.lite = all;
+        }
+        return m;
       } catch (e) {
         if (!(e instanceof JonggrangError) || e.kind !== "Unreachable") throw e;
         last = e;
@@ -121,6 +160,10 @@ export class Client {
 
   /** Connects to a paired host. */
   async connect(machine: Machine): Promise<Session> {
+    if (machine.transport !== "lite" && machine.lite && machine.lite.length > 0) {
+      const ts = machine.lite.map((a) => this.liteTransport(a, machine.id));
+      return new Session(new FallbackTransport(ts), this.info, machine.id.toLowerCase());
+    }
     if (machine.transport !== "lite") {
       throw new JonggrangError("Invalid", `machine ${machine.name} is reached over ${machine.transport}; this SDK speaks lite (iroh in wasm comes later): use connectWith`);
     }
@@ -138,29 +181,100 @@ export class Client {
   }
 }
 
-/** The pair protocol on an open stream: header, one request line, one reply line. */
+function report(opts: PairOptions, p: PairProgress): void {
+  try {
+    opts.onProgress?.(p);
+  } catch {
+    // A callback's error is its own.
+  }
+}
+
+/** A host refusal that means the code or the wait ran out, not a no. */
+function isExpiry(reason: string): boolean {
+  const r = reason.toLowerCase();
+  return r.includes("timed out") || r.includes("expired");
+}
+
+/**
+ * The pair protocol on an open stream: header, one request line, one reply
+ * line. `opts` reports progress from `waiting_for_approval` on and cancels.
+ */
 export async function pairOn(
   ch: ByteChannel,
   code: string,
   name: string,
   timeoutMs: number,
+  opts: PairOptions = {},
 ): Promise<{ ok: true; mode: string; expires?: number }> {
-  const timer = setTimeout(() => ch.close(), timeoutMs);
+  let timedOut = false;
+  let cancelled = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ch.close();
+  }, timeoutMs);
+  const onAbort = () => {
+    cancelled = true;
+    ch.close();
+  };
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
+  const refused = (reason: string, kind: "PairRefused" | "Protocol" = "PairRefused", cause?: unknown) => {
+    report(opts, isExpiry(reason) ? { state: "expired", reason } : { state: "denied", reason });
+    return new JonggrangError(kind, kind === "Protocol" ? reason : `pairing refused: ${reason}`, { cause });
+  };
   try {
-    await ch.write(STREAM_HEADER);
-    await ch.write(utf8.encode(JSON.stringify({ code, name }) + "\n"));
-    const line = await new Reader(ch).line(65536);
-    if (line === null) throw new JonggrangError("PairRefused", "the host closed the pairing without an answer (no approval in time?)");
+    if (opts.signal?.aborted) throw new JonggrangError("Cancelled", "pairing cancelled");
+    let line: Uint8Array | null;
+    try {
+      await ch.write(STREAM_HEADER);
+      await ch.write(utf8.encode(JSON.stringify({ code, name }) + "\n"));
+      report(opts, { state: "waiting_for_approval" });
+      line = await new Reader(ch).line(65536);
+    } catch (e) {
+      if (cancelled) throw new JonggrangError("Cancelled", "pairing cancelled", { cause: e });
+      if (timedOut) throw refused(`no answer from the host in ${timeoutMs} ms (timed out)`);
+      throw e;
+    }
+    if (cancelled) throw new JonggrangError("Cancelled", "pairing cancelled");
+    if (timedOut) throw refused(`no answer from the host in ${timeoutMs} ms (timed out)`);
+    if (line === null) throw refused("the host closed the pairing without an answer (no approval in time?)");
     let r: { ok?: boolean; mode?: string; expires?: number; error?: string };
     try {
       r = JSON.parse(utf8d.decode(line));
     } catch (e) {
       throw new JonggrangError("Protocol", "pair: the reply is not JSON", { cause: e });
     }
-    if (r.ok !== true) throw new JonggrangError("PairRefused", `pairing refused: ${r.error ?? "no reason"}`);
+    if (r.ok !== true) throw refused(r.error ?? "no reason");
+    report(opts, { state: "approved", mode: String(r.mode) });
     return { ok: true, mode: String(r.mode), expires: r.expires ?? undefined };
   } finally {
     clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onAbort);
     ch.close();
+  }
+}
+
+/**
+ * Several lite addresses of one host: each stream opens on the one that
+ * worked last, moving on to the next only while one is unreachable.
+ */
+class FallbackTransport implements ClientTransport {
+  readonly name = "lite";
+  private first = 0;
+  constructor(private ts: LiteTransport[]) {}
+
+  async open(kind: StreamKind): Promise<ByteChannel> {
+    let last: unknown;
+    for (let i = 0; i < this.ts.length; i++) {
+      const j = (this.first + i) % this.ts.length;
+      try {
+        const ch = await this.ts[j].open(kind);
+        this.first = j;
+        return ch;
+      } catch (e) {
+        if (!(e instanceof JonggrangError) || e.kind !== "Unreachable") throw e;
+        last = e;
+      }
+    }
+    throw last;
   }
 }

@@ -98,6 +98,26 @@ reason.
 | `Unreachable`, `Closed` | dial failed or timed out; the stream ended | yes |
 | `Refused`, `VersionMismatch`, `ProtocolError`, `InvalidError` | other refusals, old or new host, bad bytes, bad argument | no |
 
+Every error has `e.error_code`, a stable machine-readable code
+(`not_paired`, `mode_changed`, `unreachable`, ...); a `ToolError` carries
+the host's code in `.code` (`confirm_denied`, `project_not_found`,
+`unknown_tool`, ...; `error_code` is `failed` when the host sent none).
+`ModeChanged.new_mode` is the new mode when the host named it. `Cancelled`
+is a pairing cancelled by its `cancel` event.
+
+`op.mode` / `op.grant` are the mode and scope the host granted (`None` from
+older hosts); `op.on_confirm_pending(cb)` calls `cb({id, request, tool, why,
+secs})` when a control-mode call starts waiting for the host user's confirm;
+`op.call_raw(name, args)` returns the raw result with its `jonggrang`
+extras; `await op.host_info()` describes the host.
+
+`pair_lite(…, on_progress=cb, cancel=event)` (also `pair_from_uri`) calls
+`cb(state, detail)` with `connecting`, `waiting_for_approval`, then
+`approved`, `denied` or `expired`; setting `event` raises `Cancelled`. A
+`Machine` with transport `iroh` may list `lite` addresses, which
+`Client.operator` tries in order; an iroh pairing URI with `addr`/`ws`
+parameters pairs over those and saves such a machine.
+
 `with_backoff(fn)` retries the retryable ones and `HostStopped` with
 exponential backoff and jitter.
 
