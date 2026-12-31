@@ -36,6 +36,7 @@ TOOLS: Dict[str, Any] = {
     'git_status': (True, True, {'project': 'project'}),
     'git_unstage': (True, True, {'paths': 'paths', 'project': 'project'}),
     'grep': (True, True, {'fixed': 'fixed', 'ignore_case': 'ignore_case', 'max': 'max', 'path': 'path', 'pattern': 'pattern', 'project': 'project'}),
+    'host_info': (True, False, {}),
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
@@ -314,6 +315,14 @@ class GrepParams(_GrepParamsRequired, total=False):
     max: int
     path: str
     project: str
+
+
+class _HostInfoParamsRequired(TypedDict):
+    pass
+
+
+class HostInfoParams(_HostInfoParamsRequired, total=False):
+    """Parameters of ``host_info``."""
 
 
 class _LayoutParamsRequired(TypedDict):
@@ -1144,6 +1153,21 @@ class AsyncTools:
         Errors: pattern is empty; grep failed: …; refused: <path> is a protected file
         """
         return await self._tool('grep', {'fixed': fixed, 'ignore_case': ignore_case, 'max': max, 'path': path, 'pattern': pattern, 'project': project}, True, True)
+
+    async def host_info(self) -> Any:
+        """The host this operator runs on: host name, jonggrang version, OS and
+        architecture, system uptime, and (control and full mode) the names of the tunnel
+        devices paired with it.
+
+        Returns: `{host, version, os, arch, uptime_secs, mode, device?,
+        paired_devices?}`: the host's name, its jonggrang version, OS and architecture,
+        system uptime in seconds (`null` where the OS does not tell), the operator's
+        mode; in control and full mode also this tunnel device (`device`, when the call
+        comes over the tunnel) and the names of the other paired devices.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('host_info', {}, True, False)
 
     async def layout(self, tab: str, preset: Literal["rows", "columns", "grid", "main-top", "main-left"], *, board: Optional[Literal["right", "bottom", "none"]] = None, project: Optional[str] = None, save: Optional[bool] = None) -> Any:
         """Apply a named layout preset to a team tab (`jonggrang layout --json <tab>
@@ -2278,6 +2302,21 @@ class SyncTools:
         Errors: pattern is empty; grep failed: …; refused: <path> is a protected file
         """
         return self._run(self._op.grep(fixed=fixed, ignore_case=ignore_case, max=max, path=path, pattern=pattern, project=project))
+
+    def host_info(self) -> Any:
+        """The host this operator runs on: host name, jonggrang version, OS and
+        architecture, system uptime, and (control and full mode) the names of the tunnel
+        devices paired with it.
+
+        Returns: `{host, version, os, arch, uptime_secs, mode, device?,
+        paired_devices?}`: the host's name, its jonggrang version, OS and architecture,
+        system uptime in seconds (`null` where the OS does not tell), the operator's
+        mode; in control and full mode also this tunnel device (`device`, when the call
+        comes over the tunnel) and the names of the other paired devices.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.host_info())
 
     def layout(self, tab: str, preset: Literal["rows", "columns", "grid", "main-top", "main-left"], *, board: Optional[Literal["right", "bottom", "none"]] = None, project: Optional[str] = None, save: Optional[bool] = None) -> Any:
         """Apply a named layout preset to a team tab (`jonggrang layout --json <tab>

@@ -24,6 +24,7 @@ export const TOOL_NAMES = [
   "agent_prompt",
   "review_approve",
   "review_reject",
+  "host_info",
   "task_retry",
   "task_revert",
   "task_import",
@@ -93,6 +94,7 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   agent_prompt: { json: true, modes: ["control","full"], project: true },
   review_approve: { json: false, modes: ["control","full"], project: true },
   review_reject: { json: false, modes: ["control","full"], project: true },
+  host_info: { json: true, modes: ["read-only","control","full"], project: false },
   task_retry: { json: true, modes: ["control","full"], project: true },
   task_revert: { json: true, modes: ["control","full"], project: true },
   task_import: { json: true, modes: ["control","full"], project: true },
@@ -439,6 +441,12 @@ export interface ReviewRejectArgs {
    * Task id.
    */
   task: string;
+}
+
+/**
+ * Arguments of `host_info`.
+ */
+export interface HostInfoArgs {
 }
 
 /**
@@ -1386,6 +1394,16 @@ export abstract class ToolMethods {
    */
   reviewReject(args: ReviewRejectArgs, opts?: CallOptions): Promise<string> {
     return this.callTool("review_reject", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;
+  }
+
+  /**
+   * The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+   *
+   * Tool `host_info`; modes: read-only, control, full.
+   * @returns `{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+   */
+  hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**
