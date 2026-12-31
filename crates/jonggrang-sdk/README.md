@@ -39,6 +39,17 @@ targets such as Linux on RISC-V and ARM. `tls-rustcrypto` with
 (ESP-IDF). No features at all leaves the lite transport only, with no
 iroh. See "Platforms" in `docs/sdk.md`.
 
+Android and iOS apps use `default-features = false, features = ["mobile"]`
+(`tls-auto` and `mdns`, without `desktop`'s private-API Apple datapath and
+port mapping). Keep one tokio runtime for the app's lifetime. Local network
+discovery (mdns) is best effort: when it cannot start it logs and never
+fails `connect`. It needs platform setup: on iOS the
+`com.apple.developer.networking.multicast` entitlement,
+`NSLocalNetworkUsageDescription` and `NSBonjourServices` = `_irohv1._udp`
+in Info.plist; on Android `CHANGE_WIFI_MULTICAST_STATE` and a held
+`WifiManager.MulticastLock`. See "Mobile: Android and iOS" in
+`docs/sdk.md`.
+
 Examples: `status` prints a remote board, `watch` streams events and `term`
 is a minimal terminal client. Documentation: the repository's
 `docs/sdk.md` (guide) and `docs/protocol.md` (the wire protocol).

@@ -42,6 +42,12 @@ desktop = ["iroh", "iroh/portmapper", "iroh/metrics", "iroh/fast-apple-datapath"
 # with Client::with_mdns(false). Not in tls-rustcrypto: embedded builds
 # add it explicitly.
 mdns = ["iroh", "dep:iroh-mdns-address-lookup"]
+# Android and iOS apps: `default-features = false, features = ["mobile"]`.
+# The iroh transport with tls-auto (ring on both) and mdns, without
+# `desktop`: no private-API fast Apple datapath (an App Store review risk),
+# no port mapping (little use from a phone). mdns needs platform setup
+# (docs/sdk.md#mobile-android-and-ios).
+mobile = ["tls-auto", "mdns"]
 
 [dependencies]
 # The no_std protocol core (types and framing), published alongside.
@@ -68,6 +74,9 @@ serde_json = "1"
 data-encoding = "2"
 thiserror = "2"
 futures-core = "0.3"
+# Logs (e.g. local network discovery that could not start); already in the
+# tree through iroh.
+tracing = "0.1"
 
 # On the ring targets iroh always gets ring (cargo cannot make a feature
 # target-specific, but a target table can add features to a dependency):

@@ -327,6 +327,7 @@ every target below, with no C cross compiler.
 |---|---|---|---|
 | Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`, `mdns`) | tested in CI |
 | Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there), or `default-features = false, features = ["tls-rustcrypto", "mdns"]` on a small board | `cargo check` in CI |
+| Android (`aarch64-linux-android`, `x86_64-linux-android`) and iOS (`aarch64-apple-ios`, `aarch64-apple-ios-sim`) | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["mobile"]` ([below](#mobile-android-and-ios)) | builds in CI (Android with the NDK, iOS on macOS); not yet run on a device |
 | ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]`; firmware example [`sdk/esp32-iroh`](../sdk/esp32-iroh) | builds for ESP32-C6 and ESP32-S3, not yet run on hardware |
 | ESP32 and other microcontrollers, through lite | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) or the [C SDK](#c-sdk-esp32-and-posix) | available |
 | RP2350 (Cortex-M33 or Hazard3 RISC-V) | lite | [`jonggrang-sdk-core`](#core-crate-no_std) (no_std) | experimental |
@@ -338,6 +339,7 @@ The features of `jonggrang-sdk`:
 | `tls-auto` (default) | iroh transport. Uses ring as the TLS crypto provider on x86, x86_64, Apple, Windows and Android, as iroh's defaults do, and the pure-Rust provider on other targets. |
 | `desktop` (default) | iroh's port mapping (UPnP, NAT-PMP), metrics and fast Apple datapath. Leave it out on small devices. |
 | `mdns` (default) | local network discovery: find the host on the LAN by its endpoint id, no internet needed ([below](#local-network-discovery-mdns)). Pure Rust; not part of `tls-rustcrypto`, so embedded builds add it explicitly. |
+| `mobile` | `tls-auto` and `mdns` without `desktop`: for Android and iOS apps ([below](#mobile-android-and-ios)). |
 | `tls-rustcrypto` | iroh transport with the pure-Rust provider (RustCrypto, plus QUIC packet protection on AES-128-GCM) on every target. Needs no C compiler, so it suits ESP-IDF. `jonggrang_sdk::rustcrypto_provider()` returns the provider. |
 | `tls-ring` | iroh transport with ring on every target. Needs a C compiler for the target. |
 | `iroh` | iroh transport alone. Off the ring targets, pass a provider with `Client::with_crypto_provider`. |
@@ -353,7 +355,10 @@ still finds a host whose LAN address changed since pairing when there is no
 internet. The host must announce itself: `jonggrang tunnel up` does by
 default ([Finding the host on the LAN](tunnel.md#finding-the-host-on-the-lan-mdns)).
 The client only listens; it announces nothing. On a network that drops
-multicast it changes nothing.
+multicast it changes nothing. When discovery cannot start at all (a failed
+multicast join, an iOS app without the multicast entitlement) the client
+logs a `tracing` warning and goes on: it never fails `Client::connect`,
+`connect_ticket` or `pair`.
 
 ```rust
 # fn demo(key: jonggrang_sdk::DeviceKey) {
@@ -410,6 +415,68 @@ on a PC against the real host daemon.
 Pick iroh when the device must reach a host on another network with nothing
 to configure; pick lite for small chips, Arduino, battery devices, or a
 device on the host's own LAN.
+
+### Mobile: Android and iOS
+
+Mobile apps use the `mobile` feature set: the iroh transport with
+`tls-auto` (ring on both platforms; the NDK and Xcode supply the C
+compiler) and `mdns`, without `desktop`. That keeps out iroh's fast Apple
+datapath, which looks up private `sendmsg_x`/`recvmsg_x` symbols at run
+time (an App Store review risk), and port mapping, which is of little use
+from a phone.
+
+```toml
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", default-features = false, features = ["mobile"] }
+```
+
+Build for Android with [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) and
+the Android NDK (API 24 or later), as CI does:
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo ndk -t arm64-v8a -t x86_64 -P 24 -o app/src/main/jniLibs build --release
+```
+
+cargo-ndk also copies `libiroh.so` and `libiroh_relay.so` (iroh declares a
+`cdylib`); your library does not load them, so leave them out of the APK.
+For iOS, build on macOS with Xcode (ring and blake3 compile C against the
+iOS SDK) for `aarch64-apple-ios` and `aarch64-apple-ios-sim`, combine the
+two static libraries with `xcodebuild -create-xcframework`, and link the
+`Security`, `SystemConfiguration` and `CoreFoundation` frameworks.
+
+**One tokio runtime per app.** Keep one multi-thread runtime alive for the
+app's lifetime (for example in a `OnceLock<tokio::runtime::Runtime>` owned
+by your binding) and run every `Client` and `Session` call on it. A runtime
+per call tears down the iroh endpoint and its connections when it drops.
+
+**mDNS on iOS.** The SDK's discovery opens its own UDP socket and joins the
+multicast group 224.0.0.251:5353; it does not use Bonjour. The app needs:
+
+- the `com.apple.developer.networking.multicast` entitlement, which Apple
+  grants on request (a form; allow time for review);
+- `NSLocalNetworkUsageDescription` in Info.plist: the text of the
+  local-network permission prompt the user sees;
+- `NSBonjourServices` in Info.plist listing `_irohv1._udp`.
+
+Without the entitlement discovery fails, the SDK logs it and connects
+through the ticket's addresses and the relays. Ship with
+`Client::with_mdns(false)` (or simply tolerate the warning) until Apple
+grants it.
+
+**mDNS on Android.** The manifest needs `INTERNET`, `ACCESS_NETWORK_STATE`
+and `CHANGE_WIFI_MULTICAST_STATE`, and the app must hold a
+`WifiManager.MulticastLock` while it connects or pairs: without it many
+devices drop incoming multicast. Rust cannot take the lock (it is a Java
+API), so the app takes it around its SDK calls:
+
+```kotlin
+val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+val lock = wifi.createMulticastLock("jonggrang-mdns").apply { setReferenceCounted(true) }
+lock.acquire()
+try { /* connect or pair through your binding */ } finally { lock.release() }
+```
+
+Bindings (UniFFI or a C ABI) are not part of the SDK yet.
 
 ## Core crate (no_std)
 

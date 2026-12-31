@@ -132,6 +132,22 @@ readable by other users.
 `--no-relay` for a direct-only setup), dialing the printed ticket with
 an unpaired key ends with close code 1 and a reason.
 
+**Local network discovery** (optional): a client may also look the host up
+on the LAN through iroh's `irohv1` mDNS service. Treat it as best effort:
+if the multicast join fails, log it and keep dialing the ticket's
+addresses and relays; never fail the connection over it. On mobile:
+
+- **iOS** needs the `com.apple.developer.networking.multicast`
+  entitlement (granted by Apple on request), `NSLocalNetworkUsageDescription`
+  and `NSBonjourServices` = `_irohv1._udp` in Info.plist.
+- **Android** needs `CHANGE_WIFI_MULTICAST_STATE` and a held
+  `WifiManager.MulticastLock` while discovering.
+- Keep one async runtime (one tokio runtime in Rust) for the app's
+  lifetime, not one per call.
+
+The Rust SDK does all of this except the platform setup:
+[Mobile: Android and iOS](sdk.md#mobile-android-and-ios).
+
 ## 5. Transport: lite
 
 ![Lite transport: the device sends the Noise IK Hello (e, es, s, ss) with version, device id, max record and ALPN; the host checks the device id and the allowlist and answers with the Reply (e, ee, se) carrying a code, its max record and a reason; then every message is one encrypted record, type 0 data or type 1 close.](img/lite-handshake.svg)

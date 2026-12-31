@@ -219,3 +219,85 @@ jobs:
       # --slow 3: hosted macOS runners are slower than Linux ones.
       - name: e2e (onboard, up, agent start)
         run: ./target/debug/jonggrang e2e run --slow 3 onboard up-twice up-wizard worker-flow
+
+  # jonggrang-sdk for mobile apps (docs/sdk.md, "Mobile: Android and iOS"):
+  # the `mobile` feature set (tls-auto, which is ring there, and mdns) as
+  # apps use it. Separate jobs, off the main check's critical path.
+  sdk-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          test -n "$channel" || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      # cache-bin keeps the installed cargo-ndk between runs.
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: sdk-android
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk || cargo install cargo-ndk --locked
+
+      # The runner image ships the Android NDK (ANDROID_NDK_LATEST_HOME).
+      # API 24 is the lowest the SDK is built for.
+      - name: Build jonggrang-sdk for Android (arm64-v8a, x86_64)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          cargo ndk -t arm64-v8a -t x86_64 -P 24 \
+            build --locked -p jonggrang-sdk --no-default-features --features mobile
+
+  # iOS needs Xcode: ring and blake3 compile C against the iOS SDK.
+  # continue-on-error until the job has proven stable, as the macos job.
+  sdk-ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          test -n "$channel" || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: sdk-ios
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Build jonggrang-sdk for iOS (device, simulator)
+        run: |
+          for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo build --locked -p jonggrang-sdk --target "$t" --no-default-features --features mobile
+          done

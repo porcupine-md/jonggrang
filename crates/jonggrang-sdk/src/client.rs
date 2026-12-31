@@ -77,6 +77,10 @@ pub struct Client {
     dns: Option<DnsResolver>,
     #[cfg(feature = "iroh")]
     mdns: bool,
+    /// Tests: make starting local network discovery fail, as a phone
+    /// without the multicast entitlement or a network without multicast.
+    #[cfg(all(test, feature = "mdns"))]
+    mdns_fail: bool,
     name: String,
 }
 
@@ -98,6 +102,8 @@ impl Client {
             dns: None,
             #[cfg(feature = "iroh")]
             mdns: true,
+            #[cfg(all(test, feature = "mdns"))]
+            mdns_fail: false,
             name: "jonggrang-sdk".into(),
         }
     }
@@ -265,18 +271,39 @@ impl Client {
             .map_err(|e| Error::Io(std::io::Error::other(format!("binding the endpoint: {e}"))))?;
         #[cfg(feature = "mdns")]
         if self.mdns {
-            // Best effort: a network without multicast keeps the ticket's
-            // addresses, the relays and DNS.
-            if let (Ok(services), Ok(m)) = (
-                ep.address_lookup(),
-                iroh_mdns_address_lookup::MdnsAddressLookup::builder()
-                    .advertise(false)
-                    .build(ep.id()),
-            ) {
-                services.add(m);
-            }
+            self.add_mdns(&ep);
         }
         Ok(ep)
+    }
+
+    /// Starts local network discovery on `ep`. Best effort: it only logs
+    /// when it cannot start (no multicast on the network, a failed
+    /// multicast join, an iOS app without the multicast entitlement) and
+    /// the endpoint keeps the ticket's addresses, the relays and DNS. It
+    /// never fails [`Client::connect`] or [`Client::pair`].
+    #[cfg(feature = "mdns")]
+    fn add_mdns(&self, ep: &Endpoint) {
+        let services = match ep.address_lookup() {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("local network discovery (mdns) off: {e}");
+                return;
+            }
+        };
+        #[cfg(test)]
+        if self.mdns_fail {
+            tracing::warn!("local network discovery (mdns) off: forced failure (test)");
+            return;
+        }
+        match iroh_mdns_address_lookup::MdnsAddressLookup::builder()
+            .advertise(false)
+            .build(ep.id())
+        {
+            Ok(m) => {
+                services.add(m);
+            }
+            Err(e) => tracing::warn!("local network discovery (mdns) off: {e}"),
+        }
     }
 
     /// Pairs this device with the host of `ticket`, using the one-time
@@ -674,5 +701,38 @@ mod tests {
         let c = Client::new(DeviceKey::generate());
         assert_eq!(c.mdns(), cfg!(feature = "mdns"));
         assert!(!c.with_mdns(false).mdns());
+    }
+
+    /// A failed multicast join only logs: connecting still works over the
+    /// ticket's addresses (here: a host that is not paired with us answers
+    /// NotPaired, which needs a real connection).
+    #[cfg(all(unix, feature = "mdns"))]
+    #[tokio::test]
+    async fn a_failed_mdns_start_never_fails_connect() {
+        use jg_tunnel::daemon::{Daemon, DaemonConfig};
+        use jg_tunnel::store::TunnelDir;
+
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = DaemonConfig::new(TunnelDir::new(t.path().join("tunnel")));
+        cfg.relay = jg_tunnel::Relay::Disabled;
+        cfg.address_lookup = false;
+        cfg.mdns = false;
+        cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+        let d = Daemon::start(cfg).await.unwrap();
+        let ticket: Ticket = d.ticket().encode().parse().unwrap();
+
+        let mut c = Client::new(DeviceKey::generate())
+            .with_relays(Relays::Disabled)
+            .with_bind_addr("127.0.0.1:0".parse().unwrap());
+        c.mdns_fail = true;
+        assert!(c.mdns());
+        let session = c.connect_ticket(&ticket).await.unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(20), session.operator())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, Error::NotPaired(_)), "{err:?}");
+        session.close().await;
+        d.shutdown().await;
     }
 }
