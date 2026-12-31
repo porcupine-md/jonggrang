@@ -194,3 +194,60 @@ fn link_list_shows_peers_with_counts_not_their_agents() {
     let gone = rows.iter().find(|r| r["peer"] == "gone").unwrap();
     assert_eq!(gone["status"], "expired or revoked");
 }
+
+#[test]
+fn task_add_to_a_peer_board_needs_control_and_makes_a_proxy() {
+    let s = sandbox();
+    let i = FakeInbox::default();
+    let lead = ident(Some("worker-1"), Some(Role::Lead));
+    let add = json!({"id": "users-schema", "board": "@lab", "title": "schema",
+                     "goal": "add /v2/users", "paths": ["api/**"], "accept": "cargo test"});
+    // lab gave us read-only: refused, nothing queued.
+    let (t, err) = call("task_add", add.clone(), &lead, &s.ledger, &i);
+    assert!(err && t.contains("needs mode control"), "{t}");
+    assert!(s.real.peer_pending("aaaa1111bbbb").unwrap().is_empty());
+    // A worker may not delegate either.
+    let (t, err) = call("task_add", add.clone(), &worker(), &s.ledger, &i);
+    assert!(err && t.contains("only the lead"), "{t}");
+
+    let peers = s._d.path().join("peers.json");
+    let text = std::fs::read_to_string(&peers).unwrap().replacen(
+        r#""received":"read-only""#,
+        r#""received":"control""#,
+        1,
+    );
+    std::fs::write(&peers, text).unwrap();
+    let (t, err) = call("task_add", add, &lead, &s.ledger, &i);
+    assert!(!err, "{t}");
+    assert!(t.contains("users-schema@lab"), "{t}");
+    let rows = s.real.peer_pending("aaaa1111bbbb").unwrap();
+    assert_eq!((rows.len(), rows[0].kind.as_str()), (1, "task_offer"));
+    assert!(rows[0].body.contains("cargo test"));
+
+    let (t, err) = call(
+        "task_get",
+        json!({"id": "users-schema@lab"}),
+        &lead,
+        &s.ledger,
+        &i,
+    );
+    assert!(!err, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(
+        (v["status"].as_str(), v["remote_status"].as_str()),
+        (Some("queued"), Some("offered"))
+    );
+    let (t, err) = call("task_get", json!({"id": "nope@lab"}), &lead, &s.ledger, &i);
+    assert!(err && t.contains("no peer task"), "{t}");
+    // Bad boards.
+    for b in ["lab", "@nobody", "@gone"] {
+        let (t, err) = call(
+            "task_add",
+            json!({"id": "x", "board": b, "title": "x"}),
+            &lead,
+            &s.ledger,
+            &i,
+        );
+        assert!(err, "{b}: {t}");
+    }
+}

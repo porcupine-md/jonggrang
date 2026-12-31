@@ -623,6 +623,9 @@ impl Server<'_> {
 
     fn task_get(&self, args: &Map<String, Value>) -> ToolOut {
         let id = req_str(args, "id")?;
+        if jg_core::peertask::split_proxy(&id).is_some() {
+            return self.task_get_peer(&id);
+        }
         let t = self.ledger.get_task(&id).map_err(fmt_err)?;
         Ok(pretty(&self.task_json(&t)))
     }
@@ -880,6 +883,9 @@ impl Server<'_> {
                 Some(_) => Some(str_list(args, "reviews")?),
             },
         };
+        if let Some(board) = opt_str(args, "board")?.filter(|s| !s.trim().is_empty()) {
+            return self.task_add_peer(&board, nt);
+        }
         let size = jg_core::tasksize::size_warnings(self.ledger.root(), &nt.paths, &nt.goal);
         let by = self.me_id().ok();
         let t = self
@@ -1332,7 +1338,7 @@ fn core_tool_defs() -> Vec<Value> {
         tool(
             "task_get",
             "Show one task by id.",
-            json!({"id": {"type": "string", "description": "Task id, e.g. \"t3\"."}}),
+            json!({"id": {"type": "string", "description": "Task id, e.g. \"t3\", or `id@peer` for a task delegated to a peer (its remote status and result)."}}),
             &["id"],
         ),
         tool(
@@ -1372,7 +1378,7 @@ fn core_tool_defs() -> Vec<Value> {
             "task_wait",
             "Wait for another task's work: your task becomes `waiting` (you keep it and its leases) until task `on` is done and/or no other task leases `path`. Then end your turn; you are woken with a resume prompt (also if the task gets blocked or reclaimed). Returns at once when there is nothing to wait for. Refused if it would deadlock.",
             json!({
-                "on": {"type": "string", "description": "Id of the task whose work you need, e.g. \"t2\"."},
+                "on": {"type": "string", "description": "Id of the task whose work you need, e.g. \"t2\", or `id@peer` for a task delegated to a peer."},
                 "path": {"type": "string", "description": "File or glob another task leases that you need to edit, e.g. \"src/api/routes.rs\"."},
                 "reason": {"type": "string", "description": "What you need from it (shown to the lead and on the board)."},
             }),
@@ -1392,6 +1398,7 @@ fn core_tool_defs() -> Vec<Value> {
                 "accept": {"type": "string", "description": "Gate shell command run from the project root by task_done, e.g. \"npm test -- todos\"."},
                 "role": {"type": "string", "enum": ["lead", "worker", "reviewer"], "description": "Role that may take the task. Default worker."},
                 "reviews": {"type": "array", "items": {"type": "string"}, "description": "Review lanes this task needs, e.g. [\"code\", \"security\"], instead of the team's `review:` block ([] = no review). A lane counts only while a live reviewer of that focus exists. Omit for the team's rule."},
+                "board": {"type": "string", "description": "Delegate the task to a paired server's board instead: `@peer` or `@peer/project` (needs mode control there; `id` required, no `deps`). It waits there for a human or that lead to accept it; here it shows as `id@peer` (task_get, task_wait)."},
             }),
             &["title"],
         ),

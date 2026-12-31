@@ -40,6 +40,16 @@ fn peers() -> Vec<PeerRef> {
         .unwrap_or_default()
 }
 
+/// The mode `id` gave this server there (`received` in peers.json).
+fn received_mode(file: &std::path::Path, id: &str) -> Option<String> {
+    let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    v["peers"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"] == id)
+        .map(|p| p["received"].as_str().unwrap_or("read-only").to_string())
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -107,6 +117,84 @@ impl Server<'_> {
                 p.name, row.id, p.name
             ),
         })
+    }
+
+    /// `task_add {board: "@peer[/project]"}`: delegates `nt` to a peer.
+    pub(crate) fn task_add_peer(&self, board: &str, nt: NewTask) -> ToolOut {
+        let Some(rest) = board.trim().strip_prefix('@') else {
+            return Err(format!(
+                "board {board:?}: use `@peer` or `@peer/project` (see `jonggrang peer list`)"
+            ));
+        };
+        let addr = peermsg::parse_peer_addr(&format!("lead@{rest}"))
+            .expect("has @")
+            .map_err(fmt_err)?;
+        let all = peers();
+        let p = peermsg::find_peer(&all, &addr.peer).map_err(fmt_err)?;
+        if !p.active(now()) {
+            return Err(format!("peer {} is expired or revoked it", p.name));
+        }
+        match peers_file()
+            .and_then(|f| received_mode(&f, &p.id))
+            .as_deref()
+        {
+            Some("control") => {}
+            m => {
+                return Err(format!(
+                    "task_add refused: peer {} gave this server mode {} there; delegating a task \
+                     needs mode control (ask them: `jonggrang peer mode <us> control`)",
+                    p.name,
+                    m.unwrap_or("read-only")
+                ))
+            }
+        }
+        let by = AgentNames::of(self.ledger).name(&self.me_id()?).to_string();
+        let root = self.ledger.root();
+        let from_project = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let ledger = SqliteLedger::open(root).map_err(fmt_err)?;
+        let pt = ledger
+            .peer_task_offer(p, addr.project.as_deref(), &from_project, &by, &nt)
+            .map_err(fmt_err)?;
+        Ok(format!(
+            "offered task {} to {}'s board: it waits there for a human or their lead to accept it \
+             (its gate `{}` runs there). Here it is {}: task_get or task_wait {{on: \"{}\"}}; \
+             you get a message from jonggrang when it is refused, blocked or done",
+            pt.task_id,
+            p.name,
+            pt.offer.accept.as_deref().unwrap_or("none"),
+            pt.proxy_id(),
+            pt.proxy_id()
+        ))
+    }
+
+    /// `task_get {id: "id@peer"}`.
+    pub(crate) fn task_get_peer(&self, id: &str) -> ToolOut {
+        let root = self.ledger.root();
+        if !jg_core::db_path(root).is_file() {
+            return Err(format!("there is no peer task {id}"));
+        }
+        let ledger = SqliteLedger::open(root).map_err(fmt_err)?;
+        let pt = ledger
+            .peer_task_get(id)
+            .map_err(fmt_err)?
+            .ok_or_else(|| format!("there is no peer task {id}"))?;
+        let t = pt.as_task();
+        Ok(pretty(&json!({
+            "id": t.id,
+            "peer": pt.peer_name,
+            "title": t.title,
+            "status": t.status.as_str(),
+            "remote_status": pt.status,
+            "remote_id": if pt.local_id.is_empty() { Value::Null } else { json!(pt.local_id) },
+            "reason": if pt.reason.is_empty() { Value::Null } else { json!(pt.reason) },
+            "accept": t.accept,
+            "result": pt.result,
+            "summary": pt.summary(),
+        })))
     }
 
     /// One `link_list` row per paired server, with its message counts here.

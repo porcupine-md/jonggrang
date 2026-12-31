@@ -8,6 +8,9 @@
 //!   (`--grant M` and `--project P` answer "what may it do here" without a prompt)
 //! - `list`, `remove <peer>`, `mode <peer> <mode>`, `scope <peer> --project P…`, `log`
 //!
+//! - `offers [--all]`, `accept <peer/id> [--yes]`, `refuse <peer/id> [--reason T]`:
+//!   task offers from peers (phase 2, `peer/tasks.rs`)
+//!
 //! `invite`, `add`, `remove`, `mode` and `scope` change who may reach this
 //! machine: they refuse to run for an agent ($JG_AGENT).
 
@@ -27,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::tunnel::{self, print, short, PAIR_TTL_SECS};
 
+mod tasks;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -104,6 +108,29 @@ pub enum PeerCmd {
         #[arg(short = 'n', long, default_value_t = 50)]
         lines: usize,
     },
+    /// Task offers from peers to this project (`task_add {board: "@peer"}`
+    /// there), with the gate each would run here.
+    Offers {
+        /// Also show accepted, refused and finished ones.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Accept a task offer: it becomes a normal local task (leases, gate,
+    /// commit) and its status and result go back to the peer.
+    Accept {
+        /// `peer/id`, or the bare id when one peer offered it.
+        offer: String,
+        /// Accept without showing the gate and asking (scripts, the lead).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Refuse a task offer; the peer's proxy task ends with the reason.
+    Refuse {
+        /// `peer/id`, or the bare id when one peer offered it.
+        offer: String,
+        #[arg(long, value_name = "TEXT", default_value = "")]
+        reason: String,
+    },
 }
 
 /// Refuses an agent: pairing servers is the user's call.
@@ -122,6 +149,10 @@ fn refuse_agent_with(agent: Option<&str>, what: &str) -> Result<()> {
 }
 
 pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
+    let cmd = match tasks::run(cmd, json)? {
+        Ok(code) => return Ok(code),
+        Err(cmd) => cmd,
+    };
     let d = tunnel::dir()?;
     match cmd {
         PeerCmd::Invite {
@@ -236,6 +267,9 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
                     .join("\n")
             });
             Ok(0)
+        }
+        PeerCmd::Offers { .. } | PeerCmd::Accept { .. } | PeerCmd::Refuse { .. } => {
+            unreachable!("handled by tasks::run")
         }
     }
 }

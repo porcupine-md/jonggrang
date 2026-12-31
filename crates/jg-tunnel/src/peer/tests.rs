@@ -197,6 +197,21 @@ async fn refusals_are_final_acks() {
     assert!(a.outbox.push("host-b", msg("lead", "api", &big)).is_err());
 }
 
+#[tokio::test]
+async fn task_replies_name_our_project_and_skip_the_scope() {
+    // b's scope for a is only `api`; a's replies about b's offer name b's
+    // own project `web`, and still arrive. A plain message there does not.
+    let (a, b) = pair();
+    let mut reply = msg("lead", "web", r#"{"id":"t1","local":"t1"}"#);
+    reply.kind = "task_accept".into();
+    a.outbox.push("host-b", reply).unwrap();
+    a.outbox.push("host-b", msg("lead", "web", "x")).unwrap();
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("2 acks", || statuses(&a.outbox).len() == 2).await;
+    assert_eq!(statuses(&a.outbox), ["delivered", "out_of_scope"]);
+    assert!(is_task_reply("task_result") && !is_task_reply("task_offer"));
+}
+
 fn env(id: &str, seq: u64, body: &str) -> Envelope {
     Envelope {
         id: id.into(),
@@ -455,7 +470,9 @@ async fn newer_protocol_is_refused_cleanly() {
 fn hello_negotiation() {
     let local = Hello::local("a", "a");
     let mut remote = Hello::local("b", "b");
-    remote.features = vec!["msg".into(), "task".into()];
+    remote.features = vec!["msg".into(), "task".into(), "board".into()];
+    assert_eq!(negotiate(&local, &remote, "b").unwrap(), ["msg", "task"]);
+    remote.features = vec!["msg".into()];
     assert_eq!(negotiate(&local, &remote, "b").unwrap(), ["msg"]);
     assert!(negotiate(&local, &remote, "c")
         .unwrap_err()

@@ -16,8 +16,10 @@
 //! row queued by another process wakes the live link.
 use crate::{PeerDelivery, SqliteInbox};
 use jg_core::peermsg::{PeerOut, PeerQueue, PeerRef, PEER_MAX_BODY};
+use jg_core::peertask::PeerTask;
 use jg_core::SqliteLedger;
 use jg_proto::Inbox as _;
+use jg_proto::Ledger as _;
 use jg_tunnel::peer::{Ack, AckStatus, Envelope, Inbox, Outbox, Peer};
 use jg_tunnel::tokio::sync::Notify;
 use std::collections::HashMap;
@@ -91,6 +93,7 @@ impl LedgerPeerIo {
             loop {
                 std::thread::sleep(every);
                 let Some(io) = me.upgrade() else { return };
+                io.sync();
                 let mut now: Vec<String> = io
                     .ledgers()
                     .iter()
@@ -110,6 +113,108 @@ impl LedgerPeerIo {
                 last = now;
             }
         });
+    }
+
+    /// Queues the status changes and results of accepted task offers
+    /// for their peers (`task_event`, `task_result`); the poller runs it.
+    pub fn sync(&self) {
+        let mut n = 0;
+        for (_, l) in self.ledgers() {
+            n += l.peer_task_sync().unwrap_or(0);
+        }
+        if n > 0 {
+            self.notify();
+        }
+    }
+
+    /// A link message from `jonggrang` to the project's lead (by role).
+    fn tell_lead(root: &Path, l: &SqliteLedger, text: &str) {
+        let lead = l
+            .list_agents()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.role == jg_proto::Role::Lead)
+            .map(|a| a.id)
+            .unwrap_or_else(|| "lead".into());
+        if let Ok(inbox) = SqliteInbox::open(root) {
+            let _ = inbox.send("jonggrang", &lead, text);
+        }
+    }
+
+    /// Tells whoever delegated `t` what became of it.
+    fn tell_proxy(root: &Path, t: &PeerTask) {
+        let to = if t.by.is_empty() { "lead" } else { &t.by };
+        if let Ok(inbox) = SqliteInbox::open(root) {
+            let _ = inbox.send("jonggrang", to, &format!("peer task {}", t.summary()));
+        }
+    }
+
+    /// A task envelope: an offer to this server, or a reply about one of
+    /// our offers.
+    fn deliver_task(&self, peer: &Peer, env: &Envelope) -> AckStatus {
+        if env.kind == "task_offer" {
+            let Some((root, l)) = self
+                .ledgers()
+                .into_iter()
+                .find(|(r, _)| project_name(r).as_deref() == Some(env.project.as_str()))
+            else {
+                return AckStatus::OutOfScope;
+            };
+            let from = clean_sender(&env.from);
+            let pt = match l.peer_task_offered(&peer.id, &peer.name, &from, &env.body) {
+                Ok(pt) => pt,
+                // A malformed offer: no status says "invalid"; it cannot
+                // reach anyone here.
+                Err(_) => return AckStatus::UnknownAgent,
+            };
+            if pt.status != "offered" {
+                return AckStatus::Delivered;
+            }
+            let q = format!("{}/{}", peer.name, pt.task_id);
+            let gate = pt.offer.accept.as_deref().unwrap_or("(none)");
+            if jg_core::peertask::auto_accept(&root) {
+                let text = match l.peer_task_accept(&q, "auto") {
+                    Ok((_, t)) => format!(
+                        "task {} from peer {} ({}@{}) was accepted automatically \
+                         (peer_tasks: auto) and queued as {}. Its gate: `{gate}`",
+                        pt.task_id, peer.name, from, peer.name, t.id
+                    ),
+                    Err(e) => format!(
+                        "task offer {q} from {from}@{} could not be accepted automatically: {e}. \
+                         `jonggrang peer accept {q}` or `jonggrang peer refuse {q}`",
+                        peer.name
+                    ),
+                };
+                Self::tell_lead(&root, &l, &text);
+            } else {
+                Self::tell_lead(
+                    &root,
+                    &l,
+                    &format!(
+                        "task offer {q} from {from}@{}: {:?}. Its gate runs here under sh -c: \
+                         `{gate}`. Paths: {}. Accept: `jonggrang peer accept {q} --yes`; \
+                         refuse: `jonggrang peer refuse {q} --reason …` (`jonggrang peer offers` lists them)",
+                        peer.name,
+                        pt.offer.title,
+                        pt.offer.paths.join(", ")
+                    ),
+                );
+            }
+            return AckStatus::Delivered;
+        }
+        for (root, l) in self.ledgers() {
+            match l.peer_task_update(&peer.id, &env.kind, &env.body) {
+                Ok(Some(t)) => {
+                    if t.is_final() || matches!(t.status.as_str(), "blocked" | "review") {
+                        Self::tell_proxy(&root, &t);
+                    }
+                    return AckStatus::Delivered;
+                }
+                Ok(None) => continue,
+                Err(_) => return AckStatus::UnknownAgent,
+            }
+        }
+        AckStatus::UnknownAgent
     }
 
     fn notify(&self) {
@@ -156,6 +261,31 @@ impl LedgerPeerIo {
 
     /// Tells the sender of a refused row why, as a link message.
     fn tell_refused(root: &Path, r: &PeerOut) {
+        if r.kind != "msg" {
+            if r.kind == "task_offer" {
+                let id = serde_json::from_str::<serde_json::Value>(&r.body)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                if let Ok(inbox) = SqliteInbox::open(root) {
+                    let _ = inbox.send(
+                        "jonggrang",
+                        &r.sender,
+                        &format!(
+                            "task offer {id} to peer {} was refused: {}",
+                            r.peer_name,
+                            match r.reason.as_str() {
+                                "mode" => "they did not give us mode control",
+                                "out_of_scope" => "that project is not in the scope they gave us",
+                                "rate_limited" => "rate limited (10 offers an hour)",
+                                other => other,
+                            }
+                        ),
+                    );
+                }
+            }
+            return;
+        }
         let to = if r.project.is_empty() {
             format!("{}@{}", r.recipient, r.peer_name)
         } else {
@@ -182,7 +312,7 @@ impl LedgerPeerIo {
         Envelope {
             id: r.id.clone(),
             seq: r.seq,
-            kind: "msg".into(),
+            kind: r.kind.clone(),
             from: r.sender.clone(),
             to: r.recipient.clone(),
             project: r.project.clone(),
@@ -217,13 +347,20 @@ impl Outbox for LedgerPeerIo {
         };
         let project = (!env.project.is_empty()).then_some(env.project.as_str());
         let row = l
-            .peer_queue(&PeerQueue {
-                peer: &p,
-                sender: &env.from,
-                recipient: &env.to,
-                project,
-                body: &env.body,
-            })
+            .peer_queue_kind(
+                &PeerQueue {
+                    peer: &p,
+                    sender: &env.from,
+                    recipient: &env.to,
+                    project,
+                    body: &env.body,
+                },
+                if env.kind.is_empty() {
+                    "msg"
+                } else {
+                    &env.kind
+                },
+            )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let out = self
             .unacked(peer)
@@ -285,12 +422,23 @@ impl Outbox for LedgerPeerIo {
             for r in l.peer_drop(peer, why).unwrap_or_default() {
                 Self::tell_refused(&root, &r);
             }
+            for t in l.peer_tasks_revoke(peer, why).unwrap_or_default() {
+                if t.dir == "out" {
+                    Self::tell_proxy(&root, &t);
+                }
+            }
         }
     }
 }
 
 impl Inbox for LedgerPeerIo {
     fn deliver(&self, peer: &Peer, env: &Envelope) -> AckStatus {
+        if env.kind != "msg" && !env.kind.is_empty() {
+            if env.kind.starts_with("task_") {
+                return self.deliver_task(peer, env);
+            }
+            return AckStatus::UnknownAgent;
+        }
         let Some(root) = (self.roots)().into_iter().find(|r| {
             project_name(r).as_deref() == Some(env.project.as_str())
                 && jg_core::db_path(r).is_file()

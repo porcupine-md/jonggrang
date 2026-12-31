@@ -36,7 +36,15 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             updated INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS peer_outbox_peer_status ON peer_outbox(peer, status);",
-    )
+    )?;
+    // Envelope type: `msg`, or a phase 2 task envelope (`task_offer` …).
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('peer_outbox') WHERE name = 'kind'")?
+        .exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE peer_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'msg';")?;
+    }
+    crate::peertask::migrate(conn)
 }
 
 // ---- addresses -------------------------------------------------------------------
@@ -209,6 +217,9 @@ pub struct PeerOut {
     pub status: String,
     /// A refusal code or why it was dropped.
     pub reason: String,
+    /// The envelope type: `msg`, `task_offer`, `task_accept`, `task_refuse`,
+    /// `task_event` or `task_result`.
+    pub kind: String,
 }
 
 /// Per-peer totals for `link_list`.
@@ -222,7 +233,8 @@ pub struct PeerCount {
     pub refused: u64,
 }
 
-const COLS: &str = "id, peer, peer_name, sender, recipient, project, body, at, seq, status, reason";
+const COLS: &str =
+    "id, peer, peer_name, sender, recipient, project, body, at, seq, status, reason, kind";
 
 fn row(r: &Row) -> rusqlite::Result<PeerOut> {
     Ok(PeerOut {
@@ -237,6 +249,7 @@ fn row(r: &Row) -> rusqlite::Result<PeerOut> {
         seq: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
         status: r.get(9)?,
         reason: r.get(10)?,
+        kind: r.get(11)?,
     })
 }
 
@@ -291,6 +304,11 @@ impl SqliteLedger {
     /// Queues a message for a peer: redacts the body, refuses it over
     /// [`PEER_MAX_BODY`], and records `peer.queued`.
     pub fn peer_queue(&self, q: &PeerQueue) -> Result<PeerOut> {
+        self.peer_queue_kind(q, "msg")
+    }
+
+    /// [`SqliteLedger::peer_queue`] for an envelope of type `kind`.
+    pub fn peer_queue_kind(&self, q: &PeerQueue, kind: &str) -> Result<PeerOut> {
         if q.body.trim().is_empty() {
             return Err(Error::Invalid("message body is empty".into()));
         }
@@ -314,11 +332,12 @@ impl SqliteLedger {
             seq: 0,
             status: "queued".into(),
             reason: String::new(),
+            kind: kind.to_string(),
         };
         self.write(|tx| {
             tx.execute(
-                "INSERT INTO peer_outbox (id, peer, peer_name, sender, recipient, project, body, at, updated)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                "INSERT INTO peer_outbox (id, peer, peer_name, sender, recipient, project, body, at, updated, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
                 params![
                     out.id,
                     out.peer,
@@ -327,7 +346,8 @@ impl SqliteLedger {
                     out.recipient,
                     out.project,
                     out.body,
-                    out.at
+                    out.at,
+                    out.kind
                 ],
             )
             .ctx("peer queue")?;
@@ -336,7 +356,7 @@ impl SqliteLedger {
                 "peer.queued",
                 None,
                 Some(&out.sender),
-                &json!({"id": out.id, "peer": out.peer_name, "to": out.recipient}),
+                &json!({"id": out.id, "peer": out.peer_name, "to": out.recipient, "kind": out.kind}),
             )?;
             Ok(())
         })?;
@@ -421,7 +441,13 @@ impl SqliteLedger {
         } else {
             ("refused", status)
         };
-        self.settle(peer, Some(id), st, reason).map(|mut v| v.pop())
+        let r = self
+            .settle(peer, Some(id), st, reason)
+            .map(|mut v| v.pop())?;
+        if let Some(r) = r.as_ref().filter(|r| r.kind == "task_offer" && !delivered) {
+            self.peer_offer_refused(peer, &r.body, status);
+        }
+        Ok(r)
     }
 
     /// The peer is gone (removed here, or it removed us): refuses every

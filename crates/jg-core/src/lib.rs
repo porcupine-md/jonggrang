@@ -21,6 +21,7 @@ pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
 pub mod peermsg;
+pub mod peertask;
 pub mod review;
 pub mod sessions;
 pub mod stray;
@@ -1836,6 +1837,15 @@ impl Ledger for SqliteLedger {
             }
             glob::validate(p)?;
         }
+        // `id@peer`: a proxy of a task delegated to a peer (peertask.rs).
+        let proxy = match on.filter(|o| peertask::split_proxy(o).is_some()) {
+            Some(o) => Some(
+                self.peer_task_get(o)?
+                    .ok_or_else(|| Error::Invalid(format!("there is no peer task {o}")))?
+                    .as_task(),
+            ),
+            None => None,
+        };
         self.write(|tx| {
             let Some(cur) = tx_current(tx, agent)? else {
                 return Err(Error::Refused(format!(
@@ -1851,8 +1861,11 @@ impl Ledger for SqliteLedger {
                         "{on} is your own task: you cannot wait on it"
                     )));
                 }
-                let t = tx_get_task(tx, on)
-                    .map_err(|_| Error::Invalid(format!("there is no task {on}")))?;
+                let t = match &proxy {
+                    Some(p) => p.clone(),
+                    None => tx_get_task(tx, on)
+                        .map_err(|_| Error::Invalid(format!("there is no task {on}")))?,
+                };
                 match t.status {
                     TaskStatus::Done => ready.push(match t.note.as_deref() {
                         Some(c) if !c.trim().is_empty() => {

@@ -244,25 +244,51 @@ A lead on B adds a task to A's board:
 task_add {id: "users-schema", board: "@a", title: "...", goal: "...", paths: [...], accept: "cargo test -p api"}
 ```
 
-- Needs mode `control` on A for B, and the target project in scope. A's
-  own lead sees it arrive (a board update) and may refuse it; by default
-  it waits for a human or A's lead to accept it (`peer_tasks: accept`,
-  `auto` to skip that).
-- The task runs on A as a normal task: A's leases, A's gate, A's commit.
-  A's `accept` command comes from B, so A shows it at acceptance and a
-  human approves it (it runs under `sh -c` there).
-- On B the board shows a **proxy task** `users-schema@a` with the remote
-  status, updated by events from A.
+`board` is `@peer`, or `@peer/project` when A's scope for B holds more
+than one project. The task needs an `id` (it becomes `users-schema@a` on
+B) and cannot have `deps`.
+
+- **Checks on B.** A must have given B mode `control` (`peer list`,
+  column *received*); else `task_add` is refused. At most 10 offers an
+  hour go to one peer.
+- **Checks on A.** A's tunnel refuses a `task_offer` from a peer it gave
+  only `read-only`, or for a project outside that peer's scope; B's proxy
+  then ends as `refused`.
+- **Acceptance.** The offer is stored on A and A's lead gets a message
+  with the title, the paths and the gate command. Nothing reaches A's
+  board until it is accepted, because the `accept` command comes from B and
+  runs on A under `sh -c`:
+
+  ```bash
+  jonggrang peer offers                       # waiting offers, with the gate each would run
+  jonggrang peer accept b/users-schema        # shows the gate and asks; --yes skips the question
+  jonggrang peer refuse b/users-schema --reason "not on this server"
+  ```
+
+  The user, or A's lead (role `lead`), runs these; other agents are
+  refused. `peer_tasks: auto` in A's `jonggrang.yaml` accepts every offer
+  without asking (default: `accept`, each one is decided by hand).
+- **On A** the accepted offer is a normal task, with A's leases, A's gate
+  and A's commit. It keeps its id, or becomes `users-schema-b` when that
+  id is taken. Its goal says who delegated it.
+- **On B** the board shows a **proxy task** `users-schema@a`. Its status
+  follows A's task (`task_event`): queued, claimed, running, review,
+  blocked, done. `refused` and `revoked` show as blocked.
 
 ### Waiting and results
 
 - `task_wait {on: "users-schema@a"}` works across servers: B's agent
   keeps its task and is woken with `▶ resume` when A's task is done,
-  blocked or refused.
-- The result comes back to B: status, the commit hash and message, the
-  files touched, the gate result, and the task's learnings. Learnings are
-  shown in the resume prompt; they are **not** written into B's
-  memory unless B's lead adds them (they may be about A's code).
+  blocked or refused (or the peer is revoked).
+- `task_get {id: "users-schema@a"}` shows the remote status and, once
+  done, the result (`task_result`): the status, the commit hash and
+  message, the files touched, the gate result, and the task's learnings.
+  The resume prompt shows the same summary. Learnings are **not** written
+  into B's memory (they are about A's code); B's lead may add them.
+- The delegating agent (or B's lead) also gets a message from `jonggrang`
+  when the proxy is refused, blocked, in review, done or revoked.
+- **Revoke.** Removing the peer (`peer remove`) ends its delegated tasks:
+  B's proxies become `revoked` (each waiting agent is woken).
 - The code itself stays in A's repository. Getting it to B (a push, a
   pull request, `tunnel cp`) is outside this design.
 
@@ -275,7 +301,7 @@ over the peer stream with the existing operator read tools (`team_status`,
 
 ## Proposed commands and tools
 
-All **planned**; none exist yet.
+Phase 1 and the phase 2 delegation exist; `jonggrang status --peers` (the combined board) is still planned.
 
 | Command or tool | Phase | What |
 |---|---|---|
@@ -290,6 +316,9 @@ All **planned**; none exist yet.
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
 | `link_list` | 1 | also lists peers and their agents, when the peer shares them |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
+| `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
+| `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
+| `jonggrang peer refuse <peer/id> [--reason T]` | 2 | refuse an offer; the peer's proxy ends with the reason |
 | `task_wait {on: "id@peer"}` | 2 | wait for a peer's task |
 | `task_get {id: "id@peer"}` | 2 | a peer task's status and result |
 | `jonggrang status --peers` | 2 | the combined board |

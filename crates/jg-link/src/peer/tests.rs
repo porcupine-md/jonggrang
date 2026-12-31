@@ -2,7 +2,7 @@
 //! peer-core's `run_link` over an in-memory stream.
 use super::*;
 use jg_core::peermsg::PeerQueue;
-use jg_proto::{AgentInfo, Ledger as _, Role};
+use jg_proto::{AgentInfo, Role};
 use jg_tunnel::peer::{run_link, Hello, LinkCtx, LinkEnd, PeerMode, PeerState};
 use jg_tunnel::tokio;
 use tokio::sync::watch;

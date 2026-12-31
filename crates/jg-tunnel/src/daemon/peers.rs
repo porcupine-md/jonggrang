@@ -699,7 +699,16 @@ impl Daemon {
         for id in hub.links.enforce(&store, &started) {
             let name = started.get(&id).map(|p| p.name.clone()).unwrap_or_default();
             let (event, why) = match store.get(&id) {
-                None => ("revoke", "removed here: link closed".to_string()),
+                None => {
+                    // Its queue is dropped and its delegated tasks end
+                    // (each waiting sender is told).
+                    self.inner
+                        .cfg
+                        .peer_io
+                        .outbox
+                        .drop_peer(&id, "peer removed here");
+                    ("revoke", "removed here: link closed".to_string())
+                }
                 Some(p) if p.expired(now()) => ("revoke", "pairing expired".to_string()),
                 Some(_) => ("disconnect", "mode or scope changed".to_string()),
             };

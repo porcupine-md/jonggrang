@@ -673,7 +673,9 @@ impl Engine {
         if waits.is_empty() {
             return Ok(());
         }
-        let tasks = p.ledger.list_tasks(None)?;
+        let mut tasks = p.ledger.list_tasks(None)?;
+        // Proxies of tasks delegated to peers (`task_wait {on: "id@peer"}`).
+        tasks.extend(p.ledger.peer_proxy_tasks().unwrap_or_default());
         let leases = p.ledger.leases()?;
         let kind = |name: &str| {
             agents
@@ -953,6 +955,10 @@ pub fn wake_text(
                     &t.goal
                 };
                 s.push_str(&format!(" {task}: {}", first_line(what, 160)));
+            }
+            if let Ok(Some(pt)) = p.ledger.peer_task_get(task) {
+                s.push('\n');
+                s.push_str(&pt.summary());
             }
             let nodes: Vec<String> = p
                 .ledger

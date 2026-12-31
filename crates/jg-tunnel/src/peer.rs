@@ -40,7 +40,7 @@ pub const PEER_ALPN: &[u8] = b"jonggrang/peer/1";
 /// The peer protocol version in [`Hello::v`].
 pub const PEER_VERSION: u32 = 1;
 /// The features this build can carry on a link.
-pub const FEATURES: &[&str] = &["msg"];
+pub const FEATURES: &[&str] = &["msg", "task"];
 /// Largest envelope body, in bytes.
 pub const MAX_BODY: usize = 64 * 1024;
 /// Longest line on a peer stream (a body JSON-escaped, plus the fields).
@@ -410,6 +410,15 @@ pub struct Envelope {
     pub body: String,
 }
 
+/// `task_accept`, `task_refuse`, `task_event`, `task_result`: replies to a
+/// `task_offer` this side sent (phase 2).
+pub fn is_task_reply(kind: &str) -> bool {
+    matches!(
+        kind,
+        "task_accept" | "task_refuse" | "task_event" | "task_result"
+    )
+}
+
 /// Final status of an envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -691,7 +700,7 @@ impl PeerState {
                 Some(AckStatus::TooLarge)
             } else if env.kind == "task_offer" && peer.granted != PeerMode::Control {
                 Some(AckStatus::Mode)
-            } else if peer.scope_project(&env.project).is_none() {
+            } else if !is_task_reply(&env.kind) && peer.scope_project(&env.project).is_none() {
                 Some(AckStatus::OutOfScope)
             } else if env.kind == "task_offer" {
                 st.offers.prune(now_i, hour);
@@ -710,6 +719,12 @@ impl PeerState {
                 None
             }
         };
+        if status.is_none() && is_task_reply(&env.kind) {
+            // A reply about a task we offered: it names our own project,
+            // which the peer need not have in its scope here; the inbox
+            // accepts it only for an offer we made to this peer.
+            return inbox.deliver(peer, env);
+        }
         status.unwrap_or_else(|| match peer.scope_project(&env.project) {
             Some(p) if p != env.project => {
                 let mut env = env.clone();
