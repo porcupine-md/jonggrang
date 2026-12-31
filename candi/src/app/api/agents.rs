@@ -1125,4 +1125,136 @@ mod tests {
             );
         }
     }
+
+    /// One pane with a managed `worker-1` launch begun `ago` (3 s settle,
+    /// 60 s deadline) and a test runtime (its shell counts as foreground).
+    fn app_with_managed_launch(
+        ago: Duration,
+    ) -> (
+        App,
+        String,
+        crate::terminal::TerminalId,
+        tokio::sync::mpsc::Receiver<bytes::Bytes>,
+    ) {
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .begin_managed_agent(
+                "worker-1".into(),
+                Agent::Claude,
+                std::time::Instant::now() - ago,
+                crate::app::agents::AGENT_START_SETTLE_DELAY,
+                Duration::from_secs(60),
+            );
+        let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let public = app.public_pane_id(0, pane_id).unwrap();
+        (app, public, terminal_id, rx)
+    }
+
+    fn start_worker_1(app: &mut App, pane_id: &str) -> serde_json::Value {
+        let response = app.handle_agent_start(
+            "req:start".into(),
+            crate::api::schema::AgentStartParams {
+                name: "worker-1".into(),
+                kind: "claude".into(),
+                pane_id: pane_id.into(),
+                args: Vec::new(),
+                timeout_ms: Some(60_000),
+                env_remove: Vec::new(),
+                env_keep: Vec::new(),
+            },
+        );
+        serde_json::from_str(&response).unwrap()
+    }
+
+    /// A failed `claude --resume` prints one line and quits before the
+    /// detector sees it: the pane is back at its shell with the launch still
+    /// pending. Relaunching under the same name in the same pane starts at
+    /// once (it used to get agent_name_taken, then agent_pane_busy until the
+    /// 60 s startup deadline).
+    #[tokio::test]
+    async fn relaunching_an_agent_that_quit_in_its_own_pane_starts_at_once() {
+        let (mut app, pane, terminal_id, mut rx) = app_with_managed_launch(Duration::from_secs(5));
+
+        let response = start_worker_1(&mut app, &pane);
+        assert_eq!(response["result"]["type"], "agent_started", "{response}");
+        assert_eq!(response["result"]["agent"]["name"], "worker-1");
+        assert_eq!(response["result"]["agent"]["launch_pending"], true);
+        assert!(rx.try_recv().is_ok(), "the launch line is typed");
+        let terminal = &app.state.terminals[&terminal_id];
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker-1"));
+        assert!(terminal.managed_agent_launch_pending());
+    }
+
+    /// `agent.get` also ends a launch whose agent already quit, so the name
+    /// is free (and the pane renamable) without waiting for the deadline.
+    #[tokio::test]
+    async fn agent_get_ends_a_launch_whose_agent_already_quit() {
+        let (mut app, _pane, terminal_id, _rx) = app_with_managed_launch(Duration::from_secs(5));
+
+        let response = app.handle_agent_get(
+            "req:get".into(),
+            AgentTarget {
+                target: "worker-1".into(),
+            },
+        );
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["error"]["code"], "agent_not_found", "{response}");
+        let terminal = &app.state.terminals[&terminal_id];
+        assert_eq!(terminal.agent_name, None);
+        assert!(!terminal.managed_agent_launch_pending());
+    }
+
+    /// The target pane's own agent is never a name conflict: within the
+    /// settle delay (the launch line may not have started the agent yet),
+    /// or while the agent still runs, a relaunch is refused as busy, not as
+    /// agent_name_taken.
+    #[tokio::test]
+    async fn relaunch_in_the_same_pane_is_busy_while_the_launch_is_live() {
+        let (mut app, pane, _terminal_id, mut rx) = app_with_managed_launch(Duration::ZERO);
+        let response = start_worker_1(&mut app, &pane);
+        assert_eq!(response["error"]["code"], "agent_pane_busy", "{response}");
+        assert!(rx.try_recv().is_err(), "a refused start types nothing");
+
+        let (mut app, pane, terminal_id2, _rx2) = app_with_managed_launch(Duration::from_secs(5));
+        app.state
+            .terminals
+            .get_mut(&terminal_id2)
+            .unwrap()
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+        let response = start_worker_1(&mut app, &pane);
+        assert_eq!(response["error"]["code"], "agent_pane_busy", "{response}");
+        assert_eq!(
+            app.state.terminals[&terminal_id2].agent_name.as_deref(),
+            Some("worker-1")
+        );
+    }
+
+    /// The name is still taken when another pane of the workspace holds it.
+    #[tokio::test]
+    async fn another_panes_agent_still_holds_its_name() {
+        let (mut app, _pane, _terminal_id, _rx) = app_with_managed_launch(Duration::ZERO);
+        app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let other = app.state.workspaces[0].tabs[0]
+            .layout
+            .pane_ids()
+            .into_iter()
+            .find(|pane| *pane != app.state.workspaces[0].tabs[0].root_pane)
+            .unwrap();
+        let other_terminal = app.state.workspaces[0].terminal_id(other).unwrap().clone();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(other_terminal, runtime);
+        let other = app.public_pane_id(0, other).unwrap();
+
+        let response = start_worker_1(&mut app, &other);
+        assert_eq!(response["error"]["code"], "agent_name_taken", "{response}");
+    }
 }

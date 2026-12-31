@@ -103,16 +103,44 @@ impl App {
         else {
             return;
         };
-        let changed = self
-            .state
-            .terminals
-            .get_mut(&terminal_id)
-            .is_some_and(|terminal| terminal.reconcile_managed_agent_at(Instant::now(), false));
-        if changed {
+        if self.reconcile_managed_launch(&terminal_id, Instant::now()) {
             self.state.mark_session_dirty();
             self.schedule_session_save();
             self.emit_pane_updated(resolved.ws_idx, resolved.pane_id);
         }
+    }
+
+    /// Advance the managed launch in `terminal_id` (see
+    /// `reconcile_managed_agent_at`) and end it at once when its agent
+    /// already quit: past the settle delay, no agent detected in the pane
+    /// and the pane's shell back in the foreground. An agent that exits
+    /// before the detector ever saw it (a failed `--resume` prints one line
+    /// and quits) would otherwise keep the name and stay `launch_pending`
+    /// until the startup deadline, so relaunching it in the same pane got
+    /// `agent_pane_busy` for up to a minute. Returns whether anything
+    /// changed; the caller saves and emits.
+    fn reconcile_managed_launch(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        now: Instant,
+    ) -> bool {
+        let Some(terminal) = self.state.terminals.get_mut(terminal_id) else {
+            return false;
+        };
+        let mut changed = terminal.reconcile_managed_agent_at(now, false);
+        if terminal.managed_agent_launch_pending()
+            && terminal.effective_agent_label().is_none()
+            && managed_launch_settled(terminal.next_managed_agent_deadline(), now)
+            && self
+                .terminal_runtimes
+                .get(terminal_id)
+                .and_then(available_shell_name)
+                .is_some()
+        {
+            terminal.clear_agent_name();
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn agent_info_for_target(
@@ -155,6 +183,7 @@ impl App {
             None => None,
         };
 
+        self.reconcile_managed_agent_target(target);
         if let Some(name) = normalized_name.as_deref() {
             let conflicts = self.agent_name_conflicts(name, &resolved.terminal_id, resolved.ws_idx);
             if !conflicts.is_empty() {
@@ -224,13 +253,6 @@ impl App {
         let Some((ws_idx, pane_id)) = self.parse_current_public_pane_id(&params.pane_id) else {
             return Err(AgentStartError::TargetNotFound(params.pane_id));
         };
-        let conflicts = self.agent_name_conflicts(&name, "", ws_idx);
-        if !conflicts.is_empty() {
-            return Err(AgentStartError::DuplicateName {
-                name,
-                candidates: conflicts,
-            });
-        }
         let terminal_id = self
             .state
             .workspaces
@@ -238,6 +260,23 @@ impl App {
             .and_then(|workspace| workspace.terminal_id(pane_id))
             .cloned()
             .ok_or_else(|| AgentStartError::TargetNotFound(params.pane_id.clone()))?;
+        // An agent that already quit in this pane gives its launch (and
+        // name) back now, not at its startup deadline.
+        if self.reconcile_managed_launch(&terminal_id, Instant::now()) {
+            self.state.mark_session_dirty();
+            self.schedule_session_save();
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
+        // The target pane's own (pending or quit) agent is not a conflict:
+        // relaunching under the same name in the same pane is either
+        // allowed or refused as busy below.
+        let conflicts = self.agent_name_conflicts(&name, &terminal_id.to_string(), ws_idx);
+        if !conflicts.is_empty() {
+            return Err(AgentStartError::DuplicateName {
+                name,
+                candidates: conflicts,
+            });
+        }
         let terminal = self
             .state
             .terminals
@@ -496,6 +535,17 @@ impl App {
             })
             .collect()
     }
+}
+
+/// Whether a pending launch's settle delay has passed, from what
+/// `next_managed_agent_deadline` reports after a reconcile (which drops a
+/// passed settle time): `None` is a launch waiting without a deadline
+/// (startup dialog, slow start), and a due time further away than the settle
+/// delay can only be the startup deadline. A due time within the settle
+/// delay counts as unsettled; at worst the launch then ends at its deadline
+/// a few seconds later.
+fn managed_launch_settled(next_deadline: Option<Instant>, now: Instant) -> bool {
+    next_deadline.is_none_or(|due| due > now + AGENT_START_SETTLE_DELAY)
 }
 
 fn available_shell_name(runtime: &crate::terminal::TerminalRuntime) -> Option<String> {
