@@ -19,7 +19,7 @@ device, drive projects, boards, reviews and candi through the
 ![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript over iroh in wasm (planned). Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
 
 iroh or lite? iroh reaches the host from anywhere through a relay with no
-open port, and carries the terminal stream. lite needs the host's lite port
+open port. lite needs the host's lite port
 (`tunnel up --lite`, 7394) reachable over a LAN or VPN, and runs where iroh
 cannot yet: browsers, small chips, plain Python.
 
@@ -167,8 +167,11 @@ println!("{:#}", op.team_status().await?);
   (`Machine::lite_addr()`; `Machine::ticket()` is an error for it).
   **`Client::connect`** dials such a machine over lite;
   **`Client::connect_lite(addr, host_id)`** does it without a `Machine`.
-- Only the **operator** stream is served over lite: `Session::terminal`
-  fails there. The same allowlist, modes and errors apply: an unknown
+- The **operator**, **terminal** (`Session::terminal`, mode control or
+  full) and **pane** (`Session::pane_stream`) streams work over lite
+  exactly as over iroh. `TermWriter::detach` over lite ends the whole
+  connection (lite has no half-close), so no exit event follows it. The
+  same allowlist, modes and errors apply: an unknown
   device is `NotPaired` (refused in the handshake), a write tool on a
   `read-only` device is `ModeTooLow`, a revoke closes the connection with
   `Revoked`.
@@ -369,7 +372,7 @@ The features of `jonggrang-sdk`:
 | `tls-rustcrypto` | iroh transport with the pure-Rust provider (RustCrypto, plus QUIC packet protection on AES-128-GCM) on every target. Needs no C compiler, so it suits ESP-IDF. `jonggrang_sdk::rustcrypto_provider()` returns the provider. |
 | `tls-ring` | iroh transport with ring on every target. Needs a C compiler for the target. |
 | `iroh` | iroh transport alone. Off the ring targets, pass a provider with `Client::with_crypto_provider`. |
-| none (`default-features = false`) | Lite transport only, no iroh at all. `Client::pair_lite`, `connect` to lite machines and the operator stream all work; `pair` by ticket and the terminal do not. |
+| none (`default-features = false`) | Lite transport only, no iroh at all. `Client::pair_lite`, `connect` to lite machines, the operator, terminal and pane streams all work; `pair` by ticket does not. |
 
 ### Local network discovery (mDNS)
 

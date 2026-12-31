@@ -1127,43 +1127,9 @@ async fn handle_stream(
             let _ = send.finish();
             Ok(())
         }
-        #[cfg(unix)]
         StreamKind::Term => {
-            let req: TermRequest =
-                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
-            d.log(
-                Event::new("term")
-                    .device(&dev.id)
-                    .name(&dev.name)
-                    .kind(kind)
-                    .mode(dev.mode),
-            );
-            let session = req
-                .session
-                .as_deref()
-                .unwrap_or(crate::scope::DEFAULT_SESSION);
-            if let Err(why) = scope_session(&d.inner.cfg, session).await {
-                d.log(
-                    Event::new("refuse")
-                        .device(&dev.id)
-                        .name(&dev.name)
-                        .kind(kind)
-                        .reason(&why),
-                );
-                wire::write_frame(&mut send, wire::TAG_ERROR, why.as_bytes()).await?;
-                let _ = send.finish();
-                return Ok(());
-            }
-            let argv = term_argv(&d.inner.cfg, &req);
-            crate::term::serve(argv, req, r, &mut send).await?;
+            serve_term(d, dev, r, &mut send).await?;
             let _ = send.finish();
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        StreamKind::Term => {
-            let msg = "the term stream is not supported on this host";
-            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
-            send.finish()?;
             Ok(())
         }
         StreamKind::Pane => {
@@ -1175,6 +1141,56 @@ async fn handle_stream(
         }
         StreamKind::Pair => Ok(()),
     }
+}
+
+/// Serves one term stream for `dev`, whatever the transport: reads the
+/// [`TermRequest`] line, checks the candi session is in scope and runs
+/// `jonggrang attach` in a pty between `r` and `w`. The mode was checked
+/// when the stream was accepted.
+#[cfg(unix)]
+pub(crate) async fn serve_term<R, W>(d: &Daemon, dev: &Device, mut r: R, w: &mut W) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let kind = StreamKind::Term;
+    let req: TermRequest = tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+    d.log(
+        Event::new("term")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(kind)
+            .mode(dev.mode),
+    );
+    let session = req
+        .session
+        .as_deref()
+        .unwrap_or(crate::scope::DEFAULT_SESSION);
+    if let Err(why) = scope_session(&d.inner.cfg, session).await {
+        d.log(
+            Event::new("refuse")
+                .device(&dev.id)
+                .name(&dev.name)
+                .kind(kind)
+                .reason(&why),
+        );
+        wire::write_frame(w, wire::TAG_ERROR, why.as_bytes()).await?;
+        return Ok(());
+    }
+    let argv = term_argv(&d.inner.cfg, &req);
+    crate::term::serve(argv, req, r, w).await
+}
+
+/// The term stream on a host without ptys: refused with an error frame.
+#[cfg(not(unix))]
+pub(crate) async fn serve_term<R, W>(_d: &Daemon, _dev: &Device, _r: R, w: &mut W) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let msg = "the term stream is not supported on this host";
+    wire::write_frame(w, wire::TAG_ERROR, msg.as_bytes()).await?;
+    Ok(())
 }
 
 /// Serves one pane stream for `dev` (in its mode now), whatever the

@@ -2,8 +2,8 @@
 //! stream per plain TCP connection (or WebSocket on the same port),
 //! encrypted with the `Noise_IK` handshake of [`jonggrang_sdk_core::lite`]
 //! on this device's ed25519 key. For hosts reached on a LAN or a VPN
-//! without iroh (`jonggrang tunnel up --lite`). The host serves only the
-//! operator and pair streams over lite.
+//! without iroh (`jonggrang tunnel up --lite`). The host serves the
+//! operator, pair, term and pane streams over lite.
 //!
 //! A pump task owns the socket and the Noise transport and bridges it to
 //! an in-memory duplex stream, so the operator code reads and writes plain

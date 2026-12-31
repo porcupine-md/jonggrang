@@ -75,8 +75,8 @@ A typed SDK maps each tool to a method named after `name`, its parameters from `
 | ssh | `jonggrang/ssh/1` | control: partly; full: yes; read-only: refused |  | internal (jonggrang's own client); may change |
 | pair | `jonggrang/pair/1` | unpaired: yes | yes | yes: pairing (open to unpaired devices) |
 | operator | `jonggrang/operator/1` | control: all; risky tools need a confirm in candi; full: all; read-only: read tools only | yes | yes: the API |
-| term | `jonggrang/term/1` | control: yes; full: yes; read-only: refused |  | yes: the full candi UI |
-| pane | `jonggrang/pane/1` | control: yes; full: yes; read-only: yes (viewing only) |  | yes: a viewer of one pane (snapshot, raw output, resize; never resizes it) |
+| term | `jonggrang/term/1` | control: yes; full: yes; read-only: refused | yes | yes: the full candi UI |
+| pane | `jonggrang/pane/1` | control: yes; full: yes; read-only: yes (viewing only) | yes | yes: a viewer of one pane (snapshot, raw output, resize; never resizes it) |
 
 | Close code | Name | Meaning |
 |---|---|---|

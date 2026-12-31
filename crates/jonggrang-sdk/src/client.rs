@@ -24,8 +24,7 @@ use crate::error::{close, Error, Result};
 use crate::lite::{self, LiteAddr, LiteConn};
 use crate::operator::Operator;
 use crate::pane::{PaneOptions, PaneStream};
-#[cfg(feature = "iroh")]
-use crate::terminal::{TermOptions, Terminal};
+use crate::terminal::{TermOptions, TermSend, Terminal};
 use crate::wire;
 
 /// ALPNs of protocol 1.
@@ -551,30 +550,31 @@ impl Session {
     }
 
     /// Opens a terminal of `cols` × `rows` on the host's candi (the session
-    /// `jonggrang attach` picks). Needs mode control or full, and iroh.
-    #[cfg(feature = "iroh")]
+    /// `jonggrang attach` picks), over iroh or lite. Needs mode control or
+    /// full.
     pub async fn terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
         self.terminal_with(TermOptions::new(cols, rows)).await
     }
 
     /// As [`Session::terminal`], with a candi session name and `$TERM`.
-    #[cfg(feature = "iroh")]
     pub async fn terminal_with(&self, opts: TermOptions) -> Result<Terminal> {
         crate::terminal::check(&opts)?;
         match &self.target {
+            #[cfg(feature = "iroh")]
             Target::Iroh { ep, ticket } => {
                 let conn = dial(ep, ticket, ALPN_TERM).await?;
                 let (send, recv) = open(&conn).await?;
-                Terminal::start(conn, send, recv, &opts).await
+                Terminal::start(
+                    Conn::Iroh(conn),
+                    TermSend::Iroh(send),
+                    Box::new(recv),
+                    &opts,
+                )
+                .await
             }
             Target::Lite { .. } => {
-                // The host refuses term over lite in the handshake; ask it,
-                // so the error carries its reason.
-                let (conn, _, _) = self.stream(StreamKind::Term).await?;
-                conn.close(close::DONE, "done");
-                Err(Error::Refused(
-                    "the term stream is not served on the lite transport".into(),
-                ))
+                let (conn, send, recv) = self.stream(StreamKind::Term).await?;
+                Terminal::start(conn, TermSend::Lite(send), recv, &opts).await
             }
         }
     }

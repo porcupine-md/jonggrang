@@ -54,10 +54,11 @@ The SDK's layers, from the bottom up:
 Pick the transport by platform: **iroh** wherever an iroh binding runs
 (desktop, server, phone, Linux RISC-V and ARM boards, an ESP32 on std
 ESP-IDF through [`sdk/esp32-iroh`](../sdk/esp32-iroh)). It works across
-NATs through relays and gives you the term stream. Use **lite** on small
+NATs through relays. Use **lite** on small
 microcontrollers (ESP32 with Arduino, RP2350, no_std targets), in
 browsers today, and anywhere else iroh cannot run. Lite is plain TCP or
-WebSocket on a LAN or VPN, and it carries only operator and pair.
+WebSocket on a LAN or VPN, and it carries operator, pair, term and
+pane (no exec, ssh, candi or fwd).
 
 ## 2. The spec file
 

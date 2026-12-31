@@ -12,7 +12,7 @@ use jg_tunnel::store::{Devices, TunnelDir};
 use jg_tunnel::Relay;
 use jonggrang_sdk::{
     Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, PaneEvent,
-    PaneOptions, Relays, TermEvent, TermOptions, Ticket,
+    PaneOptions, Relays, Session, TermEvent, TermOptions, Ticket,
 };
 
 /// A stand-in operator server: MCP over stdio. Tools echo their name,
@@ -323,6 +323,13 @@ async fn terminal_input_output_resize_and_exit() {
     let h = host().await;
     let (c, m) = paired(&h, HostMode::Control).await;
     let session = c.connect(&m).await.unwrap();
+    check_terminal(&session).await;
+    session.close().await;
+    h.d.shutdown().await;
+}
+
+/// A control device's terminal: size, output, resize, input, exit status.
+async fn check_terminal(session: &Session) {
     let mut term = timeout(session.terminal_with(TermOptions::new(90, 33)))
         .await
         .unwrap()
@@ -352,8 +359,6 @@ async fn terminal_input_output_resize_and_exit() {
     assert!(text.contains("in:abc"), "{text}");
     assert!(term.read().await.unwrap().is_none());
     term.detach().await;
-    session.close().await;
-    h.d.shutdown().await;
 }
 
 /// Session::pane_stream: snapshot, raw output, resize and exit, in every
@@ -364,6 +369,16 @@ async fn pane_stream_snapshot_output_resize_and_exit() {
     for mode in [HostMode::ReadOnly, HostMode::Control] {
         let (c, m) = paired(&h, mode).await;
         let session = c.connect(&m).await.unwrap();
+        check_pane_stream(&session, mode).await;
+        session.close().await;
+    }
+    h.d.shutdown().await;
+}
+
+/// A pane stream in `mode`: snapshot, output, resize, exit; a pane outside
+/// the scope and a bad id are refused.
+async fn check_pane_stream(session: &Session, mode: HostMode) {
+    {
         let mut ps =
             timeout(session.pane_stream_with(PaneOptions::new("w1:p2").scrollback_lines(5)))
                 .await
@@ -406,9 +421,7 @@ async fn pane_stream_snapshot_output_resize_and_exit() {
             session.pane_stream("bad id").await,
             Err(Error::Invalid(_))
         ));
-        session.close().await;
     }
-    h.d.shutdown().await;
 }
 
 /// The host's lite address: raw TCP, or WebSocket.
@@ -483,9 +496,34 @@ async fn lite_pair_save_connect_and_call() {
             200_000
         );
         assert_eq!(b.unwrap()["tool"], "projects_list");
-        // No terminal over lite.
-        assert!(timeout(session.terminal(80, 24)).await.unwrap().is_err());
         op.close().await;
+    }
+    h.d.shutdown().await;
+}
+
+/// The term and pane streams over lite (TCP and WebSocket): the same
+/// Session::terminal and Session::pane_stream as over iroh; read-only
+/// devices may watch panes but get no terminal.
+#[tokio::test]
+async fn lite_terminal_and_pane_stream() {
+    let h = host_with(true).await;
+    for ws in [false, true] {
+        let (c, m) = paired_lite(&h, HostMode::Control, ws).await;
+        let session = c.connect(&m).await.unwrap();
+        assert_eq!(session.transport(), "lite");
+        check_terminal(&session).await;
+        check_pane_stream(&session, HostMode::Control).await;
+        session.close().await;
+
+        let (c, m) = paired_lite(&h, HostMode::ReadOnly, ws).await;
+        let session = c.connect(&m).await.unwrap();
+        let err = timeout(session.terminal(80, 24))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, Error::ModeTooLow(_)), "{err:?}");
+        check_pane_stream(&session, HostMode::ReadOnly).await;
+        session.close().await;
     }
     h.d.shutdown().await;
 }

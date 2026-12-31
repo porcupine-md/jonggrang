@@ -230,11 +230,17 @@ forms:
   message, a client may split or join them freely. No TLS: Noise encrypts
   and authenticates every record.
 
-**Kinds on lite**: only `jonggrang/operator/1` and `jonggrang/pair/1`. Any
-other ALPN in the Hello is refused in the Reply with code 1 and the reason
-`the <kind> stream is not served on the lite transport` (`unknown stream
-kind` for an ALPN that names none); term, exec, ssh, candi and fwd need
-iroh. The host takes the device
+**Kinds on lite**: `jonggrang/operator/1`, `jonggrang/pair/1`,
+`jonggrang/term/1` and `jonggrang/pane/1` (plus the peer stream between
+hosts). Term and pane carry exactly the same bytes as over iroh (stream
+header, request line, frames) and get the same mode and scope checks: term
+needs mode control or full and is refused in the Reply otherwise; pane is
+open to every mode. Lite has no half-close, so the device ending its input
+(a close record) ends the stream: for term that hangs up the attach, for
+pane it stops the viewer. Any other ALPN in the Hello is refused in the
+Reply with code 1 and the reason `the <kind> stream is not served on the
+lite transport` (`unknown stream kind` for an ALPN that names none); exec,
+ssh, candi and fwd need iroh. The host takes the device
 id from the Hello and its host id is the iroh endpoint id the device got
 at pairing (`tunnel pair --lite` prints it). The handshake and the first
 data record must arrive within 30 s.

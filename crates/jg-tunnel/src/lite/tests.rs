@@ -34,6 +34,10 @@ fn fake_operator(dir: &std::path::Path) -> PathBuf {
 }
 
 async fn host() -> Host {
+    host_with(|_| {}).await
+}
+
+async fn host_with(f: impl FnOnce(&mut DaemonConfig)) -> Host {
     let t = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let dir = TunnelDir::new(t.path().join("tunnel"));
@@ -45,6 +49,7 @@ async fn host() -> Host {
     cfg.approve_timeout = Duration::from_secs(10);
     cfg.exe = fake_operator(bin.path());
     cfg.lite = vec!["127.0.0.1:0".parse().unwrap()];
+    f(&mut cfg);
     let d = Daemon::start(cfg).await.unwrap();
     let addr = d.lite_addrs()[0];
     assert_ne!(addr.port(), 0);
@@ -183,7 +188,7 @@ async fn wrong_keys_are_refused() {
         .unwrap();
     assert!(format!("{err:#}").contains("closed"), "{err:#}");
     // Kinds lite does not serve, even for a full device.
-    for kind in [StreamKind::Term, StreamKind::Exec, StreamKind::Ssh] {
+    for kind in [StreamKind::Exec, StreamKind::Ssh, StreamKind::Candi] {
         let err = LiteClient::dial(h.addr, false, &seed, &h.id(), kind)
             .await
             .err()
@@ -258,7 +263,7 @@ async fn read_only_devices_get_a_read_only_operator_and_no_term() {
         .await
         .err()
         .unwrap();
-    assert!(format!("{err:#}").contains("not served"), "{err:#}");
+    assert!(format!("{err:#}").contains("needs mode control"), "{err:#}");
     // Shutdown closes live lite connections with code 4.
     let mut c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Operator)
         .await
@@ -362,4 +367,173 @@ fn websocket_accept_matches_rfc6455() {
         ws_accept("dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     );
+}
+
+/// Reads data records until the host closes; the bytes and the close.
+async fn read_to_close(c: &mut LiteClient) -> (Vec<u8>, Received) {
+    let mut data = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match c.recv().await.unwrap() {
+                Received::Data(d) => data.extend_from_slice(&d),
+                other => return other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    (data, end)
+}
+
+/// Splits stream bytes into `[tag u8][len u32 BE][payload]` frames.
+async fn frames(mut b: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut v = Vec::new();
+    while let Some(f) = wire::read_frame(&mut b).await.unwrap() {
+        v.push(f);
+    }
+    v
+}
+
+/// The term stream over lite (TCP and WebSocket): the same pty handler as
+/// iroh, with size, input, output and exit status; control or full only.
+#[cfg(unix)]
+#[tokio::test]
+async fn term_stream_over_lite_runs_in_a_pty() {
+    let h = host_with(|cfg| {
+        cfg.term_cmd = Some(vec![
+            "sh".into(),
+            "-c".into(),
+            "stty size; read x; echo \"in:$x\"; exit 7".into(),
+        ]);
+    })
+    .await;
+    for websocket in [false, true] {
+        let seed = pair(&h, Mode::Control, websocket).await;
+        let mut c = LiteClient::dial(h.addr, websocket, &seed, &h.id(), StreamKind::Term)
+            .await
+            .unwrap();
+        let mut req = serde_json::to_vec(&crate::wire::TermRequest {
+            cols: 90,
+            rows: 33,
+            session: None,
+            term: None,
+        })
+        .unwrap();
+        req.push(b'\n');
+        c.send(&req).await.unwrap();
+        let mut input = Vec::new();
+        wire::write_frame(&mut input, wire::TAG_DATA, b"abc\n")
+            .await
+            .unwrap();
+        c.send(&input).await.unwrap();
+        let (data, end) = read_to_close(&mut c).await;
+        assert_eq!(end, Received::Close(CLOSE_DONE, "done".into()));
+        let mut text = Vec::new();
+        let mut code = None;
+        for (tag, d) in frames(&data).await {
+            match tag {
+                wire::TAG_DATA => text.extend_from_slice(&d),
+                wire::TAG_EXIT => code = Some(i32::from_be_bytes([d[0], d[1], d[2], d[3]])),
+                t => panic!("frame {t}: {}", String::from_utf8_lossy(&d)),
+            }
+        }
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(code, Some(7), "{text}");
+        assert!(text.contains("33 90"), "{text}");
+        assert!(text.contains("in:abc"), "{text}");
+    }
+    assert_eq!(events(&h, "term").len(), 2);
+    let connects = events(&h, "connect");
+    assert!(connects.iter().any(|e| e.kind.as_deref() == Some("term")
+        && e.reason.as_deref().unwrap_or("").starts_with("lite")));
+    h.d.shutdown().await;
+}
+
+/// The pane stream over lite: any mode may watch; the host runs the
+/// operator's `--pane-stream` child, copies its frames, and ends it when
+/// the device closes.
+#[cfg(unix)]
+#[tokio::test]
+async fn pane_stream_over_lite_runs_the_viewer_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let exe = bin.path().join("fake-jonggrang");
+    let out = bin.path().display().to_string();
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\necho \"$*\" > {out}/argv\necho $$ > {out}/pid\n\
+             printf '\\006\\000\\000\\000\\002{{}}'\nexec sleep 30\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let h = host_with(|cfg| cfg.exe = exe).await;
+    let seed = pair(&h, Mode::ReadOnly, true).await;
+
+    // A bad pane id: an error frame, then the host closes.
+    let mut c = LiteClient::dial(h.addr, true, &seed, &h.id(), StreamKind::Pane)
+        .await
+        .unwrap();
+    c.send(b"{\"pane\":\"a b\"}\n").await.unwrap();
+    let (data, end) = read_to_close(&mut c).await;
+    assert_eq!(end, Received::Close(CLOSE_DONE, "done".into()));
+    let f = frames(&data).await;
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].0, wire::TAG_ERROR);
+    assert!(String::from_utf8_lossy(&f[0].1).contains("bad pane id"));
+
+    let mut c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Pane)
+        .await
+        .unwrap();
+    c.send(b"{\"pane\":\"w1:p2\",\"scrollback_lines\":7}\n")
+        .await
+        .unwrap();
+    let mut data = Vec::new();
+    while data.len() < 7 {
+        match tokio::time::timeout(Duration::from_secs(10), c.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Received::Data(d) => data.extend_from_slice(&d),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        frames(&data).await,
+        vec![(wire::TAG_SNAPSHOT, b"{}".to_vec())]
+    );
+    let argv = std::fs::read_to_string(bin.path().join("argv")).unwrap();
+    assert_eq!(
+        argv.trim(),
+        "mcp --operator --mode read-only --pane-stream w1:p2 --pane-scrollback 7"
+    );
+    assert!(h
+        .d
+        .status()
+        .connections
+        .iter()
+        .any(|x| x.transport == "lite" && x.kind == StreamKind::Pane.name()));
+    let pid = std::fs::read_to_string(bin.path().join("pid")).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive());
+    // The device closes: the host ends the child.
+    c.close().await;
+    let t0 = Instant::now();
+    while alive() && t0.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive(), "the viewer child outlived its stream");
+    let ev = events(&h, "pane");
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].mode.as_deref(), Some("read-only"));
+    h.d.shutdown().await;
 }

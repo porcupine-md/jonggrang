@@ -1,9 +1,9 @@
 //! The term stream: the host's candi UI (`jonggrang attach`) in a pty,
-//! with input, output, resize and the exit status.
+//! with input, output, resize and the exit status. Over iroh or lite.
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use tokio::io::AsyncWriteExt;
 
-use crate::client::conn_error;
+use crate::client::{Conn, StreamRead, StreamWrite};
 use crate::error::{close, Error, Result};
 use crate::wire;
 
@@ -48,27 +48,63 @@ pub struct Terminal {
 /// The input half of a [`Terminal`].
 #[derive(Debug)]
 pub struct TermWriter {
-    conn: Connection,
-    send: SendStream,
+    conn: Conn,
+    send: TermSend,
+}
+
+/// A terminal's input stream. Iroh keeps its `SendStream`, so detach can
+/// wait until the host took the end of input.
+pub(crate) enum TermSend {
+    #[cfg(feature = "iroh")]
+    Iroh(iroh::endpoint::SendStream),
+    Lite(StreamWrite),
+}
+
+impl std::fmt::Debug for TermSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            #[cfg(feature = "iroh")]
+            TermSend::Iroh(_) => f.write_str("TermSend::Iroh"),
+            TermSend::Lite(_) => f.write_str("TermSend::Lite"),
+        }
+    }
+}
+
+impl TermSend {
+    fn writer(&mut self) -> &mut (dyn tokio::io::AsyncWrite + Send + Unpin) {
+        match self {
+            #[cfg(feature = "iroh")]
+            TermSend::Iroh(s) => s,
+            TermSend::Lite(w) => w,
+        }
+    }
 }
 
 /// The output half of a [`Terminal`].
-#[derive(Debug)]
 pub struct TermReader {
-    conn: Connection,
-    recv: RecvStream,
+    conn: Conn,
+    recv: StreamRead,
     done: bool,
+}
+
+impl std::fmt::Debug for TermReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermReader")
+            .field("conn", &self.conn)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Terminal {
     pub(crate) async fn start(
-        conn: Connection,
-        mut send: SendStream,
-        recv: RecvStream,
+        conn: Conn,
+        mut send: TermSend,
+        recv: StreamRead,
         opts: &TermOptions,
     ) -> Result<Terminal> {
-        if let Err(e) = wire::write_json(&mut send, opts).await {
-            return Err(conn_error(&conn, Error::Closed(e.to_string())).await);
+        if let Err(e) = wire::write_json(&mut send.writer(), opts).await {
+            return Err(conn.error(Error::Closed(e.to_string())).await);
         }
         Ok(Terminal {
             writer: TermWriter {
@@ -128,8 +164,8 @@ impl TermWriter {
     }
 
     async fn frame(&mut self, tag: u8, payload: &[u8]) -> Result<()> {
-        if let Err(e) = wire::write_frame(&mut self.send, tag, payload).await {
-            return Err(conn_error(&self.conn, Error::Closed(e.to_string())).await);
+        if let Err(e) = wire::write_frame(&mut self.send.writer(), tag, payload).await {
+            return Err(self.conn.error(Error::Closed(e.to_string())).await);
         }
         Ok(())
     }
@@ -137,9 +173,18 @@ impl TermWriter {
     /// Finishes the input side: the host hangs up the attach (the candi
     /// session keeps running), then closes the connection.
     pub async fn detach(mut self) {
-        let _ = self.send.finish();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), self.send.stopped()).await;
-        self.conn.close(close::DONE.into(), b"detached");
+        match &mut self.send {
+            #[cfg(feature = "iroh")]
+            TermSend::Iroh(s) => {
+                let _ = s.finish();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), s.stopped()).await;
+            }
+            // Lite has no half-close: the end of input is the close record.
+            TermSend::Lite(w) => {
+                let _ = w.shutdown().await;
+            }
+        }
+        self.conn.close(close::DONE, "detached");
     }
 }
 
@@ -157,7 +202,7 @@ impl TermReader {
                 Ok(f) => f,
                 Err(e) => {
                     self.done = true;
-                    return Err(conn_error(&self.conn, Error::Closed(e.to_string())).await);
+                    return Err(self.conn.error(Error::Closed(e.to_string())).await);
                 }
             };
             match frame {

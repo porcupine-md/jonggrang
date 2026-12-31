@@ -25,12 +25,12 @@ fn kind_row(k: StreamKind) -> Value {
         StreamKind::Term => (
             "yes: the full candi UI",
             json!({"read-only": "refused", "control": "yes", "full": "yes"}),
-            false,
+            true,
         ),
         StreamKind::Pane => (
             "yes: a viewer of one pane (snapshot, raw output, resize; never resizes it)",
             json!({"read-only": "yes (viewing only)", "control": "yes", "full": "yes"}),
-            false,
+            true,
         ),
         StreamKind::Pair => (
             "yes: pairing (open to unpaired devices)",
@@ -44,6 +44,15 @@ fn kind_row(k: StreamKind) -> Value {
         ),
     };
     json!({"name": k.name(), "alpn": alpn, "client": client, "modes": modes, "lite": lite})
+}
+
+/// The ALPNs the lite transport serves (crates/jg-tunnel/src/lite.rs).
+fn lite_kinds() -> Vec<String> {
+    StreamKind::ALL
+        .iter()
+        .filter(|k| kind_row(**k)["lite"] == json!(true))
+        .map(|k| String::from_utf8_lossy(k.alpn()).into_owned())
+        .collect()
 }
 
 /// The protocol version: the `/N` every ALPN ends with.
@@ -147,7 +156,7 @@ pub fn spec() -> Value {
                     {"type": 0, "name": "data", "body": "stream bytes"},
                     {"type": 1, "name": "close", "body": "[code u32 BE][reason UTF-8]"},
                 ],
-                "kinds": [String::from_utf8_lossy(StreamKind::Operator.alpn()), String::from_utf8_lossy(StreamKind::Pair.alpn())],
+                "kinds": lite_kinds(),
                 "handshake_timeout_secs": 30,
             },
             "close_codes": [

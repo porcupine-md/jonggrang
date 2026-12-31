@@ -2,8 +2,8 @@
 //! cannot run iroh (ESP32-class boards on the LAN or a VPN) reach the
 //! daemon over plain TCP, or WebSocket on the same port, with the
 //! `Noise_IK` handshake of [`jonggrang_sdk_core::lite`] on their ed25519
-//! device key. One stream per connection, and only the kinds small devices
-//! need: operator and pair (no term, exec, ssh, candi or fwd).
+//! device key. One stream per connection, and the kinds a client SDK
+//! needs: operator, pair, term and pane (no exec, ssh, candi or fwd).
 //!
 //! The same allowlist, modes, expiry, revoke (live lite connections are
 //! closed with a close record), pairing rate limits and event log as the
@@ -34,12 +34,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 use crate::daemon::{
-    clean_name, decide_pair, random_bytes, serve_operator, Closer, Conn, ConnId, Daemon,
-    CLOSE_DONE, CLOSE_REFUSED,
+    clean_name, decide_pair, random_bytes, serve_operator, serve_pane, serve_term, Closer, Conn,
+    ConnId, Daemon, CLOSE_DONE, CLOSE_REFUSED,
 };
 use crate::mode::check_kind;
 use crate::store::{now, Device, Event};
-use crate::wire::{self, PairReply, PairRequest};
+use crate::wire::{self, PairReply, PairRequest, PaneRequest};
 use crate::{StreamKind, STREAM_HEADER};
 
 /// The port `tunnel up --lite` listens on when no port is given.
@@ -180,7 +180,8 @@ fn refuse_event(d: &Daemon, device: &str, kind: Option<StreamKind>, why: &str) {
 /// What the handshake decided for an accepted stream.
 enum Accepted {
     Pair(iroh::EndpointId),
-    Operator(Device),
+    /// An operator, term or pane stream of a paired device.
+    Device(Device, StreamKind),
     /// The peer stream of a paired server ([`crate::peer::PEER_ALPN`]).
     Peer(crate::peer::Peer),
 }
@@ -334,16 +335,16 @@ async fn handshake(
                 .check(peer, Instant::now())
                 .map(|()| Accepted::Pair(peer)),
         },
-        Some(StreamKind::Operator) => {
-            let peer_key = d.check_not_peer(&device, StreamKind::Operator);
+        Some(kind @ (StreamKind::Operator | StreamKind::Term | StreamKind::Pane)) => {
+            let peer_key = d.check_not_peer(&device, kind);
             let dev = d.device(&device).filter(|_| peer_key.is_ok());
             let known = d.inner.devices_has(&device);
             match dev {
                 None if known => Err("this device's pairing expired; pair it again".into()),
                 _ if peer_key.is_err() => Err(peer_key.unwrap_err()),
-                dev => check_kind(dev.as_ref().map(|x| x.mode), StreamKind::Operator, false)
+                dev => check_kind(dev.as_ref().map(|x| x.mode), kind, false)
                     .and_then(|()| dev.ok_or_else(|| "not paired".to_string()))
-                    .map(Accepted::Operator),
+                    .map(|dev| Accepted::Device(dev, kind)),
             }
         }
         Some(k) => Err(format!(
@@ -449,14 +450,14 @@ async fn pump(
                 }
             });
         }
-        Accepted::Operator(dev) => {
+        Accepted::Device(dev, kind) => {
             let id = ConnId::Lite(d.inner.lite.next_id.fetch_add(1, Ordering::SeqCst));
             d.inner.conns.lock().unwrap().insert(
                 id,
                 Conn {
                     device: dev.id.clone(),
                     name: dev.name.clone(),
-                    kind: StreamKind::Operator,
+                    kind,
                     mode: dev.mode,
                     since: now(),
                     transport: "lite",
@@ -467,11 +468,11 @@ async fn pump(
                 Event::new("connect")
                     .device(&dev.id)
                     .name(&dev.name)
-                    .kind(StreamKind::Operator)
+                    .kind(kind)
                     .mode(dev.mode)
                     .reason(format!("lite from {from}")),
             );
-            registered = Some((id, dev.clone()));
+            registered = Some((id, dev.clone(), kind));
             // A revoke between the lookup and the insert: enforce once more.
             d.enforce();
             let d = d.clone();
@@ -479,7 +480,7 @@ async fn pump(
                 let (r, mut w) = tokio::io::split(handler_side);
                 let mut r = BufReader::new(r);
                 if read_header(&mut r).await.is_ok() {
-                    let _ = serve_operator(&d, &dev, r, &mut w).await;
+                    let _ = serve_device(&d, &dev, kind, r, &mut w).await;
                 }
                 let _ = w.shutdown().await;
             });
@@ -553,16 +554,41 @@ async fn pump(
     }
     writer.close().await;
     read_task.abort();
-    if let Some((id, dev)) = registered {
+    if let Some((id, dev, kind)) = registered {
         if d.inner.conns.lock().unwrap().remove(&id).is_some() {
             d.log(
                 Event::new("disconnect")
                     .device(&dev.id)
                     .name(&dev.name)
-                    .kind(StreamKind::Operator)
+                    .kind(kind)
                     .reason(format!("lite: {net_reason}")),
             );
         }
+    }
+}
+
+/// Runs the handler of a device stream (after its header): the same
+/// handlers as the iroh path, over the pump's byte stream.
+async fn serve_device<R, W>(
+    d: &Daemon,
+    dev: &Device,
+    kind: StreamKind,
+    mut r: R,
+    w: &mut W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    match kind {
+        StreamKind::Operator => serve_operator(d, dev, r, w).await,
+        StreamKind::Term => serve_term(d, dev, r, w).await,
+        StreamKind::Pane => {
+            let req: PaneRequest =
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::read_json(&mut r)).await??;
+            serve_pane(d, dev, req, &mut r, w).await
+        }
+        _ => Ok(()),
     }
 }
 

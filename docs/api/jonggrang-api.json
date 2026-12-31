@@ -3418,8 +3418,10 @@
       "hello": "[version u8 = 1][device id: ed25519 public key, 32][max record u16 BE][alpn len u8][alpn]",
       "hello_version": 1,
       "kinds": [
+        "jonggrang/pair/1",
         "jonggrang/operator/1",
-        "jonggrang/pair/1"
+        "jonggrang/term/1",
+        "jonggrang/pane/1"
       ],
       "max_record_range": [
         1024,
@@ -3588,7 +3590,7 @@
       {
         "alpn": "jonggrang/term/1",
         "client": "yes: the full candi UI",
-        "lite": false,
+        "lite": true,
         "modes": {
           "control": "yes",
           "full": "yes",
@@ -3599,7 +3601,7 @@
       {
         "alpn": "jonggrang/pane/1",
         "client": "yes: a viewer of one pane (snapshot, raw output, resize; never resizes it)",
-        "lite": false,
+        "lite": true,
         "modes": {
           "control": "yes",
           "full": "yes",

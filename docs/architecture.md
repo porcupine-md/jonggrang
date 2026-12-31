@@ -481,7 +481,8 @@ address ([Tunnel](tunnel.md)). The client-facing wire is
   and per client device, one ALPN per stream kind. **Lite** (`lite.rs`,
   `tunnel up --lite`, port 7394): plain TCP or WebSocket on a LAN or VPN
   with a `Noise_IK` handshake on the same device key, for devices that
-  cannot run iroh; it carries the operator and pair streams.
+  cannot run iroh; it carries the operator, pair, term and pane streams
+  (the same handlers as iroh: `serve_operator`, `serve_term`, `serve_pane`).
 - **Pairing** (`daemon.rs`): `tunnel pair` prints a ticket (`jgt1…`) and a
   one-time code; the device sends the code, a human approves it (in the
   terminal or in candi), and its id is added to `devices.json` with a mode
