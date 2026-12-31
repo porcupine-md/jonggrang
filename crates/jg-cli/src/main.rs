@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 mod agentcmd;
 mod automate;
-mod autostart; // `jonggrang autostart`: docs/guide.md
 mod autoscale;
+mod autostart; // `jonggrang autostart`: docs/guide.md
 mod board;
 mod bot; // `jonggrang bot`: docs/bot.md
 mod ci;
@@ -40,6 +40,7 @@ mod memory;
 mod newtab; // `jonggrang tab kinds|new`: candi's New tab chooser
 mod notify;
 mod onboard;
+mod open; // `jonggrang open`: docs/remote.md "Opening links on this machine"
 mod orchestrate;
 mod pane;
 mod placement;
@@ -190,6 +191,15 @@ enum Cmd {
     /// reviewer's reply, advise a full audit.
     #[command(subcommand)]
     Security(security::SecurityCmd),
+    /// Open URLs or files on the machine you are sitting at. Inside a candi
+    /// pane an http(s) URL opens on the attached client (your laptop, also
+    /// with attach --remote); panes get BROWSER pointing here. Outside
+    /// candi, with no client attached, or for a file: this machine's opener.
+    Open {
+        /// http(s) URLs or file paths.
+        #[arg(required = true, value_name = "URL|FILE")]
+        targets: Vec<String>,
+    },
     /// Notifications for board events (candi toast with a sound, OS
     /// notification): `notify test` sends a sample through every channel,
     /// `notify show` prints the settings in effect.
@@ -419,6 +429,11 @@ enum Cmd {
         /// --remote, allow without.
         #[arg(long, value_name = "POLICY", value_parser = ["allow", "ask", "off"])]
         clipboard: Option<String>,
+        /// What happens when a program in a pane opens a link (`jonggrang
+        /// open`, $BROWSER): allow, ask (a y/n prompt) or off. Default: ask
+        /// with --remote, allow without.
+        #[arg(long, value_name = "POLICY", value_parser = ["allow", "ask", "off"])]
+        open: Option<String>,
     },
     /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
     /// (also status, reconnect, rename, enable, disable). `machine mcp …`:
@@ -891,6 +906,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Review(c) => reviewflow::cli::run(&project::open(&root)?, c, json),
         Cmd::Security(c) => security::run(&root, c, json),
         Cmd::Notify(c) => notify::run(&root, c, json),
+        Cmd::Open { targets } => open::run(&targets).map(|()| 0),
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
@@ -979,17 +995,21 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             transport,
             forward_agent,
             clipboard,
+            open,
         } => {
             remote::set_attach_vars(forward_agent, clipboard.as_deref());
+            open::set_attach_policy(open.as_deref());
             remote::attach(&root, &target, session.as_deref(), transport.as_deref())
         }
         Cmd::Attach {
             session,
             remote: None,
             clipboard,
+            open,
             ..
         } => {
             remote::set_attach_vars(false, clipboard.as_deref());
+            open::set_attach_policy(open.as_deref());
             runtime::attach(&root, session)
         }
         Cmd::Machine(a) => remote::machine(a, json),
