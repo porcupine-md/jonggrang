@@ -1,0 +1,666 @@
+use super::*;
+use crate::daemon::{CLOSE_MODE_CHANGED, CLOSE_REVOKED};
+use crate::store::Device;
+use tokio::task::JoinHandle;
+
+fn row(id: &str, name: &str, granted: PeerMode) -> Peer {
+    Peer {
+        id: id.into(),
+        name: name.into(),
+        iroh: None,
+        lite: vec![],
+        transport: None,
+        granted,
+        received: PeerMode::ReadOnly,
+        projects: vec!["api".into()],
+        added: now(),
+        expires: None,
+        revoked_by_peer: false,
+    }
+}
+
+fn msg(to: &str, project: &str, body: &str) -> Envelope {
+    Envelope {
+        id: String::new(),
+        seq: 0,
+        kind: "msg".into(),
+        from: "worker-2".into(),
+        to: to.into(),
+        project: project.into(),
+        at: 0,
+        body: body.into(),
+    }
+}
+
+#[derive(Default)]
+struct RecInbox {
+    got: Mutex<Vec<Envelope>>,
+}
+
+impl Inbox for RecInbox {
+    fn deliver(&self, _peer: &Peer, env: &Envelope) -> AckStatus {
+        if env.to == "ghost" {
+            return AckStatus::UnknownAgent;
+        }
+        self.got.lock().unwrap().push(env.clone());
+        AckStatus::Delivered
+    }
+}
+
+/// One server in a test: its id, its row for the other side, its queues.
+struct Side {
+    id: String,
+    other: Peer,
+    outbox: Arc<MemOutbox>,
+    inbox: Arc<RecInbox>,
+    state: Arc<PeerState>,
+    v: u32,
+}
+
+impl Side {
+    fn new(id: &str, other: Peer) -> Side {
+        Side {
+            id: id.into(),
+            other,
+            outbox: Arc::new(MemOutbox::default()),
+            inbox: Arc::new(RecInbox::default()),
+            state: PeerState::new(),
+            v: PEER_VERSION,
+        }
+    }
+
+    fn ctx(&self, close: watch::Receiver<Option<(u32, String)>>) -> LinkCtx {
+        let mut local = Hello::local(&self.id, "me");
+        local.v = self.v;
+        LinkCtx {
+            local,
+            peer: self.other.clone(),
+            outbox: self.outbox.clone(),
+            inbox: self.inbox.clone(),
+            state: self.state.clone(),
+            wake: self.outbox.wake.clone(),
+            close,
+            log: None,
+        }
+    }
+}
+
+type Closer = watch::Sender<Option<(u32, String)>>;
+type End = JoinHandle<Result<LinkEnd>>;
+
+/// Links `a` and `b` over an in-memory stream.
+fn link(a: &Side, b: &Side) -> (Closer, End, Closer, End) {
+    let (x, y) = tokio::io::duplex(1 << 20);
+    let (xr, xw) = tokio::io::split(x);
+    let (yr, yw) = tokio::io::split(y);
+    let (ca, ra) = watch::channel(None);
+    let (cb, rb) = watch::channel(None);
+    let ea = tokio::spawn(run_link(xr, xw, a.ctx(ra)));
+    let eb = tokio::spawn(run_link(yr, yw, b.ctx(rb)));
+    (ca, ea, cb, eb)
+}
+
+fn pair() -> (Side, Side) {
+    let a = Side::new("host-a", row("host-b", "b", PeerMode::ReadOnly));
+    let b = Side::new("host-b", row("host-a", "a", PeerMode::ReadOnly));
+    (a, b)
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn statuses(o: &MemOutbox) -> Vec<String> {
+    o.log.lock().unwrap().iter().map(|x| x.2.clone()).collect()
+}
+
+#[tokio::test]
+async fn send_ack_in_order_both_ways() {
+    let (a, b) = pair();
+    for i in 0..5 {
+        a.outbox
+            .push("host-b", msg("lead", "api", &format!("m{i}")))
+            .unwrap();
+    }
+    let (ca, ea, _cb, eb) = link(&a, &b);
+    until("5 delivered", || b.inbox.got.lock().unwrap().len() == 5).await;
+    // And the other way, queued while the link is up.
+    b.outbox.push("host-a", msg("lead", "api", "back")).unwrap();
+    until("reply delivered", || a.inbox.got.lock().unwrap().len() == 1).await;
+    until("acks", || a.outbox.unacked("host-b").is_empty()).await;
+    let got: Vec<(u64, String)> = b
+        .inbox
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| (e.seq, e.body.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        (0..5)
+            .map(|i| (i as u64 + 1, format!("m{i}")))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(statuses(&a.outbox), vec!["delivered"; 5]);
+    assert_eq!(a.inbox.got.lock().unwrap()[0].from, "worker-2");
+    let ids: std::collections::HashSet<_> = b
+        .inbox
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 5);
+    ca.send(Some((crate::daemon::CLOSE_DONE, "bye".into())))
+        .unwrap();
+    assert!(matches!(ea.await.unwrap().unwrap(), LinkEnd::Closed(0, _)));
+    assert!(matches!(
+        eb.await.unwrap().unwrap(),
+        LinkEnd::PeerClosed(0, _)
+    ));
+}
+
+#[tokio::test]
+async fn refusals_are_final_acks() {
+    let (a, b) = pair();
+    a.outbox.push("host-b", msg("ghost", "api", "x")).unwrap();
+    a.outbox.push("host-b", msg("lead", "other", "x")).unwrap();
+    a.outbox.push("host-b", msg("lead", "../api", "x")).unwrap();
+    let mut offer = msg("lead", "api", "do it");
+    offer.kind = "task_offer".into();
+    a.outbox.push("host-b", offer).unwrap();
+    a.outbox.push("host-b", msg("lead", "api", "fine")).unwrap();
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("5 acks", || statuses(&a.outbox).len() == 5).await;
+    assert_eq!(
+        statuses(&a.outbox),
+        [
+            "unknown_agent",
+            "out_of_scope",
+            "out_of_scope",
+            "mode",
+            "delivered"
+        ]
+    );
+    assert!(a.outbox.unacked("host-b").is_empty(), "refusals are final");
+    assert_eq!(b.inbox.got.lock().unwrap().len(), 1);
+    // The sender refuses an oversized body before it is queued.
+    let big = "x".repeat(MAX_BODY + 1);
+    assert!(a.outbox.push("host-b", msg("lead", "api", &big)).is_err());
+}
+
+fn env(id: &str, seq: u64, body: &str) -> Envelope {
+    Envelope {
+        id: id.into(),
+        seq,
+        at: now(),
+        ..msg("lead", "api", body)
+    }
+}
+
+#[test]
+fn receive_orders_dedupes_and_caps() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::ReadOnly);
+    let ack = |acks: Vec<(Ack, usize)>| -> Vec<(u64, AckStatus)> {
+        acks.into_iter().map(|(a, _)| (a.seq, a.status)).collect()
+    };
+    assert_eq!(
+        ack(st.receive(&p, &inbox, env("i1", 1, "1"))),
+        [(1, AckStatus::Delivered)]
+    );
+    // Ahead of a gap: held, no ack yet.
+    assert!(st.receive(&p, &inbox, env("i3", 3, "3")).is_empty());
+    assert_eq!(
+        ack(st.receive(&p, &inbox, env("i2", 2, "2"))),
+        [(2, AckStatus::Delivered), (3, AckStatus::Delivered)]
+    );
+    // A resend after a lost ack: acked again, delivered once.
+    assert_eq!(
+        ack(st.receive(&p, &inbox, env("i2", 2, "2"))),
+        [(2, AckStatus::Delivered)]
+    );
+    let bodies: Vec<String> = inbox
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.body.clone())
+        .collect();
+    assert_eq!(bodies, ["1", "2", "3"]);
+    // Too large, checked on the way in too.
+    let big = "x".repeat(MAX_BODY + 1);
+    assert_eq!(
+        ack(st.receive(&p, &inbox, env("i4", 4, &big))),
+        [(4, AckStatus::TooLarge)]
+    );
+}
+
+#[test]
+fn rate_limits_per_peer() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::Control);
+    let mut last = None;
+    for i in 1..=(MSGS_PER_MIN as u64 + 1) {
+        last = st.receive(&p, &inbox, env(&format!("m{i}"), i, "x")).pop();
+    }
+    assert_eq!(last.unwrap().0.status, AckStatus::RateLimited);
+    assert_eq!(inbox.got.lock().unwrap().len(), MSGS_PER_MIN);
+    // Task offers have their own hourly budget.
+    let st = PeerState::new();
+    let mut statuses = Vec::new();
+    for i in 1..=(OFFERS_PER_HOUR as u64 + 1) {
+        let mut e = env(&format!("o{i}"), i, "x");
+        e.kind = "task_offer".into();
+        statuses.push(st.receive(&p, &inbox, e).pop().unwrap().0.status);
+    }
+    assert_eq!(statuses.last(), Some(&AckStatus::RateLimited));
+    assert!(statuses[..OFFERS_PER_HOUR]
+        .iter()
+        .all(|s| *s == AckStatus::Delivered));
+}
+
+#[tokio::test]
+async fn reconnect_resends_unacked() {
+    let (a, b) = pair();
+    for i in 0..3 {
+        a.outbox
+            .push("host-b", msg("lead", "api", &format!("m{i}")))
+            .unwrap();
+    }
+    // A first link to a side that reads but never acks, then drops.
+    {
+        let (x, y) = tokio::io::duplex(1 << 20);
+        let (xr, xw) = tokio::io::split(x);
+        let (_c, r) = watch::channel(None);
+        let ea = tokio::spawn(run_link(xr, xw, a.ctx(r)));
+        let (yr, mut yw) = tokio::io::split(y);
+        let mut yr = BufReader::new(yr);
+        let mut hello = serde_json::to_vec(&Hello::local("host-b", "b")).unwrap();
+        hello.push(b'\n');
+        yw.write_all(&hello).await.unwrap();
+        let mut seen = 0;
+        while seen < 4 {
+            read_line(&mut yr, MAX_PEER_LINE).await.unwrap().unwrap();
+            seen += 1; // the hello and three envelopes
+        }
+        drop(yr);
+        drop(yw);
+        assert!(matches!(ea.await.unwrap().unwrap(), LinkEnd::Lost(_)));
+    }
+    assert_eq!(a.outbox.unacked("host-b").len(), 3, "nothing acked yet");
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("resent and acked", || a.outbox.unacked("host-b").is_empty()).await;
+    let seqs: Vec<u64> = b.inbox.got.lock().unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn in_flight_is_capped() {
+    let (a, _b) = pair();
+    for i in 0..(MAX_IN_FLIGHT + 10) {
+        a.outbox
+            .push("host-b", msg("lead", "api", &i.to_string()))
+            .unwrap();
+    }
+    let (x, y) = tokio::io::duplex(1 << 22);
+    let (xr, xw) = tokio::io::split(x);
+    let (_c, r) = watch::channel(None);
+    let _ea = tokio::spawn(run_link(xr, xw, a.ctx(r)));
+    let (yr, mut yw) = tokio::io::split(y);
+    let mut yr = BufReader::new(yr);
+    let mut hello = serde_json::to_vec(&Hello::local("host-b", "b")).unwrap();
+    hello.push(b'\n');
+    yw.write_all(&hello).await.unwrap();
+    read_line(&mut yr, 4096).await.unwrap().unwrap();
+    let mut first = Vec::new();
+    for _ in 0..MAX_IN_FLIGHT {
+        let l = read_line(&mut yr, MAX_PEER_LINE).await.unwrap().unwrap();
+        let Line::Envelope(e) = Line::decode(&l).unwrap() else {
+            panic!()
+        };
+        first.push(e);
+    }
+    let more = tokio::time::timeout(
+        Duration::from_millis(200),
+        read_line(&mut yr, MAX_PEER_LINE),
+    )
+    .await;
+    assert!(more.is_err(), "no 65th envelope before an ack");
+    let ack = Line::Ack(Ack {
+        id: first[0].id.clone(),
+        seq: first[0].seq,
+        status: AckStatus::Delivered,
+    });
+    yw.write_all(&ack.encode()).await.unwrap();
+    let l = read_line(&mut yr, MAX_PEER_LINE).await.unwrap().unwrap();
+    let Line::Envelope(e) = Line::decode(&l).unwrap() else {
+        panic!()
+    };
+    assert_eq!(e.seq, MAX_IN_FLIGHT as u64 + 1);
+}
+
+#[tokio::test]
+async fn revoke_closes_the_link_and_the_peer_stops() {
+    let (a, b) = pair();
+    let (ca, ea, _cb, eb) = link(&a, &b);
+    // B has something queued for A that will never go.
+    b.outbox.push("host-a", msg("lead", "api", "late")).unwrap();
+    until("delivered", || a.inbox.got.lock().unwrap().len() == 1).await;
+    ca.send(Some((CLOSE_REVOKED, "removed by a".into())))
+        .unwrap();
+    assert_eq!(
+        ea.await.unwrap().unwrap(),
+        LinkEnd::Closed(CLOSE_REVOKED, "removed by a".into())
+    );
+    assert_eq!(
+        eb.await.unwrap().unwrap(),
+        LinkEnd::Revoked("removed by a".into())
+    );
+}
+
+#[tokio::test]
+async fn newer_protocol_is_refused_cleanly() {
+    let (a, mut b) = pair();
+    b.v = 2;
+    let (_ca, ea, _cb, eb) = link(&a, &b);
+    let e = ea.await.unwrap().unwrap_err().to_string();
+    assert!(e.contains("upgrade jonggrang here"), "{e}");
+    let e = eb.await.unwrap().unwrap_err().to_string();
+    assert!(e.contains("upgrade jonggrang on the peer"), "{e}");
+}
+
+#[test]
+fn hello_negotiation() {
+    let local = Hello::local("a", "a");
+    let mut remote = Hello::local("b", "b");
+    remote.features = vec!["msg".into(), "task".into()];
+    assert_eq!(negotiate(&local, &remote, "b").unwrap(), ["msg"]);
+    assert!(negotiate(&local, &remote, "c")
+        .unwrap_err()
+        .contains("not the key"));
+    let line = serde_json::to_string(&local).unwrap();
+    assert!(
+        line.starts_with(r#"{"v":1,"host":"a","name":"a","version":""#),
+        "{line}"
+    );
+}
+
+#[test]
+fn lines_round_trip() {
+    let e = env("01J", 42, "hi");
+    let enc = Line::Envelope(e.clone()).encode();
+    let text = String::from_utf8(enc.clone()).unwrap();
+    assert!(text.contains(r#""type":"msg""#) && text.ends_with('\n'));
+    assert_eq!(
+        Line::decode(enc.trim_ascii_end()).unwrap(),
+        Line::Envelope(e)
+    );
+    let a = Line::Ack(Ack {
+        id: "01J".into(),
+        seq: 42,
+        status: AckStatus::OutOfScope,
+    });
+    let text = String::from_utf8(a.encode()).unwrap();
+    assert!(text.contains(r#""type":"ack""#) && text.contains(r#""status":"out_of_scope""#));
+    assert_eq!(Line::decode(text.trim().as_bytes()).unwrap(), a);
+    let b = Line::Bye(Bye {
+        code: CLOSE_REVOKED,
+        reason: "revoked".into(),
+    });
+    assert_eq!(Line::decode(b.encode().trim_ascii_end()).unwrap(), b);
+    assert!(Line::decode(b"{}").is_err());
+}
+
+#[test]
+fn ulids_look_right() {
+    let a = new_ulid();
+    let b = new_ulid();
+    assert_eq!(a.len(), 26);
+    assert_ne!(a, b);
+    assert!(a
+        .bytes()
+        .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase()));
+    assert!(!a.contains(['I', 'L', 'O', 'U']));
+}
+
+#[test]
+fn store_round_trip_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let td = TunnelDir::new(dir.path().join("tunnel"));
+    td.ensure().unwrap();
+    let path = peers_path(&td);
+    assert!(PeerStore::load(&path).unwrap().peers.is_empty());
+    PeerStore::update(&path, |s| {
+        s.upsert(row("abcdef0123", "b", PeerMode::Control))?;
+        s.upsert(row("123456789a", "c", PeerMode::ReadOnly))
+    })
+    .unwrap();
+    let s = PeerStore::load(&path).unwrap();
+    assert_eq!(s.find("b").unwrap().granted, PeerMode::Control);
+    assert_eq!(s.find("abcdef").unwrap().name, "b");
+    assert!(s.find("zzz").is_err());
+    let mut s2 = s.clone();
+    assert!(
+        s2.upsert(row("ffff", "b", PeerMode::ReadOnly)).is_err(),
+        "name taken"
+    );
+    assert!(s2.remove("abcdef0123").is_some());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""granted": "control""#), "{text}");
+    assert!(!text.contains("revoked_by_peer"));
+    assert_eq!(clean_peer_name(" Box-1 ").unwrap(), "box-1");
+    assert!(clean_peer_name("a b").is_err() && clean_peer_name("").is_err());
+    assert!(!valid_project("..") && !valid_project("a/b") && valid_project("api"));
+    assert_eq!("read-only".parse::<PeerMode>().unwrap(), PeerMode::ReadOnly);
+    assert!("full".parse::<PeerMode>().is_err());
+}
+
+#[test]
+fn pair_uri_peer_flag() {
+    let plain = "jonggrang://pair?v=1&ticket=jgt1abc&code=ABCD-EFGH&mode=control";
+    let p = PeerUri::parse(plain).unwrap();
+    assert!(!p.peer);
+    let mut q = p.clone();
+    q.peer = true;
+    let text = q.to_uri();
+    assert!(text.ends_with("&peer=1"), "{text}");
+    assert_eq!(PeerUri::parse(&text).unwrap(), q);
+    // A v=1 reader without the flag still parses it as a pairing URI.
+    assert_eq!(PairUri::parse(&text).unwrap(), p.pair);
+    assert!(!PeerUri::parse(&format!("{plain}&peer=0")).unwrap().peer);
+    assert!(PeerUri::parse("jonggrang://pair?v=2&ticket=x&code=y&peer=1").is_err());
+}
+
+#[test]
+fn access_rules() {
+    let mut peers = PeerStore::default();
+    peers
+        .upsert(row("peerkey", "b", PeerMode::ReadOnly))
+        .unwrap();
+    let mut devices = Devices::default();
+    devices.upsert(Device {
+        id: "devkey".into(),
+        name: "phone".into(),
+        mode: crate::mode::Mode::Full,
+        added: 0,
+        expires: None,
+    });
+    assert_eq!(
+        check_peer_alpn(&peers, &devices, "peerkey").unwrap().name,
+        "b"
+    );
+    assert!(check_peer_alpn(&peers, &devices, "devkey")
+        .unwrap_err()
+        .contains("not a peer"));
+    assert!(check_peer_alpn(&peers, &devices, "nobody").is_err());
+    for k in [
+        StreamKind::Term,
+        StreamKind::Exec,
+        StreamKind::Ssh,
+        StreamKind::Candi,
+        StreamKind::Fwd,
+        StreamKind::Operator,
+    ] {
+        assert!(check_device_kind(&peers, "peerkey", k).is_err(), "{k}");
+        assert!(check_device_kind(&peers, "devkey", k).is_ok(), "{k}");
+    }
+    assert!(check_device_kind(&peers, "peerkey", StreamKind::Pair).is_ok());
+    let mut expired = row("old", "o", PeerMode::ReadOnly);
+    expired.expires = Some(1);
+    peers.upsert(expired).unwrap();
+    assert!(check_peer_alpn(&peers, &devices, "old")
+        .unwrap_err()
+        .contains("expired"));
+}
+
+#[test]
+fn one_link_per_pair_lower_id_wins() {
+    let links = Links::default();
+    // We are "b"; peer "a" has the lower id, so a's dial wins.
+    let mine = links.register("a", "b", "b", "iroh").unwrap();
+    let theirs = links.register("a", "a", "b", "iroh").unwrap();
+    assert!(mine.close.borrow().is_some(), "our dial was replaced");
+    assert!(
+        links.register("a", "b", "b", "iroh").is_none(),
+        "a's link stays"
+    );
+    assert_eq!(links.online("a"), Some("iroh"));
+    // Revoke and mode change close at once.
+    let mut store = PeerStore::default();
+    store.upsert(row("a", "a", PeerMode::Control)).unwrap();
+    let modes: HashMap<String, PeerMode> = [("a".to_string(), PeerMode::ReadOnly)].into();
+    assert_eq!(links.enforce(&store, &modes), ["a"]);
+    assert_eq!(
+        theirs.close.borrow().as_ref().unwrap().0,
+        CLOSE_MODE_CHANGED
+    );
+    let r = links.register("a", "a", "b", "lite").unwrap();
+    assert_eq!(links.enforce(&PeerStore::default(), &HashMap::new()), ["a"]);
+    assert_eq!(r.close.borrow().as_ref().unwrap().0, CLOSE_REVOKED);
+    assert_eq!(links.online("a"), None);
+    let r = links.register("c", "c", "b", "iroh").unwrap();
+    links.unregister("c", r.token);
+    assert_eq!(links.online("c"), None);
+}
+
+#[test]
+fn backoff_doubles_to_a_minute() {
+    let mut b = Backoff::default();
+    let d: Vec<u64> = (0..8).map(|_| b.next_delay().as_secs()).collect();
+    assert_eq!(d, [1, 2, 4, 8, 16, 32, 60, 60]);
+    b.reset();
+    assert_eq!(b.next_delay().as_secs(), 1);
+}
+
+fn local_cfg() -> crate::Config {
+    crate::Config {
+        relay: crate::Relay::Disabled,
+        accept: vec![StreamKind::Term],
+        address_lookup: false,
+        bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        mdns: false,
+    }
+}
+
+#[tokio::test]
+async fn over_iroh_peer_key_in_device_key_out() {
+    let ka = iroh::SecretKey::generate();
+    let kb = iroh::SecretKey::generate();
+    let kd = iroh::SecretKey::generate();
+    let bind = |k: iroh::SecretKey| {
+        crate::Tunnel::bind_alpns(k, local_cfg(), Default::default(), vec![PEER_ALPN.to_vec()])
+    };
+    let ta = bind(ka.clone()).await.unwrap();
+    let tb = bind(kb.clone()).await.unwrap();
+    let td = crate::Tunnel::bind(kd.clone(), local_cfg()).await.unwrap();
+    let (ida, idb) = (ta.id().to_string(), tb.id().to_string());
+    let mut peers_b = PeerStore::default();
+    peers_b.upsert(row(&ida, "a", PeerMode::ReadOnly)).unwrap();
+    let mut devices_b = Devices::default();
+    devices_b.upsert(Device {
+        id: td.id().to_string(),
+        name: "phone".into(),
+        mode: crate::mode::Mode::Full,
+        added: 0,
+        expires: None,
+    });
+    let a = Side::new(&ida, row(&idb, "b", PeerMode::ReadOnly));
+    let b = Arc::new(Side::new(&idb, row(&ida, "a", PeerMode::ReadOnly)));
+    a.outbox
+        .push(&idb, msg("lead", "api", "over iroh"))
+        .unwrap();
+
+    // B's accept side, as the daemon will do it.
+    let server = {
+        let tb = tb.clone();
+        let b = b.clone();
+        tokio::spawn(async move {
+            let mut ends = Vec::new();
+            for _ in 0..2 {
+                let conn = tb.endpoint().accept().await.unwrap().await.unwrap();
+                let who = conn.remote_id().to_string();
+                match check_peer_alpn(&peers_b, &devices_b, &who) {
+                    Err(why) => {
+                        conn.close(crate::daemon::CLOSE_REFUSED.into(), why.as_bytes());
+                        ends.push(Err(why));
+                    }
+                    Ok(_) => {
+                        let (send, recv) = accept_iroh(&conn).await.unwrap();
+                        let (_c, r) = watch::channel(None);
+                        let end = run_link(recv, send, b.ctx(r)).await;
+                        ends.push(end.map(|e| format!("{e:?}")).map_err(|e| e.to_string()));
+                    }
+                }
+            }
+            ends
+        })
+    };
+
+    // A device key is refused on the peer ALPN.
+    let dev = td.endpoint().connect(tb.ticket().addr, PEER_ALPN).await;
+    if let Ok(conn) = dev {
+        let e = conn.closed().await.to_string();
+        assert!(e.contains("not a peer"), "{e}");
+    }
+
+    let (conn, send, recv) = open_iroh(&ta, tb.ticket().addr).await.unwrap();
+    let (ca, r) = watch::channel(None);
+    let link_a = tokio::spawn(run_link(recv, send, a.ctx(r)));
+    until("delivered over iroh", || {
+        b.inbox.got.lock().unwrap().len() == 1
+    })
+    .await;
+    until("acked over iroh", || a.outbox.unacked(&idb).is_empty()).await;
+    ca.send(Some((CLOSE_REVOKED, "removed".into()))).unwrap();
+    assert!(matches!(
+        link_a.await.unwrap().unwrap(),
+        LinkEnd::Closed(2, _)
+    ));
+    conn.close(CLOSE_REVOKED.into(), b"revoked");
+    let ends = server.await.unwrap();
+    assert!(
+        ends[0].as_ref().unwrap_err().contains("not a peer"),
+        "{ends:?}"
+    );
+    assert!(ends[1].as_ref().unwrap().contains("Revoked"), "{ends:?}");
+    ta.close().await;
+    tb.close().await;
+    td.close().await;
+}

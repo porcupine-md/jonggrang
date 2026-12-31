@@ -23,6 +23,7 @@ pub mod fwd;
 pub mod keys;
 pub mod lite;
 pub mod mode;
+pub mod peer;
 pub mod portfwd;
 pub mod proto;
 pub mod scope;
@@ -284,6 +285,21 @@ impl Tunnel {
     /// IPv6 socket may fail to bind, as iroh's default one may; the IPv4
     /// one must (a taken port is an error).
     pub async fn bind_ports(key: SecretKey, config: Config, ports: store::Ports) -> Result<Self> {
+        Self::bind_alpns(key, config, ports, Vec::new()).await
+    }
+
+    /// [`Tunnel::bind_ports`], also accepting the ALPNs in `extra` (such as
+    /// [`peer::PEER_ALPN`], which is no [`StreamKind`]). A connection on
+    /// one of them is the caller's: [`Tunnel::accept`] refuses it.
+    pub async fn bind_alpns(
+        key: SecretKey,
+        config: Config,
+        ports: store::Ports,
+        extra: Vec<Vec<u8>>,
+    ) -> Result<Self> {
+        let mut alpns: Vec<Vec<u8>> = config.accept.iter().map(|k| k.alpn().to_vec()).collect();
+        alpns.extend(extra);
+        let accepts = !alpns.is_empty();
         let mut b = if config.address_lookup {
             Endpoint::builder(presets::N0)
         } else {
@@ -292,7 +308,7 @@ impl Tunnel {
         b = b
             .secret_key(key)
             .relay_mode(config.relay.mode())
-            .alpns(config.accept.iter().map(|k| k.alpn().to_vec()).collect());
+            .alpns(alpns);
         if let Some(mut addr) = config.bind_addr {
             if addr.port() == 0 {
                 addr.set_port(if addr.is_ipv4() { ports.v4 } else { ports.v6 });
@@ -319,7 +335,7 @@ impl Tunnel {
             .await
             .map_err(|e| anyhow!("binding iroh endpoint: {e}"))?;
         let mdns = if config.mdns {
-            start_mdns(&ep, !config.accept.is_empty())
+            start_mdns(&ep, accepts)
         } else {
             Mdns::Off
         };

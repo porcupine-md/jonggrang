@@ -1,0 +1,1173 @@
+//! jonggrang peers, the transport core (design: `docs/peers.md`): two
+//! jonggrang servers that know each other and talk both ways.
+//!
+//! - [`PeerStore`]: `peers.json` in the tunnel dir (`0600`, a credential
+//!   store agents cannot read), one [`Peer`] row per paired server.
+//! - [`PeerUri`]: the `jonggrang://pair?…&peer=1` URI of `peer invite`.
+//! - [`Hello`]: the first line each way after `JGT\x01`, and
+//!   [`negotiate`] (version check, feature intersection).
+//! - [`Envelope`] / [`Ack`] / [`Bye`]: one JSON line each.
+//! - [`run_link`]: one live peer link over any byte stream (an iroh
+//!   stream on [`PEER_ALPN`], or a lite stream): in-order delivery by
+//!   `seq`, acks, resend of everything unacked after a reconnect, seen-id
+//!   dedupe for 7 days, at most [`MAX_IN_FLIGHT`] unacked, [`MAX_BODY`]
+//!   bodies, per-peer rate limits, mode and project scope, and a close
+//!   (revoke, mode change) that the other side learns as a [`Bye`].
+//! - [`Outbox`] / [`Inbox`]: where envelopes come from and go to; the
+//!   messages layer backs them with the project ledger ([`MemOutbox`] is
+//!   the in-memory one).
+//! - [`check_peer_alpn`], [`check_device_kind`]: who may open what.
+//! - [`Links`]: one live link per peer (lower host id wins a dial race),
+//!   and closing a peer's link at once. [`Backoff`] for redials.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, watch, Notify};
+
+use crate::pair_uri::{PairUri, PairUriError};
+use crate::store::{log_event, now, write_private_atomic, Devices, Event, TunnelDir};
+use crate::{StreamKind, STREAM_HEADER};
+
+/// The ALPN of the peer stream (also the lite handshake's ALPN).
+pub const PEER_ALPN: &[u8] = b"jonggrang/peer/1";
+/// The peer protocol version in [`Hello::v`].
+pub const PEER_VERSION: u32 = 1;
+/// The features this build can carry on a link.
+pub const FEATURES: &[&str] = &["msg"];
+/// Largest envelope body, in bytes.
+pub const MAX_BODY: usize = 64 * 1024;
+/// Longest line on a peer stream (a body JSON-escaped, plus the fields).
+pub const MAX_PEER_LINE: usize = 8 * MAX_BODY;
+/// Most envelopes sent and not yet acked.
+pub const MAX_IN_FLIGHT: usize = 64;
+/// How long seen envelope ids are kept (and unsent envelopes live).
+pub const SEEN_WINDOW: u64 = 7 * 86_400;
+/// Per-peer limits: messages a minute, messages an hour, task offers an hour.
+pub const MSGS_PER_MIN: usize = 60;
+pub const MSGS_PER_HOUR: usize = 1000;
+pub const OFFERS_PER_HOUR: usize = 10;
+/// Most out-of-order envelopes held back waiting for a gap.
+const MAX_HELD: usize = MAX_IN_FLIGHT;
+/// How long the other side may take for its header and hello.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `peers.json` in the tunnel dir.
+pub fn peers_path(dir: &TunnelDir) -> PathBuf {
+    dir.path.join("peers.json")
+}
+
+// ---- the store -----------------------------------------------------------
+
+/// What a peer may do on this server (never `full`: a peer gets no shell,
+/// exec, ssh, term or fwd in any mode).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PeerMode {
+    /// Board views and messages.
+    #[default]
+    ReadOnly,
+    /// Also delegated tasks (`task_offer`).
+    Control,
+}
+
+impl PeerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PeerMode::ReadOnly => "read-only",
+            PeerMode::Control => "control",
+        }
+    }
+}
+
+impl std::fmt::Display for PeerMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for PeerMode {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim() {
+            "read-only" | "readonly" | "ro" => Ok(PeerMode::ReadOnly),
+            "control" => Ok(PeerMode::Control),
+            other => bail!("bad peer mode {other:?} (read-only or control)"),
+        }
+    }
+}
+
+/// One paired server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Peer {
+    /// Its host id (the endpoint id of its `host.key`).
+    pub id: String,
+    /// Its name here (`name@peer`), unique in the store.
+    pub name: String,
+    /// How to dial it over iroh: a ticket (`jgt1…`); `None`: by id alone
+    /// (mDNS, n0 lookup).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh: Option<String>,
+    /// Its lite addresses (`HOST:PORT`), in dial order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
+    /// `iroh` or `lite` to pin one transport; `None`: iroh, then lite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// What it may do here.
+    pub granted: PeerMode,
+    /// What it lets us do there (as it told us at pairing).
+    pub received: PeerMode,
+    /// The projects here it may see and message into (names).
+    #[serde(default)]
+    pub projects: Vec<String>,
+    pub added: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    /// It removed us: no more dialing (`peer list`: revoked by peer).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked_by_peer: bool,
+}
+
+impl Peer {
+    pub fn expired(&self, now: u64) -> bool {
+        self.expires.is_some_and(|e| e <= now)
+    }
+
+    /// Usable for a link: not expired, not revoked by the peer.
+    pub fn active(&self, now: u64) -> bool {
+        !self.expired(now) && !self.revoked_by_peer
+    }
+
+    pub fn in_scope(&self, project: &str) -> bool {
+        valid_project(project) && self.projects.iter().any(|p| p == project)
+    }
+}
+
+/// A project name as a peer may give it: no path tricks.
+pub fn valid_project(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 128
+        && p != "."
+        && p != ".."
+        && !p.contains(['/', '\\', '*', '@'])
+        && !p.chars().any(char::is_control)
+}
+
+/// `peers.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerStore {
+    #[serde(default)]
+    pub peers: Vec<Peer>,
+}
+
+impl PeerStore {
+    /// Missing file: empty.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("reading the peers store {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PeerStore::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Writes atomically, `0600`.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        write_private_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Loads, applies `f`, saves: one read-modify-write.
+    pub fn update<T>(path: &Path, f: impl FnOnce(&mut PeerStore) -> Result<T>) -> Result<T> {
+        let mut s = PeerStore::load(path)?;
+        let out = f(&mut s)?;
+        s.save(path)?;
+        Ok(out)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Peer> {
+        self.peers.iter().find(|p| p.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Peer> {
+        self.peers.iter_mut().find(|p| p.id == id)
+    }
+
+    /// A peer by id, name or unique id prefix (6+ characters).
+    pub fn find(&self, query: &str) -> Result<&Peer> {
+        let q = query.trim();
+        if let Some(p) = self.get(q) {
+            return Ok(p);
+        }
+        let hits: Vec<&Peer> = self
+            .peers
+            .iter()
+            .filter(|p| p.name == q || (q.len() >= 6 && p.id.starts_with(q)))
+            .collect();
+        match hits.as_slice() {
+            [p] => Ok(p),
+            [] => bail!("no peer {q:?} (see `jonggrang peer list`)"),
+            _ => bail!("{q:?} matches {} peers; give more of its id", hits.len()),
+        }
+    }
+
+    /// Adds `p`, replacing the row with its id; refuses a name another
+    /// peer already has.
+    pub fn upsert(&mut self, p: Peer) -> Result<()> {
+        if self.peers.iter().any(|x| x.name == p.name && x.id != p.id) {
+            bail!(
+                "another peer is already called {:?}; pick another --name",
+                p.name
+            );
+        }
+        self.peers.retain(|x| x.id != p.id);
+        self.peers.push(p);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<Peer> {
+        let i = self.peers.iter().position(|p| p.id == id)?;
+        Some(self.peers.remove(i))
+    }
+}
+
+/// A peer's local name: `[a-z0-9_-]`, at most 32, lower case (it is the
+/// `@peer` of an address).
+pub fn clean_peer_name(n: &str) -> Result<String> {
+    let n = n.trim().to_ascii_lowercase();
+    if n.is_empty()
+        || n.len() > 32
+        || !n
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("bad peer name {n:?}: 1 to 32 of a-z, 0-9, - and _");
+    }
+    Ok(n)
+}
+
+// ---- who may open what -----------------------------------------------------
+
+/// May the key `id` open the peer stream? Only an active `peers.json`
+/// key; a `devices.json` key (a tunnel device) may not.
+pub fn check_peer_alpn(peers: &PeerStore, devices: &Devices, id: &str) -> Result<Peer, String> {
+    match peers.get(id) {
+        Some(p) if p.expired(now()) => Err("this peer's pairing expired; pair again".into()),
+        Some(p) if p.revoked_by_peer => Err("this peer was revoked".into()),
+        Some(p) => Ok(p.clone()),
+        None if devices.get(id).is_some() => {
+            Err("a tunnel device is not a peer: the peer stream is for paired servers".into())
+        }
+        None => Err("not a paired peer".into()),
+    }
+}
+
+/// May the key `id` open a device stream of `kind`? A peer key may open
+/// only `pair` (term, exec, ssh, candi, fwd and operator stay tunnel-device
+/// features); others are left to the device checks.
+pub fn check_device_kind(peers: &PeerStore, id: &str, kind: StreamKind) -> Result<(), String> {
+    if kind != StreamKind::Pair && peers.get(id).is_some() {
+        return Err(format!(
+            "a peer may not open the {kind} stream (peers get messages and tasks only)"
+        ));
+    }
+    Ok(())
+}
+
+// ---- the pairing URI with the peer flag --------------------------------------
+
+/// A `jonggrang://pair` URI of `peer invite`: the tunnel pairing URI (v=1)
+/// plus `peer=1`. A v=1 reader that does not know the flag ignores it and
+/// sees a plain pairing URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerUri {
+    pub pair: PairUri,
+    /// `peer=1`: pair as a peer (both ways), not as a device.
+    pub peer: bool,
+}
+
+impl PeerUri {
+    /// Parses any pairing URI; `peer` says whether it carried `peer=1`.
+    pub fn parse(text: &str) -> Result<PeerUri, PairUriError> {
+        let pair = PairUri::parse(text)?;
+        let s = text.trim().split('#').next().unwrap_or("");
+        let query = s.split_once('?').map_or("", |(_, q)| q);
+        let peer = query
+            .split('&')
+            .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == "peer"))
+            .is_some_and(|(_, v)| v == "1");
+        Ok(PeerUri { pair, peer })
+    }
+
+    pub fn to_uri(&self) -> String {
+        let mut s = self.pair.to_uri();
+        if self.peer {
+            s.push_str("&peer=1");
+        }
+        s
+    }
+}
+
+impl std::fmt::Display for PeerUri {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_uri())
+    }
+}
+
+// ---- hello -------------------------------------------------------------------
+
+/// The first line each way after `JGT\x01`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub v: u32,
+    /// The sender's host id.
+    pub host: String,
+    /// The sender's own name for itself.
+    pub name: String,
+    /// The sender's jonggrang version.
+    pub version: String,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl Hello {
+    /// This build's hello for `host` called `name`.
+    pub fn local(host: impl Into<String>, name: impl Into<String>) -> Hello {
+        Hello {
+            v: PEER_VERSION,
+            host: host.into(),
+            name: name.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            features: FEATURES.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+}
+
+/// Checks the other side's hello against the authenticated key
+/// `remote_id` and returns the features the link carries (both sides
+/// have them). A newer protocol is refused with what to do.
+pub fn negotiate(local: &Hello, remote: &Hello, remote_id: &str) -> Result<Vec<String>, String> {
+    if remote.v > local.v {
+        return Err(format!(
+            "peer protocol {} is newer than ours ({}): upgrade jonggrang here (the peer runs {})",
+            remote.v, local.v, remote.version
+        ));
+    }
+    if remote.v < local.v || remote.v == 0 {
+        return Err(format!(
+            "peer protocol {} is older than ours ({}): upgrade jonggrang on the peer (it runs {})",
+            remote.v, local.v, remote.version
+        ));
+    }
+    if remote.host != remote_id {
+        return Err("the hello's host id is not the key that connected".into());
+    }
+    Ok(local
+        .features
+        .iter()
+        .filter(|f| remote.features.contains(f))
+        .cloned()
+        .collect())
+}
+
+// ---- envelopes -------------------------------------------------------------------
+
+/// One envelope (`type`: `msg` in phase 1; `task_offer` and friends later).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    /// A ULID made by the sender ([`new_ulid`]).
+    pub id: String,
+    /// Per direction, per peer, increasing from 1.
+    pub seq: u64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Sender agent (name or id) on the sending server.
+    pub from: String,
+    /// Recipient agent on the receiving server (`*`: each agent).
+    pub to: String,
+    /// The receiving server's project.
+    pub project: String,
+    /// Unix seconds it was queued.
+    pub at: u64,
+    pub body: String,
+}
+
+/// Final status of an envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AckStatus {
+    Delivered,
+    UnknownAgent,
+    OutOfScope,
+    Mode,
+    TooLarge,
+    RateLimited,
+}
+
+impl AckStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AckStatus::Delivered => "delivered",
+            AckStatus::UnknownAgent => "unknown_agent",
+            AckStatus::OutOfScope => "out_of_scope",
+            AckStatus::Mode => "mode",
+            AckStatus::TooLarge => "too_large",
+            AckStatus::RateLimited => "rate_limited",
+        }
+    }
+}
+
+/// `{"type":"ack","id":…,"seq":…,"status":…}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ack {
+    pub id: String,
+    pub seq: u64,
+    pub status: AckStatus,
+}
+
+/// `{"type":"bye","code":…,"reason":…}`: the sender closes the link
+/// (code [`crate::daemon::CLOSE_REVOKED`]: it removed us, stop retrying).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bye {
+    pub code: u32,
+    pub reason: String,
+}
+
+/// One line on the stream after the hellos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    Envelope(Envelope),
+    Ack(Ack),
+    Bye(Bye),
+}
+
+impl Line {
+    pub fn encode(&self) -> Vec<u8> {
+        let tagged = |t: &str, v: serde_json::Value| {
+            let mut v = v;
+            v["type"] = t.into();
+            v
+        };
+        let v = match self {
+            Line::Envelope(e) => serde_json::to_value(e),
+            Line::Ack(a) => serde_json::to_value(a).map(|v| tagged("ack", v)),
+            Line::Bye(b) => serde_json::to_value(b).map(|v| tagged("bye", v)),
+        }
+        .expect("serializes");
+        let mut out = serde_json::to_vec(&v).expect("serializes");
+        out.push(b'\n');
+        out
+    }
+
+    pub fn decode(line: &[u8]) -> Result<Line> {
+        let v: serde_json::Value = serde_json::from_slice(line)?;
+        Ok(match v.get("type").and_then(|t| t.as_str()) {
+            Some("ack") => Line::Ack(serde_json::from_value(v)?),
+            Some("bye") => Line::Bye(serde_json::from_value(v)?),
+            Some(_) => Line::Envelope(serde_json::from_value(v)?),
+            None => bail!("peer line without a type"),
+        })
+    }
+}
+
+/// A new ULID: 48 bits of milliseconds, 80 random bits, Crockford base32.
+pub fn new_ulid() -> String {
+    const A: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+        & ((1 << 48) - 1);
+    let r = iroh::SecretKey::generate().to_bytes();
+    let mut rnd = [0u8; 16];
+    rnd[6..].copy_from_slice(&r[..10]);
+    let v = ((ms as u128) << 80) | u128::from_be_bytes(rnd);
+    (0..26)
+        .map(|i| {
+            let shift: i32 = 125 - 5 * i;
+            let c = if shift >= 0 { (v >> shift) & 31 } else { 0 };
+            A[c as usize] as char
+        })
+        .collect()
+}
+
+// ---- outbox and inbox ---------------------------------------------------------
+
+/// Where a link takes the envelopes it sends to one peer. Implementations
+/// must be durable for real use (the project ledger); [`MemOutbox`] is
+/// in memory.
+pub trait Outbox: Send + Sync {
+    /// Queues `env` for `peer`, giving it the next `seq` (and an id and
+    /// `at` when empty); returns it as queued. Refuses a body over
+    /// [`MAX_BODY`].
+    fn push(&self, peer: &str, env: Envelope) -> Result<Envelope>;
+    /// Every envelope for `peer` not acked yet, by ascending `seq`.
+    fn unacked(&self, peer: &str) -> Vec<Envelope>;
+    /// The peer answered `ack` (delivered or a final refusal): drop it
+    /// from the queue and tell its sender.
+    fn acked(&self, peer: &str, ack: &Ack);
+    /// The peer is gone (removed here, or it revoked us): drop its queue
+    /// and tell each waiting sender `why`.
+    fn drop_peer(&self, peer: &str, why: &str);
+}
+
+/// Where a link hands the envelopes it receives (the project's link bus).
+pub trait Inbox: Send + Sync {
+    /// Delivers `env` from `peer` (already checked for size, rate, mode and
+    /// scope): `Delivered` once it is stored, or a refusal such as
+    /// `UnknownAgent`.
+    fn deliver(&self, peer: &Peer, env: &Envelope) -> AckStatus;
+}
+
+/// One peer's queue: the last `seq` given out, and the unacked envelopes.
+type Queue = (u64, BTreeMap<u64, Envelope>);
+
+/// An in-memory [`Outbox`] (tests, and a reference for the ledger one).
+#[derive(Default)]
+pub struct MemOutbox {
+    queues: Mutex<HashMap<String, Queue>>,
+    /// Every ack and drop seen: `(peer, id, status or reason)`.
+    pub log: Mutex<Vec<(String, String, String)>>,
+    /// Woken on every push (hand it to the link of that peer).
+    pub wake: Arc<Notify>,
+}
+
+impl MemOutbox {
+    /// Drops envelopes queued more than [`SEEN_WINDOW`] ago; their ids.
+    pub fn expire(&self, now: u64) -> Vec<String> {
+        let mut gone = Vec::new();
+        for (_, q) in self.queues.lock().unwrap().values_mut() {
+            q.retain(|_, e| {
+                let keep = now.saturating_sub(e.at) < SEEN_WINDOW;
+                if !keep {
+                    gone.push(e.id.clone());
+                }
+                keep
+            });
+        }
+        gone
+    }
+}
+
+impl Outbox for MemOutbox {
+    fn push(&self, peer: &str, mut env: Envelope) -> Result<Envelope> {
+        if env.body.len() > MAX_BODY {
+            bail!(
+                "message of {} bytes is over the {} KiB limit",
+                env.body.len(),
+                MAX_BODY / 1024
+            );
+        }
+        let mut g = self.queues.lock().unwrap();
+        let (seq, q) = g.entry(peer.to_string()).or_default();
+        *seq += 1;
+        env.seq = *seq;
+        if env.id.is_empty() {
+            env.id = new_ulid();
+        }
+        if env.at == 0 {
+            env.at = now();
+        }
+        q.insert(env.seq, env.clone());
+        drop(g);
+        self.wake.notify_waiters();
+        self.wake.notify_one();
+        Ok(env)
+    }
+
+    fn unacked(&self, peer: &str) -> Vec<Envelope> {
+        self.queues
+            .lock()
+            .unwrap()
+            .get(peer)
+            .map(|(_, q)| q.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn acked(&self, peer: &str, ack: &Ack) {
+        if let Some((_, q)) = self.queues.lock().unwrap().get_mut(peer) {
+            if q.get(&ack.seq).is_some_and(|e| e.id == ack.id) {
+                q.remove(&ack.seq);
+            } else {
+                q.retain(|_, e| e.id != ack.id);
+            }
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .push((peer.into(), ack.id.clone(), ack.status.as_str().into()));
+    }
+
+    fn drop_peer(&self, peer: &str, why: &str) {
+        if let Some((_, q)) = self.queues.lock().unwrap().get_mut(peer) {
+            let mut log = self.log.lock().unwrap();
+            for e in q.values() {
+                log.push((peer.into(), e.id.clone(), why.into()));
+            }
+            q.clear();
+        }
+    }
+}
+
+// ---- per-peer receive state ------------------------------------------------------
+
+/// Sliding-window counters.
+#[derive(Debug, Default)]
+struct Window(VecDeque<Instant>);
+
+impl Window {
+    fn count(&mut self, now: Instant, span: Duration) -> usize {
+        while self
+            .0
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= span)
+        {
+            self.0.pop_front();
+        }
+        self.0.len()
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecvState {
+    /// The last `seq` processed from the peer (0: none yet this run).
+    last_seq: u64,
+    /// Envelopes that arrived ahead of a gap.
+    held: BTreeMap<u64, Envelope>,
+    /// Ids processed, with when and the status they got.
+    seen: HashMap<String, (u64, AckStatus)>,
+    msgs: Window,
+    offers: Window,
+}
+
+/// What a link keeps about one peer across reconnects: the receive
+/// position, the seen ids (7 days) and the rate-limit windows. One per
+/// peer, shared by every link to it.
+#[derive(Debug, Default)]
+pub struct PeerState {
+    recv: Mutex<RecvState>,
+}
+
+impl PeerState {
+    pub fn new() -> Arc<PeerState> {
+        Arc::new(PeerState::default())
+    }
+
+    /// Checks size, rate, mode and scope, then delivers. The status to ack.
+    fn process(&self, peer: &Peer, inbox: &dyn Inbox, env: &Envelope) -> AckStatus {
+        let now_i = Instant::now();
+        let status = {
+            let mut st = self.recv.lock().unwrap();
+            if env.body.len() > MAX_BODY {
+                Some(AckStatus::TooLarge)
+            } else if env.kind == "task_offer" && peer.granted != PeerMode::Control {
+                Some(AckStatus::Mode)
+            } else if !peer.in_scope(&env.project) {
+                Some(AckStatus::OutOfScope)
+            } else if env.kind == "task_offer" {
+                if st.offers.count(now_i, Duration::from_secs(3600)) >= OFFERS_PER_HOUR {
+                    Some(AckStatus::RateLimited)
+                } else {
+                    st.offers.0.push_back(now_i);
+                    None
+                }
+            } else if st.msgs.count(now_i, Duration::from_secs(60)) >= MSGS_PER_MIN
+                || st.msgs.count(now_i, Duration::from_secs(3600)) >= MSGS_PER_HOUR
+            {
+                Some(AckStatus::RateLimited)
+            } else {
+                st.msgs.0.push_back(now_i);
+                None
+            }
+        };
+        status.unwrap_or_else(|| inbox.deliver(peer, env))
+    }
+
+    /// Takes one received envelope; returns the acks to send, in order.
+    /// A duplicate id is acked again with its first status and not
+    /// delivered twice; one ahead of a gap waits for it.
+    fn receive(&self, peer: &Peer, inbox: &dyn Inbox, env: Envelope) -> Vec<(Ack, usize)> {
+        let t = now();
+        let mut out = Vec::new();
+        let mut queue = {
+            let mut st = self.recv.lock().unwrap();
+            st.seen
+                .retain(|_, (at, _)| t.saturating_sub(*at) < SEEN_WINDOW);
+            if let Some((_, status)) = st.seen.get(&env.id) {
+                let status = *status;
+                if env.seq == st.last_seq + 1 {
+                    st.last_seq = env.seq;
+                }
+                return vec![(
+                    Ack {
+                        id: env.id,
+                        seq: env.seq,
+                        status,
+                    },
+                    0,
+                )];
+            }
+            if st.last_seq != 0 && env.seq <= st.last_seq {
+                // Processed under another id? Never: ignore, it is stale.
+                return out;
+            }
+            if st.last_seq != 0 && env.seq > st.last_seq + 1 {
+                if st.held.len() < MAX_HELD {
+                    st.held.insert(env.seq, env);
+                }
+                return out;
+            }
+            vec![env]
+        };
+        while let Some(env) = queue.pop() {
+            let size = env.body.len();
+            let status = self.process(peer, inbox, &env);
+            let mut st = self.recv.lock().unwrap();
+            st.last_seq = env.seq;
+            st.seen.insert(env.id.clone(), (t, status));
+            if let Some(next) = st.held.remove(&(env.seq + 1)) {
+                queue.push(next);
+            }
+            out.push((
+                Ack {
+                    id: env.id,
+                    seq: env.seq,
+                    status,
+                },
+                size,
+            ));
+        }
+        out
+    }
+}
+
+// ---- one live link -----------------------------------------------------------------
+
+/// How a link ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkEnd {
+    /// Closed here (the `close` signal), with this code and reason.
+    Closed(u32, String),
+    /// The peer said bye with [`crate::daemon::CLOSE_REVOKED`]: it removed
+    /// us. Stop dialing and drop its outbox.
+    Revoked(String),
+    /// The peer said bye for another reason (shutdown, mode change).
+    PeerClosed(u32, String),
+    /// The stream ended or broke: redial with backoff.
+    Lost(String),
+}
+
+/// Everything [`run_link`] needs about one peer.
+pub struct LinkCtx {
+    /// Our hello.
+    pub local: Hello,
+    /// The authenticated other side's row in `peers.json`.
+    pub peer: Peer,
+    pub outbox: Arc<dyn Outbox>,
+    pub inbox: Arc<dyn Inbox>,
+    /// Kept across reconnects ([`PeerState::new`], one per peer).
+    pub state: Arc<PeerState>,
+    /// Woken when something was queued for this peer.
+    pub wake: Arc<Notify>,
+    /// `Some((code, reason))` closes the link with a bye (revoke: code
+    /// [`crate::daemon::CLOSE_REVOKED`]; mode change, shutdown).
+    pub close: watch::Receiver<Option<(u32, String)>>,
+    /// `tunnel.log` (ids and sizes only, never bodies); `None`: no log.
+    pub log: Option<PathBuf>,
+}
+
+impl LinkCtx {
+    fn log(&self, event: &str, why: String) {
+        if let Some(p) = &self.log {
+            let _ = log_event(
+                p,
+                &Event::new(event)
+                    .device(&self.peer.id)
+                    .name(&self.peer.name)
+                    .kind("peer")
+                    .reason(why),
+            );
+        }
+    }
+}
+
+/// Reads one line of at most `max` bytes; `None` at a clean end.
+async fn read_line<R: AsyncRead + Unpin>(
+    r: &mut BufReader<R>,
+    max: usize,
+) -> Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let n = (&mut *r)
+        .take(max as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        bail!("peer line too long or cut off");
+    }
+    line.pop();
+    Ok(Some(line))
+}
+
+/// Writes the stream header (the dialer, when the transport did not).
+pub async fn write_header<W: AsyncWrite + Unpin>(w: &mut W) -> Result<()> {
+    w.write_all(STREAM_HEADER).await?;
+    Ok(())
+}
+
+/// Reads and checks the stream header (the acceptor).
+pub async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> Result<()> {
+    let mut h = [0u8; 4];
+    tokio::time::timeout(HELLO_TIMEOUT, r.read_exact(&mut h))
+        .await
+        .map_err(|_| anyhow!("no stream header"))??;
+    if &h != STREAM_HEADER {
+        bail!("bad stream header");
+    }
+    Ok(())
+}
+
+/// Runs one peer link over `r`/`w`, after the stream header: hellos both
+/// ways ([`negotiate`]; a refusal is sent as a bye and returned as an
+/// error), then envelopes and acks both ways until it ends. Everything
+/// unacked in the outbox is (re)sent from the lowest `seq`, at most
+/// [`MAX_IN_FLIGHT`] at a time.
+pub async fn run_link<R, W>(r: R, mut w: W, mut ctx: LinkCtx) -> Result<LinkEnd>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send,
+{
+    let mut r = BufReader::new(r);
+    let mut hello = serde_json::to_vec(&ctx.local)?;
+    hello.push(b'\n');
+    w.write_all(&hello).await?;
+    w.flush().await?;
+    let remote: Hello = match tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut r, 4096)).await {
+        Ok(Ok(Some(l))) => serde_json::from_slice(&l).context("bad peer hello")?,
+        Ok(Ok(None)) => bail!("the peer closed before its hello"),
+        Ok(Err(e)) => return Err(e.context("reading the peer hello")),
+        Err(_) => bail!("no hello from the peer"),
+    };
+    let features = match negotiate(&ctx.local, &remote, &ctx.peer.id) {
+        Ok(f) => f,
+        Err(why) => {
+            let bye = Line::Bye(Bye {
+                code: crate::daemon::CLOSE_REFUSED,
+                reason: why.clone(),
+            });
+            let _ = w.write_all(&bye.encode()).await;
+            let _ = w.flush().await;
+            ctx.log("refuse", why.clone());
+            bail!(why);
+        }
+    };
+    ctx.log(
+        "connect",
+        format!(
+            "peer link up ({}; features {})",
+            remote.version,
+            features.join(",")
+        ),
+    );
+
+    let (tx, mut rx) = mpsc::channel::<Result<Option<Vec<u8>>>>(16);
+    let reader = tokio::spawn(async move {
+        loop {
+            let l = read_line(&mut r, MAX_PEER_LINE).await;
+            let end = !matches!(l, Ok(Some(_)));
+            if tx.send(l).await.is_err() || end {
+                return;
+            }
+        }
+    });
+
+    let peer_id = ctx.peer.id.clone();
+    // Envelopes sent on this link and not acked yet, by seq.
+    let mut in_flight: BTreeMap<u64, String> = BTreeMap::new();
+    let mut sent_upto = 0u64;
+    let end = loop {
+        // Send what fits.
+        if in_flight.len() < MAX_IN_FLIGHT {
+            let mut batch = Vec::new();
+            for e in ctx.outbox.unacked(&peer_id) {
+                if e.seq <= sent_upto {
+                    continue;
+                }
+                if in_flight.len() >= MAX_IN_FLIGHT {
+                    break;
+                }
+                sent_upto = e.seq;
+                in_flight.insert(e.seq, e.id.clone());
+                ctx.log(
+                    "msg_out",
+                    format!("{} seq {} {} bytes", e.id, e.seq, e.body.len()),
+                );
+                batch.extend_from_slice(&Line::Envelope(e).encode());
+            }
+            if !batch.is_empty() {
+                if let Err(e) = async {
+                    w.write_all(&batch).await?;
+                    w.flush().await
+                }
+                .await
+                {
+                    break LinkEnd::Lost(format!("writing: {e}"));
+                }
+            }
+        }
+        let wake = ctx.wake.clone();
+        tokio::select! {
+            _ = wake.notified() => {}
+            changed = ctx.close.changed() => {
+                let v = ctx.close.borrow().clone();
+                match (changed, v) {
+                    (_, Some((code, reason))) => {
+                        let bye = Line::Bye(Bye { code, reason: reason.clone() });
+                        let _ = w.write_all(&bye.encode()).await;
+                        let _ = w.flush().await;
+                        break LinkEnd::Closed(code, reason);
+                    }
+                    (Err(_), None) => {
+                        break LinkEnd::Closed(crate::daemon::CLOSE_DONE, "done".into());
+                    }
+                    _ => {}
+                }
+            }
+            got = rx.recv() => {
+                let line = match got {
+                    Some(Ok(Some(l))) => l,
+                    Some(Ok(None)) | None => break LinkEnd::Lost("the peer closed the stream".into()),
+                    Some(Err(e)) => break LinkEnd::Lost(format!("{e:#}")),
+                };
+                match Line::decode(&line) {
+                    Ok(Line::Envelope(env)) => {
+                        ctx.log("msg_in", format!("{} seq {} {} bytes", env.id, env.seq, env.body.len()));
+                        let acks = ctx.state.receive(&ctx.peer, ctx.inbox.as_ref(), env);
+                        let mut out = Vec::new();
+                        for (a, _) in acks {
+                            if a.status != AckStatus::Delivered {
+                                ctx.log("refuse", format!("{} seq {}: {}", a.id, a.seq, a.status.as_str()));
+                            }
+                            out.extend_from_slice(&Line::Ack(a).encode());
+                        }
+                        if !out.is_empty() {
+                            if let Err(e) = async { w.write_all(&out).await?; w.flush().await }.await {
+                                break LinkEnd::Lost(format!("writing: {e}"));
+                            }
+                        }
+                    }
+                    Ok(Line::Ack(a)) => {
+                        in_flight.remove(&a.seq);
+                        ctx.outbox.acked(&peer_id, &a);
+                    }
+                    Ok(Line::Bye(b)) => {
+                        if b.code == crate::daemon::CLOSE_REVOKED {
+                            ctx.outbox.drop_peer(&peer_id, &format!("revoked by peer: {}", b.reason));
+                            ctx.log("revoke", format!("revoked by the peer: {}", b.reason));
+                            break LinkEnd::Revoked(b.reason);
+                        }
+                        break LinkEnd::PeerClosed(b.code, b.reason);
+                    }
+                    Err(e) => break LinkEnd::Lost(format!("bad peer line: {e:#}")),
+                }
+            }
+        }
+    };
+    reader.abort();
+    let _ = w.shutdown().await;
+    ctx.log("disconnect", format!("{end:?}"));
+    Ok(end)
+}
+
+// ---- over iroh ------------------------------------------------------------------------
+
+/// Dials `to` on [`PEER_ALPN`] and opens the peer stream (header written).
+pub async fn open_iroh(
+    t: &crate::Tunnel,
+    to: impl Into<iroh::EndpointAddr>,
+) -> Result<(
+    iroh::endpoint::Connection,
+    iroh::endpoint::SendStream,
+    iroh::endpoint::RecvStream,
+)> {
+    let conn = t
+        .endpoint()
+        .connect(to, PEER_ALPN)
+        .await
+        .map_err(|e| anyhow!("connecting (peer): {e}"))?;
+    let (mut send, recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| anyhow!("opening the peer stream: {e}"))?;
+    write_header(&mut send).await?;
+    Ok((conn, send, recv))
+}
+
+/// Accepts the peer stream on a connection that came in on
+/// [`PEER_ALPN`] (header checked).
+pub async fn accept_iroh(
+    conn: &iroh::endpoint::Connection,
+) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+    if conn.alpn() != PEER_ALPN {
+        bail!("not a peer connection");
+    }
+    let (send, mut recv) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi())
+        .await
+        .map_err(|_| anyhow!("no peer stream"))?
+        .map_err(|e| anyhow!("accepting the peer stream: {e}"))?;
+    read_header(&mut recv).await?;
+    Ok((send, recv))
+}
+
+// ---- one link per peer ------------------------------------------------------------------
+
+struct Slot {
+    token: u64,
+    dialer: String,
+    close: watch::Sender<Option<(u32, String)>>,
+    transport: &'static str,
+}
+
+/// The live links of a daemon, one per peer.
+#[derive(Default)]
+pub struct Links {
+    slots: Mutex<HashMap<String, Slot>>,
+    next: AtomicU64,
+}
+
+/// A registered link: its token (for [`Links::unregister`]) and the close
+/// signal to put in [`LinkCtx::close`].
+pub struct Registered {
+    pub token: u64,
+    pub close: watch::Receiver<Option<(u32, String)>>,
+}
+
+impl Links {
+    /// Registers a link to `peer` dialed by `dialer` (a host id; `local` is
+    /// ours). A second link to the same peer: the one dialed by the lower
+    /// host id wins (the other gets a bye), so both sides keep the same
+    /// one; a redial by the same side replaces the old link. `None`: this
+    /// link lost; close it.
+    pub fn register(
+        &self,
+        peer: &str,
+        dialer: &str,
+        local: &str,
+        transport: &'static str,
+    ) -> Option<Registered> {
+        let winner = if local < peer { local } else { peer };
+        let mut g = self.slots.lock().unwrap();
+        if let Some(old) = g.get(peer) {
+            if old.dialer != dialer && old.dialer == winner {
+                return None;
+            }
+            let _ = old.close.send(Some((
+                crate::daemon::CLOSE_DONE,
+                "replaced by another link".into(),
+            )));
+        }
+        let token = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = watch::channel(None);
+        g.insert(
+            peer.to_string(),
+            Slot {
+                token,
+                dialer: dialer.to_string(),
+                close: tx,
+                transport,
+            },
+        );
+        Some(Registered { token, close: rx })
+    }
+
+    /// Forgets the link `token` to `peer` (when it ended).
+    pub fn unregister(&self, peer: &str, token: u64) {
+        let mut g = self.slots.lock().unwrap();
+        if g.get(peer).is_some_and(|s| s.token == token) {
+            g.remove(peer);
+        }
+    }
+
+    /// Closes the live link to `peer` at once (revoke: the peer is told
+    /// with a bye). False when there was none.
+    pub fn close(&self, peer: &str, code: u32, reason: &str) -> bool {
+        match self.slots.lock().unwrap().remove(peer) {
+            Some(s) => {
+                let _ = s.close.send(Some((code, reason.to_string())));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The transport of the live link to `peer`, if one is up.
+    pub fn online(&self, peer: &str) -> Option<&'static str> {
+        self.slots.lock().unwrap().get(peer).map(|s| s.transport)
+    }
+
+    /// Closes the links of peers that are gone from `store`, expired or
+    /// whose granted mode changed (`modes`: the mode each link started
+    /// with). Returns the closed peer ids.
+    pub fn enforce(&self, store: &PeerStore, modes: &HashMap<String, PeerMode>) -> Vec<String> {
+        let t = now();
+        let peers: Vec<String> = self.slots.lock().unwrap().keys().cloned().collect();
+        let mut closed = Vec::new();
+        for id in peers {
+            let why = match store.get(&id) {
+                None => Some((crate::daemon::CLOSE_REVOKED, "revoked")),
+                Some(p) if p.expired(t) => Some((crate::daemon::CLOSE_REVOKED, "pairing expired")),
+                Some(p) if modes.get(&id).is_some_and(|m| *m != p.granted) => {
+                    Some((crate::daemon::CLOSE_MODE_CHANGED, "mode changed; reconnect"))
+                }
+                _ => None,
+            };
+            if let Some((code, reason)) = why {
+                if self.close(&id, code, reason) {
+                    closed.push(id);
+                }
+            }
+        }
+        closed
+    }
+}
+
+/// Redial delays: 1 s doubling to 60 s; [`Backoff::reset`] after a link
+/// came up.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    next: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff {
+            next: Duration::from_secs(1),
+        }
+    }
+}
+
+impl Backoff {
+    pub const MAX: Duration = Duration::from_secs(60);
+
+    /// The delay before the next dial.
+    pub fn next_delay(&mut self) -> Duration {
+        let d = self.next;
+        self.next = (self.next * 2).min(Self::MAX);
+        d
+    }
+
+    pub fn reset(&mut self) {
+        self.next = Duration::from_secs(1);
+    }
+}
+
+#[cfg(test)]
+mod tests;
