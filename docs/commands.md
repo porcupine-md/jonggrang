@@ -38,8 +38,39 @@
 | `jonggrang review …` | `list`, `next`, `approve tN [--note]`, `reject tN --reason`: the review flow of tasks awaiting approval, as the `review_*` tools. Reviewers act in their lane; the lead and the human approve or reject the whole task. See [Review from the command line](guards.md#review-from-the-command-line) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
+| `jonggrang link send name@peer MESSAGE` | message an agent on a [peer](peers.md) server, as `link_send {to: "name@peer"}` does. See [Messages to peers](#messages-to-peers) |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add`, `drop`. See [Memory](memory.md) |
 | `jonggrang security …` | the security review lane: `install`, `packet tN`, `gate`, `audit`. See [Security](security.md) |
+
+### Messages to peers
+
+`link send` and `link_send` take a peer address besides a local name
+(details: [Peers](peers.md#messages-across-servers)):
+
+| Address | Goes to |
+|---|---|
+| `name@peer` | the agent `name` (name or id) on the peer called `peer` in `peer list`, in the one project of its scope |
+| `*@peer` | one copy to each agent of the scoped project there |
+| `name@peer/project` | the agent in that project, needed when the peer's scope holds more than one |
+
+- The message is queued in this project's ledger first (`peer.queued`) and
+  `tunnel up`'s daemon sends it: it reads the queues of the recent
+  projects (`jonggrang projects`) that hold a ledger, about once a second,
+  and dials the peer. With the daemon down or the peer offline the sender
+  sees `queued for <peer> (offline)`; the message waits, survives
+  restarts and leaves when both are up. `peer list` shows the queued
+  count.
+- Once it is in the peer's ledger the peer acks it and a `peer.delivered`
+  event is logged here. There it arrives as `From "lead@a":` (sender
+  `name@<what that server calls this one>`); a reply to that address comes
+  back the same way.
+- A refusal (unknown agent, project out of scope, mode, too large,
+  rate limited, peer removed) is final: it comes back as a link message
+  from `jonggrang` naming the reason, and a `peer.refused` event.
+- `link list` (`link_list`) ends with one row per peer: its name,
+  queued and delivered counts. The peer's agents are listed only when it
+  shares them (not shared by default).
+- Bodies pass the secret redactor on both sides and are capped at 64 KiB.
 
 ## Watch and inspect
 

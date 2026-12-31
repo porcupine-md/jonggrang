@@ -11,7 +11,8 @@ path = "src/main.rs"
 [dependencies]
 jg-proto = { workspace = true, features = ["candi"] }
 jg-core.workspace = true
-jg-link.workspace = true
+# `peer`: the tunnel daemon's ledger-backed peer outbox and inbox.
+jg-link = { workspace = true, features = ["peer"] }
 jg-hook.workspace = true
 jg-runtime.workspace = true
 jg-mcp.workspace = true

@@ -22,6 +22,8 @@ pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
 mod forward;
+#[cfg(all(test, unix))]
+mod peer_test;
 pub(crate) mod qr;
 #[cfg(all(test, unix))]
 mod sdk_test;
@@ -680,6 +682,7 @@ fn up(
     if let Some(port) = ssh {
         cfg.ssh_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     }
+    cfg.peer_io = ledger_peer_io();
     ctl::run_foreground(cfg, |st| {
         let v = serde_json::to_value(st).unwrap_or(Value::Null);
         print(json, &v, || {
@@ -700,6 +703,38 @@ fn up(
         });
     })?;
     Ok(0)
+}
+
+/// The daemon's peer outbox and inbox on the project ledgers: `name@peer`
+/// messages queued by `link_send` leave from there, received ones land in
+/// the target project's messages. A poller wakes the links when another
+/// process queues a row.
+fn ledger_peer_io() -> jg_tunnel::daemon::PeerIo {
+    let io = jg_link::peer::LedgerPeerIo::new(Box::new(|| {
+        crate::projects::global_path()
+            .map(|f| peer_roots_in(&f))
+            .unwrap_or_default()
+    }));
+    io.spawn_poller(std::time::Duration::from_secs(1));
+    jg_tunnel::daemon::PeerIo {
+        outbox: io.outbox(),
+        inbox: io.inbox(),
+        wake: io.wake(),
+    }
+}
+
+/// The project roots peers can reach: the recent projects in `file`, newest
+/// first, that hold a ledger (`.jonggrang/state.db`). A peer names a project
+/// by its directory name (as in peers.json `projects`), so of two roots
+/// with one name the newest wins; the daemon checks each peer's scope.
+fn peer_roots_in(file: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    crate::projects::list_in(file)
+        .into_iter()
+        .map(|e| e.path)
+        .filter(|r| jg_core::db_path(r).is_file())
+        .filter(|r| seen.insert(jg_link::peer::project_name(r)))
+        .collect()
 }
 
 fn down(svc: bool, json: bool) -> Result<i32> {
@@ -1259,6 +1294,31 @@ pub fn log_line(e: &Event) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_peer_roots_are_recent_projects_with_a_ledger_newest_first_one_per_name() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("projects.json");
+        let mk = |rel: &str, ledger: bool| {
+            let r = t.path().join(rel);
+            std::fs::create_dir_all(r.join(".jonggrang")).unwrap();
+            if ledger {
+                std::fs::write(r.join(".jonggrang").join("state.db"), b"").unwrap();
+            }
+            r
+        };
+        let old = mk("a/app", true);
+        let new = mk("b/app", true);
+        let api = mk("api", true);
+        let bare = mk("bare", false);
+        for (r, at) in [(&old, 1), (&api, 2), (&bare, 3), (&new, 4)] {
+            crate::projects::record_in(&file, r, None, at).unwrap();
+        }
+        let got = peer_roots_in(&file);
+        let canon = |p: &std::path::Path| p.canonicalize().unwrap();
+        assert_eq!(got, vec![canon(&new), canon(&api)]);
+        assert!(peer_roots_in(&t.path().join("missing.json")).is_empty());
+    }
 
     #[test]
     fn tunnel_pair_uri_is_compact_parses_and_fits_a_terminal_qr() {
